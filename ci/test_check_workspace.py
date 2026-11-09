@@ -608,6 +608,45 @@ class OracleTest(WorkspaceTestCase):
         for fragment in ("gives no record", "unknown node(s) unknown", "names no crate directory"):
             self.assertTrue(any(fragment in v for v in violations), (fragment, violations))
 
+    # A path package, which the check leaves alone, and one registry package.
+    LOCKED = """
+[[package]]
+name = "an-oracle"
+version = "0.0.0"
+
+[[package]]
+name = "argon2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa"
+"""
+
+    def lockfiles(self, oracle_lock: str, workspace_lock: str) -> list[str]:
+        """The oracle check with `oracle_lock` as the oracle's lockfile and `workspace_lock` as
+        the workspace's."""
+        self.full_graph()
+        directory = self.oracle("")
+        (directory / "Cargo.lock").write_text(f"version = 4\n{oracle_lock}", encoding="utf-8")
+        (self.workspace.root / "Cargo.lock").write_text(f"version = 4\n{workspace_lock}", encoding="utf-8")
+        return self.check()
+
+    def test_an_oracle_lockfile_within_the_workspace_lockfile_passes(self) -> None:
+        self.assertEqual(self.lockfiles(self.LOCKED, self.LOCKED), [])
+
+    def test_an_oracle_lockfile_behind_the_workspace_lockfile_fails(self) -> None:
+        """After f97884a: the workspace moved a package the oracle still locks."""
+        moved = self.LOCKED.replace('version = "0.6.0"', 'version = "0.6.1"')
+        self.assert_single(self.lockfiles(self.LOCKED, moved), "locks argon2 0.6.0, which the workspace's Cargo.lock does not")
+
+    def test_an_oracle_lockfile_with_another_checksum_fails(self) -> None:
+        other = self.LOCKED.replace('checksum = "aa"', 'checksum = "bb"')
+        self.assert_single(self.lockfiles(self.LOCKED, other), "locks argon2 0.6.0 with another checksum")
+
+    def test_the_repository_oracle_lockfile_is_within_the_workspace_lockfile(self) -> None:
+        _, table = self.table()
+        oracle_lock = cw.REPO_ROOT / table["path"] / "Cargo.lock"
+        self.assertEqual(cw._stale_oracle_packages("[oracle]", oracle_lock, cw.REPO_ROOT / "Cargo.lock"), [])
+
     def test_the_repository_oracle_is_outside_the_workspace(self) -> None:
         """The repository's own oracle, read from disk: its own workspace and lockfile, and path
         dependencies on vilicus-crypto and what it reaches only."""

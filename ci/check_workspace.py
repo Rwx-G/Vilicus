@@ -44,8 +44,9 @@
 - Vendored sources (D28): ci/cargo-vendored.toml, the configuration CI passes to every workspace
   build with `--config`, exists and holds nothing but the replacement of crates.io by vendor/.
 - Oracles (D153, Story 4.4): a cross-test oracle of an `[oracle.*]` table of ci/crate_graph.toml
-  is a crate outside the workspace, with its own `[workspace]` table and Cargo.lock; no workspace
-  crate is it or depends on it, it takes nothing from git, and its path dependencies are workspace
+  is a crate outside the workspace, with its own `[workspace]` table and Cargo.lock, every
+  registry package of which is in the workspace's Cargo.lock at the same version and checksum,
+  since the oracle builds from vendor/; no workspace crate is it or depends on it, it takes nothing from git, and its path dependencies are workspace
   crates of the nodes its table lists, or what they reach, none of which is or reaches a shipped
   crate.
 
@@ -904,9 +905,40 @@ def _manifest_dependencies(manifest: dict) -> list[tuple[str, object]]:
     return [(name, spec) for table in tables for name, spec in table.items()]
 
 
+def _locked_packages(lockfile: Path) -> list[dict]:
+    if not lockfile.is_file():
+        return []
+    return tomllib.loads(lockfile.read_text(encoding="utf-8")).get("package", [])
+
+
+def _stale_oracle_packages(where: str, oracle_lock: Path, workspace_lock: Path) -> list[str]:
+    """An oracle builds offline from the workspace's vendor/, which holds the packages of the
+    workspace's lockfile alone: every registry package the oracle locks must be one of them, at the
+    same version and checksum, or its `--frozen` build fails in CI (Story 4.4, after f97884a)."""
+    locked = {
+        (package["name"], package["version"]): package.get("checksum")
+        for package in _locked_packages(workspace_lock)
+        if "source" in package
+    }
+    violations = []
+    for package in _locked_packages(oracle_lock):
+        if "source" not in package:
+            continue
+        key = (package["name"], package["version"])
+        if key not in locked:
+            violations.append(
+                f"oracle: {where} locks {key[0]} {key[1]}, which the workspace's Cargo.lock does not; "
+                "refresh it with `cargo update --offline --config ../../ci/cargo-vendored.toml`"
+            )
+        elif locked[key] != package.get("checksum"):
+            violations.append(f"oracle: {where} locks {key[0]} {key[1]} with another checksum than the workspace's")
+    return violations
+
+
 def check_oracles(config: dict, metadata: dict) -> list[str]:
     """Cross-test oracles outside the workspace ([oracle.*] of ci/crate_graph.toml; D153, Story
-    4.4): each is its own workspace with its own lockfile, no workspace crate is it or depends on
+    4.4): each is its own workspace with its own lockfile, which locks only what the workspace's
+    lockfile does, at the same version and checksum; no workspace crate is it or depends on
     it, and its path dependencies are workspace crates of the nodes it lists, none of which is or
     reaches a shipped crate."""
     violations: list[str] = []
@@ -937,6 +969,8 @@ def check_oracles(config: dict, metadata: dict) -> list[str]:
             violations.append(f"oracle: {where} has no [workspace] table of its own: it would join the Vilicus workspace")
         if not (directory / "Cargo.lock").is_file():
             violations.append(f"oracle: {where} has no Cargo.lock of its own")
+        else:
+            violations.extend(_stale_oracle_packages(where, directory / "Cargo.lock", workspace_root / "Cargo.lock"))
         for package in metadata["packages"]:
             if package["id"] not in metadata["workspace_members"]:
                 continue

@@ -7,7 +7,9 @@ date: 2026-12-22
 
 # Internal security review of the `hpke` crate 0.15.3
 
-Author: Rwx-G. Prepared with model assistance as AD-18 requires (Claude Opus 5.6, 2026-12-22). This is the review D120 reopens when the `hpke` version changes, under the D61 exception to D28. It follows `spikes/hpke-review/REVIEW.md`, the review of 0.13.0, whose finding and rule numbers it keeps. It is not an audit, and the crate is not audited: its README says that, to the authors' knowledge, nobody has performed a paid audit of it. Dispositions are the reviewer's and are marked **proposed**: they take effect when the owner approves them.
+Author: Rwx-G. Prepared with model assistance as AD-18 requires (Claude Opus 5.6, 2026-12-22). This is the review D120 reopens when the `hpke` version changes, under the D61 exception to D28. It follows `spikes/hpke-review/REVIEW.md`, the review of 0.13.0, whose finding and rule numbers it keeps. It is not an audit, and the crate is not audited: its README says that, to the authors' knowledge, nobody has performed a paid audit of it.
+
+The owner approved the 15 dispositions on 2026-12-22 (D158).
 
 ## 1. What was reviewed
 
@@ -59,7 +61,7 @@ Severities are those of the 0.13.0 review. The primitive crates of the suite are
 
 `hpke` now enables the `zeroize` feature of `x25519-dalek` itself, and with it that of `curve25519-dalek`. It still leaves the AES side out. The `zeroize` feature of `aes-gcm` 0.11.1 switches on those of `aes`, `ghash` and `polyval`, so naming `aes-gcm` alone is enough. The leak through `polyval`'s runtime detection is gone: 0.7.3 wipes the whole object whatever the backend (`src/lib.rs` lines 111 to 119), as `aes` 0.9.4 does (`src/lib.rs` lines 419 to 427).
 
-Proposed disposition: **closed** by usage rule U1. `ci/check_supply_chain.py` verifies the five resolved features. The stack copies these crates still make while they run are F2's.
+Disposition: **closed** by usage rule U1. `ci/check_supply_chain.py` verifies the five resolved features. The stack copies these crates still make while they run are F2's.
 
 ### F2. Low. Secret intermediates left in memory
 
@@ -75,35 +77,35 @@ The Core runs every HPKE call in a guarded call that scrubs 64 KiB of stack, pub
 
 `digest`, `hmac` and `sha2` now offer a `zeroize` feature, which nothing enables. Doing so would mean naming `sha2` in `vilicus-crypto`; the project chose not to, since the scrub covers that residue.
 
-Proposed disposition: **accepted**, as before, now with the scrub as mitigation.
+Disposition: **accepted**, as before, now with the scrub as mitigation.
 
 ### F3. Low. Private keys not clamped on serialization
 
 0.15.0 clamps in `from_bytes` (`src/dhkex/x25519.rs` line 96), through which every private key is made, so `to_bytes` returns clamped bytes. The Core's keys come from `DeriveKeyPair` alone, so the member private key wrapped under its DEK (Story 4.7) and the backup private key (Story 4.8) will be stored clamped. That is a property of where they come from: `MemberPrivateKey` keeps the bytes it is given, and a key imported unclamped would be stored so. It would work the same and have the same public key (`clamping_a_private_key_changes_nothing_it_does`). Two private keys are therefore the same key when their public keys are equal, not when their bytes are.
 
-Proposed disposition: **closed** upstream. U7 stays, because equality is still not something the Core needs.
+Disposition: **closed** upstream. U7 stays, because equality is still not something the Core needs.
 
 ### F4. Low. The exception covers the primitive crates `hpke` brings
 
 Unchanged in substance. The READMEs of `aes-gcm`, `aes`, `ghash` and `polyval` each still report one audit by NCC Group, made in 2020, on far older versions; the others report none. `hpke` now shares `digest` and the crates below it with `argon2` (D129), so a defect there touches both.
 
-Proposed disposition: **accepted**, under D61 as D120 extends it.
+Disposition: **accepted**, under D61 as D120 extends it.
 
 ### F5. Info. Error variants distinguish decapsulation from decryption failure
 
 Unchanged. The new documentation calls the buffer undefined after a refused open, but `aes-gcm` 0.11.1 checks the tag before it decrypts (`src/lib.rs` lines 283 to 307): the buffer still holds the ciphertext (`every_refusal_is_the_same`).
 
-Proposed disposition: **closed** by U6. The Core does not rely on the buffer's content after a refusal: a slot is wiped.
+Disposition: **closed** by U6. The Core does not rely on the buffer's content after a refusal: a slot is wiped.
 
 ### F6. Info. No input reaches a panic
 
 Keys, encapsulated keys and tags of a wrong length are refused with an error on 0.15.3 (scratch crate of section 2; the Core's profile takes arrays, so no wrong length reaches it). So are the 14 encodings of the small-order points, on seal and on open (`every_encoding_of_a_small_order_point_is_refused`). The panics the documentation adds concern an `info` near 2^16 bytes with one-stage KDFs, and the generator of the `getrandom` functions, which U3 keeps out.
 
-Proposed disposition: **closed**.
+Disposition: **closed**.
 
 ### F7. Info. The sequence counter is 64 bits wide
 
-Unchanged, and never reached by single-shot use. Proposed disposition: **closed**.
+Unchanged, and never reached by single-shot use. Disposition: **closed**.
 
 ### F8. Info. Randomness cannot fail visibly
 
@@ -111,15 +113,15 @@ The generator traits are those of `rand_core` 0.10, still infallible for `hpke`;
 
 A generator that fails is one case; one that repeats is another, as in a snapshot restored twice. A seal then uses the same ephemeral seed again, and only a different `info` or recipient gives it another AEAD key and nonce. In the household key wrap, the wrapper id does not provide that: its random bits come from the same generator and repeat too. The creation time does, to the millisecond. If it repeats as well, for the same member, version and recipient key, equal household keys give equal wrappers and show nothing, and different ones show their XOR, which gives one key to whoever has the other. The GHASH key of that nonce could then be computed too, which adds nothing: in base mode anyone who has the recipient's public key can already seal. The second case needs household keys that differ although they were made at one version under a generator that repeats.
 
-Proposed disposition: **closed** for failure, by U3; **accepted** for repetition, by U3b as reworded here. `ci/primitive_sources.toml` forbids the `getrandom` feature.
+Disposition: **closed** for failure, by U3; **accepted** for repetition, by U3b as reworded here. `ci/primitive_sources.toml` forbids the `getrandom` feature.
 
 ### F9. Info. `DeriveKeyPair` takes any input length
 
-Unchanged: an empty input is accepted. Proposed disposition: **closed** by U4, which the profile's 32-byte input type enforces.
+Unchanged: an empty input is accepted. Disposition: **closed** by U4, which the profile's 32-byte input type enforces.
 
 ### F10. Info. A later version fixes part of F1
 
-Proposed disposition: **closed**, this review being the move it foresaw.
+Disposition: **closed**, this review being the move it foresaw.
 
 ### F11. Info. Limits of the cross-test's independence
 
@@ -127,27 +129,27 @@ Proposed disposition: **closed**, this review being the move it foresaw.
 
 `hpke-rs-rust-crypto` takes `x25519-dalek` with its default features. Built beside it, the crates below `hpke` get `precomputed-tables`, so public keys come from a table that the Core does not ship: the Core multiplies the base point as it would any other. The oracle therefore runs a second time without that provider, against libcrux. In that build the crates below `hpke` have the versions and features of the workspace, which `run.sh` compares (`core-features-resolved`).
 
-Proposed disposition: **accepted**. Both runs stay. The libcrux run on the Core's own features (`core-features`) is the one the gate of D61 rests on for the primitives, and it must not be dropped.
+Disposition: **accepted**. Both runs stay. The libcrux run on the Core's own features (`core-features`) is the one the gate of D61 rests on for the primitives, and it must not be dropped.
 
 ### F12. Medium. Base mode authenticates no sender
 
-A property of the mode, unchanged. Proposed disposition: **accepted** with U10 and D121, as before.
+A property of the mode, unchanged. Disposition: **accepted** with U10 and D121, as before.
 
 ### F13. Low. A non-canonical recipient public key seals but never opens
 
-Unchanged: `PublicKey::from_bytes` still accepts any 32 bytes. Proposed disposition: **closed** in the profile, which refuses such a key and those of small order.
+Unchanged: `PublicKey::from_bytes` still accepts any 32 bytes. Disposition: **closed** in the profile, which refuses such a key and those of small order.
 
 ### F14. Info. New ways around the profile
 
 The crate now always exports a module `danger` (streaming decryption, which releases plaintext before the tag is checked), and offers other KEMs, KDFs and a system generator behind features.
 
-Proposed disposition: **closed** by U2 and U3. `ci/primitive_sources.toml` forbids the features. `the_profile_is_the_only_user_of_hpke` fails when another file of the crate names `hpke`, in any syntax, and when the profile names by a path a function that is not on its closed list. It reads the source as text, so it does not see what a macro would generate; the review of a change to that file remains the check for this.
+Disposition: **closed** by U2 and U3. `ci/primitive_sources.toml` forbids the features. `the_profile_is_the_only_user_of_hpke` fails when another file of the crate names `hpke`, in any syntax, and when the profile names by a path a function that is not on its closed list. It reads the source as text, so it does not see what a macro would generate; the review of a change to that file remains the check for this.
 
 ### F15. Info. RUSTSEC-2026-0620 on `curve25519-dalek`
 
 Scalar multiplications in the AVX-512 backend could be wrong before 5.1.0. The tree holds 5.1.0, which is patched. That backend is compiled only when the build asks for it or targets a CPU with AVX-512 IFMA and VL, which this project does not.
 
-Proposed disposition: **closed**.
+Disposition: **closed**.
 
 No High finding. No finding needs an upstream fix.
 

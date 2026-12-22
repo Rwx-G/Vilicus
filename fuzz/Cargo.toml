@@ -14,7 +14,6 @@ workspace = true
 [dependencies]
 vilicus-types.workspace = true
 vilicus-proto.workspace = true
-dcbor.workspace = true
 libfuzzer-sys = { workspace = true, optional = true }
 
 # `libfuzzer` links the libFuzzer runtime into each target of src/bin/, which then fuzzes; only

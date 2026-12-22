@@ -112,6 +112,10 @@ pub struct Generated {
 }
 
 /// Generates the vector files for the given parameters.
+///
+/// The files are frozen byte for byte, their descriptions included: the one of `corpus.json` names
+/// `dcbor`, which wrote them first, although the profile of `vilicus-proto` produces the same
+/// bytes on another library today.
 pub fn generate(parameters: Parameters) -> Result<Generated, String> {
     let encoded = encode_corpus(corpus::generate(
         parameters.corpus_seed,

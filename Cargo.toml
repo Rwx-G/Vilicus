@@ -52,10 +52,13 @@ vilicus-mod-reference = { path = "testing/vilicus-mod-reference" }
 # Third-party crates at the versions of the spine's Stack table; each one needs owner approval and
 # passes the supply-chain gates of D28 (ci/check_supply_chain.py, cargo deny, vet and audit).
 serde = { version = "1.0.230", features = ["derive"] }
-# Canonical CBOR of AD-13 and D130, for vilicus-proto (Story 2.5). `dcbor` without its default
-# features: `std` alone, no big integers, hash maps or spin locks. `unicode-normalization` is
-# pinned exactly because its Unicode version is part of the canonical form (D130).
-dcbor = { version = "=0.25.2", default-features = false, features = ["std"] }
+# Canonical CBOR of AD-13 and D130, for vilicus-proto (Story 2.5; owner approval 2026-12-22 of
+# minicbor in place of dcbor). `minicbor` with `alloc` only, to write into a vector: no derive, no
+# floats (`half`). It knows no canonical form; the profile layer enforces every rule. Pinned
+# exactly, so that a release is reviewed before the encoding under every hash runs on it.
+# `unicode-normalization` is pinned exactly because its Unicode version is part of the canonical
+# form (D130).
+minicbor = { version = "=2.3.1", default-features = false, features = ["alloc"] }
 unicode-normalization = { version = "=0.1.25", default-features = false }
 # serde_json is a dev-dependency of vilicus-proto only (Story 2.5, owner approval), reading and
 # writing the E19 vector files. aws-lc-rs is the version rustls 0.23.46 resolves to (spine Stack),

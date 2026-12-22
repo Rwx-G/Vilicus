@@ -1,30 +1,45 @@
-//! The canonical CBOR profile of D130 on top of `dcbor` (spine AD-13).
+//! The canonical CBOR profile of D130 on top of `minicbor` (spine AD-13).
 //!
-//! `dcbor` already enforces the deterministic encoding of RFC 8949 section 4.2.1 on decode
-//! (shortest heads, definite lengths, sorted and unique map keys, no trailing bytes, NFC text,
-//! simple values limited to false, true and null). This module adds what the profile states and
-//! `dcbor` 0.25.2 allows: no floating-point value, no tag outside [`LISTED_TAGS`], integers within
-//! [-2^63, 2^64 - 1], a nesting bound checked before the recursive decoder runs, and, on encode,
-//! NFC text and unique map keys, because `dcbor` normalizes text silently when it encodes and its
-//! map insertion silently replaces an equal key (Story 1.9, findings 1, 2 and 7).
+//! `minicbor` is a plain CBOR library: it accepts any head length, any map key order, duplicate
+//! keys, tags, floats and every simple value, and knows nothing of NFC. It reads the items and
+//! writes them; every rule of the canonical form is enforced here, and each has its own refusal
+//! ([`Rejection`], [`Deviation`]) and its own test:
 //!
-//! It was moved from `spikes/canonical-cbor/src/profile.rs` without a change of behaviour: the
-//! rejection messages are part of the E19 vector files, which `tests/canonical_vectors.rs`
-//! regenerates and compares byte for byte.
+//! - before anything is built, by the head walk of [`scan_heads`], without recursion: complete
+//!   items, definite lengths, no reserved head, no float, no tag outside [`LISTED_TAGS`], at most
+//!   [`MAX_DEPTH`] levels, one item and nothing after it, and the caller's item bound;
+//! - while the items are read: heads in the shortest form, UTF-8, NFC text, simple values limited
+//!   to false, true and null, map keys in bytewise order of their encodings and without a
+//!   duplicate;
+//! - on the value read, and on encode: integers within [-2^63, 2^64 - 1], NFC text, the nesting
+//!   bound; and map construction refuses a key equal to an earlier one (Story 1.9, finding 7);
+//! - last, on decode: the value encodes back to exactly the bytes it was read from.
+//!
+//! The value type ([`Cbor`]) has no float and no tag, so the encoder cannot meet one.
+//!
+//! It comes from `spikes/canonical-cbor/src/profile.rs`, which sits on `dcbor`, a library that
+//! enforces most of these rules itself. The format is the same to the byte: the encodings, the
+//! verdicts and the rejection messages are all in the E19 vector files, which
+//! `tests/canonical_vectors.rs` regenerates and compares byte for byte.
 
 use core::fmt;
 
-use dcbor::{CBOR, CBORCase, Map, Simple};
+use minicbor::{Decoder, Encoder};
 use unicode_normalization::is_nfc;
+
+use crate::value::{Cbor, Map};
 
 /// Most arrays, maps and tags an item may sit in, counting itself when it is one.
 ///
-/// `dcbor` decodes recursively without a bound, so a deeply nested frame would exhaust the stack;
-/// the bound is checked by [`scan_heads`] before `dcbor` sees the bytes.
+/// Items are read recursively, so a deeply nested frame would exhaust the stack; the bound is
+/// checked by [`scan_heads`], which does not recurse, before any item is read.
 pub const MAX_DEPTH: usize = 32;
 
 /// Tags a canonical value may carry. Empty (D130): no Vilicus type needs one.
 pub const LISTED_TAGS: &[u64] = &[];
+
+// Listing a tag needs a variant of `Cbor` to hold it; until then the decoder refuses every tag.
+const _: () = assert!(LISTED_TAGS.is_empty());
 
 /// Smallest integer the profile allows, -2^63.
 pub const INT_MIN: i128 = i64::MIN as i128;
@@ -48,17 +63,17 @@ pub enum Rejection {
     TooDeep,
     /// A tag outside [`LISTED_TAGS`].
     UnlistedTag(u64),
-    /// Refused by `dcbor` as not well-formed deterministic CBOR.
-    NotDeterministic(String),
+    /// Well-formed, but not the deterministic encoding of a value of the profile.
+    NotDeterministic(Deviation),
     /// A floating-point value.
     Float,
     /// A negative integer below -2^63, outside the dCBOR integer range.
     NegativeOutOfRange,
-    /// Text not in NFC, which `dcbor` would normalize silently on encode.
+    /// Text not in NFC in a value to encode, refused rather than normalized silently.
     NonNfcText,
-    /// A map key equal to an earlier one once canonicalized.
+    /// A map key equal to an earlier one, in a map under construction.
     DuplicateKey,
-    /// Accepted by `dcbor`, but its re-encoding differs from the input.
+    /// Read as a value whose encoding differs from the input.
     NotRoundTrip,
     /// More data items than the caller's bound ([`decode_with_max_items`]).
     TooManyItems(usize),
@@ -84,40 +99,180 @@ impl fmt::Display for Rejection {
 
 impl std::error::Error for Rejection {}
 
+impl From<Deviation> for Rejection {
+    fn from(deviation: Deviation) -> Self {
+        Self::NotDeterministic(deviation)
+    }
+}
+
+/// How a well-formed input departs from the deterministic encoding.
+///
+/// The messages are those of `dcbor` 0.25.2, under which the E19 vectors were written: `fuzz.json`
+/// carries them as the reason of each verdict, and the vector files do not change (D130).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deviation {
+    /// An integer, a length, a tag or a simple value whose head is longer than needed.
+    LongHead,
+    /// A simple value other than false, true and null.
+    InvalidSimple,
+    /// Text that is not UTF-8.
+    InvalidUtf8(core::str::Utf8Error),
+    /// Text not in NFC.
+    NonNfcText,
+    /// A map key equal to an earlier one of the same map.
+    DuplicateKey,
+    /// A map key that sorts before the one it follows.
+    MisorderedKey,
+}
+
+impl fmt::Display for Deviation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LongHead => f.write_str("a CBOR numeric value was encoded in non-canonical form"),
+            Self::InvalidSimple => f.write_str("an invalid CBOR simple value was encountered"),
+            // U+2011, the hyphen of the message the vectors carry.
+            Self::InvalidUtf8(error) => write!(f, "invalid UTF\u{2011}8 string: {error}"),
+            Self::NonNfcText => f.write_str(
+                "a CBOR string was not encoded in Unicode Canonical Normalization Form C",
+            ),
+            Self::DuplicateKey => f.write_str("the decoded CBOR map has a duplicate key"),
+            Self::MisorderedKey => {
+                f.write_str("the decoded CBOR map has keys that are not in canonical order")
+            }
+        }
+    }
+}
+
 /// Decodes canonical bytes, refusing anything outside the profile: the head walk of
-/// [`scan_heads`] first, then `dcbor`, then [`check_value`], then [`require_round_trip`].
+/// [`scan_heads`] first, then the items one by one, then [`check_value`], then
+/// [`require_round_trip`].
 ///
 /// The profile bounds nesting, not the number of items: bytes read from a socket go through
 /// [`decode_with_max_items`], with the bound of the socket kind ([`crate::frame`]).
-pub fn decode(bytes: &[u8]) -> Result<CBOR, Rejection> {
+pub fn decode(bytes: &[u8]) -> Result<Cbor, Rejection> {
     decode_with_max_items(bytes, usize::MAX)
 }
 
-/// [`decode`], also refusing in the head walk, before `dcbor` builds anything, an input of more
-/// than `max_items` data items. Every item counts once: the top-level item, each array element,
+/// [`decode`], also refusing in the head walk, before anything is built, an input of more than
+/// `max_items` data items. Every item counts once: the top-level item, each array element,
 /// each map key and each map value.
-pub fn decode_with_max_items(bytes: &[u8], max_items: usize) -> Result<CBOR, Rejection> {
+pub fn decode_with_max_items(bytes: &[u8], max_items: usize) -> Result<Cbor, Rejection> {
     scan_heads_with(bytes, LISTED_TAGS, max_items)?;
     decode_scanned(bytes)
 }
 
 /// The stages of [`decode`] after the head walk.
-fn decode_scanned(bytes: &[u8]) -> Result<CBOR, Rejection> {
-    let value = CBOR::try_from_data(bytes)
-        .map_err(|error| Rejection::NotDeterministic(error.to_string()))?;
+fn decode_scanned(bytes: &[u8]) -> Result<Cbor, Rejection> {
+    let value = read_item(&mut Decoder::new(bytes), 0)?;
     check_value(&value)?;
     require_round_trip(&value, bytes)?;
     Ok(value)
 }
 
-/// Refuses a decoded value whose re-encoding differs from the bytes it came from.
+/// Reads the item at the decoder's position, which `enclosing` containers hold. `minicbor` reads
+/// the bytes; the rules it does not know are checked around it. It runs after the head walk, and
+/// still takes nothing from it for granted: it stops at the nesting bound, refuses a float and a
+/// tag, and grows its vectors as items arrive, never from a declared length.
+fn read_item(decoder: &mut Decoder<'_>, enclosing: usize) -> Result<Cbor, Rejection> {
+    let head = read_head(decoder.input(), decoder.position())?;
+    if head.major == 7 && head.width >= 2 {
+        return Err(Rejection::Float);
+    }
+    require_shortest(&head)?;
+    match head.major {
+        0 => Ok(Cbor::Unsigned(decoder.u64().map_err(unreadable)?)),
+        1 => {
+            let number = i128::from(decoder.int().map_err(unreadable)?);
+            u64::try_from(-1 - number)
+                .map(Cbor::Negative)
+                .map_err(|_| Rejection::NegativeOutOfRange)
+        }
+        2 => Ok(Cbor::Bytes(decoder.bytes().map_err(unreadable)?.to_vec())),
+        3 => {
+            let content = usize::try_from(head.argument)
+                .ok()
+                .and_then(|length| head.next.checked_add(length))
+                .and_then(|end| decoder.input().get(head.next..end))
+                .ok_or(PAST_THE_INPUT)?;
+            let text = core::str::from_utf8(content).map_err(Deviation::InvalidUtf8)?;
+            if !is_nfc(text) {
+                return Err(Deviation::NonNfcText.into());
+            }
+            Ok(Cbor::from(decoder.str().map_err(unreadable)?))
+        }
+        4 => {
+            enter(enclosing)?;
+            let length = decoder.array().map_err(unreadable)?.ok_or(INDEFINITE)?;
+            let mut items = Vec::new();
+            for _ in 0..length {
+                items.push(read_item(decoder, enclosing + 1)?);
+            }
+            Ok(Cbor::Array(items))
+        }
+        5 => {
+            enter(enclosing)?;
+            let length = decoder.map().map_err(unreadable)?.ok_or(INDEFINITE)?;
+            let mut map = Map::new();
+            for _ in 0..length {
+                let key = read_item(decoder, enclosing + 1)?;
+                let value = read_item(decoder, enclosing + 1)?;
+                append_in_order(&mut map, key, value)?;
+            }
+            Ok(Cbor::Map(map))
+        }
+        6 => Err(Rejection::UnlistedTag(head.argument)),
+        _ => match head.argument {
+            20 | 21 => Ok(Cbor::Bool(decoder.bool().map_err(unreadable)?)),
+            22 => {
+                decoder.null().map_err(unreadable)?;
+                Ok(Cbor::Null)
+            }
+            _ => Err(Deviation::InvalidSimple.into()),
+        },
+    }
+}
+
+/// Refuses a head longer than its argument needs, which `minicbor` accepts.
+fn require_shortest(head: &Head) -> Result<(), Deviation> {
+    let shortest = match head.argument {
+        0..=23 => 0,
+        24..=0xff => 1,
+        0x100..=0xffff => 2,
+        0x1_0000..=0xffff_ffff => 4,
+        _ => 8,
+    };
+    if head.width == shortest {
+        Ok(())
+    } else {
+        Err(Deviation::LongHead)
+    }
+}
+
+/// Adds an entry read from the input, whose key must sort after every earlier one.
+fn append_in_order(map: &mut Map, key: Cbor, value: Cbor) -> Result<(), Deviation> {
+    if map.contains_key(&key) {
+        return Err(Deviation::DuplicateKey);
+    }
+    if map.last_key().is_some_and(|last| *last > key) {
+        return Err(Deviation::MisorderedKey);
+    }
+    map.insert_new(key, value);
+    Ok(())
+}
+
+/// An item `minicbor` refuses although the checks before it passed: no input is known to reach
+/// this, and it fails closed.
+fn unreadable(_: minicbor::decode::Error) -> Rejection {
+    Rejection::Malformed("an item the CBOR decoder refuses")
+}
+
+/// Refuses a decoded value whose encoding differs from the bytes it came from.
 ///
-/// This makes canonicality hold whatever gap `dcbor` has: it accepts integral floats outside the
-/// `i32` (single) or `i64` (double) range, and silently reduces such doubles to integers, so two
-/// byte strings decode to one value. Floats are refused earlier by [`scan_heads`]; the comparison
-/// is the backstop for anything similar.
-pub fn require_round_trip(value: &CBOR, bytes: &[u8]) -> Result<(), Rejection> {
-    if value.to_cbor_data() == bytes {
+/// This is the backstop that makes canonicality hold whatever gap the rules above or `minicbor`
+/// have: two byte strings never decode to one value.
+pub fn require_round_trip(value: &Cbor, bytes: &[u8]) -> Result<(), Rejection> {
+    // The capacity is what the input holds, so a large message is not copied into a larger buffer.
+    if write(value, bytes.len())? == bytes {
         Ok(())
     } else {
         Err(Rejection::NotRoundTrip)
@@ -125,68 +280,99 @@ pub fn require_round_trip(value: &CBOR, bytes: &[u8]) -> Result<(), Rejection> {
 }
 
 /// Encodes a value the Core built, refusing it if the profile does not allow it.
-pub fn encode(value: &CBOR) -> Result<Vec<u8>, Rejection> {
+pub fn encode(value: &Cbor) -> Result<Vec<u8>, Rejection> {
     check_value(value)?;
-    Ok(value.to_cbor_data())
+    write(value, 0)
 }
 
-/// Inserts into a map under construction, refusing a key equal to an earlier one once
-/// canonicalized; `dcbor`'s own `insert` silently replaces the earlier entry.
-pub fn insert_unique(map: &mut Map, key: CBOR, value: CBOR) -> Result<(), Rejection> {
-    let before = map.len();
-    map.insert(key, value);
-    if map.len() == before {
-        Err(Rejection::DuplicateKey)
-    } else {
+fn write(value: &Cbor, capacity: usize) -> Result<Vec<u8>, Rejection> {
+    let mut encoder = Encoder::new(Vec::with_capacity(capacity));
+    write_item(&mut encoder, value)?;
+    Ok(encoder.into_writer())
+}
+
+/// Writes a checked value. `minicbor` writes every head in its shortest form and only definite
+/// lengths through these calls; a [`Map`] holds its entries in canonical order.
+fn write_item(encoder: &mut Encoder<Vec<u8>>, value: &Cbor) -> Result<(), Rejection> {
+    match value {
+        Cbor::Unsigned(number) => encoder.u64(*number),
+        Cbor::Negative(magnitude) => {
+            let magnitude = i64::try_from(*magnitude).map_err(|_| Rejection::NegativeOutOfRange)?;
+            encoder.i64(-1 - magnitude)
+        }
+        Cbor::Bytes(bytes) => encoder.bytes(bytes),
+        Cbor::Text(text) => encoder.str(text),
+        Cbor::Array(items) => {
+            encoder.array(items.len() as u64).map_err(unwritable)?;
+            return items.iter().try_for_each(|item| write_item(encoder, item));
+        }
+        Cbor::Map(map) => {
+            encoder.map(map.len() as u64).map_err(unwritable)?;
+            return map.iter().try_for_each(|(key, item)| {
+                write_item(encoder, key)?;
+                write_item(encoder, item)
+            });
+        }
+        Cbor::Bool(value) => encoder.bool(*value),
+        Cbor::Null => encoder.null(),
+    }
+    .map(|_| ())
+    .map_err(unwritable)
+}
+
+/// Writing to a vector cannot fail; `minicbor`'s error type does not say so.
+fn unwritable(_: minicbor::encode::Error<core::convert::Infallible>) -> Rejection {
+    Rejection::Malformed("a value the CBOR encoder refuses")
+}
+
+/// Inserts into a map under construction, refusing a key the profile does not allow and a key
+/// equal to an earlier one. Keys that differ only before normalization never collapse: the one
+/// not in NFC is refused.
+pub fn insert_unique(map: &mut Map, key: Cbor, value: Cbor) -> Result<(), Rejection> {
+    check_value(&key)?;
+    if map.insert_new(key, value) {
         Ok(())
+    } else {
+        Err(Rejection::DuplicateKey)
     }
 }
 
-/// Checks the profile rules on a value: no float, no unlisted tag, the integer range, NFC text
-/// and the nesting bound.
-pub fn check_value(value: &CBOR) -> Result<(), Rejection> {
-    check_value_at(value, 0, LISTED_TAGS)
+/// Checks the profile rules the type of a value does not carry: the integer range, NFC text and
+/// the nesting bound.
+pub fn check_value(value: &Cbor) -> Result<(), Rejection> {
+    check_value_at(value, 0)
 }
 
-fn check_value_at(value: &CBOR, enclosing: usize, listed: &[u64]) -> Result<(), Rejection> {
-    match value.as_case() {
-        CBORCase::Unsigned(_) | CBORCase::ByteString(_) => Ok(()),
-        CBORCase::Text(text) => {
+fn check_value_at(value: &Cbor, enclosing: usize) -> Result<(), Rejection> {
+    match value {
+        Cbor::Unsigned(_) | Cbor::Bytes(_) | Cbor::Bool(_) | Cbor::Null => Ok(()),
+        Cbor::Text(text) => {
             if is_nfc(text) {
                 Ok(())
             } else {
                 Err(Rejection::NonNfcText)
             }
         }
-        CBORCase::Negative(magnitude) => {
+        Cbor::Negative(magnitude) => {
             if *magnitude > i64::MAX.unsigned_abs() {
                 Err(Rejection::NegativeOutOfRange)
             } else {
                 Ok(())
             }
         }
-        CBORCase::Array(items) => {
+        Cbor::Array(items) => {
             enter(enclosing)?;
             items
                 .iter()
-                .try_for_each(|item| check_value_at(item, enclosing + 1, listed))
+                .try_for_each(|item| check_value_at(item, enclosing + 1))
         }
-        CBORCase::Map(map) => {
+        Cbor::Map(map) => {
             enter(enclosing)?;
             map.iter().try_for_each(|(key, item)| {
-                check_value_at(key, enclosing + 1, listed)?;
-                check_value_at(item, enclosing + 1, listed)
+                check_value_at(key, enclosing + 1)?;
+                check_value_at(item, enclosing + 1)
             })
         }
-        CBORCase::Tagged(tag, item) => {
-            if !listed.contains(&tag.value()) {
-                return Err(Rejection::UnlistedTag(tag.value()));
-            }
-            enter(enclosing)?;
-            check_value_at(item, enclosing + 1, listed)
-        }
-        CBORCase::Simple(Simple::Float(_)) => Err(Rejection::Float),
-        CBORCase::Simple(_) => Ok(()),
     }
 }
 
@@ -230,7 +416,7 @@ fn scan_heads_with(bytes: &[u8], listed: &[u64], max_items: usize) -> Result<(),
                     .ok()
                     .and_then(|length| pos.checked_add(length))
                     .filter(|end| *end <= bytes.len())
-                    .ok_or(Rejection::Malformed("string runs past the input"))?;
+                    .ok_or(PAST_THE_INPUT)?;
             }
             4..=6 => {
                 if head.major == 6 && !listed.contains(&head.argument) {
@@ -258,6 +444,9 @@ fn scan_heads_with(bytes: &[u8], listed: &[u64], max_items: usize) -> Result<(),
     Ok(())
 }
 
+const PAST_THE_INPUT: Rejection = Rejection::Malformed("string runs past the input");
+const INDEFINITE: Rejection = Rejection::Malformed("indefinite length or break");
+
 struct Head {
     major: u8,
     width: usize,
@@ -277,7 +466,7 @@ fn read_head(bytes: &[u8], pos: usize) -> Result<Head, Rejection> {
         25 => 2,
         26 => 4,
         27 => 8,
-        31 => return Err(Rejection::Malformed("indefinite length or break")),
+        31 => return Err(INDEFINITE),
         _ => return Err(Rejection::Malformed("reserved additional information")),
     };
     let start = pos + 1;
@@ -331,11 +520,6 @@ mod tests {
             scan_heads_with(&over, &listed, usize::MAX),
             Err(Rejection::TooDeep)
         );
-        let mut value = CBOR::from(0u64);
-        for _ in 0..=MAX_DEPTH {
-            value = CBOR::to_tagged_value(1u64, value);
-        }
-        assert_eq!(check_value_at(&value, 0, &listed), Err(Rejection::TooDeep));
     }
 
     #[test]
@@ -357,16 +541,215 @@ mod tests {
         );
     }
 
-    /// The round-trip comparison as the last stage of decoding. Through [`decode`], no input is
-    /// known to reach it: the only gap of `dcbor` 0.25.2 it closes, integral floats reduced to
-    /// integers, is refused earlier by the head walk (every float is), and neither the committed
-    /// fuzz set nor the hand-written set has an input it refuses. So this runs the stages after
-    /// the head walk on such a float, whose only refusal there is the comparison.
+    fn deviation(bytes: &[u8]) -> Deviation {
+        match decode(bytes) {
+            Err(Rejection::NotDeterministic(deviation)) => deviation,
+            other => panic!("{bytes:02x?}: {other:?}"),
+        }
+    }
+
+    /// For each major type with an argument that is a number, and each argument at the end of a
+    /// head length, the shortest head is accepted and every longer one refused.
     #[test]
-    fn the_stages_after_the_head_walk_refuse_a_reduced_float_by_round_trip_alone() {
-        let double = [0xfb, 0x43, 0xe0, 0, 0, 0, 0, 0, 1];
-        assert_eq!(decode_scanned(&double), Err(Rejection::NotRoundTrip));
-        assert_eq!(decode(&double), Err(Rejection::Float));
+    fn integers_and_lengths_are_accepted_in_their_shortest_head_only() {
+        let ends = [(0u64, 0usize), (23, 0), (24, 1), (255, 1), (256, 2)];
+        let long_ends = [
+            (65_535u64, 2usize),
+            (65_536, 4),
+            (u64::from(u32::MAX), 4),
+            (1 << 32, 8),
+            (i64::MAX as u64, 8),
+        ];
+        let item = |major: u8, argument: u64, width: usize| {
+            let additional = match width {
+                0 => argument as u8,
+                1 => 24,
+                2 => 25,
+                4 => 26,
+                _ => 27,
+            };
+            let mut bytes = vec![(major << 5) | additional];
+            bytes.extend_from_slice(&argument.to_be_bytes()[8 - width..]);
+            match major {
+                2..=4 => bytes.extend(std::iter::repeat_n(0x00, argument as usize)),
+                5 => {
+                    for key in 0..argument {
+                        let key = encode(&Cbor::Unsigned(key)).expect("integer");
+                        bytes.extend(key);
+                        bytes.push(0x00);
+                    }
+                }
+                _ => {}
+            }
+            bytes
+        };
+        for major in 0..=5u8 {
+            let long = if major <= 1 { &long_ends[..] } else { &[] };
+            for (argument, shortest) in ends.iter().chain(long).copied() {
+                assert!(decode(&item(major, argument, shortest)).is_ok());
+                for width in [1usize, 2, 4, 8].into_iter().filter(|w| *w > shortest) {
+                    assert_eq!(
+                        deviation(&item(major, argument, width)),
+                        Deviation::LongHead,
+                        "major type {major}, {argument} in {width} bytes"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn indefinite_lengths_and_reserved_heads_are_refused() {
+        for bytes in [
+            &[0x5f, 0x41, 0x01, 0xff][..],
+            &[0x7f, 0x61, 0x61, 0xff],
+            &[0x9f, 0x01, 0xff],
+            &[0xbf, 0x00, 0x00, 0xff],
+            &[0xff],
+        ] {
+            assert_eq!(decode(bytes), Err(INDEFINITE), "{bytes:02x?}");
+            assert_eq!(decode_scanned(bytes), Err(INDEFINITE), "{bytes:02x?}");
+        }
+        for major in 0..=7u8 {
+            for additional in 28..=30u8 {
+                assert_eq!(
+                    decode(&[(major << 5) | additional]),
+                    Err(Rejection::Malformed("reserved additional information"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn map_keys_are_in_bytewise_order_of_their_encodings() {
+        // 24 is 0x18 0x18 and -1 is 0x20: 24 sorts first bytewise, -1 first by length.
+        assert!(decode(&[0xa2, 0x18, 0x18, 0x00, 0x20, 0x00]).is_ok());
+        let length_first = [0xa2, 0x20, 0x00, 0x18, 0x18, 0x00];
+        assert_eq!(deviation(&length_first), Deviation::MisorderedKey);
+        // "b" is shorter than "aa", so it sorts first.
+        assert!(decode(&[0xa2, 0x61, b'b', 0x00, 0x62, b'a', b'a', 0x00]).is_ok());
+        assert_eq!(
+            deviation(&[0xa2, 0x62, b'a', b'a', 0x00, 0x61, b'b', 0x00]),
+            Deviation::MisorderedKey
+        );
+        // In a nested map and in a map that is itself a key.
+        let nested = [&[0x81][..], &length_first].concat();
+        assert_eq!(deviation(&nested), Deviation::MisorderedKey);
+        let as_key = [&[0xa1][..], &length_first, &[0x00]].concat();
+        assert_eq!(deviation(&as_key), Deviation::MisorderedKey);
+    }
+
+    #[test]
+    fn map_keys_are_unique() {
+        assert_eq!(
+            deviation(&[0xa2, 0x00, 0x00, 0x00, 0x01]),
+            Deviation::DuplicateKey
+        );
+        // Equal to an earlier key that is not the last one: still a duplicate.
+        assert_eq!(
+            deviation(&[0xa3, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00]),
+            Deviation::DuplicateKey
+        );
+        // Equal keys with equal values are a duplicate too.
+        assert_eq!(
+            deviation(&[0xa2, 0x81, 0x00, 0x00, 0x81, 0x00, 0x00]),
+            Deviation::DuplicateKey
+        );
+    }
+
+    #[test]
+    fn text_is_utf8() {
+        for (content, valid_up_to) in [
+            (&b"\xc0\x80"[..], 0),
+            (b"\xed\xa0\x80", 0),
+            (b"\xf4\x90\x80\x80", 0),
+            (b"ab\xff", 2),
+            (b"a\xe2\x82", 1),
+        ] {
+            let bytes = [&[0x60 | content.len() as u8][..], content].concat();
+            match deviation(&bytes) {
+                Deviation::InvalidUtf8(error) => assert_eq!(error.valid_up_to(), valid_up_to),
+                other => panic!("{content:02x?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_false_true_and_null_are_simple_values() {
+        assert_eq!(decode(&[0xf4]), Ok(Cbor::Bool(false)));
+        assert_eq!(decode(&[0xf5]), Ok(Cbor::Bool(true)));
+        assert_eq!(decode(&[0xf6]), Ok(Cbor::Null));
+        for simple in (0..20u8).chain([23]) {
+            assert_eq!(deviation(&[0xe0 | simple]), Deviation::InvalidSimple);
+        }
+        for simple in 24..=255u8 {
+            assert_eq!(deviation(&[0xf8, simple]), Deviation::InvalidSimple);
+        }
+        for simple in 0..24u8 {
+            assert_eq!(deviation(&[0xf8, simple]), Deviation::LongHead);
+        }
+    }
+
+    #[test]
+    fn every_float_and_every_tag_is_refused_by_both_stages() {
+        // 1.5 as a half, 2^32 as a single, 2^63 + 2048 as a double (Story 1.9, finding 1), NaN.
+        for bytes in [
+            &[0xf9, 0x3e, 0x00][..],
+            &[0xfa, 0x4f, 0x80, 0, 0],
+            &[0xfb, 0x43, 0xe0, 0, 0, 0, 0, 0, 1],
+            &[0xf9, 0x7e, 0x00],
+        ] {
+            assert_eq!(scan_heads(bytes), Err(Rejection::Float));
+            assert_eq!(decode_scanned(bytes), Err(Rejection::Float));
+        }
+        for (bytes, tag) in [
+            (&[0xc0, 0x00][..], 0),
+            (&[0xd8, 0x18, 0x41, 0x00], 24),
+            (&[0xd9, 0xd9, 0xf7, 0x00], 55_799),
+        ] {
+            assert_eq!(scan_heads(bytes), Err(Rejection::UnlistedTag(tag)));
+            assert_eq!(decode_scanned(bytes), Err(Rejection::UnlistedTag(tag)));
+        }
+    }
+
+    /// The rules the head walk owns hold in the stages after it too, so a gap in one is not a gap
+    /// in the profile: truncated input, nesting, and, by the round-trip comparison alone, bytes
+    /// after the item.
+    #[test]
+    fn the_stages_after_the_head_walk_refuse_what_it_refuses() {
+        assert_eq!(
+            decode_scanned(&nested_arrays(MAX_DEPTH)).map(|_| ()),
+            Ok(())
+        );
+        // The reader itself stops there, before the check of the value it returns.
+        let read = |bytes: &[u8]| read_item(&mut Decoder::new(bytes), 0);
+        assert_eq!(read(&nested_arrays(MAX_DEPTH + 1)), Err(Rejection::TooDeep));
+        let mut maps = [0xa1u8, 0x00].repeat(MAX_DEPTH);
+        maps.push(0xa0);
+        assert_eq!(read(&maps), Err(Rejection::TooDeep));
+        for truncated in [
+            &[][..],
+            &[0x19, 0x01],
+            &[0x43, 0x01, 0x02],
+            &[0x63, 0x61, 0x61],
+            &[0x82, 0x01],
+            &[0xa1, 0x00],
+            // Lengths no input holds: refused without reserving anything for them.
+            &[0x5b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            &[0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            &[0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            &[0xbb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        ] {
+            assert!(
+                matches!(decode_scanned(truncated), Err(Rejection::Malformed(_))),
+                "{truncated:02x?}"
+            );
+            assert!(
+                matches!(decode(truncated), Err(Rejection::Malformed(_))),
+                "{truncated:02x?}"
+            );
+        }
+        assert_eq!(decode_scanned(&[0x00, 0x00]), Err(Rejection::NotRoundTrip));
     }
 
     #[test]
@@ -378,58 +761,65 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_comparison_refuses_a_reduced_float() {
-        let double = [0xfb, 0x43, 0xe0, 0, 0, 0, 0, 0, 1];
-        let reduced = CBOR::try_from_data(double).expect("dcbor accepts it");
+    fn round_trip_comparison_refuses_other_bytes_than_the_value_encodes_to() {
+        let value = Cbor::Unsigned(1);
+        assert_eq!(require_round_trip(&value, &[0x01]), Ok(()));
         assert_eq!(
-            require_round_trip(&reduced, &double),
+            require_round_trip(&value, &[0x18, 0x01]),
             Err(Rejection::NotRoundTrip)
-        );
-        assert_eq!(
-            require_round_trip(&reduced, &reduced.to_cbor_data()),
-            Ok(())
         );
     }
 
     #[test]
     fn encode_refuses_values_outside_the_profile() {
-        assert_eq!(encode(&CBOR::from(1.5f64)), Err(Rejection::Float));
-        assert_eq!(
-            encode(&CBOR::to_tagged_value(0u64, CBOR::from(0u64))),
-            Err(Rejection::UnlistedTag(0))
-        );
-        let mut deep = CBOR::from(Vec::<CBOR>::new());
+        let mut deep = Cbor::Array(vec![]);
         for _ in 0..MAX_DEPTH {
-            deep = CBOR::from(vec![deep]);
+            deep = Cbor::Array(vec![deep]);
+        }
+        assert_eq!(encode(&deep), Err(Rejection::TooDeep));
+        let mut deep = Cbor::Map(Map::new());
+        for _ in 0..MAX_DEPTH {
+            let mut map = Map::new();
+            insert_unique(&mut map, Cbor::Null, deep).expect("one key");
+            deep = Cbor::Map(map);
         }
         assert_eq!(encode(&deep), Err(Rejection::TooDeep));
         assert_eq!(
-            encode(&CBOR::from("cafe\u{301}")),
+            encode(&Cbor::from("cafe\u{301}")),
             Err(Rejection::NonNfcText)
         );
-        assert_eq!(
-            encode(&CBORCase::Negative(i64::MAX.unsigned_abs() + 1).into()),
-            Err(Rejection::NegativeOutOfRange)
-        );
+        let below = Cbor::Negative(i64::MAX.unsigned_abs() + 1);
+        assert_eq!(check_value(&below), Err(Rejection::NegativeOutOfRange));
+        assert_eq!(encode(&below), Err(Rejection::NegativeOutOfRange));
     }
 
-    /// AC6, third defect: `dcbor` keys a map by the encoded key, which it normalizes, so these
-    /// two keys would become one entry and what is signed would differ from what was built.
+    /// AC6, third defect: a library that normalizes keys silently would make these two one entry,
+    /// and what is signed would differ from what was built.
     #[test]
     fn keys_equal_after_nfc_do_not_collapse_silently() {
         let mut map = Map::new();
+        let composed = Cbor::from("caf\u{e9}");
         assert_eq!(
-            insert_unique(&mut map, CBOR::from("caf\u{e9}"), CBOR::from(1u64)),
+            insert_unique(&mut map, composed.clone(), Cbor::Unsigned(1)),
             Ok(())
         );
         assert_eq!(
-            insert_unique(&mut map, CBOR::from("cafe\u{301}"), CBOR::from(2u64)),
+            insert_unique(&mut map, Cbor::from("cafe\u{301}"), Cbor::Unsigned(2)),
+            Err(Rejection::NonNfcText)
+        );
+        assert_eq!(
+            insert_unique(&mut map, composed.clone(), Cbor::Unsigned(3)),
             Err(Rejection::DuplicateKey)
+        );
+        assert_eq!(
+            map.iter().collect::<Vec<_>>(),
+            [(&composed, &Cbor::Unsigned(1))]
         );
     }
 
-    /// AC6, second defect: raw `dcbor` overflows the stack on 10 000 nested arrays. The head walk
-    /// refuses them, and far deeper inputs, without recursion: this runs on a 64 KiB stack.
+    /// AC6, second defect: an unbounded recursive decoder overflows the stack on 10 000 nested
+    /// arrays. The head walk refuses them, and far deeper inputs, without recursion: this runs on
+    /// a 64 KiB stack.
     #[test]
     fn deep_input_is_refused_without_recursion() {
         let refused = std::thread::Builder::new()
@@ -438,9 +828,7 @@ mod tests {
                 let arrays = vec![0x81; 10_000];
                 let deepest = vec![0x81; 4 * 1024 * 1024];
                 let tags = [0xc0u8].repeat(4 * 1024 * 1024);
-                // `dcbor` values are reference-counted and stay on this thread; the verdicts leave.
-                let verdict = |bytes: &[u8]| decode(bytes).map(|_| ());
-                (verdict(&arrays), verdict(&deepest), verdict(&tags))
+                (decode(&arrays), decode(&deepest), decode(&tags))
             })
             .expect("thread")
             .join()
@@ -450,46 +838,40 @@ mod tests {
         assert_eq!(refused.2, Err(Rejection::UnlistedTag(0)));
     }
 
-    /// AC6, first defect: dCBOR requires an integral float in [-2^63, 2^64 - 1] to be encoded as an
-    /// integer. `dcbor` 0.25.2 accepts 2^32 as a single, kept as a float, and 2^63 + 2048 as a
-    /// double, silently reduced to the integer, so a second encoding of that integer exists.
     #[test]
-    fn dcbor_accepts_integral_floats_the_dcbor_rules_forbid() {
-        let single = [0xfa, 0x4f, 0x80, 0, 0];
-        assert!(CBOR::try_from_data(single).is_ok());
-        assert_eq!(decode(&single), Err(Rejection::Float));
-        let double = [0xfb, 0x43, 0xe0, 0, 0, 0, 0, 0, 1];
-        let reduced = CBOR::try_from_data(double).expect("dcbor accepts it");
-        assert_eq!(reduced.to_cbor_data(), [0x1b, 0x80, 0, 0, 0, 0, 0, 0x08, 0]);
-        assert_eq!(decode(&double), Err(Rejection::Float));
-    }
-
-    #[test]
-    fn float_and_large_negative_are_refused_when_dcbor_accepts_them() {
-        let half = [0xf9, 0x3e, 0x00];
-        assert!(CBOR::try_from_data(half).is_ok());
-        assert_eq!(decode(&half), Err(Rejection::Float));
-        let below = [0x3b, 0x80, 0, 0, 0, 0, 0, 0, 0];
-        assert!(CBOR::try_from_data(below).is_ok());
-        assert_eq!(decode(&below), Err(Rejection::NegativeOutOfRange));
+    fn integers_below_the_range_are_refused() {
+        for below in [
+            [0x3b, 0x80, 0, 0, 0, 0, 0, 0, 0],
+            [0x3b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        ] {
+            assert_eq!(decode(&below), Err(Rejection::NegativeOutOfRange));
+        }
         let lowest = [0x3b, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
-        assert!(decode(&lowest).is_ok());
+        assert_eq!(decode(&lowest), Ok(Cbor::Negative(i64::MAX.unsigned_abs())));
+        let highest = [0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+        assert_eq!(decode(&highest), Ok(Cbor::Unsigned(u64::MAX)));
     }
 
     /// AC6: non-NFC text is refused on encode, never normalized, and refused on decode.
     #[test]
     fn non_nfc_text_is_refused_never_normalized() {
-        let decomposed = CBOR::from("cafe\u{301}");
-        assert_eq!(encode(&decomposed), Err(Rejection::NonNfcText));
-        // What raw `dcbor` would have hashed: the composed form, a different text.
         assert_eq!(
-            decomposed.to_cbor_data(),
-            CBOR::from("caf\u{e9}").to_cbor_data()
+            encode(&Cbor::from("cafe\u{301}")),
+            Err(Rejection::NonNfcText)
         );
-        assert!(matches!(
-            decode(&[0x66, b'c', b'a', b'f', b'e', 0xcc, 0x81]),
-            Err(Rejection::NotDeterministic(_))
-        ));
+        assert_eq!(
+            deviation(&[0x66, b'c', b'a', b'f', b'e', 0xcc, 0x81]),
+            Deviation::NonNfcText
+        );
+        // As a map key, and inside a key.
+        assert_eq!(
+            deviation(&[0xa1, 0x63, b'e', 0xcc, 0x81, 0x00]),
+            Deviation::NonNfcText
+        );
+        assert_eq!(
+            deviation(&[0xa1, 0x81, 0x63, b'e', 0xcc, 0x81, 0x00]),
+            Deviation::NonNfcText
+        );
     }
 
     #[test]
@@ -501,7 +883,7 @@ mod tests {
             &[0x66, 0x61, 0xe1, 0xab, 0xa1, 0xcc, 0xb7][..],
             &[0x66, 0x61, 0xe1, 0xab, 0x95, 0xcc, 0xac][..],
         ] {
-            assert!(matches!(decode(bytes), Err(Rejection::NotDeterministic(_))));
+            assert_eq!(deviation(bytes), Deviation::NonNfcText);
         }
     }
 }

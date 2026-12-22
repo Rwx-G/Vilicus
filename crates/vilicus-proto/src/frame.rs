@@ -3,8 +3,8 @@
 //! A frame is a 4-byte big-endian length followed by one CBOR message. Each socket kind declares
 //! its maximum length and its maximum number of data items. A length above the maximum is refused
 //! from the four length bytes alone, before any byte of the message is read; the message buffer
-//! grows only as bytes arrive; and the item count is checked by the head walk before `dcbor`
-//! builds anything, since a decoded item costs far more memory than its encoded byte.
+//! grows only as bytes arrive; and the item count is checked by the head walk before
+//! anything is built, since a decoded item costs far more memory than its encoded byte.
 
 use core::fmt;
 use std::io::{self, Read, Write};
@@ -373,7 +373,7 @@ mod tests {
     }
 
     /// AC1: a control frame full of nested array heads is refused by the head walk, on a small
-    /// stack, before `dcbor` decodes anything.
+    /// stack, before any item is read.
     #[test]
     fn a_frame_nested_deeper_than_the_profile_is_refused_before_decoding() {
         let refused = std::thread::Builder::new()

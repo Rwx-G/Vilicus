@@ -12,8 +12,7 @@ use std::path::{Path, PathBuf};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
     Argon2idParams, BackupPublicKey, BackupRun, BackupSeal, BackupSecret, CheckedCost,
-    DerivationPermit, admit_derivation, derive_backup_private_key, derive_new_backup_public_key,
-    testing,
+    admit_derivation, derive_backup_private_key, derive_new_backup_public_key, testing,
 };
 use zeroize::Zeroize;
 
@@ -235,10 +234,6 @@ fn planted_secret(file: &File) -> Result<String> {
     Ok(text)
 }
 
-fn admitted(cost: &CheckedCost) -> Result<DerivationPermit<'static>> {
-    Ok(testing::block_on(admit_derivation(cost, testing::sleep))?)
-}
-
 /// The restore path. The default shape keeps the texts, the Argon2id blocks, the stretched secret and
 /// the key pair in heap memory until the drop, and opens the seal with no guard.
 pub fn restore_path_subject(file: &File, material_path: &Path, core: bool) -> Result<()> {
@@ -252,19 +247,21 @@ pub fn restore_path_subject(file: &File, material_path: &Path, core: bool) -> Re
             .asked_groups()
             .map(|group| text.split('-').nth(group - 1).unwrap_or(""));
         let confirmed = shown.confirm(typed).map_err(|refused| refused.error)?;
-        let permit = admitted(&cost)?;
+        let permit = testing::block_on(admit_derivation(&cost, testing::sleep))?;
         let public_key = measured("backup-public-key", || {
             derive_new_backup_public_key(permit, &cost, &confirmed)
         })?;
         drop(confirmed);
         let secret = BackupSecret::read(&text)?;
-        let permit = admitted(&cost)?;
+        let cost = public_key.derivation_cost();
+        let permit = testing::block_on(cost.admit_derivation(testing::sleep))?;
         let private_key = measured("backup-private-key", || {
             derive_backup_private_key(permit, &cost, &secret)
         })?;
         if !private_key.matches(&public_key) {
             return Err("the typed secret gives another key pair".into());
         }
+        let private_key = testing::backup_private_key_stating(private_key, stated_cost());
         let seal = BackupSeal::from_bytes(&stored)?;
         let opened = measured("backup-open", || {
             private_key.open_instance_key(&seal, run())

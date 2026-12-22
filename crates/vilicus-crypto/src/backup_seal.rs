@@ -54,9 +54,10 @@
 use vilicus_types::{Id, UtcMillis};
 use zeroize::Zeroize;
 
-use crate::argon2id::CheckedCost;
 use crate::aws_lc::{self, HMAC_SHA256_LEN};
-use crate::backup_key::{BackupPrivateKey, BackupPublicKey, COST_LEN, encode_cost, read_cost};
+use crate::backup_key::{
+    BackupCost, BackupPrivateKey, BackupPublicKey, COST_LEN, encode_cost, read_cost,
+};
 use crate::derive::{Label, info_parts};
 use crate::error::{CryptoError, WrapperError};
 use crate::hierarchy::sealed::{HoldsKey, token};
@@ -151,7 +152,7 @@ impl BackupItem {
 /// ciphertext, of that length; the tag (16).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupSeal {
-    cost: CheckedCost,
+    cost: BackupCost,
     item: BackupItem,
     run: BackupRun,
     id: Id,
@@ -164,9 +165,11 @@ pub struct BackupSeal {
 
 impl BackupSeal {
     /// The cost to derive the backup private key with
-    /// ([`derive_backup_private_key`](crate::derive_backup_private_key)), within the floor and the
-    /// ceiling of D128.
-    pub fn derivation_cost(&self) -> CheckedCost {
+    /// ([`derive_backup_private_key`](crate::derive_backup_private_key)), within the bounds of the
+    /// format version. Nothing vouches for it before the seal opens. The seals of one backup state one
+    /// cost, and a private key opens no seal that states another than its own, so a restore derives
+    /// once.
+    pub fn derivation_cost(&self) -> BackupCost {
         self.cost
     }
 
@@ -198,7 +201,7 @@ impl BackupSeal {
     }
 
     /// Reads a seal encoded by [`to_bytes`](Self::to_bytes). Another format version, an algorithm that
-    /// is not the suite's, a cost outside the floor and the ceiling of D128, an unknown item and any
+    /// is not the suite's, a cost outside the bounds of this version, an unknown item and any
     /// malformed field are refused.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, WrapperError> {
         let mut reader = Reader(bytes);
@@ -537,8 +540,9 @@ impl AuditKey {
 
 impl BackupPrivateKey {
     /// Opens `seal` as the instance key of the backup `run`, straight into a slot of the locked pool.
-    /// Another private key, item or backup, or an edited seal is [`CryptoError::Open`], which does not
-    /// tell them apart (review of `hpke`, U6), and the slot is wiped.
+    /// Another private key, item, backup or stated cost, or an edited seal is [`CryptoError::Open`],
+    /// which does not tell them apart (review of `hpke`, U6), and the slot is wiped. `run` comes from
+    /// the manifest, never from `seal`.
     pub fn open_instance_key(
         &self,
         seal: &BackupSeal,
@@ -623,7 +627,7 @@ impl BackupPrivateKey {
         run: BackupRun,
         in_out: &mut [u8],
     ) -> Result<(), CryptoError> {
-        if seal.run != run {
+        if seal.run != run || seal.cost != self.cost() {
             return Err(CryptoError::Open);
         }
         let info = seal.info()?;

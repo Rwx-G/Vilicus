@@ -404,8 +404,8 @@ pub enum WrapperError {
     /// The public key is not the canonical encoding of its X25519 value: a wrap to it would never
     /// open.
     NonCanonicalPublicKey,
-    /// The Argon2id cost stated beside the backup public key or in a backup seal is outside the floor
-    /// and the ceiling of D128, or one the `argon2` crate refuses.
+    /// The Argon2id cost stated beside the backup public key or in a backup seal is outside the
+    /// bounds of its format version, or one the `argon2` crate refuses.
     BackupKeyCost {
         /// m, in KiB.
         memory_kib: u32,
@@ -467,7 +467,7 @@ impl fmt::Display for WrapperError {
             } => write!(
                 formatter,
                 "the backup key's Argon2id cost m = {memory_kib} KiB, t = {passes}, p = {lanes} is \
-                 outside the floor and ceiling"
+                 outside the bounds of its format version"
             ),
             Self::UnknownBackupItem { kind, number } => {
                 write!(

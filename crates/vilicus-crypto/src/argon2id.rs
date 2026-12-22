@@ -120,7 +120,9 @@ impl CheckedCost {
         Self::accepted_by_the_crate(params)
     }
 
-    fn accepted_by_the_crate(params: Argon2idParams) -> Result<Self, CryptoError> {
+    /// `params` checked against the crate's bounds only, for a caller with bounds of its own: the
+    /// cost a backup states ([`BackupCost`](crate::BackupCost)).
+    pub(crate) fn accepted_by_the_crate(params: Argon2idParams) -> Result<Self, CryptoError> {
         Ok(Self {
             params,
             block_count: argon2_params(params)?.block_count(),

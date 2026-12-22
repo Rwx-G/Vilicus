@@ -200,8 +200,8 @@ pub use argon2id::{
     derive_passphrase_kek, derive_recovery_kek, passphrase_salt,
 };
 pub use backup_key::{
-    BACKUP_PUBLIC_KEY_LEN, BACKUP_PUBLIC_KEY_VERSION, BackupPrivateKey, BackupPublicKey,
-    derive_backup_private_key, derive_new_backup_public_key,
+    BACKUP_PUBLIC_KEY_LEN, BACKUP_PUBLIC_KEY_VERSION, BackupCost, BackupPrivateKey,
+    BackupPublicKey, derive_backup_private_key, derive_new_backup_public_key,
 };
 pub use backup_seal::{
     BACKUP_SEAL_VERSION, BackupItem, BackupRun, BackupSeal, BackupSealer, UnconfirmedAuditKey,

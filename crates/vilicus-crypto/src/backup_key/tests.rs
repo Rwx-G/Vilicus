@@ -1,8 +1,6 @@
 //! Story 4.8, AC1 to AC3: the derivation of the backup key pair, its known answer, what is stored of
 //! it, and the refusals.
 
-use vilicus_types::ARGON2ID_FLOOR_OPTIONS;
-
 use super::*;
 use crate::argon2id::admit_derivation;
 use crate::argon2id::test_runtime::{block_on, sleep};
@@ -33,15 +31,15 @@ pub(crate) fn small_cost() -> CheckedCost {
     chain(0).0
 }
 
-/// A stored cost, which no derivation of the tests runs.
+/// A stored cost, which no derivation of the tests runs: the least that format version 1 states,
+/// whatever D128's floor is by now.
 fn floor_cost() -> CheckedCost {
-    let (memory_kib, passes) = ARGON2ID_FLOOR_OPTIONS[1];
-    CheckedCost::new(Argon2idParams {
-        memory_kib,
-        passes,
+    CheckedCost::below_the_floor(Argon2idParams {
+        memory_kib: 65_536,
+        passes: 3,
         lanes: 4,
     })
-    .expect("the floor")
+    .expect("a cost")
 }
 
 fn admitted(cost: &CheckedCost) -> DerivationPermit<'static> {
@@ -50,7 +48,7 @@ fn admitted(cost: &CheckedCost) -> DerivationPermit<'static> {
 
 fn private_key(cost: &CheckedCost, text: &str) -> BackupPrivateKey {
     let secret = BackupSecret::read(text).expect("a backup secret");
-    derive_backup_private_key(admitted(cost), cost, &secret).expect("derived")
+    derive_backup_private_key(admitted(cost), &BackupCost(*cost), &secret).expect("derived")
 }
 
 fn bytes_of(key: &SymmetricKey) -> [u8; KEY_LEN] {
@@ -80,7 +78,10 @@ fn assert_known_answer(index: usize) {
     assert_eq!(bytes_of(&key).as_slice(), stretched);
     let pair = private_key(&cost, SECRET_TEXT);
     assert_eq!(pair.planted_public_key().key.as_slice(), public_key);
-    assert_eq!(pair.planted_public_key().derivation_cost(), cost);
+    assert_eq!(
+        pair.planted_public_key().derivation_cost().params(),
+        cost.params()
+    );
 }
 
 /// AC2: the chain from the secret's text to the public key, against the known answer computed outside
@@ -163,7 +164,7 @@ fn a_permit_of_another_cost_is_refused() {
     let typed = BackupSecret::read(&text).expect("typed");
     let refused = [
         derive_new_backup_public_key(admitted(&cost), &other, &new).err(),
-        derive_backup_private_key(admitted(&cost), &other, &typed).err(),
+        derive_backup_private_key(admitted(&cost), &BackupCost(other), &typed).err(),
     ];
     assert_eq!(refused, [const { Some(CryptoError::PermitMismatch) }; 2]);
 }
@@ -171,7 +172,7 @@ fn a_permit_of_another_cost_is_refused() {
 fn stored() -> (BackupPublicKey, Vec<u8>) {
     let key = BackupPublicKey {
         key: chain(0).2.try_into().expect("32 bytes"),
-        cost: floor_cost(),
+        cost: BackupCost(floor_cost()),
     };
     (key, key.to_bytes().to_vec())
 }
@@ -248,11 +249,73 @@ fn a_malformed_stored_public_key_is_refused() {
     assert!(BackupPublicKey::from_bytes(&longer).is_err());
 }
 
+/// The bounds of format version 1, in figures: a backup made at any of these costs stays readable in
+/// every later release, whatever the bounds for a new key pair become, so this test never changes.
+/// One step outside is refused.
+#[test]
+fn the_costs_format_version_1_states_are_frozen() {
+    let read = |memory_kib, passes, lanes| {
+        let params = Argon2idParams {
+            memory_kib,
+            passes,
+            lanes,
+        };
+        let bytes: Vec<u8> = [0x13, memory_kib, passes, lanes]
+            .iter()
+            .flat_map(|field: &u32| field.to_be_bytes())
+            .collect();
+        let read = read_cost(&mut Reader(&bytes)).map(|cost| cost.params());
+        let refused = WrapperError::BackupKeyCost {
+            memory_kib,
+            passes,
+            lanes,
+        };
+        assert!(read == Ok(params) || read == Err(refused));
+        read.is_ok()
+    };
+    for (memory_kib, passes, lanes) in [
+        (65_536, 3, 1),
+        (65_536, 3, 8),
+        (65_536, 64, 4),
+        (393_216, 3, 4),
+        (1_048_576, 3, 4),
+        (1_048_576, 4, 8),
+    ] {
+        assert!(read(memory_kib, passes, lanes));
+    }
+    for (memory_kib, passes, lanes) in [
+        (65_535, 3, 1),
+        (65_536, 2, 1),
+        (1_048_576, 2, 4),
+        (1_048_577, 3, 4),
+        (1_048_576, 5, 4),
+        (65_536, 65, 4),
+        (65_536, 3, 9),
+        (65_536, 3, 0),
+    ] {
+        assert!(!read(memory_kib, passes, lanes));
+    }
+}
+
+/// The current cost is one a new key pair may have; that of the known answer's first chain, below
+/// the floor, is not, which tells the Core to have the secret replaced.
+#[test]
+fn a_public_key_tells_whether_its_cost_is_still_accepted() {
+    let current = CheckedCost::new(Argon2idParams::PASSPHRASE_V1).expect("the current cost");
+    assert!(BackupCost(current).accepted_for_a_new_key());
+    assert!(!BackupCost(small_cost()).accepted_for_a_new_key());
+}
+
 /// The backup private key of 32 bytes of `fill`, whose cost is one a seal can state.
 pub(crate) fn private_key_of(fill: u8) -> BackupPrivateKey {
+    private_key_costing(fill, floor_cost())
+}
+
+/// The private key of [`private_key_of`], as if derived at `cost`.
+pub(crate) fn private_key_costing(fill: u8, cost: CheckedCost) -> BackupPrivateKey {
     key_memory();
     let mut slot = Slot::new().expect("slot");
     slot.with_key_mut(|key| *key = [fill; KEY_LEN])
         .expect("planted");
-    BackupPrivateKey::from_key(SymmetricKey::from_slot(slot), floor_cost()).expect("a key pair")
+    BackupPrivateKey::from_key(SymmetricKey::from_slot(slot), cost).expect("a key pair")
 }

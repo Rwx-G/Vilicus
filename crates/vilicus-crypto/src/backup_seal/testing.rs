@@ -39,6 +39,15 @@ pub fn backup_private_key_from_file(
     BackupPrivateKey::from_key(key_from_file(file, offset)?, cost).map_err(io::Error::other)
 }
 
+/// `private_key` as if it had been derived at `cost`, which it then opens the seals of: the harness
+/// derives at a cost below the floor, which no stored seal states.
+pub fn backup_private_key_stating(
+    private_key: BackupPrivateKey,
+    cost: CheckedCost,
+) -> BackupPrivateKey {
+    private_key.stating(cost)
+}
+
 /// The public key of `private_key`, which the product never takes from a private key.
 pub fn planted_backup_public_key(private_key: &BackupPrivateKey) -> BackupPublicKey {
     private_key.planted_public_key()

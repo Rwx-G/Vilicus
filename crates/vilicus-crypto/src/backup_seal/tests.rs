@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::Argon2idParams;
-use crate::backup_key::tests::private_key_of;
+use crate::argon2id::CheckedCost;
+use crate::backup_key::tests::{private_key_costing, private_key_of};
 use crate::hpke_profile::FixedSeed;
 use crate::memory::wiped;
 use crate::test_support::hex;
@@ -179,6 +180,26 @@ fn a_seal_opens_as_its_own_item_of_its_own_backup_only() {
                 }
             }
         }
+    }
+}
+
+/// A seal that states another cost than the one the private key was derived with does not open, even
+/// made so to the right key, as only a forger does: one derivation opens a whole backup.
+#[test]
+fn a_seal_of_another_cost_is_refused() {
+    let private_key = private_key_of(1);
+    let current = CheckedCost::new(Argon2idParams::PASSPHRASE_V1).expect("cost");
+    let same_key = private_key_costing(1, current);
+    assert_ne!(
+        same_key.planted_public_key(),
+        private_key.planted_public_key()
+    );
+    for seal in seals(&same_key.planted_public_key(), RUN) {
+        assert!(open_as(&same_key, &seal, RUN, seal.item()).is_ok());
+        assert_eq!(
+            open_as(&private_key, &seal, RUN, seal.item()),
+            Err(CryptoError::Open)
+        );
     }
 }
 

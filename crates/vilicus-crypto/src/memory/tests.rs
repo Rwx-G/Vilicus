@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::argon2id::test_runtime::{block_on, sleep};
 use crate::argon2id::{CheckedCost, admit_derivation, derive_into};
+use crate::backup_key::BackupCost;
 use crate::backup_key::tests::BACKUP_SECRET;
 use crate::derive::derive_key;
 use crate::memory::working_memory_wiped;
@@ -456,7 +457,8 @@ fn every_key_operation_is_within_the_scrub() {
     let typed = BackupSecret::read(BACKUP_SECRET).expect("read");
     let permit = admitted();
     canary::take_deepest();
-    let backup_key = derive_backup_private_key(permit, &cost, &typed).expect("backup key");
+    let backup_key =
+        derive_backup_private_key(permit, &BackupCost(cost), &typed).expect("backup key");
     let backup_key_pair = canary::take_deepest();
     let run = BackupRun {
         sequence_number: 1,

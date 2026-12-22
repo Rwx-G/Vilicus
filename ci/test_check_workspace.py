@@ -754,6 +754,12 @@ class UnvendoredOracleTest(WorkspaceTestCase):
         self.fields["independent"].append("elsewhere")
         self.assert_single(self.check(), "names elsewhere as independent and does not depend on it")
 
+    def test_the_hpke_oracle_alone_is_unvendored_and_names_every_hpke_rs_package(self) -> None:
+        self.assertEqual([name for name, table in CONFIG["oracle"].items() if "unvendored" in table], ["hpke"])
+        table = CONFIG["oracle"]["hpke"]
+        locked = {package["name"] for package in cw._locked_packages(cw.REPO_ROOT / table["path"] / "Cargo.lock")}
+        self.assertEqual({name for name in locked if name.startswith("hpke-rs")}, set(table["independent"]))
+
 
 class IsolatedTest(WorkspaceTestCase):
     """Story 2.7, AC5: an isolated crate (the fuzz targets) is a dependency of no crate, and

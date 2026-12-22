@@ -597,6 +597,14 @@ GATE_JOBS = {
             'python3 ci/check_audit_report.py spikes/hpke-review/audit-exceptions.toml "$RUNNER_TEMP/hpke-audit.json"',
         ),
     ),
+    "hpke-oracle": (
+        "Crypto - HPKE cross-test of the Core's wraps",
+        (
+            "bash oracles/hpke/run.sh",
+            'cargo audit --file oracles/hpke/Cargo.lock --json > "$RUNNER_TEMP/hpke-oracle-audit.json" || true',
+            'python3 ci/check_audit_report.py oracles/hpke/audit-exceptions.toml "$RUNNER_TEMP/hpke-oracle-audit.json"',
+        ),
+    ),
     "sqlcipher-regenerate": (
         "Supply chain - SQLCipher matches its tag",
         (

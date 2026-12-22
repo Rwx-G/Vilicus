@@ -1,0 +1,31 @@
+[package]
+name = "hpke-oracle"
+description = "Cross-tests of the Core's HPKE profile and household key wraps against hpke-rs (D61, Story 4.6)"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Outside the Vilicus workspace on purpose (D153, owner decision): an oracle is never a dependency of
+# a workspace crate and keeps its own lockfile. ci/check_workspace.py holds it to [oracle.hpke] of
+# ci/crate_graph.toml: the crates below vilicus-crypto are locked at the workspace's versions, and
+# hpke-rs and its tree, which the workspace neither locks nor vendors, are fetched from crates.io at
+# this lockfile's checksums.
+[workspace]
+
+[dependencies]
+# The profile and the wraps under test, through their `testing` API.
+vilicus-crypto = { path = "../../crates/vilicus-crypto", features = ["testing"] }
+vilicus-types = { path = "../../crates/vilicus-types" }
+# The independent implementation (owner approval, Story 1.2), with its two providers: RustCrypto, and
+# libcrux, whose X25519 and AES-GCM share no code with the dalek and RustCrypto crates below `hpke`
+# (spikes/hpke-review/REVIEW.md, F11).
+hpke-rs = { version = "=0.8.0", default-features = false, features = ["rustcrypto", "libcrux-no-sys-rng", "std"] }
+hpke-rs-crypto = { version = "=0.8.0", default-features = false }
+hpke-rs-rust-crypto = { version = "=0.8.0", default-features = false }
+hpke-rs-libcrux = { version = "=0.8.0", default-features = false }
+# Reads the RFC 9180 vector file as published, at the version the workspace pins.
+serde_json = "=1.0.154"
+
+[profile.release]
+panic = "unwind"

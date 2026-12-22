@@ -24,7 +24,7 @@ env:
 # without touching the others. No job waits for another: one run shows every failing gate, and
 # the fuzz job alone sets its length. Job names read `<group> - <what it proves>`; the decisions
 # behind a job are in the comment above it. Jobs that build on the runner install the toolchain
-# rust-toolchain.toml names; key-memory, argon2id and sqlcipher-regenerate run in a container of
+# rust-toolchain.toml names; key-memory, argon2id, hpke-oracle and sqlcipher-regenerate run in a container of
 # the pinned image instead. Cargo tools come from .github/actions/cargo-tool at the versions of
 # the spine's Stack table, which ci/test_check_supply_chain.py compares with the `with:` blocks
 # below.
@@ -276,6 +276,31 @@ jobs:
         run: |
           cargo audit --file spikes/hpke-review/Cargo.lock --json > "$RUNNER_TEMP/hpke-audit.json" || true
           python3 ci/check_audit_report.py spikes/hpke-review/audit-exceptions.toml "$RUNNER_TEMP/hpke-audit.json"
+
+  # Story 4.6 (D61, D153): the HPKE profile and the household key wraps vilicus-crypto ships, against
+  # hpke-rs with its RustCrypto and libcrux providers. It runs on every merge, unlike hpke-review,
+  # which replays the reviewed spike. The oracle's lockfile holds hpke-rs's tree, which the audit job
+  # does not see, so it has its own advisory gate.
+  hpke-oracle:
+    name: Crypto - HPKE cross-test of the Core's wraps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the HPKE oracle
+        run: bash oracles/hpke/run.sh
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: ./.github/actions/cargo-tool
+        with:
+          tool: cargo-audit
+          version: 0.22.2
+      - name: Advisories on the oracle lockfile
+        run: |
+          cargo audit --file oracles/hpke/Cargo.lock --json > "$RUNNER_TEMP/hpke-oracle-audit.json" || true
+          python3 ci/check_audit_report.py oracles/hpke/audit-exceptions.toml "$RUNNER_TEMP/hpke-oracle-audit.json"
 
   # D143: regenerates the vendored SQLCipher amalgamation from its official release tag and
   # compares it byte for byte with the committed files, which ci/check_sqlcipher_source.py only

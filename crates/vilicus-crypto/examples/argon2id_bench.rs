@@ -25,10 +25,10 @@ const PAIR_ROUNDS: usize = 15;
 fn unlock(cost: &CheckedCost, salt: &[u8; PASSPHRASE_SALT_LEN]) -> Duration {
     let started = Instant::now();
     let permit = block_on(admit_derivation(cost, sleep)).expect("admitted");
-    let kek = derive_passphrase_kek(&permit, cost, "a benchmark passphrase".chars(), salt)
+    let kek = derive_passphrase_kek(permit, cost, "a benchmark passphrase".chars(), salt)
         .expect("derived");
     let took = started.elapsed();
-    drop((kek, permit));
+    drop(kek);
     took
 }
 

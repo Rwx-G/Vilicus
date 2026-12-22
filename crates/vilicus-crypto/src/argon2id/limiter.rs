@@ -129,7 +129,7 @@ impl DerivationLimiter {
             limiter: self,
             ticket,
             cost: *cost,
-            timer: Some(Box::pin(sleep(self.wait))),
+            timer: Some(timer),
         }
     }
 
@@ -238,8 +238,9 @@ impl<T> Drop for Admission<'_, T> {
     }
 }
 
-/// The admission of one derivation of one cost: held while that derivation runs, on the thread of
-/// the blocking pool it runs on, and released when dropped, which may admit the next request.
+/// The admission of one derivation of one cost: moved into that derivation, which releases it when
+/// it returns, and released too when dropped unused; either may admit the next request. Neither
+/// `Clone` nor `Copy`, so one admission is one derivation.
 pub struct DerivationPermit<'l> {
     limiter: &'l DerivationLimiter,
     cost: CheckedCost,

@@ -3,14 +3,23 @@
 //! OpenSSL 3.5's `EVP_KDF-ARGON2`, on 10 000 random cases over p in {1, 2, 4, 8} and on the
 //! coverage list of U8; the derivations at the floor, at the version 1 cost and at the ceiling
 //! through the Core's own entry point and limiter; and a burst at the version 1 cost whose locked
-//! memory stays within the budget of D128. One `PASS` or `FAIL` line per check; the exit status is
-//! the number of failures, capped at 1.
+//! memory stays within the budget of D128; and, under a counting allocator, that the Core's NFC
+//! form of an accepted passphrase reaches no heap (review L1). One `PASS` or `FAIL` line per check;
+//! the exit status is the number of failures, capped at 1.
 //!
 //! Run by `run.sh`, in a container whose `RLIMIT_MEMLOCK` covers the working memory of D128,
 //! which a test runner's does not.
 
+mod counting;
+// The Core's own NFC form of a passphrase and its bound, compiled here from its source so that
+// this check measures the code the Core runs (review L1).
+#[path = "../../../crates/vilicus-core/src/unlock/nfc.rs"]
+mod nfc;
 mod openssl;
 mod reference;
+
+#[global_allocator]
+static ALLOCATOR: counting::Counting = counting::Counting;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
@@ -23,7 +32,7 @@ use vilicus_crypto::{Argon2idParams, CheckedCost, admit_derivation, derive_passp
 use vilicus_types::{
     ARGON2ID_CONCURRENCY_LIMIT, ARGON2ID_FLOOR_OPTIONS, ARGON2ID_MAX_LANES,
     ARGON2ID_MAX_MEMORY_KIB, ARGON2ID_MAX_WORK_KIB, ARGON2ID_MEMORY_BUDGET_KIB,
-    PASSPHRASE_SALT_LEN,
+    PASSPHRASE_MAX_COMBINING_RUN, PASSPHRASE_SALT_LEN,
 };
 
 /// The random cases of D129.
@@ -392,10 +401,9 @@ fn entry_point_costs() -> Result<String, String> {
         let started = Instant::now();
         let permit = block_on(admit_derivation(&checked, sleep))
             .map_err(|error| format!("{label}: {error}"))?;
-        let kek = derive_passphrase_kek(&permit, &checked, passphrase.chars(), &salt)
+        let kek = derive_passphrase_kek(permit, &checked, passphrase.chars(), &salt)
             .map_err(|error| format!("{label}: {error}"))?;
         timings.push(format!("{label} {} ms", started.elapsed().as_millis()));
-        drop(permit);
         let ours = testing::with_key(&kek, |bytes| *bytes).map_err(|error| format!("{error}"))?;
         let Argon2idParams {
             memory_kib,
@@ -479,9 +487,8 @@ fn burst() -> Result<String, String> {
                 start.wait();
                 let permit = block_on(admit_derivation(&current, sleep))
                     .map_err(|error| format!("{error}"))?;
-                let kek = derive_passphrase_kek(&permit, &current, passphrase.chars(), &salt)
+                let kek = derive_passphrase_kek(permit, &current, passphrase.chars(), &salt)
                     .map_err(|error| format!("{error}"))?;
-                drop(permit);
                 testing::with_key(&kek, |bytes| *bytes).map_err(|error| format!("{error}"))
             })
         })
@@ -553,10 +560,74 @@ fn main() -> std::process::ExitCode {
     report.check("coverage-cross-test", coverage_cases());
     report.check("entry-point-costs", entry_point_costs());
     report.check("burst-memory-bound", burst());
+    report.check("nfc-stays-on-the-stack", nfc_stays_on_the_stack());
     if report.failures == 0 {
         println!("all Argon2id oracle checks passed");
         std::process::ExitCode::SUCCESS
     } else {
         std::process::ExitCode::FAILURE
     }
+}
+
+/// The characters the NFC check builds its passphrases from: two starters, combining marks of
+/// several classes, one that decomposes into two marks, and characters whose decomposition is a
+/// starter and up to three marks, three Hangul jamo or three Kannada starters.
+const NFC_ALPHABET: [char; 12] = [
+    'a', 'b', '\u{301}', '\u{323}', '\u{345}', '\u{344}', '\u{1f82}', '\u{e9}', '\u{ac01}',
+    '\u{958}', '\u{f73}', '\u{ccb}',
+];
+/// The longest passphrase drawn from the alphabet, every one of them enumerated.
+const NFC_LENGTH: u32 = 6;
+
+/// Review L1, on the crate itself: every passphrase of the alphabet up to `NFC_LENGTH` characters
+/// that the Core accepts has its NFC form computed without one allocation, and that form is the
+/// crate's NFC form; one combining mark more than the Core accepts, before a starter, makes the
+/// crate allocate, so the bound is the crate's own and not a smaller one.
+fn nfc_stays_on_the_stack() -> Result<String, String> {
+    let size = NFC_ALPHABET.len();
+    let mut accepted = 0_u64;
+    let mut refused = 0_u64;
+    for length in 1..=NFC_LENGTH {
+        for index in 0..size.pow(length) {
+            let mut rest = index;
+            let text: String = (0..length)
+                .map(|_| {
+                    let character = NFC_ALPHABET[rest % size];
+                    rest /= size;
+                    character
+                })
+                .collect();
+            if !nfc::within_combining_bound(&text) {
+                refused += 1;
+                continue;
+            }
+            accepted += 1;
+            let mut ours = String::with_capacity(4 * nfc::MAX_DECOMPOSITION * text.len());
+            let allocations = counting::allocations_during(|| ours.extend(nfc::nfc(&text)));
+            if allocations != 0 {
+                return Err(format!(
+                    "{text:?}: accepted, {allocations} allocation(s) in NFC"
+                ));
+            }
+            if ours != text.nfc().collect::<String>() {
+                return Err(format!("{text:?}: another NFC form than the crate's"));
+            }
+        }
+    }
+    for mark in ['\u{301}', '\u{323}', '\u{345}'] {
+        let over: String = std::iter::once('a')
+            .chain(std::iter::repeat_n(mark, PASSPHRASE_MAX_COMBINING_RUN + 1))
+            .chain(std::iter::once('b'))
+            .collect();
+        let mut sink = String::with_capacity(64);
+        let allocations = counting::allocations_during(|| sink.extend(nfc::nfc(&over)));
+        if nfc::within_combining_bound(&over) || allocations == 0 {
+            return Err(format!(
+                "{over:?}: one mark over the bound is accepted or allocates nothing, so the bound is not the crate's"
+            ));
+        }
+    }
+    Ok(format!(
+        "{accepted} accepted passphrases of up to {NFC_LENGTH} characters, none allocating, {refused} refused; one mark more allocates"
+    ))
 }

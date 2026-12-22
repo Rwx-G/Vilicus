@@ -8,11 +8,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use unicode_normalization::UnicodeNormalization;
 use vilicus_crypto::testing::{self, block_on, sleep};
 use vilicus_crypto::{SymmetricKey, WrapperSetKey};
 use vilicus_types::{
     ARGON2ID_CONCURRENCY_LIMIT, ARGON2ID_FLOOR_OPTIONS, ARGON2ID_QUEUE_WAIT,
-    PASSPHRASE_ARGON2ID_LANES,
+    PASSPHRASE_ARGON2ID_LANES, PASSPHRASE_MAX_COMBINING_RUN,
 };
 
 use super::*;
@@ -51,8 +52,12 @@ fn created(seed: u8) -> (UtcMillis, Id) {
     (at, Id::new_v7(at, [seed; 10]).expect("id"))
 }
 
-fn passkey() -> FirstFactor {
-    FirstFactor::for_tests(FirstFactorKind::PasskeyLogin)
+/// A passkey login of `member`, spent by the one request it is presented with.
+fn passkey(member: Id) -> Option<FirstFactor> {
+    Some(FirstFactor::for_tests(
+        member,
+        FirstFactorKind::PasskeyLogin,
+    ))
 }
 
 /// `wrappers.db` in a new directory, holding `changes`, sealed under `set_key`.
@@ -96,11 +101,10 @@ fn no_first_factor_no_argon2id() {
     let now = Instant::now();
     let refused = prepare(&gate, member(1), None, "passphrase", &wrappers, now);
     assert!(matches!(refused, Err(UnlockRefused::NoFirstFactor)));
-    let factor = passkey();
     let later = prepare(
         &gate,
         member(1),
-        Some(&factor),
+        passkey(member(1)),
         "passphrase",
         &wrappers,
         now,
@@ -115,24 +119,78 @@ fn no_first_factor_no_argon2id() {
     ));
 }
 
-/// D128: one request in flight per member; another member is not held up, and the member's next
-/// request is admitted once the first ends.
+/// A host login of `member`.
+fn host(member: Id) -> Option<FirstFactor> {
+    Some(FirstFactor::for_tests(member, FirstFactorKind::HostCli))
+}
+
+/// D128: one request in flight per member, each with a first factor of its own; another member is
+/// not held up, and the member's next request is admitted once the first ends.
 #[test]
 fn one_request_in_flight_per_member() {
     let gate = UnlockGate::new();
-    let factor = FirstFactor::for_tests(FirstFactorKind::HostCli);
     let now = Instant::now();
-    let first = gate.begin(member(1), Some(&factor), now).expect("first");
+    let first = gate.begin(member(1), host(member(1)), now).expect("first");
     assert!(matches!(
-        gate.begin(member(1), Some(&factor), now),
+        gate.begin(member(1), host(member(1)), now),
         Err(UnlockRefused::InFlight)
     ));
     let other = gate
-        .begin(member(2), Some(&factor), now)
+        .begin(member(2), host(member(2)), now)
         .expect("another member");
     drop(first);
-    assert!(gate.begin(member(1), Some(&factor), now).is_ok());
+    assert!(gate.begin(member(1), host(member(1)), now).is_ok());
     drop(other);
+}
+
+/// Review M2: a first factor authenticates one member. Presented for another, it is refused before
+/// any wrapper is read and before any state of either member is made, so member A's login does not
+/// unlock member B, even when B has no request in flight.
+#[test]
+fn a_first_factor_of_another_member_is_refused() {
+    key_memory();
+    let hk = testing::household_key(1).expect("household key");
+    let set_key = hk.wrapper_set_key().expect("set key");
+    let wrappers = wrappers_with("other-member", &set_key, &[]);
+    let gate = UnlockGate::new();
+    let now = Instant::now();
+    assert!(matches!(
+        gate.begin(member(2), passkey(member(1)), now),
+        Err(UnlockRefused::FirstFactorOfAnotherMember)
+    ));
+    assert!(matches!(
+        prepare(
+            &gate,
+            member(2),
+            passkey(member(1)),
+            "passphrase",
+            &wrappers,
+            now
+        ),
+        Err(UnlockRefused::FirstFactorOfAnotherMember)
+    ));
+    assert_eq!(
+        gate.members_known(),
+        0,
+        "no member state for a refused request"
+    );
+    assert!(gate.begin(member(2), passkey(member(2)), now).is_ok());
+}
+
+/// Review L4: only a request with a first factor of its member makes a member's state, so an
+/// unauthenticated caller cannot grow the gate: requests without a factor, or with another
+/// member's, leave it empty whatever ids they name.
+#[test]
+fn only_an_authenticated_member_has_a_state() {
+    let gate = UnlockGate::new();
+    let now = Instant::now();
+    for last in 0..32 {
+        assert!(gate.begin(member(last), None, now).is_err());
+        assert!(gate.begin(member(last), passkey(member(99)), now).is_err());
+    }
+    assert_eq!(gate.members_known(), 0);
+    drop(gate.begin(member(1), passkey(member(1)), now));
+    assert_eq!(gate.members_known(), 1);
 }
 
 /// D128: after a failed passphrase the member's next attempt waits the base delay, doubled for
@@ -140,11 +198,12 @@ fn one_request_in_flight_per_member() {
 #[test]
 fn a_failed_passphrase_delays_the_next_attempt_exponentially() {
     let gate = UnlockGate::new();
-    let factor = passkey();
     let start = Instant::now();
     let mut now = start;
     for failures in 1..=4 {
-        let ticket = gate.begin(member(1), Some(&factor), now).expect("admitted");
+        let ticket = gate
+            .begin(member(1), passkey(member(1)), now)
+            .expect("admitted");
         ticket.record(false, now);
         drop(ticket);
         let delay = backoff_after(failures);
@@ -152,7 +211,7 @@ fn a_failed_passphrase_delays_the_next_attempt_exponentially() {
         assert!(matches!(
             gate.begin(
                 member(1),
-                Some(&factor),
+                passkey(member(1)),
                 now + delay - Duration::from_millis(1)
             ),
             Err(UnlockRefused::Backoff)
@@ -160,12 +219,12 @@ fn a_failed_passphrase_delays_the_next_attempt_exponentially() {
         now += delay;
     }
     let ticket = gate
-        .begin(member(1), Some(&factor), now)
+        .begin(member(1), passkey(member(1)), now)
         .expect("after the delay");
     ticket.record(true, now);
     drop(ticket);
     assert!(
-        gate.begin(member(1), Some(&factor), now).is_ok(),
+        gate.begin(member(1), passkey(member(1)), now).is_ok(),
         "a success clears the delay"
     );
     assert_eq!(backoff_after(u32::MAX), PASSPHRASE_BACKOFF_MAX);
@@ -203,7 +262,6 @@ fn unlock_refuses_a_bad_header_before_queuing() {
         passes: floor_passes,
         lanes,
     };
-    let factor = passkey();
     let gate = UnlockGate::new();
     for (index, (kdf, salt)) in [
         (Kdf::Argon2id(below), &[1_u8; 16][..]),
@@ -225,7 +283,7 @@ fn unlock_refuses_a_bad_header_before_queuing() {
         let refused = prepare(
             &gate,
             dek.member(),
-            Some(&factor),
+            passkey(dek.member()),
             "passphrase",
             &wrappers,
             started,
@@ -255,17 +313,29 @@ fn unlock_refuses_a_bad_header_before_queuing() {
         prepare(
             &gate,
             dek.member(),
-            Some(&factor),
+            passkey(dek.member()),
             &too_long,
             &wrappers,
             Instant::now()
         ),
         Err(UnlockRefused::PassphraseTooLong)
     ));
+    let stacked = format!("a{}b", "\u{323}".repeat(PASSPHRASE_MAX_COMBINING_RUN + 1));
+    assert!(matches!(
+        prepare(
+            &gate,
+            dek.member(),
+            passkey(dek.member()),
+            &stacked,
+            &wrappers,
+            Instant::now()
+        ),
+        Err(UnlockRefused::PassphraseCombiningRun)
+    ));
     let prepared = prepare(
         &gate,
         dek.member(),
-        Some(&factor),
+        passkey(dek.member()),
         "passphrase",
         &wrappers,
         Instant::now(),
@@ -305,8 +375,8 @@ fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
     let (at, id) = created(30);
     let permit =
         block_on(admit_derivation(&current_cost().expect("cost"), sleep)).expect("admitted");
-    let change = passphrase_wrapper_change(&permit, &dek, NFC, at, id).expect("change");
-    drop(permit);
+    let checked = CheckedPassphrase::new(NFC).expect("a passphrase");
+    let change = passphrase_wrapper_change(permit, &dek, checked, at, id).expect("change");
     let wrappers = wrappers_with("v1", &set_key, &[change]);
     let row = wrappers
         .own_dek_wrapper(dek.member(), KekKind::Passphrase)
@@ -319,22 +389,28 @@ fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
     assert_eq!(vilicus_crypto::ARGON2_VERSION, 0x13);
 
     let gate = UnlockGate::new();
-    let factor = passkey();
     let typed = nfd(NFC);
     assert_ne!(typed, NFC);
     let now = Instant::now();
-    let prepared =
-        prepare(&gate, dek.member(), Some(&factor), &typed, &wrappers, now).expect("prepared");
+    let prepared = prepare(
+        &gate,
+        dek.member(),
+        passkey(dek.member()),
+        &typed,
+        &wrappers,
+        now,
+    )
+    .expect("prepared");
     let permit = block_on(prepared.admission(sleep)).expect("admitted");
-    let unlocked = prepared.unlock(&permit, &typed, now).expect("unlocked");
+    let unlocked = prepared.unlock(permit, now).expect("unlocked");
     assert!(!unlocked.needs_rewrap());
     assert_eq!(dek_bytes(unlocked.dek()), dek_bytes(&dek));
-    drop((unlocked, permit));
+    drop(unlocked);
 
     let prepared = prepare(
         &gate,
         dek.member(),
-        Some(&factor),
+        passkey(dek.member()),
         "another passphrase",
         &wrappers,
         now,
@@ -342,12 +418,18 @@ fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
     .expect("prepared");
     let permit = block_on(prepared.admission(sleep)).expect("admitted");
     assert!(matches!(
-        prepared.unlock(&permit, "another passphrase", now),
+        prepared.unlock(permit, now),
         Err(UnlockRefused::WrongPassphrase)
     ));
-    drop(permit);
     assert!(matches!(
-        prepare(&gate, dek.member(), Some(&factor), NFC, &wrappers, now),
+        prepare(
+            &gate,
+            dek.member(),
+            passkey(dek.member()),
+            NFC,
+            &wrappers,
+            now
+        ),
         Err(UnlockRefused::Backoff)
     ));
 }
@@ -371,8 +453,7 @@ fn a_wrapper_at_an_older_cost_is_rewritten_at_its_unlock() {
     .expect("the floor");
     let salt = passphrase_salt().expect("salt");
     let permit = block_on(admit_derivation(&older, sleep)).expect("admitted");
-    let kek = derive_passphrase_kek(&permit, &older, NFC.chars(), &salt).expect("kek");
-    drop(permit);
+    let kek = derive_passphrase_kek(permit, &older, NFC.chars(), &salt).expect("kek");
     let (at, id) = created(40);
     let change = Wrappers::dek_wrapper_change(
         &dek,
@@ -388,19 +469,24 @@ fn a_wrapper_at_an_older_cost_is_rewritten_at_its_unlock() {
     let mut wrappers = wrappers_with("older", &set_key, &[change]);
 
     let gate = UnlockGate::new();
-    let factor = passkey();
     let now = Instant::now();
-    let prepared =
-        prepare(&gate, dek.member(), Some(&factor), NFC, &wrappers, now).expect("prepared");
+    let prepared = prepare(
+        &gate,
+        dek.member(),
+        passkey(dek.member()),
+        NFC,
+        &wrappers,
+        now,
+    )
+    .expect("prepared");
     assert_eq!(prepared.cost(), older, "unlocked with its header's cost");
     let first = block_on(prepared.admission(sleep)).expect("first derivation");
-    let unlocked = prepared.unlock(&first, NFC, now).expect("unlocked");
-    drop(first);
+    let unlocked = prepared.unlock(first, now).expect("unlocked");
     assert!(unlocked.needs_rewrap());
     let second = block_on(admit_derivation(&current_cost().expect("cost"), sleep)).expect("second");
     let (at, id) = created(41);
-    let rewrap = unlocked.rewrap(&second, NFC, at, id).expect("rewrap");
-    drop((second, unlocked));
+    let rewrap = unlocked.rewrap(second, at, id).expect("rewrap");
+    drop(unlocked);
     wrappers
         .write(&set_key, &set_key, &[rewrap])
         .expect("rewritten");
@@ -412,12 +498,97 @@ fn a_wrapper_at_an_older_cost_is_rewritten_at_its_unlock() {
     let wrapper = Wrapper::from_bytes(&row.wrapper).expect("wrapper");
     assert_eq!(wrapper.kdf(), Kdf::Argon2id(Argon2idParams::PASSPHRASE_V1));
     assert_ne!(wrapper.kek_reference(), salt, "a new salt");
-    let prepared =
-        prepare(&gate, dek.member(), Some(&factor), NFC, &wrappers, now).expect("prepared");
+    let prepared = prepare(
+        &gate,
+        dek.member(),
+        passkey(dek.member()),
+        NFC,
+        &wrappers,
+        now,
+    )
+    .expect("prepared");
     let permit = block_on(prepared.admission(sleep)).expect("admitted");
     let again = prepared
-        .unlock(&permit, NFC, now)
+        .unlock(permit, now)
         .expect("opens at the current cost");
     assert!(!again.needs_rewrap());
     assert_eq!(dek_bytes(again.dek()), dek_bytes(&dek));
+}
+
+/// Combining marks of several classes, one that decomposes into two marks, and characters whose
+/// decomposition is a starter and up to three marks.
+const MARKS: [&str; 5] = ["\u{301}", "\u{323}", "\u{345}", "\u{302}", "\u{344}"];
+
+/// Review L1: a run of more than `PASSPHRASE_MAX_COMBINING_RUN` combining marks in the canonical
+/// decomposition is refused, whatever form the passphrase is typed in, and one at the bound is
+/// accepted; the verdict is the same for a passphrase, its NFC form and its NFD form, so a
+/// passphrase accepted when it was chosen is accepted however it is typed at unlock.
+#[test]
+fn a_passphrase_stacking_combining_marks_is_refused_in_every_form() {
+    for mark in MARKS {
+        let marks_in = |text: &str| {
+            text.nfd()
+                .filter(|c| unicode_normalization::char::canonical_combining_class(*c) != 0)
+                .count()
+        };
+        for run in 0..=PASSPHRASE_MAX_COMBINING_RUN + 2 {
+            let text = format!("a{}b", mark.repeat(run));
+            let expected = marks_in(&text) <= PASSPHRASE_MAX_COMBINING_RUN;
+            for (form, typed) in [
+                ("as written", text.clone()),
+                ("NFC", text.nfc().collect::<String>()),
+                ("NFD", text.nfd().collect::<String>()),
+            ] {
+                let verdict = CheckedPassphrase::new(&typed);
+                assert_eq!(verdict.is_ok(), expected, "{run} of {mark:?}, {form}");
+                if !expected {
+                    assert!(matches!(
+                        verdict,
+                        Err(UnlockRefused::PassphraseCombiningRun)
+                    ));
+                }
+            }
+        }
+    }
+    // One mark before a character that decomposes into a starter and three marks: one form of it
+    // fed whole to the crate would buffer five entries; both forms are judged on the decomposition.
+    let precomposed = "a\u{301}\u{1f82}";
+    let decomposed: String = precomposed.nfd().collect();
+    assert!(CheckedPassphrase::new(precomposed).is_ok());
+    assert!(CheckedPassphrase::new(&decomposed).is_ok());
+}
+
+/// Review L1: the NFC form computed on the stack is the crate's NFC form of the passphrase, for
+/// passphrases in every form and of every script the tests know.
+#[test]
+fn the_stack_nfc_form_is_the_nfc_form() {
+    let samples = [
+        "correct horse battery staple".to_string(),
+        "\u{e9}t\u{e9} \u{e0} No\u{eb}l".to_string(),
+        nfd("\u{e9}t\u{e9} \u{e0} No\u{eb}l, cr\u{e8}me br\u{fb}l\u{e9}e"),
+        "a\u{301}\u{1f82}x\u{ac01}\u{1100}\u{1161}\u{11a8}\u{fb2c}y\u{0f73}\u{0958}".to_string(),
+        "\u{1d160}\u{0cCB}\u{2126}\u{212b}q\u{323}\u{302}\u{301}".to_string(),
+    ];
+    for sample in samples {
+        assert!(CheckedPassphrase::new(&sample).is_ok(), "{sample:?}");
+        let ours: String = nfc::nfc(&sample).collect();
+        let crates: String = sample.nfc().collect();
+        assert_eq!(ours, crates, "{sample:?}");
+    }
+}
+
+/// Review L1: no character's canonical decomposition is longer than the stack buffer `nfc::nfc`
+/// decomposes into, and one is exactly that long, over every Unicode scalar value of the crate's
+/// tables.
+#[test]
+fn every_decomposition_fits_the_stack_buffer() {
+    let mut longest = 0;
+    for value in 0..=u32::from(char::MAX) {
+        if let Some(character) = char::from_u32(value) {
+            let mut len = 0;
+            unicode_normalization::char::decompose_canonical(character, |_| len += 1);
+            longest = longest.max(len);
+        }
+    }
+    assert_eq!(longest, nfc::MAX_DECOMPOSITION);
 }

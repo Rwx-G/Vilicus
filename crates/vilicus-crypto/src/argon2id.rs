@@ -168,22 +168,57 @@ pub fn passphrase_salt() -> Result<[u8; PASSPHRASE_SALT_LEN], CryptoError> {
 }
 
 /// Derives the passphrase KEK of `cost` and `salt` from `passphrase`, the characters of the
-/// member's passphrase in NFC, under `permit`, the limiter's admission of a derivation of that
+/// member's passphrase in NFC, under `permit`, the limiter's admission of one derivation of that
 /// cost, into a new key of the pool. Runs for as long as Argon2id does: on a thread of the blocking
 /// pool, never on an async worker (D128).
+///
+/// The permit is taken by value and released when the derivation returns, its working memory
+/// already wiped and unmapped: one admission is one derivation, so the limit and the memory budget
+/// count every derivation that runs. A permit cannot be lent to a second derivation; the first
+/// block compiles and the second, which differs by that second call alone, does not.
+///
+/// ```
+/// use vilicus_crypto::{CheckedCost, DerivationPermit, derive_passphrase_kek};
+///
+/// fn once(permit: DerivationPermit<'_>, cost: &CheckedCost, salt: &[u8; 16]) {
+///     let _kek = derive_passphrase_kek(permit, cost, "first".chars(), salt);
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vilicus_crypto::{CheckedCost, DerivationPermit, derive_passphrase_kek};
+///
+/// fn twice(permit: DerivationPermit<'_>, cost: &CheckedCost, salt: &[u8; 16]) {
+///     let _kek = derive_passphrase_kek(permit, cost, "first".chars(), salt);
+///     let _again = derive_passphrase_kek(permit, cost, "second".chars(), salt);
+/// }
+/// ```
+///
+/// Nor can it be copied for one:
+///
+/// ```compile_fail
+/// use vilicus_crypto::{CheckedCost, DerivationPermit, derive_passphrase_kek};
+///
+/// fn copied(permit: DerivationPermit<'_>, cost: &CheckedCost, salt: &[u8; 16]) {
+///     let _kek = derive_passphrase_kek(permit.clone(), cost, "first".chars(), salt);
+/// }
+/// ```
 ///
 /// Refused: a permit of another cost ([`CryptoError::PermitMismatch`]); an NFC form longer than the
 /// derivation's buffer ([`CryptoError::PassphraseTooLong`]); working memory `mlock` refuses
 /// ([`KeyMemoryError::WorkingMemoryLock`](crate::KeyMemoryError::WorkingMemoryLock)); a wiped
-/// pool, even one wiped while the derivation ran. The working memory is wiped whatever the outcome.
+/// pool, even one wiped while the derivation ran. The working memory is wiped and the permit
+/// released whatever the outcome.
 pub fn derive_passphrase_kek(
-    permit: &DerivationPermit<'_>,
+    permit: DerivationPermit<'_>,
     cost: &CheckedCost,
     passphrase: impl IntoIterator<Item = char>,
     salt: &[u8; PASSPHRASE_SALT_LEN],
 ) -> Result<SymmetricKey, CryptoError> {
     permit.check(cost)?;
-    derive_into(Slot::new()?, cost, passphrase, salt)
+    let kek = derive_into(Slot::new()?, cost, passphrase, salt);
+    drop(permit);
+    kek
 }
 
 /// Argon2id of `passphrase`, UTF-8 encoded, with `cost` and `salt`, into `kek`: the derivation of

@@ -5,19 +5,45 @@
 //!
 //! An unlock runs in four steps:
 //!
-//! 1. [`prepare`]: refused without a successful first factor
-//!    ([`UnlockRefused::NoFirstFactor`]), while the member has another request in flight or is in
-//!    their delay, for a passphrase longer than
-//!    [`PASSPHRASE_MAX_LEN`](vilicus_types::PASSPHRASE_MAX_LEN), and for a wrapper header whose
-//!    cost is outside the floor and the ceiling or whose salt is not 16 bytes. Nothing is
-//!    queued and no Argon2id runs before all of these pass.
+//! 1. [`prepare`]: refused without a successful first factor of this member
+//!    ([`UnlockRefused::NoFirstFactor`], [`UnlockRefused::FirstFactorOfAnotherMember`]), while the
+//!    member has another request in flight or is in their delay, for a passphrase
+//!    [`CheckedPassphrase`] refuses, and for a wrapper header whose cost is outside the floor and
+//!    the ceiling or whose salt is not 16 bytes. Nothing is queued and no Argon2id runs before all
+//!    of these pass.
 //! 2. [`Prepared::admission`], awaited on an async worker: the limiter's admission, or a retryable
 //!    refusal after `ARGON2ID_QUEUE_WAIT`; no thread waits in the queue.
-//! 3. [`Prepared::unlock`], on a thread of the blocking pool: the derivation over the passphrase
-//!    normalised to NFC, then the DEK opened. A wrong passphrase starts the member's delay.
+//! 3. [`Prepared::unlock`], on a thread of the blocking pool, spending the admission: the
+//!    derivation over the checked passphrase normalised to NFC, then the DEK opened. A wrong
+//!    passphrase starts the member's delay.
 //! 4. When the header's cost is not the current one, [`Unlocked::rewrap`] under a second
-//!    admission: the wrapper rewritten at the current cost, so that an unlock at an older cost
-//!    costs two derivations (D128).
+//!    admission: the wrapper rewritten at the current cost under the same passphrase, so that an
+//!    unlock at an older cost costs two derivations (D128).
+//!
+//! A first factor is spent by the request it is presented with, and an admission by the
+//! derivation it admits: neither is `Clone`, and each is taken by value. The first block below
+//! compiles; the second, which differs by a second use of the same factor, does not.
+//!
+//! ```
+//! use std::time::Instant;
+//! use vilicus_core::unlock::{FirstFactor, UnlockGate};
+//! use vilicus_types::Id;
+//!
+//! fn once(gate: &UnlockGate, factor: FirstFactor, member: Id) {
+//!     let _ticket = gate.begin(member, Some(factor), Instant::now());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use std::time::Instant;
+//! use vilicus_core::unlock::{FirstFactor, UnlockGate};
+//! use vilicus_types::Id;
+//!
+//! fn twice(gate: &UnlockGate, factor: FirstFactor, member: Id) {
+//!     let _ticket = gate.begin(member, Some(factor), Instant::now());
+//!     let _replayed = gate.begin(member, Some(factor), Instant::now());
+//! }
+//! ```
 //!
 //! Story 5.1 composes the steps on the Core's runtime; no first factor exists before the passkey
 //! login of story 7.6 and the host path of story 9.4, so no product path starts an unlock yet.
@@ -28,7 +54,6 @@ use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use unicode_normalization::UnicodeNormalization;
 use vilicus_crypto::{
     Admission, Argon2idParams, CheckedCost, CryptoError, DerivationPermit, Kdf, KekDerivation,
     MemberDek, Wrapper, admit_derivation, derive_passphrase_kek, passphrase_salt,
@@ -41,12 +66,16 @@ use vilicus_types::{
 
 use crate::keys::{KeyError, Wrappers};
 
+pub mod nfc;
 #[cfg(test)]
 mod tests;
 
 /// The first factor an unlock request carries, once it succeeded: a passkey login (story 7.6) or
-/// the host CLI path (story 9.4). Only those paths make one, so only tests make one before them.
+/// the host CLI path (story 9.4), for the member it authenticated. Only those paths make one, so
+/// only tests make one before them. Not `Clone`: [`UnlockGate::begin`] spends it, so one login
+/// starts one request.
 pub struct FirstFactor {
+    member: Id,
     kind: FirstFactorKind,
 }
 
@@ -61,15 +90,20 @@ pub enum FirstFactorKind {
 }
 
 impl FirstFactor {
+    /// The member this first factor authenticated.
+    pub fn member(&self) -> Id {
+        self.member
+    }
+
     /// How this first factor succeeded.
     pub fn kind(&self) -> FirstFactorKind {
         self.kind
     }
 
-    /// A first factor for the tests, which run before the paths that make one exist.
+    /// A first factor of `member` for the tests, which run before the paths that make one exist.
     #[cfg(any(test, feature = "testing"))]
-    pub fn for_tests(kind: FirstFactorKind) -> Self {
-        Self { kind }
+    pub fn for_tests(member: Id, kind: FirstFactorKind) -> Self {
+        Self { member, kind }
     }
 }
 
@@ -79,12 +113,17 @@ impl FirstFactor {
 pub enum UnlockRefused {
     /// The request carries no successful first factor (AD-9).
     NoFirstFactor,
+    /// The request's first factor authenticated another member than the one it unlocks.
+    FirstFactorOfAnotherMember,
     /// The member has another unlock in flight (D128).
     InFlight,
     /// The member's delay after a failed passphrase has not passed (D128).
     Backoff,
     /// The passphrase is longer than `PASSPHRASE_MAX_LEN` bytes.
     PassphraseTooLong,
+    /// The passphrase's canonical decomposition has a run of more than
+    /// `PASSPHRASE_MAX_COMBINING_RUN` combining marks.
+    PassphraseCombiningRun,
     /// The member has no passphrase wrapper.
     NoPassphraseWrapper,
     /// The passphrase wrapper is not derived by Argon2id, or its salt is not 16 bytes.
@@ -105,9 +144,15 @@ impl fmt::Display for UnlockRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoFirstFactor => formatter.write_str("no successful first factor"),
+            Self::FirstFactorOfAnotherMember => {
+                formatter.write_str("the first factor authenticated another member")
+            }
             Self::InFlight => formatter.write_str("another unlock of this member is in flight"),
             Self::Backoff => formatter.write_str("too soon after a failed passphrase"),
             Self::PassphraseTooLong => formatter.write_str("the passphrase is too long"),
+            Self::PassphraseCombiningRun => {
+                formatter.write_str("the passphrase stacks too many combining marks")
+            }
             Self::NoPassphraseWrapper => formatter.write_str("the member has no passphrase"),
             Self::NotAPassphraseWrapper => {
                 formatter.write_str("the passphrase wrapper is not an Argon2id wrapper")
@@ -134,6 +179,37 @@ impl From<CryptoError> for UnlockRefused {
             CryptoError::Argon2idBusy => Self::Busy,
             other => Self::Crypto(other),
         }
+    }
+}
+
+/// A passphrase the Core accepts to derive from, at enrollment, at a passphrase change and at
+/// unlock alike (`doc/qa/argon2-review.md`, U6; review L1): at most
+/// [`PASSPHRASE_MAX_LEN`] bytes as received, and no run of more than
+/// [`PASSPHRASE_MAX_COMBINING_RUN`](vilicus_types::PASSPHRASE_MAX_COMBINING_RUN) combining marks in
+/// its canonical decomposition, so that its NFC form is computed on the stack ([`nfc`]). It
+/// borrows the Core's buffer of what was received, which the Core wipes; it never copies it, and
+/// has no `Debug`.
+#[derive(Clone, Copy)]
+pub struct CheckedPassphrase<'p> {
+    text: &'p str,
+}
+
+impl<'p> CheckedPassphrase<'p> {
+    /// `text` checked: [`UnlockRefused::PassphraseTooLong`] or
+    /// [`UnlockRefused::PassphraseCombiningRun`] otherwise.
+    pub fn new(text: &'p str) -> Result<Self, UnlockRefused> {
+        if text.len() > PASSPHRASE_MAX_LEN {
+            return Err(UnlockRefused::PassphraseTooLong);
+        }
+        if !nfc::within_combining_bound(text) {
+            return Err(UnlockRefused::PassphraseCombiningRun);
+        }
+        Ok(Self { text })
+    }
+
+    /// The passphrase's characters in NFC, as the derivation takes them.
+    fn nfc(self) -> impl Iterator<Item = char> + 'p {
+        nfc::nfc(self.text)
     }
 }
 
@@ -164,19 +240,25 @@ impl UnlockGate {
         self.members.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Admits a request of `member` at `now`, carrying `first_factor`: refused without one, while
-    /// another of the member's requests is in flight, and before the member's delay has passed.
-    /// The ticket marks the request in flight until it is dropped.
+    /// Admits a request of `member` at `now`, spending `first_factor`: refused without one, with
+    /// one of another member, while another of the member's requests is in flight, and before the
+    /// member's delay has passed. The ticket marks the request in flight until it is dropped.
     pub fn begin(
         &self,
         member: Id,
-        first_factor: Option<&FirstFactor>,
+        first_factor: Option<FirstFactor>,
         now: Instant,
     ) -> Result<UnlockTicket<'_>, UnlockRefused> {
-        if first_factor.is_none() {
+        let Some(first_factor) = first_factor else {
             return Err(UnlockRefused::NoFirstFactor);
+        };
+        if first_factor.member != member {
+            return Err(UnlockRefused::FirstFactorOfAnotherMember);
         }
         let mut members = self.members();
+        // Reached only with a first factor of this member, so only an authenticated member makes
+        // an entry: at most one per member of the household. Entries stay for the life of the
+        // process, and the delay they hold is lost when the Core restarts (accepted, D156 draft).
         let state = members.entry(member).or_default();
         if state.in_flight {
             return Err(UnlockRefused::InFlight);
@@ -186,6 +268,12 @@ impl UnlockGate {
         }
         state.in_flight = true;
         Ok(UnlockTicket { gate: self, member })
+    }
+
+    /// How many members the gate keeps a state for.
+    #[cfg(test)]
+    fn members_known(&self) -> usize {
+        self.members().len()
     }
 }
 
@@ -231,10 +319,11 @@ impl Drop for UnlockTicket<'_> {
     }
 }
 
-/// An unlock that passed every check made before the queue: its ticket, the member's passphrase
-/// wrapper and the cost and salt its header states.
-pub struct Prepared<'g> {
+/// An unlock that passed every check made before the queue: its ticket, the checked passphrase,
+/// the member's passphrase wrapper and the cost and salt its header states.
+pub struct Prepared<'g, 'p> {
     ticket: UnlockTicket<'g>,
+    passphrase: CheckedPassphrase<'p>,
     row: DekWrapperRow,
     wrapper: Wrapper,
     cost: CheckedCost,
@@ -242,21 +331,20 @@ pub struct Prepared<'g> {
 }
 
 /// Step 1: checks a passphrase unlock of `member`, received at `now` with `first_factor`, before
-/// anything is queued: the first factor, the member's request in flight and delay, the
-/// passphrase's length, then the member's own passphrase wrapper in `wrappers` and its header,
-/// whose cost must be within the floor and the ceiling and whose salt must be 16 bytes.
-pub fn prepare<'g>(
+/// anything is queued: the first factor, the member's request in flight and delay, the passphrase
+/// ([`CheckedPassphrase`]), then the member's own passphrase wrapper in `wrappers` and its header,
+/// whose cost must be within the floor and the ceiling and whose salt must be 16 bytes. The
+/// unlock then derives from this passphrase and no other.
+pub fn prepare<'g, 'p>(
     gate: &'g UnlockGate,
     member: Id,
-    first_factor: Option<&FirstFactor>,
-    passphrase: &str,
+    first_factor: Option<FirstFactor>,
+    passphrase: &'p str,
     wrappers: &Wrappers,
     now: Instant,
-) -> Result<Prepared<'g>, UnlockRefused> {
+) -> Result<Prepared<'g, 'p>, UnlockRefused> {
     let ticket = gate.begin(member, first_factor, now)?;
-    if passphrase.len() > PASSPHRASE_MAX_LEN {
-        return Err(UnlockRefused::PassphraseTooLong);
-    }
+    let passphrase = CheckedPassphrase::new(passphrase)?;
     let row = wrappers
         .own_dek_wrapper(member, KekKind::Passphrase)?
         .ok_or(UnlockRefused::NoPassphraseWrapper)?;
@@ -271,6 +359,7 @@ pub fn prepare<'g>(
     let cost = CheckedCost::new(params).map_err(UnlockRefused::Cost)?;
     Ok(Prepared {
         ticket,
+        passphrase,
         row,
         wrapper,
         cost,
@@ -278,7 +367,7 @@ pub fn prepare<'g>(
     })
 }
 
-impl<'g> Prepared<'g> {
+impl<'g, 'p> Prepared<'g, 'p> {
     /// Step 2: the limiter's admission of this unlock's derivation, with `sleep`, the runtime's
     /// timer, for the wait bound.
     pub fn admission<T: Future<Output = ()>>(
@@ -293,17 +382,16 @@ impl<'g> Prepared<'g> {
         self.cost
     }
 
-    /// Step 3, on a thread of the blocking pool: the KEK derived from `passphrase`, normalised to
-    /// NFC, under `permit`, then the member's DEK opened with it. A passphrase that does not open
-    /// it is [`UnlockRefused::WrongPassphrase`] and starts or doubles the member's delay from
-    /// `now`; a success clears it.
+    /// Step 3, on a thread of the blocking pool: the KEK derived from the checked passphrase,
+    /// normalised to NFC, spending `permit`, then the member's DEK opened with it. A passphrase that
+    /// does not open it is [`UnlockRefused::WrongPassphrase`] and starts or doubles the member's
+    /// delay from `now`; a success clears it.
     pub fn unlock(
         self,
-        permit: &DerivationPermit<'_>,
-        passphrase: &str,
+        permit: DerivationPermit<'_>,
         now: Instant,
-    ) -> Result<Unlocked<'g>, UnlockRefused> {
-        let kek = derive_passphrase_kek(permit, &self.cost, passphrase.nfc(), &self.salt)?;
+    ) -> Result<Unlocked<'g, 'p>, UnlockRefused> {
+        let kek = derive_passphrase_kek(permit, &self.cost, self.passphrase.nfc(), &self.salt)?;
         let opened = MemberDek::unwrap(&self.wrapper, &kek, self.row.member, self.row.dek_version);
         drop(kek);
         match opened {
@@ -311,6 +399,7 @@ impl<'g> Prepared<'g> {
                 self.ticket.record(true, now);
                 Ok(Unlocked {
                     ticket: self.ticket,
+                    passphrase: self.passphrase,
                     dek,
                     outdated: self.cost.params() != Argon2idParams::PASSPHRASE_V1,
                 })
@@ -325,13 +414,14 @@ impl<'g> Prepared<'g> {
 }
 
 /// A member's DEK opened by their passphrase; the request stays in flight while this lives.
-pub struct Unlocked<'g> {
+pub struct Unlocked<'g, 'p> {
     ticket: UnlockTicket<'g>,
+    passphrase: CheckedPassphrase<'p>,
     dek: MemberDek,
     outdated: bool,
 }
 
-impl Unlocked<'_> {
+impl Unlocked<'_, '_> {
     /// The member's DEK.
     pub fn dek(&self) -> &MemberDek {
         &self.dek
@@ -353,18 +443,17 @@ impl Unlocked<'_> {
         self.ticket.member()
     }
 
-    /// Step 4, on a thread of the blocking pool, under `permit`, an admission of the current cost:
-    /// the change that rewrites the member's passphrase wrapper at the current cost under a new
-    /// salt, made at `created_at` with the id `wrapper_id`. The caller writes it into
-    /// `wrappers.db` with the household key's set key.
+    /// Step 4, on a thread of the blocking pool, spending `permit`, an admission of the current
+    /// cost: the change that rewrites the member's passphrase wrapper at the current cost under a
+    /// new salt and the passphrase that opened it, made at `created_at` with the id `wrapper_id`.
+    /// The caller writes it into `wrappers.db` with the household key's set key.
     pub fn rewrap(
         &self,
-        permit: &DerivationPermit<'_>,
-        passphrase: &str,
+        permit: DerivationPermit<'_>,
         created_at: UtcMillis,
         wrapper_id: Id,
     ) -> Result<WrapperChange, UnlockRefused> {
-        passphrase_wrapper_change(permit, &self.dek, passphrase, created_at, wrapper_id)
+        passphrase_wrapper_change(permit, &self.dek, self.passphrase, created_at, wrapper_id)
     }
 }
 
@@ -377,17 +466,16 @@ pub fn current_cost() -> Result<CheckedCost, CryptoError> {
 /// The change that writes `dek`'s passphrase wrapper at the current cost (AC5 of story 4.4):
 /// Argon2id version 0x13 with the constants of `vilicus-types`, a new 16-byte salt of the operating
 /// system's generator and a 32-byte KEK, over `passphrase` normalised to NFC and encoded as UTF-8,
-/// under `permit`, an admission of [`current_cost`]. The KEK is used for the wrap and dropped.
+/// spending `permit`, an admission of [`current_cost`]. The passphrase passed the same checks as at
+/// unlock, so a passphrase written here is one an unlock accepts. The KEK is used for the wrap and
+/// dropped.
 pub fn passphrase_wrapper_change(
-    permit: &DerivationPermit<'_>,
+    permit: DerivationPermit<'_>,
     dek: &MemberDek,
-    passphrase: &str,
+    passphrase: CheckedPassphrase<'_>,
     created_at: UtcMillis,
     wrapper_id: Id,
 ) -> Result<WrapperChange, UnlockRefused> {
-    if passphrase.len() > PASSPHRASE_MAX_LEN {
-        return Err(UnlockRefused::PassphraseTooLong);
-    }
     let cost = current_cost()?;
     let salt = passphrase_salt()?;
     let kek = derive_passphrase_kek(permit, &cost, passphrase.nfc(), &salt)?;

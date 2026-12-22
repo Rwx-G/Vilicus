@@ -472,13 +472,14 @@ fn a_derivation_needs_the_permit_of_its_cost() {
     let other = CheckedCost::below_the_floor(params(128, 1, 1)).expect("cost");
     let permit = block_on(limiter.admit(&admitted, sleep)).expect("admitted");
     working_memory_wiped::take();
-    let refused = derive_passphrase_kek(&permit, &other, "passphrase".chars(), &[7; 16]);
+    let refused = derive_passphrase_kek(permit, &other, "passphrase".chars(), &[7; 16]);
     assert!(matches!(refused, Err(CryptoError::PermitMismatch)));
     assert!(
         working_memory_wiped::take().is_empty(),
         "no working memory was taken"
     );
-    let kek = derive_passphrase_kek(&permit, &admitted, "passphrase".chars(), &[7; 16])
+    let permit = block_on(limiter.admit(&admitted, sleep)).expect("the refused one was released");
+    let kek = derive_passphrase_kek(permit, &admitted, "passphrase".chars(), &[7; 16])
         .expect("the permit's own cost");
     assert_eq!(
         kek_bytes(&kek),
@@ -590,4 +591,24 @@ fn the_crate_is_called_only_as_the_review_requires() {
         count("Algorithm::Argon2id"),
         "no Argon2i"
     );
+}
+
+/// Review M1: one admission is one derivation. Under a limit of one, the derivation consumes its
+/// permit and releases it when it returns, so the next request is admitted at once; a permit that
+/// survived its derivation would leave the next request waiting until its timer refused it. The
+/// doctests of `derive_passphrase_kek` show that the permit cannot be used twice or copied.
+#[test]
+fn a_derivation_spends_its_permit() {
+    key_memory();
+    let wait = std::time::Duration::from_millis(300);
+    let limiter = DerivationLimiter::new(1, 1 << 20, wait);
+    let cost = CheckedCost::below_the_floor(params(64, 1, 1)).expect("cost");
+    for round in 0..3 {
+        let started = std::time::Instant::now();
+        let permit = block_on(limiter.admit(&cost, sleep))
+            .unwrap_or_else(|error| panic!("round {round}: {error}"));
+        assert!(started.elapsed() < wait, "round {round} admitted at once");
+        derive_passphrase_kek(permit, &cost, "passphrase".chars(), &[7; 16]).expect("derived");
+    }
+    assert_eq!(limiter.peaks().0, 1, "never more than the one admitted");
 }

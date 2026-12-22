@@ -38,6 +38,14 @@ pub const PASSPHRASE_KEK_LEN: usize = 32;
 /// times as long (UAX #15, section 13), which the derivation's buffer holds.
 pub const PASSPHRASE_MAX_LEN: usize = 1024;
 
+/// The longest run of combining marks a passphrase's canonical decomposition may hold: a longer one
+/// is refused at enrollment, at a passphrase change and at unlock alike, before the limiter, so
+/// that its NFC form is computed without a heap copy (Story 4.4 review, L1). Three marks and the
+/// character after them fill the four inline entries of `unicode-normalization` 0.1.25's buffers,
+/// which `oracles/argon2id` measures on the crate itself. It never decreases: a stored passphrase
+/// may hold a run of this length.
+pub const PASSPHRASE_MAX_COMBINING_RUN: usize = 3;
+
 /// The two recommended options of RFC 9106 section 4, as (m in KiB, t): 2 GiB with one pass, and
 /// 64 MiB with three. A cost meets the floor when it is at least one of them in both memory and
 /// passes, a project rule (D128); lanes are not part of it.

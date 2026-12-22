@@ -83,6 +83,14 @@ wildcards = "deny"
 allow-wildcard-paths = true
 skip = [
     { crate = "syn@2.0.119", reason = "forced by zerocopy-derive@0.8.63: zerocopy 0.8.63, through half 2.7.1 and dcbor 0.25.2 (D130), derives with syn 2 on every platform, and windows-implement 0.60.2 and windows-interface 0.59.3 do too on Windows, through chrono 0.4.45; serde_derive 1.0.229 uses syn 3.0.9" },
+    # The tree of hpke 0.13.0, the version Story 1.2 reviewed (D120): its RustCrypto crates are one
+    # generation older than those argon2 0.6.0 (D129) brings. They go when hpke changes version.
+    { crate = "block-buffer@0.10.4", reason = "forced by digest@0.10.7: digest 0.10 of hpke 0.13.0 buffers with it; digest 0.11.3, through argon2 0.6.0, uses block-buffer 0.12.1" },
+    { crate = "cpufeatures@0.2.17", reason = "forced by aes@0.8.4: aes and the other primitive crates of hpke 0.13.0 detect CPU features with it; argon2 0.6.0 uses cpufeatures 0.3.1" },
+    { crate = "crypto-common@0.1.7", reason = "forced by digest@0.10.7: digest 0.10, aead and cipher of hpke 0.13.0 share its traits; digest 0.11.3, through argon2 0.6.0, uses crypto-common 0.2.2" },
+    { crate = "digest@0.10.7", reason = "forced by hpke@0.13.0: hpke, hmac 0.12.1 and sha2 0.10.9 hash through it; blake2 0.11.0, through argon2 0.6.0, uses digest 0.11.3" },
+    { crate = "getrandom@0.2.17", reason = "forced by rand_core@0.6.4: rand_core 0.6 takes the operating system's generator from it, a feature crypto-common 0.1.7 turns on; the rest of the tree uses getrandom 0.4.3" },
+    { crate = "rand_core@0.6.4", reason = "forced by x25519-dalek@2.0.1: x25519-dalek and crypto-common 0.1.7 take their generator trait from it; hpke 0.13.0 itself uses rand_core 0.9.5" },
 ]
 skip-tree = []
 

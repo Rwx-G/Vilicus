@@ -28,6 +28,11 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# Story 4.6: the same for X25519, the deepest frames of an HPKE operation, which unoptimized exceed
+# the scrub.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
 # Every crate inherits these lints except the crates where D140 allows unsafe code, listed once
 # under [unsafe_code] in ci/crate_graph.toml; ci/check_workspace.py fails when any other crate
 # stops inheriting them.
@@ -83,6 +88,19 @@ zeroize = "=1.9.1"
 # its blocks unwiped) nor `parallel` (rayon) is compiled; ci/primitive_sources.toml forbids the
 # other features. Any version change reopens that review.
 argon2 = { version = "=0.6.0", default-features = false, features = ["zeroize"] }
+# HPKE of the household key wraps (Story 4.6, AD-18, D61, D120): the internally reviewed version and
+# no other, under the usage rules of spikes/hpke-review/REVIEW.md. Any version change reopens that
+# review.
+hpke = { version = "=0.13.0", default-features = false, features = ["x25519", "alloc"] }
+# Usage rule U1 of that review (finding F1): hpke 0.13.0 builds these crates without `zeroize`, so
+# each line switches that feature on through Cargo's feature unification. They add no crate, each
+# being in hpke's tree at the version pinned here, and no code names them;
+# ci/primitive_sources.toml states the features that must be resolved.
+x25519-dalek = { version = "=2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+aes = { version = "=0.8.4", features = ["zeroize"] }
+aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "zeroize"] }
+ghash = { version = "=0.5.1", default-features = false, features = ["zeroize"] }
+polyval = { version = "=0.6.2", default-features = false, features = ["zeroize"] }
 # The statvfs call of vilicus-storage's maintenance path (Story 3.7, AD-23), at the version
 # Cargo.lock already holds, without its default `std` feature, which the call does not need.
 libc = { version = "=0.2.191", default-features = false }

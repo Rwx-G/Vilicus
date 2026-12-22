@@ -128,6 +128,7 @@ path = "oracles/argon2id"
 depends_on = ["crypto"]
 record = "cross-tests vilicus-crypto's Argon2id against the reference implementation and OpenSSL (D129)"
 
+
 # Packages that only the named workspace crates may declare as a dependency, each crate with its
 # reason: `linked` names those that may take the package as a normal or build dependency, `dev`
 # those that may take it as a dev-dependency. Any other declaration fails the check, whatever
@@ -151,6 +152,24 @@ vilicus-core = "decrypts the pages of a module file for the file inspection of i
 
 [restricted.hpke.linked]
 vilicus-crypto = "HPKE of the household key wraps and sealed inbox rows (AD-18, D120)"
+
+# Named by vilicus-crypto to switch on their `zeroize` feature in hpke's tree, and by no other crate
+# (usage rule U1 of spikes/hpke-review/REVIEW.md; [source.hpke.brought_features] of
+# ci/primitive_sources.toml).
+[restricted.x25519-dalek.linked]
+vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
+
+[restricted.aes.linked]
+vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
+
+[restricted.aes-gcm.linked]
+vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
+
+[restricted.ghash.linked]
+vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
+
+[restricted.polyval.linked]
+vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
 
 [restricted.argon2.linked]
 vilicus-crypto = "Argon2id KEKs, derived into a buffer the Core owns and wipes (AD-18, D128, D129)"

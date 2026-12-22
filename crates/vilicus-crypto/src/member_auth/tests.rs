@@ -82,7 +82,6 @@ fn public_keys() -> MemberPublicKeys {
 /// of D153 (label, 0x00, then each context part after its `u16` length).
 pub(crate) fn derivations() -> Vec<(Derivation, Role, [u8; KEY_LEN], &'static str)> {
     let enrollment_key = token().enrollment_key(member()).expect("enrollment key");
-    let confirmation_key = enrollment_key.confirmation_key().expect("K_conf");
     let key = |key: Result<SymmetricKey, CryptoError>| bytes_of(&key.expect("derived"));
     vec![
         (
@@ -110,15 +109,9 @@ pub(crate) fn derivations() -> Vec<(Derivation, Role, [u8; KEY_LEN], &'static st
             "56b282b7002ab95d06a9c5b3b5f010ede550a55b3094cb32ec2c36c72a98bcce",
         ),
         (
-            CONFIRMATION_KEY,
-            Role::ConfirmationKey,
-            bytes_of(&confirmation_key.key),
-            "5408fb8cc0c46bb5867de4fe690692d8937f74e5a36e7eb7dd59e799405c8c56",
-        ),
-        (
             HOUSEHOLD_KEY_DIGEST,
             Role::HouseholdKeyDigest,
-            key(household_key().digest()),
+            key(household_key().digest().map(|digest| digest.digest)),
             "5e092d5e55a4d77d07acc5a5cfee785003a196987f60820ee8b1cf311a96c935",
         ),
         (
@@ -149,7 +142,7 @@ fn each_derivation_matches_a_known_answer() {
     }
 }
 
-/// AC6: the four tags against known answers computed with Python as the derivations are, from the
+/// AC6: the tags against known answers computed with Python as the derivations are, from the
 /// layouts of the messages written out there.
 #[test]
 fn each_tag_matches_a_known_answer() {
@@ -169,16 +162,6 @@ fn each_tag_matches_a_known_answer() {
                 .to_bytes(),
             version.to_vec(),
             "5c8d58a129fe36ddabc91a86e41d4cafa5ea427c60e0829701770a452bf97ec8",
-        ),
-        (
-            enrollment_key
-                .confirmation_key()
-                .expect("K_conf")
-                .tag(&household_key)
-                .expect("tag")
-                .to_bytes(),
-            version.to_vec(),
-            "8dd5b08801ad4cfd183db063f349d768a022555b30316c5307fc0fd9f1ff3df6",
         ),
         (
             dek()
@@ -225,7 +208,7 @@ fn the_labels_and_the_layouts_are_the_documented_ones() {
     let labels = derivations()
         .into_iter()
         .map(|(derivation, ..)| derivation.label)
-        .chain([CONFIRMATION, COMMITMENT]);
+        .chain([COMMITMENT]);
     for label in labels {
         let quoted = [
             format!("\"{}\"", label.as_str()),
@@ -273,13 +256,13 @@ fn enrolled(household_key: &HouseholdKey, member: Id) -> Pending {
     let key_pairs = MemberKeyPairs::generate(member).expect("key pairs");
     let dek = MemberDek::generate(member, 1).expect("dek");
     let redeemed = prepared
-        .token
-        .redeem(&prepared.token_check, &key_pairs, &dek, created_at())
+        .pending
+        .redeem(prepared.token, &key_pairs, &dek)
         .expect("redeemed");
     Pending {
         key_pairs,
         dek,
-        enrollment_key: prepared.enrollment_key,
+        enrollment_key: prepared.pending.enrollment_key().clone(),
         redeemed,
     }
 }
@@ -299,14 +282,11 @@ impl Pending {
             )
             .expect("admitted")
     }
-
-    fn confirmation_key(&self) -> ConfirmationKey {
-        ConfirmationKey::unwrap(&self.redeemed.confirmation_key, &self.dek).expect("K_conf")
-    }
 }
 
 /// AC1, AC2, AC3, AC7: an honest enrollment, every stored value read back from its stored form,
-/// receives the household key, confirms it, and confirms it again by its commitment.
+/// receives the household key and confirms it, at the first unlock as at the next, by the commitment
+/// made at the enrollment, which is the one the household key itself gives.
 #[test]
 fn an_honest_member_receives_and_confirms_the_household_key() {
     let household_key = HouseholdKey::generate(VERSION).expect("household key");
@@ -318,8 +298,9 @@ fn an_honest_member_receives_and_confirms_the_household_key() {
     let admitted = pending.admitted(&household_key);
     let permanent_mac =
         PermanentMac::from_bytes(&admitted.permanent_mac.to_bytes()).expect("the stored MAC");
-    let tag =
-        ConfirmationTag::from_bytes(&admitted.confirmation_tag.to_bytes()).expect("the stored tag");
+    let commitment = HouseholdKeyCommitment::from_bytes(&pending.redeemed.commitment.to_bytes())
+        .expect("the stored commitment");
+    assert_eq!(commitment.household_key_version(), VERSION);
 
     let open = || {
         pending
@@ -328,22 +309,17 @@ fn an_honest_member_receives_and_confirms_the_household_key() {
             .open_household_key(&admitted.household_key, &permanent_mac)
             .expect("opens")
     };
-    let confirmed = open()
-        .confirm_first_receipt(&pending.confirmation_key(), &tag)
-        .expect("confirmed");
-    assert_eq!(bytes_of(&confirmed), bytes_of(&household_key));
-    assert_eq!(confirmed.version(), VERSION);
-
-    let commitment = pending
-        .dek
-        .commit_household_key(&confirmed)
-        .expect("commitment");
-    let commitment =
-        HouseholdKeyCommitment::from_bytes(&commitment.to_bytes()).expect("the stored commitment");
-    let later = open()
-        .confirm_commitment(&pending.dek, &commitment)
-        .expect("confirmed");
-    assert_eq!(bytes_of(&later), bytes_of(&household_key));
+    for _ in ["the first unlock", "a later one"] {
+        let confirmed = open()
+            .confirm_commitment(&pending.dek, &commitment)
+            .expect("confirmed");
+        assert_eq!(bytes_of(&confirmed), bytes_of(&household_key));
+        assert_eq!(confirmed.version(), VERSION);
+        assert_eq!(
+            pending.dek.commit_household_key(&confirmed),
+            Ok(commitment.clone())
+        );
+    }
 }
 
 /// AC5: the first member's values are made with the household key, in one call, and no token.
@@ -390,18 +366,13 @@ fn a_wrong_or_foreign_token_is_refused() {
     );
     for token in [wrong, another.token] {
         assert_eq!(
-            token
-                .redeem(&mine.token_check, &key_pairs, &dek, created_at())
-                .err(),
+            mine.pending.redeem(token, &key_pairs, &dek).err(),
             Some(CryptoError::TokenRefused)
         );
     }
-    assert_eq!(
-        mine.token
-            .redeem(&another.token_check, &key_pairs, &dek, created_at())
-            .err(),
-        Some(CryptoError::TokenRefused)
-    );
+    mine.pending
+        .redeem(mine.token, &key_pairs, &dek)
+        .expect("the member's own token");
 }
 
 /// What a disk writer can put in place of the values an adult's unlock reads, with the refusal of
@@ -576,19 +547,29 @@ fn no_wrap_is_made_without_the_permanent_mac() {
 
 /// AC7, in the shape of `spikes/hpke-review/tests/sender_substitution.rs`: a writer of the disk seals
 /// a household key of its own to the member's public key. Next to the stored MAC or to one recomputed
-/// under its key, the wrap opens, and the confirmation tag refuses it at the first receipt, the
-/// commitment at a later unlock; recomputed, the permanent MAC alone would accept it.
+/// under its key, the wrap opens, and the member's commitment refuses it; recomputed, the permanent MAC
+/// alone would accept it. The writer who also holds the member's enrollment token can make no other
+/// commitment with it: one under a key the token gives, or under a DEK of its own, is refused too.
 #[test]
 fn a_household_key_the_disk_writer_chose_is_refused() {
     let household_key = household_key();
     let pending = enrolled(&household_key, member());
     let keys = pending.public_keys();
     let admitted = pending.admitted(&household_key);
-    let commitment = pending
-        .dek
-        .commit_household_key(&household_key)
-        .expect("commitment");
     let chosen = household(0x66, VERSION);
+    let from_the_token = token()
+        .enrollment_key(member())
+        .and_then(|key| {
+            Ok(HouseholdKeyCommitment {
+                household_key_version: VERSION,
+                tag: statement(member(), &chosen.digest()?, |message| {
+                    tag(&key.key, message)
+                })?,
+            })
+        })
+        .expect("a tag");
+    let under_another_dek = dek().commit_household_key(&chosen).expect("commitment");
+    let forged = [from_the_token, under_another_dek];
     let recomputed = chosen.permanent_mac(&keys).expect("MAC");
     chosen
         .authenticate(&keys, &recomputed)
@@ -612,52 +593,32 @@ fn a_household_key_the_disk_writer_chose_is_refused() {
                 .open_household_key(wrapper, mac)
                 .expect("anyone can seal to a public key")
         };
-        assert_eq!(
-            open()
-                .confirm_first_receipt(&pending.confirmation_key(), &admitted.confirmation_tag)
-                .err(),
-            Some(CryptoError::Mac)
-        );
-        assert_eq!(
-            open().confirm_commitment(&pending.dek, &commitment).err(),
-            Some(CryptoError::Mac)
-        );
+        for commitment in forged.iter().chain([&pending.redeemed.commitment]) {
+            assert_eq!(
+                open().confirm_commitment(&pending.dek, commitment).err(),
+                Some(CryptoError::Mac)
+            );
+        }
     }
 }
 
-/// AC7: a confirmation tag and a commitment hold for one member, one household key and one version; a
-/// refused key leaves its slot wiped.
+/// AC7: a commitment holds for one member, one household key and one version; a refused key leaves its
+/// slot wiped.
 #[test]
-fn a_confirmation_and_a_commitment_bind_the_member_the_key_and_the_version() {
+fn a_commitment_binds_the_member_the_key_and_the_version() {
     let household_key = household_key();
     let pending = enrolled(&household_key, member());
     let another = enrolled(&household_key, other_member());
     let admitted = pending.admitted(&household_key);
-    let tag = &admitted.confirmation_tag;
-    let k_conf = pending.confirmation_key();
-    assert_eq!(k_conf.verify(&household_key, tag), Ok(()));
-    let foreign = another.admitted(&household_key).confirmation_tag;
-    assert_eq!(
-        k_conf.verify(&household_key, &foreign),
-        Err(CryptoError::Mac)
-    );
     let next = household(0x48, VERSION + 1);
     let version = CryptoError::HouseholdKeyVersion {
         stated: VERSION,
         held: VERSION + 1,
     };
-    assert_eq!(k_conf.verify(&next, tag), Err(version));
-    let mut relabelled = tag.clone();
-    relabelled.household_key_version = VERSION + 1;
-    assert_eq!(k_conf.verify(&next, &relabelled), Err(CryptoError::Mac));
-
-    let commitment = pending
-        .dek
-        .commit_household_key(&household_key)
-        .expect("commitment");
+    let commitment = &pending.redeemed.commitment;
     let dek = &pending.dek;
-    assert_eq!(dek.verify_commitment(&household_key, &commitment), Ok(()));
-    assert_eq!(dek.verify_commitment(&next, &commitment), Err(version));
+    assert_eq!(dek.verify_commitment(&household_key, commitment), Ok(()));
+    assert_eq!(dek.verify_commitment(&next, commitment), Err(version));
     let mut relabelled = commitment.clone();
     relabelled.household_key_version = VERSION + 1;
     assert_eq!(
@@ -665,11 +626,12 @@ fn a_confirmation_and_a_commitment_bind_the_member_the_key_and_the_version() {
         Err(CryptoError::Mac)
     );
     assert_eq!(
-        another.dek.verify_commitment(&household_key, &commitment),
+        another.dek.verify_commitment(&household_key, commitment),
         Err(CryptoError::Mac)
     );
-    // The tag of a first receipt is no commitment, nor the reverse.
-    let swapped = HouseholdKeyCommitment::from_bytes(&tag.to_bytes()).expect("one layout");
+    // The permanent MAC has the layout of a commitment, and is none.
+    let swapped =
+        HouseholdKeyCommitment::from_bytes(&admitted.permanent_mac.to_bytes()).expect("one layout");
     assert_eq!(
         dek.verify_commitment(&household_key, &swapped),
         Err(CryptoError::Mac)
@@ -681,15 +643,17 @@ fn a_confirmation_and_a_commitment_bind_the_member_the_key_and_the_version() {
         .open_household_key(&admitted.household_key, &admitted.permanent_mac)
         .expect("opens");
     wiped::take();
-    assert!(opened.confirm_first_receipt(&k_conf, &foreign).is_err());
     assert!(
-        wiped::take()
-            .iter()
-            .all(|(_, bytes)| *bytes == [0; KEY_LEN])
+        opened
+            .confirm_commitment(dek, &another.redeemed.commitment)
+            .is_err()
     );
+    let wiped = wiped::take();
+    assert!(!wiped.is_empty());
+    assert!(wiped.iter().all(|(_, bytes)| *bytes == [0; KEY_LEN]));
 }
 
-/// The private keys and `K_conf` open for their member, DEK version and purpose alone; private keys
+/// The private keys open for their member, DEK version and purpose alone; private keys
 /// are compared through their public keys, which `hpke`'s clamping leaves equal.
 #[test]
 fn what_a_dek_wraps_opens_for_its_member_version_and_purpose() {
@@ -717,20 +681,6 @@ fn what_a_dek_wraps_opens_for_its_member_version_and_purpose() {
             Some(CryptoError::Open)
         );
     }
-
-    let k_conf = token()
-        .enrollment_key(member())
-        .and_then(|key| key.confirmation_key())
-        .expect("K_conf");
-    let stored = k_conf.wrap(&dek, created_at()).expect("wrapped");
-    assert_eq!(
-        bytes_of(&ConfirmationKey::unwrap(&stored, &dek).expect("opens").key),
-        bytes_of(&k_conf.key)
-    );
-    assert_eq!(
-        ConfirmationKey::unwrap(&wrapped.member_key, &dek).err(),
-        Some(CryptoError::Open)
-    );
 }
 
 /// One operation never mixes two members.
@@ -744,16 +694,24 @@ fn the_values_of_two_members_are_refused_together() {
         FoundedHousehold::create(1, &key_pairs, &dek, created_at()).err(),
         refused
     );
-    let check = token().check(other_member()).expect("check");
-    assert_eq!(
-        token().redeem(&check, &key_pairs, &dek, created_at()).err(),
-        refused
-    );
-    let k_conf = token()
-        .enrollment_key(other_member())
-        .and_then(|key| key.confirmation_key())
-        .expect("K_conf");
-    assert_eq!(k_conf.wrap(&dek, created_at()).err(), refused);
+    let prepare = |member| {
+        household_key()
+            .prepare_enrollment(member, created_at())
+            .expect("prepared")
+    };
+    for (pending, what) in [
+        (prepare(member()), "another member's key pairs"),
+        (prepare(other_member()), "another member's DEK"),
+    ] {
+        assert_eq!(
+            pending
+                .pending
+                .redeem(pending.token, &key_pairs, &dek)
+                .err(),
+            refused,
+            "{what}"
+        );
+    }
 }
 
 /// Stored values are refused, not repaired: each with another version, algorithm or length, and an
@@ -803,10 +761,6 @@ fn stored_values_are_refused_not_repaired() {
         EnrollmentTag::from_bytes,
     );
     check(&admitted.permanent_mac.to_bytes(), PermanentMac::from_bytes);
-    check(
-        &admitted.confirmation_tag.to_bytes(),
-        ConfirmationTag::from_bytes,
-    );
     let commitment = dek().commit_household_key(&household_key).expect("commits");
     check(&commitment.to_bytes(), HouseholdKeyCommitment::from_bytes);
 

@@ -11,12 +11,10 @@ use crate::error::{Error, Result};
 
 /// The columns of `member_household_access` after `member_id` and `stage`, in the order
 /// [`HouseholdAccess::columns`] gives their values.
-const VALUE_COLUMNS: [&str; 8] = [
+const VALUE_COLUMNS: [&str; 6] = [
     "token_check",
     "enrollment_key",
     "enrollment_tag",
-    "confirmation_key",
-    "confirmation_tag",
     "permanent_mac",
     "household_key",
     "commitment",
@@ -35,33 +33,23 @@ pub enum HouseholdAccess {
         /// The enrollment authentication key, wrapped under the household key.
         enrollment_key: Vec<u8>,
     },
-    /// The member spent their token: their public keys wait for an adult's unlock.
+    /// The member spent their token: their public keys wait for an adult's unlock. They hold no wrap of
+    /// the household key, and are committed to it already.
     AwaitingHouseholdKey {
         /// The enrollment authentication key, as before.
         enrollment_key: Vec<u8>,
         /// The tag of the member's public keys under it.
         enrollment_tag: Vec<u8>,
-        /// The confirmation key, wrapped under the member's DEK.
-        confirmation_key: Vec<u8>,
+        /// The member's commitment to the household key.
+        commitment: Vec<u8>,
     },
-    /// The household key is wrapped to the member, who has not confirmed it yet.
-    AwaitingFirstReceipt {
+    /// An adult admitted the member: the household key is wrapped to them.
+    Active {
         /// The permanent MAC of the member's public keys.
         permanent_mac: Vec<u8>,
         /// The household key, wrapped to the member public key.
         household_key: Vec<u8>,
-        /// The confirmation key, as before.
-        confirmation_key: Vec<u8>,
-        /// The tag of the household key under it.
-        confirmation_tag: Vec<u8>,
-    },
-    /// The member confirmed the household key.
-    Active {
-        /// The permanent MAC, as before.
-        permanent_mac: Vec<u8>,
-        /// The household key, wrapped to the member public key.
-        household_key: Vec<u8>,
-        /// The member's commitment to the household key.
+        /// The commitment, as before.
         commitment: Vec<u8>,
     },
 }
@@ -72,8 +60,7 @@ impl HouseholdAccess {
         match self {
             Self::AwaitingEnrollment { .. } => 1,
             Self::AwaitingHouseholdKey { .. } => 2,
-            Self::AwaitingFirstReceipt { .. } => 3,
-            Self::Active { .. } => 4,
+            Self::Active { .. } => 3,
         }
     }
 
@@ -91,31 +78,20 @@ impl HouseholdAccess {
             Self::AwaitingHouseholdKey {
                 enrollment_key,
                 enrollment_tag,
-                confirmation_key,
+                commitment,
             } => {
                 columns[1] = Some(enrollment_key.as_slice());
                 columns[2] = Some(enrollment_tag.as_slice());
-                columns[3] = Some(confirmation_key.as_slice());
-            }
-            Self::AwaitingFirstReceipt {
-                permanent_mac,
-                household_key,
-                confirmation_key,
-                confirmation_tag,
-            } => {
-                columns[3] = Some(confirmation_key.as_slice());
-                columns[4] = Some(confirmation_tag.as_slice());
-                columns[5] = Some(permanent_mac.as_slice());
-                columns[6] = Some(household_key.as_slice());
+                columns[5] = Some(commitment.as_slice());
             }
             Self::Active {
                 permanent_mac,
                 household_key,
                 commitment,
             } => {
-                columns[5] = Some(permanent_mac.as_slice());
-                columns[6] = Some(household_key.as_slice());
-                columns[7] = Some(commitment.as_slice());
+                columns[3] = Some(permanent_mac.as_slice());
+                columns[4] = Some(household_key.as_slice());
+                columns[5] = Some(commitment.as_slice());
             }
         }
         columns
@@ -134,8 +110,6 @@ impl HouseholdAccess {
                     None,
                     None,
                     None,
-                    None,
-                    None,
                 ],
             ) => Ok(Self::AwaitingEnrollment {
                 token_check,
@@ -147,40 +121,18 @@ impl HouseholdAccess {
                     None,
                     Some(enrollment_key),
                     Some(enrollment_tag),
-                    Some(confirmation_key),
                     None,
                     None,
-                    None,
-                    None,
+                    Some(commitment),
                 ],
             ) => Ok(Self::AwaitingHouseholdKey {
                 enrollment_key,
                 enrollment_tag,
-                confirmation_key,
+                commitment,
             }),
             (
                 3,
                 [
-                    None,
-                    None,
-                    None,
-                    Some(confirmation_key),
-                    Some(confirmation_tag),
-                    Some(permanent_mac),
-                    Some(household_key),
-                    None,
-                ],
-            ) => Ok(Self::AwaitingFirstReceipt {
-                permanent_mac,
-                household_key,
-                confirmation_key,
-                confirmation_tag,
-            }),
-            (
-                4,
-                [
-                    None,
-                    None,
                     None,
                     None,
                     None,

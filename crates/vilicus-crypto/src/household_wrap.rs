@@ -7,7 +7,7 @@
 //!   MAC verified under the household key being wrapped, which the recipient borrows:
 //!   [`HouseholdKey::authenticate`] is the one way to it;
 //! - an opened wrap is an [`UnconfirmedHouseholdKey`], which derives nothing and opens nothing before
-//!   one of its two confirmations turns it into a [`HouseholdKey`] (D121).
+//!   the member's commitment turns it into a [`HouseholdKey`] (D121).
 //!
 //! The values those checks read are `member_auth`'s.
 
@@ -22,9 +22,7 @@ use crate::hpke_profile::{
     PUBLIC_KEY_LEN, TAG_LEN,
 };
 use crate::key::{KEY_LEN, Slot, SymmetricKey};
-use crate::member_auth::{
-    ConfirmationKey, ConfirmationTag, HouseholdKeyCommitment, MemberPublicKeys, PermanentMac,
-};
+use crate::member_auth::{HouseholdKeyCommitment, MemberPublicKeys, PermanentMac};
 use crate::wrapper::{Reader, new_wrapper_id};
 
 /// The format version of a stored member public key this Core writes and reads.
@@ -222,22 +220,8 @@ impl UnconfirmedHouseholdKey {
         self.opened.version()
     }
 
-    /// Confirms the key at the member's first receipt, by the tag the adult who admitted them made
-    /// under `key`, which only the holder of the member's enrollment token could derive:
-    /// [`CryptoError::HouseholdKeyVersion`] for a tag of another version, [`CryptoError::Mac`] for a
-    /// key that adult did not wrap. The member then commits to the key
-    /// ([`MemberDek::commit_household_key`]) and `key` and the tag are erased.
-    pub fn confirm_first_receipt(
-        self,
-        key: &ConfirmationKey,
-        tag: &ConfirmationTag,
-    ) -> Result<HouseholdKey, CryptoError> {
-        key.verify(&self.opened, tag)?;
-        Ok(self.opened)
-    }
-
-    /// Confirms the key at every later unlock, by the member's own commitment to it under `dek`, with
-    /// the refusals of [`MemberDek::verify_commitment`].
+    /// Confirms the key, at the member's first unlock as at every other, by their own commitment to it
+    /// under `dek`, with the refusals of [`MemberDek::verify_commitment`].
     pub fn confirm_commitment(
         self,
         dek: &MemberDek,

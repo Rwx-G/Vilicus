@@ -406,8 +406,8 @@ fn stored_forms_are_refused_not_repaired() {
     assert_eq!(read(&public_key), None);
 }
 
-/// The product code of `source`: no comment line, and nothing compiled for the tests or the `testing`
-/// feature, which no way around a check may need.
+/// `source` without its comment lines. What it keeps may still be compiled for the `testing` feature,
+/// which [`ways_out`] lists so that a test sees it.
 fn product_code(source: &str) -> String {
     let code: Vec<&str> = source
         .lines()
@@ -433,22 +433,20 @@ fn ways_out(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// U8 and U10, beside the behaviour the tests of `member_auth` check: one line of the product makes an
-/// `AuthenticatedRecipient`, right after the MAC is verified, and the key of an
-/// `UnconfirmedHouseholdKey` is read by its version and its two confirmations alone, each returning it
-/// right after its check; nothing in the file is compiled for the `testing` feature. The fields of
-/// both types are private to this file, so nothing else could. The check reads text: a macro could
-/// hide from it.
+/// U8 and U10, beside the behaviour the tests of `member_auth` check: one line of `household_wrap.rs`
+/// makes an `AuthenticatedRecipient`, right after the MAC is verified, and the key of an
+/// `UnconfirmedHouseholdKey` is read by its version and by its confirmation, which returns it right
+/// after its check; nothing in the file is compiled for the `testing` feature. The guarantee is that
+/// file's alone: the fields of both types are private to it, but `HouseholdKey::from_key` is open to
+/// the whole crate. The check reads text: a macro could hide from it.
 #[test]
-fn one_verified_way_leads_to_a_recipient_and_two_to_a_confirmed_key() {
+fn one_verified_way_leads_to_a_recipient_and_one_to_a_confirmed_key() {
     let source = include_str!("../household_wrap.rs").replace("\r\n", "\n");
     let expected = [
         "opened: HouseholdKey::from_key(SymmetricKey::from_slot(opened), household_key_version),",
         "pub struct UnconfirmedHouseholdKey {",
         "impl UnconfirmedHouseholdKey {",
         "self.opened.version()",
-        "key.verify(&self.opened, tag)?;",
-        "Ok(self.opened)",
         "dek.verify_commitment(&self.opened, commitment)?;",
         "Ok(self.opened)",
         "pub struct AuthenticatedRecipient<'a> {",
@@ -463,7 +461,6 @@ fn one_verified_way_leads_to_a_recipient_and_two_to_a_confirmed_key() {
     assert_eq!(found, expected);
     for checked in [
         "self.verify_permanent_mac(public_keys, permanent_mac)?;\n        Ok(AuthenticatedRecipient {",
-        "key.verify(&self.opened, tag)?;\n        Ok(self.opened)",
         "dek.verify_commitment(&self.opened, commitment)?;\n        Ok(self.opened)",
     ] {
         assert!(product_code(&source).contains(checked), "{checked}");

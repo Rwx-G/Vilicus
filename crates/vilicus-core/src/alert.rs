@@ -31,10 +31,11 @@ pub enum MemberKeyCheck {
     PrivateKeys,
     /// The wrap of the household key to the member.
     HouseholdKeyWrap,
-    /// The confirmation of the household key at the member's first receipt.
-    Confirmation,
-    /// The member's commitment to the household key they confirmed.
+    /// The member's commitment to the household key.
     Commitment,
+    /// The household key version of the wrap or of the commitment: older than the last one the member
+    /// confirmed.
+    HouseholdKeyVersion,
 }
 
 impl fmt::Display for MemberKeyCheck {
@@ -46,8 +47,8 @@ impl fmt::Display for MemberKeyCheck {
             Self::PermanentMac => "the permanent MAC of the member's public keys",
             Self::PrivateKeys => "the member's private keys",
             Self::HouseholdKeyWrap => "the household key wrap",
-            Self::Confirmation => "the confirmation of the household key",
             Self::Commitment => "the member's commitment to the household key",
+            Self::HouseholdKeyVersion => "the version of the household key",
         })
     }
 }
@@ -65,6 +66,8 @@ pub enum AdultsAlert {
         /// The check that failed.
         check: MemberKeyCheck,
     },
+    /// `wrappers.db` is not a file the Core made, refused as it was opened: nobody can unlock.
+    WrappersRefused,
 }
 
 impl fmt::Display for AdultsAlert {
@@ -74,6 +77,9 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "member {member}: {check} did not verify; the household key was not handed over"
             ),
+            Self::WrappersRefused => {
+                formatter.write_str("wrappers.db is not the file the Core wrote and was refused")
+            }
         }
     }
 }

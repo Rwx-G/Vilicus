@@ -5,18 +5,22 @@
 //! Each step of a member's enrollment is one call here, given the values it checks and returning the
 //! ones it stores, so no caller holds an enrollment authentication key:
 //!
-//! 1. [`HouseholdKey::prepare_enrollment`], at `member add`: a token, its check, and the enrollment
-//!    authentication key wrapped under the household key.
-//! 2. [`EnrollmentToken::redeem`], at enrollment: the token checked and spent, the enrollment tag of
-//!    the new public keys, and the confirmation key wrapped under the member's DEK.
-//! 3. [`HouseholdKey::admit`], at an adult's unlock: the tag verified, then the permanent MAC, the
-//!    household key wrap and the confirmation tag.
-//! 4. [`UnconfirmedHouseholdKey::confirm_first_receipt`](crate::UnconfirmedHouseholdKey::confirm_first_receipt),
-//!    at the member's first unlock, then [`MemberDek::commit_household_key`]; at each later one,
-//!    [`UnconfirmedHouseholdKey::confirm_commitment`](crate::UnconfirmedHouseholdKey::confirm_commitment).
+//! 1. [`HouseholdKey::prepare_enrollment`], at `member add`: a token, and a [`PendingEnrollment`],
+//!    whose token check and wrapped enrollment authentication key are stored and which the Core holds
+//!    until the member spends the token.
+//! 2. [`PendingEnrollment::redeem`], at enrollment: the token checked and spent, the enrollment tag of
+//!    the new public keys, and the member's commitment to the household key.
+//! 3. [`HouseholdKey::admit`], at an adult's unlock: the tag verified, then the permanent MAC and the
+//!    household key wrap.
+//! 4. [`UnconfirmedHouseholdKey::confirm_commitment`](crate::UnconfirmedHouseholdKey::confirm_commitment),
+//!    at each of the member's unlocks, the first included.
+//!
+//! The commitment is made before anything is wrapped to the member, from what the authorizing adult's
+//! household key gave and under the member's DEK, so no unlock ever takes a household key on the word
+//! of the file, and the token says nothing of it.
 //!
 //! The first member has no token: [`FoundedHousehold::create`] makes the household key with the values
-//! of step 3 and 4 in one call.
+//! of step 2 and 3 in one call.
 //!
 //! Every tag is HMAC-SHA-256 and every comparison is in constant time.
 
@@ -28,16 +32,16 @@ use crate::derive::{Label, derive_key_from_first, info_parts};
 use crate::error::{CryptoError, WrapperError};
 use crate::hierarchy::sealed::{HoldsKey, Token};
 use crate::hierarchy::{
-    COMMITMENT_KEY, CONFIRMATION_KEY, Derivation, ENROLLMENT_KEY, ENROLLMENT_TOKEN_CHECK,
-    ENROLLMENT_WRAP_KEY, HOUSEHOLD_KEY_DIGEST, HouseholdKey, MEMBER_WRAP_KEY, MemberDek,
-    PUBLIC_KEY_MAC_KEY, PartitionRoot, Role, derive_child, wrap_context,
+    COMMITMENT_KEY, Derivation, ENROLLMENT_KEY, ENROLLMENT_TOKEN_CHECK, ENROLLMENT_WRAP_KEY,
+    HOUSEHOLD_KEY_DIGEST, HouseholdKey, MEMBER_WRAP_KEY, MemberDek, PUBLIC_KEY_MAC_KEY,
+    PartitionRoot, Role, derive_child, wrap_context,
 };
 use crate::household_wrap::{
     MEMBER_PUBLIC_KEY_LEN, MemberPrivateKey, MemberPublicKey, PublicKeyWrapper, check_version,
 };
 use crate::key::{KEY_LEN, Slot, SymmetricKey};
 use crate::wrapper::{Kdf, KekDerivation, Reader, WrapParams, Wrapper};
-use crate::wrapper_set::MAC_HMAC_SHA256;
+use crate::wrapper_set::{MAC_HMAC_SHA256, WrapperSetKey};
 
 /// Bytes of an enrollment token: 128 random bits (D74).
 pub const ENROLLMENT_TOKEN_LEN: usize = 16;
@@ -49,15 +53,11 @@ pub const MEMBER_AUTH_VERSION: u16 = 1;
 /// [`MAC_HMAC_SHA256`], so that no stored tag reads as a check.
 const CHECK_HKDF_SHA256: u16 = 0x0002;
 
-/// The start of the message of a confirmation tag (D121).
-pub(crate) const CONFIRMATION: Label = crate::label!("vilicus/v1/hk/confirm/");
-
 /// The start of the message of a commitment to the household key (D121).
 pub(crate) const COMMITMENT: Label = crate::label!("vilicus/v1/dek/hk-commitment/");
 
 /// The purposes of the wrappers this module makes.
 pub(crate) const ENROLLMENT_KEY_WRAP: Label = crate::label!("vilicus/v1/wrap/enrollment-key");
-pub(crate) const CONFIRMATION_KEY_WRAP: Label = crate::label!("vilicus/v1/wrap/confirmation-key");
 pub(crate) const MEMBER_PRIVATE_KEY_WRAP: Label =
     crate::label!("vilicus/v1/wrap/member-private-key");
 pub(crate) const INBOX_PRIVATE_KEY_WRAP: Label = crate::label!("vilicus/v1/wrap/inbox-private-key");
@@ -392,14 +392,9 @@ versioned_tag! {
 }
 
 versioned_tag! {
-    /// What confirms to a member the household key of their first receipt: a tag under a key only the
-    /// holder of their enrollment token could derive (D121).
-    ConfirmationTag
-}
-
-versioned_tag! {
-    /// A member's commitment to the household key they confirmed, under a key derived from their DEK:
-    /// what every later unlock holds an opened household key to (D121).
+    /// A member's commitment to the household key, under a key derived from their DEK and made at their
+    /// enrollment: what every unlock holds an opened household key to (D121). It shows nothing of the
+    /// household key, not even to the member: it is a MAC of a one-way digest of 256 random bits.
     HouseholdKeyCommitment
 }
 
@@ -482,48 +477,98 @@ impl EnrollmentToken {
     fn enrollment_key(&self, member: Id) -> Result<EnrollmentKey, CryptoError> {
         Ok(EnrollmentKey {
             key: derive_from_token!(self, ENROLLMENT_KEY, member)?,
-            member,
-        })
-    }
-
-    /// Spends the token for the member of `key_pairs` and `dek`: checks it against `check`, in
-    /// constant time ([`CryptoError::TokenRefused`]), then tags the new public keys and wraps the
-    /// confirmation key under the DEK. The token and the enrollment authentication key are wiped
-    /// when this returns; the caller erases the stored check with the write that stores the result,
-    /// which is what makes the token single use.
-    pub fn redeem(
-        self,
-        check: &TokenCheck,
-        key_pairs: &MemberKeyPairs,
-        dek: &MemberDek,
-        created_at: UtcMillis,
-    ) -> Result<RedeemedToken, CryptoError> {
-        let member = key_pairs.member();
-        if !aws_lc::equal(&self.check(member)?.0, &check.0) {
-            return Err(CryptoError::TokenRefused);
-        }
-        let enrollment_key = self.enrollment_key(member)?;
-        Ok(RedeemedToken {
-            enrollment_tag: enrollment_key.tag(&key_pairs.public_keys()?)?,
-            confirmation_key: enrollment_key.confirmation_key()?.wrap(dek, created_at)?,
         })
     }
 }
 
-/// What [`EnrollmentToken::redeem`] leaves of a token, stored next to the new public keys.
+/// The household key as an enrollment names it, `C(HK)` and its version: enough to commit a new member
+/// to that key, and to nothing else, since the key does not follow from it. Not `Clone`, `Debug` or
+/// `Display`; its slot is wiped when it is dropped.
+pub(crate) struct HouseholdKeyDigest {
+    digest: SymmetricKey,
+    household_key_version: u32,
+}
+
+/// An enrollment `vilicus member add` prepared, held by the Core until the member spends the token: of
+/// the authorizing adult's household key, only what the enrollment needs, the key that seals the
+/// record set and `C(HK)`. It opens no file and unwraps nothing. Not `Clone` or `Debug`; its slots are
+/// wiped when it is dropped.
+pub struct PendingEnrollment {
+    member: Id,
+    token_check: TokenCheck,
+    enrollment_key: EnrollmentKeyWrap,
+    household_key: HouseholdKeyDigest,
+    set_key: WrapperSetKey,
+}
+
+impl PendingEnrollment {
+    /// The member it was prepared for.
+    pub fn member(&self) -> Id {
+        self.member
+    }
+
+    /// The version of the household key it commits the member to.
+    pub fn household_key_version(&self) -> u32 {
+        self.household_key.household_key_version
+    }
+
+    /// When it was prepared.
+    pub fn created_at(&self) -> UtcMillis {
+        self.enrollment_key.created_at()
+    }
+
+    /// What the token is checked against, to store.
+    pub fn token_check(&self) -> &TokenCheck {
+        &self.token_check
+    }
+
+    /// The enrollment authentication key, wrapped under the household key, to store.
+    pub fn enrollment_key(&self) -> &EnrollmentKeyWrap {
+        &self.enrollment_key
+    }
+
+    /// The key that verifies and seals the record set, the authorizing adult's household key's.
+    pub fn set_key(&self) -> &WrapperSetKey {
+        &self.set_key
+    }
+
+    /// Spends `token` for the member of `key_pairs` and `dek`, who must be the one this was prepared
+    /// for: checks it in constant time ([`CryptoError::TokenRefused`]), then tags the new public keys
+    /// and commits the member to the household key. The token and the enrollment authentication key
+    /// are wiped when this returns; the caller erases the stored check with the write that stores the
+    /// result and drops this value, which is what makes the token single use.
+    pub fn redeem(
+        &self,
+        token: EnrollmentToken,
+        key_pairs: &MemberKeyPairs,
+        dek: &MemberDek,
+    ) -> Result<RedeemedToken, CryptoError> {
+        same_member(self.member, key_pairs.member())?;
+        if !aws_lc::equal(&token.check(self.member)?.0, &self.token_check.0) {
+            return Err(CryptoError::TokenRefused);
+        }
+        Ok(RedeemedToken {
+            enrollment_tag: token
+                .enrollment_key(self.member)?
+                .tag(&key_pairs.public_keys()?)?,
+            commitment: dek.commit(self.member, &self.household_key)?,
+        })
+    }
+}
+
+/// What [`PendingEnrollment::redeem`] leaves of a token, stored next to the new public keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RedeemedToken {
     /// The tag of the new member's public keys.
     pub enrollment_tag: EnrollmentTag,
-    /// The confirmation key, wrapped under the member's DEK.
-    pub confirmation_key: Wrapper,
+    /// The new member's commitment to the household key.
+    pub commitment: HouseholdKeyCommitment,
 }
 
 /// The enrollment authentication key of one member: derived from their token, and held by the Core
 /// only while it runs a step of the enrollment.
 struct EnrollmentKey {
     key: SymmetricKey,
-    member: Id,
 }
 
 impl HoldsKey for EnrollmentKey {
@@ -545,13 +590,6 @@ impl EnrollmentKey {
         enrollment_tag: &EnrollmentTag,
     ) -> Result<(), CryptoError> {
         verify(&self.key, &[&public_keys.mac_input()], &enrollment_tag.0)
-    }
-
-    fn confirmation_key(&self) -> Result<ConfirmationKey, CryptoError> {
-        Ok(ConfirmationKey {
-            key: derive_child!(self, Self, CONFIRMATION_KEY, &[&self.member.to_bytes()])?,
-            member: self.member,
-        })
     }
 }
 
@@ -610,65 +648,19 @@ fn reader_version(reference: &mut Reader<'_>) -> Result<u32, WrapperError> {
     Ok(version)
 }
 
-/// `K_conf` (D121): what a new member confirms their first household key with. Not `Clone`, `Debug`
-/// or `Display`; its slot is wiped when it is dropped.
-pub struct ConfirmationKey {
-    key: SymmetricKey,
-    member: Id,
-}
-
-impl ConfirmationKey {
-    /// Wraps the key under one derived from `dek`, its member's.
-    pub fn wrap(&self, dek: &MemberDek, created_at: UtcMillis) -> Result<Wrapper, CryptoError> {
-        same_member(self.member, dek.member())?;
-        wrap_under_dek(dek, &self.key, CONFIRMATION_KEY_WRAP, created_at)
-    }
-
-    /// Opens the confirmation key of `dek`'s member: another member's, or an edited wrapper, is
-    /// [`CryptoError::Open`].
-    pub fn unwrap(wrapper: &Wrapper, dek: &MemberDek) -> Result<Self, CryptoError> {
-        Ok(Self {
-            key: unwrap_under_dek(dek, wrapper, CONFIRMATION_KEY_WRAP)?,
-            member: dek.member(),
-        })
-    }
-
-    fn tag(&self, household_key: &HouseholdKey) -> Result<ConfirmationTag, CryptoError> {
-        Ok(ConfirmationTag {
-            household_key_version: household_key.version(),
-            tag: statement(CONFIRMATION, self.member, household_key, |message| {
-                tag(&self.key, message)
-            })?,
-        })
-    }
-
-    /// Checks that `confirmation` was made for `household_key` and this key's member.
-    pub(crate) fn verify(
-        &self,
-        household_key: &HouseholdKey,
-        confirmation: &ConfirmationTag,
-    ) -> Result<(), CryptoError> {
-        same_version(confirmation.household_key_version, household_key)?;
-        statement(CONFIRMATION, self.member, household_key, |message| {
-            verify(&self.key, message, &confirmation.tag)
-        })
-    }
-}
-
-/// Runs `operation` on the statement that `household_key` is `member`'s: `label` and its end byte,
-/// then the member id, the household key version and `C(HK)`, each preceded by its length, as in every
-/// `info` of the crate (D153).
+/// Runs `operation` on the statement that the household key of `digest` is `member`'s: the label and its
+/// end byte, then the member id, the household key version and `C(HK)`, each preceded by its length, as
+/// in every `info` of the crate (D153).
 fn statement<R>(
-    label: Label,
     member: Id,
-    household_key: &HouseholdKey,
+    household_key: &HouseholdKeyDigest,
     operation: impl FnOnce(&[&[u8]]) -> Result<R, CryptoError>,
 ) -> Result<R, CryptoError> {
-    let version = household_key.version().to_be_bytes();
-    household_key.digest()?.slot().with_key(|digest| {
+    let version = household_key.household_key_version.to_be_bytes();
+    household_key.digest.slot().with_key(|digest| {
         let mut lengths = Vec::new();
         operation(&info_parts(
-            label,
+            COMMITMENT,
             &[&member.to_bytes(), &version, digest],
             &mut lengths,
         )?)
@@ -684,18 +676,25 @@ impl MemberDek {
         derive_for_member!(self, Self, COMMITMENT_KEY, self.member())
     }
 
-    /// This member's commitment to `household_key`, a confirmed one: made at their first receipt, and
-    /// again under each new DEK in the write that replaces the old one (D121).
+    /// This member's commitment to `household_key`, a confirmed one: made with the household, and again
+    /// under each new DEK in the write that replaces the old one (D121).
     pub fn commit_household_key(
         &self,
         household_key: &HouseholdKey,
     ) -> Result<HouseholdKeyCommitment, CryptoError> {
+        self.commit(self.member(), &household_key.digest()?)
+    }
+
+    fn commit(
+        &self,
+        member: Id,
+        household_key: &HouseholdKeyDigest,
+    ) -> Result<HouseholdKeyCommitment, CryptoError> {
+        same_member(member, self.member())?;
         let key = self.commitment_key()?;
         Ok(HouseholdKeyCommitment {
-            household_key_version: household_key.version(),
-            tag: statement(COMMITMENT, self.member(), household_key, |message| {
-                tag(&key, message)
-            })?,
+            household_key_version: household_key.household_key_version,
+            tag: statement(member, household_key, |message| tag(&key, message))?,
         })
     }
 
@@ -709,7 +708,7 @@ impl MemberDek {
     ) -> Result<(), CryptoError> {
         same_version(commitment.household_key_version, household_key)?;
         let key = self.commitment_key()?;
-        statement(COMMITMENT, self.member(), household_key, |message| {
+        statement(self.member(), &household_key.digest()?, |message| {
             verify(&key, message, &commitment.tag)
         })
     }
@@ -719,10 +718,8 @@ impl MemberDek {
 pub struct PreparedEnrollment {
     /// The token, shown once.
     pub token: EnrollmentToken,
-    /// What the token is checked against.
-    pub token_check: TokenCheck,
-    /// The enrollment authentication key, wrapped under the household key.
-    pub enrollment_key: EnrollmentKeyWrap,
+    /// What the Core stores and holds until the token is spent.
+    pub pending: PendingEnrollment,
 }
 
 /// What a member receives with the household key ([`HouseholdKey::admit`]).
@@ -732,8 +729,6 @@ pub struct AdmittedMember {
     pub permanent_mac: PermanentMac,
     /// The household key wrapped to their member public key, next to that MAC.
     pub household_key: PublicKeyWrapper,
-    /// The tag that confirms the household key to them.
-    pub confirmation_tag: ConfirmationTag,
 }
 
 impl HouseholdKey {
@@ -745,18 +740,21 @@ impl HouseholdKey {
         derive_for_member!(self, Self, PUBLIC_KEY_MAC_KEY, member)
     }
 
-    /// `C(HK)`: what a confirmation or a commitment says of this key, which does not give it.
-    fn digest(&self) -> Result<SymmetricKey, CryptoError> {
-        derive_child!(
-            self,
-            Self,
-            HOUSEHOLD_KEY_DIGEST,
-            &[&self.version().to_be_bytes()]
-        )
+    /// `C(HK)` and its version: what a commitment says of this key, which does not give it.
+    fn digest(&self) -> Result<HouseholdKeyDigest, CryptoError> {
+        let household_key_version = self.version();
+        Ok(HouseholdKeyDigest {
+            digest: derive_child!(
+                self,
+                Self,
+                HOUSEHOLD_KEY_DIGEST,
+                &[&household_key_version.to_be_bytes()]
+            )?,
+            household_key_version,
+        })
     }
 
-    /// Prepares the enrollment of `member`: a new token, its check, and the enrollment authentication
-    /// key it gives, wrapped under this household key.
+    /// Prepares the enrollment of `member`: a new token, and the pending enrollment that awaits it.
     pub fn prepare_enrollment(
         &self,
         member: Id,
@@ -782,18 +780,23 @@ impl HouseholdKey {
             &wrap_context(member, version),
         )?;
         Ok(PreparedEnrollment {
-            token_check: token.check(member)?,
-            token,
-            enrollment_key: EnrollmentKeyWrap {
-                wrapper,
-                household_key_version: version,
+            pending: PendingEnrollment {
+                member,
+                token_check: token.check(member)?,
+                enrollment_key: EnrollmentKeyWrap {
+                    wrapper,
+                    household_key_version: version,
+                },
+                household_key: self.digest()?,
+                set_key: self.wrapper_set_key()?,
             },
+            token,
         })
     }
 
     /// Admits the member of `public_keys`: opens their enrollment authentication key, verifies
-    /// `enrollment_tag` over the keys, and only then makes their permanent MAC, wraps this household
-    /// key to them and tags it for them.
+    /// `enrollment_tag` over the keys, and only then makes their permanent MAC and wraps this
+    /// household key to them.
     ///
     /// [`CryptoError::HouseholdKeyVersion`] for an enrollment prepared under another version, which is
     /// stale and not tampering; [`CryptoError::Open`] for an enrollment key wrap that was edited or is
@@ -813,7 +816,6 @@ impl HouseholdKey {
                 ENROLLMENT_KEY_WRAP,
                 &wrap_context(member, self.version()),
             )?,
-            member,
         };
         enrollment_key.verify(public_keys, enrollment_tag)?;
         let permanent_mac = self.permanent_mac(public_keys)?;
@@ -823,7 +825,6 @@ impl HouseholdKey {
         Ok(AdmittedMember {
             permanent_mac,
             household_key,
-            confirmation_tag: enrollment_key.confirmation_key()?.tag(self)?,
         })
     }
 

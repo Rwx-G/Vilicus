@@ -551,7 +551,7 @@ fn a_first_wrapper_is_refused_once_there_is_one() {
 }
 
 /// Each stage of [`HouseholdAccess`], every value `tag`.
-fn stages(tag: u8) -> [HouseholdAccess; 4] {
+fn stages(tag: u8) -> [HouseholdAccess; 3] {
     let value = |name: u8| vec![0x00, 0x01, name, tag];
     [
         HouseholdAccess::AwaitingEnrollment {
@@ -561,18 +561,12 @@ fn stages(tag: u8) -> [HouseholdAccess; 4] {
         HouseholdAccess::AwaitingHouseholdKey {
             enrollment_key: value(2),
             enrollment_tag: value(3),
-            confirmation_key: value(4),
-        },
-        HouseholdAccess::AwaitingFirstReceipt {
-            permanent_mac: value(6),
-            household_key: value(7),
-            confirmation_key: value(4),
-            confirmation_tag: value(5),
+            commitment: value(6),
         },
         HouseholdAccess::Active {
-            permanent_mac: value(6),
-            household_key: value(7),
-            commitment: value(8),
+            permanent_mac: value(4),
+            household_key: value(5),
+            commitment: value(6),
         },
     ]
 }
@@ -598,7 +592,7 @@ fn a_members_own_records_are_theirs_at_every_stage() {
     let [first, ..] = stages(0xaa);
     let other = HouseholdAccessRow {
         member: member(2),
-        access: stages(0xbb)[3].clone(),
+        access: stages(0xbb)[2].clone(),
     };
     sealed(
         &mut store,
@@ -723,9 +717,9 @@ fn a_stage_holds_its_own_values_and_no_other() {
         .columns;
     let all = stages(0xaa);
     let width = all[0].columns().len();
-    for stage in 1..=4_i64 {
+    for stage in 1..=all.len() as i64 + 1 {
         for present in 0..1_u32 << width {
-            let columns: [Option<Vec<u8>>; 8] =
+            let columns: [Option<Vec<u8>>; 6] =
                 std::array::from_fn(|index| (present >> index & 1 == 1).then(|| vec![0x01]));
             let mut values = vec![
                 rusqlite::types::Value::Blob(member(1).to_bytes().to_vec()),

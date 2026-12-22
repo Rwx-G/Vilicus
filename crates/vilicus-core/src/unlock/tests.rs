@@ -63,7 +63,9 @@ fn passkey(member: Id) -> Option<FirstFactor> {
 /// `wrappers.db` in a new directory, holding `changes`, sealed under `set_key`.
 fn wrappers_with(label: &str, set_key: &WrapperSetKey, changes: &[WrapperChange]) -> Wrappers {
     let mut wrappers = Wrappers::create(&scratch(label)).expect("wrappers.db");
-    wrappers.write(set_key, set_key, changes).expect("write");
+    wrappers
+        .write_now(set_key, set_key, changes)
+        .expect("write");
     wrappers
 }
 
@@ -491,10 +493,10 @@ fn a_wrapper_at_an_older_cost_is_rewritten_at_its_unlock() {
     let rewrap = unlocked.rewrap(second, at, id).expect("rewrap");
     drop(unlocked);
     wrappers
-        .write(&set_key, &set_key, std::slice::from_ref(&rewrap))
+        .write_now(&set_key, &set_key, std::slice::from_ref(&rewrap))
         .expect("rewritten");
     assert!(
-        wrappers.write(&set_key, &set_key, &[rewrap]).is_err(),
+        wrappers.write_now(&set_key, &set_key, &[rewrap]).is_err(),
         "a rewrap replaces the wrapper its unlock opened, not one written since (review L-B)"
     );
 

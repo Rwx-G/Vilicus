@@ -77,15 +77,13 @@ const SCHEMA: &str = "
     ) STRICT, WITHOUT ROWID;
     CREATE TABLE member_household_access (
         member_id BLOB PRIMARY KEY NOT NULL CHECK (length(member_id) = 16),
-        stage INTEGER NOT NULL CHECK (stage IN (1, 2, 3, 4)),
+        stage INTEGER NOT NULL CHECK (stage IN (1, 2, 3)),
         token_check BLOB CHECK ((token_check IS NOT NULL) = (stage = 1)),
         enrollment_key BLOB CHECK ((enrollment_key IS NOT NULL) = (stage IN (1, 2))),
         enrollment_tag BLOB CHECK ((enrollment_tag IS NOT NULL) = (stage = 2)),
-        confirmation_key BLOB CHECK ((confirmation_key IS NOT NULL) = (stage IN (2, 3))),
-        confirmation_tag BLOB CHECK ((confirmation_tag IS NOT NULL) = (stage = 3)),
-        permanent_mac BLOB CHECK ((permanent_mac IS NOT NULL) = (stage IN (3, 4))),
-        household_key BLOB CHECK ((household_key IS NOT NULL) = (stage IN (3, 4))),
-        commitment BLOB CHECK ((commitment IS NOT NULL) = (stage = 4))
+        permanent_mac BLOB CHECK ((permanent_mac IS NOT NULL) = (stage = 3)),
+        household_key BLOB CHECK ((household_key IS NOT NULL) = (stage = 3)),
+        commitment BLOB CHECK ((commitment IS NOT NULL) = (stage IN (2, 3)))
     ) STRICT, WITHOUT ROWID;
     CREATE TABLE wrapper_set (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -139,8 +137,6 @@ pub const RECORD_TABLES: [RecordTable; 5] = [
             "token_check",
             "enrollment_key",
             "enrollment_tag",
-            "confirmation_key",
-            "confirmation_tag",
             "permanent_mac",
             "household_key",
             "commitment",

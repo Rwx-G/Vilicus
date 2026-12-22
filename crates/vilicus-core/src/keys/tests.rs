@@ -226,7 +226,9 @@ mod with_the_household_key {
 
     /// Writes `changes`, verified and sealed under the one `set_key`, and returns the counter.
     fn write(wrappers: &mut Wrappers, set_key: &WrapperSetKey, changes: &[WrapperChange]) -> u64 {
-        let written = wrappers.write(set_key, set_key, changes).expect("write");
+        let written = wrappers
+            .write_now(set_key, set_key, changes)
+            .expect("write");
         assert!(written.checkpoint.is_none(), "{:?}", written.checkpoint);
         written.counter
     }
@@ -270,8 +272,8 @@ mod with_the_household_key {
                 .unwrap_own_dek(member(1), kind, kek)
                 .expect("unwrap")
                 .expect("a wrapper of that kind");
-            assert_eq!(key_bytes(&own), original);
-            open_file::<Read>(&file, &file_key(&own, &file).expect("file key"))
+            assert_eq!(key_bytes(own.dek()), original);
+            open_file::<Read>(&file, &file_key(own.dek(), &file).expect("file key"))
                 .expect("the member's file opens")
                 .close()
                 .expect("close");
@@ -378,6 +380,7 @@ mod with_the_household_key {
         ));
         assert!(matches!(
             wrappers.write(
+                &verified,
                 &set_key,
                 &set_key,
                 &[dek_wrapper(&second, KekKind::Recovery, &kek, 3)]
@@ -475,6 +478,7 @@ mod with_the_household_key {
         for byte in member(1).to_bytes() {
             member_hex.push_str(&format!("{byte:02x}"));
         }
+        let read = wrappers.open_verified(&set_key, Some(2)).expect("verified");
         raw(&dir)
             .execute_batch(&format!(
                 "CREATE TRIGGER t AFTER INSERT ON member_dek_wrappers WHEN NEW.kek_kind = 1 \
@@ -490,7 +494,7 @@ mod with_the_household_key {
         ));
         let next = [dek_wrapper(&dek, KekKind::Passphrase, &passphrase, 4)];
         assert!(matches!(
-            wrappers.write(&set_key, &set_key, &next),
+            wrappers.write(&read, &set_key, &set_key, &next),
             Err(KeyError::Storage(
                 vilicus_storage::Error::WrappersSchemaChanged
             ))
@@ -548,7 +552,7 @@ mod with_the_household_key {
             }))
         ));
         let rewritten = wrappers
-            .write(
+            .write_now(
                 &key,
                 &next_key,
                 &[dek_wrapper(&dek, KekKind::Passphrase, &kek, 2)],

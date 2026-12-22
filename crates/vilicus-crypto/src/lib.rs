@@ -125,7 +125,6 @@
 //! | enrollment authentication key | none outside the crate | the token, `vilicus/v1/enroll-auth/` |
 //! | its wrapping key | none outside the crate | the household key, `vilicus/v1/hk/enroll-wrap/` |
 //! | permanent MAC key | none outside the crate | the household key, `vilicus/v1/pubkey-mac/` |
-//! | confirmation key | [`ConfirmationKey`] | the enrollment authentication key, `vilicus/v1/hk/confirm-key/` |
 //! | household key digest, `C(HK)` | none outside the crate | the household key, `vilicus/v1/hk/digest/` |
 //! | commitment key | none outside the crate | the member DEK, `vilicus/v1/dek/hk-commitment-key/` |
 //! | member wrapping key | none outside the crate | the member DEK, `vilicus/v1/dek/wrap-key/` |
@@ -216,10 +215,10 @@ pub use household_wrap::{
 };
 pub use key::{KEY_LEN, SymmetricKey};
 pub use member_auth::{
-    AdmittedMember, ConfirmationKey, ConfirmationTag, ENROLLMENT_TOKEN_LEN, EnrollmentKeyWrap,
-    EnrollmentTag, EnrollmentToken, FoundedHousehold, HouseholdKeyCommitment, InboxPrivateKey,
-    InboxPublicKey, MEMBER_AUTH_VERSION, MemberKeyPairs, MemberPublicKeys, PermanentMac,
-    PreparedEnrollment, RedeemedToken, TokenCheck, WrappedPrivateKeys,
+    AdmittedMember, ENROLLMENT_TOKEN_LEN, EnrollmentKeyWrap, EnrollmentTag, EnrollmentToken,
+    FoundedHousehold, HouseholdKeyCommitment, InboxPrivateKey, InboxPublicKey, MEMBER_AUTH_VERSION,
+    MemberKeyPairs, MemberPublicKeys, PendingEnrollment, PermanentMac, PreparedEnrollment,
+    RedeemedToken, TokenCheck, WrappedPrivateKeys,
 };
 /// What the key memory regression harness needs of the crate (Story 4.2, AC10), compiled with
 /// the `testing` feature only, which `ci/check_packaging.py` refuses in a release artefact.

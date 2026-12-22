@@ -136,7 +136,7 @@ fn a_bad_secret_or_header_is_refused_before_an_admission_is_asked_for() {
         let dek = new_dek(seed);
         let row = stated(&dek, &kek, kdf, salt, seed);
         wrappers
-            .write(&set_key, &set_key, &[replacing(row, None)])
+            .write_now(&set_key, &set_key, &[replacing(row, None)])
             .expect("written");
         prepare_recovery(gate, dek.member(), read(), &wrappers)
     };
@@ -177,7 +177,7 @@ fn a_new_recovery_wrapper_removes_the_previous_one_in_one_write() {
     let mut wrappers = Wrappers::create(&directory).expect("wrappers.db");
     let first = row(&first_kek, 10);
     let written = wrappers
-        .write(&set_key, &set_key, &[replacing(first.clone(), None)])
+        .write_now(&set_key, &set_key, &[replacing(first.clone(), None)])
         .expect("the first");
     let previous = stored(&wrappers, dek.member());
     assert_eq!(previous.as_ref(), Some(&first));
@@ -185,7 +185,7 @@ fn a_new_recovery_wrapper_removes_the_previous_one_in_one_write() {
 
     let second = row(&second_kek, 11);
     let replaced = wrappers
-        .write(
+        .write_now(
             &set_key,
             &set_key,
             &[replacing(second.clone(), previous.clone())],
@@ -208,7 +208,7 @@ fn a_new_recovery_wrapper_removes_the_previous_one_in_one_write() {
 
     let late = replacing(row(&late_kek, 12), previous);
     assert!(matches!(
-        wrappers.write(&set_key, &set_key, &[late]),
+        wrappers.write_now(&set_key, &set_key, &[late]),
         Err(KeyError::Storage(vilicus_storage::Error::WrapperSuperseded))
     ));
     assert_eq!(stored(&wrappers, dek.member()), Some(second));
@@ -227,10 +227,10 @@ fn of_two_first_recovery_wrappers_the_second_is_refused() {
     let [first, second] = [(&first_kek, 13), (&second_kek, 14)]
         .map(|(kek, seed)| replacing(stated(&dek, kek, Kdf::None, &[], seed), None));
     let written = wrappers
-        .write(&set_key, &set_key, &[first])
+        .write_now(&set_key, &set_key, &[first])
         .expect("the first");
     assert!(matches!(
-        wrappers.write(&set_key, &set_key, &[second]),
+        wrappers.write_now(&set_key, &set_key, &[second]),
         Err(KeyError::Storage(vilicus_storage::Error::WrapperSuperseded))
     ));
     let opened = wrappers
@@ -255,7 +255,9 @@ fn a_member_has_one_recovery_or_unlock_in_flight() {
     let kdf = Kdf::Argon2id(Argon2idParams::PASSPHRASE_V1);
     let rows = [(&deks[0], 15), (&deks[1], 16)]
         .map(|(dek, seed)| replacing(stated(dek, &kek, kdf, &[1; 16], seed), None));
-    wrappers.write(&set_key, &set_key, &rows).expect("written");
+    wrappers
+        .write_now(&set_key, &set_key, &rows)
+        .expect("written");
     let [member, other] = [deks[0].member(), deks[1].member()];
     let gate = UnlockGate::new();
     let begin = |member| {
@@ -289,7 +291,7 @@ fn a_recovery_moves_to_the_blocking_pool() {
     moves::<RecoverySecret>();
 }
 
-fn open_with(paper: &str, member: Id, wrappers: &Wrappers) -> Result<MemberDek, RecoveryRefused> {
+fn open_with(paper: &str, member: Id, wrappers: &Wrappers) -> Result<OpenedDek, RecoveryRefused> {
     let secret = RecoverySecret::read(paper).expect("the secret on the paper");
     let gate = UnlockGate::new();
     let prepared = prepare_recovery(&gate, member, secret, wrappers)?;
@@ -317,7 +319,7 @@ fn the_recovery_secret_opens_the_dek_the_passphrase_opens_until_it_is_replaced()
         .expect("recovery wrapper");
     let mut wrappers = Wrappers::create(&scratch("both")).expect("wrappers.db");
     wrappers
-        .write(&set_key, &set_key, &[by_passphrase, by_recovery])
+        .write_now(&set_key, &set_key, &[by_passphrase, by_recovery])
         .expect("written");
 
     let row = stored(&wrappers, member).expect("a recovery wrapper");
@@ -336,8 +338,8 @@ fn the_recovery_secret_opens_the_dek_the_passphrase_opens_until_it_is_replaced()
         dek_bytes(prepared.unlock(permit).expect("unlocked").dek())
     };
     let recovered = open_with(&paper, member, &wrappers).expect("recovered");
-    assert_eq!(dek_bytes(&recovered), dek_bytes(&dek));
-    assert_eq!(unlock(&wrappers), dek_bytes(&recovered));
+    assert_eq!(dek_bytes(recovered.dek()), dek_bytes(&dek));
+    assert_eq!(unlock(&wrappers), dek_bytes(recovered.dek()));
 
     let (secret, new_paper) = issued();
     let change = recovery_wrapper_change(
@@ -350,14 +352,14 @@ fn the_recovery_secret_opens_the_dek_the_passphrase_opens_until_it_is_replaced()
     )
     .expect("the new recovery wrapper");
     wrappers
-        .write(&set_key, &set_key, &[change])
+        .write_now(&set_key, &set_key, &[change])
         .expect("written");
     assert!(matches!(
         open_with(&paper, member, &wrappers),
         Err(RecoveryRefused::WrongSecret)
     ));
     let recovered = open_with(&new_paper, member, &wrappers).expect("recovered");
-    assert_eq!(dek_bytes(&recovered), dek_bytes(&dek));
+    assert_eq!(dek_bytes(recovered.dek()), dek_bytes(&dek));
     assert_eq!(unlock(&wrappers), dek_bytes(&dek));
 }
 

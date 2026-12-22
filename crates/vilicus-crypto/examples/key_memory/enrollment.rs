@@ -1,5 +1,5 @@
 //! The enrollment path of Story 4.7: an enrollment token, a household key and a member DEK planted in
-//! slots go through every step of AD-36 and D121, from the token to the commitment. The default
+//! slots go through every step of AD-36 and D121, from the token to a confirmed household key. The default
 //! shape runs the same derivations, MACs and seals on aws-lc-rs directly and keeps every object until
 //! the drop. [`CHAIN`] is what both the default shape and the searched patterns are made from.
 
@@ -9,9 +9,7 @@ use std::os::unix::fs::FileExt;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hmac;
-use vilicus_crypto::{
-    ConfirmationKey, ENROLLMENT_TOKEN_LEN, EnrollmentToken, MemberKeyPairs, testing,
-};
+use vilicus_crypto::{ENROLLMENT_TOKEN_LEN, EnrollmentToken, MemberKeyPairs, testing};
 
 use crate::material::{
     self, Field, HOUSEHOLD, HOUSEHOLD_VERSION, Material, Pattern, ROOT, ROOT_VERSION, TOKEN,
@@ -54,14 +52,6 @@ const CHAIN: [Derived; 7] = [
         Use::Mac,
     ),
     (
-        "confirmation-key",
-        "enrollment-key",
-        "vilicus/v1/hk/confirm-key/",
-        true,
-        None,
-        Use::Mac,
-    ),
-    (
         "enrollment-wrap-key",
         "hk",
         "vilicus/v1/hk/enroll-wrap/",
@@ -84,6 +74,14 @@ const CHAIN: [Derived; 7] = [
         false,
         Some(HOUSEHOLD_VERSION),
         Use::Statement,
+    ),
+    (
+        "set-key",
+        "hk",
+        "vilicus/v1/hk/wrappers-set-mac/",
+        false,
+        Some(HOUSEHOLD_VERSION),
+        Use::Mac,
     ),
     (
         "commitment-key",
@@ -114,8 +112,8 @@ fn info(label: &str, with_member: bool, version: Option<u32>) -> Vec<u8> {
     material::hkdf_info(label, &parts)
 }
 
-/// The keys the product shape holds while live.
-pub const HELD: [&str; 4] = ["token", "hk", "dek", "confirmation-key"];
+/// The keys the product shape holds while live, those of a pending enrollment among them.
+pub const HELD: [&str; 5] = ["token", "hk", "dek", "household-key-digest", "set-key"];
 
 /// Every planted and derived key of the path, the intermediates of each derivation, and the MAC
 /// states or GHASH key each derived key gives.
@@ -182,8 +180,9 @@ fn product(file: &File) -> Result<()> {
         testing::prepare_enrollment_with(&hk, planted, member(), at)
     })?;
     let redeemed = measured("redeem-token", || {
-        token(file)?
-            .redeem(&prepared.token_check, &key_pairs, &dek, at)
+        prepared
+            .pending
+            .redeem(token(file)?, &key_pairs, &dek)
             .map_err(Box::<dyn std::error::Error>::from)
     })?;
     let private_keys = measured("wrap-key-pairs", || key_pairs.wrap(&dek, at))?;
@@ -193,30 +192,20 @@ fn product(file: &File) -> Result<()> {
     let admitted = measured("admit", || {
         hk.admit(
             &public_keys,
-            &prepared.enrollment_key,
+            prepared.pending.enrollment_key(),
             &redeemed.enrollment_tag,
             at,
         )
     })?;
-    let open = || {
-        key_pairs
-            .member_key()
-            .open_household_key(&admitted.household_key, &admitted.permanent_mac)
-    };
-    let k_conf = measured("unwrap-confirmation-key", || {
-        ConfirmationKey::unwrap(&redeemed.confirmation_key, &dek)
+    let opened = key_pairs
+        .member_key()
+        .open_household_key(&admitted.household_key, &admitted.permanent_mac)?;
+    let received = measured("confirm-commitment", || {
+        opened.confirm_commitment(&dek, &redeemed.commitment)
     })?;
-    let first = open()?;
-    let received = measured("confirm-first-receipt", || {
-        first.confirm_first_receipt(&k_conf, &admitted.confirmation_tag)
-    })?;
-    let commitment = measured("commit", || dek.commit_household_key(&received))?;
-    let later = open()?;
-    measured("confirm-commitment", || {
-        later.confirm_commitment(&dek, &commitment)
-    })?;
+    measured("commit", || dek.commit_household_key(&received))?;
     pause("LIVE");
-    drop((hk, dek, key_pairs, prepared, k_conf, received));
+    drop((hk, dek, key_pairs, prepared, received));
     Ok(())
 }
 

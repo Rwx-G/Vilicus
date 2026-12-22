@@ -219,14 +219,40 @@ fn every_label() -> Vec<(Label, Role)> {
         Role::MemberPrivateKey,
     ));
     labels.extend([
-        (member_auth::CONFIRMATION, Role::ConfirmationKey),
         (member_auth::COMMITMENT, Role::CommitmentKey),
         (member_auth::ENROLLMENT_KEY_WRAP, Role::EnrollmentKey),
-        (member_auth::CONFIRMATION_KEY_WRAP, Role::ConfirmationKey),
         (member_auth::MEMBER_PRIVATE_KEY_WRAP, Role::MemberPrivateKey),
         (member_auth::INBOX_PRIVATE_KEY_WRAP, Role::InboxPrivateKey),
     ]);
     labels
+}
+
+/// Labels an earlier form of a construction used and none may use again, for any purpose: a value made
+/// then must never be read as one made now (`doc/key-management.md` section 2).
+const RETIRED_LABELS: [&str; 3] = [
+    "vilicus/v1/hk/confirm-key/",
+    "vilicus/v1/hk/confirm/",
+    "vilicus/v1/wrap/confirmation-key",
+];
+
+/// No source file outside the tests names a retired label, and key management section 2 lists each.
+#[test]
+fn a_retired_label_is_documented_and_not_used_again() {
+    let key_management = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/key-management.md"),
+    )
+    .expect("the document");
+    for label in RETIRED_LABELS {
+        for (path, source) in sources() {
+            assert!(!source.contains(label), "{} names {label}", path.display());
+        }
+        assert!(every_label().iter().all(|(used, _)| used.as_str() != label));
+        let retired = key_management
+            .lines()
+            .find(|line| line.starts_with("- **Retired labels.**"))
+            .expect("the list");
+        assert!(retired.contains(&format!("`{label}`")), "{label}");
+    }
 }
 
 /// AC3 (D9), over every label of the crate: no chain of derivations from the instance key (nor
@@ -246,7 +272,6 @@ fn no_derivation_from_the_instance_key_opens_a_personal_or_household_file() {
         Role::EnrollmentKey,
         Role::EnrollmentWrapKey,
         Role::PublicKeyMacKey,
-        Role::ConfirmationKey,
         Role::HouseholdKeyDigest,
         Role::CommitmentKey,
     ];

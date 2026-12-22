@@ -14,8 +14,8 @@ use crate::memory::working_memory_wiped;
 use crate::test_support::{key_memory, written_secrets};
 use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{
-    Argon2idParams, ConfirmationKey, EnrollmentToken, FoundedHousehold, Kdf, KekDerivation, Label,
-    MemberDek, MemberKeyPairs, MemberPrivateKey, SymmetricKey, WrapParams, Wrapper,
+    Argon2idParams, EnrollmentToken, FoundedHousehold, Kdf, KekDerivation, Label, MemberDek,
+    MemberKeyPairs, MemberPrivateKey, SymmetricKey, WrapParams, Wrapper,
 };
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
@@ -456,8 +456,9 @@ fn every_key_operation_is_within_the_scrub() {
     let show_token = canary::take_deepest();
     let token = EnrollmentToken::read(&mut typed.clone()).expect("read");
     let read_token = canary::take_deepest();
-    let redeemed = token
-        .redeem(&prepared.token_check, &key_pairs, &member_dek, at)
+    let redeemed = prepared
+        .pending
+        .redeem(token, &key_pairs, &member_dek)
         .expect("redeemed");
     let redeem_token = canary::take_deepest();
     let public_keys = key_pairs.public_keys().expect("public keys");
@@ -465,7 +466,7 @@ fn every_key_operation_is_within_the_scrub() {
     let admitted = household_key
         .admit(
             &public_keys,
-            &prepared.enrollment_key,
+            prepared.pending.enrollment_key(),
             &redeemed.enrollment_tag,
             at,
         )
@@ -483,21 +484,14 @@ fn every_key_operation_is_within_the_scrub() {
             .open_household_key(&household_wrap, &admitted.permanent_mac)
             .expect("open")
     };
-    let unconfirmed = [open(), open()];
+    let unconfirmed = open();
     let hpke_open = canary::take_deepest();
-    let [first, later] = unconfirmed;
-    let k_conf = ConfirmationKey::unwrap(&redeemed.confirmation_key, &member_dek).expect("K_conf");
-    let unwrap_confirmation_key = canary::take_deepest();
-    let opened = first
-        .confirm_first_receipt(&k_conf, &admitted.confirmation_tag)
-        .expect("confirmed");
-    let confirm_first_receipt = canary::take_deepest();
-    let commitment = member_dek.commit_household_key(&opened).expect("commits");
-    let commit = canary::take_deepest();
-    later
-        .confirm_commitment(&member_dek, &commitment)
+    let opened = unconfirmed
+        .confirm_commitment(&member_dek, &redeemed.commitment)
         .expect("confirmed");
     let confirm_commitment = canary::take_deepest();
+    member_dek.commit_household_key(&opened).expect("commits");
+    let commit = canary::take_deepest();
     for (operation, depth) in [
         ("generate", generate),
         ("derive_key", derive),
@@ -522,8 +516,6 @@ fn every_key_operation_is_within_the_scrub() {
         ("redeem token", redeem_token),
         ("admit", admit),
         ("authenticate", authenticate),
-        ("unwrap confirmation key", unwrap_confirmation_key),
-        ("confirm first receipt", confirm_first_receipt),
         ("commit", commit),
         ("confirm commitment", confirm_commitment),
     ] {

@@ -2,39 +2,47 @@
 //! `doc/key-management.md` section 2): each step from `member add` to a confirmed household key, over
 //! the rows of `wrappers.db`.
 //!
-//! Each step is one transaction on `wrappers.db` (gate AD36-1): the set verified under the household
-//! key and cross-checked with `core.db`'s counter, the values of the step before read from that
-//! verified set, and the change applied only over the exact row that was read. What a step refuses,
-//! it writes nothing for.
+//! Each step reads the set in one transaction, verified under the household key and cross-checked with
+//! `core.db`'s counter (gate AD36-1), and writes in a second one that goes on only if the set, its
+//! counter and its MAC are still the ones read, and only over the exact row that was read
+//! ([`Wrappers::write`]). What a step refuses, it writes nothing for.
+//!
+//! A new member is committed to the household key when they enroll ([`enroll`]), under their own DEK,
+//! before anything is wrapped to them. Their unlocks, the first included, take no other key.
 //!
 //! A member's own unlock is the exception in the order of its checks, not in their number
 //! ([`receive_household_key`]): the household key that verifies the set is the one it opens, so it
-//! reads its own rows first, confirms the key against what the member's DEK holds, and only then
-//! verifies the set, its own rows among it, under a key the member has confirmed.
+//! reads its own rows first, confirms the key against the member's commitment, and only then verifies
+//! the set, its own rows among it, under a key the member has confirmed.
 //!
-//! Every step needs an unlocked adult or the unlocking member: a party without the household key
-//! cannot seal the set (D155). When a step runs, its delay and who may call it are the enrollment
+//! No party without the household key can seal the set (D155), and a new member has none: between
+//! `member add` and their enrollment, the Core holds what the enrollment needs of the authorizing
+//! adult's ([`HeldEnrollment`]). When a step runs, its delay and who may call it are the enrollment
 //! ceremonies'; delivering [`AdultsAlert`] is the alert path's.
 
 use core::fmt;
 
 use vilicus_crypto::{
-    ConfirmationKey, ConfirmationTag, CryptoError, EnrollmentKeyWrap, EnrollmentTag,
-    EnrollmentToken, FoundedHousehold, HouseholdKey, HouseholdKeyCommitment, InboxPublicKey,
-    MemberDek, MemberKeyPairs, MemberPublicKey, MemberPublicKeys, PartitionRoot, PermanentMac,
-    PublicKeyWrapper, TokenCheck, WrappedPrivateKeys, Wrapper, WrapperError,
+    CryptoError, EnrollmentKeyWrap, EnrollmentTag, EnrollmentToken, FoundedHousehold, HouseholdKey,
+    HouseholdKeyCommitment, InboxPublicKey, MemberDek, MemberKeyPairs, MemberPublicKey,
+    MemberPublicKeys, PartitionRoot, PendingEnrollment, PermanentMac, PublicKeyWrapper,
+    WrappedPrivateKeys, Wrapper, WrapperError, WrapperSetKey,
 };
 use vilicus_storage::{
-    HouseholdAccess, HouseholdAccessRow, OwnHouseholdRecords, PrivateKeyRow, PublicKeyKind,
-    PublicKeyRow, WrapperChange, WrapperWrite,
+    DekWrapperRow, HouseholdAccess, HouseholdAccessRow, OwnHouseholdRecords, PrivateKeyRow,
+    PublicKeyKind, PublicKeyRow, WrapperChange, WrapperWrite,
 };
 use vilicus_types::{Id, UtcMillis};
 
 use crate::alert::{AdultsAlert, MemberKeyCheck};
-use crate::keys::{CounterCheck, KeyError, Verified, Wrappers};
+use crate::keys::{CounterCheck, KeyError, OpenedDek, Verified, Wrappers};
 
 /// The generation of the key pairs an enrollment makes.
 const FIRST_GENERATION: u32 = 0;
+
+/// How long after `member add` an enrollment is accepted, in milliseconds (FR-8). The ceremony checks
+/// it on the monotonic clock; [`enroll`] checks it again on the times it is given.
+const ENROLLMENT_LIFETIME_MILLIS: i64 = 15 * 60 * 1000;
 
 /// Why a step was refused.
 #[derive(Debug)]
@@ -62,6 +70,13 @@ pub enum MemberKeyRefused {
     HouseholdExists,
     /// The member already has household access, or an enrollment under way.
     MemberExists,
+    /// The enrollment is older than a token lives, or the clock went back before it.
+    TokenExpired,
+    /// The Core holds an enrollment already: it is spent or cancelled before another is prepared.
+    EnrollmentUnderWay,
+    /// The Core holds no enrollment, or another one than the DEK or the stored row belongs to: a
+    /// restart, a cancellation or a later `member add` ended the one the token was shown for.
+    OtherEnrollment,
     /// The member has no enrollment waiting for this step: none was prepared, or it was already
     /// done, which makes a token single use.
     NotAwaited,
@@ -103,6 +118,13 @@ impl fmt::Display for MemberKeyRefused {
                  member is to be added again"
             ),
             Self::TokenRefused => formatter.write_str("the enrollment token is refused"),
+            Self::TokenExpired => formatter.write_str("the enrollment token has expired"),
+            Self::EnrollmentUnderWay => {
+                formatter.write_str("another enrollment is under way: spend it or cancel it first")
+            }
+            Self::OtherEnrollment => {
+                formatter.write_str("the enrollment this token was shown for is over")
+            }
             Self::HouseholdExists => formatter.write_str("wrappers.db already holds a household"),
             Self::MemberExists => {
                 formatter.write_str("the member already has household access or an enrollment")
@@ -162,8 +184,8 @@ impl Refusals {
     }
 
     /// As [`crypto`](Self::crypto), for the household key a member's own unlock opened: one of
-    /// another version than the member confirmed is a key they did not confirm (D121). No rotation
-    /// has a way to confirm a new version yet (R55).
+    /// another version than the member is committed to is a key they did not commit to (D121). No
+    /// rotation has a way to commit them to a new version yet (R55).
     fn receipt(self, check: MemberKeyCheck) -> impl Fn(CryptoError) -> MemberKeyRefused {
         move |error| match error {
             CryptoError::HouseholdKeyVersion { .. } => {
@@ -180,43 +202,38 @@ impl Refusals {
 
     /// `error` of a read or a write of the record set.
     fn set(self) -> impl Fn(KeyError) -> MemberKeyRefused {
-        use vilicus_storage::Error;
-        move |error| match error {
-            KeyError::RolledBack { .. }
-            | KeyError::Unsealed
-            | KeyError::SetMac(CryptoError::Mac | CryptoError::HouseholdKeyVersion { .. })
-            | KeyError::Format(_)
-            | KeyError::Storage(Error::WrappersSchemaChanged | Error::MalformedWrapperRow) => {
+        move |error| {
+            if error.shows_tampering() {
                 MemberKeyRefused::tampering(self.member, MemberKeyCheck::RecordSet, error)
+            } else {
+                error.into()
             }
-            other => other.into(),
         }
     }
 }
 
-/// The set verified under `household_key`, as a step of an unlocked adult reads it.
+/// The set verified under `set_key`, as a step reads it.
 fn verified(
     wrappers: &Wrappers,
-    household_key: &HouseholdKey,
+    set_key: &WrapperSetKey,
     core_copy: Option<u64>,
     member: Id,
 ) -> Result<Verified> {
-    let set_key = household_key.wrapper_set_key()?;
     wrappers
-        .open_verified(&set_key, core_copy)
+        .open_verified(set_key, core_copy)
         .map_err(Refusals { member }.set())
 }
 
-/// Writes `changes`, the set verified and sealed under `household_key`.
+/// Writes `changes`, prepared from `read`, the set verified and sealed under `set_key`.
 fn write(
     wrappers: &mut Wrappers,
-    household_key: &HouseholdKey,
+    read: &Verified,
+    set_key: &WrapperSetKey,
     member: Id,
     changes: &[WrapperChange],
 ) -> Result<WrapperWrite> {
-    let set_key = household_key.wrapper_set_key()?;
     wrappers
-        .write(&set_key, &set_key, changes)
+        .write(read, set_key, set_key, changes)
         .map_err(Refusals { member }.set())
 }
 
@@ -318,7 +335,8 @@ pub fn found_household(
     let mut changes = first_dek_wrappers(dek, dek_wrappers)?;
     let key_pairs = MemberKeyPairs::generate(member)?;
     let founded = FoundedHousehold::create(1, &key_pairs, dek, created_at)?;
-    verified(wrappers, &founded.household_key, core_copy, member)?;
+    let set_key = founded.household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
     changes.extend(first_key_pairs(&key_pairs, dek, created_at)?);
     changes.push(WrapperChange::InsertHouseholdAccess(HouseholdAccessRow {
         member,
@@ -328,11 +346,45 @@ pub fn found_household(
             commitment: founded.commitment.to_bytes(),
         },
     }));
-    let written = write(wrappers, &founded.household_key, member, &changes)?;
+    let written = write(wrappers, &set, &set_key, member, &changes)?;
     Ok(Founded {
         household_key: founded.household_key,
         written,
     })
+}
+
+/// The one enrollment the Core holds between `member add` and the new member's own enrollment: of the
+/// authorizing adult's household key, the key that seals the record set and what commits the new
+/// member to it, never the household key. An instance keeps one of these, so at most one enrollment
+/// is under way.
+///
+/// It lives in memory only. [`enroll`] and the cancellations empty it; the caller does at a lock and at
+/// a rotation of the household key ([`clear`](Self::clear)), and a restart does by itself. The row it
+/// was stored with then enrolls nobody, and is removed at the next adult's unlock
+/// ([`cancel_enrollment`]).
+#[derive(Default)]
+pub struct HeldEnrollment {
+    pending: Option<PendingEnrollment>,
+}
+
+impl HeldEnrollment {
+    /// The member whose enrollment is under way.
+    pub fn member(&self) -> Option<Id> {
+        self.pending.as_ref().map(PendingEnrollment::member)
+    }
+
+    /// Drops the enrollment under way, whose keys are wiped.
+    pub fn clear(&mut self) {
+        self.pending = None;
+    }
+}
+
+/// The stage 1 row of `pending`.
+fn awaiting_enrollment(pending: &PendingEnrollment) -> HouseholdAccess {
+    HouseholdAccess::AwaitingEnrollment {
+        token_check: pending.token_check().to_bytes(),
+        enrollment_key: pending.enrollment_key().to_bytes(),
+    }
 }
 
 /// What `member add` gives back.
@@ -345,83 +397,131 @@ pub struct AddedMember {
 
 /// Prepares the enrollment of `member`, a new id, with the unlocked adult's household key (step 2 of
 /// the construction): only a check of the token and the enrollment authentication key, wrapped under
-/// the household key, are stored.
+/// the household key, are stored; `held`, which must be empty, takes what the enrollment needs.
 pub fn add_member(
     wrappers: &mut Wrappers,
+    held: &mut HeldEnrollment,
     household_key: &HouseholdKey,
     core_copy: Option<u64>,
     member: Id,
     created_at: UtcMillis,
 ) -> Result<AddedMember> {
-    let set = verified(wrappers, household_key, core_copy, member)?;
+    if held.pending.is_some() {
+        return Err(MemberKeyRefused::EnrollmentUnderWay);
+    }
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
     if set.holds_member(member) {
         return Err(MemberKeyRefused::MemberExists);
     }
     let prepared = household_key.prepare_enrollment(member, created_at)?;
     let change = WrapperChange::InsertHouseholdAccess(HouseholdAccessRow {
         member,
-        access: HouseholdAccess::AwaitingEnrollment {
-            token_check: prepared.token_check.to_bytes(),
-            enrollment_key: prepared.enrollment_key.to_bytes(),
-        },
+        access: awaiting_enrollment(&prepared.pending),
     });
-    let written = write(wrappers, household_key, member, &[change])?;
+    let written = write(wrappers, &set, &set_key, member, &[change])?;
+    held.pending = Some(prepared.pending);
     Ok(AddedMember {
         token: prepared.token,
         written,
     })
 }
 
+/// What an enrollment leaves to the caller.
+#[derive(Debug)]
+pub struct Enrolled {
+    /// The household key version the member is committed to, which `core.db` keeps from now on as
+    /// their [`LastConfirmedVersion`].
+    pub household_key_version: u32,
+    /// The write, whose counter the Core copies into `core.db`.
+    pub written: WrapperWrite,
+}
+
 /// Enrolls `dek`'s member with their `token` (step 3): makes their key pairs, tags the public keys
-/// under the enrollment authentication key, and stores them with the member's DEK wrappers and the
-/// wrapped confirmation key. The token check is erased by the same write, so a token works once.
+/// under the enrollment authentication key, commits the member to the household key, and stores all
+/// of it with their DEK wrappers. The token check is erased by the same write and `held` is emptied,
+/// so a token works once.
 ///
-/// `household_key` is that of any unlocked adult: it seals the set, and nothing else of it is used.
-/// The expiry of the token is the caller's to check, before this.
+/// The enrollment `held` holds must be this member's, and the stored row the very one it was made
+/// with; it must be no older than a token lives. A refusal leaves it in place: a mistyped token can be
+/// typed again. How often, and the expiry on the monotonic clock, are the caller's to check, before
+/// this.
 pub fn enroll(
     wrappers: &mut Wrappers,
-    household_key: &HouseholdKey,
+    held: &mut HeldEnrollment,
     core_copy: Option<u64>,
     token: EnrollmentToken,
     dek: &MemberDek,
     dek_wrappers: Vec<WrapperChange>,
     created_at: UtcMillis,
-) -> Result<WrapperWrite> {
+) -> Result<Enrolled> {
     let member = dek.member();
-    let refusals = Refusals { member };
-    let set = verified(wrappers, household_key, core_copy, member)?;
-    let Some(
-        from @ HouseholdAccess::AwaitingEnrollment {
-            token_check,
-            enrollment_key,
-        },
-    ) = set.household_access(member)
-    else {
-        return Err(MemberKeyRefused::NotAwaited);
+    let pending = held
+        .pending
+        .as_ref()
+        .filter(|pending| pending.member() == member)
+        .ok_or(MemberKeyRefused::OtherEnrollment)?;
+    let age = created_at.as_millis() - pending.created_at().as_millis();
+    if !(0..=ENROLLMENT_LIFETIME_MILLIS).contains(&age) {
+        return Err(MemberKeyRefused::TokenExpired);
+    }
+    let set = verified(wrappers, pending.set_key(), core_copy, member)?;
+    let from = match set.household_access(member) {
+        Some(from) if *from == awaiting_enrollment(pending) => from,
+        Some(HouseholdAccess::AwaitingEnrollment { .. }) => {
+            return Err(MemberKeyRefused::OtherEnrollment);
+        }
+        _ => return Err(MemberKeyRefused::NotAwaited),
     };
-    let token_check = TokenCheck::from_bytes(token_check)
-        .map_err(refusals.format(MemberKeyCheck::EnrollmentKey))?;
     let mut changes = first_dek_wrappers(dek, dek_wrappers)?;
     let key_pairs = MemberKeyPairs::generate(member)?;
-    let redeemed = token
-        .redeem(&token_check, &key_pairs, dek, created_at)
-        .map_err(refusals.crypto(MemberKeyCheck::EnrollmentKey))?;
+    let redeemed = pending
+        .redeem(token, &key_pairs, dek)
+        .map_err(Refusals { member }.crypto(MemberKeyCheck::EnrollmentKey))?;
     changes.extend(first_key_pairs(&key_pairs, dek, created_at)?);
     changes.push(WrapperChange::ReplaceHouseholdAccess {
         member,
         from: from.clone(),
         to: HouseholdAccess::AwaitingHouseholdKey {
-            enrollment_key: enrollment_key.clone(),
+            enrollment_key: pending.enrollment_key().to_bytes(),
             enrollment_tag: redeemed.enrollment_tag.to_bytes(),
-            confirmation_key: redeemed.confirmation_key.to_bytes(),
+            commitment: redeemed.commitment.to_bytes(),
         },
     });
-    write(wrappers, household_key, member, &changes)
+    let written = write(wrappers, &set, pending.set_key(), member, &changes)?;
+    let household_key_version = pending.household_key_version();
+    held.clear();
+    Ok(Enrolled {
+        household_key_version,
+        written,
+    })
+}
+
+/// Cancels the enrollment `held` holds, whose token expired: removes its row and drops it, whatever
+/// becomes of the write, since without it the row enrolls nobody.
+pub fn cancel_held_enrollment(
+    wrappers: &mut Wrappers,
+    held: &mut HeldEnrollment,
+    core_copy: Option<u64>,
+) -> Result<WrapperWrite> {
+    let pending = held
+        .pending
+        .take()
+        .ok_or(MemberKeyRefused::OtherEnrollment)?;
+    let member = pending.member();
+    let set = verified(wrappers, pending.set_key(), core_copy, member)?;
+    let from = awaiting_enrollment(&pending);
+    if set.household_access(member) != Some(&from) {
+        return Err(MemberKeyRefused::OtherEnrollment);
+    }
+    let change = WrapperChange::RemoveHouseholdAccess { member, from };
+    write(wrappers, &set, pending.set_key(), member, &[change])
 }
 
 /// Admits `member`, enrolled and waiting, with the unlocked adult's household key (step 4): verifies
-/// the enrollment tag over the stored public keys, and only then writes their permanent MAC, the
-/// household key wrapped to them and the confirmation tag, and erases the enrollment key and its tag.
+/// the enrollment tag over the stored public keys, and only then writes their permanent MAC and the
+/// household key wrapped to them, and erases the enrollment key and its tag. The member's commitment
+/// stays as it is: only their DEK can check it, which their next unlock does.
 ///
 /// Which waiting members an unlock admits, once their delay has passed, is the caller's to decide,
 /// one call each: a refused member keeps no other from being admitted.
@@ -433,12 +533,13 @@ pub fn admit_member(
     created_at: UtcMillis,
 ) -> Result<WrapperWrite> {
     let refusals = Refusals { member };
-    let set = verified(wrappers, household_key, core_copy, member)?;
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
     let Some(
         from @ HouseholdAccess::AwaitingHouseholdKey {
             enrollment_key,
             enrollment_tag,
-            confirmation_key,
+            commitment,
         },
     ) = set.household_access(member)
     else {
@@ -462,19 +563,18 @@ pub fn admit_member(
     let change = WrapperChange::ReplaceHouseholdAccess {
         member,
         from: from.clone(),
-        to: HouseholdAccess::AwaitingFirstReceipt {
+        to: HouseholdAccess::Active {
             permanent_mac: admitted.permanent_mac.to_bytes(),
             household_key: admitted.household_key.to_bytes(),
-            confirmation_key: confirmation_key.clone(),
-            confirmation_tag: admitted.confirmation_tag.to_bytes(),
+            commitment: commitment.clone(),
         },
     };
-    write(wrappers, household_key, member, &[change])
+    write(wrappers, &set, &set_key, member, &[change])
 }
 
 /// Wraps the household key again to an admitted `member`, once the permanent MAC of their public keys
-/// verifies under it: every wrap after the first (AD-36). The MAC, and what confirms the key to the
-/// member, stay as they are: it is the same household key, at the same version.
+/// verifies under it: every wrap after the first (AD-36). The MAC and the member's commitment
+/// stay as they are: it is the same household key, at the same version.
 pub fn rewrap_household_key(
     wrappers: &mut Wrappers,
     household_key: &HouseholdKey,
@@ -483,21 +583,17 @@ pub fn rewrap_household_key(
     created_at: UtcMillis,
 ) -> Result<WrapperWrite> {
     let refusals = Refusals { member };
-    let set = verified(wrappers, household_key, core_copy, member)?;
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
     let from = set
         .household_access(member)
         .ok_or(MemberKeyRefused::NoHouseholdAccess)?;
     let mut to = from.clone();
-    let (HouseholdAccess::AwaitingFirstReceipt {
+    let HouseholdAccess::Active {
         permanent_mac,
         household_key: wrapped,
         ..
-    }
-    | HouseholdAccess::Active {
-        permanent_mac,
-        household_key: wrapped,
-        ..
-    }) = &mut to
+    } = &mut to
     else {
         return Err(MemberKeyRefused::HouseholdKeyNotWrapped);
     };
@@ -513,98 +609,122 @@ pub fn rewrap_household_key(
         from: from.clone(),
         to,
     };
-    write(wrappers, household_key, member, &[change])
+    write(wrappers, &set, &set_key, member, &[change])
 }
 
-/// The household key a member's unlock received and confirmed.
-#[derive(Debug)]
-pub struct Received {
-    /// What the cross-check of the set's counter with `core.db`'s copy found.
-    pub counter_check: CounterCheck,
-    /// The write of a first receipt, whose counter the Core copies into `core.db`; `None` at every
-    /// later unlock.
-    pub written: Option<WrapperWrite>,
-}
-
-/// Opens the household key for the member whose passphrase just opened `dek`, and confirms it before
-/// anything is done with it (D121): by the confirmation tag at their first receipt, by their own
-/// commitment at every later unlock. The key then verifies the whole set, in which the rows this read
-/// must stand unchanged, and the member's own public keys and permanent MAC. A first receipt writes
-/// the commitment and erases the confirmation key and its tag, in one write.
+/// The household key version `core.db` keeps for a member: the last one they confirmed, below which no
+/// wrap and no commitment is accepted. It is what stops an older commitment, which still holds for the
+/// household key it was made for, once a rotation has left that key behind.
 ///
-/// A member at their first receipt is one whose row says so: with neither a confirmation tag nor a
-/// commitment, no key is accepted.
+/// It is set at the member's enrollment ([`Enrolled`], or version 1 for the first member) and raised
+/// after an unlock to the version of the household key it returned; an admission changes nothing, and
+/// a rotation raises it only through that unlock. There is no default: a caller without `core.db`
+/// says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastConfirmedVersion {
+    /// The version `core.db` keeps.
+    Known(u32),
+    /// `core.db`, or the instance key that opens it, is lost, and no version is known: an older
+    /// household key would not be told from the current one.
+    CoreDbLost,
+}
+
+/// Opens the household key for the member whose secret just opened `opened`, and confirms it before
+/// anything is done with it (D121): at the first unlock as at every other, by the member's own
+/// commitment, made at their enrollment. The key then verifies the whole set, in which the rows this
+/// read, the DEK wrapper of the unlock among them, must stand unchanged, and the member's own public
+/// keys and permanent MAC. A wrap or a commitment that states a version below `last_confirmed` is
+/// refused. Nothing is written.
 ///
 /// [`MemberKeyRefused::NoHouseholdAccess`] says that the member has no row of access, and is no alert
 /// by itself: a member may have none, and with no household key at hand nothing here can tell a
 /// removed row from one that never was. The caller that knows the member had access raises it.
 pub fn receive_household_key(
-    wrappers: &mut Wrappers,
+    wrappers: &Wrappers,
     core_copy: Option<u64>,
+    last_confirmed: LastConfirmedVersion,
+    opened: &OpenedDek,
+) -> Result<(HouseholdKey, CounterCheck)> {
+    let own = wrappers
+        .own_household_records(opened.dek().member())
+        .map_err(
+            Refusals {
+                member: opened.dek().member(),
+            }
+            .set(),
+        )?;
+    receive(
+        wrappers,
+        core_copy,
+        last_confirmed,
+        opened.dek(),
+        opened.row(),
+        &own,
+    )
+}
+
+/// [`receive_household_key`] once `own` was read, `dek` having been opened from `dek_row`.
+fn receive(
+    wrappers: &Wrappers,
+    core_copy: Option<u64>,
+    last_confirmed: LastConfirmedVersion,
     dek: &MemberDek,
-) -> Result<(HouseholdKey, Received)> {
+    dek_row: &DekWrapperRow,
+    own: &OwnHouseholdRecords,
+) -> Result<(HouseholdKey, CounterCheck)> {
     let member = dek.member();
     let refusals = Refusals { member };
-    let own = wrappers
-        .own_household_records(member)
-        .map_err(refusals.set())?;
     let access = own
         .access
         .as_ref()
         .ok_or(MemberKeyRefused::NoHouseholdAccess)?;
-    let (HouseholdAccess::AwaitingFirstReceipt {
-        permanent_mac,
-        household_key: wrapped,
-        ..
-    }
-    | HouseholdAccess::Active {
-        permanent_mac,
-        household_key: wrapped,
-        ..
-    }) = access
-    else {
-        return Err(MemberKeyRefused::HouseholdKeyNotWrapped);
+    let (permanent_mac, wrapped, commitment) = match access {
+        HouseholdAccess::Active {
+            permanent_mac,
+            household_key,
+            commitment,
+        } => (permanent_mac, household_key, commitment),
+        HouseholdAccess::AwaitingHouseholdKey { .. } => {
+            return Err(MemberKeyRefused::HouseholdKeyNotWrapped);
+        }
+        // One write stores a member's DEK wrappers and commits them: whoever has a DEK to open is past
+        // this stage.
+        HouseholdAccess::AwaitingEnrollment { .. } => {
+            return Err(MemberKeyRefused::tampering(
+                member,
+                MemberKeyCheck::Commitment,
+                KeyError::Storage(vilicus_storage::Error::MalformedWrapperRow),
+            ));
+        }
     };
-    let key_pairs = open_private_keys(&own.private_keys, dek)?;
     let stored_mac = PermanentMac::from_bytes(permanent_mac)
         .map_err(refusals.format(MemberKeyCheck::PermanentMac))?;
+    let commitment = HouseholdKeyCommitment::from_bytes(commitment)
+        .map_err(refusals.format(MemberKeyCheck::Commitment))?;
+    for stated in [
+        stored_mac.household_key_version(),
+        commitment.household_key_version(),
+    ] {
+        not_below(last_confirmed, stated)
+            .map_err(refusals.receipt(MemberKeyCheck::HouseholdKeyVersion))?;
+    }
     let wrapper = PublicKeyWrapper::from_bytes(wrapped)
         .map_err(refusals.format(MemberKeyCheck::HouseholdKeyWrap))?;
-    let opened = key_pairs
+    let key_pairs = open_private_keys(&own.private_keys, dek)?;
+    let household_key = key_pairs
         .member_key()
         .open_household_key(&wrapper, &stored_mac)
-        .map_err(refusals.receipt(MemberKeyCheck::HouseholdKeyWrap))?;
+        .map_err(refusals.receipt(MemberKeyCheck::HouseholdKeyWrap))?
+        .confirm_commitment(dek, &commitment)
+        .map_err(refusals.receipt(MemberKeyCheck::Commitment))?;
 
-    let mut confirmed_now = false;
-    let household_key = match access {
-        HouseholdAccess::AwaitingFirstReceipt {
-            confirmation_key,
-            confirmation_tag,
-            ..
-        } => {
-            let check = MemberKeyCheck::Confirmation;
-            let key = Wrapper::from_bytes(confirmation_key).map_err(refusals.format(check))?;
-            let key = ConfirmationKey::unwrap(&key, dek).map_err(refusals.receipt(check))?;
-            let tag =
-                ConfirmationTag::from_bytes(confirmation_tag).map_err(refusals.format(check))?;
-            confirmed_now = true;
-            opened
-                .confirm_first_receipt(&key, &tag)
-                .map_err(refusals.receipt(check))?
-        }
-        HouseholdAccess::Active { commitment, .. } => {
-            let check = MemberKeyCheck::Commitment;
-            let commitment =
-                HouseholdKeyCommitment::from_bytes(commitment).map_err(refusals.format(check))?;
-            opened
-                .confirm_commitment(dek, &commitment)
-                .map_err(refusals.receipt(check))?
-        }
-        _ => return Err(MemberKeyRefused::HouseholdKeyNotWrapped),
-    };
-
-    let set = verified(wrappers, &household_key, core_copy, member)?;
-    held_to_the_set(&set, member, &own)?;
+    let set = verified(
+        wrappers,
+        &household_key.wrapper_set_key()?,
+        core_copy,
+        member,
+    )?;
+    held_to_the_set(&set, member, own, dek_row)?;
     let public_keys = stored_public_keys(&set, member)?;
     if public_keys != key_pairs.public_keys()? {
         return Err(MemberKeyRefused::tampering(
@@ -616,35 +736,34 @@ pub fn receive_household_key(
     household_key
         .authenticate(&public_keys, &stored_mac)
         .map_err(refusals.receipt(MemberKeyCheck::PermanentMac))?;
-
-    let written = if confirmed_now {
-        let change = WrapperChange::ReplaceHouseholdAccess {
-            member,
-            from: access.clone(),
-            to: HouseholdAccess::Active {
-                permanent_mac: permanent_mac.clone(),
-                household_key: wrapped.clone(),
-                commitment: dek.commit_household_key(&household_key)?.to_bytes(),
-            },
-        };
-        Some(write(wrappers, &household_key, member, &[change])?)
-    } else {
-        None
-    };
-    Ok((
-        household_key,
-        Received {
-            counter_check: set.counter_check(),
-            written,
-        },
-    ))
+    Ok((household_key, set.counter_check()))
 }
 
-/// Refuses `own`, what `member`'s unlock read before it could verify the set, unless the verified set
-/// holds the same: a row changed for the first read and put back for the second is seen.
-fn held_to_the_set(set: &Verified, member: Id, own: &OwnHouseholdRecords) -> Result<()> {
+/// Refuses a household key version `stated` that is older than the last one the member confirmed.
+fn not_below(
+    last_confirmed: LastConfirmedVersion,
+    stated: u32,
+) -> core::result::Result<(), CryptoError> {
+    match last_confirmed {
+        LastConfirmedVersion::Known(held) if stated < held => {
+            Err(CryptoError::HouseholdKeyVersion { stated, held })
+        }
+        LastConfirmedVersion::Known(_) | LastConfirmedVersion::CoreDbLost => Ok(()),
+    }
+}
+
+/// Refuses `own` and `dek_row`, what `member`'s unlock read before it could verify the set, unless the
+/// verified set holds the same: a row changed for the first read and put back for the second is seen,
+/// a replaced DEK wrapper put back for the time of the unlock among them.
+fn held_to_the_set(
+    set: &Verified,
+    member: Id,
+    own: &OwnHouseholdRecords,
+    dek_row: &DekWrapperRow,
+) -> Result<()> {
     if set.household_access(member) == own.access.as_ref()
         && set.private_keys(member) == own.private_keys
+        && set.holds_dek_wrapper(dek_row)
     {
         Ok(())
     } else {
@@ -673,16 +792,21 @@ fn open_private_keys(rows: &[PrivateKeyRow], dek: &MemberDek) -> Result<MemberKe
     MemberKeyPairs::unwrap(&wrapped, dek).map_err(refusals.crypto(check))
 }
 
-/// Cancels the enrollment of `member`, not admitted yet (an expired token, a veto): removes every row
-/// it wrote, so that nothing of it can be admitted later. An admitted member is removed by a rotation
-/// of the household key, not by this.
+/// Cancels the enrollment of `member`, not admitted yet (a veto, or one a restart ended): removes every
+/// row it wrote, so that nothing of it can be admitted later, and drops it from `held`. An admitted
+/// member is removed by a rotation of the household key, not by this.
 pub fn cancel_enrollment(
     wrappers: &mut Wrappers,
+    held: &mut HeldEnrollment,
     household_key: &HouseholdKey,
     core_copy: Option<u64>,
     member: Id,
 ) -> Result<WrapperWrite> {
-    let set = verified(wrappers, household_key, core_copy, member)?;
+    if held.member() == Some(member) {
+        held.clear();
+    }
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
     let Some(
         from @ (HouseholdAccess::AwaitingEnrollment { .. }
         | HouseholdAccess::AwaitingHouseholdKey { .. }),
@@ -695,13 +819,14 @@ pub fn cancel_enrollment(
         member,
         from: from.clone(),
     });
-    write(wrappers, household_key, member, &changes)
+    write(wrappers, &set, &set_key, member, &changes)
 }
 
 /// The changes that move what a member's DEK protects here from `dek` to `next`, for the one write
-/// that replaces that DEK's wrappers (D121): their private keys, and their commitment to the household
-/// key or, before their first receipt, their confirmation key. `household_key` must be the one the
-/// member confirmed: a commitment that does not hold for it is refused, never made again.
+/// that replaces that DEK's wrappers, which [`Wrappers::write`] refuses without them (D121): their
+/// private keys, and their commitment to `household_key`. A commitment that does not hold for that
+/// key is refused, never made again: for a member not admitted yet, one of another version is an
+/// enrollment made stale by a rotation.
 pub fn dek_rotation_changes(
     set: &Verified,
     household_key: &HouseholdKey,
@@ -715,30 +840,23 @@ pub fn dek_rotation_changes(
         .household_access(member)
         .ok_or(MemberKeyRefused::NoHouseholdAccess)?;
     let mut to = from.clone();
-    match &mut to {
-        HouseholdAccess::AwaitingEnrollment { .. } => return Err(MemberKeyRefused::NotAwaited),
-        HouseholdAccess::AwaitingHouseholdKey {
-            confirmation_key, ..
-        }
-        | HouseholdAccess::AwaitingFirstReceipt {
-            confirmation_key, ..
-        } => {
-            let check = MemberKeyCheck::Confirmation;
-            let wrapper = Wrapper::from_bytes(confirmation_key).map_err(refusals.format(check))?;
-            *confirmation_key = ConfirmationKey::unwrap(&wrapper, dek)
-                .map_err(refusals.crypto(check))?
-                .wrap(next, created_at)?
-                .to_bytes();
-        }
-        HouseholdAccess::Active { commitment, .. } => {
-            let check = MemberKeyCheck::Commitment;
-            let confirmed =
-                HouseholdKeyCommitment::from_bytes(commitment).map_err(refusals.format(check))?;
-            dek.verify_commitment(household_key, &confirmed)
-                .map_err(refusals.receipt(check))?;
-            *commitment = next.commit_household_key(household_key)?.to_bytes();
-        }
-    }
+    let check = MemberKeyCheck::Commitment;
+    let waiting = matches!(from, HouseholdAccess::AwaitingHouseholdKey { .. });
+    let (HouseholdAccess::AwaitingHouseholdKey { commitment, .. }
+    | HouseholdAccess::Active { commitment, .. }) = &mut to
+    else {
+        return Err(MemberKeyRefused::NotAwaited);
+    };
+    let stored = HouseholdKeyCommitment::from_bytes(commitment).map_err(refusals.format(check))?;
+    dek.verify_commitment(household_key, &stored)
+        .map_err(|error| {
+            if waiting {
+                refusals.crypto(check)(error)
+            } else {
+                refusals.receipt(check)(error)
+            }
+        })?;
+    *commitment = next.commit_household_key(household_key)?.to_bytes();
     let rows = set.private_keys(member);
     let wrapped = open_private_keys(&rows, dek)?.wrap(next, created_at)?;
     let mut changes: Vec<WrapperChange> = rows

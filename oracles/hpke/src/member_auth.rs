@@ -8,7 +8,7 @@ use std::io::Write;
 
 use hpke_rs::hpke_types::{AeadAlgorithm, KdfAlgorithm};
 use hpke_rs_crypto::types::TwoStageKdfAlgorithm;
-use vilicus_crypto::{ConfirmationKey, EnrollmentToken, MemberKeyPairs, MemberPublicKeys, testing};
+use vilicus_crypto::{EnrollmentToken, MemberKeyPairs, MemberPublicKeys, testing};
 use vilicus_types::{Id, UtcMillis};
 
 use crate::cases::{CaseRng, to_hex};
@@ -72,14 +72,6 @@ pub fn permanent_mac<P: Provider>(hk: &[u8], version: u32, keys: &MemberPublicKe
     [&TAG_HEADER[..], &version, &tag].concat()
 }
 
-/// A stored tag stating, under `key` and `label`, that `hk` at `version` is `member`'s.
-fn statement<P: Provider>(key: &[u8], label: &str, member: Id, hk: &[u8], version: u32) -> Vec<u8> {
-    let version = version.to_be_bytes();
-    let digest = hkdf::<P>(hk, "vilicus/v1/hk/digest/", &[&version]);
-    let message = encoded(label, &[&member.to_bytes(), &version, &digest]);
-    [&TAG_HEADER[..], &version, &hmac::<P>(key, &message)].concat()
-}
-
 /// The stored commitment, under the DEK `dek` at `dek_version`, to the household key `hk`.
 pub fn commitment<P: Provider>(
     dek: &[u8],
@@ -93,7 +85,13 @@ pub fn commitment<P: Provider>(
         "vilicus/v1/dek/hk-commitment-key/",
         &[&member.to_bytes(), &dek_version.to_be_bytes()],
     );
-    statement::<P>(&key, "vilicus/v1/dek/hk-commitment/", member, hk, version)
+    let version = version.to_be_bytes();
+    let digest = hkdf::<P>(hk, "vilicus/v1/hk/digest/", &[&version]);
+    let message = encoded(
+        "vilicus/v1/dek/hk-commitment/",
+        &[&member.to_bytes(), &version, &digest],
+    );
+    [&TAG_HEADER[..], &version, &hmac::<P>(&key, &message)].concat()
 }
 
 /// The key a stored wrapper of the Core holds, opened by provider `P`: 12 bytes of nonce, the sealed
@@ -125,7 +123,7 @@ fn unwrapped<P: Provider>(
     .expect("the provider opens the Core's wrapper")
 }
 
-/// One enrollment, from the token to the commitment, with random secrets: every value the Core stores
+/// One enrollment, from the token to a confirmed household key, with random secrets: every value the Core stores
 /// equals the one computed here, or opens here to it.
 fn enrollment<P: Provider>(rng: &mut CaseRng) {
     let (hk, dek): ([u8; 32], [u8; 32]) = (rng.array(), rng.array());
@@ -150,9 +148,10 @@ fn enrollment<P: Provider>(rng: &mut CaseRng) {
 
     let prepared = testing::prepare_enrollment_with(&household_key, read_token(), member, at)
         .expect("prepared");
+    let pending = &prepared.pending;
     let check = hkdf::<P>(&token, "vilicus/v1/enroll-token-check/", &[&member_bytes]);
     assert_eq!(
-        prepared.token_check.to_bytes(),
+        pending.token_check().to_bytes(),
         [&[0, 1, 0, 2][..], &check].concat()
     );
     let enrollment_key = hkdf::<P>(&token, "vilicus/v1/enroll-auth/", &[&member_bytes]);
@@ -163,7 +162,7 @@ fn enrollment<P: Provider>(rng: &mut CaseRng) {
     );
     assert_eq!(
         unwrapped::<P>(
-            &prepared.enrollment_key.to_bytes(),
+            &pending.enrollment_key().to_bytes(),
             &kek,
             "vilicus/v1/wrap/enrollment-key",
             member,
@@ -174,8 +173,8 @@ fn enrollment<P: Provider>(rng: &mut CaseRng) {
 
     let key_pairs = MemberKeyPairs::generate(member).expect("key pairs");
     let keys = key_pairs.public_keys().expect("public keys");
-    let redeemed = read_token()
-        .redeem(&prepared.token_check, &key_pairs, &member_dek, at)
+    let redeemed = pending
+        .redeem(read_token(), &key_pairs, &member_dek)
         .expect("redeemed");
     assert_eq!(
         redeemed.enrollment_tag.to_bytes(),
@@ -185,10 +184,9 @@ fn enrollment<P: Provider>(rng: &mut CaseRng) {
         ]
         .concat()
     );
-    let confirmation_key = hkdf::<P>(
-        &enrollment_key,
-        "vilicus/v1/hk/confirm-key/",
-        &[&member_bytes],
+    assert_eq!(
+        redeemed.commitment.to_bytes(),
+        commitment::<P>(&dek, dek_version, member, &hk, version)
     );
     let dek_kek = hkdf::<P>(
         &dek,
@@ -198,13 +196,6 @@ fn enrollment<P: Provider>(rng: &mut CaseRng) {
     let under_dek = |stored: &[u8], purpose: &str| {
         unwrapped::<P>(stored, &dek_kek, purpose, member, dek_version)
     };
-    assert_eq!(
-        under_dek(
-            &redeemed.confirmation_key.to_bytes(),
-            "vilicus/v1/wrap/confirmation-key"
-        ),
-        confirmation_key
-    );
     let wrapped = key_pairs.wrap(&member_dek, at).expect("wrapped");
     // A private key is compared through its public key: `hpke` stores it clamped (D158).
     for (stored, purpose, public_key) in [
@@ -229,7 +220,7 @@ fn enrollment<P: Provider>(rng: &mut CaseRng) {
     let admitted = household_key
         .admit(
             &keys,
-            &prepared.enrollment_key,
+            pending.enrollment_key(),
             &redeemed.enrollment_tag,
             at,
         )
@@ -238,31 +229,17 @@ fn enrollment<P: Provider>(rng: &mut CaseRng) {
         admitted.permanent_mac.to_bytes(),
         permanent_mac::<P>(&hk, version, &keys)
     );
-    assert_eq!(
-        admitted.confirmation_tag.to_bytes(),
-        statement::<P>(
-            &confirmation_key,
-            "vilicus/v1/hk/confirm/",
-            member,
-            &hk,
-            version
-        )
-    );
     let confirmed = key_pairs
         .member_key()
         .open_household_key(&admitted.household_key, &admitted.permanent_mac)
         .expect("opened")
-        .confirm_first_receipt(
-            &ConfirmationKey::unwrap(&redeemed.confirmation_key, &member_dek).expect("K_conf"),
-            &admitted.confirmation_tag,
-        )
+        .confirm_commitment(&member_dek, &redeemed.commitment)
         .expect("confirmed");
     assert_eq!(
         member_dek
             .commit_household_key(&confirmed)
-            .expect("commitment")
-            .to_bytes(),
-        commitment::<P>(&dek, dek_version, member, &hk, version)
+            .expect("commitment"),
+        redeemed.commitment
     );
 }
 

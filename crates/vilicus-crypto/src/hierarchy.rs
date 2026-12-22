@@ -80,7 +80,7 @@ pub enum Role {
     MemberPrivateKey,
     /// The X25519 private key of a member's personal inbox.
     InboxPrivateKey,
-    /// The key that wraps a member's private keys and confirmation key, derived from their DEK.
+    /// The key that wraps a member's private keys, derived from their DEK.
     MemberWrapKey,
     /// An enrollment token, 128 random bits (D74).
     EnrollmentToken,
@@ -92,10 +92,7 @@ pub enum Role {
     EnrollmentWrapKey,
     /// The MAC key of one member's public keys, derived from the household key (AD-36).
     PublicKeyMacKey,
-    /// `K_conf`, which confirms a member's first household key, derived from the enrollment
-    /// authentication key (D121).
-    ConfirmationKey,
-    /// `C(HK)`, what a confirmation and a commitment say of the household key (D121).
+    /// `C(HK)`, what a commitment says of the household key (D121).
     HouseholdKeyDigest,
     /// The key of a member's commitment to the household key, derived from their DEK (D121).
     CommitmentKey,
@@ -121,7 +118,6 @@ impl Role {
             | (Self::EnrollmentKey, Self::EnrollmentKey)
             | (Self::EnrollmentWrapKey, Self::EnrollmentWrapKey)
             | (Self::PublicKeyMacKey, Self::PublicKeyMacKey)
-            | (Self::ConfirmationKey, Self::ConfirmationKey)
             | (Self::HouseholdKeyDigest, Self::HouseholdKeyDigest)
             | (Self::CommitmentKey, Self::CommitmentKey) => true,
             _ => false,
@@ -229,13 +225,6 @@ pub(crate) const PUBLIC_KEY_MAC_KEY: Derivation = Derivation {
     child: Role::PublicKeyMacKey,
 };
 
-/// `K_conf`, from the enrollment authentication key, with the member in the context.
-pub(crate) const CONFIRMATION_KEY: Derivation = Derivation {
-    label: crate::label!("vilicus/v1/hk/confirm-key/"),
-    parent: Role::EnrollmentKey,
-    child: Role::ConfirmationKey,
-};
-
 /// `C(HK)`, from the household key, with its version in the context.
 pub(crate) const HOUSEHOLD_KEY_DIGEST: Derivation = Derivation {
     label: crate::label!("vilicus/v1/hk/digest/"),
@@ -251,7 +240,7 @@ pub(crate) const COMMITMENT_KEY: Derivation = Derivation {
     child: Role::CommitmentKey,
 };
 
-/// The key that wraps a member's private keys and `K_conf`, from their DEK, with the member and the
+/// The key that wraps a member's private keys, from their DEK, with the member and the
 /// DEK version in the context.
 pub(crate) const MEMBER_WRAP_KEY: Derivation = Derivation {
     label: crate::label!("vilicus/v1/dek/wrap-key/"),
@@ -269,7 +258,7 @@ pub(crate) const MEMBER_WRAP_KEY: Derivation = Derivation {
         reason = "the registry is read by the tests; the build checks each entry"
     )
 )]
-pub(crate) const DERIVATIONS: [Derivation; 15] = [
+pub(crate) const DERIVATIONS: [Derivation; 14] = [
     HOME_PARTITION_ROOT,
     CORE_METADATA_KEY,
     AUDIT_DATABASE_KEY,
@@ -281,7 +270,6 @@ pub(crate) const DERIVATIONS: [Derivation; 15] = [
     ENROLLMENT_KEY,
     ENROLLMENT_WRAP_KEY,
     PUBLIC_KEY_MAC_KEY,
-    CONFIRMATION_KEY,
     HOUSEHOLD_KEY_DIGEST,
     COMMITMENT_KEY,
     MEMBER_WRAP_KEY,

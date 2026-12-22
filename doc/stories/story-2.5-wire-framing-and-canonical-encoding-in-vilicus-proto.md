@@ -163,7 +163,7 @@ The sections above describe the story as built, on `dcbor` 0.25.2. That crate re
 **What differs for a caller**
 - The value type is `vilicus_proto::Cbor` (`value.rs`), with no variant for a float or a tag. It holds no `Rc`, so a decoded value can cross threads.
 - `Rejection::NotDeterministic` carries a closed `Deviation` instead of a string, with the same text.
-- `insert_unique` checks the key against the profile first. A key not in NFC or out of range is refused at insertion, with its own reason; before, the refusal came as `DuplicateKey` or only at `encode`.
+- `insert_unique` checks the key against the profile first. A key not in NFC or out of range is refused at insertion, with its own reason; before, the refusal came as `DuplicateKey` or only at `encode`. A key nested too deep is refused there as well, and a refused duplicate leaves the map unchanged.
 
 **Equivalence with the previous implementation**, run once on 2026-12-22 from a scratch crate linking both versions of `vilicus-proto`. It is not kept as an oracle, which would hold `dcbor`'s unmaintained tree in a second lockfile. For each input it compared the verdict, the rejection text, the decoded value, the re-encoding, `scan_heads`, the bounded decode and 16 closed-type decodes. The exhaustive 3-byte inputs and the two-entry maps compared the verdict and the text only. Two runs, seeds 20261222 and 19610412, found no difference. Per run:
 

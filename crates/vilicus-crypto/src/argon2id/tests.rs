@@ -14,7 +14,8 @@ use super::limiter::DerivationLimiter;
 use super::test_runtime::{block_on, sleep};
 use super::*;
 use crate::memory::working_memory_wiped;
-use crate::test_support::{hex, key_memory};
+use crate::test_support::{hex, key_memory, written_secrets};
+use crate::written_secret::NewRecoverySecret;
 use crate::written_secret::tests::VECTOR;
 
 /// A closure run inside each derivation of this thread, after the passphrase is encoded and
@@ -570,16 +571,29 @@ fn the_crate_is_called_only_as_the_review_requires() {
     assert_eq!(count("Some(PASSPHRASE_KEK_LEN)"), 1);
     assert_eq!(count(".hash_password_into_with_memory("), 1);
     assert_eq!(count("hash_password_into("), 0);
-    // Every entry point checks the limiter's permit first, and the derivation has no other caller:
-    // the passphrase, the recovery secret and, in test builds, a passphrase below the floor.
-    assert_eq!(count("permit:DerivationPermit<'_>,cost:&CheckedCost,"), 2);
+    // Every derivation of the product checks the limiter's permit first: the passphrase's, and that
+    // of a written secret, which the two entry points of the recovery secret go through. Without a
+    // permit there are only the test builds' derivations below the floor.
+    assert_eq!(
+        count("permit:DerivationPermit<'_>,cost:&CheckedCost,"),
+        2 + 2
+    );
     assert_eq!(count("{permit.check(cost)?;"), 2);
+    assert_eq!(
+        count("{derive_admitted(permit,cost,secret.written(),salt)}"),
+        2
+    );
+    assert_eq!(count("derive_admitted"), 1 + 2);
     assert_eq!(
         count("derive_into("),
         1 + 3,
         "its definition and its callers"
     );
-    assert_eq!(count("derive_from_secret("), 1 + 2);
+    assert_eq!(count("derive_from_secret(cost,"), 1);
+    assert_eq!(
+        count("derive_from_secret(&CheckedCost::below_the_floor("),
+        2
+    );
     for forbidden in [
         "new_with_secret",
         "ParamsBuilder",
@@ -626,10 +640,11 @@ fn a_derivation_spends_its_permit() {
 
 /// Story 4.5, AC3, AC6: the recovery KEK is Argon2id of the secret's symbols, without hyphens, in
 /// one working memory that is zeroes afterwards; it needs a permit of its own cost, checked before
-/// any working memory is taken, and spends it.
+/// any working memory is taken, and spends it; a new secret, once confirmed, gives the KEK its paper
+/// gives when it is typed back.
 #[test]
 fn the_recovery_kek_is_argon2id_of_the_symbols_under_a_permit() {
-    key_memory();
+    let _alone = written_secrets();
     let limiter = DerivationLimiter::new(1, 1 << 20, std::time::Duration::from_secs(4));
     let cost = CheckedCost::below_the_floor(params(64, 1, 1)).expect("cost");
     let other = CheckedCost::below_the_floor(params(128, 1, 1)).expect("cost");
@@ -654,4 +669,21 @@ fn the_recovery_kek_is_argon2id_of_the_symbols_under_a_permit() {
         );
     }
     assert_eq!(limiter.peaks().0, 1);
+
+    let (shown, paper) = NewRecoverySecret::generate()
+        .expect("secret")
+        .show(|text| String::from_utf8(text.to_vec()).expect("ASCII"))
+        .expect("shown");
+    let groups: Vec<&str> = paper.split('-').collect();
+    let typed = shown.asked_groups().map(|group| groups[group - 1]);
+    let confirmed = shown.confirm(typed).ok().expect("confirmed");
+    let permit = block_on(limiter.admit(&other, sleep)).expect("admitted");
+    let refused = derive_new_recovery_kek(permit, &cost, &confirmed, &salt);
+    assert!(matches!(refused, Err(CryptoError::PermitMismatch)));
+    let permit = block_on(limiter.admit(&cost, sleep)).expect("admitted");
+    let kek = derive_new_recovery_kek(permit, &cost, &confirmed, &salt).expect("kek");
+    let typed_back = RecoverySecret::read(&paper).expect("the paper");
+    let permit = block_on(limiter.admit(&cost, sleep)).expect("the last permit was spent");
+    let opening = derive_recovery_kek(permit, &cost, &typed_back, &salt).expect("kek");
+    assert_eq!(kek_bytes(&kek), kek_bytes(&opening));
 }

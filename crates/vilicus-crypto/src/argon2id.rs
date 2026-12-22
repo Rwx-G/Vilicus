@@ -46,8 +46,8 @@ use vilicus_types::{
 use crate::error::CryptoError;
 use crate::key::{KEY_LEN, Slot, SymmetricKey};
 use crate::memory::{WorkingMemory, os_random};
-use crate::recovery_secret::RecoverySecret;
 use crate::wrapper::Argon2idParams;
+use crate::written_secret::{ConfirmedRecoverySecret, RecoverySecret, SecretKind, WrittenSecret};
 
 mod limiter;
 #[cfg(any(test, feature = "testing"))]
@@ -225,15 +225,36 @@ pub fn derive_passphrase_kek(
     kek
 }
 
-/// Derives the recovery KEK of `cost` and `salt` from `secret`, under `permit`, as
-/// [`derive_passphrase_kek`] derives a passphrase's: the same limiter, working memory, guard and
-/// refusals, on a thread of the blocking pool. `secret` is a [`RecoverySecret`], so a mistyped one
-/// never reaches a derivation (Story 4.5, AC2).
+/// Derives the recovery KEK that opens a wrapper of `cost` and `salt`, from the `secret` a member
+/// typed back, under `permit`, as [`derive_passphrase_kek`] derives a passphrase's: the same
+/// limiter, working memory, guard and refusals, on a thread of the blocking pool. A mistyped secret
+/// is no [`RecoverySecret`], so it never reaches a derivation (Story 4.5, AC2).
 pub fn derive_recovery_kek(
     permit: DerivationPermit<'_>,
     cost: &CheckedCost,
     secret: &RecoverySecret,
     salt: &[u8; PASSPHRASE_SALT_LEN],
+) -> Result<SymmetricKey, CryptoError> {
+    derive_admitted(permit, cost, secret.written(), salt)
+}
+
+/// Derives the recovery KEK a new wrapper is made with, from a new `secret` its member confirmed, as
+/// [`derive_recovery_kek`] derives the one that opens it.
+pub fn derive_new_recovery_kek(
+    permit: DerivationPermit<'_>,
+    cost: &CheckedCost,
+    secret: &ConfirmedRecoverySecret,
+    salt: &[u8; PASSPHRASE_SALT_LEN],
+) -> Result<SymmetricKey, CryptoError> {
+    derive_admitted(permit, cost, secret.written(), salt)
+}
+
+/// [`derive_from_secret`] under `permit`, spent whatever the outcome.
+fn derive_admitted<K: SecretKind>(
+    permit: DerivationPermit<'_>,
+    cost: &CheckedCost,
+    secret: &WrittenSecret<K>,
+    salt: &[u8],
 ) -> Result<SymmetricKey, CryptoError> {
     permit.check(cost)?;
     let kek = derive_from_secret(cost, secret, salt);
@@ -242,9 +263,9 @@ pub fn derive_recovery_kek(
 }
 
 /// Argon2id of the symbols of `secret`, lent from their slot for the whole derivation.
-fn derive_from_secret(
+fn derive_from_secret<K: SecretKind>(
     cost: &CheckedCost,
-    secret: &RecoverySecret,
+    secret: &WrittenSecret<K>,
     salt: &[u8],
 ) -> Result<SymmetricKey, CryptoError> {
     secret.with_symbols(|symbols| {
@@ -323,5 +344,23 @@ pub fn derive_recovery_below_the_floor(
     secret: &RecoverySecret,
     salt: &[u8],
 ) -> Result<SymmetricKey, CryptoError> {
-    derive_from_secret(&CheckedCost::below_the_floor(params)?, secret, salt)
+    derive_from_secret(
+        &CheckedCost::below_the_floor(params)?,
+        secret.written(),
+        salt,
+    )
+}
+
+/// [`derive_new_recovery_kek`] as [`derive_recovery_below_the_floor`] runs its own.
+#[cfg(feature = "testing")]
+pub fn derive_new_recovery_below_the_floor(
+    params: Argon2idParams,
+    secret: &ConfirmedRecoverySecret,
+    salt: &[u8],
+) -> Result<SymmetricKey, CryptoError> {
+    derive_from_secret(
+        &CheckedCost::below_the_floor(params)?,
+        secret.written(),
+        salt,
+    )
 }

@@ -13,11 +13,12 @@ use super::{PANIC_OBSERVER, POOL, Slot, canary};
 /// Argon2id below the floor through the derivation the Core runs, for the vectors, the
 /// cross-tests of `oracles/argon2id` and the harness's passphrase path (Story 4.4).
 pub use crate::argon2id::derive_below_the_floor as argon2id_below_the_floor;
-/// The recovery secret's derivation below the floor, for the harness's recovery path (Story 4.5).
-pub use crate::argon2id::derive_recovery_below_the_floor as recovery_kek_below_the_floor;
 /// A thread that awaits an admission of the limiter, and its timer, for the tests that queue
 /// derivations without an async runtime (Story 4.4).
 pub use crate::argon2id::test_runtime::{Sleep, block_on, sleep};
+/// The derivations of the recovery secret below the floor, for the harness's recovery path (Story
+/// 4.5).
+pub use crate::argon2id::{derive_new_recovery_below_the_floor, derive_recovery_below_the_floor};
 /// The derivation of the crate, which only the harness calls outside it: it plants and recomputes
 /// derived keys (story 4.3 review, M1).
 pub use crate::derive::derive_key;
@@ -25,7 +26,7 @@ use crate::error::CryptoError;
 use crate::hierarchy::sealed::token;
 use crate::hierarchy::{HouseholdKey, Key, MemberDek};
 use crate::key::{KEY_LEN, SymmetricKey};
-use crate::recovery_secret::NewRecoverySecret;
+use crate::written_secret::NewRecoverySecret;
 
 /// A key read from `file` at `offset` straight into a slot, so that no other copy of it exists in
 /// the process: the harness plants the keys whose copies it then looks for.

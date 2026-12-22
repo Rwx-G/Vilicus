@@ -1,6 +1,6 @@
 //! The text form of a secret the Core generates and a person writes down, then types back: the
-//! member recovery secret ([`RecoverySecret`](crate::RecoverySecret), Story 4.5), and the backup
-//! secret of Story 4.8 under a mark of its own.
+//! member recovery secret ([`Recovery`], Story 4.5), and the backup secret of Story 4.8 as a kind of
+//! its own. The order in which a new one is shown, re-typed and used is `ceremony.rs`'s.
 //!
 //! # Format
 //!
@@ -12,9 +12,11 @@
 //!   case; hyphens and white space are skipped wherever they are. No word list and no
 //!   translated text is part of it, so every member gets the same rendering.
 //! - **Mark**: the first symbol names what the secret is for and the version of its format
-//!   ([`RECOVERY_MARK`](crate::recovery_secret::RECOVERY_MARK)). Another kind of secret, or a later
-//!   format, takes another mark, and a text under a mark the reader does not expect is refused. The
-//!   mark is part of what Argon2id takes, so the same symbols under two marks give two keys.
+//!   ([`SecretKind`]). Another kind of secret, or a later format, takes another mark, and a text
+//!   under a mark the reader does not expect is refused. The mark is read last: a later format of
+//!   another length, alphabet or check is refused as a wrong length or a mistyped group, so a
+//!   reader of several formats chooses one by the mark first. The mark is part of what Argon2id
+//!   takes, so the same symbols under two marks give two keys.
 //! - **Entropy**: every symbol but the mark and the check symbols is drawn uniformly from the
 //!   alphabet: 27 symbols, 131 bits. The build refuses fewer than 128 (D106 for the backup secret,
 //!   `doc/key-management.md` section 3 for the recovery secret). Check symbols are computed from
@@ -55,10 +57,27 @@
 //! goes through the whole alphabet, so no table is indexed by a secret. That is not a claim of
 //! constant time, which the compiler could undo; only the comparison of re-typed groups, by
 //! aws-lc-rs, is one.
+//!
+//! A secret waits for a person, so at most [`WRITTEN_SECRET_LIMIT`] exist at once, each in one slot:
+//! one more is refused ([`CryptoError::WrittenSecretsExhausted`]) before it takes a slot. The class
+//! holds that many slots beyond those planned for the key texts of files, so secrets nobody
+//! finishes typing never keep a file from being opened.
+
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use zeroize::Zeroize;
 
 use crate::aws_lc;
 use crate::error::{CryptoError, WrittenSecretError};
-use crate::memory::{TEXT_SLOT_LEN, TextSlot};
+use crate::memory::{TEXT_SLOT_LEN, TextSlot, WRITTEN_SECRET_LIMIT};
+
+mod ceremony;
+
+pub use ceremony::{
+    ConfirmedRecoverySecret, ConfirmedSecret, NewRecoverySecret, NewSecret, RETYPED_GROUPS,
+    RecoverySecret, RetypeRefused, ShownRecoverySecret, ShownSecret, TypedSecret,
+};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -106,7 +125,12 @@ const RANDOM_SYMBOLS: usize = SYMBOLS - SECRET_GROUPS - 1;
 /// The least entropy of a written secret, in bits.
 const MIN_ENTROPY_BITS: u32 = 128;
 
-const _: () = assert!(SECRET_TEXT_LEN <= TEXT_SLOT_LEN);
+/// Bytes of a typed text beyond which it is refused unread: room for a separator of several bytes
+/// after each symbol.
+const TYPED_TEXT_MAX_LEN: usize = 4 * SECRET_TEXT_LEN;
+
+// A slot holds the symbols, then the printed form while it is lent.
+const _: () = assert!(SYMBOLS + SECRET_TEXT_LEN <= TEXT_SLOT_LEN);
 // Group numbers are distinct modulo the prime, so a group is valid at its own number only.
 const _: () = assert!(SECRET_GROUPS < MODULUS);
 const _: () = assert!(holds_bits(RANDOM_SYMBOLS, MIN_ENTROPY_BITS));
@@ -260,27 +284,102 @@ fn read_into(mark: u8, typed: &str, out: &mut [u8]) -> Result<(), WrittenSecretE
     Ok(())
 }
 
-/// A written secret whose check symbols hold: its symbols, without hyphens, in a slot of the locked
-/// pool, wiped when it is dropped. Not `Clone`, `Debug` or `Display`. The type of each kind of
-/// secret wraps one, with its own mark.
-pub(crate) struct WrittenSecret {
-    symbols: TextSlot,
+mod sealed {
+    /// What tells one kind of written secret from another.
+    pub trait Kind {
+        /// The first symbol of the kind's secrets: a symbol of the alphabet, of one kind and one
+        /// version of its format only.
+        const MARK: u8;
+    }
 }
 
-impl WrittenSecret {
-    /// A new secret of `mark`, a symbol of the alphabet.
-    pub(crate) fn generate(mark: u8) -> Result<Self, CryptoError> {
-        let mut symbols = TextSlot::new()?;
-        symbols.with_key_mut(|out| write_new(mark, out))??;
-        Ok(Self { symbols })
+/// A kind of written secret. The types of a kind are its own, so a secret of one kind is never
+/// used as one of another.
+pub trait SecretKind: sealed::Kind {}
+
+/// The member recovery secret (FR-14).
+pub enum Recovery {}
+
+impl sealed::Kind for Recovery {
+    const MARK: u8 = b'R';
+}
+
+impl SecretKind for Recovery {}
+
+/// How many written secrets exist, and how many may.
+struct Places {
+    taken: AtomicUsize,
+    limit: usize,
+}
+
+/// The process's written secrets.
+static PLACES: Places = Places::new(WRITTEN_SECRET_LIMIT);
+
+impl Places {
+    const fn new(limit: usize) -> Self {
+        Self {
+            taken: AtomicUsize::new(0),
+            limit,
+        }
     }
 
-    /// The secret of `mark` a person typed as `typed`, which is not copied but into the slot;
-    /// [`CryptoError::WrittenSecret`] when it is mistyped or of another mark.
-    pub(crate) fn read(mark: u8, typed: &str) -> Result<Self, CryptoError> {
+    fn take(&'static self) -> Result<Place, CryptoError> {
+        self.taken
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
+                (taken < self.limit).then_some(taken + 1)
+            })
+            .map_err(|_| CryptoError::WrittenSecretsExhausted)?;
+        Ok(Place { places: self })
+    }
+}
+
+/// The right of one written secret to exist, given back when it is dropped.
+struct Place {
+    places: &'static Places,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.places.taken.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A written secret of the kind `K` whose check symbols hold: its symbols, without hyphens, in a
+/// slot of the locked pool, wiped when it is dropped. Not `Clone`, `Debug` or `Display`.
+pub(crate) struct WrittenSecret<K: SecretKind> {
+    symbols: TextSlot,
+    // After the slot, so that the place is given back once the slot is free.
+    _place: Place,
+    kind: PhantomData<K>,
+}
+
+impl<K: SecretKind> WrittenSecret<K> {
+    /// A new secret.
+    fn generate() -> Result<Self, CryptoError> {
+        let place = PLACES.take()?;
         let mut symbols = TextSlot::new()?;
-        symbols.with_key_mut(|out| read_into(mark, typed, out))??;
-        Ok(Self { symbols })
+        symbols.with_key_mut(|out| write_new(K::MARK, out))??;
+        Ok(Self {
+            symbols,
+            _place: place,
+            kind: PhantomData,
+        })
+    }
+
+    /// The secret a person typed as `typed`, which is not copied but into the slot;
+    /// [`CryptoError::WrittenSecret`] when it is mistyped or of another mark.
+    fn read(typed: &str) -> Result<Self, CryptoError> {
+        if typed.len() > TYPED_TEXT_MAX_LEN {
+            return Err(WrittenSecretError::Length.into());
+        }
+        let place = PLACES.take()?;
+        let mut symbols = TextSlot::new()?;
+        symbols.with_key_mut(|out| read_into(K::MARK, typed, out))??;
+        Ok(Self {
+            symbols,
+            _place: place,
+            kind: PhantomData,
+        })
     }
 
     /// Lends the symbols, without hyphens, to `operation`, under the guard of a key operation:
@@ -295,26 +394,30 @@ impl WrittenSecret {
     }
 
     /// Lends the secret as it is printed, [`SECRET_TEXT_LEN`] bytes of ASCII, to `operation`: built
-    /// in a slot of its own, wiped when the call returns.
-    pub(crate) fn with_printed_text<R>(
-        &self,
+    /// beside the symbols in their slot, and wiped when `operation` returns.
+    fn with_printed_text<R>(
+        &mut self,
         operation: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, CryptoError> {
-        let mut printed = TextSlot::new()?;
-        printed.with_key_mut(|out| {
-            self.with_symbols(|symbols| {
-                let (groups, _) = symbols.as_chunks::<SECRET_GROUP_LEN>();
-                for (group, place) in groups.iter().zip(out.chunks_mut(SECRET_GROUP_LEN + 1)) {
-                    place[..SECRET_GROUP_LEN].copy_from_slice(group);
-                    place[SECRET_GROUP_LEN] = b'-';
-                }
-            })
-        })??;
-        Ok(printed.with_key(|text| operation(&text[..SECRET_TEXT_LEN]))?)
+        Ok(self.symbols.with_key_mut(|slot| {
+            let (symbols, rest) = slot.split_at_mut(SYMBOLS);
+            let printed = &mut rest[..SECRET_TEXT_LEN];
+            printed.fill(b'-');
+            let (groups, _) = symbols.as_chunks::<SECRET_GROUP_LEN>();
+            for (group, place) in groups.iter().zip(printed.chunks_mut(SECRET_GROUP_LEN + 1)) {
+                place[..SECRET_GROUP_LEN].copy_from_slice(group);
+            }
+            let result = operation(printed);
+            printed.zeroize();
+            result
+        })?)
     }
 
     /// Whether `typed` is the group at `index`, compared in constant time.
-    pub(crate) fn group_is(&self, index: usize, typed: &str) -> Result<bool, CryptoError> {
+    fn group_is(&self, index: usize, typed: &str) -> Result<bool, CryptoError> {
+        if typed.len() > TYPED_TEXT_MAX_LEN {
+            return Ok(false);
+        }
         self.with_symbols(|symbols| {
             let mut read = [0_u8; SECRET_GROUP_LEN];
             let mut count = 0;

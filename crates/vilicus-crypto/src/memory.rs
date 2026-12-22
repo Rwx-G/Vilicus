@@ -97,12 +97,16 @@ pub(crate) const TEXT_SLOT_LEN: usize = SQLCIPHER_KEY_TEXT_LEN.next_multiple_of(
 /// they typed and the new one they are re-typing (Story 4.5).
 const WRITTEN_SECRETS_PER_ADULT: usize = 2;
 
+/// The most written secrets that exist at once, each in one slot of the text class
+/// (`written_secret.rs` refuses one more): they are held while a person types, so without a bound
+/// of their own they could take the slots every file is keyed through.
+pub const WRITTEN_SECRET_LIMIT: usize = PLANNED_ADULTS * WRITTEN_SECRETS_PER_ADULT;
+
 /// Slots of the text class. A key text exists only while a file is being keyed, a transient
 /// buffer, so the class holds the planned transient slots of the adults and of the instance, and
-/// the written secrets, which are held while a person types.
-pub const PLANNED_TEXT_SLOTS: usize = PLANNED_ADULTS
-    * (TRANSIENT_SLOTS_PER_ADULT + WRITTEN_SECRETS_PER_ADULT)
-    + INSTANCE_TRANSIENT_SLOTS;
+/// as many more as there may be written secrets.
+pub const PLANNED_TEXT_SLOTS: usize =
+    PLANNED_ADULTS * TRANSIENT_SLOTS_PER_ADULT + INSTANCE_TRANSIENT_SLOTS + WRITTEN_SECRET_LIMIT;
 
 /// The slot classes, by class index: the bytes of one slot and how many the pool holds.
 const CLASSES: [(usize, usize); 2] = [
@@ -1033,27 +1037,25 @@ mod test_hooks {
 }
 
 /// What every dropped [`Slot`] held once wiped, read by the tests through this hook (AC3 of
-/// Story 4.1): the slot's address and a copy of its first bytes, taken after the wipe and before
+/// Story 4.1): the slot's address and a copy of all its bytes, taken after the wipe and before
 /// the slot is released. Recorded per thread, so concurrent tests do not see each other's.
 #[cfg(test)]
 pub(crate) mod wiped {
     use std::cell::RefCell;
 
-    use super::KEY_LEN;
-
     thread_local! {
-        static SEEN: RefCell<Vec<(usize, [u8; KEY_LEN])>> = const { RefCell::new(Vec::new()) };
+        static SEEN: RefCell<Vec<(usize, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
     }
 
     pub(crate) fn record<const N: usize>(bytes: &[u8; N]) {
-        let mut first = [0; KEY_LEN];
-        let len = N.min(KEY_LEN);
-        first[..len].copy_from_slice(&bytes[..len]);
-        SEEN.with(|seen| seen.borrow_mut().push((bytes.as_ptr().addr(), first)));
+        SEEN.with(|seen| {
+            seen.borrow_mut()
+                .push((bytes.as_ptr().addr(), bytes.to_vec()));
+        });
     }
 
     /// Every slot dropped on this thread since the last call, oldest first.
-    pub(crate) fn take() -> Vec<(usize, [u8; KEY_LEN])> {
+    pub(crate) fn take() -> Vec<(usize, Vec<u8>)> {
         SEEN.with(|seen| std::mem::take(&mut *seen.borrow_mut()))
     }
 }

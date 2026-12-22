@@ -85,6 +85,9 @@ pub enum CryptoError {
     PermitMismatch,
     /// A typed secret is not one the Core could have printed.
     WrittenSecret(WrittenSecretError),
+    /// As many written secrets as the crate holds at once are waiting for a person already: retry
+    /// once one is finished or given up.
+    WrittenSecretsExhausted,
     /// The `argon2` crate refused a derivation: never expected once the cost, the salt and the
     /// buffer are checked, and never retried.
     Argon2id,
@@ -162,6 +165,9 @@ impl fmt::Display for CryptoError {
                 formatter.write_str("the derivation permit was admitted for another cost")
             }
             Self::WrittenSecret(error) => write!(formatter, "{error}"),
+            Self::WrittenSecretsExhausted => {
+                formatter.write_str("too many written secrets are in use: retry later")
+            }
             Self::Argon2id => formatter.write_str("the Argon2id derivation was refused"),
         }
     }
@@ -174,7 +180,7 @@ impl std::error::Error for CryptoError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WrittenSecretError {
-    /// It does not have as many symbols as a secret has.
+    /// It does not have as many symbols as a secret has, or is far too long to be one.
     Length,
     /// A group is mistyped: the first whose check symbol does not hold, or, when a new secret is
     /// re-typed, the first that differs from the secret.
@@ -182,8 +188,9 @@ pub enum WrittenSecretError {
         /// The group's number, from 1.
         group: usize,
     },
-    /// Its check symbols hold, but it is a secret of another kind, or of a format this Core does
-    /// not know.
+    /// Its length and check symbols are a secret's, but its mark is another's: a secret of another
+    /// kind, or of a later format of the same length and check. A format that changes either is
+    /// refused as [`Length`](Self::Length) or [`Group`](Self::Group).
     OtherSecret,
 }
 

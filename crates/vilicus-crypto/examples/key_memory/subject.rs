@@ -559,13 +559,14 @@ fn recovery(file: &File, core: bool) -> Result<()> {
             .map(|group| text.split('-').nth(group - 1).unwrap_or(""));
         let confirmed = measured("recovery-confirm", || shown.confirm(typed))
             .map_err(|refused| refused.error)?;
-        let derive = |secret: &RecoverySecret| {
-            testing::recovery_kek_below_the_floor(ARGON2ID_COST, secret, &ARGON2ID_SALT)
-        };
-        drop(measured("recovery-argon2id", || derive(&confirmed))?);
+        drop(measured("recovery-argon2id-new", || {
+            testing::derive_new_recovery_below_the_floor(ARGON2ID_COST, &confirmed, &ARGON2ID_SALT)
+        })?);
         drop(confirmed);
         let secret = measured("recovery-read", || RecoverySecret::read(&text))?;
-        let kek = derive(&secret)?;
+        let kek = measured("recovery-argon2id", || {
+            testing::derive_recovery_below_the_floor(ARGON2ID_COST, &secret, &ARGON2ID_SALT)
+        })?;
         text.zeroize();
         pause("LIVE");
         drop((secret, kek));

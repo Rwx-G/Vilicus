@@ -59,7 +59,7 @@ fn dek_bytes(dek: &MemberDek) -> [u8; 32] {
 }
 
 /// A new secret, shown, its asked groups re-typed, and the text on the paper.
-fn issued() -> (RecoverySecret, String) {
+fn issued() -> (ConfirmedRecoverySecret, String) {
     let (shown, paper) = NewRecoverySecret::generate()
         .expect("secret")
         .show(|text| String::from_utf8(text.to_vec()).expect("ASCII"))

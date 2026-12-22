@@ -1,13 +1,12 @@
-//! The recovery secret's enrollment order (Story 4.5, AC4). Its derivation is tested beside the
-//! passphrase's, in `argon2id/tests.rs`.
+//! The steps of a new secret (Story 4.5, AC4). The derivation of the recovery secret is tested beside
+//! the passphrase's, in `argon2id/tests.rs`.
 
 use super::*;
-use crate::test_support::key_memory;
-use crate::written_secret::SECRET_GROUP_LEN;
+use crate::test_support::written_secrets;
+use crate::written_secret::{SECRET_GROUP_LEN, TYPED_TEXT_MAX_LEN};
 
 /// A new secret, shown, and the text shown.
 fn shown() -> (ShownRecoverySecret, String) {
-    key_memory();
     NewRecoverySecret::generate()
         .expect("secret")
         .show(|text| String::from_utf8(text.to_vec()).expect("ASCII"))
@@ -49,13 +48,15 @@ fn the_groups_asked_vary() {
 /// since the member never types them.
 #[test]
 fn the_asked_groups_confirm_a_secret() {
+    let _alone = written_secrets();
     let (secret, text) = shown();
     let lower = text.to_lowercase();
     let typed = groups_in(&lower, secret.asked_groups());
     let confirmed = secret.confirm(typed).ok().expect("confirmed");
     let typed_whole = RecoverySecret::read(&text).expect("read");
-    let symbols = |secret: &RecoverySecret| secret.with_symbols(<[u8]>::to_vec).expect("lent");
-    assert!(symbols(&confirmed) == symbols(&typed_whole));
+    let symbols =
+        |secret: &WrittenSecret<Recovery>| secret.with_symbols(<[u8]>::to_vec).expect("lent");
+    assert!(symbols(confirmed.written()) == symbols(typed_whole.written()));
 }
 
 /// AC4: one wrong symbol in any place of any asked group, a short or long group, an empty one, or
@@ -63,6 +64,7 @@ fn the_asked_groups_confirm_a_secret() {
 /// leave it to confirm with the same groups.
 #[test]
 fn a_wrong_group_is_refused_and_may_be_typed_again() {
+    let _alone = written_secrets();
     let (mut secret, text) = shown();
     let asked = secret.asked_groups();
     let right = groups_in(&text, asked);
@@ -76,6 +78,8 @@ fn a_wrong_group_is_refused_and_may_be_typed_again() {
         wrong.push((at, String::new()));
         wrong.push((at, right[at][..SECRET_GROUP_LEN - 1].to_string()));
         wrong.push((at, format!("{}7", right[at])));
+        // Right but for its separators, and refused unread.
+        wrong.push((at, right[at].to_string() + &"-".repeat(TYPED_TEXT_MAX_LEN)));
         wrong.push((at, right[(at + 1) % RETYPED_GROUPS].to_string()));
     }
     for (at, group) in &wrong {

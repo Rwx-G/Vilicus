@@ -23,7 +23,7 @@ fn params() -> WrapParams {
 
 /// Drops `key` and returns what the hook saw of its buffer: its address before the drop, and
 /// the buffer's bytes once wiped.
-fn dropped(key: SymmetricKey) -> (usize, Vec<(usize, [u8; KEY_LEN])>) {
+fn dropped(key: SymmetricKey) -> (usize, Vec<(usize, Vec<u8>)>) {
     let (address, bytes) = key
         .slot()
         .with_key(|bytes| (bytes.as_ptr().addr(), *bytes))
@@ -49,7 +49,7 @@ fn every_key_wipes_its_buffer_when_dropped() {
         ("unwrap_key", unwrapped),
     ] {
         let (address, seen) = dropped(key);
-        assert_eq!(seen, vec![(address, [0; KEY_LEN])], "{made_by}");
+        assert_eq!(seen, vec![(address, vec![0; KEY_LEN])], "{made_by}");
     }
 }
 

@@ -24,7 +24,7 @@
 //!   ([`derive_passphrase_kek`]): every derivation admitted by one limiter
 //!   ([`admit_derivation`]), its cost within the floor and the ceiling of D128
 //!   ([`CheckedCost`]), its working memory locked and wiped. The recovery secret is stretched the
-//!   same way ([`derive_recovery_kek`]).
+//!   same way ([`derive_new_recovery_kek`], [`derive_recovery_kek`]).
 //!
 //! The rest of the suite is not in this crate yet. HPKE, which wraps the household key to member
 //! public keys and seals inbox rows, will come from the `hpke` crate under the exception D61 and
@@ -121,7 +121,9 @@
 //!
 //! A secret the Core generates for a person to write down and type back, the member recovery secret
 //! ([`RecoverySecret`]), is text with a check symbol in each group, so that a mistyped one is
-//! refused before anything is derived from it. The format is `written_secret.rs`'s, and the check
+//! refused before anything is derived from it. A new one ([`NewRecoverySecret`]) is shown once and
+//! protects nothing before its asked groups are re-typed ([`ConfirmedRecoverySecret`]). The format
+//! is `written_secret.rs`'s, and the check
 //! symbols are an error-detecting code, not cryptography.
 //!
 //! # Key memory
@@ -167,7 +169,6 @@ mod error;
 mod hierarchy;
 mod key;
 mod memory;
-mod recovery_secret;
 mod wrapper;
 mod wrapper_set;
 mod written_secret;
@@ -175,8 +176,8 @@ mod written_secret;
 use vilicus_types::SHA256_LEN;
 
 pub use argon2id::{
-    Admission, CheckedCost, DerivationPermit, admit_derivation, derive_passphrase_kek,
-    derive_recovery_kek, passphrase_salt,
+    Admission, CheckedCost, DerivationPermit, admit_derivation, derive_new_recovery_kek,
+    derive_passphrase_kek, derive_recovery_kek, passphrase_salt,
 };
 pub use derive::{Label, LabelError};
 pub use error::{CryptoError, KeyMemoryError, WrapperError, WrittenSecretError};
@@ -191,17 +192,19 @@ pub use key::{KEY_LEN, SymmetricKey};
 pub use memory::testing;
 pub use memory::{
     PLANNED_SLOTS, PLANNED_TEXT_SLOTS, SQLCIPHER_KEY_TEXT_LEN, STACK_SCRUB_LEN, STACK_SCRUB_MARGIN,
-    WIPE_WAIT, harden_process, install_panic_hook, lock_key_memory, start_key_memory, take_sigterm,
-};
-pub use recovery_secret::{
-    NewRecoverySecret, RETYPED_GROUPS, RecoverySecret, RetypeRefused, ShownRecoverySecret,
+    WIPE_WAIT, WRITTEN_SECRET_LIMIT, harden_process, install_panic_hook, lock_key_memory,
+    start_key_memory, take_sigterm,
 };
 pub use wrapper::{
     ARGON2_VERSION, Aead, Argon2idParams, FORMAT_VERSION, Kdf, KekDerivation,
     MAX_KEK_REFERENCE_LEN, OLDEST_ACCEPTED_FORMAT_VERSION, WrapParams, Wrapper,
 };
 pub use wrapper_set::{WRAPPER_SET_MAC_LEN, WRAPPER_SET_MAC_VERSION, WrapperSetKey, WrapperSetMac};
-pub use written_secret::{SECRET_GROUP_LEN, SECRET_GROUPS, SECRET_TEXT_LEN};
+pub use written_secret::{
+    ConfirmedRecoverySecret, ConfirmedSecret, NewRecoverySecret, NewSecret, RETYPED_GROUPS,
+    Recovery, RecoverySecret, RetypeRefused, SECRET_GROUP_LEN, SECRET_GROUPS, SECRET_TEXT_LEN,
+    SecretKind, ShownRecoverySecret, ShownSecret, TypedSecret,
+};
 
 /// The SHA-256 digest of `data`: the hash the Core compares with each migration's frozen hash
 /// before the migration runs (spine AD-23, D21).

@@ -4,29 +4,36 @@
 
 use super::*;
 use crate::memory::wiped;
-use crate::test_support::key_memory;
+use crate::test_support::written_secrets;
 
-const MARK: u8 = b'R';
-const OTHER_MARK: u8 = b'K';
+type Secret = WrittenSecret<Recovery>;
+
+/// Another kind of secret, as Story 4.8 will add one.
+enum Other {}
+
+impl sealed::Kind for Other {
+    const MARK: u8 = b'K';
+}
+
+impl SecretKind for Other {}
 
 /// A secret computed from this format's documentation by a Python script, not by this module.
 pub(crate) const VECTOR: &str = "R3AJ7-T29HX-R18GF-Q07F1-PY6EJ-NX5D4-MW4CN";
 
-pub(crate) fn printed(secret: &WrittenSecret) -> String {
+pub(crate) fn printed<K: SecretKind>(secret: &mut WrittenSecret<K>) -> String {
     secret
         .with_printed_text(|text| String::from_utf8(text.to_vec()).expect("ASCII"))
         .expect("not wiped")
 }
 
 fn generated() -> Vec<char> {
-    key_memory();
-    let secret = WrittenSecret::generate(MARK).expect("secret");
-    printed(&secret).chars().filter(|c| *c != '-').collect()
+    let mut secret = Secret::generate().expect("secret");
+    printed(&mut secret).chars().filter(|c| *c != '-').collect()
 }
 
 fn refusal(symbols: &[char]) -> Option<WrittenSecretError> {
     let typed: String = symbols.iter().collect();
-    match WrittenSecret::read(MARK, &typed) {
+    match Secret::read(&typed) {
         Ok(_) => None,
         Err(CryptoError::WrittenSecret(error)) => Some(error),
         Err(error) => panic!("{error}"),
@@ -118,6 +125,7 @@ fn the_code_detects_every_substitution_misreading_swap_and_misplaced_group() {
 /// group the mistake is in.
 #[test]
 fn every_mistyped_or_swapped_symbol_of_a_secret_is_refused_by_its_group() {
+    let _alone = written_secrets();
     for _ in 0..2 {
         let secret = generated();
         assert_eq!(refusal(&secret), None);
@@ -151,6 +159,7 @@ fn every_mistyped_or_swapped_symbol_of_a_secret_is_refused_by_its_group() {
 /// weights of ISBN-10 itself, 1 first and -1 last, would let pass.
 #[test]
 fn a_symbol_misread_the_same_way_everywhere_is_refused() {
+    let _alone = written_secrets();
     for _ in 0..2 {
         let mut made = 1;
         let mut secret = generated();
@@ -197,6 +206,7 @@ fn a_symbol_misread_the_same_way_everywhere_is_refused() {
 /// Two whole groups exchanged, or one typed twice, are refused by the first group out of place.
 #[test]
 fn a_group_out_of_place_is_refused() {
+    let _alone = written_secrets();
     let secret = generated();
     let groups: Vec<&[char]> = secret.chunks(SECRET_GROUP_LEN).collect();
     for first in 0..SECRET_GROUPS {
@@ -257,13 +267,14 @@ fn a_secret_holds_at_least_128_random_bits() {
 /// most of the alphabet, and no two secrets are the same.
 #[test]
 fn each_secret_is_new_in_every_place() {
+    let _alone = written_secrets();
     let secrets: Vec<Vec<char>> = (0..256).map(|_| generated()).collect();
     for at in 0..SYMBOLS {
         let mut seen: Vec<char> = secrets.iter().map(|secret| secret[at]).collect();
         seen.sort_unstable();
         seen.dedup();
         if at == 0 {
-            assert_eq!(seen, [char::from(MARK)]);
+            assert_eq!(seen, ['R']);
         } else {
             assert!(seen.len() > MODULUS / 2, "place {at}: {seen:?}");
         }
@@ -277,13 +288,13 @@ fn each_secret_is_new_in_every_place() {
 /// The printed form, read back whatever the case, the look-alikes and the separators typed.
 #[test]
 fn a_secret_reads_back_however_it_is_typed() {
-    key_memory();
-    let read = WrittenSecret::read(MARK, VECTOR).expect("the vector");
-    assert_eq!(printed(&read), VECTOR);
+    let _alone = written_secrets();
+    let mut read = Secret::read(VECTOR).expect("the vector");
+    assert_eq!(printed(&mut read), VECTOR);
     assert_eq!(VECTOR.len(), SECRET_TEXT_LEN);
 
-    let secret = WrittenSecret::generate(MARK).expect("secret");
-    let text = printed(&secret);
+    let mut secret = Secret::generate().expect("secret");
+    let text = printed(&mut secret);
     let mut look_alikes = text.clone();
     for (look_alike, symbol) in LOOK_ALIKES {
         look_alikes = look_alikes.replace(char::from(symbol), &char::from(look_alike).to_string());
@@ -298,8 +309,8 @@ fn a_secret_reads_back_however_it_is_typed() {
         look_alikes,
         spaced,
     ] {
-        let read = WrittenSecret::read(MARK, &typed).expect("the same secret");
-        assert_eq!(printed(&read), text, "{typed:?}");
+        let mut read = Secret::read(&typed).expect("the same secret");
+        assert_eq!(printed(&mut read), text, "{typed:?}");
     }
 }
 
@@ -307,6 +318,7 @@ fn a_secret_reads_back_however_it_is_typed() {
 /// another secret.
 #[test]
 fn a_wrong_length_or_another_mark_is_refused() {
+    let _alone = written_secrets();
     let secret = generated();
     for typed in [
         &secret[..SYMBOLS - 1],
@@ -315,11 +327,18 @@ fn a_wrong_length_or_another_mark_is_refused() {
     ] {
         assert_eq!(refusal(typed), Some(WrittenSecretError::Length));
     }
-    let other = WrittenSecret::generate(OTHER_MARK).expect("secret");
-    let text = printed(&other);
-    assert!(WrittenSecret::read(OTHER_MARK, &text).is_ok());
+    let separators = |count| [secret.as_slice(), &vec!['-'; count]].concat();
+    assert_eq!(refusal(&separators(TYPED_TEXT_MAX_LEN - SYMBOLS)), None);
+    assert_eq!(
+        refusal(&separators(TYPED_TEXT_MAX_LEN - SYMBOLS + 1)),
+        Some(WrittenSecretError::Length),
+        "refused unread, whatever it holds"
+    );
+    let mut other = WrittenSecret::<Other>::generate().expect("secret");
+    let text = printed(&mut other);
+    assert!(WrittenSecret::<Other>::read(&text).is_ok());
     assert!(matches!(
-        WrittenSecret::read(MARK, &text),
+        Secret::read(&text),
         Err(CryptoError::WrittenSecret(WrittenSecretError::OtherSecret))
     ));
 }
@@ -332,24 +351,51 @@ fn an_error_says_no_more_than_the_group() {
     assert_eq!(format!("{error:?}"), "WrittenSecret(Group { group: 3 })");
 }
 
-/// Every slot a secret and its printed form took is zeroes once dropped, on a refusal too.
+/// Every byte of the slot a secret and its printed form took is zero once dropped, on a refusal too,
+/// and the printed form is wiped as soon as it was shown.
 #[test]
 fn every_buffer_of_a_secret_is_wiped() {
-    key_memory();
+    let _alone = written_secrets();
     wiped::take();
-    let secret = WrittenSecret::generate(MARK).expect("secret");
-    let text = printed(&secret);
+    let mut secret = Secret::generate().expect("secret");
+    let text = printed(&mut secret);
+    secret
+        .symbols
+        .with_key(|slot| {
+            assert!(slot[..SYMBOLS].iter().all(|byte| *byte != 0));
+            assert!(slot[SYMBOLS..].iter().all(|byte| *byte == 0));
+        })
+        .expect("not wiped");
     drop(secret);
-    let slots = wiped::take();
-    assert_eq!(slots.len(), 2, "the printed form's slot and the secret's");
     let swapped: String = text.chars().rev().collect();
-    assert!(WrittenSecret::read(MARK, &swapped).is_err());
-    let refused = wiped::take();
-    assert_eq!(refused.len(), 1);
-    assert!(
-        slots
-            .iter()
-            .chain(&refused)
-            .all(|(_, bytes)| bytes.iter().all(|byte| *byte == 0))
-    );
+    assert!(Secret::read(&swapped).is_err());
+    let slots = wiped::take();
+    assert_eq!(slots.len(), 2, "the secret's, then the refused one's");
+    for (_, bytes) in slots {
+        assert_eq!(bytes, [0; TEXT_SLOT_LEN]);
+    }
+}
+
+/// At the limit one more written secret is refused, whatever it is, and each one dropped, or refused
+/// as mistyped, gives its place back.
+#[test]
+fn a_written_secret_beyond_the_limit_is_refused() {
+    static TWO: Places = Places::new(2);
+    let first = TWO.take().expect("the first");
+    let _second = TWO.take().expect("the second");
+    for _ in 0..2 {
+        assert!(matches!(
+            TWO.take(),
+            Err(CryptoError::WrittenSecretsExhausted)
+        ));
+    }
+    drop(first);
+    let _third = TWO.take().expect("the place given back");
+    assert!(TWO.take().is_err());
+
+    let _alone = written_secrets();
+    for _ in 0..=WRITTEN_SECRET_LIMIT {
+        assert!(Secret::read("mistyped").is_err());
+    }
+    assert_eq!(PLACES.taken.load(Ordering::SeqCst), 0);
 }

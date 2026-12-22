@@ -2,10 +2,11 @@
 //! secret is issued, opened when the member types it back.
 //!
 //! The secret itself, its text, its one display and its partial re-typing are `vilicus-crypto`'s
-//! ([`NewRecoverySecret`](vilicus_crypto::NewRecoverySecret)). A [`RecoverySecret`] is one whose
-//! check symbols hold, so nothing here takes a mistyped one, and every derivation spends an
-//! admission of the one Argon2id limiter (D128), at a cost held to the same floor and ceiling as a
-//! passphrase's.
+//! ([`NewRecoverySecret`](vilicus_crypto::NewRecoverySecret)). A [`RecoverySecret`] is one a member
+//! typed back, its check symbols valid, so nothing here takes a mistyped one; a
+//! [`ConfirmedRecoverySecret`] is a new one whose asked groups were re-typed, and only that one is
+//! wrapped. Every derivation spends an admission of the one Argon2id limiter (D128), at a cost held
+//! to the same floor and ceiling as a passphrase's.
 //!
 //! To issue a secret: the member's stored recovery wrapper is read ([`Wrappers::own_dek_wrapper`]),
 //! the new secret is generated, shown and confirmed, a derivation of
@@ -23,8 +24,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use vilicus_crypto::{
-    Admission, CheckedCost, CryptoError, DerivationPermit, Kdf, KekDerivation, MemberDek,
-    RecoverySecret, Wrapper, admit_derivation, derive_recovery_kek, passphrase_salt,
+    Admission, CheckedCost, ConfirmedRecoverySecret, CryptoError, DerivationPermit, Kdf,
+    KekDerivation, MemberDek, RecoverySecret, Wrapper, admit_derivation, derive_new_recovery_kek,
+    derive_recovery_kek, passphrase_salt,
 };
 use vilicus_storage::{DekWrapperRow, KekKind, WrapperChange};
 use vilicus_types::{Id, PASSPHRASE_SALT_LEN, UtcMillis};
@@ -163,17 +165,29 @@ impl PreparedRecovery {
 /// ([`WrapperChange::InsertDekWrapper`]). So of two secrets issued at once the second write is
 /// refused (`WrapperSuperseded`), and its member is told that the paper in their hand is worthless,
 /// where an unconditional write would silently void the first paper.
+///
+/// A secret typed back is not one to wrap, even the one the member just recovered with:
+///
+/// ```compile_fail,E0308
+/// use vilicus_core::recovery::recovery_wrapper_change;
+/// use vilicus_crypto::{DerivationPermit, MemberDek, RecoverySecret};
+/// use vilicus_types::{Id, UtcMillis};
+///
+/// fn again(permit: DerivationPermit<'_>, dek: &MemberDek, typed: RecoverySecret, at: UtcMillis, id: Id) {
+///     let _change = recovery_wrapper_change(permit, dek, typed, None, at, id);
+/// }
+/// ```
 pub fn recovery_wrapper_change(
     permit: DerivationPermit<'_>,
     dek: &MemberDek,
-    secret: RecoverySecret,
+    secret: ConfirmedRecoverySecret,
     previous: Option<DekWrapperRow>,
     created_at: UtcMillis,
     wrapper_id: Id,
 ) -> Result<WrapperChange, RecoveryRefused> {
     let cost = current_cost()?;
     let salt = passphrase_salt()?;
-    let kek = derive_recovery_kek(permit, &cost, &secret, &salt)?;
+    let kek = derive_new_recovery_kek(permit, &cost, &secret, &salt)?;
     drop(secret);
     let row = Wrappers::dek_wrapper_row(
         dek,

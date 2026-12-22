@@ -11,8 +11,8 @@ use super::*;
 use crate::argon2id::{CheckedCost, derive_into};
 use crate::derive::derive_key;
 use crate::memory::working_memory_wiped;
-use crate::recovery_secret::{NewRecoverySecret, RecoverySecret};
-use crate::test_support::key_memory;
+use crate::test_support::{key_memory, written_secrets};
+use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{Argon2idParams, Kdf, KekDerivation, Label, SymmetricKey, WrapParams, Wrapper};
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
@@ -403,6 +403,8 @@ fn every_key_operation_is_within_the_scrub() {
     )
     .expect("argon2id");
     let argon2id = canary::take_deepest();
+    let _alone = written_secrets();
+    canary::take_deepest();
     let new_secret = NewRecoverySecret::generate().expect("secret");
     let generate_secret = canary::take_deepest();
     let (shown, text) = new_secret.show(<[u8]>::to_vec).expect("shown");
@@ -413,6 +415,7 @@ fn every_key_operation_is_within_the_scrub() {
     let secret = RecoverySecret::read(&text).expect("read");
     let read_secret = canary::take_deepest();
     let recovery_kek = secret
+        .written()
         .with_symbols(|symbols| {
             derive_into(
                 KeySlot::new().expect("slot"),
@@ -563,7 +566,7 @@ fn a_derivation_whose_pool_is_wiped_meanwhile_returns_no_kek() {
 type LongDerivation = (
     bool,
     Duration,
-    Vec<(usize, [u8; KEY_LEN])>,
+    Vec<(usize, Vec<u8>)>,
     Vec<(usize, usize, bool)>,
 );
 

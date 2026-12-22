@@ -69,3 +69,24 @@ So that the services start the same way everywhere and module work never stalls 
 - `doc/research-notes.md` E32
 - `spikes/core-execution/` (`run.sh`, the `ad9` and `saturated-pool4` runs)
 - `doc/qa/gates/1.15-e32-core-execution-model.yml` (E32-1 to E32-4)
+
+## Implementation Notes
+
+Work in progress: this section says what is committed, so that someone else can resume.
+
+### Dependencies
+
+| Crate | Version | Features | Brought by |
+| --- | --- | --- | --- |
+| tokio | 1.53.3 | `rt-multi-thread`, `sync`, `time`; no default features | this story |
+| sd-notify | 0.5.0 | none | this story |
+| pin-project-lite | 0.2.19 | default | tokio |
+
+**tokio is 1.53.3, not the 1.53.2 of the spine's Stack table.** `cargo deny` and `cargo audit` report RUSTSEC-2026-0386 on 1.53.2: the safe constructors of `AsyncFd` violate I/O safety. The Core does not compile that code, which needs the `net` feature, but story 5.3 will. The version was chosen during the story in place of an advisory exception; the owner approved the crate and has not yet seen this version. Checked before the change:
+
+- The advisory lists `>= 1.51.6, < 1.52.0` and `>= 1.53.3` as patched.
+- The published manifests of 1.53.2 and 1.53.3 differ in the version alone, so features and dependencies are the same; `Cargo.lock` changes by tokio's version and checksum.
+- The changelog of 1.53.3 has no entry for `rt-multi-thread`. It has one for `sync`: closing a semaphore wakes its waiters after releasing the lock instead of under it (tokio pull request 8529). The blocking pool closes its semaphore when the Core stops, and gets the fix. The entry on paused time concerns `current_thread`, which the Core does not use.
+- The spike of Story 1.15 measured E32 on 1.53.3.
+
+`supply-chain/config.toml` gains three exemptions at these exact versions, `safe-to-deploy`, each noted as not reviewed in this project: `tokio`, `sd-notify`, `pin-project-lite`. No imported audit covers them, and nothing was added to `audits.toml`.

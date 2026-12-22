@@ -47,38 +47,33 @@ impl CanonicalBytes {
 mod tests {
     use super::*;
     use crate::message::tests::{SampleMessage, every_message_kind, handshake_replies, hello};
-    use crate::profile::{self, LISTED_TAGS, MAX_DEPTH};
+    use crate::profile::{self, MAX_DEPTH};
+    use crate::value::Cbor;
     use crate::vocabulary::tests::{every_source_kind, sample_id};
-    use dcbor::{CBOR, CBORCase};
     use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass, UtcMillis};
 
     /// Whether a decoded value, sitting in `depth` containers, stays within the limits AC4 states.
     /// It repeats what `profile::check_value` checks on purpose: the test states the limits
-    /// itself instead of trusting the code under test.
-    fn within_the_limits_of_ac4(value: &CBOR, depth: usize) -> bool {
-        match value.as_case() {
-            CBORCase::Unsigned(_) | CBORCase::ByteString(_) => true,
-            CBORCase::Negative(magnitude) => *magnitude <= i64::MAX.unsigned_abs(),
-            CBORCase::Text(text) => unicode_normalization::is_nfc(text),
-            CBORCase::Array(items) => {
+    /// itself instead of trusting the code under test. Floats, tags and other simple values have
+    /// no variant to match.
+    fn within_the_limits_of_ac4(value: &Cbor, depth: usize) -> bool {
+        match value {
+            Cbor::Unsigned(_) | Cbor::Bytes(_) | Cbor::Bool(_) | Cbor::Null => true,
+            Cbor::Negative(magnitude) => *magnitude <= i64::MAX.unsigned_abs(),
+            Cbor::Text(text) => unicode_normalization::is_nfc(text),
+            Cbor::Array(items) => {
                 depth < MAX_DEPTH
                     && items
                         .iter()
                         .all(|item| within_the_limits_of_ac4(item, depth + 1))
             }
-            CBORCase::Map(map) => {
+            Cbor::Map(map) => {
                 depth < MAX_DEPTH
                     && map.iter().all(|(key, item)| {
                         within_the_limits_of_ac4(key, depth + 1)
                             && within_the_limits_of_ac4(item, depth + 1)
                     })
             }
-            CBORCase::Tagged(tag, item) => {
-                LISTED_TAGS.contains(&tag.value())
-                    && depth < MAX_DEPTH
-                    && within_the_limits_of_ac4(item, depth + 1)
-            }
-            CBORCase::Simple(simple) => !simple.is_float(),
         }
     }
 

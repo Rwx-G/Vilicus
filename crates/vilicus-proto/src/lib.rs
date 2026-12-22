@@ -6,7 +6,8 @@
 //! AD-14 and Consistency Conventions). It holds no key and computes no hash: the Core hashes the
 //! [`CanonicalBytes`] of this crate through `vilicus-crypto` (AD-3).
 //!
-//! - [`profile`]: the D130 profile over `dcbor`, the only decoder and encoder of canonical CBOR.
+//! - [`value`]: the values canonical CBOR can hold, and no other.
+//! - [`profile`]: the D130 profile over `minicbor`, the only decoder and encoder of canonical CBOR.
 //! - [`wire`]: the closed-type check, and the [`Wire`] mapping every type implements by hand.
 //! - [`frame`]: length-prefixed frames with a maximum per socket kind.
 //! - [`message`]: `Hello`, version negotiation, requests, responses, `Cancel` and `Ping`.
@@ -33,9 +34,11 @@ pub mod canonical;
 pub mod frame;
 pub mod message;
 pub mod profile;
+pub mod value;
 mod vocabulary;
 pub mod wire;
 
 pub use canonical::CanonicalBytes;
 pub use frame::{FrameError, SocketKind};
+pub use value::Cbor;
 pub use wire::{DecodeError, Wire};

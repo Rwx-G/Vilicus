@@ -3,6 +3,8 @@
 //! keys in the pool, reads the canary of the guarded calls, and makes the process events whose
 //! memory it then inspects: a fork, a signal, a memory fault.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::convert::Infallible;
 use std::fs::File;
 use std::io;
@@ -328,4 +330,42 @@ pub fn fault() -> io::Result<()> {
     Err(io::Error::other(
         "the write to a PROT_NONE page did not fault",
     ))
+}
+
+thread_local! {
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The system allocator, counting the allocations of each thread: the global allocator of a test
+/// binary that shows a function makes no heap copy of a secret (Story 4.4, AC4).
+pub struct CountingAllocator;
+
+/// What `operation` returns, and how many allocations and reallocations it made on this thread,
+/// in a binary whose global allocator is [`CountingAllocator`].
+pub fn allocations_during<R>(operation: impl FnOnce() -> R) -> (R, usize) {
+    let before = ALLOCATIONS.get();
+    let returned = operation();
+    (returned, ALLOCATIONS.get() - before)
+}
+
+// SAFETY: every method passes its arguments unchanged to `System`, whose contract is the trait's;
+// the counter is a thread-local without a destructor or a lazy initialiser, so it never allocates.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+        // SAFETY: the caller keeps the contract of `alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+        // SAFETY: the caller keeps the contract of `realloc`.
+        unsafe { System.realloc(block, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        // SAFETY: the caller keeps the contract of `dealloc`.
+        unsafe { System.dealloc(block, layout) }
+    }
 }

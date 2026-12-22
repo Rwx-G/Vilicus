@@ -1,4 +1,4 @@
-//! Closed types on the wire (spine AD-12, AD-13): how a Rust type maps to and from a `dcbor`
+//! Closed types on the wire (spine AD-12, AD-13): how a Rust type maps to and from a CBOR
 //! value, by hand, and the one closed-type check every decoder goes through.
 //!
 //! A record is a map whose keys are its field names as text: [`Fields`] reads it, refuses a key
@@ -11,19 +11,18 @@
 
 use core::fmt;
 
-use dcbor::{CBOR, CBORCase, Map};
-
 use crate::profile::{self, Rejection};
+use crate::value::{Cbor, Map};
 
-/// A type that crosses a socket or is hashed: mapped by hand to and from a `dcbor` value.
+/// A type that crosses a socket or is hashed: mapped by hand to and from a CBOR value.
 pub trait Wire: Sized {
-    /// The value this one encodes to. It may still break the profile (non-NFC text, a key equal
-    /// to another once normalized); [`encode`] checks it.
-    fn to_cbor(&self) -> CBOR;
+    /// The value this one encodes to. It may still break the profile (non-NFC text, an integer
+    /// out of range, nesting past the bound); [`encode`] checks it.
+    fn to_cbor(&self) -> Cbor;
 
     /// Reads a value already accepted by the profile, refusing anything the type does not
     /// declare.
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError>;
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError>;
 }
 
 /// Why a message was refused. Nothing is ignored or repaired.
@@ -133,16 +132,16 @@ pub fn decode_with_max_items<T: Wire>(bytes: &[u8], max_items: usize) -> Result<
 
 /// Builds a record from its fields, in any order; the encoding sorts them.
 ///
-/// Field names are the type's own constants, so two equal names are a programming error, which
-/// the profile check of [`encode`] would not see once `dcbor` has merged them: this panics on one.
-pub fn record(fields: impl IntoIterator<Item = (&'static str, CBOR)>) -> CBOR {
+/// Field names are the type's own constants, so two equal names, or one the profile refuses as a
+/// key, are a programming error, which no received byte can cause: this panics on one.
+pub fn record(fields: impl IntoIterator<Item = (&'static str, Cbor)>) -> Cbor {
     let mut map = Map::new();
     for (name, value) in fields {
-        if profile::insert_unique(&mut map, CBOR::from(name), value).is_err() {
-            panic!("field {name:?} declared twice");
+        if let Err(rejection) = profile::insert_unique(&mut map, Cbor::from(name), value) {
+            panic!("field {name:?} declared twice or not a canonical key: {rejection}");
         }
     }
-    map.into()
+    Cbor::Map(map)
 }
 
 /// The fields of a record being read. Each field is taken once, by name; [`finish`] refuses any
@@ -151,13 +150,13 @@ pub fn record(fields: impl IntoIterator<Item = (&'static str, CBOR)>) -> CBOR {
 /// [`finish`]: Fields::finish
 pub struct Fields<'a> {
     type_name: &'static str,
-    entries: Vec<(&'a str, &'a CBOR, bool)>,
+    entries: Vec<(&'a str, &'a Cbor, bool)>,
 }
 
 impl<'a> Fields<'a> {
     /// Opens a record: the value must be a map whose keys are all text.
-    pub fn open(value: &'a CBOR, type_name: &'static str) -> Result<Self, DecodeError> {
-        let CBORCase::Map(map) = value.as_case() else {
+    pub fn open(value: &'a Cbor, type_name: &'static str) -> Result<Self, DecodeError> {
+        let Cbor::Map(map) = value else {
             return Err(DecodeError::Expected {
                 type_name,
                 expected: "a map",
@@ -165,8 +164,8 @@ impl<'a> Fields<'a> {
         };
         let entries = map
             .iter()
-            .map(|(key, item)| match key.as_case() {
-                CBORCase::Text(name) => Ok((name.as_str(), item, false)),
+            .map(|(key, item)| match key {
+                Cbor::Text(name) => Ok((name.as_str(), item, false)),
                 _ => Err(DecodeError::KeyNotText { type_name }),
             })
             .collect::<Result<_, _>>()?;
@@ -207,12 +206,12 @@ impl<'a> Fields<'a> {
 
 /// Reads a member of a closed set by its name, as text only.
 pub fn closed_name<T: Copy>(
-    value: &CBOR,
+    value: &Cbor,
     type_name: &'static str,
     members: &[T],
     name_of: impl Fn(T) -> &'static str,
 ) -> Result<T, DecodeError> {
-    let CBORCase::Text(name) = value.as_case() else {
+    let Cbor::Text(name) = value else {
         return Err(DecodeError::Expected {
             type_name,
             expected: "a name as text",
@@ -233,22 +232,22 @@ pub struct Variant<'a> {
     /// The variant's name.
     pub name: &'a str,
     /// The payload; `None` when the variant was sent as a name alone.
-    pub payload: Option<&'a CBOR>,
+    pub payload: Option<&'a Cbor>,
 }
 
 /// Reads a choice between variants: a name as text, or a map with exactly one entry whose key is
 /// the name as text. The caller matches the name and requires a payload, or its absence.
-pub fn variant<'a>(value: &'a CBOR, type_name: &'static str) -> Result<Variant<'a>, DecodeError> {
-    match value.as_case() {
-        CBORCase::Text(name) => Ok(Variant {
+pub fn variant<'a>(value: &'a Cbor, type_name: &'static str) -> Result<Variant<'a>, DecodeError> {
+    match value {
+        Cbor::Text(name) => Ok(Variant {
             name,
             payload: None,
         }),
-        CBORCase::Map(map) => {
+        Cbor::Map(map) => {
             let mut entries = map.iter();
             match (entries.next(), entries.next()) {
-                (Some((key, payload)), None) => match key.as_case() {
-                    CBORCase::Text(name) => Ok(Variant {
+                (Some((key, payload)), None) => match key {
+                    Cbor::Text(name) => Ok(Variant {
                         name,
                         payload: Some(payload),
                     }),
@@ -263,7 +262,7 @@ pub fn variant<'a>(value: &'a CBOR, type_name: &'static str) -> Result<Variant<'
 
 impl Variant<'_> {
     /// The payload of a variant that requires one.
-    pub fn payload(&self, type_name: &'static str) -> Result<&CBOR, DecodeError> {
+    pub fn payload(&self, type_name: &'static str) -> Result<&Cbor, DecodeError> {
         self.payload.ok_or(DecodeError::Expected {
             type_name,
             expected: "a variant with its payload",
@@ -291,19 +290,18 @@ impl Variant<'_> {
 }
 
 /// A variant with a payload, as [`variant`] reads it.
-pub fn tagged(name: &'static str, payload: CBOR) -> CBOR {
+pub fn tagged(name: &'static str, payload: Cbor) -> Cbor {
     record([(name, payload)])
 }
 
 impl Wire for bool {
-    fn to_cbor(&self) -> CBOR {
-        CBOR::from(*self)
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Bool(*self)
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
-        match value.as_case() {
-            CBORCase::Simple(dcbor::Simple::True) => Ok(true),
-            CBORCase::Simple(dcbor::Simple::False) => Ok(false),
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        match value {
+            Cbor::Bool(value) => Ok(*value),
             _ => Err(DecodeError::Expected {
                 type_name: "bool",
                 expected: "true or false",
@@ -313,13 +311,13 @@ impl Wire for bool {
 }
 
 impl Wire for u64 {
-    fn to_cbor(&self) -> CBOR {
-        CBORCase::Unsigned(*self).into()
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Unsigned(*self)
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
-        match value.as_case() {
-            CBORCase::Unsigned(number) => Ok(*number),
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        match value {
+            Cbor::Unsigned(number) => Ok(*number),
             _ => Err(DecodeError::Expected {
                 type_name: "u64",
                 expected: "an unsigned integer",
@@ -329,11 +327,11 @@ impl Wire for u64 {
 }
 
 impl Wire for u16 {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         u64::from(*self).to_cbor()
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         Self::try_from(u64::from_cbor(value)?).map_err(|_| DecodeError::Invalid {
             type_name: "u16",
             reason: "integer above 65535",
@@ -342,23 +340,23 @@ impl Wire for u16 {
 }
 
 impl Wire for i64 {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         if *self >= 0 {
-            CBORCase::Unsigned(self.unsigned_abs()).into()
+            Cbor::Unsigned(self.unsigned_abs())
         } else {
             // CBOR stores a negative integer n as -1 - n.
-            CBORCase::Negative(self.unsigned_abs() - 1).into()
+            Cbor::Negative(self.unsigned_abs() - 1)
         }
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let out_of_range = DecodeError::Invalid {
             type_name: "i64",
             reason: "integer outside the i64 range",
         };
-        match value.as_case() {
-            CBORCase::Unsigned(number) => Self::try_from(*number).map_err(|_| out_of_range),
-            CBORCase::Negative(magnitude) => Self::try_from(*magnitude)
+        match value {
+            Cbor::Unsigned(number) => Self::try_from(*number).map_err(|_| out_of_range),
+            Cbor::Negative(magnitude) => Self::try_from(*magnitude)
                 .map(|magnitude| -1 - magnitude)
                 .map_err(|_| out_of_range),
             _ => Err(DecodeError::Expected {
@@ -370,13 +368,13 @@ impl Wire for i64 {
 }
 
 impl Wire for String {
-    fn to_cbor(&self) -> CBOR {
-        CBOR::from(self.as_str())
+    fn to_cbor(&self) -> Cbor {
+        Cbor::from(self.as_str())
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
-        match value.as_case() {
-            CBORCase::Text(text) => Ok(text.clone()),
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        match value {
+            Cbor::Text(text) => Ok(text.clone()),
             _ => Err(DecodeError::Expected {
                 type_name: "text",
                 expected: "text",
@@ -386,13 +384,13 @@ impl Wire for String {
 }
 
 impl<T: Wire> Wire for Vec<T> {
-    fn to_cbor(&self) -> CBOR {
-        CBOR::from(self.iter().map(Wire::to_cbor).collect::<Vec<_>>())
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Array(self.iter().map(Wire::to_cbor).collect())
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
-        match value.as_case() {
-            CBORCase::Array(items) => items.iter().map(T::from_cbor).collect(),
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        match value {
+            Cbor::Array(items) => items.iter().map(T::from_cbor).collect(),
             _ => Err(DecodeError::Expected {
                 type_name: "array",
                 expected: "an array",
@@ -402,8 +400,22 @@ impl<T: Wire> Wire for Vec<T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A map of one entry, whatever its key: a record or a variant only when the key is text.
+    pub(crate) fn by_key(key: Cbor, value: Cbor) -> Cbor {
+        with_entries([(key, value)])
+    }
+
+    /// A map of these entries, which a record's own constants could not make.
+    pub(crate) fn with_entries(entries: impl IntoIterator<Item = (Cbor, Cbor)>) -> Cbor {
+        let mut map = Map::new();
+        for (key, value) in entries {
+            profile::insert_unique(&mut map, key, value).expect("unique canonical keys");
+        }
+        Cbor::Map(map)
+    }
 
     #[test]
     fn integers_map_to_their_cbor_kind_at_the_range_ends() {
@@ -448,9 +460,7 @@ mod tests {
             })
         );
 
-        let mut map = Map::new();
-        map.insert(0u64, 1u64);
-        let value = CBOR::from(map);
+        let value = by_key(Cbor::Unsigned(0), Cbor::Unsigned(1));
         assert_eq!(
             Fields::open(&value, "Sample").err(),
             Some(DecodeError::KeyNotText {
@@ -467,7 +477,7 @@ mod tests {
 
     #[test]
     fn a_variant_is_one_name_or_one_entry() {
-        let named = CBOR::from("ping");
+        let named = Cbor::from("ping");
         assert_eq!(variant(&named, "Sample").expect("name").name, "ping");
         let one = tagged("cancel", 1u64.to_cbor());
         let read = variant(&one, "Sample").expect("one entry");
@@ -479,17 +489,16 @@ mod tests {
             Err(DecodeError::NotOneVariant { .. })
         ));
         assert!(matches!(
-            variant(&CBOR::from(Map::new()), "Sample"),
+            variant(&Cbor::Map(Map::new()), "Sample"),
             Err(DecodeError::NotOneVariant { .. })
         ));
         assert!(matches!(
             variant(&0u64.to_cbor(), "Sample"),
             Err(DecodeError::NotOneVariant { .. })
         ));
-        let mut map = Map::new();
-        map.insert(CBOR::to_byte_string(b"cancel"), 1u64);
+        let by_bytes = by_key(Cbor::Bytes(b"cancel".to_vec()), Cbor::Unsigned(1));
         assert!(matches!(
-            variant(&CBOR::from(map), "Sample"),
+            variant(&by_bytes, "Sample"),
             Err(DecodeError::KeyNotText { .. })
         ));
     }

@@ -9,10 +9,10 @@
 //! The bodies of requests and responses are the closed types of each socket's protocol, which
 //! later stories define; the envelope is generic over them.
 
-use dcbor::CBOR;
 use vilicus_types::{ClientError, Id};
 
 use crate::frame::SocketKind;
+use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
 /// A protocol version. A message type evolves only under a new protocol version (AD-12).
@@ -35,7 +35,7 @@ pub struct Hello {
 }
 
 impl Wire for Hello {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         wire::record([
             ("protocol", self.protocol.to_cbor()),
             ("versions", self.versions.to_cbor()),
@@ -44,7 +44,7 @@ impl Wire for Hello {
         ])
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let mut fields = Fields::open(value, "Hello")?;
         let hello = Self {
             protocol: fields.required("protocol")?,
@@ -91,11 +91,11 @@ impl HelloRefusal {
 }
 
 impl Wire for HelloRefusal {
-    fn to_cbor(&self) -> CBOR {
-        CBOR::from(self.as_str())
+    fn to_cbor(&self) -> Cbor {
+        Cbor::from(self.as_str())
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         wire::closed_name(value, "HelloRefusal", Self::ALL, Self::as_str)
     }
 }
@@ -110,14 +110,14 @@ pub enum HelloReply {
 }
 
 impl Wire for HelloReply {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         match self {
             Self::Accepted(version) => wire::tagged("accepted", version.to_cbor()),
             Self::Refused(reason) => wire::tagged("refused", reason.to_cbor()),
         }
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         const TYPE: &str = "HelloReply";
         let read = wire::variant(value, TYPE)?;
         let payload = read.payload(TYPE)?;
@@ -196,7 +196,7 @@ impl<B: RequestBody> Request<B> {
 }
 
 impl<B: RequestBody> Wire for Request<B> {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         let mut fields = vec![
             ("request_id", self.request_id.to_cbor()),
             ("body", self.body.to_cbor()),
@@ -207,7 +207,7 @@ impl<B: RequestBody> Wire for Request<B> {
         wire::record(fields)
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         const TYPE: &str = "Request";
         let mut fields = Fields::open(value, TYPE)?;
         let request_id = fields.required("request_id")?;
@@ -242,14 +242,14 @@ pub struct Response<R> {
 }
 
 impl<R: Wire> Wire for Response<R> {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         wire::record([
             ("request_id", self.request_id.to_cbor()),
             ("result", outcome_to_cbor(&self.result)),
         ])
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         const TYPE: &str = "Response";
         let mut fields = Fields::open(value, TYPE)?;
         let request_id = fields.required("request_id")?;
@@ -262,7 +262,7 @@ impl<R: Wire> Wire for Response<R> {
     }
 }
 
-fn outcome_to_cbor<R: Wire>(result: &Result<R, ClientError>) -> CBOR {
+fn outcome_to_cbor<R: Wire>(result: &Result<R, ClientError>) -> Cbor {
     match result {
         Ok(value) => wire::tagged("ok", value.to_cbor()),
         Err(error) => wire::tagged("error", error.to_cbor()),
@@ -273,11 +273,11 @@ fn outcome_to_cbor<R: Wire>(result: &Result<R, ClientError>) -> CBOR {
 struct Outcome<R>(Result<R, ClientError>);
 
 impl<R: Wire> Wire for Outcome<R> {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         outcome_to_cbor(&self.0)
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         const TYPE: &str = "Response.result";
         let read = wire::variant(value, TYPE)?;
         let payload = read.payload(TYPE)?;
@@ -305,7 +305,7 @@ pub enum Message<B, R> {
 }
 
 impl<B: RequestBody, R: Wire> Wire for Message<B, R> {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         match self {
             Self::Request(request) => wire::tagged("request", request.to_cbor()),
             Self::Response(response) => wire::tagged("response", response.to_cbor()),
@@ -313,12 +313,12 @@ impl<B: RequestBody, R: Wire> Wire for Message<B, R> {
                 "cancel",
                 wire::record([("request_id", request_id.to_cbor())]),
             ),
-            Self::Ping => CBOR::from("ping"),
-            Self::Pong => CBOR::from("pong"),
+            Self::Ping => Cbor::from("ping"),
+            Self::Pong => Cbor::from("pong"),
         }
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         const TYPE: &str = "Message";
         let read = wire::variant(value, TYPE)?;
         match read.name {
@@ -339,11 +339,11 @@ impl<B: RequestBody, R: Wire> Wire for Message<B, R> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use dcbor::{CBORCase, Map};
     use vilicus_types::{ErrorCode, MessageKey, RetryClass, UtcMillis};
 
     use super::*;
     use crate::profile;
+    use crate::wire::tests::{by_key, with_entries};
     use crate::wire::{decode, encode};
 
     /// A request body for the tests: one reading and one writing request.
@@ -354,14 +354,14 @@ pub(crate) mod tests {
     }
 
     impl Wire for SampleBody {
-        fn to_cbor(&self) -> CBOR {
+        fn to_cbor(&self) -> Cbor {
             match self {
-                Self::Get => CBOR::from("get"),
+                Self::Get => Cbor::from("get"),
                 Self::Put(value) => wire::tagged("put", value.to_cbor()),
             }
         }
 
-        fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+        fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
             let read = wire::variant(value, "SampleBody")?;
             match read.name {
                 "get" => read.no_payload("SampleBody").map(|()| Self::Get),
@@ -512,10 +512,10 @@ pub(crate) mod tests {
     fn hello_versions_are_non_empty_and_strictly_increasing() {
         for versions in [Vec::<u16>::new(), vec![1, 1], vec![2, 1], vec![1, 3, 2]] {
             let value = wire::record([
-                ("protocol", CBOR::from("vilicus.peer")),
+                ("protocol", Cbor::from("vilicus.peer")),
                 ("versions", versions.to_cbor()),
-                ("unit", CBOR::from("vilicus-gateway.service")),
-                ("build", CBOR::from("0.0.0")),
+                ("unit", Cbor::from("vilicus-gateway.service")),
+                ("build", Cbor::from("0.0.0")),
             ]);
             let bytes = profile::encode(&value).expect("in the profile");
             assert!(
@@ -547,11 +547,15 @@ pub(crate) mod tests {
                 Err(HelloRefusal::NotHello)
             );
         }
-        let CBORCase::Map(mut map) = hello().to_cbor().into_case() else {
+        let Cbor::Map(map) = hello().to_cbor() else {
             panic!("a record is a map");
         };
-        map.insert("token", "anything");
-        let bytes = profile::encode(&CBOR::from(map)).expect("map");
+        let with_token = with_entries(
+            map.iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .chain([(Cbor::from("token"), Cbor::from("anything"))]),
+        );
+        let bytes = profile::encode(&with_token).expect("map");
         assert_eq!(
             first_frame(&bytes, SocketKind::Control),
             Err(HelloRefusal::NotHello)
@@ -580,22 +584,18 @@ pub(crate) mod tests {
     #[test]
     fn ping_cancel_and_variants_have_one_encoding() {
         let refused = [
-            wire::tagged("ping", CBOR::null()),
+            wire::tagged("ping", Cbor::Null),
             wire::tagged(
                 "cancel",
                 wire::record([
                     ("request_id", id(1).to_cbor()),
-                    ("reason", CBOR::from("late")),
+                    ("reason", Cbor::from("late")),
                 ]),
             ),
             wire::tagged("cancel", id(1).to_cbor()),
-            CBOR::from("hello"),
-            CBOR::from("Ping"),
-            {
-                let mut map = Map::new();
-                map.insert(3u64, CBOR::from("ping"));
-                CBOR::from(map)
-            },
+            Cbor::from("hello"),
+            Cbor::from("Ping"),
+            by_key(Cbor::Unsigned(3), Cbor::from("ping")),
         ];
         for message in refused {
             let bytes = profile::encode(&message).expect("in the profile");

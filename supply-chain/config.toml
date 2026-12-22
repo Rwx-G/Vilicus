@@ -38,11 +38,6 @@ version = "0.11.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke, vilicus-crypto."
 
-[[exemptions.android_system_properties]]
-version = "0.1.6"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by iana-time-zone. cargo vet suggests `cargo vet diff android_system_properties 0.1.5 0.1.6` (3 files changed, 38 insertions(+), 10 deletions(-))."
-
 [[exemptions.arbitrary]]
 version = "1.5.0"
 criteria = "safe-to-run"
@@ -52,11 +47,6 @@ notes = "Not reviewed in this project (Story 2.7), exempted at this exact versio
 version = "0.6.0"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. The primitive source of D129 itself: a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; the Argon2id of the passphrase KEK (D128, D129), reviewed in doc/qa/argon2-review.md, which no audit replaces; required by vilicus-crypto. cargo vet suggests `cargo vet inspect argon2 0.6.0` (4022 lines)."
-
-[[exemptions.autocfg]]
-version = "1.5.1"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by num-traits. cargo vet suggests `cargo vet diff autocfg 1.5.0 1.5.1` (5 files changed, 50 insertions(+), 21 deletions(-))."
 
 [[exemptions.aws-lc-rs]]
 version = "1.19.0"
@@ -91,17 +81,12 @@ notes = "Not reviewed in this project (Story 4.4), exempted at this exact versio
 [[exemptions.cc]]
 version = "1.11.1"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by cmake, aws-lc-sys, and 1 other., 7782 deletions(-))."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack); required by cmake, aws-lc-sys and libfuzzer-sys."
 
 [[exemptions.cfg-if]]
 version = "1.0.5"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by half, js-sys, getrandom, and wasm-bindgen. cargo vet suggests `cargo vet diff cfg-if 1.0.4 1.0.5` (7 files changed, 20 insertions(+), 5 deletions(-))."
-
-[[exemptions.chrono]]
-version = "0.4.45"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by dcbor. cargo vet suggests `cargo vet inspect chrono 0.4.45` (34862 lines)."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack), through cc; required by getrandom. cargo vet suggests `cargo vet diff cfg-if 1.0.4 1.0.5` (7 files changed, 20 insertions(+), 5 deletions(-))."
 
 [[exemptions.cipher]]
 version = "0.5.3"
@@ -153,11 +138,6 @@ version = "0.1.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); build-time code of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by curve25519-dalek."
 
-[[exemptions.dcbor]]
-version = "0.25.2"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. The canonical CBOR crate of D130 (spine Stack), a normal dependency of vilicus-proto. cargo vet suggests `cargo vet inspect dcbor 0.25.2` (20494 lines)."
-
 [[exemptions.digest]]
 version = "0.11.3"
 criteria = "safe-to-deploy"
@@ -171,37 +151,22 @@ notes = "Not reviewed in this project (Story 4.6), exempted at this exact versio
 [[exemptions.find-msvc-tools]]
 version = "0.1.15"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by cc. cargo vet suggests `cargo vet inspect find-msvc-tools 0.1.15` (3182 lines)."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack), through cc; required by cc. cargo vet suggests `cargo vet inspect find-msvc-tools 0.1.15` (3182 lines)."
 
 [[exemptions.fs_extra]]
 version = "1.3.0"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Stories 2.5 and 3.7), exempted at this exact version only. A build dependency of aws-lc-sys, in the tree of aws-lc-rs 1.19.0 (spine Stack), a normal dependency of vilicus-crypto since Story 3.7, so safe-to-deploy; required by aws-lc-sys. cargo vet suggests `cargo vet inspect fs_extra 1.3.0` (12715 lines)."
 
-[[exemptions.futures-task]]
-version = "0.3.21"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at 0.3.21, not the locked 0.3.34: cargo vet chose it as the base of the imported delta audits that reach the locked version, so a later version fails `cargo vet --locked` until it is audited, exempted, or covered by a deliberately refreshed import. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by futures-util. cargo vet suggests `cargo vet inspect futures-task 0.3.31` (1155 lines)."
-
-[[exemptions.futures-util]]
-version = "0.3.21"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at 0.3.21, not the locked 0.3.34: cargo vet chose it as the base of the imported delta audits that reach the locked version, so a later version fails `cargo vet --locked` until it is audited, exempted, or covered by a deliberately refreshed import. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by js-sys. cargo vet suggests `cargo vet inspect futures-util 0.3.21` (25067 lines)."
-
 [[exemptions.getrandom]]
 version = "0.4.3"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by jobserver. cargo vet suggests `cargo vet inspect getrandom 0.4.3` (4636 lines)."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack), through cc; required by jobserver. cargo vet suggests `cargo vet inspect getrandom 0.4.3` (4636 lines)."
 
 [[exemptions.ghash]]
 version = "0.6.0"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by aes-gcm."
-
-[[exemptions.half]]
-version = "2.7.1"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by dcbor. cargo vet suggests `cargo vet diff half 2.5.0 2.7.1` (15 files changed, 453 insertions(+), 137 deletions(-))."
 
 [[exemptions.hkdf]]
 version = "0.13.0"
@@ -223,11 +188,6 @@ version = "0.4.15"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by block-buffer and crypto-common. cargo vet suggests `cargo vet inspect hybrid-array 0.4.15` (4817 lines)."
 
-[[exemptions.iana-time-zone]]
-version = "0.1.65"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by chrono. cargo vet suggests `cargo vet diff iana-time-zone 0.1.64 0.1.65` (10 files changed, 147 insertions(+), 32 deletions(-))."
-
 [[exemptions.inout]]
 version = "0.2.6"
 criteria = "safe-to-deploy"
@@ -241,17 +201,12 @@ notes = "Not reviewed in this project (Story 2.5), exempted at this exact versio
 [[exemptions.jobserver]]
 version = "0.1.35"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by cc. cargo vet suggests `cargo vet inspect jobserver 0.1.35` (2969 lines)."
-
-[[exemptions.js-sys]]
-version = "0.3.107"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by chrono and iana-time-zone."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack), through cc; required by cc. cargo vet suggests `cargo vet inspect jobserver 0.1.35` (2969 lines)."
 
 [[exemptions.libc]]
 version = "0.2.191"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by cc, getrandom, jobserver, and 1 other. cargo vet suggests `cargo vet inspect libc 0.2.191` (135905 lines)."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. A normal dependency of vilicus-storage since Story 3.7 (statvfs) and of vilicus-crypto; required by vilicus-storage, vilicus-crypto, cc, getrandom, jobserver and cpufeatures. cargo vet suggests `cargo vet inspect libc 0.2.191` (135905 lines)."
 
 [[exemptions.libfuzzer-sys]]
 version = "0.4.13"
@@ -263,25 +218,15 @@ version = "0.39.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 3.1), exempted at this exact version only. The SQLite bindings of rusqlite 0.41.1 (spine Stack), used with its `sqlcipher` and `bundled_bindings` features: its build script probes pkg-config for sqlcipher, copies prebuilt bindings and asks for -lsqlcipher; the SQLite it ships is not compiled (vilicus-storage compiles the vendored SQLCipher 4.20.0, D143, D157); required by rusqlite. Moved from 0.38.2 for RUSTSEC-2026-0459 (D157). cargo vet suggests `cargo vet inspect libsqlite3-sys 0.39.1` (mostly the unused SQLite amalgamation)."
 
-[[exemptions.log]]
-version = "0.4.35"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by iana-time-zone., 67 deletions(-))."
-
 [[exemptions.memchr]]
 version = "2.8.3"
 criteria = "safe-to-run"
 notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. Dev-dependency tree of vilicus-proto (vector generator and tests), never in a release artefact; required by serde_json. cargo vet suggests `cargo vet diff memchr 2.7.5 2.8.3` (15 files changed, 157 insertions(+), 45 deletions(-))."
 
-[[exemptions.paste]]
-version = "1.0.10"
+[[exemptions.minicbor]]
+version = "2.3.1"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at 1.0.10, not the locked 1.0.15: cargo vet chose it as the base of the imported delta audits that reach the locked version, so a later version fails `cargo vet --locked` until it is audited, exempted, or covered by a deliberately refreshed import. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by dcbor. cargo vet suggests `cargo vet inspect paste 1.0.10` (2397 lines)."
-
-[[exemptions.pin-project-lite]]
-version = "0.2.19"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by futures-util. cargo vet suggests `cargo vet diff pin-project-lite 0.2.16 0.2.19` (53 files changed, 705 insertions(+), 237 deletions(-))."
+notes = "Not reviewed in this project as a whole, exempted at this exact version only. The CBOR library under the canonical profile of D130 (owner approval 2026-12-22, in place of dcbor), a normal dependency of vilicus-proto with its `alloc` feature only; no dependency, no build script. The Decoder and Encoder calls the profile layer makes were read: no unsafe code, no panic, no allocation from a declared length. cargo vet suggests `cargo vet inspect minicbor 2.3.1`."
 
 [[exemptions.polyval]]
 version = "0.7.3"
@@ -296,7 +241,7 @@ notes = "Not reviewed in this project (Story 2.4), exempted at this exact versio
 [[exemptions.r-efi]]
 version = "6.0.0"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by getrandom. cargo vet suggests `cargo vet inspect r-efi 6.0.0` (9953 lines)."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack), through cc; required by getrandom. cargo vet suggests `cargo vet inspect r-efi 6.0.0` (9953 lines)."
 
 [[exemptions.rand_core]]
 version = "0.10.1"
@@ -312,11 +257,6 @@ notes = "Not reviewed in this project (Story 3.1), exempted at this exact versio
 version = "0.4.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); build-time code of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by curve25519-dalek."
-
-[[exemptions.rustversion]]
-version = "1.0.23"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by wasm-bindgen. cargo vet suggests `cargo vet diff rustversion 1.0.22 1.0.23` (5 files changed, 19 insertions(+), 13 deletions(-))."
 
 [[exemptions.semver]]
 version = "1.0.28"
@@ -348,11 +288,6 @@ version = "0.11.3"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke."
 
-[[exemptions.slab]]
-version = "0.4.12"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by futures-util. cargo vet suggests `cargo vet diff slab 0.4.8 0.4.12` (7 files changed, 256 insertions(+), 90 deletions(-))."
-
 [[exemptions.smallvec]]
 version = "1.16.5"
 criteria = "safe-to-deploy"
@@ -366,27 +301,17 @@ notes = "Not reviewed in this project (Story 4.6), exempted at this exact versio
 [[exemptions.syn]]
 version = "2.0.119"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by zerocopy-derive and 2 others. cargo vet suggests `cargo vet diff syn 3.0.9 2.0.119` (54 files changed, 2595 insertions(+), 4224 deletions(-))."
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the build of curve25519-dalek 5.1.0 and zeroize 1.9.1, in the tree of hpke 0.15.3 (D61, D120); build-time code, so safe-to-deploy; required by curve25519-dalek-derive, zeroize_derive."
 
 [[exemptions.syn]]
 version = "3.0.10"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 2.4), exempted at this exact version only. Compile-time dependency of serde_derive; no audited base version in the imported sets, so a full review (cargo vet inspect) is outstanding."
 
-[[exemptions.thiserror]]
-version = "2.0.21"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by dcbor. cargo vet suggests `cargo vet inspect thiserror 2.0.21` (3996 lines)."
-
-[[exemptions.thiserror-impl]]
-version = "2.0.21"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by thiserror. cargo vet suggests `cargo vet inspect thiserror-impl 2.0.21` (2747 lines)."
-
 [[exemptions.tinyvec]]
 version = "1.13.3"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by unicode-normalization. cargo vet suggests `cargo vet diff tinyvec 1.9.0 1.13.3` (25 files changed, 1421 insertions(+), 9784 deletions(-))."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of unicode-normalization 0.1.25, the NFC tables of D130; required by unicode-normalization. cargo vet suggests `cargo vet diff tinyvec 1.9.0 1.13.3` (25 files changed, 1421 insertions(+), 9784 deletions(-))."
 
 [[exemptions.typenum]]
 version = "1.20.1"
@@ -403,65 +328,10 @@ version = "0.6.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by polyval."
 
-[[exemptions.wasm-bindgen]]
-version = "0.2.130"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by chrono, js-sys, and iana-time-zone."
-
-[[exemptions.wasm-bindgen-macro]]
-version = "0.2.130"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by wasm-bindgen."
-
-[[exemptions.wasm-bindgen-macro-support]]
-version = "0.2.130"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by wasm-bindgen-macro., 458 deletions(-))."
-
-[[exemptions.wasm-bindgen-shared]]
-version = "0.2.130"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by wasm-bindgen and wasm-bindgen-macro-support., 36 deletions(-))."
-
-[[exemptions.windows-core]]
-version = "0.62.2"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by iana-time-zone. cargo vet suggests `cargo vet diff windows-core 0.52.0 0.62.2` (52 files changed, 2872 insertions(+), 4050 deletions(-))."
-
-[[exemptions.windows-implement]]
-version = "0.60.2"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by windows-core. cargo vet suggests `cargo vet diff windows-implement 0.52.0 0.60.2` (6 files changed, 1000 insertions(+), 196 deletions(-))."
-
-[[exemptions.windows-interface]]
-version = "0.59.3"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by windows-core. cargo vet suggests `cargo vet inspect windows-interface 0.59.3` (1080 lines)."
-
-[[exemptions.windows-result]]
-version = "0.4.1"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by windows-core. cargo vet suggests `cargo vet inspect windows-result 0.4.1` (1241 lines)."
-
-[[exemptions.windows-strings]]
-version = "0.5.1"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by windows-core. cargo vet suggests `cargo vet inspect windows-strings 0.5.1` (1759 lines)."
-
 [[exemptions.x25519-dalek]]
 version = "3.0.0"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke."
-
-[[exemptions.zerocopy]]
-version = "0.8.63"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by half. cargo vet suggests `cargo vet diff zerocopy 0.8.27 0.8.63` (738 files changed, 27078 insertions(+), 11664 deletions(-))."
-
-[[exemptions.zerocopy-derive]]
-version = "0.8.63"
-criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by zerocopy. cargo vet suggests `cargo vet diff zerocopy-derive 0.8.27 0.8.63` (209 files changed, 44900 insertions(+), 12109 deletions(-))."
 
 [[exemptions.zeroize]]
 version = "1.9.1"

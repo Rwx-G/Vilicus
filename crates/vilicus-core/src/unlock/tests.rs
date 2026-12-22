@@ -547,10 +547,7 @@ fn a_passphrase_stacking_combining_marks_is_refused_in_every_form() {
                 let verdict = CheckedPassphrase::new(&typed);
                 assert_eq!(verdict.is_ok(), expected, "{run} of {mark:?}, {form}");
                 if !expected {
-                    assert!(matches!(
-                        verdict,
-                        Err(UnlockRefused::PassphraseCombiningRun)
-                    ));
+                    assert!(matches!(verdict, Err(PassphraseUnusable::CombiningRun)));
                 }
             }
         }
@@ -620,7 +617,7 @@ fn the_length_bound_is_the_same_for_every_form() {
                 let verdict = CheckedPassphrase::new(typed.as_str());
                 assert_eq!(verdict.is_ok(), accepted, "{count} of {unit:?}");
                 if !accepted {
-                    assert!(matches!(verdict, Err(UnlockRefused::PassphraseTooLong)));
+                    assert!(matches!(verdict, Err(PassphraseUnusable::TooLong)));
                 }
             }
         }
@@ -648,7 +645,7 @@ fn a_passphrase_with_an_unassigned_character_is_refused() {
     for character in ['\u{378}', '\u{e000}', '\u{10ffff}'] {
         assert!(matches!(
             CheckedPassphrase::new(format!("a passphrase {character}")),
-            Err(UnlockRefused::PassphraseCharacter)
+            Err(PassphraseUnusable::Character)
         ));
     }
     assert!(CheckedPassphrase::new("a passphrase \u{1f600}").is_ok());

@@ -155,3 +155,31 @@ Gates, as `.github/workflows/ci.yml` runs them:
 | AC6 (D130, E19) | **Pass** | `profile::tests::dcbor_accepts_integral_floats_the_dcbor_rules_forbid`: raw `dcbor` reduces `fb43e0000000000001` to `1b8000000000000800`, and the profile refuses it as `Float`. `round_trip_comparison_refuses_a_reduced_float`. `deep_input_is_refused_without_recursion`: on a 64 KiB stack, 10 000 and 4 194 304 nested arrays are refused as `TooDeep`, and as many tags as `UnlistedTag(0)`. `keys_equal_after_nfc_do_not_collapse_silently`: inserting `caf\u{e9}` then `cafe\u{301}` gives `DuplicateKey`. `non_nfc_text_is_refused_never_normalized`: encode refuses `cafe\u{301}`, which raw `dcbor` would have encoded as `caf\u{e9}`, and decode refuses its bytes. Also `float_and_large_negative_are_refused_when_dcbor_accepts_them` and `marks_new_in_the_core_unicode_version_are_ordered_on_decode`. `the_stages_after_the_head_walk_refuse_a_reduced_float_by_round_trip_alone`: through `decode`, no known input reaches the round-trip refusal, since the head walk refuses every float first and neither the committed fuzz set nor the hand-written set has an input it refuses; the stages after the head walk, run on `fb43e0000000000001`, refuse it as `NotRoundTrip` alone, and the full decoder as `Float`. Closed types are mapped by hand in `wire.rs`, `vocabulary.rs` and `message.rs`, through the profile. |
 | AC7 (D130) | **Pass** | `unicode_normalization_is_pinned_exactly`: the workspace manifest pins `unicode-normalization` with `version = "=0.1.25"`, `profile::UNICODE_VERSION` is `(17, 0, 0)`, and the vector header's `unicode_version` is `profile::UNICODE_VERSION` (17.0.0). `canonical::tests::a_stored_hash_is_checked_against_the_stored_bytes`: bytes a Unicode 16 Core would have stored (`a` U+1AE1 U+0337) no longer decode under the pinned Unicode 17 tables. Their stored SHA-256, computed with `aws-lc-rs` in the test, still verifies through `CanonicalBytes::from_stored(...).matches_hash`, which hashes the stored bytes and never re-encodes them. A change of the Unicode version takes a decision record, a protocol version and regenerated vectors (D130); until then, the pin test and the header gate fail CI. |
 | AC8 (D130, D28) | **Pass** | `deny.toml` `[advisories] ignore` lists RUSTSEC-2024-0436 with the reason (`paste` unmaintained, no known vulnerability, build-time procedural macro of `dcbor`) and "Review by 2027-04-16". `ci/audit-exceptions.toml` lists it with the same reason and date, and the `audit` job judges `cargo audit --json` against that file (`ci/check_audit_report.py`, which also fails once the exception matches nothing). Both gates pass, above. `WorkflowAgreementTest` pins the new `audit` commands. |
+
+## Change of 2026-12-22: `minicbor` in place of `dcbor`
+
+The sections above describe the story as built, on `dcbor` 0.25.2. That crate requires `chrono` and `paste`, both unmaintained, and has no release without them. With the owner's approval, `profile.rs` now sits on `minicbor` 2.3.1 and enforces every rule of D130 itself. The canonical format did not change: the vector files are untouched, and `committed_vectors_equal_a_fresh_generation` still regenerates them byte for byte, rejection messages included.
+
+**What differs for a caller**
+- The value type is `vilicus_proto::Cbor` (`value.rs`), with no variant for a float or a tag. It holds no `Rc`, so a decoded value can cross threads.
+- `Rejection::NotDeterministic` carries a closed `Deviation` instead of a string, with the same text.
+- `insert_unique` checks the key against the profile first. A key not in NFC or out of range is refused at insertion, with its own reason; before, the refusal came as `DuplicateKey` or only at `encode`. A key nested too deep is refused there as well, and a refused duplicate leaves the map unchanged.
+
+**Equivalence with the previous implementation**, run once on 2026-12-22 from a scratch crate linking both versions of `vilicus-proto`. It is not kept as an oracle, which would hold `dcbor`'s unmaintained tree in a second lockfile. For each input it compared the verdict, the rejection text, the decoded value, the re-encoding, `scan_heads`, the bounded decode and 16 closed-type decodes. The exhaustive 3-byte inputs and the two-entry maps compared the verdict and the text only. Two runs, seeds 20261222 and 19610412, found no difference. Per run:
+
+| Inputs | Count | Accepted by both (seed 20261222) |
+|---|---|---|
+| Random values within the profile, encoded by both | 2 000 000 | same bytes, or the same refusal for depth |
+| Their encodings, decoded by both | 1 990 609 and 1 990 632 | all |
+| Mutated encodings | 10 000 000 | 1 007 632 |
+| Random bytes | 2 000 000 | 44 044 |
+| Every input of 0 to 3 bytes | 16 843 009 | 222 304 |
+| Two-entry maps with short keys | 2 359 296 | 458 403 |
+
+- *Values built outside the profile* (2 000 000 per run): encoded alike or refused by both. In 84 986 and 84 623 cases the first reason differs, only through the `insert_unique` change above.
+- *Committed vectors and fuzz regressions*: no difference, replayed in the first run.
+- *Coverage-guided*: a libFuzzer target comparing both versions on each input (verdict, text, re-encoding, five closed types) ran 4 042 422 inputs in 1 501 s under AddressSanitizer, seed 20261222, without a finding.
+- *`ci/fuzz.py`* on the new version: 8 targets, 180 s each, 35 029 971 inputs, no finding. Its corpora and the one above, 47 924 inputs, replayed through both versions without a difference.
+- *Mutations*: each rule of the profile layer was removed or weakened in turn, 37 mutations, and each fails at least one test. Five survived at first and led to stronger assertions.
+
+**Memory**, measured as the peak of live allocations at the data item bound: at most 129 bytes per item with the new type (one-entry maps nested as keys and values), against 289 for the same input with `dcbor`. The 215 of this story's review was therefore not `dcbor`'s worst case.

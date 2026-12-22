@@ -351,9 +351,8 @@ fn push_unique(
     key: Value,
     value: Value,
 ) {
-    let encoded = notation::to_cbor(&key)
-        .expect("generated keys are valid notation")
-        .to_cbor_data();
+    let key_value = notation::to_cbor(&key).expect("generated keys are valid notation");
+    let encoded = profile::encode(&key_value).expect("generated keys are canonical");
     if seen.insert(encoded) {
         entries.push((key, value));
     }

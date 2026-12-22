@@ -8,7 +8,6 @@ mod vectors;
 
 use std::{env, fs, path::PathBuf};
 
-use dcbor::CBOR;
 use serde_json::Value;
 use vilicus_proto::profile;
 
@@ -101,7 +100,11 @@ fn corpus_encodes_hashes_and_round_trips() {
             "{id}: hash"
         );
         let decoded = profile::decode(&encoded).unwrap_or_else(|error| panic!("{id}: {error}"));
-        assert_eq!(decoded.to_cbor_data(), encoded, "{id}: re-encoding");
+        assert_eq!(
+            profile::encode(&decoded).as_ref(),
+            Ok(&encoded),
+            "{id}: re-encoding"
+        );
         count += 1;
     }
     println!("CHECK INFO rust corpus items {count}");
@@ -127,7 +130,6 @@ fn encode_invalid_values_are_all_refused() {
 #[test]
 fn invalid_inputs_are_all_rejected() {
     let invalid = load("invalid.json");
-    let mut raw_accepted = Vec::new();
     for item in items(&invalid) {
         let name = field(item, "name");
         let bytes = bytes_of(item);
@@ -135,14 +137,8 @@ fn invalid_inputs_are_all_rejected() {
             profile::decode(&bytes).is_err(),
             "{name}: accepted by the profile"
         );
-        // dcbor alone, for the record of what the profile layer adds. The hand-written inputs
-        // are all shallow, so the recursive decoder is safe on them.
-        if CBOR::try_from_data(&bytes).is_ok() {
-            raw_accepted.push(name);
-        }
     }
     println!("CHECK INFO rust invalid items {}", items(&invalid).len());
-    println!("CHECK INFO dcbor alone accepts: {}", raw_accepted.join(" "));
 }
 
 #[test]
@@ -160,7 +156,7 @@ fn fuzz_verdicts_hold() {
         }
         match verdict {
             Ok(value) => {
-                assert_eq!(value.to_cbor_data(), bytes, "{id}: re-encoding");
+                assert_eq!(profile::encode(&value), Ok(bytes), "{id}: re-encoding");
                 accepted += 1;
             }
             Err(_) => rejected += 1,

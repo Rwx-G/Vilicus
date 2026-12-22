@@ -6,30 +6,33 @@
 //! kind's name to its payload, the shape `vilicus-types` gives it in serde. Each value is checked
 //! by the constructor `vilicus-types` provides, so a malformed one is refused, never repaired.
 
-use dcbor::{CBOR, CBORCase};
 use vilicus_types::{
     ClientError, DataType, ErrorCode, ExceptionClass, Id, MessageKey, ModuleName, OperatorSetting,
     Principal, RetryClass, Source, Taint, Tier, UtcMillis,
 };
 
+use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
 impl Wire for Id {
-    fn to_cbor(&self) -> CBOR {
-        CBOR::to_byte_string(self.to_bytes())
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Bytes(self.to_bytes().to_vec())
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
-        let CBORCase::ByteString(bytes) = value.as_case() else {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let Cbor::Bytes(bytes) = value else {
             return Err(DecodeError::Expected {
                 type_name: "Id",
                 expected: "a byte string",
             });
         };
-        let bytes: [u8; 16] = bytes.data().try_into().map_err(|_| DecodeError::Invalid {
-            type_name: "Id",
-            reason: "not 16 bytes",
-        })?;
+        let bytes: [u8; 16] = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| DecodeError::Invalid {
+                type_name: "Id",
+                reason: "not 16 bytes",
+            })?;
         Self::from_bytes(bytes).map_err(|_| DecodeError::Invalid {
             type_name: "Id",
             reason: "not a UUIDv7",
@@ -38,11 +41,11 @@ impl Wire for Id {
 }
 
 impl Wire for UtcMillis {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         self.as_millis().to_cbor()
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         Self::from_millis(i64::from_cbor(value)?).map_err(|_| DecodeError::Invalid {
             type_name: "UtcMillis",
             reason: "outside years 0000 to 9999",
@@ -55,11 +58,11 @@ macro_rules! closed_sets {
     ($($name:ident),+ $(,)?) => {
         $(
             impl Wire for $name {
-                fn to_cbor(&self) -> CBOR {
-                    CBOR::from(self.as_str())
+                fn to_cbor(&self) -> Cbor {
+                    Cbor::from(self.as_str())
                 }
 
-                fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+                fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
                     wire::closed_name(value, stringify!($name), $name::ALL, $name::as_str)
                 }
             }
@@ -67,7 +70,7 @@ macro_rules! closed_sets {
 
         #[cfg(test)]
         /// Every closed set mapped here, each member encoded, for the tests.
-        pub(crate) fn closed_set_members() -> Vec<(&'static str, &'static str, CBOR)> {
+        pub(crate) fn closed_set_members() -> Vec<(&'static str, &'static str, Cbor)> {
             let mut members = Vec::new();
             $(
                 for member in $name::ALL {
@@ -94,11 +97,11 @@ macro_rules! dotted_names {
     ($($name:ident),+ $(,)?) => {
         $(
             impl Wire for $name {
-                fn to_cbor(&self) -> CBOR {
-                    CBOR::from(self.as_str())
+                fn to_cbor(&self) -> Cbor {
+                    Cbor::from(self.as_str())
                 }
 
-                fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+                fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
                     $name::parse(&String::from_cbor(value)?).map_err(|_| DecodeError::Invalid {
                         type_name: stringify!($name),
                         reason: "does not follow its name grammar",
@@ -112,7 +115,7 @@ macro_rules! dotted_names {
 dotted_names!(ErrorCode, MessageKey, ModuleName);
 
 impl Wire for ClientError {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         wire::record([
             ("code", self.code.to_cbor()),
             ("message_key", self.message_key.to_cbor()),
@@ -120,7 +123,7 @@ impl Wire for ClientError {
         ])
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let mut fields = Fields::open(value, "ClientError")?;
         let error = Self {
             code: fields.required("code")?,
@@ -133,9 +136,9 @@ impl Wire for ClientError {
 }
 
 impl Wire for Source {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         let (name, id) = match self {
-            Self::System => return CBOR::from("system"),
+            Self::System => return Cbor::from("system"),
             Self::Module(module) => return wire::tagged("module", module.to_cbor()),
             Self::Member(id) => ("member", id),
             Self::Plugin(id) => ("plugin", id),
@@ -151,7 +154,7 @@ impl Wire for Source {
         wire::tagged(name, id.to_cbor())
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         const TYPE: &str = "Source";
         let read = wire::variant(value, TYPE)?;
         if read.name == "system" {
@@ -179,11 +182,12 @@ impl Wire for Source {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use dcbor::Map;
     use vilicus_types::Taint;
 
     use super::*;
     use crate::profile;
+    use crate::value::Map;
+    use crate::wire::tests::{by_key, with_entries};
     use crate::wire::{decode, encode};
 
     /// A valid UUIDv7, the example of RFC 9562 appendix A.6.
@@ -235,7 +239,7 @@ pub(crate) mod tests {
         assert!(!members.is_empty());
         for (type_name, name, value) in members {
             let bytes = profile::encode(&value).expect("names are NFC text");
-            assert_eq!(profile::decode(&bytes), Ok(CBOR::from(name)), "{type_name}");
+            assert_eq!(profile::decode(&bytes), Ok(Cbor::from(name)), "{type_name}");
         }
     }
 
@@ -250,13 +254,13 @@ pub(crate) mod tests {
                 Err(DecodeError::Expected { .. })
             ));
         }
-        let bytes = profile::encode(&CBOR::to_byte_string(b"trusted")).expect("bytes");
+        let bytes = profile::encode(&Cbor::Bytes(b"trusted".to_vec())).expect("bytes");
         assert!(matches!(
             decode::<Taint>(&bytes),
             Err(DecodeError::Expected { .. })
         ));
         for refused in ["member", "Trusted", "trusted "] {
-            let bytes = profile::encode(&CBOR::from(refused)).expect("text");
+            let bytes = profile::encode(&Cbor::from(refused)).expect("text");
             assert_eq!(
                 decode::<Taint>(&bytes),
                 Err(DecodeError::UnknownName {
@@ -275,17 +279,17 @@ pub(crate) mod tests {
         assert_eq!(decode::<Id>(&bytes), Ok(id));
         let mut not_v7 = id.to_bytes();
         not_v7[6] = 0x40 | (not_v7[6] & 0x0f);
-        let bytes = profile::encode(&CBOR::to_byte_string(not_v7)).expect("bytes");
+        let bytes = profile::encode(&Cbor::Bytes(not_v7.to_vec())).expect("bytes");
         assert!(matches!(
             decode::<Id>(&bytes),
             Err(DecodeError::Invalid { .. })
         ));
-        let bytes = profile::encode(&CBOR::to_byte_string([0u8; 15])).expect("bytes");
+        let bytes = profile::encode(&Cbor::Bytes(vec![0; 15])).expect("bytes");
         assert!(matches!(
             decode::<Id>(&bytes),
             Err(DecodeError::Invalid { .. })
         ));
-        let text = profile::encode(&CBOR::from(id.to_string().as_str())).expect("text");
+        let text = profile::encode(&Cbor::from(id.to_string().as_str())).expect("text");
         assert!(matches!(
             decode::<Id>(&text),
             Err(DecodeError::Expected { .. })
@@ -316,22 +320,20 @@ pub(crate) mod tests {
     #[test]
     fn source_refuses_index_tags_byte_keys_extra_entries_and_a_payload_on_system() {
         let id = sample_id().to_cbor();
-        let mut by_index = Map::new();
-        by_index.insert(0u64, id.clone());
-        let mut by_bytes = Map::new();
-        by_bytes.insert(CBOR::to_byte_string(b"member"), id.clone());
+        let by_index = by_key(Cbor::Unsigned(0), id.clone());
+        let by_bytes = by_key(Cbor::Bytes(b"member".to_vec()), id.clone());
         let two_entries = wire::record([("member", id.clone()), ("plugin", id.clone())]);
-        let system_with_payload = wire::tagged("system", CBOR::null());
+        let system_with_payload = wire::tagged("system", Cbor::Null);
         let unknown = wire::tagged("mail", id.clone());
-        let member_without_payload = CBOR::from("member");
+        let member_without_payload = Cbor::from("member");
         for refused in [
-            CBOR::from(by_index),
-            CBOR::from(by_bytes),
+            by_index,
+            by_bytes,
             two_entries,
             system_with_payload,
             unknown,
             member_without_payload,
-            CBOR::from(Map::new()),
+            Cbor::Map(Map::new()),
         ] {
             let bytes = profile::encode(&refused).expect("in the profile");
             assert!(decode::<Source>(&bytes).is_err(), "{refused:?}");
@@ -348,23 +350,30 @@ pub(crate) mod tests {
         let bytes = encode(&error).expect("record");
         assert_eq!(decode::<ClientError>(&bytes), Ok(error.clone()));
 
-        let CBORCase::Map(map) = error.to_cbor().into_case() else {
+        let Cbor::Map(map) = error.to_cbor() else {
             panic!("a record is a map");
         };
-        let mut with_message = map.clone();
-        with_message.insert("message", "internal detail");
-        let mut by_index = Map::new();
-        for (index, (_, value)) in map.iter().enumerate() {
-            by_index.insert(index as u64, value.clone());
-        }
-        let mut missing = Map::new();
-        for (key, value) in map.iter().skip(1) {
-            missing.insert(key.clone(), value.clone());
-        }
-        let mut sentence = map.clone();
-        sentence.insert("code", "Access was denied");
+        let entries: Vec<(Cbor, Cbor)> = map
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let extra = (Cbor::from("message"), Cbor::from("internal detail"));
+        let with_message = with_entries(entries.iter().cloned().chain([extra]));
+        let by_index = with_entries(
+            (0u64..)
+                .zip(&entries)
+                .map(|(index, (_, value))| (Cbor::Unsigned(index), value.clone())),
+        );
+        let missing = with_entries(entries.iter().skip(1).cloned());
+        let sentence = with_entries(entries.iter().cloned().map(|(key, value)| {
+            if key == Cbor::from("code") {
+                (key, Cbor::from("Access was denied"))
+            } else {
+                (key, value)
+            }
+        }));
         for refused in [with_message, by_index, missing, sentence] {
-            let bytes = profile::encode(&CBOR::from(refused.clone())).expect("in the profile");
+            let bytes = profile::encode(&refused).expect("in the profile");
             assert!(decode::<ClientError>(&bytes).is_err(), "{refused:?}");
         }
     }

@@ -17,25 +17,26 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use dcbor::{CBOR, CBORCase};
-use vilicus_proto::SocketKind;
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::wire::{self, DecodeError, Wire};
+use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
     ClientError, DataType, ErrorCode, ExceptionClass, Id, MessageKey, ModuleName, OperatorSetting,
     Principal, RetryClass, Source, Taint, Tier, UtcMillis,
 };
 
 /// Bytes per data item a decoded message may hold in memory, for the memory limit. Story 2.5
-/// measured at most 215 (a map at the data item bound, 53.9 MiB for 262 144 items), rounded up.
+/// measured at most 215 with the `dcbor` value type, rounded up; the value type of
+/// `vilicus_proto::value` was measured at 129 at worst (one-entry maps and one-element arrays
+/// nested to the bound), so the limit keeps a margin.
 const BYTES_PER_ITEM: u64 = 256;
 
-/// Copies of the message bytes a decode holds at once: the frame, `dcbor`'s copy, the profile's
-/// round-trip re-encoding (Story 2.5) and the check's own re-encoding.
+/// Copies of the message bytes a decode holds at once: the frame, the decoded value, the
+/// profile's round-trip re-encoding (Story 2.5) and the check's own re-encoding.
 const MESSAGE_COPIES: u64 = 4;
 
 /// Resident memory of a fuzzing process besides the decode of the input it runs, in MiB: the
@@ -116,7 +117,7 @@ impl Target {
 
     /// The single allocation that fails the run, in MiB: twice the frame maximum, plus one. A
     /// buffer a decode needs holds one message, with the slack of a growing buffer: decoding a
-    /// 16 MiB byte string makes one 20 MiB allocation (Story 2.7, Result). A larger one is
+    /// 16 MiB byte string makes allocations of 16 MiB. A larger one is
     /// reserved from what an input declares, or is a vector of items amplifying past the frame:
     /// the decoded array of Story 2.5's review, before the item bound, reserved 8 bytes per item,
     /// 128 MiB for a data frame.
@@ -370,31 +371,27 @@ pub fn regression_inputs(target: &Target) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Panics unless the value is nested at most [`MAX_DEPTH`] arrays, maps or tags deep and holds
+/// Panics unless the value is nested at most [`MAX_DEPTH`] arrays or maps deep and holds
 /// at most `max_items` data items, counted as the profile counts them. Iterative, so a value
 /// that broke the depth bound cannot overflow the stack here.
-pub fn assert_within_bounds(value: &CBOR, max_items: usize) {
+pub fn assert_within_bounds(value: &Cbor, max_items: usize) {
     let mut pending = vec![(value, 0usize)];
     let mut items = 0usize;
     while let Some((item, enclosing)) = pending.pop() {
         items += 1;
         assert!(items <= max_items, "decoded more than {max_items} items");
         let depth = enclosing + 1;
-        match item.as_case() {
-            CBORCase::Array(elements) => {
+        match item {
+            Cbor::Array(elements) => {
                 assert!(depth <= MAX_DEPTH, "decoded deeper than {MAX_DEPTH} levels");
                 pending.extend(elements.iter().map(|element| (element, depth)));
             }
-            CBORCase::Map(map) => {
+            Cbor::Map(map) => {
                 assert!(depth <= MAX_DEPTH, "decoded deeper than {MAX_DEPTH} levels");
                 for (key, entry) in map.iter() {
                     pending.push((key, depth));
                     pending.push((entry, depth));
                 }
-            }
-            CBORCase::Tagged(_, inner) => {
-                assert!(depth <= MAX_DEPTH, "decoded deeper than {MAX_DEPTH} levels");
-                pending.push((inner, depth));
             }
             _ => {}
         }
@@ -420,14 +417,14 @@ pub enum Body {
 }
 
 impl Wire for Body {
-    fn to_cbor(&self) -> CBOR {
+    fn to_cbor(&self) -> Cbor {
         match self {
-            Self::Get => CBOR::from("get"),
+            Self::Get => Cbor::from("get"),
             Self::Put(source) => wire::tagged("put", source.to_cbor()),
         }
     }
 
-    fn from_cbor(value: &CBOR) -> Result<Self, DecodeError> {
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         const TYPE: &str = "Body";
         let read = wire::variant(value, TYPE)?;
         match read.name {
@@ -677,15 +674,14 @@ fn profile_bytes(data: &[u8]) {
     }
 }
 
-fn count_items(value: &CBOR) -> usize {
+fn count_items(value: &Cbor) -> usize {
     let mut pending = vec![value];
     let mut items = 0;
     while let Some(item) = pending.pop() {
         items += 1;
-        match item.as_case() {
-            CBORCase::Array(elements) => pending.extend(elements),
-            CBORCase::Map(map) => pending.extend(map.iter().flat_map(|(key, entry)| [key, entry])),
-            CBORCase::Tagged(_, inner) => pending.push(inner),
+        match item {
+            Cbor::Array(elements) => pending.extend(elements),
+            Cbor::Map(map) => pending.extend(map.iter().flat_map(|(key, entry)| [key, entry])),
             _ => {}
         }
     }
@@ -736,7 +732,7 @@ fn hello_reply(data: &[u8]) {
 }
 
 /// Decodes `value`, accepted from `data`, as `T`; an accepted `T` round-trips.
-fn decode_as<T: Wire + core::fmt::Debug>(value: &CBOR, data: &[u8]) {
+fn decode_as<T: Wire + core::fmt::Debug>(value: &Cbor, data: &[u8]) {
     if let Ok(decoded) = T::from_cbor(value) {
         assert_round_trip(&decoded, data);
     }

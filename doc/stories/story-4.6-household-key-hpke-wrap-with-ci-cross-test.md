@@ -50,7 +50,7 @@ So that any unlocked adult can share the household partition with a locked adult
 **And** every HPKE call runs under the stack scrub guard of Story 4.2 AC8 and keeps no RustCrypto AES-GCM object on the heap, because an HPKE call leaves its key schedule and the GHASH key on the stack, which `polyval`'s x86_64 backend never wipes (D131; REVIEW.md F1 and F2 measured by Story 1.10).
 
 **Decision tasks:**
-- [ ] The owner approves the dispositions of `spikes/hpke-review/REVIEW.md` (13 findings, none High, each closed or accepted by the author) before FR-8 code, as D120 requires (gate HPKE-2); FR-8 code then implements D121.
+- [x] (Approved by the owner, 2026-12-22.) The owner approves the dispositions of `spikes/hpke-review/REVIEW.md` (13 findings, none High, each closed or accepted by the author) before FR-8 code, as D120 requires (gate HPKE-2); FR-8 code then implements D121.
 
 The independent HPKE implementation is settled by D120: `hpke-rs` 0.8.0 with its RustCrypto and libcrux providers, a dev-dependency only (the libcrux provider shares no primitive code with `hpke`, REVIEW.md F11).
 

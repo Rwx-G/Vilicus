@@ -56,7 +56,7 @@ The vector test drives the whole published transcript: `enc`, the 257 ciphertext
 
 ## 4. Findings
 
-Severity: **High** breaks confidentiality or integrity of a Vilicus use; **Medium** weakens a property the design documents state; **Low** defense in depth; **Info** no security effect, recorded for the record. Dispositions are the reviewer's; the owner's approval of this file makes them final.
+Severity: **High** breaks confidentiality or integrity of a Vilicus use; **Medium** weakens a property the design documents state; **Low** defense in depth; **Info** no security effect, recorded for the record. Dispositions are the reviewer's; the owner approved all of them on 2026-12-22, which makes them final (gate HPKE-2).
 
 ### F1. Medium. Private keys, DH outputs and AES-GCM key schedules are not zeroized on drop
 

@@ -21,7 +21,7 @@ top_issues:
   - id: 'HPKE-2'
     severity: medium
     finding: 'REVIEW.md findings are closed or accepted by the author; they become final only when the owner approves them. F12 is settled: D121 (Accepted 2026-10-18) confirms the first HK receipt with a confirmation key wrapped under the new member DEK; HK rotation stays open (R55).'
-    suggested_action: 'Owner approves spikes/hpke-review/REVIEW.md before FR-8 code; FR-8 code implements D121.'
+    suggested_action: 'Done for the approval: the owner approved every disposition on 2026-12-22. FR-8 code implements D121.'
   - id: 'HPKE-3'
     severity: low
     finding: 'cargo audit ran on the host only, not in the pinned container.'

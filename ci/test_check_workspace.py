@@ -1502,7 +1502,7 @@ class RestrictedDependencyTest(WorkspaceTestCase):
         # 4.3, vilicus-storage keys a file from a text the Core lends it and wipes no buffer of its own.
         linked = {package: set(tables.get("linked", {})) for package, tables in self.RESTRICTED.items()}
         self.assertEqual(linked["zeroize"], {"vilicus-crypto"})
-        for package in ("aws-lc-rs", "hpke", "argon2", "opaque-ke", "zxcvbn"):
+        for package in ("aws-lc-rs", "hpke", "argon2", "opaque-ke"):
             self.assertEqual(linked[package], {"vilicus-crypto"}, package)
         self.assertEqual(set(self.RESTRICTED["aws-lc-rs"]["dev"]), {"vilicus-proto", "vilicus-core"})
 

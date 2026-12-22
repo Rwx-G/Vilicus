@@ -158,11 +158,6 @@ vilicus-crypto = "Argon2id KEKs, derived into a buffer the Core owns and wipes (
 [restricted.opaque-ke.linked]
 vilicus-crypto = "the OPAQUE server of pairing codes, whose server setup holds a private key (AD-4, D123)"
 
-# The passphrase-strength library of D113 is still to choose; zxcvbn is the candidate this rule
-# anticipates. It reads the candidate passphrase, which stays where the derivation is.
-[restricted.zxcvbn.linked]
-vilicus-crypto = "the strength check of a candidate passphrase, which never leaves the derivation (FR-7, D113)"
-
 # D140 and the spine's Consistency Conventions, Unsafe code. The crates in `allowed` are the
 # only ones where unsafe code may appear: each denies unsafe_code at crate level and denies
 # clippy's undocumented_unsafe_blocks, instead of inheriting [workspace.lints]. Every other

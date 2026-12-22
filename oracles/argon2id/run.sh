@@ -38,6 +38,7 @@ if [ "${1:-}" != "--inside" ] && [ "${1:-}" != "--inside-bench" ]; then
         -e CARGO_TERM_COLOR=never \
         -e ARGON2_SOURCE="${ARGON2_SOURCE}" \
         -e E12_HOST="${E12_HOST:-emulation}" \
+        -e ORACLE_SEED \
         -v "${repo}:/w:ro" \
         -w /w \
         "${IMAGE}" bash /w/oracles/argon2id/run.sh "${mode}"
@@ -68,10 +69,10 @@ install_reference() {
 }
 
 reference_provenance() {
-    dpkg-query -W -f='${Package} ${Version} source ${source:Package} (${source:Version})\n' libargon2-dev
-    dpkg-query -W -f='${source:Package} (${source:Version})' libargon2-dev | grep -qxF "${ARGON2_SOURCE}"
-    grep -E '^(Upstream-Name|Source):' /usr/share/doc/libargon2-1/copyright
-    grep -qxF 'Upstream-Name: phc-winner-argon2' /usr/share/doc/libargon2-1/copyright
+    dpkg-query -W -f='${Package} ${Version} source ${source:Package} (${source:Version})\n' libargon2-dev &&
+        dpkg-query -W -f='${source:Package} (${source:Version})' libargon2-dev | grep -qxF "${ARGON2_SOURCE}" &&
+        grep -E '^(Upstream-Name|Source):' /usr/share/doc/libargon2-1/copyright &&
+        grep -qxF 'Upstream-Name: phc-winner-argon2' /usr/share/doc/libargon2-1/copyright
 }
 
 memlock_unlimited() {
@@ -79,8 +80,10 @@ memlock_unlimited() {
     [ "$(ulimit -l)" = "unlimited" ]
 }
 
+# At least one ignored test must run: cargo test succeeds when none is left.
 ignored_tests() {
-    cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --ignored
+    cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --ignored &&
+        grep -qE '^test result: ok\. [1-9]' "${logs}/ignored-tests.log"
 }
 
 oracle() {

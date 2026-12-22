@@ -7,10 +7,10 @@
 # change as the dependency that brings the package, which needs owner approval (spine,
 # Consistency Conventions, Dependencies).
 [allowed]
-# serde 1.0.229 with `derive`, for vilicus-types (Story 2.4): the closed vocabularies cross every
+# serde 1.0.230 with `derive`, for vilicus-types (Story 2.4): the closed vocabularies cross every
 # socket and the client API by name, and `deny_unknown_fields` is a derive attribute.
 serde = "build script runs `rustc --version`, prints cfg flags for older compilers and writes a private re-export module to OUT_DIR; no network, no file outside OUT_DIR"
-serde_core = "build script runs `rustc --version`, prints cfg flags for older compilers and target atomics and writes a private module to OUT_DIR; no network, no file outside OUT_DIR"
+serde_core = "build script runs `rustc --version`, prints cfg flags for older compilers and writes a private module to OUT_DIR; no network, no file outside OUT_DIR"
 serde_derive = "procedural macro behind serde's `derive` feature: expands #[derive(Serialize, Deserialize)] and #[serde(...)] attributes into impls at compile time"
 proc-macro2 = "dependency of serde_derive; build script runs `rustc --version` and compiles a probe file into OUT_DIR to detect proc_macro_span support, then prints cfg flags"
 quote = "dependency of serde_derive; build script runs `rustc --version` and prints one cfg flag for compilers before 1.78"
@@ -37,7 +37,7 @@ rustversion = "procedural macro of wasm-bindgen's build script, on WebAssembly o
 # is also one of vilicus-core (Story 3.6), for the E17 file inspection tests. serde_json and zmij
 # reach no release artefact (ci/check_packaging.py); aws-lc-rs and aws-lc-sys do since Story 3.7,
 # as a dependency of vilicus-crypto, the Core's hashing (spine Stack).
-serde_json = "dev-dependency of vilicus-proto, reads and writes the E19 vector files; build script prints cfg flags from the target architecture and pointer width; no network, no file written"
+serde_json = "dev-dependency of vilicus-proto, reads and writes the E19 vector files; build script prints cfg flags from the target architecture and pointer width and writes two private modules to OUT_DIR; no network, no file outside OUT_DIR"
 zmij = "dependency of serde_json; build script runs `rustc --version` and prints cfg flags; no network, no file written"
 aws-lc-rs = "dependency of vilicus-crypto, SHA-256 of each migration checked against its frozen hash (Story 3.7); dev-dependency of vilicus-proto, SHA-256 of the E19 vector files, and of vilicus-core, AES-256-CBC decryption of module file pages in the E17 inspection tests (spine Stack, the version rustls 0.23.46 pulls); build script reads its features and target and prints cfg flags; no network, no file written"
 aws-lc-sys = "dependency of aws-lc-rs; build script compiles the bundled AWS-LC C and assembly sources with cc into OUT_DIR and links them, with pregenerated bindings (no bindgen) and no cmake on Linux. It would link a system AWS-LC instead if one is found or AWS_LC_SYS_SYSTEM_DIR is set; none is in the pinned rust:1.99-trixie image (Story 2.5); no network"

@@ -33,8 +33,9 @@ pub const PASSPHRASE_SALT_LEN: usize = 16;
 /// Bytes of a passphrase KEK: the AES-256-GCM key of the wrap (D128, spine AD-18).
 pub const PASSPHRASE_KEK_LEN: usize = 32;
 
-/// The longest passphrase the Core derives from, in bytes of UTF-8 as received: a longer one is
-/// refused before the limiter (`doc/qa/argon2-review.md`, U6). Its NFC form is at most three
+/// The longest passphrase the Core derives from, in bytes of UTF-8 of its canonical decomposition,
+/// a length every canonically equivalent form shares: a longer one is refused before the limiter,
+/// however it is typed (`doc/qa/argon2-review.md`, U6; Story 4.4 review, L-D). Its NFC form is at most three
 /// times as long (UAX #15, section 13), which the derivation's buffer holds.
 pub const PASSPHRASE_MAX_LEN: usize = 1024;
 

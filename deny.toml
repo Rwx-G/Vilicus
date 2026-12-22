@@ -17,6 +17,7 @@ yanked = "deny"
 # reason and the date it is reviewed by.
 ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste 1.0.15 is unmaintained, with no known vulnerability; a build-time procedural macro of dcbor 0.25.2, the canonical CBOR crate of D130 (Story 1.9, finding 6). Review by 2027-04-16: check dcbor for a release without paste, or renew this exception." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 is unmaintained, with no known vulnerability; dcbor 0.25.2, the canonical CBOR crate of D130, requires it and has no release without it. The owner decided on 2026-12-22 to replace dcbor by minicbor, which removes chrono; this exception goes with it. Review by 2027-04-16." },
 ]
 
 [licenses]
@@ -82,7 +83,7 @@ wildcards = "deny"
 # Workspace crates depend on each other by path without a version; they are never published.
 allow-wildcard-paths = true
 skip = [
-    { crate = "syn@2.0.119", reason = "forced by zerocopy-derive@0.8.63: zerocopy 0.8.63, through half 2.7.1 and dcbor 0.25.2 (D130), derives with syn 2 on every platform, and windows-implement 0.60.2 and windows-interface 0.59.3 do too on Windows, through chrono 0.4.45; serde_derive 1.0.229 uses syn 3.0.9" },
+    { crate = "syn@2.0.119", reason = "forced by zerocopy-derive@0.8.63: zerocopy 0.8.63, through half 2.7.1 and dcbor 0.25.2 (D130), derives with syn 2 on every platform, and windows-implement 0.60.2 and windows-interface 0.59.3 do too on Windows, through chrono 0.4.45; serde_derive 1.0.230 uses syn 3.0.9" },
     # The tree of hpke 0.13.0, the version Story 1.2 reviewed (D120): its RustCrypto crates are one
     # generation older than those argon2 0.6.0 (D129) brings. They go when hpke changes version.
     { crate = "block-buffer@0.10.4", reason = "forced by digest@0.10.7: digest 0.10 of hpke 0.13.0 buffers with it; digest 0.11.3, through argon2 0.6.0, uses block-buffer 0.12.1" },

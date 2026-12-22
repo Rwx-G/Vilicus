@@ -56,7 +56,7 @@ vilicus-plugin-sdk = { path = "crates/vilicus-plugin-sdk" }
 vilicus-mod-reference = { path = "testing/vilicus-mod-reference" }
 # Third-party crates at the versions of the spine's Stack table; each one needs owner approval and
 # passes the supply-chain gates of D28 (ci/check_supply_chain.py, cargo deny, vet and audit).
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 # Canonical CBOR of AD-13 and D130, for vilicus-proto (Story 2.5). `dcbor` without its default
 # features: `std` alone, no big integers, hash maps or spin locks. `unicode-normalization` is
 # pinned exactly because its Unicode version is part of the canonical form (D130).
@@ -67,7 +67,7 @@ unicode-normalization = { version = "=0.1.25", default-features = false }
 # with only its `aws-lc-sys` backend: a dev-dependency of vilicus-proto and vilicus-core for their
 # tests, and since Story 3.7 a dependency of vilicus-crypto, through which the Core hashes at run
 # time (AD-3).
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
 # The libFuzzer runtime of the fuzz targets in fuzz/ (Story 2.7, owner approval), behind that crate's
 # optional `libfuzzer` feature, which only the nightly `fuzz` job enables: the stable builds never

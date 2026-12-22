@@ -25,7 +25,7 @@ hpke-rs-crypto = { version = "=0.8.0", default-features = false }
 hpke-rs-rust-crypto = { version = "=0.8.0", default-features = false }
 hpke-rs-libcrux = { version = "=0.8.0", default-features = false }
 # Reads the RFC 9180 vector file as published, at the version the workspace pins.
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [profile.release]
 panic = "unwind"

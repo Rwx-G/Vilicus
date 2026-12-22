@@ -541,10 +541,16 @@ fn main() -> std::process::ExitCode {
         println!("FAIL key-memory: {error}");
         return std::process::ExitCode::FAILURE;
     }
-    let seed = std::env::var("ORACLE_SEED")
-        .ok()
-        .and_then(|text| u64::from_str_radix(text.trim_start_matches("0x"), 16).ok())
-        .unwrap_or(SEED);
+    let seed = match std::env::var("ORACLE_SEED") {
+        Ok(text) => match u64::from_str_radix(text.trim_start_matches("0x"), 16) {
+            Ok(seed) => seed,
+            Err(error) => {
+                println!("FAIL oracle-seed: {text:?} is not a hexadecimal seed: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+        Err(_) => SEED,
+    };
     report.check(
         "openssl-version",
         openssl::version().and_then(|version| {

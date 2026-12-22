@@ -12,9 +12,9 @@
 - Primitive sources (D28, spine AD-18): the run prints the sources of cryptographic primitives
   of ci/primitive_sources.toml, each with its record and whether the tree holds it, and fails on
   a package its publisher classifies as cryptographic that is not one of them nor reached only
-  through one that brings its own primitive crates (every path from a workspace member to it
-  going through that source, but for the edges of a member that names one of them to switch on the
-  features the source requires of it), on a source at another version than it pins, with a feature
+  through those that bring their own primitive crates (every path from a workspace member to it
+  going through such a source, but for the edges of a member that names one of them to switch on
+  the features the source requires of it), on a source at another version than it pins, with a feature
   it forbids or whose crates miss a feature it requires, on a source without an exception other than aws-lc-rs and aws-lc-sys, and on
   exceptions that are not those D28's row of doc/decisions.md lists or their recorded
   amendments.
@@ -270,34 +270,39 @@ def check_primitive_sources(
         if not isinstance(reason, dict) or not str(reason.get("reason", "")).strip():
             violations.append(f"primitive sources: not_primitive entry {name} gives no reason")
 
-    # A classified package is covered by a source that brings its own primitive crates when
-    # every path from a workspace member to it goes through that source: removing the source's
-    # packages leaves it unreachable. Coverage is by package id, never by name.
-    roots = list(metadata.get("workspace_members", []))
-    covered: dict[str, str] = {}
-    for name, source in sorted(sources.items()):
-        if not source.get("brings_primitives") or name not in in_tree:
-            continue
-        own = set(in_tree[name])
-        brought = _reachable(sorted(own), resolved) - own
-        # A member's direct edge to a crate of `brought_features` is the line that switches the
-        # feature on, not a use: it is left out, for the package the source itself reaches only.
-        feature_only = {package_id for package_id in brought if packages[package_id]["name"] in source.get("brought_features", {})}
-        without_feature_edges = {
-            package_id: [dep for dep in deps if package_id not in roots or dep not in feature_only]
-            for package_id, deps in resolved.items()
-        }
-        still_reached = _reachable(roots, without_feature_edges, avoiding=own)
-        for package_id in sorted(brought - still_reached):
+    # A classified package is covered by the sources that bring their own primitive crates when
+    # every path from a workspace member to it goes through one of them: removing those sources'
+    # packages leaves it unreachable. Two sources may share a crate, as argon2 and hpke share
+    # digest. Coverage is by package id, never by name.
+    roots = set(metadata.get("workspace_members", []))
+    bringing = {name: source for name, source in sorted(sources.items()) if source.get("brings_primitives") and name in in_tree}
+    brought_by = {name: _reachable(sorted(in_tree[name]), resolved) - set(in_tree[name]) for name in bringing}
+    # A member's direct edge to a crate of `brought_features` is the line that switches the feature
+    # on, not a use: it is left out, for the package the source itself reaches only.
+    feature_only = {
+        package_id
+        for name, brought in brought_by.items()
+        for package_id in brought
+        if packages[package_id]["name"] in bringing[name].get("brought_features", {})
+    }
+    without_feature_edges = {
+        package_id: [dep for dep in deps if package_id not in roots or dep not in feature_only]
+        for package_id, deps in resolved.items()
+    }
+    source_packages = {package_id for name in bringing for package_id in in_tree[name]}
+    still_reached = _reachable(sorted(roots), without_feature_edges, avoiding=source_packages)
+    covered: dict[str, set[str]] = {}
+    for name, brought in brought_by.items():
+        for package_id in brought - still_reached:
             if is_cryptographic(packages[package_id]) and packages[package_id]["name"] not in not_primitive:
-                covered.setdefault(package_id, name)
+                covered.setdefault(package_id, set()).add(name)
     for package_id, package in sorted(packages.items(), key=lambda item: (item[1]["name"], item[1]["version"])):
         name = package["name"]
         if is_cryptographic(package) and name not in sources and name not in not_primitive and package_id not in covered:
             violations.append(
                 f"primitive sources: {name} {package['version']} is classified as cryptographic and is neither a "
-                f"primitive source of ci/{PRIMITIVE_SOURCES_FILE.name} nor reached only through one that brings "
-                "its own primitive crates"
+                f"primitive source of ci/{PRIMITIVE_SOURCES_FILE.name} nor reached only through those that bring "
+                "their own primitive crates"
             )
 
     listing = []
@@ -308,8 +313,8 @@ def check_primitive_sources(
         basis = f"exception to D28: {', '.join(source['exception'])}" if source.get("exception") else "no exception"
         brought = sorted(
             f"{packages[package_id]['name']} {packages[package_id]['version']}"
-            for package_id, owner in covered.items()
-            if owner == name
+            for package_id, owners in covered.items()
+            if name in owners
         )
         details = [basis, presence]
         if source.get("brings_primitives"):

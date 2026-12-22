@@ -300,6 +300,39 @@ class PrimitiveSourceTest(unittest.TestCase):
         self.tree.depend(self.member, self.cryptographic("cipher", "0.11.0"))
         self.assert_single("cipher 0.11.0 is classified as cryptographic")
 
+    def two_sources_sharing_digest(self) -> str:
+        self.config["source"]["stretch"]["brings_primitives"] = True
+        digest = self.kem_bringing(("digest", "0.11.3"))["digest"]
+        stretch = self.cryptographic("stretch", "2.0.0")
+        self.tree.depend(self.member, stretch)
+        self.tree.depend(stretch, digest)
+        return digest
+
+    def test_a_package_two_sources_bring_is_covered_by_both(self) -> None:
+        # Story 4.6: argon2 and hpke 0.15.3 share digest and the crates below it.
+        self.two_sources_sharing_digest()
+        violations, listing = self.check()
+        self.assertEqual(violations, [])
+        for name in ("kem", "stretch"):
+            line = next(line for line in listing if line.startswith(f"primitive source: {name} "))
+            self.assertIn("with the primitive crates it depends on: digest 0.11.3", line)
+
+    def test_a_package_two_sources_bring_is_not_covered_where_anything_else_reaches_it(self) -> None:
+        digest = self.two_sources_sharing_digest()
+        self.tree.depend(self.member, digest)
+        self.assert_single("digest 0.11.3 is classified as cryptographic")
+        self.setUp()
+        digest = self.two_sources_sharing_digest()
+        helper = self.tree.add("helper", "1.0.0")
+        self.tree.depend(self.member, helper)
+        self.tree.depend(helper, digest)
+        self.assert_single("digest 0.11.3 is classified as cryptographic")
+
+    def test_a_package_shared_with_a_source_that_brings_none_is_not_covered(self) -> None:
+        self.two_sources_sharing_digest()
+        del self.config["source"]["stretch"]["brings_primitives"]
+        self.assert_single("digest 0.11.3 is classified as cryptographic")
+
     def test_a_package_reached_through_a_non_source_beside_the_source_is_not_covered(self) -> None:
         brought = self.kem_bringing(("digest", "0.10.7"))
         helper = self.tree.add("helper", "1.0.0")

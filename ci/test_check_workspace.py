@@ -535,7 +535,8 @@ class OracleTest(WorkspaceTestCase):
         return Path(os.path.relpath(target, directory)).as_posix()
 
     def check(self) -> list[str]:
-        return cw.check_oracles(CONFIG, self.workspace.metadata())
+        oracle_id, table = self.table()
+        return cw.check_oracles({**CONFIG, "oracle": {oracle_id: table}}, self.workspace.metadata())
 
     def listed_crates(self, names: dict[str, str]) -> list[str]:
         _, table = self.table()
@@ -647,16 +648,111 @@ checksum = "aa"
         oracle_lock = cw.REPO_ROOT / table["path"] / "Cargo.lock"
         self.assertEqual(cw._stale_oracle_packages("[oracle]", oracle_lock, cw.REPO_ROOT / "Cargo.lock"), [])
 
-    def test_the_repository_oracle_is_outside_the_workspace(self) -> None:
-        """The repository's own oracle, read from disk: its own workspace and lockfile, and path
-        dependencies on vilicus-crypto and what it reaches only."""
-        _, table = self.table()
-        directory = cw.REPO_ROOT / table["path"]
-        manifest = tomllib.loads((directory / "Cargo.toml").read_text(encoding="utf-8"))
-        self.assertIsInstance(manifest.get("workspace"), dict)
-        self.assertTrue((directory / "Cargo.lock").is_file())
-        paths = sorted(spec["path"] for _, spec in cw._manifest_dependencies(manifest) if isinstance(spec, dict) and "path" in spec)
-        self.assertEqual(paths, ["../../crates/vilicus-crypto", "../../crates/vilicus-types"])
+    def test_the_repository_oracles_are_outside_the_workspace(self) -> None:
+        """The repository's own oracles, read from disk: each its own workspace and lockfile, with
+        path dependencies on vilicus-crypto and what it reaches only."""
+        for oracle_id, table in CONFIG["oracle"].items():
+            with self.subTest(oracle=oracle_id):
+                directory = cw.REPO_ROOT / table["path"]
+                manifest = tomllib.loads((directory / "Cargo.toml").read_text(encoding="utf-8"))
+                self.assertIsInstance(manifest.get("workspace"), dict)
+                self.assertTrue((directory / "Cargo.lock").is_file())
+                paths = sorted(
+                    spec["path"] for _, spec in cw._manifest_dependencies(manifest) if isinstance(spec, dict) and "path" in spec
+                )
+                self.assertEqual(paths, ["../../crates/vilicus-crypto", "../../crates/vilicus-types"])
+
+
+class UnvendoredOracleTest(WorkspaceTestCase):
+    """Story 4.6, AC2 and AC3: an oracle whose table gives an `unvendored` reason may lock packages
+    the workspace does not, and still tests the code the workspace builds, from crates.io only; and
+    the workspace never reaches its `independent` packages."""
+
+    PATH = "oracles/a-second-implementation"
+
+    @staticmethod
+    def locked(name: str, version: str, *dependencies: str, checksum: str | None = None, source: str = cw.CRATES_IO_SOURCE) -> str:
+        checksum = checksum or f"{name}-{version}"
+        lines = ["[[package]]", f'name = "{name}"', f'version = "{version}"', f'source = "{source}"', f'checksum = "{checksum}"']
+        return "\n".join([*lines, f"dependencies = {json.dumps(list(dependencies))}", ""])
+
+    @staticmethod
+    def path_crate(name: str, *dependencies: str) -> str:
+        return f'[[package]]\nname = "{name}"\nversion = "0.0.0"\ndependencies = {json.dumps(list(dependencies))}\n'
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.full_graph()
+        self.fields = {"unvendored": "a tree of its own", "independent": ["other-kem"]}
+        # The workspace's kem 1.0.0 over curve 4; the second implementation over curve 5.
+        self.workspace_lock = [
+            self.path_crate("vilicus-crypto", "kem"),
+            self.locked("kem", "1.0.0", "curve"),
+            self.locked("curve", "4.0.0"),
+        ]
+        self.oracle_lock = [
+            self.path_crate("an-oracle", "vilicus-crypto", "other-kem"),
+            self.path_crate("vilicus-crypto", "kem"),
+            self.locked("kem", "1.0.0", "curve 4.0.0"),
+            self.locked("curve", "4.0.0"),
+            self.locked("other-kem", "0.8.0", "curve 5.0.0"),
+            self.locked("curve", "5.0.0"),
+        ]
+
+    def check(self) -> list[str]:
+        directory = self.workspace.root / self.PATH
+        directory.mkdir(parents=True, exist_ok=True)
+        manifest = '[package]\nname = "an-oracle"\n\n[workspace]\n\n[dependencies]\nother-kem = "=0.8.0"\n'
+        (directory / "Cargo.toml").write_text(manifest, encoding="utf-8")
+        (directory / "Cargo.lock").write_text("version = 4\n" + "\n".join(self.oracle_lock), encoding="utf-8")
+        (self.workspace.root / "Cargo.lock").write_text("version = 4\n" + "\n".join(self.workspace_lock), encoding="utf-8")
+        table = {"path": self.PATH, "depends_on": ["crypto"], "record": "x", **self.fields}
+        return cw.check_oracles({**CONFIG, "oracle": {"second": table}}, self.workspace.metadata())
+
+    def test_its_own_tree_beside_the_workspaces_versions_passes(self) -> None:
+        self.assertEqual(self.check(), [])
+
+    def test_without_the_reason_the_rule_of_every_oracle_applies(self) -> None:
+        del self.fields["unvendored"]
+        violations = self.check()
+        self.assertEqual(len(violations), 2, violations)
+        for package in ("other-kem 0.8.0", "curve 5.0.0"):
+            self.assertTrue(any(f"locks {package}, which the workspace's" in v for v in violations), violations)
+
+    def test_an_empty_reason_fails(self) -> None:
+        self.fields["unvendored"] = " "
+        self.assert_single(self.check(), "gives no reason for `unvendored`")
+
+    def test_a_tested_crate_over_another_version_than_the_workspaces_fails(self) -> None:
+        # The oracle would cross-test kem over a curve the workspace does not build it with.
+        self.oracle_lock[2] = self.locked("kem", "1.0.0", "curve 5.0.0")
+        self.assert_single(self.check(), "locks curve 5.0.0 below kem 1.0.0, where the workspace's Cargo.lock has 4.0.0")
+
+    def test_the_tested_crate_itself_at_another_version_fails(self) -> None:
+        self.oracle_lock[2] = self.locked("kem", "1.0.1", "curve 4.0.0")
+        self.assert_single(self.check(), "locks kem 1.0.1 below vilicus-crypto 0.0.0")
+
+    def test_a_dependency_only_a_feature_brings_is_not_a_drift(self) -> None:
+        self.oracle_lock[3] = self.locked("curve", "4.0.0", "serde")
+        self.oracle_lock.append(self.locked("serde", "1.0.0"))
+        self.assertEqual(self.check(), [])
+
+    def test_a_shared_package_with_another_checksum_fails(self) -> None:
+        self.oracle_lock[3] = self.locked("curve", "4.0.0", checksum="changed")
+        self.assert_single(self.check(), "locks curve 4.0.0 with another checksum")
+
+    def test_a_package_from_elsewhere_than_crates_io_fails(self) -> None:
+        self.oracle_lock[4] = self.locked("other-kem", "0.8.0", source="git+https://example.com/other-kem#abc")
+        self.assert_single(self.check(), "not from crates.io with a checksum")
+
+    def test_the_second_implementation_in_the_workspace_fails(self) -> None:
+        # AC3: whoever depends on it, and by any kind of dependency, the workspace's lockfile names it.
+        self.workspace_lock.append(self.locked("other-kem", "0.8.0"))
+        self.assert_single(self.check(), "the workspace's Cargo.lock holds other-kem")
+
+    def test_an_independent_package_the_oracle_does_not_use_fails(self) -> None:
+        self.fields["independent"].append("elsewhere")
+        self.assert_single(self.check(), "names elsewhere as independent and does not depend on it")
 
 
 class IsolatedTest(WorkspaceTestCase):

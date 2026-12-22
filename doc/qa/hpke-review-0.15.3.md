@@ -67,18 +67,19 @@ Upstream now wipes the DH output bytes (`src/kem/dhkem.rs` lines 199 and 378), t
 
 - the pseudorandom keys `labeled_extract` returns, and the HKDF and HMAC states;
 - the private key buffer of `DeriveKeyPair` (`src/dhkex/x25519.rs` line 172);
-- the clamped scalar of `mul_clamped` (`curve25519-dalek` `src/montgomery.rs` lines 150 to 162);
+- the clamped scalar of the DH, in `mul_clamped` (`curve25519-dalek` `src/montgomery.rs` lines 150 to 162);
+- the clamped scalar of each public key computed, the ephemeral one included, in `mul_base_clamped` (`src/edwards.rs` lines 990 to 998), and its radix-16 digits (`src/backend/serial/scalar_mul/variable_base.rs` line 20 and its vector counterpart);
 - temporaries of `aes`, `ghash` and `aes-gcm`: round keys spread over wide registers, the GHASH key, the tag mask.
 
-The Core runs every HPKE call in a guarded call that scrubs 64 KiB of stack. Its harness looks for 24 patterns after a wrap and 20 after an open and finds none; without the guard, the AEAD key, its round keys, the GHASH key, the base nonce and other values stay on the stack.
+The Core runs every HPKE call in a guarded call that scrubs 64 KiB of stack, public keys included. Its harness looks for 24 patterns after a wrap and 20 after an open and finds none. The same calls without the guard leave the AEAD key, its round keys, the GHASH key, the base nonce and other values on the stack, so those searches are known to find what they look for. For 15 of the 24 patterns and 13 of the 20, the two forms of the scalar among them, the unguarded call leaves nothing either: their absence proves nothing by itself, and rests on the depth of the scrub, which the harness measures on each path. The harness lists each of them with its reason.
 
-`digest`, `hmac` and `sha2` now offer a `zeroize` feature, which nothing enables. Doing so means naming `sha2` in `vilicus-crypto`, a direct dependency for its feature only, as `aes-gcm` is.
+`digest`, `hmac` and `sha2` now offer a `zeroize` feature, which nothing enables. Doing so would mean naming `sha2` in `vilicus-crypto`; the project chose not to, since the scrub covers that residue.
 
-Proposed disposition: **accepted**, as before, now with the scrub as mitigation. The `sha2` feature is optional hardening the owner may ask for.
+Proposed disposition: **accepted**, as before, now with the scrub as mitigation.
 
 ### F3. Low. Private keys not clamped on serialization
 
-0.15.0 clamps in `from_bytes` (`src/dhkex/x25519.rs` line 96), through which every private key is made, so `to_bytes` returns clamped bytes. The member private key wrapped under its DEK (Story 4.7) and the backup private key (Story 4.8) will be stored clamped. A key that is not clamped, from another implementation, stays usable and has the same public key (`clamping_a_private_key_changes_nothing_it_does`).
+0.15.0 clamps in `from_bytes` (`src/dhkex/x25519.rs` line 96), through which every private key is made, so `to_bytes` returns clamped bytes. The Core's keys come from `DeriveKeyPair` alone, so the member private key wrapped under its DEK (Story 4.7) and the backup private key (Story 4.8) will be stored clamped. That is a property of where they come from: `MemberPrivateKey` keeps the bytes it is given, and a key imported unclamped would be stored so. It would work the same and have the same public key (`clamping_a_private_key_changes_nothing_it_does`). Two private keys are therefore the same key when their public keys are equal, not when their bytes are.
 
 Proposed disposition: **closed** upstream. U7 stays, because equality is still not something the Core needs.
 
@@ -96,7 +97,7 @@ Proposed disposition: **closed** by U6. The Core does not rely on the buffer's c
 
 ### F6. Info. No input reaches a panic
 
-Keys, encapsulated keys and tags of a wrong length, and the 14 encodings of the small-order points, are refused with an error on 0.15.3. The panics the documentation adds concern an `info` near 2^16 bytes with one-stage KDFs, and the generator of the `getrandom` functions, which U3 keeps out.
+Keys, encapsulated keys and tags of a wrong length are refused with an error on 0.15.3 (scratch crate of section 2; the Core's profile takes arrays, so no wrong length reaches it). So are the 14 encodings of the small-order points, on seal and on open (`every_encoding_of_a_small_order_point_is_refused`). The panics the documentation adds concern an `info` near 2^16 bytes with one-stage KDFs, and the generator of the `getrandom` functions, which U3 keeps out.
 
 Proposed disposition: **closed**.
 
@@ -108,7 +109,9 @@ Unchanged, and never reached by single-shot use. Proposed disposition: **closed*
 
 The generator traits are those of `rand_core` 0.10, still infallible for `hpke`; a seal still draws 32 bytes in one call. The functions without `_with_rng` would panic when the system generator fails.
 
-Proposed disposition: **closed** by U3 and U3b. The `getrandom` feature is forbidden in `ci/primitive_sources.toml`.
+A generator that fails is one case; one that repeats is another, as in a snapshot restored twice. A seal then uses the same ephemeral seed again, and only a different `info` or recipient gives it another AEAD key and nonce. In the household key wrap, the wrapper id does not provide that: its random bits come from the same generator and repeat too. The creation time does, to the millisecond. If it repeats as well, for the same member, version and recipient key, equal household keys give equal wrappers and show nothing, and different ones show their XOR, which gives one key to whoever has the other. The GHASH key of that nonce could then be computed too, which adds nothing: in base mode anyone who has the recipient's public key can already seal. The second case needs household keys that differ although they were made at one version under a generator that repeats.
+
+Proposed disposition: **closed** for failure, by U3; **accepted** for repetition, by U3b as reworded here. `ci/primitive_sources.toml` forbids the `getrandom` feature.
 
 ### F9. Info. `DeriveKeyPair` takes any input length
 
@@ -122,7 +125,9 @@ Proposed disposition: **closed**, this review being the move it foresaw.
 
 `hpke` 0.15.3 and the RustCrypto provider of `hpke-rs` 0.8.0 now use the same versions of the same primitive crates. That run still checks the HPKE layer, which is written independently, but nothing below it. Only the libcrux run is independent down to the primitives: its X25519, AES-GCM, HKDF and SHA-256 share no code with dalek or RustCrypto.
 
-Proposed disposition: **accepted**. Both runs stay. The libcrux run is the one the gate of D61 rests on for the primitives, and it must not be dropped.
+`hpke-rs-rust-crypto` takes `x25519-dalek` with its default features. Built beside it, the crates below `hpke` get `precomputed-tables`, so public keys come from a table that the Core does not ship: the Core multiplies the base point as it would any other. The oracle therefore runs a second time without that provider, against libcrux. In that build the crates below `hpke` have the versions and features of the workspace, which `run.sh` compares (`core-features-resolved`).
+
+Proposed disposition: **accepted**. Both runs stay. The libcrux run on the Core's own features (`core-features`) is the one the gate of D61 rests on for the primitives, and it must not be dropped.
 
 ### F12. Medium. Base mode authenticates no sender
 
@@ -136,7 +141,7 @@ Unchanged: `PublicKey::from_bytes` still accepts any 32 bytes. Proposed disposit
 
 The crate now always exports a module `danger` (streaming decryption, which releases plaintext before the tag is checked), and offers other KEMs, KDFs and a system generator behind features.
 
-Proposed disposition: **closed** by U2 and U3. `ci/primitive_sources.toml` forbids the features, and `the_profile_is_the_only_user_of_hpke` lists the functions the one file that names `hpke` may call.
+Proposed disposition: **closed** by U2 and U3. `ci/primitive_sources.toml` forbids the features. `the_profile_is_the_only_user_of_hpke` fails when another file of the crate names `hpke`, in any syntax, and when the profile names by a path a function that is not on its closed list. It reads the source as text, so it does not see what a macro would generate; the review of a change to that file remains the check for this.
 
 ### F15. Info. RUSTSEC-2026-0620 on `curve25519-dalek`
 
@@ -148,7 +153,7 @@ No High finding. No finding needs an upstream fix.
 
 ## 6. Constant-time behaviour
 
-As in the 0.13.0 review, this rests on the primitive crates' own statements. In `hpke`, the all-zero DH check and the comparison of private keys use `subtle`; the branches that follow are on public results. X25519 is the Montgomery ladder of `curve25519-dalek`; `aes` and `polyval` select hardware instructions at run time, or constant-time software. `ctutils` is at 0.4.8, past RUSTSEC-2026-0385.
+As in the 0.13.0 review, this rests on the primitive crates' own statements. In `hpke`, the all-zero DH check and the comparison of private keys use `subtle`; the branches that follow are on public results. The DH is the Montgomery ladder of `curve25519-dalek`. Public keys, the ephemeral one included, are not: they come from its Edwards multiplication of the base point by the clamped scalar (`x25519-dalek` `src/x25519.rs` line 258), which the crate states to be constant-time, with table lookups that read every entry. `aes` and `polyval` select hardware instructions at run time, or constant-time software. `ctutils` is at 0.4.8, past RUSTSEC-2026-0385.
 
 ## 7. Usage rules Vilicus must follow
 
@@ -157,11 +162,11 @@ They replace those of the 0.13.0 review.
 - **U1.** `hpke` is pinned with `=` to 0.15.3; any version change reopens this review. `vilicus-crypto` names `aes-gcm` with its `zeroize` feature, and CI verifies that `x25519-dalek`, `aes`, `aes-gcm`, `ghash` and `polyval` resolve with theirs (F1).
 - **U2.** Only the AD-18 profile: base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, through one Core module that fixes the suite and the mode in its types. No other mode, KEM, KDF, AEAD, exporter use or `danger` function without a review of that path (F14).
 - **U3.** Single-shot only, one seal per stored value, with a fresh ephemeral key per seal, through the `_with_rng` function; the generator is an adapter over the operating system's that aborts on failure, and the crate's `getrandom` feature stays off (F8).
-- **U3b.** The `info` of every seal binds a value unique to that seal, so that a repeated ephemeral seed cannot repeat an AEAD key and nonce (F8).
+- **U3b.** The `info` of every seal binds a value unique to that seal. If the generator repeats, a value it drew repeats with the ephemeral seed, so each use states which bound value does not come from it, and what two seals would show if that value repeated too (F8). A value that repeats while the plaintext changes, as the sequence number of a backup made twice from one snapshot, is not enough by itself.
 - **U4.** `DeriveKeyPair` is called only with at least 32 bytes of input keying material (F9).
 - **U5.** Wrapped keys are opened with `single_shot_open_inout_detached`, in place, into a Core-owned, locked buffer that is wiped after use and on failure (F2, F5).
 - **U6.** Every HPKE error maps to one refusal; the variant is neither shown to a client nor used to branch (F5).
-- **U7.** Private keys are never compared, and are read and written only by this crate, which clamps them. The Core's private key type implements no equality (F3).
+- **U7.** Private keys are never compared, and are read and written only by this crate. Those `DeriveKeyPair` makes, the only ones the Core has, are stored clamped. The Core's private key type implements no equality (F3).
 - **U8.** Recipient public keys are accepted only after their authentication, and only in canonical form (F13).
 - **U9.** `info` and the additional data bind the context as key management section 2 fixes them.
 - **U10.** A key opened from HPKE is used only after it is confirmed against a value the party that wrote the wrap could not have produced (F12).
@@ -172,6 +177,7 @@ On 2026-12-22, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae
 
 - RFC 9180 vector of the suite: passes through the Core's profile and through `hpke-rs` with each provider.
 - Cross-test, seed `0x56494c4943555331`, once per provider (RustCrypto, libcrux): 10 000 cases opened each way, 10 000 byte-identical seals, 20 000 tampered values refused by both. The spike also compared exported secrets; the Core's profile exports none.
+- The same with libcrux alone, on the features the Core ships: same results.
 - Known answer and 1 000 stored household key wraps per provider: byte-identical, opened both ways.
 - Stack depth in a release build: up to 12 128 bytes for a wrap, 10 832 for an open, 7 616 for a public key, against a scrub of 65 536. In a development build, `curve25519-dalek` still needs `opt-level = 3`: without it a key derivation used 65 800 bytes.
 - `cargo audit`: no vulnerability in either lockfile.

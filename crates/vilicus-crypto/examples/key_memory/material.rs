@@ -508,7 +508,7 @@ pub fn recovery_text(secret: &[u8; SECRET_LEN]) -> String {
                 0 => MARK_VALUE,
                 at => usize::from(secret[at]) % 29,
             };
-            sum += (place + 1) * value;
+            sum += (place + 2) * value;
             text.push(char::from(ALPHABET[value]));
         }
         text.push(char::from(ALPHABET[sum % 29]));

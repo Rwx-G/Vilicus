@@ -10,7 +10,7 @@ const MARK: u8 = b'R';
 const OTHER_MARK: u8 = b'K';
 
 /// A secret computed from this format's documentation by a Python script, not by this module.
-pub(crate) const VECTOR: &str = "R3AJD-T29H5-R18GV-Q07FH-PY6E7-NX5DX-MW4CK";
+pub(crate) const VECTOR: &str = "R3AJ7-T29HX-R18GF-Q07F1-PY6EJ-NX5D4-MW4CN";
 
 pub(crate) fn printed(secret: &WrittenSecret) -> String {
     secret
@@ -60,18 +60,34 @@ fn every_letter_and_digit_reads_as_one_symbol() {
 }
 
 /// AC2, the proof over the whole code: a group's sum is its number plus one contribution per
-/// position, so it is enough that no substitution leaves a contribution unchanged, that no swap
-/// leaves the sum of two contributions unchanged, and that no two groups have one number.
+/// position, so it is enough that no substitution leaves a contribution unchanged, that no
+/// misreading of one symbol as another leaves the sum of the contributions of the places it is made
+/// at unchanged, that no swap leaves the sum of two contributions unchanged, and that no two groups
+/// have one number.
 #[test]
-fn the_code_detects_every_substitution_swap_and_misplaced_group() {
+fn the_code_detects_every_substitution_misreading_swap_and_misplaced_group() {
+    for value in 0..MODULUS {
+        for other in (0..MODULUS).filter(|other| *other != value) {
+            // Each set of places of a group, as the bits of `places`: a set of one is a single
+            // substitution, a larger one the same misreading at each of its places.
+            for places in 1..1_usize << SECRET_GROUP_LEN {
+                let sum = |symbol| {
+                    (0..SECRET_GROUP_LEN)
+                        .filter(|position| places >> position & 1 == 1)
+                        .map(|position| contribution(position, symbol))
+                        .sum::<usize>()
+                };
+                assert_ne!(
+                    sum(value) % MODULUS,
+                    sum(other) % MODULUS,
+                    "{value} read as {other} at the places {places:#07b}"
+                );
+            }
+        }
+    }
     for position in 0..SECRET_GROUP_LEN {
         for value in 0..MODULUS {
             for other in (0..MODULUS).filter(|other| *other != value) {
-                assert_ne!(
-                    contribution(position, value),
-                    contribution(position, other),
-                    "{value} typed as {other} at {position}"
-                );
                 for second in position + 1..SECRET_GROUP_LEN {
                     let written = contribution(position, value) + contribution(second, other);
                     let swapped = contribution(position, other) + contribution(second, value);
@@ -130,6 +146,54 @@ fn every_mistyped_or_swapped_symbol_of_a_secret_is_refused_by_its_group() {
     }
 }
 
+/// One symbol misread as the same other one wherever a secret has it, through the reader: refused by
+/// the first group that has it. The groups made here begin and end with one symbol, the case the
+/// weights of ISBN-10 itself, 1 first and -1 last, would let pass.
+#[test]
+fn a_symbol_misread_the_same_way_everywhere_is_refused() {
+    for _ in 0..2 {
+        let mut made = 1;
+        let mut secret = generated();
+        for index in 1..SECRET_GROUPS {
+            let start = index * SECRET_GROUP_LEN;
+            for first in ALPHABET {
+                let mut group = [0; SECRET_GROUP_LEN];
+                group[0] = first;
+                for place in 1..SECRET_GROUP_LEN - 1 {
+                    group[place] = u8::try_from(secret[start + place]).expect("ASCII");
+                }
+                group[SECRET_GROUP_LEN - 1] = first;
+                if group_sum(index, &group) == Some(0) {
+                    secret[start..start + SECRET_GROUP_LEN].copy_from_slice(&group.map(char::from));
+                    made += 1;
+                }
+            }
+        }
+        assert_eq!(made, SECRET_GROUPS, "every group but the mark's");
+        assert_eq!(refusal(&secret), None);
+        for symbol in ALPHABET.map(char::from) {
+            let Some(at) = secret.iter().position(|has| *has == symbol) else {
+                continue;
+            };
+            for other in ALPHABET.map(char::from) {
+                if other != symbol {
+                    let typed: Vec<char> = secret
+                        .iter()
+                        .map(|has| if *has == symbol { other } else { *has })
+                        .collect();
+                    assert_eq!(
+                        refusal(&typed),
+                        Some(WrittenSecretError::Group {
+                            group: group_number(at / SECRET_GROUP_LEN)
+                        }),
+                        "{symbol} read as {other}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Two whole groups exchanged, or one typed twice, are refused by the first group out of place.
 #[test]
 fn a_group_out_of_place_is_refused() {
@@ -153,10 +217,10 @@ fn a_group_out_of_place_is_refused() {
     }
 }
 
-/// The limit the documentation states: whatever two symbols of a group become, one result in 29
-/// is valid.
+/// The limit the documentation states: of the values two places of a group may take, one in 29 is
+/// valid.
 #[test]
-fn two_wrong_symbols_of_a_group_pass_one_time_in_twenty_nine() {
+fn one_in_twenty_nine_values_of_two_places_is_valid() {
     for first in 0..SECRET_GROUP_LEN {
         for second in first + 1..SECRET_GROUP_LEN {
             let mut group = *b"3AHN7";

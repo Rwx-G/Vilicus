@@ -28,17 +28,22 @@
 //!
 //! # What it detects
 //!
-//! 29 is prime, so a product is 0 modulo 29 only when a factor is.
+//! 29 is prime, so a product is 0 modulo 29 only when a factor is. The weights are distinct, and no
+//! one, two or more of them sum to 0 modulo 29. The tests check each line below over every value.
 //! - One symbol typed as another changes the sum by a weight, never 0, times the difference of two
 //!   values, never 0: always detected.
+//! - One symbol misread as the same other one at several places of a group changes it by the sum of
+//!   their weights, never 0, times that difference: always detected.
 //! - Two different symbols of a group swapped change it by the difference of their weights, never
 //!   0 since the weights are distinct, times the difference of the values: always detected.
 //! - Two different symbols of two groups swapped are one wrong symbol in each: always detected.
 //! - A group typed in another group's place changes the sum by the difference of the numbers:
 //!   always detected, so groups cannot be exchanged or repeated.
 //! - A symbol too many or too few changes the length: always refused.
-//! - Any other miscopy of a group, two or more symbols at once, passes for one group in 29. It then
-//!   costs one derivation and opens nothing.
+//!
+//! Nothing is claimed of any other miscopy of two or more symbols of one group: of all the values
+//! two places of a group may take, one in 29 is valid. A miscopy that passes costs one derivation
+//! and opens nothing.
 //!
 //! The error names the first group that fails and nothing within it. A code over the whole secret
 //! would name no group, so there is none, and a failed length names none either.
@@ -87,9 +92,10 @@ const LOOK_ALIKES: [(u8, u8); 7] = [
 /// The prime the check symbols are computed modulo: one value per symbol.
 const MODULUS: usize = ALPHABET.len();
 
-/// The weight of each symbol of a group: distinct and never 0 modulo [`MODULUS`]. The check
-/// symbol's is -1, so its value is the rest of the sum.
-const WEIGHTS: [usize; SECRET_GROUP_LEN] = [1, 2, 3, 4, MODULUS - 1];
+/// The weight of each symbol of a group: distinct, and no one or more of them sum to 0 modulo
+/// [`MODULUS`] (the module documentation). The check symbol's is -1, so its value is the rest of
+/// the sum.
+const WEIGHTS: [usize; SECRET_GROUP_LEN] = [2, 3, 4, 5, MODULUS - 1];
 
 /// Bytes below this give each symbol equally often modulo [`MODULUS`]; the others are drawn again.
 const UNIFORM_BELOW: usize = 256 / MODULUS * MODULUS;

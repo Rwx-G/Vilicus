@@ -2,12 +2,16 @@
 //! repeats, and the refusals.
 
 use super::*;
-use crate::Argon2idParams;
 use crate::argon2id::CheckedCost;
-use crate::backup_key::tests::{private_key_costing, private_key_of};
+use crate::argon2id::test_runtime::{block_on, sleep};
+use crate::backup_key::tests::{confirmed, private_key_costing, private_key_of, small_cost};
 use crate::hpke_profile::FixedSeed;
 use crate::memory::wiped;
-use crate::test_support::hex;
+use crate::test_support::{hex, written_secrets};
+use crate::{
+    Argon2idParams, BackupSecret, admit_derivation, derive_backup_private_key,
+    derive_new_backup_public_key,
+};
 
 const RUN: BackupRun = BackupRun {
     sequence_number: 41,
@@ -191,6 +195,35 @@ fn a_seal_opens_as_its_own_item_of_its_own_backup_only() {
     }
 }
 
+/// AC4: the seals made to the public key of one secret open with that secret typed back, and with no
+/// other: a wrong one derives a key pair as well, which opens nothing.
+#[test]
+fn a_wrong_secret_opens_nothing() {
+    let _alone = written_secrets();
+    let cost = small_cost();
+    let (new, right) = confirmed();
+    let (_, wrong) = confirmed();
+    let permit = block_on(admit_derivation(&cost, sleep)).expect("admitted");
+    let to = derive_new_backup_public_key(permit, &cost, &new).expect("derived");
+    let seals = seals(&to, RUN);
+    let restored = |text: &str| {
+        let secret = BackupSecret::read(text).expect("a backup secret");
+        let cost = seals[0].derivation_cost();
+        let permit = block_on(cost.admit_derivation(sleep)).expect("admitted");
+        derive_backup_private_key(permit, &cost, &secret).expect("derived")
+    };
+    let (right, wrong) = (restored(&right), restored(&wrong));
+    assert!(right.matches(&to));
+    assert!(!wrong.matches(&to));
+    for seal in &seals {
+        assert!(open_as(&right, seal, RUN, seal.item()).is_ok());
+        assert_eq!(
+            open_as(&wrong, seal, RUN, seal.item()),
+            Err(CryptoError::Open)
+        );
+    }
+}
+
 /// A seal that states another cost than the one the private key was derived with does not open, even
 /// made so to the right key, as only a forger does: one derivation opens a whole backup.
 #[test]
@@ -221,7 +254,7 @@ fn opened_data_is_wiped_on_drop() {
     is_wiped(&buffer);
 }
 
-/// AC5: another private key opens nothing, and the slot a refused key was opened into is wiped.
+/// AC4: another private key opens nothing, and the slot a refused key was opened into is wiped.
 #[test]
 fn another_private_key_opens_nothing() {
     let seals = seals(&private_key_of(1).planted_public_key(), RUN);
@@ -240,7 +273,7 @@ fn another_private_key_opens_nothing() {
     assert!(slots.iter().all(|(_, bytes)| *bytes == [0; KEY_LEN]));
 }
 
-/// AC5: a seal with any one bit flipped is refused, as it is read or as it is opened.
+/// AC4: a seal with any one bit flipped is refused, as it is read or as it is opened.
 #[test]
 fn a_seal_with_any_bit_flipped_is_refused() {
     let private_key = private_key_of(1);
@@ -339,7 +372,7 @@ fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
     a.iter().zip(b).map(|(a, b)| a ^ b).collect()
 }
 
-/// AC4, the first case of the module's table: the generator, the seal's id and the sequence number
+/// AC5, the first case of the module's table: the generator, the seal's id and the sequence number
 /// repeat, as after a snapshot restored twice, and the creation time does not. The encapsulated key
 /// repeats; the commitment and the keystream do not, even for the same content.
 #[test]
@@ -366,7 +399,7 @@ fn a_repeated_generator_in_another_backup_repeats_the_encapsulated_key_only() {
     }
 }
 
-/// AC4, the second and third cases: the creation time repeats too. Two contents then differ in their
+/// AC5, the second and third cases: the creation time repeats too. Two contents then differ in their
 /// commitments and keystreams, so the ciphertexts do not give the contents' exclusive or; one content
 /// gives the same seal.
 #[test]

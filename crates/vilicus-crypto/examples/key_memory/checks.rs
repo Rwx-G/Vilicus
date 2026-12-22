@@ -424,6 +424,8 @@ const NO_CONTROL_BACKUP_SEAL: &[(&str, &str)] = &[
     ("eph-key-clamped", SCALAR_OVERWRITTEN),
     ("eph-key-radix-16", SCALAR_OVERWRITTEN),
 ];
+/// Why the intermediates of `DeriveKeyPair` over the stretched backup secret have no control.
+const KEY_PAIR_NOT_FOUND: &str = "no run found a copy in the default shape; the harness's computation of it is held to the RFC 9180 vector (pattern-recomputation-hpke)";
 const NO_CONTROL_BACKUP_RESTORE: &[(&str, &str)] = &[
     HPKE_RAW_GHASH,
     NO_CONTROL_PASSPHRASE[0],
@@ -432,13 +434,9 @@ const NO_CONTROL_BACKUP_RESTORE: &[(&str, &str)] = &[
         "a private key is kept clamped, and that form has the control; the form before the clamping is overwritten later in the same call",
     ),
     ("backup-key-radix-16", SCALAR_OVERWRITTEN),
-];
-/// The intermediates of `DeriveKeyPair` over the stretched backup secret, whose copies come and go
-/// like those of an ephemeral key ([`HPKE_WRAP_VARYING`]): the same function derives both.
-const KEY_PAIR_VARYING: &[&str] = &[
-    "key-pair-prk",
-    "key-pair-prk-hmac-ipad",
-    "key-pair-prk-hmac-opad",
+    ("key-pair-prk", KEY_PAIR_NOT_FOUND),
+    ("key-pair-prk-hmac-ipad", KEY_PAIR_NOT_FOUND),
+    ("key-pair-prk-hmac-opad", KEY_PAIR_NOT_FOUND),
 ];
 const NO_CONTROL_THREAD: &[(&str, &str)] = &[
     RAW_GHASH,
@@ -593,7 +591,7 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             held: vec!["symbols", "backup-key-clamped", "instance"],
             all: backup::restore_patterns(m, path)?,
             no_control: NO_CONTROL_BACKUP_RESTORE,
-            varying: [HPKE_SCHEDULE, KEY_PAIR_VARYING].concat().leak(),
+            varying: HPKE_SCHEDULE,
         },
         other => return Err(io::Error::other(format!("no patterns for {other}"))),
     })

@@ -56,7 +56,7 @@ fn bytes_of(key: &SymmetricKey) -> [u8; KEY_LEN] {
 }
 
 /// A new secret shown and confirmed, and its text.
-fn confirmed() -> (ConfirmedBackupSecret, String) {
+pub(crate) fn confirmed() -> (ConfirmedBackupSecret, String) {
     let new = crate::NewBackupSecret::generate().expect("secret");
     let (shown, text) = new.show(<[u8]>::to_vec).expect("shown");
     let text = String::from_utf8(text).expect("ASCII");

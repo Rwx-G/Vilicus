@@ -228,6 +228,11 @@ version = "2.3.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project as a whole, exempted at this exact version only. The CBOR library under the canonical profile of D130 (owner approval 2026-12-22, in place of dcbor), a normal dependency of vilicus-proto with its `alloc` feature only; no dependency, no build script. The Decoder and Encoder calls the profile layer makes were read: no unsafe code, no panic, no allocation from a declared length. cargo vet suggests `cargo vet inspect minicbor 2.3.1`."
 
+[[exemptions.pin-project-lite]]
+version = "0.2.19"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 5.1), exempted at this exact version only. The one crate tokio 1.53.3 brings with the features the Core enables (spine Stack), a normal dependency of vilicus-core's tree, so safe-to-deploy; required by tokio."
+
 [[exemptions.polyval]]
 version = "0.7.3"
 criteria = "safe-to-deploy"
@@ -257,6 +262,11 @@ notes = "Not reviewed in this project (Story 3.1), exempted at this exact versio
 version = "0.4.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); build-time code of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by curve25519-dalek."
+
+[[exemptions.sd-notify]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 5.1), exempted at this exact version only. The readiness and watchdog messages of the Core's unit (AD-9, spine Stack), a normal dependency of vilicus-core, so safe-to-deploy; required by vilicus-core."
 
 [[exemptions.semver]]
 version = "1.0.28"
@@ -312,6 +322,11 @@ notes = "Not reviewed in this project (Story 2.4), exempted at this exact versio
 version = "1.13.3"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of unicode-normalization 0.1.25, the NFC tables of D130; required by unicode-normalization. cargo vet suggests `cargo vet diff tinyvec 1.9.0 1.13.3` (25 files changed, 1421 insertions(+), 9784 deletions(-))."
+
+[[exemptions.tokio]]
+version = "1.53.3"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 5.1), exempted at this exact version only. The async runtime of the Core (AD-9, spine Stack) with its rt-multi-thread, sync and time features only, a normal dependency of vilicus-core, so safe-to-deploy; required by vilicus-core. cargo vet suggests `cargo vet inspect tokio 1.53.3` (147936 lines)."
 
 [[exemptions.typenum]]
 version = "1.20.1"

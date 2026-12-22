@@ -102,3 +102,11 @@ aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "z
 # The statvfs call of vilicus-storage's maintenance path (Story 3.7, AD-23), at the version
 # Cargo.lock already holds, without its default `std` feature, which the call does not need.
 libc = { version = "=0.2.191", default-features = false }
+# The async runtime of the Core and the readiness and watchdog messages of its unit (Story 5.1,
+# spine AD-9 and Stack), at the Stack's versions, pinned exactly, for vilicus-core only. `tokio`
+# takes the multi-thread runtime, its synchronisation types and its timers: no `net` (Story 5.3
+# adds it with the first socket), no `io-util`, `fs`, `process`, `signal` (SIGTERM is taken by
+# vilicus-crypto, D154) or `macros`, so it brings one crate, pin-project-lite. `sd-notify` has no
+# feature.
+tokio = { version = "=1.53.3", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
+sd-notify = { version = "=0.5.0", default-features = false }

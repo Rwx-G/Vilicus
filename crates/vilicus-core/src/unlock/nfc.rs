@@ -10,7 +10,7 @@
 //! [`PASSPHRASE_MAX_COMBINING_RUN`] combining marks is refused before anything runs on it.
 //!
 //! The rule reads the canonical decomposition, which every canonically equivalent form shares, so
-//! a passphrase accepted when it was chosen is accepted again however it is typed later. That
+//! a passphrase it accepts when chosen is accepted again however it is typed later. That
 //! the crate allocates nothing for an accepted passphrase, and allocates for one mark more, is
 //! measured on the crate itself by `oracles/argon2id` (`nfc-stays-on-the-stack`), which compiles
 //! this file under a counting allocator.

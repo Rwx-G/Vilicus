@@ -113,8 +113,9 @@ pub const STACK_SCRUB_LEN: usize = 64 * 1024;
 pub const STACK_SCRUB_MARGIN: usize = 8 * 1024;
 
 /// How long a wipe waits for the guarded calls and slot wipes in progress before it overwrites
-/// the pool anyway. Today's key operations take microseconds; a longer one past this bound races
-/// with the overwrite, and its result is discarded (the module documentation).
+/// the pool anyway. Most key operations take microseconds; one past this bound, as an Argon2id
+/// derivation may be, races with the overwrite, and its result is discarded (the module
+/// documentation).
 pub const WIPE_WAIT: Duration = Duration::from_secs(1);
 
 /// `CAP_IPC_LOCK`'s bit in the capability sets of `/proc/self/status`.

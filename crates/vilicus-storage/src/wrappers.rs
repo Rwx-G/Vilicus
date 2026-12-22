@@ -569,11 +569,14 @@ fn read_records(connection: &Connection) -> Result<Vec<Vec<u8>>> {
 }
 
 fn read_set(connection: &Connection) -> Result<WrapperSet> {
-    let (counter, mac): (i64, Option<Vec<u8>>) = connection.query_row(
-        "SELECT counter, mac FROM wrapper_set WHERE id = 1",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let (counter, mac): (i64, Option<Vec<u8>>) = connection
+        .query_row(
+            "SELECT counter, mac FROM wrapper_set WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or(Error::MalformedWrapperRow)?;
     let mut holds_member_records = false;
     for table in RECORD_TABLES.iter().filter(|table| table.name != "_meta") {
         holds_member_records |= connection.query_row(

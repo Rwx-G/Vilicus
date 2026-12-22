@@ -806,6 +806,27 @@ fn a_member_key_is_never_replaced_unseen() {
     ));
 }
 
+/// Story 4.7: a set whose counter and MAC row was deleted is refused as a malformed file, for a read
+/// and for a write, not as a failure of SQLite.
+#[test]
+fn a_file_without_its_set_row_is_malformed() {
+    let dir = scratch_dir("story47-no-set-row");
+    let mut store = create_wrappers(&dir).expect("create");
+    Connection::open(dir.join(WRAPPERS_FILE_NAME))
+        .expect("open")
+        .execute("DELETE FROM wrapper_set", [])
+        .expect("delete");
+    assert!(matches!(store.snapshot(), Err(Error::MalformedWrapperRow)));
+    let row = [WrapperChange::PutDekWrapper(wrapper_row(
+        1,
+        KekKind::Recovery,
+    ))];
+    assert!(matches!(
+        sealed(&mut store, &row),
+        Err(Error::MalformedWrapperRow)
+    ));
+}
+
 /// Story 4.7: one record of any kind makes the set one that must hold a MAC.
 #[test]
 fn any_member_record_makes_the_set_one_to_seal() {

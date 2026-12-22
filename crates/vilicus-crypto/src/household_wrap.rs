@@ -2,7 +2,7 @@
 //! and 9, spine AD-18 and AD-36), over the one profile of `hpke_profile`.
 //!
 //! HPKE base mode authenticates neither side, so the types carry what must happen around it
-//! (`spikes/hpke-review/REVIEW.md`, U8 and U10):
+//! (`doc/qa/hpke-review-0.15.3.md`, U8 and U10):
 //! - a wrap is made only from an [`AuthenticatedRecipient`], a member public key whose permanent
 //!   MAC verified under the household key being wrapped, which the recipient borrows;
 //! - an opened wrap is an [`UnconfirmedHouseholdKey`], which derives nothing and opens nothing.
@@ -19,7 +19,7 @@ use crate::hierarchy::sealed::{HoldsKey, Token, token};
 use crate::hierarchy::{HouseholdKey, PartitionRoot, Role};
 use crate::hpke_profile::{
     self, AEAD_AES_256_GCM, CryptoRng, KDF_HKDF_SHA256, KEM_X25519_HKDF_SHA256, OsGenerator,
-    PUBLIC_KEY_LEN, RngCore, TAG_LEN,
+    PUBLIC_KEY_LEN, TAG_LEN,
 };
 use crate::key::{KEY_LEN, Slot, SymmetricKey};
 use crate::memory;
@@ -292,7 +292,7 @@ impl<'a> AuthenticatedRecipient<'a> {
 
     /// [`wrap_household_key`](Self::wrap_household_key) with a given id and generator, for the
     /// tests that fix them.
-    pub(crate) fn wrap_with<R: CryptoRng + RngCore>(
+    pub(crate) fn wrap_with<R: CryptoRng>(
         &self,
         created_at: UtcMillis,
         id: Id,

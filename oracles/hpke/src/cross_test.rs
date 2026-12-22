@@ -9,7 +9,7 @@
 //! - hpke-rs seals under another seed and the Core opens;
 //! - one flipped bit in the ciphertext or tag, then one in the encapsulated key, is refused by both.
 //!
-//! The spike also compares exported secrets; the Core's profile exports none (REVIEW.md, U2).
+//! The spike also compares exported secrets; the Core's profile exports none (`doc/qa/hpke-review-0.15.3.md`, U2).
 
 use hpke_rs::{HpkePrivateKey, HpkePublicKey};
 use vilicus_crypto::testing::hpke_buffers;

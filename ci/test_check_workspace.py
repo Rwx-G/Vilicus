@@ -1617,7 +1617,7 @@ class RestrictedDependencyTest(WorkspaceTestCase):
         self.assertEqual(linked["zeroize"], {"vilicus-crypto"})
         for package in (
             *("aws-lc-rs", "hpke", "argon2", "opaque-ke", "zxcvbn"),
-            *("x25519-dalek", "aes", "aes-gcm", "ghash", "polyval"),
+            "aes-gcm",
         ):
             self.assertEqual(linked[package], {"vilicus-crypto"}, package)
         self.assertEqual(set(self.RESTRICTED["aws-lc-rs"]["dev"]), {"vilicus-proto", "vilicus-core"})

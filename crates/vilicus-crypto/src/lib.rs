@@ -32,7 +32,7 @@
 //!   replace there.
 //!
 //! The version of `hpke` the Core pins is not audited. It rests on the internal review of
-//! `spikes/hpke-review/REVIEW.md`, whose usage rules this crate follows, on the RFC 9180 test
+//! `doc/qa/hpke-review-0.15.3.md`, whose usage rules this crate follows, on the RFC 9180 test
 //! vectors and on a cross-test against a second implementation (`oracles/hpke`). OPAQUE, for
 //! pairing codes, is not in this crate yet and will come from `opaque-ke` under the exception D123
 //! records. Neither `argon2` nor `opaque-ke` has a published audit of the version pinned either:

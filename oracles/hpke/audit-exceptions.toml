@@ -1,12 +1,8 @@
 # Exceptions to the advisory gate on this oracle's Cargo.lock, read by ci/check_audit_report.py from
 # the hpke-oracle job: every vulnerability fails, and every cargo-audit warning fails unless it is
-# listed here. An entry that matches nothing fails too. The packages are those of the lockfile
-# reviewed in Story 1.2 (spikes/hpke-review/audit-exceptions.toml); none is in the workspace's.
+# listed here. An entry that matches nothing fails too. None of the packages is in the workspace's
+# lockfile.
 
 # Advisory id = reason.
 [advisories]
 RUSTSEC-2026-0173 = "proc-macro-error2 2.0.1 is unmaintained. It runs at build time only, below the hax-lib-macros procedural macro of the libcrux crates hpke-rs-libcrux 0.8.0 uses; no artefact of the workspace contains it."
-
-# "<crate>@<version>" = reason.
-[yanked]
-"inout@0.2.3" = "Yanked after Story 1.2 pinned the tree. Reached only through aead 0.6.1 and aes-gcm 0.11.1 of hpke-rs-rust-crypto 0.8.0; the Core's hpke 0.13.0 uses inout 0.1.4."

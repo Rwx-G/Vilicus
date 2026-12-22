@@ -1,5 +1,5 @@
 //! Story 4.6: the household key and its wrap (AC1), the refusals of AC5, and the usage rules of
-//! `spikes/hpke-review/REVIEW.md` the wrap itself holds (AC6: U3 to U10).
+//! `doc/qa/hpke-review-0.15.3.md` the wrap itself holds (AC6: U3 to U10).
 
 use vilicus_types::ModuleName;
 

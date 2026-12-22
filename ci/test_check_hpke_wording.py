@@ -11,7 +11,7 @@ import check_hpke_wording as wording
 REFUSED = (
     "The `hpke` crate is audited.",
     "HPKE comes from an audited crate.",
-    "We use hpke 0.13.0, an independently audited implementation of RFC 9180.",
+    "We use hpke 0.15.3, an independently audited implementation of RFC 9180.",
     "The hpke crate passed an external security audit in 2025.",
     "hpke is not experimental, and was audited.",
     "hpke is audited, not experimental.",

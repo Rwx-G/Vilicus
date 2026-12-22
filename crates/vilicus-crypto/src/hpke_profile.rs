@@ -1,6 +1,6 @@
 //! The one HPKE profile of the Core (spine AD-18, RFC 9180): base mode, DHKEM(X25519,
 //! HKDF-SHA256), HKDF-SHA256, AES-256-GCM, single-shot only, under the usage rules of
-//! `spikes/hpke-review/REVIEW.md` section 7, cited here by number.
+//! `doc/qa/hpke-review-0.15.3.md` section 7, cited here by number.
 //!
 //! It is the crate's only file that names the `hpke` crate, and its functions fix the suite and the
 //! mode, so no caller picks another (U2). The crate's private keys, contexts and AES-GCM objects
@@ -9,10 +9,12 @@
 //! the callers lend them the bytes of locked slots. `the_profile_is_the_only_user_of_hpke` holds
 //! the source to this.
 
+use std::convert::Infallible;
+
 use hpke::aead::{Aead, AeadTag, AesGcm256};
 use hpke::kdf::{HkdfSha256, Kdf};
 use hpke::kem::X25519HkdfSha256;
-pub(crate) use hpke::rand_core::{CryptoRng, RngCore};
+pub(crate) use hpke::rand_core::{CryptoRng, TryCryptoRng, TryRng};
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 
 use crate::key::KEY_LEN;
@@ -56,7 +58,8 @@ pub(crate) struct Refused;
 
 /// The generator of the ephemeral key of a seal (U3): `getrandom(2)`, never a seeded generator.
 /// `hpke` takes a generator that cannot report a failure, and a seal from an unfilled buffer would
-/// repeat its key and nonce, so a failure aborts the process.
+/// repeat its key and nonce, so a failure aborts the process. The crate's own generator, behind its
+/// `getrandom` feature, would panic instead, and that feature stays off.
 pub(crate) struct OsGenerator;
 
 /// `filled`, or the end of the process.
@@ -66,25 +69,28 @@ pub(super) fn filled_or_abort<E>(filled: Result<(), E>) {
     }
 }
 
-impl RngCore for OsGenerator {
-    fn next_u32(&mut self) -> u32 {
+impl TryRng for OsGenerator {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
         let mut bytes = [0; 4];
-        self.fill_bytes(&mut bytes);
-        u32::from_le_bytes(bytes)
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
     }
 
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
         let mut bytes = [0; 8];
-        self.fill_bytes(&mut bytes);
-        u64::from_le_bytes(bytes)
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
     }
 
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Infallible> {
         filled_or_abort(memory::os_random(out));
+        Ok(())
     }
 }
 
-impl CryptoRng for OsGenerator {}
+impl TryCryptoRng for OsGenerator {}
 
 /// Serves the 32 bytes it was given as the one draw of a seal, then panics: how the tests, the
 /// oracle of `oracles/hpke` and the key memory harness fix a seal's ephemeral key.
@@ -104,24 +110,27 @@ impl FixedSeed {
 }
 
 #[cfg(any(test, feature = "testing"))]
-impl RngCore for FixedSeed {
-    fn next_u32(&mut self) -> u32 {
+impl TryRng for FixedSeed {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
         panic!("a seal draws its seed in one call")
     }
 
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
         panic!("a seal draws its seed in one call")
     }
 
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Infallible> {
         let mut seed = self.0.take().expect("a seal draws one seed");
         out.copy_from_slice(&seed);
         zeroize::Zeroize::zeroize(&mut seed);
+        Ok(())
     }
 }
 
 #[cfg(any(test, feature = "testing"))]
-impl CryptoRng for FixedSeed {}
+impl TryCryptoRng for FixedSeed {}
 
 /// Whether `public_key` is the canonical encoding of an X25519 u-coordinate: bit 255 clear and a
 /// value below the field prime. HPKE binds the bytes of the recipient's key, and the recipient binds
@@ -131,8 +140,9 @@ pub(crate) fn is_canonical(public_key: &[u8; PUBLIC_KEY_LEN]) -> bool {
     public_key.iter().rev().lt(FIELD_PRIME_LE.iter().rev())
 }
 
-/// RFC 9180's `DeriveKeyPair`: writes the private key derived from `ikm` into `private_key` and
-/// returns its public key. The input is 32 bytes, never less (U4).
+/// RFC 9180's `DeriveKeyPair`: writes the private key derived from `ikm` into `private_key`, clamped
+/// as section 7.1.2 asks (finding F3), and returns its public key. The input is 32 bytes, never less
+/// (U4).
 #[inline(never)]
 pub(crate) fn derive_key_pair(
     ikm: &[u8; KEY_LEN],
@@ -159,7 +169,7 @@ pub(crate) fn public_key_of(private_key: &[u8; KEY_LEN]) -> Result<[u8; PUBLIC_K
 /// `generator`, and returns the encapsulated key and the tag. `info` must hold a value unique to
 /// this seal (U3b). A recipient key that is not canonical, or of small order, is refused.
 #[inline(never)]
-pub(crate) fn seal<R: CryptoRng + RngCore>(
+pub(crate) fn seal<R: CryptoRng>(
     recipient: &[u8; PUBLIC_KEY_LEN],
     info: &[u8],
     additional_data: &[u8],
@@ -171,11 +181,11 @@ pub(crate) fn seal<R: CryptoRng + RngCore>(
     }
     let recipient = <SuiteKem as Kem>::PublicKey::from_bytes(recipient).map_err(|_| Refused)?;
     let (encapsulated, sealed_tag) =
-        hpke::single_shot_seal_in_place_detached::<SuiteAead, SuiteKdf, SuiteKem, _>(
+        hpke::single_shot_seal_inout_detached_with_rng::<SuiteAead, SuiteKdf, SuiteKem>(
             &OpModeS::Base,
             &recipient,
             info,
-            in_out,
+            in_out.into(),
             additional_data,
             generator,
         )
@@ -203,12 +213,12 @@ pub(crate) fn open(
     let encapsulated_key =
         <SuiteKem as Kem>::EncappedKey::from_bytes(encapsulated_key).map_err(|_| Refused)?;
     let tag = AeadTag::<SuiteAead>::from_bytes(tag).map_err(|_| Refused)?;
-    hpke::single_shot_open_in_place_detached::<SuiteAead, SuiteKdf, SuiteKem>(
+    hpke::single_shot_open_inout_detached::<SuiteAead, SuiteKdf, SuiteKem>(
         &OpModeR::Base,
         &private_key,
         &encapsulated_key,
         info,
-        in_out,
+        in_out.into(),
         additional_data,
         &tag,
     )

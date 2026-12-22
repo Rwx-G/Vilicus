@@ -3,7 +3,6 @@
 //! cross-test compares two implementations that each match the published bytes.
 
 use std::fs;
-use std::path::Path;
 
 use hpke_rs::{HpkePrivateKey, HpkePublicKey};
 use serde_json::Value;
@@ -15,9 +14,9 @@ use crate::provider::{Provider, independent};
 const SUBSET: &str = include_str!(
     "../../../crates/vilicus-crypto/tests/data/hpke/rfc9180-base-x25519-sha256-aes256gcm.json"
 );
-/// The upstream file as the hpke package ships it, and its SHA-256
-/// (`crates/vilicus-crypto/tests/data/hpke/SOURCE.txt`).
-const UPSTREAM: &str = "../../vendor/hpke-0.13.0/test-vectors-5f503c5.json";
+/// The environment variable in which `run.sh` gives the path of the upstream file it downloaded, and
+/// the file's SHA-256 (`crates/vilicus-crypto/tests/data/hpke/SOURCE.txt`).
+const UPSTREAM: &str = "HPKE_UPSTREAM_VECTORS";
 const UPSTREAM_SHA256: &str = "61fc662f01996cd06d713dacf5e133167bd309a1f329442d53f1e21a47b3ede6";
 
 fn vector() -> Value {
@@ -38,8 +37,8 @@ fn is_of_the_suite(value: &Value) -> bool {
 }
 
 pub fn subset_is_upstream() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(UPSTREAM);
-    let bytes = fs::read(&path).expect("the upstream vectors");
+    let path = std::env::var_os(UPSTREAM).expect("the path of the upstream vectors");
+    let bytes = fs::read(path).expect("the upstream vectors");
     assert_eq!(
         vilicus_crypto::sha256(&bytes).to_vec(),
         hex(UPSTREAM_SHA256)
@@ -60,7 +59,12 @@ pub fn subset_is_upstream() -> String {
 pub fn profile_matches() -> String {
     let v = vector();
     let (private_key, public_key) = hpke_buffers::derive_key_pair(&array(&field(&v, "ikmR")));
-    assert_eq!(private_key.to_vec(), field(&v, "skRm"));
+    // The vector prints the output of `LabeledExpand`, and `SerializePrivateKey` clamps it (RFC 9180,
+    // section 7.1.2).
+    let mut clamped: [u8; 32] = array(&field(&v, "skRm"));
+    clamped[0] &= 0xf8;
+    clamped[31] = clamped[31] & 0x7f | 0x40;
+    assert_eq!(private_key, clamped);
     assert_eq!(public_key.to_vec(), field(&v, "pkRm"));
     let first = &v["encryptions"][0];
     let (info, aad) = (field(&v, "info"), field(first, "aad"));

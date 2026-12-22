@@ -3,6 +3,7 @@
 //! keys in the pool, reads the canary of the guarded calls, and makes the process events whose
 //! memory it then inspects: a fork, a signal, a memory fault.
 
+use std::convert::Infallible;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -26,7 +27,7 @@ use crate::household_wrap::{
     AuthenticatedRecipient, MemberPrivateKey, MemberPublicKey, PERMANENT_MAC_LEN, PublicKeyWrapper,
     UnconfirmedHouseholdKey,
 };
-use crate::hpke_profile::{self, CryptoRng, FixedSeed, RngCore};
+use crate::hpke_profile::{self, FixedSeed, TryCryptoRng, TryRng};
 use crate::key::{KEY_LEN, SymmetricKey};
 
 /// A key read from `file` at `offset` straight into a slot, so that no other copy of it exists in
@@ -126,23 +127,26 @@ struct SeedInFile<'a> {
     offset: u64,
 }
 
-impl RngCore for SeedInFile<'_> {
-    fn next_u32(&mut self) -> u32 {
+impl TryRng for SeedInFile<'_> {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
         panic!("a seal draws its seed in one call")
     }
 
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
         panic!("a seal draws its seed in one call")
     }
 
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Infallible> {
         self.file
             .read_exact_at(out, self.offset)
             .expect("the seed of the material file");
+        Ok(())
     }
 }
 
-impl CryptoRng for SeedInFile<'_> {}
+impl TryCryptoRng for SeedInFile<'_> {}
 
 /// The HPKE profile of the Core over plain buffers, for the cross-tests of `oracles/hpke`
 /// and the default shape of the key memory harness, whose keys protect nothing; no call here is

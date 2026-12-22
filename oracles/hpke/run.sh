@@ -4,9 +4,9 @@
 # providers, and both against the RFC 9180 vector (src/main.rs lists the checks). Prints one
 # `PASS <name>` or `FAIL <name>` line per check and exits non-zero if any fails.
 #
-# The oracle's crates are fetched from crates.io at its lockfile's checksums, the only network use
-# with the toolchain: hpke-rs stays out of the workspace's lockfile and vendor/. The run itself is
-# offline.
+# The network serves the toolchain, the oracle's crates, from crates.io at its lockfile's checksums
+# (hpke-rs stays out of the workspace's lockfile and vendor/), and the published vector file, which
+# no crate of the tree ships and whose SHA-256 the oracle checks. The run itself is offline.
 #
 # Usage: bash oracles/hpke/run.sh           (from any directory, Docker required)
 set -u
@@ -27,8 +27,12 @@ if [ "${1:-}" != "--inside" ]; then
         "${IMAGE}" bash /w/oracles/hpke/run.sh --inside
 fi
 
+# crates/vilicus-crypto/tests/data/hpke/SOURCE.txt records this file.
+VECTORS_URL="https://raw.githubusercontent.com/cfrg/draft-irtf-cfrg-hpke/5f503c564da00b0687b3de75f1dfbdfc4079ad31/test-vectors.json"
+
 failures=0
 logs="$(mktemp -d)"
+export HPKE_UPSTREAM_VECTORS="${logs}/upstream-vectors.json"
 
 check() {
     local name="$1"
@@ -45,6 +49,7 @@ check() {
 echo "image ${IMAGE}, Debian $(cat /etc/debian_version)"
 check toolchain rustup component add clippy rustfmt
 check fetch cargo fetch --locked
+check fetch-vectors curl -fsSL --retry 3 -o "${HPKE_UPSTREAM_VECTORS}" "${VECTORS_URL}"
 check fmt cargo fmt --check
 check clippy cargo clippy --release --frozen -- -D warnings
 check oracle cargo run --release --frozen

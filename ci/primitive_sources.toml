@@ -28,17 +28,18 @@ record = "D28 and spine AD-18: AES-256-GCM, HKDF-SHA-256 and SHA-256 of vilicus-
 [source.aws-lc-sys]
 record = "D28 and spine AD-18: the AWS-LC library aws-lc-rs is built on, its only backend"
 
-# The forbidden features are those the review of version 0.13.0 did not cover: the other KEMs, and
-# `std`, which was not in the build reviewed.
+# The forbidden features are those the review of version 0.15.3 did not cover: the other KEMs, KDFs
+# and AEADs, and `getrandom`, whose generator panics on a failure (usage rule U3).
 [source.hpke]
-version = "0.13.0"
+version = "0.15.3"
 exception = ["D61", "D120"]
 brings_primitives = true
-forbidden_features = ["p256", "p384", "p521", "std"]
-record = "HPKE of the household key wraps and sealed inbox rows, under the usage rules of spikes/hpke-review/REVIEW.md; inside HPKE, its own primitive crates"
+forbidden_features = ["chacha", "getrandom", "kat", "mlkem", "nistp", "shake"]
+record = "HPKE of the household key wraps and sealed inbox rows, under the usage rules of doc/qa/hpke-review-0.15.3.md; inside HPKE, its own primitive crates"
 
-# Usage rule U1 of spikes/hpke-review/REVIEW.md (finding F1): hpke 0.13.0 builds these crates without
-# `zeroize`, and vilicus-crypto names them to switch it on.
+# Usage rule U1 of doc/qa/hpke-review-0.15.3.md (finding F1). hpke itself enables the feature of
+# x25519-dalek; vilicus-crypto names aes-gcm to switch on the others, which that crate's feature
+# turns on for aes, ghash and polyval.
 [source.hpke.brought_features]
 x25519-dalek = ["zeroize"]
 aes = ["zeroize"]
@@ -47,8 +48,9 @@ ghash = ["zeroize"]
 polyval = ["zeroize"]
 
 # D129 covers argon2 and the blake2 crate it depends on; the RustCrypto crates blake2 brings
-# (digest, block-buffer, crypto-common and their helpers) are covered only where argon2 alone
-# reaches them, the scope the D153 draft of Story 4.1 records as an amendment of D129.
+# (digest, block-buffer, crypto-common and their helpers) are covered only where argon2, or hpke,
+# which shares them since 0.15.3, reaches them: the scope D153 records as an amendment of D129, as
+# D158 extends it.
 # The forbidden features are usage rule U1 of doc/qa/argon2-review.md: `parallel` would bring
 # rayon (F10), `alloc` compiles `hash_password_into`, which frees its blocks unwiped (F2), and
 # `password-hash`, `kdf`, `getrandom` and `rand_core` compile APIs and crates the Core does not

@@ -398,7 +398,7 @@ fn hpke_schedule(
     Ok(patterns)
 }
 
-/// The forms curve25519-dalek 4.1.3 gives a private key: clamped, and in the signed radix-16 digits
+/// The forms curve25519-dalek 5.1.0 gives a private key: clamped, and in the signed radix-16 digits
 /// of its variable-base multiplication (`Scalar::as_radix_16`, private to the crate).
 fn scalar_forms(name: &str, private_key: &[u8; 32]) -> Vec<Pattern> {
     let mut clamped = *private_key;

@@ -169,22 +169,9 @@ vilicus-core = "decrypts the pages of a module file for the file inspection of i
 [restricted.hpke.linked]
 vilicus-crypto = "HPKE of the household key wraps and sealed inbox rows (AD-18, D120)"
 
-# Named by vilicus-crypto to switch on their `zeroize` feature in hpke's tree, and by no other crate
-# (usage rule U1 of spikes/hpke-review/REVIEW.md; [source.hpke.brought_features] of
-# ci/primitive_sources.toml).
-[restricted.x25519-dalek.linked]
-vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
-
-[restricted.aes.linked]
-vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
-
+# Named by vilicus-crypto to switch on `zeroize` in hpke's tree, and by no other crate (usage rule
+# U1 of doc/qa/hpke-review-0.15.3.md; [source.hpke.brought_features] of ci/primitive_sources.toml).
 [restricted.aes-gcm.linked]
-vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
-
-[restricted.ghash.linked]
-vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
-
-[restricted.polyval.linked]
 vilicus-crypto = "switches on zeroize in hpke's tree; no code uses it"
 
 [restricted.argon2.linked]

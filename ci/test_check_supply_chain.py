@@ -287,7 +287,7 @@ class PrimitiveSourceTest(unittest.TestCase):
         self.assert_single("cipher 0.10.3 is classified as cryptographic")
 
     def test_the_repository_requires_the_zeroize_features_of_the_hpke_review(self) -> None:
-        # Written out on purpose: usage rule U1 of spikes/hpke-review/REVIEW.md.
+        # Written out on purpose: usage rule U1 of doc/qa/hpke-review-0.15.3.md.
         config = tomllib.loads(sc.PRIMITIVE_SOURCES_FILE.read_text(encoding="utf-8"))
         self.assertEqual(
             config["source"]["hpke"]["brought_features"],
@@ -340,10 +340,10 @@ class PrimitiveSourceTest(unittest.TestCase):
         self.tree.depend(helper, brought["digest"])
         self.assert_single("digest 0.10.7 is classified as cryptographic")
 
-    def test_argon2s_real_closure_is_covered_by_argon2_and_its_digest_is_not_hpkes(self) -> None:
+    def test_argon2s_real_closure_is_covered_by_argon2_which_shares_its_digest_with_hpke(self) -> None:
         """argon2 0.6.0 with its dependency closure as `spikes/argon2id-params/Cargo.lock` resolves
         it, without the crates of its `parallel` feature, the crates.io-classified ones marked,
-        beside hpke 0.13.0 bringing digest 0.10.7: each source covers its own versions only."""
+        beside hpke 0.15.3, which brings the same digest."""
         config = tomllib.loads(sc.PRIMITIVE_SOURCES_FILE.read_text(encoding="utf-8"))
         tree = Tree()
         crypto = tree.add("vilicus-crypto", "0.0.0")
@@ -368,7 +368,7 @@ class PrimitiveSourceTest(unittest.TestCase):
             ("ctutils", "0.4.3"): [("cmov", "0.5.4")],
             ("password-hash", "0.6.1"): [("phc", "0.6.1")],
             ("phc", "0.6.1"): [("base64ct", "1.8.3")],
-            ("hpke", "0.13.0"): [("digest", "0.10.7")],
+            ("hpke", "0.15.3"): [("digest", "0.11.3")],
         }
         # The zeroize lines of hpke's own crates are not this test's subject.
         del config["source"]["hpke"]["brought_features"]
@@ -377,7 +377,7 @@ class PrimitiveSourceTest(unittest.TestCase):
             for target in targets:
                 tree.depend(source_id, ids.get(target) or add(*target))
         tree.depend(crypto, ids[("argon2", "0.6.0")])
-        tree.depend(crypto, ids[("hpke", "0.13.0")])
+        tree.depend(crypto, ids[("hpke", "0.15.3")])
         tree.depend(crypto, ids[("zeroize", "1.9.1")])
 
         def check(metadata_tree: Tree, features: dict[str, list[str]] | None = None) -> tuple[list[str], list[str]]:
@@ -394,8 +394,8 @@ class PrimitiveSourceTest(unittest.TestCase):
             self.assertIn(crate, argon2)
         self.assertNotIn("base64ct", argon2)
         hpke = next(line for line in listing if line.startswith("primitive source: hpke "))
-        self.assertIn("digest 0.10.7", hpke)
-        self.assertNotIn("digest 0.11.3", hpke)
+        self.assertIn("digest 0.11.3", hpke)
+        self.assertNotIn("blake2", hpke)
 
         # Usage rule U1 of doc/qa/argon2-review.md: `zeroize` alone passes, and each feature the
         # record forbids fails on its own, whatever else is enabled.
@@ -477,7 +477,7 @@ class PrimitiveSourceTest(unittest.TestCase):
         # Written out on purpose: the sources and pins of AC6 of Story 4.1 (D28, D120, D123, D129).
         for name, pin, exception in (
             ("aws-lc-rs", "", "no exception"),
-            ("hpke", " 0.13.0", "exception to D28: D61, D120"),
+            ("hpke", " 0.15.3", "exception to D28: D61, D120"),
             ("argon2", " 0.6.0", "exception to D28: D129"),
             ("opaque-ke", " 4.0.1", "exception to D28: D123"),
         ):

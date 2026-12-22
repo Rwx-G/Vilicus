@@ -1,11 +1,13 @@
 //! Story 4.6: the RFC 9180 vector through the Core's HPKE profile (AC2), the refusals of AC5 at the
-//! level of the profile, and the usage rules of `spikes/hpke-review/REVIEW.md` this file can hold
+//! level of the profile, and the usage rules of `doc/qa/hpke-review-0.15.3.md` this file can hold
 //! (AC6: U1 to U7).
 
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use hpke::rand_core::Rng;
 
 use super::*;
 use crate::test_support::hex;
@@ -37,6 +39,13 @@ fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
     bytes.try_into().expect("the length of the field")
 }
 
+/// The clamping of RFC 7748, section 5, written out.
+fn clamped(mut private_key: [u8; KEY_LEN]) -> [u8; KEY_LEN] {
+    private_key[0] &= 0b1111_1000;
+    private_key[31] = private_key[31] & 0b0111_1111 | 0b0100_0000;
+    private_key
+}
+
 #[test]
 fn the_vector_subset_is_the_recorded_file() {
     let (sum, name) = SHA256SUMS.trim_end().split_once("  ").expect("one line");
@@ -52,7 +61,8 @@ fn the_profile_matches_the_rfc_9180_vector() {
     for (ikm, private, public) in [("ikmR", "skRm", "pkRm"), ("ikmE", "skEm", "pkEm")] {
         let mut private_key = [0; KEY_LEN];
         let public_key = derive_key_pair(&array(&value(ikm)), &mut private_key);
-        assert_eq!(private_key.to_vec(), value(private));
+        // The vector prints the output of `LabeledExpand`, and `SerializePrivateKey` clamps it.
+        assert_eq!(private_key, clamped(array(&value(private))));
         assert_eq!(public_key.to_vec(), value(public));
         assert_eq!(public_key_of(&private_key), Ok(public_key));
     }
@@ -86,7 +96,7 @@ fn the_pinned_crate_matches_the_whole_rfc_9180_vector() {
     let info = value("info");
     let recipient =
         <SuiteKem as Kem>::PublicKey::from_bytes(&value("pkRm")).expect("the public key");
-    let (encapsulated, mut sender) = hpke::setup_sender::<SuiteAead, SuiteKdf, SuiteKem, _>(
+    let (encapsulated, mut sender) = hpke::setup_sender_with_rng::<SuiteAead, SuiteKdf, SuiteKem>(
         &OpModeS::Base,
         &recipient,
         &info,
@@ -228,8 +238,32 @@ fn every_refusal_is_the_same() {
             Err(Refused),
             "case {index}"
         );
-        assert_ne!(in_out, [0x42; KEY_LEN], "case {index} left the plaintext");
+        // The tag is checked before anything is decrypted.
+        assert_eq!(in_out, good.ciphertext, "case {index}");
     }
+}
+
+/// Finding F3: a private key is one key whether its clamped bits are set or not. Both forms have the
+/// same public key and open the same seal, so a key stored before `hpke` clamped would still open.
+#[test]
+fn clamping_a_private_key_changes_nothing_it_does() {
+    let good = sealed();
+    assert_eq!(good.private_key, clamped(good.private_key));
+    let mut unclamped = good.private_key;
+    unclamped[0] |= 0b0000_0111;
+    unclamped[31] ^= 0b1100_0000;
+    assert_eq!(public_key_of(&unclamped), Ok(good.public_key));
+    let mut in_out = good.ciphertext;
+    open(
+        &unclamped,
+        &good.encapsulated_key,
+        b"info",
+        b"aad",
+        &mut in_out,
+        &good.tag,
+    )
+    .expect("open");
+    assert_eq!(in_out, [0x42; KEY_LEN]);
 }
 
 /// Finding F13 and U8: a recipient key that is not canonical, or that is of small order, is refused
@@ -368,8 +402,8 @@ fn profile_violations(profile: &str) -> Vec<String> {
             .unwrap_or_default();
         if last.starts_with(|c: char| c.is_lowercase())
             && ![
-                "single_shot_seal_in_place_detached",
-                "single_shot_open_in_place_detached",
+                "single_shot_seal_inout_detached_with_rng",
+                "single_shot_open_inout_detached",
             ]
             .contains(&last)
         {
@@ -437,12 +471,12 @@ fn the_profile_is_the_only_user_of_hpke() {
     };
     for (from, to) in [
         (
-            "hpke::single_shot_open_in_place_detached",
+            "hpke::single_shot_open_inout_detached",
             "hpke::single_shot_open",
         ),
         (
-            "hpke::single_shot_seal_in_place_detached",
-            "hpke::setup_sender",
+            "hpke::single_shot_seal_inout_detached_with_rng",
+            "hpke::setup_sender_with_rng",
         ),
         (
             "use hpke::{Deserializable,",
@@ -473,7 +507,7 @@ fn the_feature_only_crates_are_never_named() {
         .map_while(|line| line.strip_suffix(".workspace = true"))
         .map(|name| name.replace('-', "_"))
         .collect();
-    assert!(feature_only.contains(&"x25519_dalek".to_string()));
+    assert!(feature_only.contains(&"aes_gcm".to_string()));
     for (path, code) in sources() {
         for name in &feature_only {
             assert_eq!(

@@ -173,5 +173,5 @@ On 2026-12-22, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae
 - RFC 9180 vector of the suite: passes through the Core's profile and through `hpke-rs` with each provider.
 - Cross-test, seed `0x56494c4943555331`, once per provider (RustCrypto, libcrux): 10 000 cases opened each way, 10 000 byte-identical seals, 20 000 tampered values refused by both. The spike also compared exported secrets; the Core's profile exports none.
 - Known answer and 1 000 stored household key wraps per provider: byte-identical, opened both ways.
-- Stack depth in a release build: 12 128 bytes for a wrap, 10 816 for an open, 7 616 for a public key, against a scrub of 65 536. In a development build, `curve25519-dalek` still needs `opt-level = 3`: without it a key derivation used 65 800 bytes.
+- Stack depth in a release build: up to 12 128 bytes for a wrap, 10 832 for an open, 7 616 for a public key, against a scrub of 65 536. In a development build, `curve25519-dalek` still needs `opt-level = 3`: without it a key derivation used 65 800 bytes.
 - `cargo audit`: no vulnerability in either lockfile.

@@ -170,8 +170,10 @@ impl KeyError {
         }
     }
 
-    /// The alert for every adult when `wrappers.db` as a whole is refused outside any member's step:
-    /// at [`Wrappers::open`], for whoever opens it, the Core as it starts. A missing file is none by
+    /// The alert for every adult when `wrappers.db` is refused outside any member's step on its record
+    /// set: at [`Wrappers::open`], for whoever opens it, the Core as it starts, and at an unlock or a
+    /// recovery ([`UnlockRefused::alert`](crate::unlock::UnlockRefused::alert),
+    /// [`RecoveryRefused::alert`](crate::recovery::RecoveryRefused::alert)). A missing file is none by
     /// itself: the caller whose `core.db` keeps a counter above 0 knows that there was one.
     pub fn alert(&self) -> Option<AdultsAlert> {
         self.shows_tampering()
@@ -445,7 +447,8 @@ impl Verified {
     }
 
     /// The members enrolled and waiting for an unlocked adult to admit them
-    /// ([`member_keys::admit_member`](crate::member_keys::admit_member)).
+    /// ([`member_keys::admit_member`](crate::member_keys::admit_member)). A row is no proof that its
+    /// member is to be admitted: `core.db` says who is, a veto and a suspension included.
     pub fn awaiting_household_key(&self) -> impl Iterator<Item = Id> {
         self.snapshot
             .household_access
@@ -470,7 +473,9 @@ impl Verified {
     }
 
     /// Refuses `changes` that would leave an enrolled member with DEK wrappers of two versions, or of
-    /// a new version without their private keys and household access made again under it.
+    /// a new version without changes of their private keys and household access. It sees that the
+    /// changes are there, not that they were made under the new DEK: `dek_rotation_changes` makes
+    /// them.
     fn check_dek_changes(&self, changes: &[WrapperChange]) -> Result<(), KeyError> {
         let enrolled = |member| !self.private_keys(member).is_empty();
         for member in changes.iter().filter_map(changed_dek_member) {

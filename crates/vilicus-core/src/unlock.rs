@@ -70,6 +70,7 @@ use vilicus_types::{
     UtcMillis,
 };
 
+use crate::alert::AdultsAlert;
 use crate::keys::{KeyError, OpenedDek, Wrappers};
 
 pub(crate) mod characters;
@@ -148,6 +149,19 @@ pub enum UnlockRefused {
     Crypto(CryptoError),
     /// `wrappers.db` was refused or failed.
     Keys(KeyError),
+}
+
+impl UnlockRefused {
+    /// The alert for every adult, when the member's DEK wrapper is one no Core writes or `wrappers.db`
+    /// shows tampering. The unlock's caller raises it. An edited wrapper that keeps its form gives none:
+    /// it opens no better than with a wrong secret, and cannot be told from one.
+    pub fn alert(&self) -> Option<AdultsAlert> {
+        match self {
+            Self::NotAPassphraseWrapper | Self::Cost(_) => Some(AdultsAlert::WrappersRefused),
+            Self::Keys(error) => error.alert(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for UnlockRefused {
@@ -509,7 +523,9 @@ impl<P: AsRef<str>> Unlocked<'_, P> {
         &self.opened
     }
 
-    /// The same, ending the request.
+    /// The same, ending the request. A caller about to receive the household key keeps the request and
+    /// borrows ([`opened`](Self::opened)): the member's wrapper, changed by another of their requests
+    /// before the receipt, would show there as tampering.
     pub fn into_opened(self) -> OpenedDek {
         self.opened
     }

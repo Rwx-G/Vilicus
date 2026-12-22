@@ -290,6 +290,10 @@ fn unlock_refuses_a_bad_header_before_queuing() {
             &wrappers,
             started,
         );
+        assert_eq!(
+            refused.as_ref().err().and_then(UnlockRefused::alert),
+            Some(AdultsAlert::WrappersRefused)
+        );
         assert!(
             matches!(
                 refused,
@@ -304,6 +308,26 @@ fn unlock_refuses_a_bad_header_before_queuing() {
             "refused before the queue"
         );
     }
+    assert_eq!(UnlockRefused::WrongPassphrase.alert(), None);
+    let dek = MemberDek::generate(member(21), 1).expect("dek");
+    let mut malformed = stated_wrapper(&dek, Kdf::Argon2id(floor), &[1; 16], 21);
+    if let WrapperChange::PutDekWrapper(row) = &mut malformed {
+        row.wrapper.truncate(8);
+    }
+    let wrappers = wrappers_with("malformed", &set_key, &[malformed]);
+    let refused = prepare(
+        &gate,
+        dek.member(),
+        passkey(dek.member()),
+        "passphrase",
+        &wrappers,
+        Instant::now(),
+    );
+    assert!(matches!(
+        &refused,
+        Err(error @ UnlockRefused::Keys(KeyError::Format(_)))
+            if error.alert() == Some(AdultsAlert::WrappersRefused)
+    ));
     let dek = MemberDek::generate(member(20), 1).expect("dek");
     let wrappers = wrappers_with(
         "good-header",

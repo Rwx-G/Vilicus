@@ -142,7 +142,8 @@ fn a_bad_secret_or_header_is_refused_before_an_admission_is_asked_for() {
     };
     assert!(matches!(
         prepared(Kdf::Argon2id(below), &[1; 16], 1),
-        Err(RecoveryRefused::Cost(CryptoError::Argon2idCost { .. }))
+        Err(error @ RecoveryRefused::Cost(CryptoError::Argon2idCost { .. }))
+            if error.alert() == Some(AdultsAlert::WrappersRefused)
     ));
     assert!(matches!(
         prepared(Kdf::Argon2id(floor), &[1; 15], 2),
@@ -150,8 +151,13 @@ fn a_bad_secret_or_header_is_refused_before_an_admission_is_asked_for() {
     ));
     assert!(matches!(
         prepared(Kdf::None, &[1; 16], 3),
-        Err(RecoveryRefused::NotARecoveryWrapper)
+        Err(error @ RecoveryRefused::NotARecoveryWrapper)
+            if error.alert() == Some(AdultsAlert::WrappersRefused)
     ));
+    let malformed =
+        RecoveryRefused::Keys(KeyError::Format(vilicus_crypto::WrapperError::Truncated));
+    assert_eq!(malformed.alert(), Some(AdultsAlert::WrappersRefused));
+    assert_eq!(RecoveryRefused::WrongSecret.alert(), None);
     let good = prepared(Kdf::Argon2id(floor), &[1; 16], 4);
     assert!(good.is_ok_and(|good| good.cost.params() == floor));
     assert!(matches!(

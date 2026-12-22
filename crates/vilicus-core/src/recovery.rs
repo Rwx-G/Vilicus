@@ -32,6 +32,7 @@ use vilicus_crypto::{
 use vilicus_storage::{DekWrapperRow, KekKind, WrapperChange};
 use vilicus_types::{Id, PASSPHRASE_SALT_LEN, UtcMillis};
 
+use crate::alert::AdultsAlert;
 use crate::keys::{KeyError, OpenedDek, Wrappers};
 use crate::unlock::{UnlockGate, UnlockTicket, current_cost};
 
@@ -60,6 +61,19 @@ pub enum RecoveryRefused {
     Crypto(CryptoError),
     /// `wrappers.db` was refused or failed.
     Keys(KeyError),
+}
+
+impl RecoveryRefused {
+    /// The alert for every adult, when the member's DEK wrapper is one no Core writes or `wrappers.db`
+    /// shows tampering. The recovery's caller raises it. An edited wrapper that keeps its form gives none:
+    /// it opens no better than with a wrong secret, and cannot be told from one.
+    pub fn alert(&self) -> Option<AdultsAlert> {
+        match self {
+            Self::NotARecoveryWrapper | Self::Cost(_) => Some(AdultsAlert::WrappersRefused),
+            Self::Keys(error) => error.alert(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for RecoveryRefused {

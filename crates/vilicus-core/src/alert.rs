@@ -66,7 +66,8 @@ pub enum AdultsAlert {
         /// The check that failed.
         check: MemberKeyCheck,
     },
-    /// `wrappers.db` is not a file the Core made, refused as it was opened: nobody can unlock.
+    /// `wrappers.db` was refused outside a member's step on the record set: as it was opened, and then
+    /// nobody can unlock, or for a DEK wrapper no Core writes, met by a member's unlock or recovery.
     WrappersRefused,
 }
 
@@ -78,7 +79,7 @@ impl fmt::Display for AdultsAlert {
                 "member {member}: {check} did not verify; the household key was not handed over"
             ),
             Self::WrappersRefused => {
-                formatter.write_str("wrappers.db is not the file the Core wrote and was refused")
+                formatter.write_str("wrappers.db is not what the Core wrote and was refused")
             }
         }
     }

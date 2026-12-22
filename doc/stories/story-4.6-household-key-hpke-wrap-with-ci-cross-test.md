@@ -2,7 +2,7 @@
 title: 'Household key HPKE wrap with CI cross-test'
 epic: 4
 story: 6
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [AD-18, D61, D107, FR-7, DC-40, NFR-7, D120, D131]
@@ -67,3 +67,69 @@ The independent HPKE implementation is settled by D120: `hpke-rs` 0.8.0 with its
 - `doc/prd.md` FR-7, section 9
 - `spikes/hpke-review/` (`REVIEW.md`, `src/lib.rs` as the reference shape, `tests/`)
 - `doc/qa/gates/1.2-hpke-internal-review-and-cross-test.yml` (HPKE-1, HPKE-2)
+
+## Implementation Notes
+
+**What was built**
+- `hpke =0.13.0` in `vilicus-crypto` (`x25519` and `alloc` only), with `x25519-dalek`, `aes`, `aes-gcm`, `ghash` and `polyval` named to switch on `zeroize` (U1). The 35 packages that enter `Cargo.lock` have the versions and checksums of the lockfile Story 1.2 reviewed. Six of them are a second version of a crate in the tree, each with its reason in `deny.toml`; the 35 have a `cargo vet` exemption each, and the four with build-time code were read and are listed in `ci/build_time_code.toml`.
+- `crates/vilicus-crypto/src/hpke_profile.rs`: the only file that names `hpke`. It fixes the suite and base mode (U2), offers the in-place single-shot seal and open only (U3, U5), takes its generator from `getrandom(2)` and aborts when that fails (U3), derives key pairs from exactly 32 bytes (U4), has one refusal (U6) and refuses a recipient key that is not canonical or of small order (F13).
+- `crates/vilicus-crypto/src/household_wrap.rs`: `MemberPrivateKey`, without equality (U7), `MemberPublicKey` (stored form), `PublicKeyWrapper` (stored form, 112 bytes) and `HouseholdKey::generate`. The permanent MAC is the additional data. A wrap is a method of `AuthenticatedRecipient`, which borrows the household key it was authenticated under (U8), and an opened wrap is an `UnconfirmedHouseholdKey`, which derives nothing (U10). Only the tests and the `testing` feature can make the first or confirm the second; Story 4.7 adds the product's way.
+- `oracles/hpke`: the cross-test of Story 1.2 against the Core's profile, the RFC 9180 vector through both implementations, the comparison of the vector subset with the upstream file, and 1 000 stored wraps per provider, whose `info` and header are written out by hand. It runs in the new `hpke-oracle` job, with an advisory gate on its lockfile.
+- `ci/check_hpke_wording.py` (AC4), run by `workspace-policy`.
+- The key memory harness gets the paths `hpke-wrap` and `hpke-open`: the key schedule, the scalar forms and the AES round keys are recomputed by the harness with aws-lc-rs.
+
+**Deviations**
+- *Where the oracle lives (AC2):* the story says a dev-dependency; D153, later, keeps an oracle outside the workspace with its own lockfile, and is followed.
+- *A changed rule, `check_oracles`:* an oracle's lockfile could hold only what the workspace's holds, which `hpke-rs` cannot meet. An oracle's table may now give a reason (`unvendored`); then every package must come from crates.io with a checksum, a package both lockfiles hold must have one checksum, and the dependencies of the tested crates must be at the workspace's versions. `hpke` alone uses it, which a test pins, and the `argon2id` oracle keeps the old rule. `independent` names the `hpke-rs` packages, none of which the workspace's lockfile may hold (AC3).
+- *A changed rule, `check_primitive_sources`:* U1 makes a member name crates that `hpke` brings, which counted as reaching them another way. `brought_features` requires the features and exempts those direct edges only, for the very packages the source brings.
+- *`info` (AC6, U9):* it holds, after the member and the version, the wrapper's 32-byte header, so that the wrapper id makes each `info` unique (U3b) and the header is authenticated. D119 lists the member and the version only. See D158 below.
+- *Not stored yet:* Story 4.3 left the `wrappers.db` table of the household key wraps to this story. No product code can make a wrap before Story 4.7 authenticates a recipient, so the table, its first sealed write and the wrap of the member private key under the DEK are left to it.
+- *Development builds:* `curve25519-dalek` is built with `opt-level = 3`. Unoptimized, an HPKE key derivation used 66 184 bytes of stack, more than the 64 KiB scrub.
+- *`oracles/argon2id/Cargo.lock`:* refreshed, since it locks the dependencies of `vilicus-crypto`; without it the `argon2id` job fails on `--frozen`.
+
+**RUSTSEC-2026-0620 on `curve25519-dalek` 4.1.3** (published 2026-11-29, patched from 5.1.0). The advisory concerns the AVX-512 backend: scalar multiplications of an attacker-chosen Edwards or Ristretto point can be wrong. `hpke` 0.13.0 brings 4.1.3, and stays as reviewed; no exception was added. In the vendored sources (`vendor/curve25519-dalek-4.1.3`):
+- `build.rs:39-44` sets `cfg(nightly)` only when `rustc_version` reports the nightly channel.
+- `src/backend/vector/mod.rs:19` compiles the AVX-512 module (`ifma`) under `cfg(nightly)` only, and `src/backend/mod.rs:56` selects it under the same condition.
+- The build script's output on the pinned stable 1.99.0 is `curve25519_dalek_bits="64"` and `curve25519_dalek_backend="simd"`, with no `nightly`. The one nightly job, `fuzz`, builds `vilicus-fuzz`, whose tree holds neither `vilicus-crypto` nor `curve25519-dalek`.
+- The X25519 exchange is the x-only multiplication the advisory calls unaffected (`x25519-dalek-2.0.1/src/x25519.rs:81`). Computing a public key is not x-only: with `precomputed-tables` off, as here, it goes through the Edwards multiplication that selects a backend (`x25519.rs:256`, `edwards.rs:748-752` and `727`), on the fixed base point, never on a chosen one.
+
+So the affected backend is not in a build of the pinned toolchain; a nightly build on a CPU with AVX-512 IFMA would contain and select it. `cargo audit` and `cargo deny` fail on the advisory all the same. The oracle's lockfile also holds 5.0.0, through `hpke-rs-rust-crypto`, which needs a `--cfg` or a target feature that `run.sh` does not set.
+
+**Proposed decision text, D158 (provisional number; `doc/decisions.md` is not edited here)**
+
+> ## D158. The public-key wrapper, its HPKE `info`, and an oracle with a tree of its own
+>
+> Amends D119, D153 and D120. Context: story 4.6 writes the HPKE wrap of the household key. Key management section 9 names a public-key wrapper without its encoding; the review of `hpke` asks for a value unique to each seal in the `info` (U3b), which the member and the household key version of D119 are not; `hpke-rs` brings packages the workspace does not lock, where D153 holds an oracle to the workspace's; and usage rule U1 has `vilicus-crypto` name crates that only `hpke` may bring. Decision: a version 1 public-key wrapper is a fixed big-endian encoding of 112 bytes: format version, HPKE KEM, KDF and AEAD identifiers as RFC 9180 numbers them, two bytes each; the creation time in signed UTC milliseconds, eight bytes; the wrapper id, a UUIDv7; the encapsulated key, 32 bytes; the ciphertext, 32 bytes; the tag, 16 bytes. Version 1 means base mode. A stored member public key is its format version, its KEM identifier and its 32 bytes, refused unless canonical. The `info` is the label `vilicus/v1/hk/wrap/`, its end byte, then the member identifier, the household key version and the wrapper's first 32 bytes, each length-prefixed as D153 fixes; the additional data is the permanent MAC tag. The wrapper id is drawn where the seal is made, so no two seals share an `info`, even under a generator that repeats. A wrap is made only from a recipient whose permanent MAC verified under the key being wrapped, and an opened household key can do nothing until it is confirmed; both are types. An oracle may lock packages the workspace does not when its table in `ci/crate_graph.toml` says why; the dependencies of the crates it tests stay at the workspace's versions, its packages come from crates.io with checksums, its job audits its lockfile, and the workspace's lockfile holds none of the implementations it names as independent. A primitive source may require features of the crates it brings, and a member may name those crates for that purpose alone. Consequences: moving a wrap to another id or creation time makes it unopenable; a change of KEM is a new identifier, refused by an older Core.
+
+Proposed wording for key management section 2, "HK wrap": "HPKE base mode with `info = "vilicus/v1/hk/wrap/" || member_id || hk_version || header`, where `header` is the wrapper's bytes before the encapsulated key, and, as additional data, the permanent MAC tag, so a wrap opens only next to the MAC, and with the id and creation time, it was made with."
+
+## Result
+
+All commands ran on 2026-12-22 in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a` (Docker Desktop on Windows), with the toolchain of `rust-toolchain.toml`, never on the working tree: on fresh clones in `tmpfs`, or with the worktree mounted read-only.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 (AD-18, FR-7) | **Pass** | `a_household_key_is_random_and_versioned`, `a_wrapped_household_key_opens_for_its_member`, `stored_forms_are_refused_not_repaired`; `a_wrap_matches_the_known_answer`, whose bytes the oracle computes with both `hpke-rs` providers. Creating a household, which calls this, is a later story's. |
+| AC2 (D61, D107, D120) | **Pass** (Deviations) | `the_profile_matches_the_rfc_9180_vector` and `the_vector_subset_is_the_recorded_file` in `cargo test`; `bash oracles/hpke/run.sh`: `all HPKE checks passed`, with 10 000 cases per provider from seed `0x56494c4943555331`, opened both ways, byte-identical seals 10 000, 20 000 tampered values refused by both. |
+| AC3 (D61) | **Pass** | `check_workspace.py` holds the `hpke-rs` packages out of the workspace's lockfile, so out of every crate; a lockfile with `hpke-rs` added is refused. |
+| AC4 (NFR-7, D61) | **Pass** | `python3 ci/check_hpke_wording.py`: passed; `lib.rs` edited to claim the opposite is refused. |
+| AC5 (DC-40, AD-18) | **Pass** | `another_private_key_or_an_edited_encapsulated_key_opens_nothing`: `CryptoError::Open` and no key, the slot wiped on drop. |
+| AC6 (D120, AD-18) | **Pass** | U1: `check_supply_chain.py` (`brought_features`) and `the_feature_only_crates_are_never_named`. U2, U3, U5: `the_profile_is_the_only_user_of_hpke`; U3 also `a_failed_generator_aborts`, `the_generator_fills_every_draw_anew`. U3b: `a_repeated_seed_does_not_repeat_the_keystream`, `two_wraps_share_neither_an_ephemeral_key_nor_an_id`. U4: the 32-byte input type. U6: `every_refusal_is_the_same`. U7: the `compile_fail` doc test of `MemberPrivateKey`. U8, U10: the doc tests of `AuthenticatedRecipient` and `UnconfirmedHouseholdKey`, `nothing_but_tests_can_skip_the_authentication_or_the_confirmation`; the MAC and the confirmation are Story 4.7's. U9: `the_info_is_the_label_the_member_the_version_and_the_header`, `every_binding_of_a_wrap_is_checked`. Scrub: the key memory paths below. |
+
+**Gates**
+- Each code commit on a fresh clone: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --frozen --config ci/cargo-vendored.toml -- -D warnings`, `cargo test --workspace --frozen --config ci/cargo-vendored.toml` (742 passed before the wrap, 768 from it on, 2 ignored, none failed), the CI unit tests, `check_workspace.py` and `check_supply_chain.py`: exit 0.
+- At the last code commit: `cargo build --workspace`, `check_supply_chain.py --vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `release_gates.py check`, `check_hpke_wording.py`: exit 0. `cargo vet --locked` (0.10.2): `Vetting Succeeded (16 fully audited, 3 partially audited, 100 exempted)`.
+- `cargo deny --locked check` (0.20.2) **fails**: `advisories FAILED, bans ok, licenses ok, sources ok`. `cargo audit` (0.22.2), judged by `check_audit_report.py`, **fails** on the workspace's lockfile and on the oracle's. This story brings one of the findings, RUSTSEC-2026-0620 on `curve25519-dalek` (4.1.3, and 5.0.0 in the oracle's lockfile). The others were in the tree before it: RUSTSEC-2026-0649, -0650 and -0659 on `serde_json` 1.0.154, RUSTSEC-2026-0543 (`chrono` is unmaintained), and the yanked `serde`, `serde_core`, `serde_derive` 1.0.229 and `pin-project-lite` 0.2.17. The `hpke-oracle` job therefore fails at its advisory step until they are settled.
+- `ci/key_memory.py`, its five groups: 96 `PASS`, no `FAIL`, twice. `hpke-wrap` and `hpke-open`: the keys in the pool alone while live, and none of the 24 and 20 patterns after the drop; deepest stack use 12 112 and 13 216 bytes. The same calls without the guard leave the AEAD key, its round keys and GHASH key, the base nonce and the exporter secret on the stack. Most other key schedule values and the X25519 scalar forms are left by neither shape, so their absence shows nothing by itself; each is listed with its reason, and no found copy confirms the two scalar forms.
+- `bash oracles/argon2id/run.sh`: `all Argon2id checks passed`, with the refreshed lockfile.
+
+**Mutations**, each refused by the check named:
+- `info` without the header, the member or the version: the known answer, the `info` test and the binding or wrong-key test; the first also by the oracle's wraps.
+- The MAC dropped from both sides: the RFC vector, the binding test, and the oracle's vector, cross-test and wraps.
+- A non-canonical recipient accepted, a generator failure ignored, a refused open ignored, another KEM accepted in a stored form: one or two unit tests each.
+- `aes` without `zeroize`; the oracle's `hpke` tree on another `ghash`: `check_supply_chain.py`; `check_workspace.py`.
+- The stack scrub removed: both HPKE paths of the harness. The first run of this mutation left `hpke-wrap` green, because the wrap read its ciphertext back in a second guarded call, whose stack canary overwrote the residue; the ciphertext now leaves in the seal's own call, and the check fails as it should.
+
+These ran on the tree before that correction and two that touch the harness and the oracle's `main.rs` only, except the scrub mutation, rerun after it.
+
+**Not run:** the jobs on GitHub's runners (nothing was pushed), `hpke-review`, `sqlcipher-regenerate`, `fuzz` and `vm-smoke` (nothing under them changed), and the reference host.

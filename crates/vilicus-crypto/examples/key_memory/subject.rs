@@ -20,8 +20,8 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
-    CryptoError, InstanceKey, Kdf, KekDerivation, Label, PartitionRoot, SymmetricKey, WrapParams,
-    Wrapper, label, testing,
+    CryptoError, InstanceKey, Kdf, KekDerivation, Label, PartitionRoot, RecoverySecret,
+    SymmetricKey, WrapParams, Wrapper, label, testing,
 };
 use vilicus_types::{Id, ModuleName, UtcMillis};
 use zeroize::Zeroize;
@@ -29,7 +29,7 @@ use zeroize::Zeroize;
 use crate::material::{
     self, ARGON2ID_COST, ARGON2ID_OVER_MEMLOCK, ARGON2ID_SALT, DEK, DERIVE_CONTEXT, DERIVE_LABEL,
     Field, GENERATION, HOUSEHOLD, HOUSEHOLD_VERSION, KEK, KEY, MARKER, MODULE, PARENT, PASSPHRASE,
-    ROOT, ROOT_VERSION, SET_COUNTER, SET_RECORDS,
+    RECOVERY, ROOT, ROOT_VERSION, SET_COUNTER, SET_RECORDS,
 };
 
 /// Exit status of a subject whose key memory was refused.
@@ -129,6 +129,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "instance-key" => instance_key(material, core),
         "set-mac" => set_mac(&file, core),
         "passphrase" => passphrase(&file, core),
+        "recovery" => recovery(&file, core),
         "passphrase-over-memlock" => passphrase_over_memlock(&file),
         "thread" => thread(&file, core),
         "panic-hook" => panic_hook(&file),
@@ -522,6 +523,69 @@ fn passphrase(file: &File, core: bool) -> Result<()> {
             .map_err(|error| format!("{error:?}"))?;
         pause("LIVE");
         drop((encoded, blocks, kek));
+    }
+    drop(text);
+    pause("DROPPED");
+    Ok(())
+}
+
+/// The recovery secret of the material as the member types it, in one heap allocation reported as
+/// planted, as [`planted_passphrase`] does.
+fn planted_recovery(file: &File) -> Result<String> {
+    let mut secret = [0_u8; 32];
+    file.read_exact_at(&mut secret, RECOVERY.0)?;
+    let text = material::recovery_text(&secret);
+    secret.zeroize();
+    say(&format!("PLANTED printed {:x}", text.as_ptr().addr()));
+    Ok(text)
+}
+
+/// Story 4.5: a new recovery secret is shown, confirmed by the groups it asks for, stretched into a
+/// KEK, then typed back and stretched again; the subject wipes its own copy of the text, and holds
+/// the typed secret and its KEK. The default shape makes the same texts as ordinary strings and
+/// runs the argon2 crate on them, everything kept until the drop and never wiped.
+fn recovery(file: &File, core: bool) -> Result<()> {
+    let mut text = planted_recovery(file)?;
+    if core {
+        let new = testing::new_recovery_secret(&text)?;
+        let (shown, same) = measured("recovery-show", || {
+            new.show(|printed| printed == text.as_bytes())
+        })?;
+        if !same {
+            return Err("the secret shown is not the one planted".into());
+        }
+        let typed = shown
+            .asked_groups()
+            .map(|group| text.split('-').nth(group - 1).unwrap_or(""));
+        let confirmed = measured("recovery-confirm", || shown.confirm(typed))
+            .map_err(|refused| refused.error)?;
+        drop(measured("recovery-argon2id-new", || {
+            testing::derive_new_recovery_below_the_floor(ARGON2ID_COST, &confirmed, &ARGON2ID_SALT)
+        })?);
+        drop(confirmed);
+        let secret = measured("recovery-read", || RecoverySecret::read(&text))?;
+        let kek = measured("recovery-argon2id", || {
+            testing::derive_recovery_below_the_floor(ARGON2ID_COST, &secret, &ARGON2ID_SALT)
+        })?;
+        text.zeroize();
+        pause("LIVE");
+        drop((secret, kek));
+    } else {
+        let printed: String = text.chars().collect();
+        let symbols = printed.replace('-', "");
+        let params = material::argon2id_params(ARGON2ID_COST)?;
+        let mut blocks = vec![argon2::Block::new(); params.block_count()];
+        let mut kek = vec![0_u8; 32];
+        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+            .hash_password_into_with_memory(
+                symbols.as_bytes(),
+                &ARGON2ID_SALT,
+                &mut kek,
+                &mut blocks,
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        pause("LIVE");
+        drop((printed, symbols, blocks, kek));
     }
     drop(text);
     pause("DROPPED");

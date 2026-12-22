@@ -133,6 +133,15 @@ fn hmac_sha256_matches_known_answers_and_verifies_only_its_tag() {
 }
 
 #[test]
+fn equal_is_the_equality_of_bytes() {
+    assert!(equal(b"", b""));
+    assert!(equal(b"group", b"group"));
+    for other in [&b"Group"[..], b"grouP", b"grou", b"groups", b""] {
+        assert!(!equal(b"group", other), "{other:?}");
+    }
+}
+
+#[test]
 fn the_csprng_fills_what_it_is_given() {
     let mut first = [0; 32];
     let mut second = [0; 32];

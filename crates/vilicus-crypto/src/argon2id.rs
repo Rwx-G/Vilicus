@@ -1,5 +1,6 @@
-//! Argon2id, for the passphrase KEK of a member DEK wrapper (Story 4.4, D128, D129), from the
-//! `argon2` crate under the exception D129 makes to D28 and the usage rules of
+//! Argon2id, for the passphrase KEK and the recovery KEK of a member DEK wrapper (Stories 4.4 and
+//! 4.5, D128, D129), from the `argon2` crate under the exception D129 makes to D28 and the usage
+//! rules of
 //! `doc/qa/argon2-review.md`. The crate is not audited; it rests on that internal review, the
 //! vectors of the tests and the cross-tests of `oracles/argon2id` (D129).
 //!
@@ -22,6 +23,8 @@
 //!   working memory's own buffer, wiped with it, and refused above
 //!   [`PASSPHRASE_MAX_LEN`] bytes before the limiter. A salt is
 //!   [`PASSPHRASE_SALT_LEN`] bytes of the operating system's generator ([`passphrase_salt`]).
+//!   A recovery secret is its symbols without hyphens ([`RecoverySecret`]), ASCII, which go from
+//!   their slot into the same buffer.
 //!
 //! Every derivation is admitted by the one limiter of D128 ([`admit_derivation`]) and needs its
 //! permit.
@@ -44,6 +47,7 @@ use crate::error::CryptoError;
 use crate::key::{KEY_LEN, Slot, SymmetricKey};
 use crate::memory::{WorkingMemory, os_random};
 use crate::wrapper::Argon2idParams;
+use crate::written_secret::{ConfirmedRecoverySecret, RecoverySecret, SecretKind, WrittenSecret};
 
 mod limiter;
 #[cfg(any(test, feature = "testing"))]
@@ -159,8 +163,8 @@ fn argon2_params(params: Argon2idParams) -> Result<Params, CryptoError> {
     .map_err(|_| refused(params))
 }
 
-/// A new salt for a passphrase wrapper: [`PASSPHRASE_SALT_LEN`] bytes of the operating system's
-/// generator (U6).
+/// A new salt for a passphrase or recovery wrapper: [`PASSPHRASE_SALT_LEN`] bytes of the
+/// operating system's generator (U6).
 pub fn passphrase_salt() -> Result<[u8; PASSPHRASE_SALT_LEN], CryptoError> {
     let mut salt = [0; PASSPHRASE_SALT_LEN];
     os_random(&mut salt)?;
@@ -221,6 +225,59 @@ pub fn derive_passphrase_kek(
     kek
 }
 
+/// Derives the recovery KEK that opens a wrapper of `cost` and `salt`, from the `secret` a member
+/// typed back, under `permit`, as [`derive_passphrase_kek`] derives a passphrase's: the same
+/// limiter, working memory, guard and refusals, on a thread of the blocking pool. A mistyped secret
+/// is no [`RecoverySecret`], so it never reaches a derivation (Story 4.5, AC2).
+pub fn derive_recovery_kek(
+    permit: DerivationPermit<'_>,
+    cost: &CheckedCost,
+    secret: &RecoverySecret,
+    salt: &[u8; PASSPHRASE_SALT_LEN],
+) -> Result<SymmetricKey, CryptoError> {
+    derive_admitted(permit, cost, secret.written(), salt)
+}
+
+/// Derives the recovery KEK a new wrapper is made with, from a new `secret` its member confirmed, as
+/// [`derive_recovery_kek`] derives the one that opens it.
+pub fn derive_new_recovery_kek(
+    permit: DerivationPermit<'_>,
+    cost: &CheckedCost,
+    secret: &ConfirmedRecoverySecret,
+    salt: &[u8; PASSPHRASE_SALT_LEN],
+) -> Result<SymmetricKey, CryptoError> {
+    derive_admitted(permit, cost, secret.written(), salt)
+}
+
+/// [`derive_from_secret`] under `permit`, spent whatever the outcome.
+fn derive_admitted<K: SecretKind>(
+    permit: DerivationPermit<'_>,
+    cost: &CheckedCost,
+    secret: &WrittenSecret<K>,
+    salt: &[u8],
+) -> Result<SymmetricKey, CryptoError> {
+    permit.check(cost)?;
+    let kek = derive_from_secret(cost, secret, salt);
+    drop(permit);
+    kek
+}
+
+/// Argon2id of the symbols of `secret`, lent from their slot for the whole derivation.
+fn derive_from_secret<K: SecretKind>(
+    cost: &CheckedCost,
+    secret: &WrittenSecret<K>,
+    salt: &[u8],
+) -> Result<SymmetricKey, CryptoError> {
+    secret.with_symbols(|symbols| {
+        derive_into(
+            Slot::new()?,
+            cost,
+            symbols.iter().copied().map(char::from),
+            salt,
+        )
+    })?
+}
+
 /// Argon2id of `passphrase`, UTF-8 encoded, with `cost` and `salt`, into `kek`: the derivation of
 /// U2, U3 and U5, whatever the caller.
 pub(crate) fn derive_into(
@@ -277,4 +334,33 @@ pub fn derive_below_the_floor(
 ) -> Result<SymmetricKey, CryptoError> {
     let cost = CheckedCost::below_the_floor(params)?;
     derive_into(Slot::new()?, &cost, passphrase.chars(), salt)
+}
+
+/// [`derive_recovery_kek`] at any cost the crate accepts, the floor and the limiter left out, for
+/// the key memory harness.
+#[cfg(feature = "testing")]
+pub fn derive_recovery_below_the_floor(
+    params: Argon2idParams,
+    secret: &RecoverySecret,
+    salt: &[u8],
+) -> Result<SymmetricKey, CryptoError> {
+    derive_from_secret(
+        &CheckedCost::below_the_floor(params)?,
+        secret.written(),
+        salt,
+    )
+}
+
+/// [`derive_new_recovery_kek`] as [`derive_recovery_below_the_floor`] runs its own.
+#[cfg(feature = "testing")]
+pub fn derive_new_recovery_below_the_floor(
+    params: Argon2idParams,
+    secret: &ConfirmedRecoverySecret,
+    salt: &[u8],
+) -> Result<SymmetricKey, CryptoError> {
+    derive_from_secret(
+        &CheckedCost::below_the_floor(params)?,
+        secret.written(),
+        salt,
+    )
 }

@@ -19,7 +19,8 @@
 //! epoch, lends its key text to the storage layer for each connection, and authenticates
 //! `wrappers.db` as a whole (AD-4, AD-5); [`unlock`] opens a member's DEK with their passphrase,
 //! after their first factor and through the Argon2id limiter (FR-11, AD-9, D128); [`strength`]
-//! refuses a weak one when it is chosen (FR-7, FR-110).
+//! refuses a weak one when it is chosen (FR-7, FR-110); [`recovery`] writes and opens the wrapper of
+//! their recovery secret (FR-14, D6).
 
 // AD-9, D131: a module's panic is caught at the boundary of its call and never unwinds into the
 // Core, which needs unwinding; a build that aborts on panic would take the Core down with any
@@ -35,6 +36,7 @@ pub mod bus;
 pub mod handlers;
 pub mod keys;
 pub mod record;
+pub mod recovery;
 pub mod registry;
 pub mod startup;
 pub mod strength;

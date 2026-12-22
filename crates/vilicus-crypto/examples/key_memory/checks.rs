@@ -468,6 +468,11 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             all: m.argon2id()?,
             no_control: NO_CONTROL_PASSPHRASE,
         },
+        "recovery" => PathPatterns {
+            held: vec!["symbols", "kek"],
+            all: m.recovery()?,
+            no_control: NO_CONTROL_PASSPHRASE,
+        },
         other => return Err(io::Error::other(format!("no patterns for {other}"))),
     })
 }
@@ -556,6 +561,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "instance-key",
         "set-mac",
         "passphrase",
+        "recovery",
     ] {
         code_path(name, m, path, report)?;
     }

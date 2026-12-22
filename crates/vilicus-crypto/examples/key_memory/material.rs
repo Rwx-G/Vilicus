@@ -37,7 +37,10 @@ pub const INSTANCE: Field = Field(224);
 /// A member's passphrase: 32 random bytes, which the subject writes out as 64 lowercase hex
 /// digits, the text it derives from (Story 4.4).
 pub const PASSPHRASE: Field = Field(256);
-const FILE_LEN: usize = 288;
+/// A member's recovery secret: 32 random bytes, from which [`recovery_text`] makes its printed form
+/// (Story 4.5).
+pub const RECOVERY: Field = Field(288);
+const FILE_LEN: usize = 320;
 const SECRET_LEN: usize = 32;
 
 /// The label and context of the derivation the subject runs.
@@ -130,24 +133,15 @@ impl Material {
     /// last ones being what the KEK is hashed from (review finding F1). The KEK and the blocks come
     /// from the argon2 crate run in the harness's own memory.
     pub fn argon2id(&self) -> io::Result<Vec<Pattern>> {
-        let passphrase = self.passphrase();
-        let (kek, blocks) = argon2id_blocks(ARGON2ID_COST, passphrase.as_bytes(), &ARGON2ID_SALT)?;
-        let lanes = usize::try_from(ARGON2ID_COST.lanes).map_err(other)?;
-        let lane_len = blocks.len() / lanes;
-        let mut patterns = vec![
-            pattern("passphrase", passphrase.as_bytes()),
-            pattern(
-                "h0",
-                h0(ARGON2ID_COST, passphrase.as_bytes(), &ARGON2ID_SALT),
-            ),
-            pattern("kek", kek),
-        ];
-        for lane in 0..lanes {
-            for (place, index) in [("first", 0), ("last", lane_len - 1)] {
-                let block = &blocks[lane * lane_len + index];
-                patterns.push(pattern(format!("block-{lane}-{place}"), block_bytes(block)));
-            }
-        }
+        argon2id_patterns("passphrase", self.passphrase().as_bytes())
+    }
+
+    /// The patterns of the recovery path: the secret as it is printed, then those of the
+    /// derivation from its symbols, without hyphens (Story 4.5).
+    pub fn recovery(&self) -> io::Result<Vec<Pattern>> {
+        let printed = recovery_text(&self.get(RECOVERY));
+        let mut patterns = argon2id_patterns("symbols", printed.replace('-', "").as_bytes())?;
+        patterns.push(pattern("printed", printed.as_bytes()));
         Ok(patterns)
     }
 
@@ -475,6 +469,51 @@ pub fn extract_inner(ikm: &[u8; SECRET_LEN]) -> Vec<u8> {
     aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &data)
         .as_ref()
         .to_vec()
+}
+
+/// The patterns of an Argon2id derivation from `input`, called `name` ([`Material::argon2id`]).
+fn argon2id_patterns(name: &str, input: &[u8]) -> io::Result<Vec<Pattern>> {
+    let (kek, blocks) = argon2id_blocks(ARGON2ID_COST, input, &ARGON2ID_SALT)?;
+    let lanes = usize::try_from(ARGON2ID_COST.lanes).map_err(other)?;
+    let lane_len = blocks.len() / lanes;
+    let mut patterns = vec![
+        pattern(name, input),
+        pattern("h0", h0(ARGON2ID_COST, input, &ARGON2ID_SALT)),
+        pattern("kek", kek),
+    ];
+    for lane in 0..lanes {
+        for (place, index) in [("first", 0), ("last", lane_len - 1)] {
+            let block = &blocks[lane * lane_len + index];
+            patterns.push(pattern(format!("block-{lane}-{place}"), block_bytes(block)));
+        }
+    }
+    Ok(patterns)
+}
+
+/// The printed form of the recovery secret whose random symbols the bytes of `secret` give,
+/// written from the format's documentation (`src/written_secret.rs`) into one allocation: the crate
+/// refuses it if the two disagree.
+pub fn recovery_text(secret: &[u8; SECRET_LEN]) -> String {
+    const ALPHABET: &[u8; 29] = b"0123456789ACDEFGHJKMNPQRTVWXY";
+    /// The value of the recovery mark, `R`.
+    const MARK_VALUE: usize = 23;
+    let mut text = String::with_capacity(41);
+    for group in 0..7 {
+        if group > 0 {
+            text.push('-');
+        }
+        let mut sum = group + 1;
+        for place in 0..4 {
+            let value = match 4 * group + place {
+                0 => MARK_VALUE,
+                at => usize::from(secret[at]) % 29,
+            };
+            sum += (place + 2) * value;
+            text.push(char::from(ALPHABET[value]));
+        }
+        text.push(char::from(ALPHABET[sum % 29]));
+    }
+    text
 }
 
 /// The passphrase text of `secret`: its lowercase hex digits, written into one allocation of their

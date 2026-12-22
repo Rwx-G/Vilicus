@@ -204,6 +204,9 @@ pub struct PublicKeyRow {
 pub enum WrapperChange {
     /// Writes a DEK wrapper, replacing the member's wrapper under the same KEK.
     PutDekWrapper(DekWrapperRow),
+    /// Writes a DEK wrapper where the member must still have none under the same KEK: a first wrapper
+    /// prepared outside the transaction never undoes one written meanwhile (Story 4.5 review, M1).
+    InsertDekWrapper(DekWrapperRow),
     /// Writes a DEK wrapper in place of the one whose bytes are `replaces`, which must still be the
     /// member's wrapper under the same KEK: a rewrite prepared outside the transaction never
     /// undoes a change made meanwhile (Story 4.4 review, L-B).
@@ -558,6 +561,22 @@ fn apply(connection: &Connection, change: &WrapperChange) -> Result<()> {
                 row.wrapper
             ],
         )?,
+        WrapperChange::InsertDekWrapper(row) => {
+            let inserted = connection.execute(
+                "INSERT INTO member_dek_wrappers (member_id, kek_kind, dek_version, wrapper) \
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (member_id, kek_kind) DO NOTHING",
+                rusqlite::params![
+                    row.member.to_bytes(),
+                    row.kek.id(),
+                    row.dek_version,
+                    row.wrapper
+                ],
+            )?;
+            if inserted == 0 {
+                return Err(Error::WrapperSuperseded);
+            }
+            inserted
+        }
         WrapperChange::ReplaceDekWrapper { row, replaces } => {
             let replaced = connection.execute(
                 "UPDATE member_dek_wrappers SET dek_version = ?3, wrapper = ?4 \

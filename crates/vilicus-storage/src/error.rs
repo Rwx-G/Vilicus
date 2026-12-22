@@ -453,7 +453,7 @@ impl fmt::Display for Error {
                 formatter.write_str("the wrappers.db record to remove is not there")
             }
             Self::WrapperSuperseded => {
-                formatter.write_str("the wrapper to replace is no longer the stored one")
+                formatter.write_str("the stored wrapper changed since this write was prepared")
             }
             Self::Sqlite(error) => write!(formatter, "SQLite: {}", Summary(error)),
             Self::Io(error) => write!(formatter, "file system: {error}"),

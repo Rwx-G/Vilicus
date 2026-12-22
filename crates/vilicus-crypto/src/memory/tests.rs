@@ -11,7 +11,8 @@ use super::*;
 use crate::argon2id::{CheckedCost, derive_into};
 use crate::derive::derive_key;
 use crate::memory::working_memory_wiped;
-use crate::test_support::key_memory;
+use crate::test_support::{key_memory, written_secrets};
+use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{Argon2idParams, Kdf, KekDerivation, Label, SymmetricKey, WrapParams, Wrapper};
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
@@ -402,17 +403,46 @@ fn every_key_operation_is_within_the_scrub() {
     )
     .expect("argon2id");
     let argon2id = canary::take_deepest();
+    let _alone = written_secrets();
+    canary::take_deepest();
+    let new_secret = NewRecoverySecret::generate().expect("secret");
+    let generate_secret = canary::take_deepest();
+    let (shown, text) = new_secret.show(<[u8]>::to_vec).expect("shown");
+    let show_secret = canary::take_deepest();
+    assert!(shown.confirm(["7", "7", "7"]).is_err());
+    let confirm_secret = canary::take_deepest();
+    let text = String::from_utf8(text).expect("ASCII");
+    let secret = RecoverySecret::read(&text).expect("read");
+    let read_secret = canary::take_deepest();
+    let recovery_kek = secret
+        .written()
+        .with_symbols(|symbols| {
+            derive_into(
+                KeySlot::new().expect("slot"),
+                &small_cost(4),
+                symbols.iter().copied().map(char::from),
+                b"saltsaltsaltsalt",
+            )
+        })
+        .expect("not wiped")
+        .expect("argon2id");
+    let recovery = canary::take_deepest();
     for (operation, depth) in [
         ("generate", generate),
         ("derive_key", derive),
         ("wrap_key", wrap),
         ("unwrap_key", unwrap),
         ("argon2id", argon2id),
+        ("generate_secret", generate_secret),
+        ("show_secret", show_secret),
+        ("confirm_secret", confirm_secret),
+        ("read_secret", read_secret),
+        ("recovery argon2id", recovery),
     ] {
         let depth = depth.unwrap_or_else(|| panic!("{operation} ran no guarded call"));
         assert!(within_the_scrub(depth), "{operation}: {depth} bytes");
     }
-    drop((kek, derived, unwrapped, passphrase_kek));
+    drop((kek, derived, unwrapped, passphrase_kek, recovery_kek));
 }
 
 /// A guarded call inside another is not scrubbed or measured on its own: the outermost one covers
@@ -482,13 +512,18 @@ fn the_working_memory_is_locked_advised_and_between_guard_pages() {
         "a guard page after it"
     );
     drop(memory);
-    let maps = fs::read_to_string("/proc/self/maps").expect("maps");
-    assert!(
-        !maps.lines().any(|line| {
-            parse_range(line).is_some_and(|(start, end)| (start..end).contains(&base))
-        }),
-        "unmapped once dropped"
-    );
+    // Another test's thread may map the freed range before it is looked at, so one of several tries
+    // must find it free; a mapping that is never unmapped fails them all.
+    let unmapped = (0..16).any(|_| {
+        let memory = WorkingMemory::new(64, 4096).expect("working memory");
+        let base = memory.mapping.base.as_ptr().addr();
+        drop(memory);
+        let maps = fs::read_to_string("/proc/self/maps").expect("maps");
+        !maps
+            .lines()
+            .any(|line| parse_range(line).is_some_and(|(start, end)| (start..end).contains(&base)))
+    });
+    assert!(unmapped, "unmapped once dropped");
 }
 
 #[test]
@@ -531,7 +566,7 @@ fn a_derivation_whose_pool_is_wiped_meanwhile_returns_no_kek() {
 type LongDerivation = (
     bool,
     Duration,
-    Vec<(usize, [u8; KEY_LEN])>,
+    Vec<(usize, Vec<u8>)>,
     Vec<(usize, usize, bool)>,
 );
 

@@ -520,3 +520,32 @@ fn a_replacement_never_undoes_a_later_change() {
     assert!(matches!(late, Err(Error::WrapperSuperseded)));
     assert_eq!(store.snapshot().expect("snapshot"), before);
 }
+
+/// Story 4.5 review, M1: a first wrapper is written only while the member has none under that KEK,
+/// and a refused one leaves the set and its counter as they were.
+#[test]
+fn a_first_wrapper_is_refused_once_there_is_one() {
+    let dir = scratch_dir("story45-wrappers-insert");
+    let mut store = create_wrappers(&dir).expect("create");
+    let first = wrapper_row(1, KekKind::Recovery);
+    let second = DekWrapperRow {
+        wrapper: vec![0xdd; 60],
+        ..first.clone()
+    };
+    let mut insert = |row: &DekWrapperRow| {
+        store.write(
+            &[WrapperChange::InsertDekWrapper(row.clone())],
+            accept,
+            |c, r| Ok(seal_of(c, r)),
+        )
+    };
+    insert(&first).expect("the first");
+    assert!(matches!(insert(&second), Err(Error::WrapperSuperseded)));
+    assert!(matches!(insert(&first), Err(Error::WrapperSuperseded)));
+    insert(&wrapper_row(1, KekKind::Passphrase)).expect("another KEK of the member");
+    insert(&wrapper_row(2, KekKind::Recovery)).expect("another member");
+    let snapshot = store.snapshot().expect("snapshot");
+    assert_eq!(snapshot.set.counter, 3, "the refused writes raised nothing");
+    assert_eq!(snapshot.dek_wrappers.len(), 3);
+    assert!(snapshot.dek_wrappers.contains(&first));
+}

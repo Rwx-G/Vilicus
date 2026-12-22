@@ -468,7 +468,6 @@ fn every_key_operation_is_within_the_scrub() {
         assert!(within_the_scrub(depth), "{operation}: {depth} bytes");
     }
     drop((kek, derived, unwrapped, passphrase_kek, recovery_kek));
-    drop((kek, derived, unwrapped, passphrase_kek));
     drop((private_key, household_key, opened));
 }
 

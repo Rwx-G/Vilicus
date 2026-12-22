@@ -281,7 +281,10 @@ fn a_wrap_to_a_small_order_key_is_refused() {
         recipient.wrap_household_key(created_at()).err(),
         Some(CryptoError::Seal)
     );
-    assert_eq!(wiped::take().last().map(|slot| slot.1), Some([0; KEY_LEN]));
+    assert_eq!(
+        wiped::take().pop().map(|slot| slot.1),
+        Some(vec![0; KEY_LEN])
+    );
 }
 
 #[test]

@@ -5,3 +5,4 @@
 
 [advisories]
 RUSTSEC-2024-0436 = "paste 1.0.15 is unmaintained, with no known vulnerability; a build-time procedural macro of dcbor 0.25.2, the canonical CBOR crate of D130 (Story 1.9, finding 6). Review by 2027-04-16: check dcbor for a release without paste, or renew this exception."
+RUSTSEC-2026-0543 = "chrono 0.4.45 is unmaintained, with no known vulnerability; dcbor 0.25.2, the canonical CBOR crate of D130, requires it and has no release without it. The owner decided on 2026-12-22 to replace dcbor by minicbor, which removes chrono; this exception goes with it. Review by 2027-04-16."

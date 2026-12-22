@@ -209,9 +209,9 @@ criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 2.5), exempted at 1.0.10, not the locked 1.0.15: cargo vet chose it as the base of the imported delta audits that reach the locked version, so a later version fails `cargo vet --locked` until it is audited, exempted, or covered by a deliberately refreshed import. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by dcbor. cargo vet suggests `cargo vet inspect paste 1.0.10` (2397 lines)."
 
 [[exemptions.pin-project-lite]]
-version = "0.2.17"
+version = "0.2.19"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by futures-util. cargo vet suggests `cargo vet diff pin-project-lite 0.2.16 0.2.17` (19 files changed, 145 insertions(+), 147 deletions(-))."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by futures-util. cargo vet suggests `cargo vet diff pin-project-lite 0.2.16 0.2.19` (53 files changed, 705 insertions(+), 237 deletions(-))."
 
 [[exemptions.proc-macro2]]
 version = "1.0.107"
@@ -234,24 +234,24 @@ criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the tree of dcbor 0.25.2 (D130), or of the build of a crate in it; required by wasm-bindgen. cargo vet suggests `cargo vet diff rustversion 1.0.22 1.0.23` (5 files changed, 19 insertions(+), 13 deletions(-))."
 
 [[exemptions.serde]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.4), exempted at this exact version only. Stack table version; cargo vet suggests a delta audit from 1.0.228 (7 files, 18 lines each way)."
+notes = "Not reviewed in this project (Story 2.4), exempted at this exact version only. Stack table version; cargo vet suggests `cargo vet diff serde 1.0.228 1.0.230` (15 files changed, 61 insertions(+), 111 deletions(-))."
 
 [[exemptions.serde_core]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.4), exempted at this exact version only. Pulled in by serde 1.0.229; cargo vet suggests a delta audit from 1.0.228 (5 files, 15 lines each way)."
+notes = "Not reviewed in this project (Story 2.4), exempted at this exact version only. Pulled in by serde 1.0.230; cargo vet suggests `cargo vet diff serde_core 1.0.228 1.0.230` (9 files changed, 47 insertions(+), 114 deletions(-))."
 
 [[exemptions.serde_derive]]
-version = "1.0.229"
+version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 2.4), exempted at this exact version only. serde's `derive` feature; compile-time only, listed in ci/build_time_code.toml. cargo vet suggests a delta audit from 1.0.228."
+notes = "Not reviewed in this project (Story 2.4), exempted at this exact version only. serde's `derive` feature; compile-time only, listed in ci/build_time_code.toml. cargo vet suggests `cargo vet diff serde_derive 1.0.228 1.0.230` (14 files changed, 287 insertions(+), 272 deletions(-))."
 
 [[exemptions.serde_json]]
-version = "1.0.154"
+version = "1.0.157"
 criteria = "safe-to-run"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. Dev-dependency tree of vilicus-proto (vector generator and tests), never in a release artefact; required by vilicus-proto. cargo vet suggests `cargo vet diff serde_json 1.0.145 1.0.154` (23 files changed, 421 insertions(+), 100 deletions(-))."
+notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. Dev-dependency tree of vilicus-proto (vector generator and tests), never in a release artefact; required by vilicus-proto. cargo vet suggests `cargo vet diff serde_json 1.0.145 1.0.149`, then the rest to 1.0.157."
 
 [[exemptions.slab]]
 version = "0.4.12"

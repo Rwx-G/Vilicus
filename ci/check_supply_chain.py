@@ -13,8 +13,8 @@
   of ci/primitive_sources.toml, each with its record and whether the tree holds it, and fails on
   a package its publisher classifies as cryptographic that is not one of them nor reached only
   through those that bring their own primitive crates (every path from a workspace member to it
-  going through such a source, but for the edges of a member that names one of them to switch on
-  the features the source requires of it), on a source at another version than it pins, with a feature
+  going through such a source, but for the edges the source declares, from one member to one crate
+  it names to switch on a feature the source requires of it), on a source at another version than it pins, with a feature
   it forbids or whose crates miss a feature it requires, on a source without an exception other than aws-lc-rs and aws-lc-sys, and on
   exceptions that are not those D28's row of doc/decisions.md lists or their recorded
   amendments.
@@ -264,6 +264,11 @@ def check_primitive_sources(
             for feature in sorted(enabled & set(source.get("forbidden_features", []))):
                 violations.append(f"primitive sources: {name} {version} has the feature `{feature}`, which its record forbids")
         violations.extend(_missing_brought_features(name, source, in_tree, packages, nodes, resolved))
+        for member, crates in sorted(source.get("features_named_by", {}).items()):
+            for crate in sorted(set(crates) - set(source.get("brought_features", {}))):
+                violations.append(
+                    f"primitive sources: {name} lets {member} name {crate}, of which it requires no feature in `brought_features`"
+                )
     for decision in sorted(set(exceptions) - named):
         violations.append(f"primitive sources: D28's exception {decision} has no source in ci/{PRIMITIVE_SOURCES_FILE.name}")
     for name, reason in sorted(not_primitive.items()):
@@ -277,16 +282,18 @@ def check_primitive_sources(
     roots = set(metadata.get("workspace_members", []))
     bringing = {name: source for name, source in sorted(sources.items()) if source.get("brings_primitives") and name in in_tree}
     brought_by = {name: _reachable(sorted(in_tree[name]), resolved) - set(in_tree[name]) for name in bringing}
-    # A member's direct edge to a crate of `brought_features` is the line that switches the feature
-    # on, not a use: it is left out, for the package the source itself reaches only.
-    feature_only = {
-        package_id
+    # A direct edge that `features_named_by` declares, from that member to that crate, is the line
+    # that switches a feature of `brought_features` on, not a use: it is left out, for the package
+    # the source itself reaches only. Any other member's edge to the same crate counts.
+    feature_edges = {
+        (member, package_id)
         for name, brought in brought_by.items()
         for package_id in brought
-        if packages[package_id]["name"] in bringing[name].get("brought_features", {})
+        for member in roots
+        if packages[package_id]["name"] in bringing[name].get("features_named_by", {}).get(packages[member]["name"], [])
     }
     without_feature_edges = {
-        package_id: [dep for dep in deps if package_id not in roots or dep not in feature_only]
+        package_id: [dep for dep in deps if (package_id, dep) not in feature_edges]
         for package_id, deps in resolved.items()
     }
     source_packages = {package_id for name in bringing for package_id in in_tree[name]}

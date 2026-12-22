@@ -253,6 +253,7 @@ class PrimitiveSourceTest(unittest.TestCase):
         """A member that names cipher 0.10.3, which kem brings, for the feature kem's record requires
         of it, with `enabled` resolved on."""
         self.config["source"]["kem"]["brought_features"] = {"cipher": ["wipe"]}
+        self.config["source"]["kem"]["features_named_by"] = {"member": ["cipher"]}
         cipher = self.kem_bringing(("cipher", "0.10.3"))["cipher"]
         self.tree.depend(self.member, cipher)
         self.features[cipher] = list(enabled)
@@ -264,6 +265,26 @@ class PrimitiveSourceTest(unittest.TestCase):
         violations, listing = self.check()
         self.assertEqual(violations, [])
         self.assertTrue(any("cipher with `wipe`" in line for line in listing), listing)
+
+    def test_no_other_member_may_name_the_crate_a_member_names_for_its_feature(self) -> None:
+        # Story 4.6 review, finding 1: beside the declared edge, another member's is a use.
+        cipher = self.requiring("wipe")
+        self.tree.depend(self.tree.add("gateway", "0.0.0"), cipher)
+        self.assert_single("cipher 0.10.3 is classified as cryptographic")
+
+    def test_a_member_may_not_name_a_brought_crate_it_is_not_declared_for(self) -> None:
+        self.requiring("wipe")
+        curve = self.kem_bringing(("curve", "4.0.0"))["curve"]
+        self.config["source"]["kem"]["brought_features"]["curve"] = ["wipe"]
+        self.features[curve] = ["wipe"]
+        self.assertEqual(self.check()[0], [])
+        self.tree.depend(self.member, curve)
+        self.assert_single("curve 4.0.0 is classified as cryptographic")
+
+    def test_a_crate_named_for_no_required_feature_fails(self) -> None:
+        self.requiring("wipe")
+        self.config["source"]["kem"]["features_named_by"]["member"].append("curve")
+        self.assert_single("kem lets member name curve, of which it requires no feature")
 
     def test_a_brought_crate_without_its_required_feature_fails(self) -> None:
         self.requiring("aes")
@@ -293,6 +314,7 @@ class PrimitiveSourceTest(unittest.TestCase):
             config["source"]["hpke"]["brought_features"],
             {name: ["zeroize"] for name in ("x25519-dalek", "aes", "aes-gcm", "ghash", "polyval")},
         )
+        self.assertEqual(config["source"]["hpke"]["features_named_by"], {"vilicus-crypto": ["aes-gcm"]})
 
     def test_coverage_is_by_package_id_not_by_name(self) -> None:
         # Another version of a crate the source brings, reached directly: not covered.
@@ -372,6 +394,7 @@ class PrimitiveSourceTest(unittest.TestCase):
         }
         # The zeroize lines of hpke's own crates are not this test's subject.
         del config["source"]["hpke"]["brought_features"]
+        del config["source"]["hpke"]["features_named_by"]
         for source, targets in edges.items():
             source_id = ids.get(source) or add(*source)
             for target in targets:

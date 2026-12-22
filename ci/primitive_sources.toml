@@ -9,9 +9,10 @@
 # - a source is in the tree at another version than its `version`, or with a feature of its
 #   `forbidden_features`;
 # - a crate of a source's `brought_features` table is not in the source's tree, or is there without
-#   one of the features listed for it. A workspace member may name such a crate, to switch that
-#   feature on in the source's tree through Cargo's feature unification, without losing the
-#   coverage of `brings_primitives`, as long as it names the very package the source brings;
+#   one of the features listed for it. The members of the source's `features_named_by` table, and
+#   no other, may depend directly on the crates listed for them, to switch those features on in the
+#   source's tree through Cargo's feature unification, without losing the coverage of
+#   `brings_primitives`, as long as they name the very package the source brings;
 # - a source other than aws-lc-rs and aws-lc-sys, the audited sources of D28 and spine AD-18,
 #   names no `exception`; an `exception` names a decision that is neither one of the exceptions
 #   D28's row of doc/decisions.md lists nor recorded in the table as amending one; or one of
@@ -47,10 +48,13 @@ aes-gcm = ["zeroize"]
 ghash = ["zeroize"]
 polyval = ["zeroize"]
 
+[source.hpke.features_named_by]
+vilicus-crypto = ["aes-gcm"]
+
 # D129 covers argon2 and the blake2 crate it depends on; the RustCrypto crates blake2 brings
 # (digest, block-buffer, crypto-common and their helpers) are covered only where argon2, or hpke,
-# which shares them since 0.15.3, reaches them: the scope D153 records as an amendment of D129, as
-# D158 extends it.
+# which shares them since 0.15.3, reaches them: the scope D153 records as an amendment of D129,
+# extended by Story 4.6.
 # The forbidden features are usage rule U1 of doc/qa/argon2-review.md: `parallel` would bring
 # rayon (F10), `alloc` compiles `hash_password_into`, which frees its blocks unwiped (F2), and
 # `password-hash`, `kdf`, `getrandom` and `rand_core` compile APIs and crates the Core does not

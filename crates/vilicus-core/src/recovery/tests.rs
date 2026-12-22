@@ -213,6 +213,34 @@ fn a_new_recovery_wrapper_removes_the_previous_one_in_one_write() {
     assert_eq!(stored(&wrappers, dek.member()), Some(second));
 }
 
+/// Story 4.5 review, M1: two first secrets issued at once, both from a read that found no wrapper:
+/// the second write is refused, and the first paper keeps opening the DEK.
+#[test]
+fn of_two_first_recovery_wrappers_the_second_is_refused() {
+    let set_key = set_key();
+    let dek = new_dek(13);
+    let [first_kek, second_kek] = [(); 2].map(|()| SymmetricKey::generate().expect("kek"));
+    let mut wrappers = Wrappers::create(&scratch("first")).expect("wrappers.db");
+    let read = [(); 2].map(|()| stored(&wrappers, dek.member()));
+    assert_eq!(read, [None, None]);
+    let [first, second] = [(&first_kek, 13), (&second_kek, 14)]
+        .map(|(kek, seed)| replacing(stated(&dek, kek, Kdf::None, &[], seed), None));
+    let written = wrappers
+        .write(&set_key, &set_key, &[first])
+        .expect("the first");
+    assert!(matches!(
+        wrappers.write(&set_key, &set_key, &[second]),
+        Err(KeyError::Storage(vilicus_storage::Error::WrapperSuperseded))
+    ));
+    let opened = wrappers
+        .open_verified(&set_key, Some(written.counter))
+        .expect("the set the first write sealed")
+        .unwrap_member_dek(dek.member(), KekKind::Recovery, &first_kek)
+        .expect("opened")
+        .expect("a wrapper");
+    assert_eq!(dek_bytes(&opened), dek_bytes(&dek));
+}
+
 /// The derivation moves to a thread of the blocking pool, whose closures are `Send` and `'static`.
 #[test]
 fn a_recovery_moves_to_the_blocking_pool() {

@@ -158,11 +158,11 @@ impl PreparedRecovery {
 /// `previous` is the member's recovery wrapper as it was read when the secret was issued, `None`
 /// when they had none. A member has one recovery wrapper, so the write that commits the change
 /// removes the previous one in the same statement, and the secret it was made from opens nothing any
-/// more (AC5). It replaces the wrapper that was read and no other
-/// ([`WrapperChange::ReplaceDekWrapper`]): of two secrets issued at once the second write is
-/// refused (`WrapperSuperseded`), so its member learns that the paper in their hand is worthless,
-/// where an unconditional write would silently void the first paper; and a wrapper of a DEK rotated
-/// meanwhile is never put back.
+/// more (AC5). The change is conditional on what was read: it replaces that wrapper and no other
+/// ([`WrapperChange::ReplaceDekWrapper`]), or is the first while there is still none
+/// ([`WrapperChange::InsertDekWrapper`]). So of two secrets issued at once the second write is
+/// refused (`WrapperSuperseded`), and its member is told that the paper in their hand is worthless,
+/// where an unconditional write would silently void the first paper.
 pub fn recovery_wrapper_change(
     permit: DerivationPermit<'_>,
     dek: &MemberDek,
@@ -188,13 +188,13 @@ pub fn recovery_wrapper_change(
     Ok(replacing(row, previous))
 }
 
-/// The change that writes `row` in place of `previous`, or as the first.
+/// The change that writes `row` in place of `previous`, or as the first, if that is still so.
 fn replacing(row: DekWrapperRow, previous: Option<DekWrapperRow>) -> WrapperChange {
     match previous {
         Some(previous) => WrapperChange::ReplaceDekWrapper {
             row,
             replaces: previous.wrapper,
         },
-        None => WrapperChange::PutDekWrapper(row),
+        None => WrapperChange::InsertDekWrapper(row),
     }
 }

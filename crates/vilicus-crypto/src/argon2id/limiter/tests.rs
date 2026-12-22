@@ -214,3 +214,85 @@ fn a_panicking_timer_leaves_no_request_queued() {
     assert!(block_on(limiter.admit(&cost(64), sleep)).is_ok());
     assert!(started.elapsed() < wait, "admitted at once");
 }
+
+/// A timer that never fires and panics when it is dropped.
+struct PanicsOnDrop;
+
+impl Future for PanicsOnDrop {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        Poll::Pending
+    }
+}
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        panic!("the timer's drop");
+    }
+}
+
+/// Review L-E: a timer whose drop panics as its request is admitted releases what the request was
+/// counted for, so a limiter of one admits the next request at once.
+#[test]
+fn a_panic_during_an_admission_releases_its_slot() {
+    let wait = Duration::from_millis(300);
+    let limiter = leaked(1, 1 << 20, wait);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        block_on(limiter.admit(&cost(64), |_| PanicsOnDrop)).map(drop)
+    }));
+    assert!(panicked.is_err(), "the timer's panic reached the caller");
+    assert_eq!(limiter.admitted(), [0], "the request had been admitted");
+    let started = Instant::now();
+    assert!(block_on(limiter.admit(&cost(64), sleep)).is_ok());
+    assert!(started.elapsed() < wait, "admitted at once");
+}
+
+/// A waker that reads the limiter's state when it is woken and when it is dropped, as a runtime
+/// whose task owns another admission would.
+struct ComesBack(&'static DerivationLimiter);
+
+impl std::task::Wake for ComesBack {
+    fn wake(self: Arc<Self>) {
+        self.0.peaks();
+    }
+}
+
+impl Drop for ComesBack {
+    fn drop(&mut self) {
+        self.0.peaks();
+    }
+}
+
+/// Review L-E: wakers run and drop outside the limiter's lock: replaced by a later poll, woken by
+/// a released permit, by an admission and by a request that leaves, each may come back to the
+/// limiter. Run on a thread of its own, since the failure is a deadlock.
+#[test]
+fn a_waker_may_come_back_to_the_limiter() {
+    let (done, finished) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let limiter = leaked(2, 128, Duration::from_secs(4));
+        let poll = |admission: &mut Admission<'static, _>| {
+            let waker = Waker::from(Arc::new(ComesBack(limiter)));
+            Pin::new(admission).poll(&mut Context::from_waker(&waker))
+        };
+        let held = block_on(limiter.admit(&cost(128), sleep)).expect("admitted");
+        let mut second = limiter.admit(&cost(64), sleep);
+        let mut third = limiter.admit(&cost(64), sleep);
+        let mut fourth = limiter.admit(&cost(64), sleep);
+        let mut fifth = limiter.admit(&cost(64), sleep);
+        for admission in [&mut second, &mut third, &mut fourth, &mut fifth] {
+            assert!(poll(admission).is_pending());
+            assert!(poll(admission).is_pending(), "its waker replaced");
+        }
+        drop(held);
+        assert!(poll(&mut second).is_ready(), "which wakes the third");
+        assert!(poll(&mut third).is_ready());
+        drop(fourth);
+        assert!(poll(&mut fifth).is_ready());
+        done.send(()).expect("the test waits");
+    });
+    finished
+        .recv_timeout(Duration::from_secs(3))
+        .expect("no deadlock, and every step as expected");
+}

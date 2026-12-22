@@ -40,3 +40,26 @@ impl<T: Iterator<Item = Folded> + Clone> Iterator for Unspaced<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::fold::fold;
+    use super::*;
+
+    /// Only a separator with one character on each side goes; one beside a word stays.
+    #[test]
+    fn only_separators_between_single_characters_are_dropped() {
+        for (text, read) in [
+            ("p a s s", "pass"),
+            ("p.a.s.s 123", "pass 123"),
+            ("le a b chat", "le ab chat"),
+            ("un chat noir", "un chat noir"),
+            ("a--b", "a--b"),
+        ] {
+            let found: String = unspaced(fold(text))
+                .map(|folded| folded.character)
+                .collect();
+            assert_eq!(found, read);
+        }
+    }
+}

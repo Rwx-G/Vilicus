@@ -204,6 +204,15 @@ pub struct PublicKeyRow {
 pub enum WrapperChange {
     /// Writes a DEK wrapper, replacing the member's wrapper under the same KEK.
     PutDekWrapper(DekWrapperRow),
+    /// Writes a DEK wrapper in place of the one whose bytes are `replaces`, which must still be the
+    /// member's wrapper under the same KEK: a rewrite prepared outside the transaction never
+    /// undoes a change made meanwhile (Story 4.4 review, L-B).
+    ReplaceDekWrapper {
+        /// The new wrapper.
+        row: DekWrapperRow,
+        /// The stored bytes of the wrapper it replaces.
+        replaces: Vec<u8>,
+    },
     /// Removes the member's DEK wrapper under `kek`, which must exist.
     RemoveDekWrapper {
         /// The member.
@@ -549,6 +558,23 @@ fn apply(connection: &Connection, change: &WrapperChange) -> Result<()> {
                 row.wrapper
             ],
         )?,
+        WrapperChange::ReplaceDekWrapper { row, replaces } => {
+            let replaced = connection.execute(
+                "UPDATE member_dek_wrappers SET dek_version = ?3, wrapper = ?4 \
+                 WHERE member_id = ?1 AND kek_kind = ?2 AND wrapper = ?5",
+                rusqlite::params![
+                    row.member.to_bytes(),
+                    row.kek.id(),
+                    row.dek_version,
+                    row.wrapper,
+                    replaces
+                ],
+            )?;
+            if replaced == 0 {
+                return Err(Error::WrapperSuperseded);
+            }
+            replaced
+        }
         WrapperChange::RemoveDekWrapper { member, kek } => connection.execute(
             "DELETE FROM member_dek_wrappers WHERE member_id = ?1 AND kek_kind = ?2",
             rusqlite::params![member.to_bytes(), kek.id()],
@@ -630,7 +656,8 @@ impl WrapperStore {
     /// checked again under the write lock, so no trigger or view can run inside the write;
     /// `check` is given the set as it is, before any change, and refuses to go on with its error;
     /// the changes are applied in order ([`Error::WrapperRecordMissing`] for a removal of a
-    /// record that is not there); the counter is raised by one; `seal` is given the new counter
+    /// record that is not there, [`Error::WrapperSuperseded`] for a replacement of a wrapper that
+    /// is no longer the stored one); the counter is raised by one; `seal` is given the new counter
     /// and the new set's records, and returns the MAC stored with them. Any failure before the
     /// commit rolls the whole write back. Once committed, the WAL is checkpointed empty, so a
     /// removed wrapper does not stay in it (D132); a checkpoint that fails does not undo the

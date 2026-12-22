@@ -463,7 +463,7 @@ fn every_key_operation_is_within_the_scrub() {
         created_at: vilicus_types::UtcMillis::UNIX_EPOCH,
     };
     let instance_key = InstanceKey::from_key(SymmetricKey::generate().expect("generate"), 1);
-    let public_key = backup_key.public_key();
+    let public_key = backup_key.planted_public_key();
     canary::take_deepest();
     let mut sealer = instance_key
         .backup_sealer(&public_key, run)

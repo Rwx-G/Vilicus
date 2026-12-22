@@ -79,8 +79,8 @@ fn assert_known_answer(index: usize) {
     let key = derive_admitted(admitted(&cost), &cost, secret.written(), &salt).expect("stretched");
     assert_eq!(bytes_of(&key).as_slice(), stretched);
     let pair = private_key(&cost, SECRET_TEXT);
-    assert_eq!(pair.public_key().key.as_slice(), public_key);
-    assert_eq!(pair.public_key().derivation_cost(), cost);
+    assert_eq!(pair.planted_public_key().key.as_slice(), public_key);
+    assert_eq!(pair.planted_public_key().derivation_cost(), cost);
 }
 
 /// AC2: the chain from the secret's text to the public key, against the known answer computed outside
@@ -112,18 +112,19 @@ fn the_secret_gives_the_same_key_pair_each_time() {
     drop(new);
     let first = private_key(&cost, &text);
     let again = private_key(&cost, &text.to_lowercase());
-    assert_eq!(first.public_key(), public_key);
+    assert!(first.matches(&public_key));
     assert_eq!(bytes_of(&first.key), bytes_of(&again.key));
 
     let other = private_key(&cost, SECRET_TEXT);
-    assert_ne!(other.public_key().key, public_key.key);
+    assert!(!other.matches(&public_key));
+    assert_ne!(other.planted_public_key().key, public_key.key);
     let dearer = CheckedCost::below_the_floor(Argon2idParams {
         passes: cost.params().passes + 1,
         ..cost.params()
     })
     .expect("cost");
     let at_another_cost = private_key(&dearer, &text);
-    assert_ne!(at_another_cost.public_key().key, public_key.key);
+    assert_ne!(at_another_cost.planted_public_key().key, public_key.key);
 }
 
 /// The private key and the stretched secret are wiped before the public key is returned.

@@ -39,6 +39,11 @@ pub fn backup_private_key_from_file(
     BackupPrivateKey::from_key(key_from_file(file, offset)?, cost).map_err(io::Error::other)
 }
 
+/// The public key of `private_key`, which the product never takes from a private key.
+pub fn planted_backup_public_key(private_key: &BackupPrivateKey) -> BackupPublicKey {
+    private_key.planted_public_key()
+}
+
 /// The seal of the instance key by `sealer`, with the id `id` and the ephemeral seed in `file` at
 /// `offset`.
 pub fn seal_instance_key_with(

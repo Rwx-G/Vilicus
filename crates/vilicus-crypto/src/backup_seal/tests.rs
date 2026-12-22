@@ -99,7 +99,10 @@ fn open_as(
 fn every_item_opens_as_it_was_sealed() {
     let private_key = private_key_of(1);
     let contents = [&[0x49; KEY_LEN][..], &[0x41; KEY_LEN], WRAPPER, NAME];
-    for (seal, content) in seals(&private_key.public_key(), RUN).iter().zip(contents) {
+    for (seal, content) in seals(&private_key.planted_public_key(), RUN)
+        .iter()
+        .zip(contents)
+    {
         let bytes = seal.to_bytes();
         assert!(!bytes.windows(content.len()).any(|found| found == content));
         let stored = BackupSeal::from_bytes(&bytes).expect("read");
@@ -107,7 +110,7 @@ fn every_item_opens_as_it_was_sealed() {
         assert_eq!(stored.run(), RUN);
         assert_eq!(
             stored.derivation_cost(),
-            private_key.public_key().derivation_cost()
+            private_key.planted_public_key().derivation_cost()
         );
         assert_eq!(
             open_as(&private_key, &stored, RUN, stored.item()).as_deref(),
@@ -120,7 +123,7 @@ fn every_item_opens_as_it_was_sealed() {
 #[test]
 fn a_restored_instance_key_derives_the_same_keys() {
     let private_key = private_key_of(1);
-    let [seal, ..] = seals(&private_key.public_key(), RUN);
+    let [seal, ..] = seals(&private_key.planted_public_key(), RUN);
     let opened = private_key.open_instance_key(&seal, RUN).expect("open");
     let derived = |key: &InstanceKey| bytes_of(&key.core_metadata_key().expect("derived"));
     assert_eq!(
@@ -134,7 +137,7 @@ fn a_restored_instance_key_derives_the_same_keys() {
 #[test]
 fn a_seal_opens_as_its_own_item_of_its_own_backup_only() {
     let private_key = private_key_of(1);
-    let seals = seals(&private_key.public_key(), RUN);
+    let seals = seals(&private_key.planted_public_key(), RUN);
     let mut items: Vec<BackupItem> = seals.iter().map(BackupSeal::item).collect();
     items.extend([
         BackupItem::InstanceKey { version: 4 },
@@ -182,7 +185,7 @@ fn a_seal_opens_as_its_own_item_of_its_own_backup_only() {
 /// AC5: another private key opens nothing, and the slot a refused key was opened into is wiped.
 #[test]
 fn another_private_key_opens_nothing() {
-    let seals = seals(&private_key_of(1).public_key(), RUN);
+    let seals = seals(&private_key_of(1).planted_public_key(), RUN);
     let other = private_key_of(2);
     for seal in &seals {
         assert_eq!(
@@ -202,7 +205,7 @@ fn another_private_key_opens_nothing() {
 #[test]
 fn a_seal_with_any_bit_flipped_is_refused() {
     let private_key = private_key_of(1);
-    for seal in seals(&private_key.public_key(), RUN) {
+    for seal in seals(&private_key.planted_public_key(), RUN) {
         let bytes = seal.to_bytes();
         for bit in 0..8 * bytes.len() {
             let mut edited = bytes.clone();
@@ -223,8 +226,8 @@ fn a_seal_with_any_bit_flipped_is_refused() {
 #[test]
 fn a_malformed_seal_is_refused() {
     let private_key = private_key_of(1);
-    let seals = seals(&private_key.public_key(), RUN);
-    let params = private_key.public_key().derivation_cost().params();
+    let seals = seals(&private_key.planted_public_key(), RUN);
+    let params = private_key.planted_public_key().derivation_cost().params();
     let item = |kind, number| WrapperError::UnknownBackupItem { kind, number };
     let encoded = seals[1].to_bytes();
     for (at, bytes, refusal) in [
@@ -279,7 +282,7 @@ fn a_key_of_another_length_is_refused() {
     let private_key = private_key_of(1);
     let instance = instance(0x49);
     let sealer = instance
-        .backup_sealer(&private_key.public_key(), RUN)
+        .backup_sealer(&private_key.planted_public_key(), RUN)
         .expect("sealer");
     let item = BackupItem::InstanceKey { version: 3 };
     let short = sealer
@@ -302,7 +305,7 @@ fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
 /// repeats; the commitment and the keystream do not, even for the same content.
 #[test]
 fn a_repeated_generator_in_another_backup_repeats_the_encapsulated_key_only() {
-    let to = private_key_of(1).public_key();
+    let to = private_key_of(1).planted_public_key();
     let made = [RUN, later()].map(|run| {
         let instance = instance(0x49);
         let sealer = instance.backup_sealer(&to, run).expect("sealer");
@@ -330,7 +333,7 @@ fn a_repeated_generator_in_another_backup_repeats_the_encapsulated_key_only() {
 /// gives the same seal.
 #[test]
 fn a_repeated_generator_and_header_never_seal_two_contents_under_one_key() {
-    let to = private_key_of(1).public_key();
+    let to = private_key_of(1).planted_public_key();
     let mut other_name = NAME.to_vec();
     other_name[0] ^= 1;
     let file_name = |content: &[u8]| {
@@ -380,7 +383,7 @@ fn a_repeated_generator_and_header_never_seal_two_contents_under_one_key() {
 /// backup, one content has another commitment.
 #[test]
 fn a_commitment_depends_on_the_key_and_the_backup() {
-    let to = private_key_of(1).public_key();
+    let to = private_key_of(1).planted_public_key();
     let commitment = |fill, run| {
         let instance = instance(fill);
         let sealer = instance.backup_sealer(&to, run).expect("sealer");
@@ -404,7 +407,7 @@ fn a_forged_seal_opens_as_an_unconfirmed_key() {
     let private_key = private_key_of(1);
     let forger = instance(0x66);
     let forged = forger
-        .backup_sealer(&private_key.public_key(), RUN)
+        .backup_sealer(&private_key.planted_public_key(), RUN)
         .and_then(|sealer| sealer.instance_key())
         .expect("seal");
     assert!(private_key.open_instance_key(&forged, RUN).is_ok());
@@ -413,7 +416,7 @@ fn a_forged_seal_opens_as_an_unconfirmed_key() {
 /// A sealer numbers the items it is given, and a refused one takes no number.
 #[test]
 fn a_sealer_numbers_its_items() {
-    let to = private_key_of(1).public_key();
+    let to = private_key_of(1).planted_public_key();
     let instance = instance(0x49);
     let mut sealer = instance.backup_sealer(&to, RUN).expect("sealer");
     let too_long = vec![0; usize::from(u16::MAX) + 1];
@@ -440,7 +443,7 @@ fn a_sealer_numbers_its_items() {
 /// A creation time before the epoch, which no seal's id can hold, is refused.
 #[test]
 fn a_creation_time_before_the_epoch_is_refused() {
-    let to = private_key_of(1).public_key();
+    let to = private_key_of(1).planted_public_key();
     let run = BackupRun {
         created_at: UtcMillis::from_millis(-1).expect("an instant"),
         ..RUN
@@ -468,7 +471,7 @@ fn the_seals_match_the_known_answer() {
     let cost = CheckedCost::new(Argon2idParams::PASSPHRASE_V1).expect("cost");
     let to = BackupPrivateKey::from_key(SymmetricKey::from_slot(slot), cost)
         .expect("key pair")
-        .public_key();
+        .planted_public_key();
     let run = BackupRun {
         created_at: UtcMillis::from_millis(1_793_577_600_000).expect("an instant"),
         ..RUN

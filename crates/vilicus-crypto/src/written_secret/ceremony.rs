@@ -15,8 +15,8 @@
 //!
 //! For the backup secret (D106), the public key a host backs up to comes from a
 //! [`ConfirmedBackupSecret`]
-//! ([`derive_new_backup_public_key`](crate::derive_new_backup_public_key)), and the private key of
-//! a restore from a [`BackupSecret`]
+//! ([`derive_new_backup_public_key`](crate::derive_new_backup_public_key)) and nothing else, and the
+//! private key of a restore, which gives no public key, from a [`BackupSecret`]
 //! ([`derive_backup_private_key`](crate::derive_backup_private_key)).
 //!
 //! **Where a secret leaves the crate.** It must reach the person once, so [`NewSecret::show`] lends

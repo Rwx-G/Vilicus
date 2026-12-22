@@ -154,7 +154,8 @@ impl Sealed {
         let cost = CheckedCost::new(COST).expect("the version 1 cost");
         let private_key =
             testing::backup_private_key_from_file(&file, 32, cost).expect("private key");
-        let (to, run, id) = (private_key.public_key(), self.run, self.id);
+        let to = testing::planted_backup_public_key(&private_key);
+        let (run, id) = (self.run, self.id);
         let made = if self.item == BackupItem::AuditKey {
             let audit = testing::audit_key_from_file(&file, 0).expect("audit key");
             testing::seal_audit_key_with(&audit, &to, run, id, &file, 64)

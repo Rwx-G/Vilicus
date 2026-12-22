@@ -117,7 +117,8 @@ pub fn write_files(m: &Material, path: &Path) -> io::Result<()> {
     let private_path = path.with_file_name("backup-private-key.bin");
     fs::write(&private_path, chain(m)?.private_key)?;
     let private_file = File::open(&private_path)?;
-    let to = testing::backup_private_key_from_file(&private_file, 0, stated_cost())?.public_key();
+    let private_key = testing::backup_private_key_from_file(&private_file, 0, stated_cost())?;
+    let to = testing::planted_backup_public_key(&private_key);
     fs::remove_file(&private_path)?;
     fs::write(public_key_path(path), to.to_bytes())?;
     let file = File::open(path)?;
@@ -261,7 +262,7 @@ pub fn restore_path_subject(file: &File, material_path: &Path, core: bool) -> Re
         let private_key = measured("backup-private-key", || {
             derive_backup_private_key(permit, &cost, &secret)
         })?;
-        if private_key.public_key() != public_key {
+        if !private_key.matches(&public_key) {
             return Err("the typed secret gives another key pair".into());
         }
         let seal = BackupSeal::from_bytes(&stored)?;

@@ -123,11 +123,25 @@ impl BackupPublicKey {
 /// The backup private key, which opens the seals of a backup, during a restore or a content check
 /// only. In a slot of the locked pool, wiped when it is dropped. Not `Clone`, `Debug` or `Display`,
 /// without an encoding, and not a [`SymmetricKey`] or any other [`Key`](crate::Key), so nothing
-/// that wraps or stores a key takes it.
+/// that wraps or stores a key takes it. In each pair the first block compiles and the second, which
+/// differs by the refused type or call alone, does not.
+///
+/// ```
+/// fn store(key: &vilicus_crypto::BackupPublicKey) -> Vec<u8> {
+///     key.to_bytes().to_vec()
+/// }
+/// ```
 ///
 /// ```compile_fail,E0599
 /// fn store(key: &vilicus_crypto::BackupPrivateKey) -> Vec<u8> {
-///     key.to_bytes()
+///     key.to_bytes().to_vec()
+/// }
+/// ```
+///
+/// ```
+/// fn is_a_key(_: &impl vilicus_crypto::Key) {}
+/// fn store(key: &vilicus_crypto::InstanceKey) {
+///     is_a_key(key);
 /// }
 /// ```
 ///
@@ -137,14 +151,41 @@ impl BackupPublicKey {
 ///     is_a_key(key);
 /// }
 /// ```
+///
+/// It does not give its public key either, only whether it is that of a stored one: the public key a
+/// host stores comes from a [`ConfirmedBackupSecret`], never from a secret typed back, which a person
+/// may have chosen.
+///
+/// ```
+/// use vilicus_crypto::{BackupPrivateKey, BackupPublicKey};
+///
+/// fn compare(key: &BackupPrivateKey, stored: &BackupPublicKey) -> bool {
+///     key.matches(stored)
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use vilicus_crypto::{BackupPrivateKey, BackupPublicKey};
+///
+/// fn compare(key: &BackupPrivateKey, stored: &BackupPublicKey) -> bool {
+///     key.public_key() == *stored
+/// }
+/// ```
 pub struct BackupPrivateKey {
     pub(crate) key: SymmetricKey,
     public_key: BackupPublicKey,
 }
 
 impl BackupPrivateKey {
-    /// The public key of this private key, to compare with the one a host seals its backups to.
-    pub fn public_key(&self) -> BackupPublicKey {
+    /// Whether `public_key` is this private key's, at the cost it was derived with: whether a host
+    /// that stores it makes backups this key opens.
+    pub fn matches(&self, public_key: &BackupPublicKey) -> bool {
+        self.public_key == *public_key
+    }
+
+    /// The public key, for the tests, the harness and the oracles, which seal to a key they planted.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn planted_public_key(&self) -> BackupPublicKey {
         self.public_key
     }
 
@@ -194,7 +235,18 @@ fn derive_key_pair(
 /// of `cost`, which it spends, on locked working memory, and on a thread of the blocking pool
 /// ([`derive_passphrase_kek`](crate::derive_passphrase_kek)).
 ///
-/// A secret typed back is not a new one:
+/// A secret typed back is not a new one. The first block compiles and the second, which differs by
+/// the type of the secret alone, does not:
+///
+/// ```
+/// use vilicus_crypto::{
+///     CheckedCost, ConfirmedBackupSecret, DerivationPermit, derive_new_backup_public_key,
+/// };
+///
+/// fn first(permit: DerivationPermit<'_>, cost: &CheckedCost, new: &ConfirmedBackupSecret) {
+///     let _key = derive_new_backup_public_key(permit, cost, new);
+/// }
+/// ```
 ///
 /// ```compile_fail,E0308
 /// use vilicus_crypto::{BackupSecret, CheckedCost, DerivationPermit, derive_new_backup_public_key};

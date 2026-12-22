@@ -17,7 +17,8 @@
 //! partition's files up once its keys are derived: re-key, migration, then outbox delivery
 //! (FR-11). [`keys`] derives each module file's key from its partition root at the file's key
 //! epoch, lends its key text to the storage layer for each connection, and authenticates
-//! `wrappers.db` as a whole (AD-4, AD-5); [`unlock`] opens a member's DEK with their passphrase,
+//! `wrappers.db` as a whole (AD-4, AD-5); [`member_keys`] creates the household key and hands it to
+//! each member the Core authenticated, who confirms it before it is used (AD-36, D121); [`unlock`] opens a member's DEK with their passphrase,
 //! after their first factor and through the Argon2id limiter (FR-11, AD-9, D128); [`strength`]
 //! refuses a weak one when it is chosen (FR-7, FR-110); [`recovery`] writes and opens the wrapper of
 //! their recovery secret (FR-14, D6).
@@ -35,6 +36,7 @@ pub mod boundary;
 pub mod bus;
 pub mod handlers;
 pub mod keys;
+pub mod member_keys;
 pub mod record;
 pub mod recovery;
 pub mod registry;

@@ -31,7 +31,7 @@ use crate::hierarchy::{HouseholdKey, Key, MemberDek};
 use crate::household_wrap::{AuthenticatedRecipient, MemberPrivateKey, PublicKeyWrapper};
 use crate::hpke_profile::{self, FixedSeed, TryCryptoRng, TryRng};
 use crate::key::{KEY_LEN, SymmetricKey};
-use crate::member_auth::{EnrollmentToken, PreparedEnrollment};
+use crate::member_auth::{EnrollmentToken, MemberPublicKeys, PermanentMac, PreparedEnrollment};
 use crate::written_secret::NewRecoverySecret;
 
 /// A key read from `file` at `offset` straight into a slot, so that no other copy of it exists in
@@ -93,6 +93,21 @@ pub fn prepare_enrollment_with(
     created_at: UtcMillis,
 ) -> Result<PreparedEnrollment, CryptoError> {
     household_key.prepare_enrollment_with(token, member, created_at)
+}
+
+/// What whoever holds `household_key` can write for `public_keys` without being the household: the
+/// permanent MAC under that key, and the key wrapped next to it. A test hands it a key an attacker
+/// chose (D121).
+pub fn wrapped_by_the_holder_of(
+    household_key: &HouseholdKey,
+    public_keys: &MemberPublicKeys,
+    created_at: UtcMillis,
+) -> Result<(PermanentMac, PublicKeyWrapper), CryptoError> {
+    let permanent_mac = household_key.permanent_mac(public_keys)?;
+    let wrapper = household_key
+        .authenticate(public_keys, &permanent_mac)?
+        .wrap_household_key(created_at)?;
+    Ok((permanent_mac, wrapper))
 }
 
 /// The household key wrap to `recipient` with the wrapper id `id` and the ephemeral seed `seed`,

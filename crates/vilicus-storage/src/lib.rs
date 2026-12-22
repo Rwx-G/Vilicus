@@ -71,7 +71,8 @@ pub use schema::{
     ColumnInfo, ForeignKey, IndexColumn, IndexInfo, Schema, SchemaObject, TableInfo, TableKind,
 };
 pub use wrappers::{
-    DekWrapperRow, KekKind, PublicKeyKind, PublicKeyRow, RECORD_TABLES, RecordTable, SCHEMA_TABLE,
+    DekWrapperRow, HouseholdAccess, HouseholdAccessRow, KekKind, OwnHouseholdRecords,
+    PrivateKeyRow, PublicKeyKind, PublicKeyRow, RECORD_TABLES, RecordTable, SCHEMA_TABLE,
     WRAPPERS_FILE_NAME, WRAPPERS_SCHEMA_VERSION, WrapperChange, WrapperSet, WrapperSnapshot,
     WrapperStore, WrapperWrite, create_wrappers, open_wrappers,
 };

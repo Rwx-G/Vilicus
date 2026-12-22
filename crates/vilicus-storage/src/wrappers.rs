@@ -1,6 +1,7 @@
 //! `wrappers.db` (`doc/architecture.md` section 5.2, `doc/key-management.md` section 2, D4): every
-//! member DEK wrapper, one per KEK, and every member public key, each value starting with its
-//! format version and algorithm identifier, in a file of its own beside `core.db`. Every value it
+//! member DEK wrapper, one per KEK, every member public key and wrapped private key, and each
+//! member's access to the household key ([`HouseholdAccess`]), each value starting with its format
+//! version and algorithm identifier, in a file of its own beside `core.db`. Every value it
 //! holds is ciphertext under a member secret or a public key, so it is not encrypted, and no key
 //! of the instance is needed to read it: losing `core.db` or the instance key never loses the
 //! wrappers a member unlocks with.
@@ -34,6 +35,10 @@ use crate::error::{Error, Result};
 use crate::file;
 use crate::handle::{self, RoleKind, Settings, Setup};
 
+mod household_access;
+
+pub use household_access::{HouseholdAccess, HouseholdAccessRow, OwnHouseholdRecords};
+
 /// The file name of `wrappers.db` in the data directory.
 pub const WRAPPERS_FILE_NAME: &str = "wrappers.db";
 
@@ -64,6 +69,24 @@ const SCHEMA: &str = "
         public_key BLOB NOT NULL CHECK (length(public_key) >= 4),
         PRIMARY KEY (member_id, key_kind)
     ) STRICT, WITHOUT ROWID;
+    CREATE TABLE member_private_keys (
+        member_id BLOB NOT NULL CHECK (length(member_id) = 16),
+        key_kind INTEGER NOT NULL CHECK (key_kind IN (1, 2)),
+        wrapper BLOB NOT NULL,
+        PRIMARY KEY (member_id, key_kind)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE member_household_access (
+        member_id BLOB PRIMARY KEY NOT NULL CHECK (length(member_id) = 16),
+        stage INTEGER NOT NULL CHECK (stage IN (1, 2, 3, 4)),
+        token_check BLOB CHECK ((token_check IS NOT NULL) = (stage = 1)),
+        enrollment_key BLOB CHECK ((enrollment_key IS NOT NULL) = (stage IN (1, 2))),
+        enrollment_tag BLOB CHECK ((enrollment_tag IS NOT NULL) = (stage = 2)),
+        confirmation_key BLOB CHECK ((confirmation_key IS NOT NULL) = (stage IN (2, 3))),
+        confirmation_tag BLOB CHECK ((confirmation_tag IS NOT NULL) = (stage = 3)),
+        permanent_mac BLOB CHECK ((permanent_mac IS NOT NULL) = (stage IN (3, 4))),
+        household_key BLOB CHECK ((household_key IS NOT NULL) = (stage IN (3, 4))),
+        commitment BLOB CHECK ((commitment IS NOT NULL) = (stage = 4))
+    ) STRICT, WITHOUT ROWID;
     CREATE TABLE wrapper_set (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         counter INTEGER NOT NULL CHECK (counter >= 0),
@@ -87,7 +110,7 @@ pub struct RecordTable {
 /// The tables whose rows make the authenticated record set, in the order they are read; every
 /// other table of the file is `wrapper_set`, which holds the counter and the MAC of the set
 /// (`every_table_is_a_record_table_or_the_set_state` holds the schema to this, columns included).
-pub const RECORD_TABLES: [RecordTable; 3] = [
+pub const RECORD_TABLES: [RecordTable; 5] = [
     RecordTable {
         name: "_meta",
         columns: &["key", "value"],
@@ -102,6 +125,27 @@ pub const RECORD_TABLES: [RecordTable; 3] = [
         name: "member_public_keys",
         columns: &["member_id", "key_kind", "generation", "public_key"],
         order_by: "member_id, key_kind",
+    },
+    RecordTable {
+        name: "member_private_keys",
+        columns: &["member_id", "key_kind", "wrapper"],
+        order_by: "member_id, key_kind",
+    },
+    RecordTable {
+        name: "member_household_access",
+        columns: &[
+            "member_id",
+            "stage",
+            "token_check",
+            "enrollment_key",
+            "enrollment_tag",
+            "confirmation_key",
+            "confirmation_tag",
+            "permanent_mac",
+            "household_key",
+            "commitment",
+        ],
+        order_by: "member_id",
     },
 ];
 
@@ -142,7 +186,7 @@ impl KekKind {
     }
 }
 
-/// The kind of a member public key (`doc/key-management.md` section 2).
+/// The kind of a member key pair (`doc/key-management.md` section 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PublicKeyKind {
     /// The member key pair, to which the household key is wrapped.
@@ -199,6 +243,18 @@ pub struct PublicKeyRow {
     pub public_key: Vec<u8>,
 }
 
+/// One member private key, wrapped under a key derived from the member's DEK, as `vilicus-crypto`
+/// encodes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivateKeyRow {
+    /// The member it belongs to.
+    pub member: Id,
+    /// Its kind, its public key's.
+    pub kind: PublicKeyKind,
+    /// The stored wrapper.
+    pub wrapper: Vec<u8>,
+}
+
 /// One change of a write to the record set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WrapperChange {
@@ -223,14 +279,51 @@ pub enum WrapperChange {
         /// The KEK of the wrapper removed.
         kek: KekKind,
     },
-    /// Writes a public key, replacing the member's key of the same kind.
-    PutPublicKey(PublicKeyRow),
+    /// Writes a public key where the member must still have none of the same kind: a stored public key
+    /// is never replaced, since what authenticates it covers it as it was enrolled.
+    InsertPublicKey(PublicKeyRow),
     /// Removes the member's public key of `kind`, which must exist.
     RemovePublicKey {
         /// The member.
         member: Id,
         /// The kind of the key removed.
         kind: PublicKeyKind,
+    },
+    /// Writes a wrapped private key where the member must still have none of the same kind.
+    InsertPrivateKey(PrivateKeyRow),
+    /// Writes a wrapped private key in place of the one whose bytes are `replaces`, which must still
+    /// be the member's of the same kind.
+    ReplacePrivateKey {
+        /// The new wrapper.
+        row: PrivateKeyRow,
+        /// The stored bytes of the wrapper it replaces.
+        replaces: Vec<u8>,
+    },
+    /// Removes the member's wrapped private key of `kind`, which must exist.
+    RemovePrivateKey {
+        /// The member.
+        member: Id,
+        /// The kind of the key removed.
+        kind: PublicKeyKind,
+    },
+    /// Starts a member's household access, who must have none.
+    InsertHouseholdAccess(HouseholdAccessRow),
+    /// Moves a member's household access from `from`, every value of which must still be stored, to
+    /// `to`: a step prepared from an earlier read never undoes another.
+    ReplaceHouseholdAccess {
+        /// The member.
+        member: Id,
+        /// The access as it was read.
+        from: HouseholdAccess,
+        /// The access it becomes.
+        to: HouseholdAccess,
+    },
+    /// Removes a member's household access, every value of which must still be `from`'s.
+    RemoveHouseholdAccess {
+        /// The member.
+        member: Id,
+        /// The access as it was read.
+        from: HouseholdAccess,
     },
 }
 
@@ -247,7 +340,7 @@ pub struct WrapperSet {
     /// [`RECORD_TABLES`] names them, each preceded by a type tag and, for a blob or a text, its
     /// length.
     pub records: Vec<Vec<u8>>,
-    /// Whether the set holds a DEK wrapper or a public key: a fresh file holds neither.
+    /// Whether the set holds a record of a member: a fresh file holds none.
     pub holds_member_records: bool,
 }
 
@@ -268,6 +361,10 @@ pub struct WrapperSnapshot {
     pub dek_wrappers: Vec<DekWrapperRow>,
     /// Every member public key, by member then kind.
     pub public_keys: Vec<PublicKeyRow>,
+    /// Every wrapped member private key, by member then kind.
+    pub private_keys: Vec<PrivateKeyRow>,
+    /// The household access of every member who has one, by member.
+    pub household_access: Vec<HouseholdAccessRow>,
 }
 
 /// The outcome of a committed write: the new counter, which the caller copies into `core.db`, and
@@ -477,16 +574,19 @@ fn read_set(connection: &Connection) -> Result<WrapperSet> {
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let member_records: i64 = connection.query_row(
-        "SELECT (SELECT count(*) FROM member_dek_wrappers) + (SELECT count(*) FROM member_public_keys)",
-        [],
-        |row| row.get(0),
-    )?;
+    let mut holds_member_records = false;
+    for table in RECORD_TABLES.iter().filter(|table| table.name != "_meta") {
+        holds_member_records |= connection.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM {})", table.name),
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+    }
     Ok(WrapperSet {
         counter: u64::try_from(counter).map_err(|_| Error::MalformedWrapperRow)?,
         mac,
         records: read_records(connection)?,
-        holds_member_records: member_records > 0,
+        holds_member_records,
     })
 }
 
@@ -549,6 +649,38 @@ fn read_public_keys(connection: &Connection) -> Result<Vec<PublicKeyRow>> {
     .collect()
 }
 
+fn read_private_keys(connection: &Connection) -> Result<Vec<PrivateKeyRow>> {
+    let mut statement = connection.prepare(
+        "SELECT member_id, key_kind, wrapper FROM member_private_keys ORDER BY member_id, key_kind",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, Vec<u8>>(2)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (member, kind, wrapper) = row?;
+        Ok(PrivateKeyRow {
+            member: member_of(member)?,
+            kind: PublicKeyKind::from_id(kind)?,
+            wrapper,
+        })
+    })
+    .collect()
+}
+
+/// `changed`, or [`Error::WrapperSuperseded`] when a conditional write found another state than the one
+/// it was prepared from.
+fn unless_superseded(changed: usize) -> Result<usize> {
+    if changed == 0 {
+        Err(Error::WrapperSuperseded)
+    } else {
+        Ok(changed)
+    }
+}
+
 fn apply(connection: &Connection, change: &WrapperChange) -> Result<()> {
     let changed = match change {
         WrapperChange::PutDekWrapper(row) => connection.execute(
@@ -561,8 +693,7 @@ fn apply(connection: &Connection, change: &WrapperChange) -> Result<()> {
                 row.wrapper
             ],
         )?,
-        WrapperChange::InsertDekWrapper(row) => {
-            let inserted = connection.execute(
+        WrapperChange::InsertDekWrapper(row) => unless_superseded(connection.execute(
                 "INSERT INTO member_dek_wrappers (member_id, kek_kind, dek_version, wrapper) \
                  VALUES (?1, ?2, ?3, ?4) ON CONFLICT (member_id, kek_kind) DO NOTHING",
                 rusqlite::params![
@@ -571,14 +702,8 @@ fn apply(connection: &Connection, change: &WrapperChange) -> Result<()> {
                     row.dek_version,
                     row.wrapper
                 ],
-            )?;
-            if inserted == 0 {
-                return Err(Error::WrapperSuperseded);
-            }
-            inserted
-        }
-        WrapperChange::ReplaceDekWrapper { row, replaces } => {
-            let replaced = connection.execute(
+            )?)?,
+        WrapperChange::ReplaceDekWrapper { row, replaces } => unless_superseded(connection.execute(
                 "UPDATE member_dek_wrappers SET dek_version = ?3, wrapper = ?4 \
                  WHERE member_id = ?1 AND kek_kind = ?2 AND wrapper = ?5",
                 rusqlite::params![
@@ -588,30 +713,52 @@ fn apply(connection: &Connection, change: &WrapperChange) -> Result<()> {
                     row.wrapper,
                     replaces
                 ],
-            )?;
-            if replaced == 0 {
-                return Err(Error::WrapperSuperseded);
-            }
-            replaced
-        }
+            )?)?,
         WrapperChange::RemoveDekWrapper { member, kek } => connection.execute(
             "DELETE FROM member_dek_wrappers WHERE member_id = ?1 AND kek_kind = ?2",
             rusqlite::params![member.to_bytes(), kek.id()],
         )?,
-        WrapperChange::PutPublicKey(row) => connection.execute(
-            "INSERT OR REPLACE INTO member_public_keys (member_id, key_kind, generation, public_key) \
-             VALUES (?1, ?2, ?3, ?4)",
+        WrapperChange::InsertPublicKey(row) => unless_superseded(connection.execute(
+            "INSERT INTO member_public_keys (member_id, key_kind, generation, public_key) \
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (member_id, key_kind) DO NOTHING",
             rusqlite::params![
                 row.member.to_bytes(),
                 row.kind.id(),
                 row.generation,
                 row.public_key
             ],
-        )?,
+        )?)?,
         WrapperChange::RemovePublicKey { member, kind } => connection.execute(
             "DELETE FROM member_public_keys WHERE member_id = ?1 AND key_kind = ?2",
             rusqlite::params![member.to_bytes(), kind.id()],
         )?,
+        WrapperChange::InsertPrivateKey(row) => unless_superseded(connection.execute(
+            "INSERT INTO member_private_keys (member_id, key_kind, wrapper) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (member_id, key_kind) DO NOTHING",
+            rusqlite::params![row.member.to_bytes(), row.kind.id(), row.wrapper],
+        )?)?,
+        WrapperChange::ReplacePrivateKey { row, replaces } => {
+            unless_superseded(connection.execute(
+                "UPDATE member_private_keys SET wrapper = ?3 \
+                 WHERE member_id = ?1 AND key_kind = ?2 AND wrapper = ?4",
+                rusqlite::params![row.member.to_bytes(), row.kind.id(), row.wrapper, replaces],
+            )?)?
+        }
+        WrapperChange::RemovePrivateKey { member, kind } => connection.execute(
+            "DELETE FROM member_private_keys WHERE member_id = ?1 AND key_kind = ?2",
+            rusqlite::params![member.to_bytes(), kind.id()],
+        )?,
+        WrapperChange::InsertHouseholdAccess(row) => unless_superseded(household_access::insert(
+            connection,
+            row.member,
+            &row.access,
+        )?)?,
+        WrapperChange::ReplaceHouseholdAccess { member, from, to } => {
+            unless_superseded(household_access::replace(connection, *member, from, to)?)?
+        }
+        WrapperChange::RemoveHouseholdAccess { member, from } => {
+            unless_superseded(household_access::remove(connection, *member, from)?)?
+        }
     };
     if changed == 0 {
         return Err(Error::WrapperRecordMissing);
@@ -640,6 +787,8 @@ impl WrapperStore {
                 set: read_set(&self.connection)?,
                 dek_wrappers: read_dek_wrappers(&self.connection)?,
                 public_keys: read_public_keys(&self.connection)?,
+                private_keys: read_private_keys(&self.connection)?,
+                household_access: household_access::read_all(&self.connection)?,
             });
             Ok(())
         })?;
@@ -647,9 +796,10 @@ impl WrapperStore {
     }
 
     /// The member's own DEK wrapper under `kek`, if there is one, read before the set is checked:
-    /// the one read the unlock path makes before it holds the household key, which it reaches
-    /// only through this wrapper (`doc/key-management.md` section 4). Every other read goes
-    /// through [`snapshot`](Self::snapshot), once the caller can check the set.
+    /// with [`own_household_records`](Self::own_household_records), what the unlock path reads before
+    /// it holds the household key, which it reaches only through these rows
+    /// (`doc/key-management.md` section 4). Every other read goes through
+    /// [`snapshot`](Self::snapshot), once the caller can check the set.
     pub fn own_dek_wrapper(&self, member: Id, kek: KekKind) -> Result<Option<DekWrapperRow>> {
         let row: Option<(i64, Vec<u8>)> = self
             .connection
@@ -671,12 +821,25 @@ impl WrapperStore {
         .transpose()
     }
 
+    /// The member's own household access and wrapped private keys, read in one transaction, after the
+    /// schema is checked again, and before the set is: the member's DEK opens them, and the household
+    /// key they give is what checks the set.
+    pub fn own_household_records(&self, member: Id) -> Result<OwnHouseholdRecords> {
+        let mut records = None;
+        handle::in_transaction(&self.connection, || {
+            check_schema(&self.connection)?;
+            records = Some(household_access::read_own(&self.connection, member)?);
+            Ok(())
+        })?;
+        records.ok_or(Error::MalformedWrapperRow)
+    }
+
     /// Applies `changes` to the record set in one `BEGIN IMMEDIATE` transaction: the schema is
     /// checked again under the write lock, so no trigger or view can run inside the write;
     /// `check` is given the set as it is, before any change, and refuses to go on with its error;
     /// the changes are applied in order ([`Error::WrapperRecordMissing`] for a removal of a
-    /// record that is not there, [`Error::WrapperSuperseded`] for a replacement of a wrapper that
-    /// is no longer the stored one); the counter is raised by one; `seal` is given the new counter
+    /// record that is not there, [`Error::WrapperSuperseded`] for a conditional change of a state
+    /// that is no longer the stored one); the counter is raised by one; `seal` is given the new counter
     /// and the new set's records, and returns the MAC stored with them. Any failure before the
     /// commit rolls the whole write back. Once committed, the WAL is checkpointed empty, so a
     /// removed wrapper does not stay in it (D132); a checkpoint that fails does not undo the

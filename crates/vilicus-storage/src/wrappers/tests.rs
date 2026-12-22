@@ -109,7 +109,7 @@ fn wrappers_db_needs_no_key_and_holds_wrappers_and_public_keys() {
     let changes = [
         WrapperChange::PutDekWrapper(wrapper_row(1, KekKind::Passphrase)),
         WrapperChange::PutDekWrapper(wrapper_row(1, KekKind::Recovery)),
-        WrapperChange::PutPublicKey(public_key(1)),
+        WrapperChange::InsertPublicKey(public_key(1)),
     ];
     store
         .write(&changes, accept, |counter, records| {
@@ -214,7 +214,7 @@ fn a_refused_write_changes_nothing() {
     let mut store = create_wrappers(&dir).expect("create");
     store
         .write(
-            &[WrapperChange::PutPublicKey(public_key(1))],
+            &[WrapperChange::InsertPublicKey(public_key(1))],
             accept,
             |c, r| Ok(seal_of(c, r)),
         )
@@ -548,4 +548,281 @@ fn a_first_wrapper_is_refused_once_there_is_one() {
     assert_eq!(snapshot.set.counter, 3, "the refused writes raised nothing");
     assert_eq!(snapshot.dek_wrappers.len(), 3);
     assert!(snapshot.dek_wrappers.contains(&first));
+}
+
+/// Each stage of [`HouseholdAccess`], every value `tag`.
+fn stages(tag: u8) -> [HouseholdAccess; 4] {
+    let value = |name: u8| vec![0x00, 0x01, name, tag];
+    [
+        HouseholdAccess::AwaitingEnrollment {
+            token_check: value(1),
+            enrollment_key: value(2),
+        },
+        HouseholdAccess::AwaitingHouseholdKey {
+            enrollment_key: value(2),
+            enrollment_tag: value(3),
+            confirmation_key: value(4),
+        },
+        HouseholdAccess::AwaitingFirstReceipt {
+            permanent_mac: value(6),
+            household_key: value(7),
+            confirmation_key: value(4),
+            confirmation_tag: value(5),
+        },
+        HouseholdAccess::Active {
+            permanent_mac: value(6),
+            household_key: value(7),
+            commitment: value(8),
+        },
+    ]
+}
+
+fn private_key(last: u8, kind: PublicKeyKind, tag: u8) -> PrivateKeyRow {
+    PrivateKeyRow {
+        member: member(last),
+        kind,
+        wrapper: vec![0x00, 0x01, last, tag],
+    }
+}
+
+fn sealed(store: &mut WrapperStore, changes: &[WrapperChange]) -> Result<WrapperWrite> {
+    store.write(changes, accept, |c, r| Ok(seal_of(c, r)))
+}
+
+/// Story 4.7: a member's access is read back as it was written at every stage, by the member's own
+/// read and by the snapshot, beside another member's; the private keys come with it.
+#[test]
+fn a_members_own_records_are_theirs_at_every_stage() {
+    let dir = scratch_dir("story47-access-stages");
+    let mut store = create_wrappers(&dir).expect("create");
+    let [first, ..] = stages(0xaa);
+    let other = HouseholdAccessRow {
+        member: member(2),
+        access: stages(0xbb)[3].clone(),
+    };
+    sealed(
+        &mut store,
+        &[
+            WrapperChange::InsertHouseholdAccess(HouseholdAccessRow {
+                member: member(1),
+                access: first.clone(),
+            }),
+            WrapperChange::InsertHouseholdAccess(other.clone()),
+            WrapperChange::InsertPrivateKey(private_key(1, PublicKeyKind::Member, 1)),
+            WrapperChange::InsertPrivateKey(private_key(1, PublicKeyKind::Inbox, 2)),
+            WrapperChange::InsertPrivateKey(private_key(2, PublicKeyKind::Member, 3)),
+        ],
+    )
+    .expect("the first rows");
+    let mut from = first;
+    for to in stages(0xaa) {
+        if to != from {
+            let step = [WrapperChange::ReplaceHouseholdAccess {
+                member: member(1),
+                from,
+                to: to.clone(),
+            }];
+            sealed(&mut store, &step).expect("the next stage");
+        }
+        let own = store.own_household_records(member(1)).expect("own rows");
+        assert_eq!(own.access.as_ref(), Some(&to));
+        assert_eq!(
+            own.private_keys,
+            [
+                private_key(1, PublicKeyKind::Member, 1),
+                private_key(1, PublicKeyKind::Inbox, 2)
+            ]
+        );
+        assert_eq!(
+            store.snapshot().expect("snapshot").household_access,
+            [
+                HouseholdAccessRow {
+                    member: member(1),
+                    access: to.clone()
+                },
+                other.clone()
+            ]
+        );
+        from = to;
+    }
+    assert_eq!(
+        store.own_household_records(member(3)).expect("no rows"),
+        OwnHouseholdRecords {
+            access: None,
+            private_keys: vec![]
+        }
+    );
+}
+
+/// Story 4.7: a step or a removal of a member's access applies over the exact row it was prepared
+/// from: another stage, any other value, or no row is [`Error::WrapperSuperseded`], and nothing
+/// changes.
+#[test]
+fn a_step_of_an_access_applies_over_the_row_it_was_prepared_from_only() {
+    let dir = scratch_dir("story47-access-conditional");
+    let mut store = create_wrappers(&dir).expect("create");
+    let insert = |access: &HouseholdAccess| {
+        [WrapperChange::InsertHouseholdAccess(HouseholdAccessRow {
+            member: member(1),
+            access: access.clone(),
+        })]
+    };
+    let step = |from: &HouseholdAccess, to: &HouseholdAccess| {
+        [WrapperChange::ReplaceHouseholdAccess {
+            member: member(1),
+            from: from.clone(),
+            to: to.clone(),
+        }]
+    };
+    let removal = |from: &HouseholdAccess| {
+        [WrapperChange::RemoveHouseholdAccess {
+            member: member(1),
+            from: from.clone(),
+        }]
+    };
+    let superseded = |store: &mut WrapperStore, changes: &[WrapperChange]| {
+        let before = store.snapshot().expect("snapshot");
+        assert!(matches!(
+            sealed(store, changes),
+            Err(Error::WrapperSuperseded)
+        ));
+        assert_eq!(store.snapshot().expect("snapshot"), before);
+    };
+    let all = stages(0xaa);
+    superseded(&mut store, &step(&all[0], &all[1]));
+    superseded(&mut store, &removal(&all[0]));
+    for stored in &all {
+        sealed(&mut store, &insert(stored)).expect("the first row");
+        superseded(&mut store, &insert(stored));
+        for other in all.iter().filter(|other| *other != stored) {
+            superseded(&mut store, &step(other, stored));
+            superseded(&mut store, &removal(other));
+        }
+        let columns = stored.columns();
+        for index in (0..columns.len()).filter(|index| columns[*index].is_some()) {
+            let mut edited = columns.map(|value| value.map(<[u8]>::to_vec));
+            edited[index] = Some(vec![0xee]);
+            let edited = HouseholdAccess::from_columns(stored.stage(), edited).expect("a stage");
+            superseded(&mut store, &step(&edited, stored));
+            superseded(&mut store, &removal(&edited));
+        }
+        sealed(&mut store, &removal(stored)).expect("the stored row");
+    }
+}
+
+/// Story 4.7: of every combination of present values, the schema takes for each stage the one its type
+/// holds, and the reader refuses every other, so no row is of two stages.
+#[test]
+fn a_stage_holds_its_own_values_and_no_other() {
+    let connection = Connection::open_in_memory().expect("memory");
+    connection.execute_batch(SCHEMA).expect("schema");
+    let names = RECORD_TABLES
+        .iter()
+        .find(|table| table.name == "member_household_access")
+        .expect("the table")
+        .columns;
+    let all = stages(0xaa);
+    let width = all[0].columns().len();
+    for stage in 1..=4_i64 {
+        for present in 0..1_u32 << width {
+            let columns: [Option<Vec<u8>>; 8] =
+                std::array::from_fn(|index| (present >> index & 1 == 1).then(|| vec![0x01]));
+            let mut values = vec![
+                rusqlite::types::Value::Blob(member(1).to_bytes().to_vec()),
+                rusqlite::types::Value::Integer(stage),
+            ];
+            values.extend(columns.clone().map(rusqlite::types::Value::from));
+            let marks = vec!["?"; names.len()].join(", ");
+            let inserted = connection.execute(
+                &format!(
+                    "INSERT OR ROLLBACK INTO member_household_access ({}) VALUES ({marks})",
+                    names.join(", ")
+                ),
+                rusqlite::params_from_iter(values),
+            );
+            let expected = all.iter().any(|access| {
+                access.stage() == stage
+                    && access.columns().map(|v| v.is_some()) == columns.clone().map(|v| v.is_some())
+            });
+            assert_eq!(inserted.is_ok(), expected, "stage {stage}, {present:#b}");
+            assert_eq!(
+                HouseholdAccess::from_columns(stage, columns).is_ok(),
+                expected,
+                "stage {stage}, {present:#b}"
+            );
+            connection
+                .execute("DELETE FROM member_household_access", [])
+                .expect("clear");
+        }
+    }
+}
+
+/// Story 4.7: a public key is written once, and a wrapped private key once or over the wrapper it
+/// names.
+#[test]
+fn a_member_key_is_never_replaced_unseen() {
+    let dir = scratch_dir("story47-keys-conditional");
+    let mut store = create_wrappers(&dir).expect("create");
+    let first = private_key(1, PublicKeyKind::Member, 1);
+    let second = private_key(1, PublicKeyKind::Member, 2);
+    let replace = [WrapperChange::ReplacePrivateKey {
+        row: second.clone(),
+        replaces: first.wrapper.clone(),
+    }];
+    let superseded = |outcome| matches!(outcome, Err(Error::WrapperSuperseded));
+    assert!(superseded(sealed(&mut store, &replace)));
+    let changes = [
+        WrapperChange::InsertPublicKey(public_key(1)),
+        WrapperChange::InsertPrivateKey(first.clone()),
+    ];
+    sealed(&mut store, &changes).expect("the first keys");
+    let substituted = PublicKeyRow {
+        public_key: vec![0x00, 0x01, 0x00, 0x20, 0x66],
+        ..public_key(1)
+    };
+    assert!(superseded(sealed(
+        &mut store,
+        &[WrapperChange::InsertPublicKey(substituted)]
+    )));
+    assert!(superseded(sealed(
+        &mut store,
+        &[WrapperChange::InsertPrivateKey(second.clone())]
+    )));
+    sealed(&mut store, &replace).expect("the wrapper it names");
+    assert!(superseded(sealed(&mut store, &replace)));
+    let snapshot = store.snapshot().expect("snapshot");
+    assert_eq!(
+        (snapshot.public_keys, snapshot.private_keys),
+        (vec![public_key(1)], vec![second])
+    );
+    let removal = [WrapperChange::RemovePrivateKey {
+        member: member(1),
+        kind: PublicKeyKind::Member,
+    }];
+    sealed(&mut store, &removal).expect("removed");
+    assert!(matches!(
+        sealed(&mut store, &removal),
+        Err(Error::WrapperRecordMissing)
+    ));
+}
+
+/// Story 4.7: one record of any kind makes the set one that must hold a MAC.
+#[test]
+fn any_member_record_makes_the_set_one_to_seal() {
+    let records = [
+        WrapperChange::PutDekWrapper(wrapper_row(1, KekKind::Recovery)),
+        WrapperChange::InsertPublicKey(public_key(1)),
+        WrapperChange::InsertPrivateKey(private_key(1, PublicKeyKind::Inbox, 1)),
+        WrapperChange::InsertHouseholdAccess(HouseholdAccessRow {
+            member: member(1),
+            access: stages(0xaa)[0].clone(),
+        }),
+    ];
+    assert_eq!(records.len() + 1, RECORD_TABLES.len(), "all but _meta");
+    for (index, record) in records.into_iter().enumerate() {
+        let dir = scratch_dir(&format!("story47-holds-{index}"));
+        let mut store = create_wrappers(&dir).expect("create");
+        sealed(&mut store, &[record]).expect("write");
+        assert!(store.snapshot().expect("snapshot").set.holds_member_records);
+    }
 }

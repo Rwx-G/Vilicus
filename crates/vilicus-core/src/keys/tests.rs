@@ -330,7 +330,7 @@ mod with_the_household_key {
         );
         let changes = [
             dek_wrapper(&first, KekKind::Passphrase, &kek, 1),
-            WrapperChange::PutPublicKey(PublicKeyRow {
+            WrapperChange::InsertPublicKey(PublicKeyRow {
                 member: member(1),
                 kind: PublicKeyKind::Member,
                 generation: 0,

@@ -249,6 +249,51 @@ class PrimitiveSourceTest(unittest.TestCase):
         self.tree.depend(self.member, brought["cipher"])
         self.assert_single("cipher 0.10.3 is classified as cryptographic")
 
+    def requiring(self, *enabled: str) -> str:
+        """A member that names cipher 0.10.3, which kem brings, for the feature kem's record requires
+        of it, with `enabled` resolved on."""
+        self.config["source"]["kem"]["brought_features"] = {"cipher": ["wipe"]}
+        cipher = self.kem_bringing(("cipher", "0.10.3"))["cipher"]
+        self.tree.depend(self.member, cipher)
+        self.features[cipher] = list(enabled)
+        return cipher
+
+    def test_a_member_may_name_a_brought_crate_for_a_required_feature(self) -> None:
+        # Story 4.6, usage rule U1 of the hpke review.
+        self.requiring("aes", "wipe")
+        violations, listing = self.check()
+        self.assertEqual(violations, [])
+        self.assertTrue(any("cipher with `wipe`" in line for line in listing), listing)
+
+    def test_a_brought_crate_without_its_required_feature_fails(self) -> None:
+        self.requiring("aes")
+        self.assert_single("cipher 0.10.3, which kem brings, lacks the feature `wipe`")
+
+    def test_a_required_feature_of_a_crate_the_source_does_not_bring_fails(self) -> None:
+        self.config["source"]["kem"]["brought_features"] = {"cipher": ["wipe"]}
+        self.kem_bringing(("curve", "4.0.0"))
+        self.assert_single("kem requires features of cipher, which it does not depend on")
+
+    def test_the_named_crate_must_be_the_package_the_source_brings(self) -> None:
+        self.requiring("wipe")
+        self.tree.depend(self.member, self.cryptographic("cipher", "0.11.0"))
+        self.assert_single("cipher 0.11.0 is classified as cryptographic")
+
+    def test_a_required_feature_covers_no_other_path_and_no_other_crate(self) -> None:
+        cipher = self.requiring("wipe")
+        helper = self.tree.add("helper", "1.0.0")
+        self.tree.depend(self.member, helper)
+        self.tree.depend(helper, cipher)
+        self.assert_single("cipher 0.10.3 is classified as cryptographic")
+
+    def test_the_repository_requires_the_zeroize_features_of_the_hpke_review(self) -> None:
+        # Written out on purpose: usage rule U1 of spikes/hpke-review/REVIEW.md.
+        config = tomllib.loads(sc.PRIMITIVE_SOURCES_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(
+            config["source"]["hpke"]["brought_features"],
+            {name: ["zeroize"] for name in ("x25519-dalek", "aes", "aes-gcm", "ghash", "polyval")},
+        )
+
     def test_coverage_is_by_package_id_not_by_name(self) -> None:
         # Another version of a crate the source brings, reached directly: not covered.
         self.kem_bringing(("cipher", "0.10.3"))
@@ -292,6 +337,8 @@ class PrimitiveSourceTest(unittest.TestCase):
             ("phc", "0.6.1"): [("base64ct", "1.8.3")],
             ("hpke", "0.13.0"): [("digest", "0.10.7")],
         }
+        # The zeroize lines of hpke's own crates are not this test's subject.
+        del config["source"]["hpke"]["brought_features"]
         for source, targets in edges.items():
             source_id = ids.get(source) or add(*source)
             for target in targets:

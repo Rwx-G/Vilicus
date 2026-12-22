@@ -8,6 +8,10 @@
 #   by package id, goes through the source;
 # - a source is in the tree at another version than its `version`, or with a feature of its
 #   `forbidden_features`;
+# - a crate of a source's `brought_features` table is not in the source's tree, or is there without
+#   one of the features listed for it. A workspace member may name such a crate, to switch that
+#   feature on in the source's tree through Cargo's feature unification, without losing the
+#   coverage of `brings_primitives`, as long as it names the very package the source brings;
 # - a source other than aws-lc-rs and aws-lc-sys, the audited sources of D28 and spine AD-18,
 #   names no `exception`; an `exception` names a decision that is neither one of the exceptions
 #   D28's row of doc/decisions.md lists nor recorded in the table as amending one; or one of
@@ -24,11 +28,23 @@ record = "D28 and spine AD-18: AES-256-GCM, HKDF-SHA-256 and SHA-256 of vilicus-
 [source.aws-lc-sys]
 record = "D28 and spine AD-18: the AWS-LC library aws-lc-rs is built on, its only backend"
 
+# The forbidden features are those the review of version 0.13.0 did not cover: the other KEMs, and
+# `std`, which was not in the build reviewed.
 [source.hpke]
 version = "0.13.0"
 exception = ["D61", "D120"]
 brings_primitives = true
+forbidden_features = ["p256", "p384", "p521", "std"]
 record = "HPKE of the household key wraps and sealed inbox rows, under the usage rules of spikes/hpke-review/REVIEW.md; inside HPKE, its own primitive crates"
+
+# Usage rule U1 of spikes/hpke-review/REVIEW.md (finding F1): hpke 0.13.0 builds these crates without
+# `zeroize`, and vilicus-crypto names them to switch it on.
+[source.hpke.brought_features]
+x25519-dalek = ["zeroize"]
+aes = ["zeroize"]
+aes-gcm = ["zeroize"]
+ghash = ["zeroize"]
+polyval = ["zeroize"]
 
 # D129 covers argon2 and the blake2 crate it depends on; the RustCrypto crates blake2 brings
 # (digest, block-buffer, crypto-common and their helpers) are covered only where argon2 alone
@@ -51,6 +67,9 @@ record = "OPAQUE of pairing codes on the Core's side"
 
 [not_primitive.zeroize]
 reason = "wipes memory with volatile writes (spine AD-4); implements no cryptographic primitive"
+
+[not_primitive.zeroize_derive]
+reason = "the derive macro of zeroize, run at build time; implements no cryptographic primitive"
 
 [not_primitive.base64ct]
 reason = "constant-time Base64, an encoding that argon2 uses for PHC strings; implements no cryptographic primitive"

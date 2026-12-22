@@ -8,15 +8,6 @@ use crate::test_support::written_secrets;
 
 type Secret = WrittenSecret<Recovery>;
 
-/// Another kind of secret, as Story 4.8 will add one.
-enum Other {}
-
-impl sealed::Kind for Other {
-    const MARK: u8 = b'K';
-}
-
-impl SecretKind for Other {}
-
 /// A secret computed from this format's documentation by a Python script, not by this module.
 pub(crate) const VECTOR: &str = "R3AJ7-T29HX-R18GF-Q07F1-PY6EJ-NX5D4-MW4CN";
 
@@ -334,13 +325,16 @@ fn a_wrong_length_or_another_mark_is_refused() {
         Some(WrittenSecretError::Length),
         "refused unread, whatever it holds"
     );
-    let mut other = WrittenSecret::<Other>::generate().expect("secret");
-    let text = printed(&mut other);
-    assert!(WrittenSecret::<Other>::read(&text).is_ok());
-    assert!(matches!(
-        Secret::read(&text),
-        Err(CryptoError::WrittenSecret(WrittenSecretError::OtherSecret))
-    ));
+    // Story 4.8: a backup secret typed as a recovery secret, and the reverse.
+    let other_kind = CryptoError::WrittenSecret(WrittenSecretError::OtherSecret);
+    let backup = printed(&mut WrittenSecret::<Backup>::generate().expect("secret"));
+    assert!(WrittenSecret::<Backup>::read(&backup).is_ok());
+    assert_eq!(Secret::read(&backup).err(), Some(other_kind));
+    let recovery: String = secret.iter().collect();
+    assert_eq!(
+        WrittenSecret::<Backup>::read(&recovery).err(),
+        Some(other_kind)
+    );
 }
 
 /// AC2: no error says more than the group, whatever was typed.

@@ -13,6 +13,12 @@
 //! asked groups reached the Core again, not that a person read them from paper: a caller that kept
 //! the text it was lent could send them itself.
 //!
+//! For the backup secret (D106), the public key a host backs up to comes from a
+//! [`ConfirmedBackupSecret`]
+//! ([`derive_new_backup_public_key`](crate::derive_new_backup_public_key)) and nothing else, and the
+//! private key of a restore, which gives no public key, from a [`BackupSecret`]
+//! ([`derive_backup_private_key`](crate::derive_backup_private_key)).
+//!
 //! **Where a secret leaves the crate.** It must reach the person once, so [`NewSecret::show`] lends
 //! its text to the caller. Until then and from then on it is in the locked pool, and the crate never
 //! writes it anywhere else but in the locked working memory of its derivation. What the caller does
@@ -20,7 +26,7 @@
 //! (`doc/key-management.md` section 3), as is the buffer a typed secret arrives in, which its owner
 //! wipes.
 
-use super::{Recovery, SECRET_GROUPS, SecretKind, WrittenSecret};
+use super::{Backup, Recovery, SECRET_GROUPS, SecretKind, WrittenSecret};
 use crate::error::{CryptoError, WrittenSecretError};
 use crate::memory::os_random;
 
@@ -39,6 +45,20 @@ pub type ConfirmedRecoverySecret = ConfirmedSecret<Recovery>;
 
 /// A recovery secret a member typed back: what a recovery wrapper is opened with.
 pub type RecoverySecret = TypedSecret<Recovery>;
+
+/// A new backup secret.
+pub type NewBackupSecret = NewSecret<Backup>;
+
+/// A backup secret shown to the instance admin and not yet confirmed.
+pub type ShownBackupSecret = ShownSecret<Backup>;
+
+/// A new backup secret whose asked groups the instance admin re-typed: what the backup public key is
+/// derived from.
+pub type ConfirmedBackupSecret = ConfirmedSecret<Backup>;
+
+/// A backup secret typed back at a restore or a content check. A recovery secret is not one, and is
+/// refused by its mark before anything is derived from it, as this one is in the other's place.
+pub type BackupSecret = TypedSecret<Backup>;
 
 /// Groups of a new secret the person re-types to show it was copied (FR-7, D160).
 pub const RETYPED_GROUPS: usize = 3;

@@ -22,6 +22,8 @@ pub use crate::argon2id::test_runtime::{Sleep, block_on, sleep};
 /// The derivations of the recovery secret below the floor, for the harness's recovery path (Story
 /// 4.5).
 pub use crate::argon2id::{derive_new_recovery_below_the_floor, derive_recovery_below_the_floor};
+/// The backup keys and seals (Story 4.8).
+pub use crate::backup_seal::testing::*;
 /// The derivation of the crate, which only the harness calls outside it: it plants and recomputes
 /// derived keys (story 4.3 review, M1).
 pub use crate::derive::derive_key;
@@ -134,9 +136,9 @@ pub fn wrap_with_seed_from_file(
     recipient.wrap_with(created_at, id, &mut SeedInFile { file, offset })
 }
 
-struct SeedInFile<'a> {
-    file: &'a File,
-    offset: u64,
+pub(crate) struct SeedInFile<'a> {
+    pub(crate) file: &'a File,
+    pub(crate) offset: u64,
 }
 
 impl TryRng for SeedInFile<'_> {

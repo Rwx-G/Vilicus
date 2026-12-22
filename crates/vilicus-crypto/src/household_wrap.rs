@@ -44,7 +44,7 @@ const HEADER_LEN: usize = 4 * 2 + 8 + 16;
 /// A member's X25519 public key, to which the household key is wrapped. It is not secret, and it
 /// says nothing about who made it: an [`AuthenticatedRecipient`] does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemberPublicKey([u8; PUBLIC_KEY_LEN]);
+pub struct MemberPublicKey(pub(crate) [u8; PUBLIC_KEY_LEN]);
 
 impl MemberPublicKey {
     /// The stored form: the format version and the HPKE KEM identifier, each a `u16` big-endian,

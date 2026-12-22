@@ -96,6 +96,10 @@ pub enum Role {
     HouseholdKeyDigest,
     /// The key of a member's commitment to the household key, derived from their DEK (D121).
     CommitmentKey,
+    /// The key of the commitments in a backup's seals, derived from the instance key or the audit key.
+    BackupCommitmentKey,
+    /// The backup private key, derived from the backup secret and from no key of the hierarchy.
+    BackupPrivateKey,
 }
 
 impl Role {
@@ -119,7 +123,9 @@ impl Role {
             | (Self::EnrollmentWrapKey, Self::EnrollmentWrapKey)
             | (Self::PublicKeyMacKey, Self::PublicKeyMacKey)
             | (Self::HouseholdKeyDigest, Self::HouseholdKeyDigest)
-            | (Self::CommitmentKey, Self::CommitmentKey) => true,
+            | (Self::CommitmentKey, Self::CommitmentKey)
+            | (Self::BackupCommitmentKey, Self::BackupCommitmentKey)
+            | (Self::BackupPrivateKey, Self::BackupPrivateKey) => true,
             _ => false,
         }
     }
@@ -248,6 +254,23 @@ pub(crate) const MEMBER_WRAP_KEY: Derivation = Derivation {
     child: Role::MemberWrapKey,
 };
 
+/// The label of a backup commitment key, whichever key it derives from.
+const BACKUP_COMMITMENT_KEY_LABEL: Label = crate::label!("vilicus/v1/backup/commitment-key");
+
+/// The key of the backup seal commitments of the instance's Core, from the instance key (D163).
+pub(crate) const INSTANCE_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
+    label: BACKUP_COMMITMENT_KEY_LABEL,
+    parent: Role::InstanceKey,
+    child: Role::BackupCommitmentKey,
+};
+
+/// The key of the audit writer's backup seal commitment, from the audit key (D163).
+pub(crate) const AUDIT_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
+    label: BACKUP_COMMITMENT_KEY_LABEL,
+    parent: Role::AuditKey,
+    child: Role::BackupCommitmentKey,
+};
+
 /// Every derivation of the hierarchy. `every_derivation_is_registered` fails on a `Derivation`
 /// of the source that is not here; the tests read it, and each derivation of the code is checked
 /// against its own entry when the crate is built ([`derive_child!`]).
@@ -258,7 +281,7 @@ pub(crate) const MEMBER_WRAP_KEY: Derivation = Derivation {
         reason = "the registry is read by the tests; the build checks each entry"
     )
 )]
-pub(crate) const DERIVATIONS: [Derivation; 14] = [
+pub(crate) const DERIVATIONS: [Derivation; 16] = [
     HOME_PARTITION_ROOT,
     CORE_METADATA_KEY,
     AUDIT_DATABASE_KEY,
@@ -273,6 +296,8 @@ pub(crate) const DERIVATIONS: [Derivation; 14] = [
     HOUSEHOLD_KEY_DIGEST,
     COMMITMENT_KEY,
     MEMBER_WRAP_KEY,
+    INSTANCE_BACKUP_COMMITMENT_KEY,
+    AUDIT_BACKUP_COMMITMENT_KEY,
 ];
 
 /// The purpose a member DEK wrapper is bound to; its context is the member and the DEK version.
@@ -427,6 +452,17 @@ impl InstanceKey {
             database: Database::CoreMetadata,
         })
     }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn from_key(key: SymmetricKey, version: u32) -> Self {
+        Self { key, version }
+    }
+
+    /// The key of the commitments of the backup seals made with this key at hand.
+    pub(crate) fn backup_commitment_key(&self) -> Result<BackupCommitmentKey, CryptoError> {
+        let key = derive_child!(self, Self, INSTANCE_BACKUP_COMMITMENT_KEY, &[])?;
+        Ok(BackupCommitmentKey { key })
+    }
 }
 
 /// The audit key (D114): the key of `audit.db`, and later of the audit log's HMAC chain and the
@@ -459,6 +495,31 @@ impl AuditKey {
             key,
             database: Database::Audit,
         })
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn from_key(key: SymmetricKey) -> Self {
+        Self { key }
+    }
+
+    /// The key of the commitments of the backup seals made with this key at hand.
+    pub(crate) fn backup_commitment_key(&self) -> Result<BackupCommitmentKey, CryptoError> {
+        let key = derive_child!(self, Self, AUDIT_BACKUP_COMMITMENT_KEY, &[])?;
+        Ok(BackupCommitmentKey { key })
+    }
+}
+
+/// The key of the commitments in the seals of a backup (`backup_seal.rs`). Its slot is wiped when it
+/// is dropped.
+pub(crate) struct BackupCommitmentKey {
+    key: SymmetricKey,
+}
+
+impl HoldsKey for BackupCommitmentKey {
+    const ROLE: Option<Role> = Some(Role::BackupCommitmentKey);
+
+    fn symmetric(&self, _: Token) -> &SymmetricKey {
+        &self.key
     }
 }
 

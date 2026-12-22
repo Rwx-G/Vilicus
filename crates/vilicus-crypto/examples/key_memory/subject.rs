@@ -26,6 +26,7 @@ use vilicus_crypto::{
 use vilicus_types::{Id, ModuleName, UtcMillis};
 use zeroize::Zeroize;
 
+use crate::backup;
 use crate::enrollment;
 use crate::material::{
     self, ARGON2ID_COST, ARGON2ID_OVER_MEMLOCK, ARGON2ID_SALT, DEK, DERIVE_CONTEXT, DERIVE_LABEL,
@@ -55,7 +56,7 @@ pub fn run(scenario: &str, variant: &str, material: &Path) -> i32 {
     }
 }
 
-fn say(line: &str) {
+pub fn say(line: &str) {
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
@@ -134,6 +135,8 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "enrollment" => enrollment::run(&file, core),
         "passphrase" => passphrase(&file, core),
         "recovery" => recovery(&file, core),
+        "backup-seal" => backup::seal_path_subject(&file, material, core),
+        "backup-restore" => backup::restore_path_subject(&file, material, core),
         "passphrase-over-memlock" => passphrase_over_memlock(&file),
         "thread" => thread(&file, core),
         "panic-hook" => panic_hook(&file),

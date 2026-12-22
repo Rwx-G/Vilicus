@@ -16,6 +16,8 @@ use vilicus_crypto::{
 };
 use vilicus_types::{Id, ModuleName, UtcMillis};
 
+use crate::backup;
+
 /// A secret of the material file: its byte offset; every secret is 32 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Field(pub u64);
@@ -174,7 +176,17 @@ impl Material {
     /// Draws fresh secrets and writes them to `path`.
     pub fn generate(path: &Path) -> io::Result<Material> {
         let mut bytes = vec![0_u8; FILE_LEN];
-        aws_lc_rs::rand::fill(&mut bytes).map_err(other)?;
+        // Clamping changes nothing in one private key in 32, and two patterns would then be one: the
+        // backup key, which is derived, is drawn again.
+        loop {
+            aws_lc_rs::rand::fill(&mut bytes).map_err(other)?;
+            let drawn = Material {
+                bytes: bytes.clone(),
+            };
+            if backup::clamping_changes_the_private_key(&drawn)? {
+                break;
+            }
+        }
         // Clamping clears this bit: one random key in 32 is its own clamped form, and the two
         // patterns would then be one.
         bytes[usize::try_from(MEMBER_KEY.0).map_err(other)?] |= 1;
@@ -201,14 +213,18 @@ impl Material {
     /// last ones being what the KEK is hashed from (review finding F1). The KEK and the blocks come
     /// from the argon2 crate run in the harness's own memory.
     pub fn argon2id(&self) -> io::Result<Vec<Pattern>> {
-        argon2id_patterns("passphrase", self.passphrase().as_bytes())
+        argon2id_patterns("passphrase", self.passphrase().as_bytes(), &ARGON2ID_SALT)
     }
 
     /// The patterns of the recovery path: the secret as it is printed, then those of the
     /// derivation from its symbols, without hyphens (Story 4.5).
     pub fn recovery(&self) -> io::Result<Vec<Pattern>> {
         let printed = recovery_text(&self.get(RECOVERY));
-        let mut patterns = argon2id_patterns("symbols", printed.replace('-', "").as_bytes())?;
+        let mut patterns = argon2id_patterns(
+            "symbols",
+            printed.replace('-', "").as_bytes(),
+            &ARGON2ID_SALT,
+        )?;
         patterns.push(pattern("printed", printed.as_bytes()));
         Ok(patterns)
     }
@@ -304,15 +320,22 @@ impl Material {
         .concat())
     }
 
-    /// The patterns of the wrap path: the household key, the ephemeral seed, private key and its
-    /// forms, and every value of the HPKE key schedule.
+    /// The patterns of the wrap path: the household key, and those of its seal.
     pub fn hpke_wrap(&self) -> io::Result<Vec<Pattern>> {
+        let recipient = x25519_public(&self.get(MEMBER_KEY))?;
+        let info = household_wrap_info(&wrap_header());
+        let mut patterns = vec![pattern("hk", self.get(HOUSEHOLD))];
+        patterns.extend(self.hpke_seal_to(&recipient, &info)?);
+        Ok(patterns)
+    }
+
+    /// The patterns of a seal to `recipient` under `info`: the ephemeral seed, private key and its
+    /// forms, and every value of the HPKE key schedule.
+    pub fn hpke_seal_to(&self, recipient: &[u8; 32], info: &[u8]) -> io::Result<Vec<Pattern>> {
         let seed = self.get(EPHEMERAL_SEED);
         let (prk, ephemeral) = derive_key_pair(&seed)?;
-        let recipient = x25519_public(&self.get(MEMBER_KEY))?;
         Ok([
             vec![
-                pattern("hk", self.get(HOUSEHOLD)),
                 pattern("eph-seed", seed),
                 pattern("eph-prk", &prk),
                 pattern("eph-key", ephemeral),
@@ -320,10 +343,10 @@ impl Material {
             hmac_state_patterns("eph-prk", &prk),
             scalar_forms("eph-key", &ephemeral),
             hpke_schedule(
-                &x25519(&ephemeral, &recipient)?,
+                &x25519(&ephemeral, recipient)?,
                 &x25519_public(&ephemeral)?,
-                &recipient,
-                &household_wrap_info(&wrap_header()),
+                recipient,
+                info,
             )?,
         ]
         .concat())
@@ -355,7 +378,7 @@ pub fn household_wrap_info(header: &[u8]) -> Vec<u8> {
 }
 
 /// X25519 of `private_key` and `public_key`, by aws-lc-rs.
-fn x25519(private_key: &[u8; 32], public_key: &[u8; 32]) -> io::Result<[u8; 32]> {
+pub fn x25519(private_key: &[u8; 32], public_key: &[u8; 32]) -> io::Result<[u8; 32]> {
     let private_key =
         agreement::PrivateKey::from_private_key(&X25519, private_key).map_err(other)?;
     agreement::agree(
@@ -366,7 +389,7 @@ fn x25519(private_key: &[u8; 32], public_key: &[u8; 32]) -> io::Result<[u8; 32]>
     )
 }
 
-fn x25519_public(private_key: &[u8; 32]) -> io::Result<[u8; 32]> {
+pub fn x25519_public(private_key: &[u8; 32]) -> io::Result<[u8; 32]> {
     let private_key =
         agreement::PrivateKey::from_private_key(&X25519, private_key).map_err(other)?;
     let public_key = private_key.compute_public_key().map_err(other)?;
@@ -392,7 +415,7 @@ fn labeled_expand(suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: u8) 
 }
 
 /// RFC 9180 section 7.1.3, `DeriveKeyPair` for X25519: its pseudorandom key and the private key.
-fn derive_key_pair(ikm: &[u8; 32]) -> io::Result<(Vec<u8>, [u8; 32])> {
+pub fn derive_key_pair(ikm: &[u8; 32]) -> io::Result<(Vec<u8>, [u8; 32])> {
     let prk = labeled_extract(&KEM_SUITE, b"", b"dkp_prk", ikm);
     let private_key = labeled_expand(&KEM_SUITE, &prk, b"sk", b"", 32);
     Ok((prk, private_key.try_into().map_err(other)?))
@@ -454,7 +477,7 @@ pub fn hmac_state_patterns(name: &str, key: &[u8]) -> Vec<Pattern> {
 
 /// The secrets of an HPKE base-mode context from the X25519 output `dh` (RFC 9180 sections 4.1 and
 /// 5.1), the HMAC states keyed with them, and the AEAD key's round keys and GHASH key.
-fn hpke_schedule(
+pub fn hpke_schedule(
     dh: &[u8; 32],
     encapsulated_key: &[u8; 32],
     recipient: &[u8; 32],
@@ -494,7 +517,7 @@ fn hpke_schedule(
 
 /// The forms curve25519-dalek 5.1.0 gives a private key: clamped, and in the signed radix-16 digits
 /// of its variable-base multiplication (`Scalar::as_radix_16`, private to the crate).
-fn scalar_forms(name: &str, private_key: &[u8; 32]) -> Vec<Pattern> {
+pub fn scalar_forms(name: &str, private_key: &[u8; 32]) -> Vec<Pattern> {
     let mut clamped = *private_key;
     clamped[0] &= 248;
     clamped[31] = clamped[31] & 127 | 64;
@@ -851,14 +874,15 @@ pub fn extract_inner(ikm: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
-/// The patterns of an Argon2id derivation from `input`, called `name` ([`Material::argon2id`]).
-fn argon2id_patterns(name: &str, input: &[u8]) -> io::Result<Vec<Pattern>> {
-    let (kek, blocks) = argon2id_blocks(ARGON2ID_COST, input, &ARGON2ID_SALT)?;
+/// The patterns of an Argon2id derivation from `input`, called `name`, under `salt`
+/// ([`Material::argon2id`]).
+pub fn argon2id_patterns(name: &str, input: &[u8], salt: &[u8]) -> io::Result<Vec<Pattern>> {
+    let (kek, blocks) = argon2id_blocks(ARGON2ID_COST, input, salt)?;
     let lanes = usize::try_from(ARGON2ID_COST.lanes).map_err(other)?;
     let lane_len = blocks.len() / lanes;
     let mut patterns = vec![
         pattern(name, input),
-        pattern("h0", h0(ARGON2ID_COST, input, &ARGON2ID_SALT)),
+        pattern("h0", h0(ARGON2ID_COST, input, salt)),
         pattern("kek", kek),
     ];
     for lane in 0..lanes {
@@ -870,13 +894,18 @@ fn argon2id_patterns(name: &str, input: &[u8]) -> io::Result<Vec<Pattern>> {
     Ok(patterns)
 }
 
-/// The printed form of the recovery secret whose random symbols the bytes of `secret` give,
-/// written from the format's documentation (`src/written_secret.rs`) into one allocation: the crate
-/// refuses it if the two disagree.
+/// The printed form of the recovery secret whose random symbols the bytes of `secret` give.
 pub fn recovery_text(secret: &[u8; SECRET_LEN]) -> String {
-    const ALPHABET: &[u8; 29] = b"0123456789ACDEFGHJKMNPQRTVWXY";
     /// The value of the recovery mark, `R`.
     const MARK_VALUE: usize = 23;
+    written_text(MARK_VALUE, secret)
+}
+
+/// The printed form of the written secret of the mark `mark_value` and the symbols of `secret`,
+/// written from the format's documentation (`src/written_secret.rs`) into one allocation: the crate
+/// refuses it if the two disagree.
+pub fn written_text(mark_value: usize, secret: &[u8; SECRET_LEN]) -> String {
+    const ALPHABET: &[u8; 29] = b"0123456789ACDEFGHJKMNPQRTVWXY";
     let mut text = String::with_capacity(41);
     for group in 0..7 {
         if group > 0 {
@@ -885,7 +914,7 @@ pub fn recovery_text(secret: &[u8; SECRET_LEN]) -> String {
         let mut sum = group + 1;
         for place in 0..4 {
             let value = match 4 * group + place {
-                0 => MARK_VALUE,
+                0 => mark_value,
                 at => usize::from(secret[at]) % 29,
             };
             sum += (place + 2) * value;

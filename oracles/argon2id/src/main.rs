@@ -10,6 +10,9 @@
 //! Run by `run.sh`, in a container whose `RLIMIT_MEMLOCK` covers the working memory of D128,
 //! which a test runner's does not.
 
+/// The known answer of the backup secret's chain.
+#[path = "../../../crates/vilicus-crypto/tests/data/backup/known_answer.rs"]
+mod backup;
 mod counting;
 // The Core's own NFC form of a passphrase and its bound, compiled here from its source so that
 // this check measures the code the Core runs (review L1).
@@ -429,6 +432,34 @@ fn entry_point_costs() -> Result<String, String> {
     ))
 }
 
+/// Story 4.8, AC2: the stretch of the known answer's backup secret, from its symbols and the constant
+/// salt, at a low cost and at the version 1 cost, by both oracles. That the Core gives the public key
+/// of these stretches is `the_chain_matches_the_known_answer` and its version 1 twin, which `run.sh`
+/// runs with the ignored tests.
+fn backup_secret_stretch() -> Result<String, String> {
+    let symbols = backup::SECRET_TEXT.replace('-', "");
+    let mut checked = Vec::new();
+    for ((memory_kib, passes, lanes), stretched, _) in backup::CHAINS {
+        let expected = from_hex(stretched);
+        let input = symbols.as_bytes();
+        let reference = reference::argon2id(memory_kib, passes, lanes, input, backup::SALT)
+            .map_err(|code| format!("libargon2 error {code}"))?;
+        let openssl = openssl::argon2id(memory_kib, passes, lanes, input, backup::SALT)?;
+        if reference.as_slice() != expected || openssl.as_slice() != expected {
+            return Err(format!(
+                "m = {memory_kib}, t = {passes}, p = {lanes}: libargon2 {}, openssl {}",
+                hex(&reference),
+                hex(&openssl)
+            ));
+        }
+        checked.push(format!("m = {memory_kib} KiB, t = {passes}, p = {lanes}"));
+    }
+    Ok(format!(
+        "by libargon2 and OpenSSL at {}",
+        checked.join("; ")
+    ))
+}
+
 /// Bytes of locked memory of this process, `VmLck` of `/proc/self/status`.
 fn locked_bytes() -> u64 {
     std::fs::read_to_string("/proc/self/status")
@@ -564,6 +595,7 @@ fn main() -> std::process::ExitCode {
     report.check("reference-vectors", reference_vectors());
     report.check("random-cross-test", random_cases(seed));
     report.check("coverage-cross-test", coverage_cases());
+    report.check("backup-secret-stretch", backup_secret_stretch());
     report.check("entry-point-costs", entry_point_costs());
     report.check("burst-memory-bound", burst());
     report.check("nfc-stays-on-the-stack", nfc_stays_on_the_stack());

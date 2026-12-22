@@ -13,8 +13,9 @@
 //! [`current_cost`] is admitted, then [`recovery_wrapper_change`]
 //! derives and wraps on a thread of the blocking pool, and [`Wrappers::write`] commits the change.
 //!
-//! To open one: [`prepare_recovery`], its [`admission`](PreparedRecovery::admission), then
-//! [`open`](PreparedRecovery::open) on a thread of the blocking pool.
+//! To open one: [`prepare_recovery`], which holds the member's one request in flight, its
+//! [`admission`](PreparedRecovery::admission), then [`open`](PreparedRecovery::open) on a thread of
+//! the blocking pool.
 //!
 //! What stands around an attempt is not here: who may start one, its rate limit and its audit, the
 //! waiting period and the alerts are stories 9.13 and 9.14's.
@@ -25,14 +26,14 @@ use std::time::Duration;
 
 use vilicus_crypto::{
     Admission, CheckedCost, ConfirmedRecoverySecret, CryptoError, DerivationPermit, Kdf,
-    KekDerivation, MemberDek, RecoverySecret, Wrapper, admit_derivation, derive_new_recovery_kek,
-    derive_recovery_kek, passphrase_salt,
+    KekDerivation, MemberDek, PartitionRoot, RecoverySecret, Wrapper, admit_derivation,
+    derive_new_recovery_kek, derive_recovery_kek, passphrase_salt,
 };
 use vilicus_storage::{DekWrapperRow, KekKind, WrapperChange};
 use vilicus_types::{Id, PASSPHRASE_SALT_LEN, UtcMillis};
 
 use crate::keys::{KeyError, Wrappers};
-use crate::unlock::current_cost;
+use crate::unlock::{UnlockGate, UnlockTicket, current_cost};
 
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,10 @@ pub enum RecoveryRefused {
     NotARecoveryWrapper,
     /// The wrapper header's cost is below the floor or above the ceiling (D128).
     Cost(CryptoError),
+    /// The member has another unlock or recovery in flight (D128).
+    InFlight,
+    /// The DEK to wrap is older than the one the member's recovery wrapper holds.
+    StaleDek,
     /// The limiter admitted no derivation in time: retryable, and the time waited is not said.
     Busy,
     /// The secret is well formed but does not open the DEK: another member's, or a replaced one.
@@ -65,6 +70,8 @@ impl fmt::Display for RecoveryRefused {
                 formatter.write_str("the recovery wrapper is not an Argon2id wrapper")
             }
             Self::Cost(error) | Self::Crypto(error) => write!(formatter, "{error}"),
+            Self::InFlight => formatter.write_str("another request of this member is in flight"),
+            Self::StaleDek => formatter.write_str("the member's key was replaced meanwhile"),
             Self::Busy => formatter.write_str("no derivation could start in time: retry later"),
             Self::WrongSecret => formatter.write_str("the recovery secret did not open the key"),
             Self::Keys(error) => write!(formatter, "{error}"),
@@ -90,8 +97,9 @@ impl From<CryptoError> for RecoveryRefused {
 }
 
 /// A recovery secret and the member's recovery wrapper it is tried on, its header checked: what is
-/// left is the derivation.
-pub struct PreparedRecovery {
+/// left is the derivation. It is the member's one request in flight until it is dropped.
+pub struct PreparedRecovery<'g> {
+    _ticket: UnlockTicket<'g>,
     secret: RecoverySecret,
     row: DekWrapperRow,
     wrapper: Wrapper,
@@ -101,15 +109,20 @@ pub struct PreparedRecovery {
 
 /// Reads `member`'s recovery wrapper from `wrappers` and checks its header, before anything is
 /// queued: the cost within the floor and the ceiling, the salt 16 bytes. `secret` passed its check
-/// symbols when it was read.
-pub fn prepare_recovery(
+/// symbols when it was read. Refused while `gate` has another unlock or recovery of `member` in
+/// flight, so one member's recoveries never fill the limiter's queue (D128).
+pub fn prepare_recovery<'g>(
+    gate: &'g UnlockGate,
     member: Id,
     secret: RecoverySecret,
     wrappers: &Wrappers,
-) -> Result<PreparedRecovery, RecoveryRefused> {
+) -> Result<PreparedRecovery<'g>, RecoveryRefused> {
     let row = wrappers
         .own_dek_wrapper(member, KekKind::Recovery)?
         .ok_or(RecoveryRefused::NoRecoveryWrapper)?;
+    let ticket = gate
+        .begin_recovery(member)
+        .ok_or(RecoveryRefused::InFlight)?;
     let wrapper = Wrapper::from_bytes(&row.wrapper).map_err(KeyError::Format)?;
     let Kdf::Argon2id(params) = wrapper.kdf() else {
         return Err(RecoveryRefused::NotARecoveryWrapper);
@@ -120,6 +133,7 @@ pub fn prepare_recovery(
         .map_err(|_| RecoveryRefused::NotARecoveryWrapper)?;
     let cost = CheckedCost::new(params).map_err(RecoveryRefused::Cost)?;
     Ok(PreparedRecovery {
+        _ticket: ticket,
         secret,
         row,
         wrapper,
@@ -128,7 +142,7 @@ pub fn prepare_recovery(
     })
 }
 
-impl PreparedRecovery {
+impl PreparedRecovery<'_> {
     /// The limiter's admission of this derivation, with `sleep`, the runtime's timer, for the wait
     /// bound ([`admit_derivation`]).
     pub fn admission<T: Future<Output = ()>>(
@@ -166,6 +180,11 @@ impl PreparedRecovery {
 /// refused (`WrapperSuperseded`), and its member is told that the paper in their hand is worthless,
 /// where an unconditional write would silently void the first paper.
 ///
+/// `dek` must be at least as new as the one `previous` holds, or the change is refused
+/// ([`RecoveryRefused::StaleDek`]) before anything is derived: with the condition above, a DEK
+/// replaced meanwhile is never put back over a newer one. A first wrapper has no version to be held
+/// to here.
+///
 /// A secret typed back is not one to wrap, even the one the member just recovered with:
 ///
 /// ```compile_fail,E0308
@@ -185,6 +204,12 @@ pub fn recovery_wrapper_change(
     created_at: UtcMillis,
     wrapper_id: Id,
 ) -> Result<WrapperChange, RecoveryRefused> {
+    if previous
+        .as_ref()
+        .is_some_and(|previous| previous.dek_version > dek.version())
+    {
+        return Err(RecoveryRefused::StaleDek);
+    }
     let cost = current_cost()?;
     let salt = passphrase_salt()?;
     let kek = derive_new_recovery_kek(permit, &cost, &secret, &salt)?;

@@ -259,8 +259,8 @@ struct MemberState {
     retry_at: Option<Instant>,
 }
 
-/// The per-member state of passphrase unlocks: one request in flight per member, and the delay
-/// after a failed passphrase (D128).
+/// The per-member state of passphrase unlocks and recoveries: one request in flight per member, and
+/// the delay after a failed passphrase (D128).
 #[derive(Default)]
 pub struct UnlockGate {
     members: Mutex<HashMap<Id, MemberState>>,
@@ -293,7 +293,7 @@ impl UnlockGate {
         }
         let mut members = self.members();
         // Reached only with a first factor of this member, so only an authenticated member makes
-        // an entry: at most one per member of the household. Entries stay for the life of the
+        // an entry here: at most one per member of the household. Entries stay for the life of the
         // process, and the delay they hold is lost when the Core restarts (accepted, D156).
         let state = members.entry(member).or_default();
         if state.in_flight {
@@ -304,6 +304,20 @@ impl UnlockGate {
         }
         state.in_flight = true;
         Ok(UnlockTicket { gate: self, member })
+    }
+
+    /// Marks a recovery of `member` in flight, as [`begin`](Self::begin) marks an unlock: `None`
+    /// while another request of the member is. The delay after a failed passphrase holds no recovery
+    /// back, which is for a member who lost it. The caller has read a wrapper of `member`, so an
+    /// entry is still at most one per member of the household.
+    pub(crate) fn begin_recovery(&self, member: Id) -> Option<UnlockTicket<'_>> {
+        let mut members = self.members();
+        let state = members.entry(member).or_default();
+        if state.in_flight {
+            return None;
+        }
+        state.in_flight = true;
+        Some(UnlockTicket { gate: self, member })
     }
 
     /// How many members the gate keeps a state for.
@@ -322,7 +336,7 @@ pub fn backoff_after(failures: u32) -> Duration {
         .min(PASSPHRASE_BACKOFF_MAX)
 }
 
-/// One member's unlock request in flight; the member's next request is refused while it lives.
+/// One member's unlock or recovery in flight; the member's next request is refused while it lives.
 pub struct UnlockTicket<'g> {
     gate: &'g UnlockGate,
     member: Id,

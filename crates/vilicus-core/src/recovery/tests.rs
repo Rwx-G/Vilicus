@@ -14,7 +14,7 @@ use vilicus_crypto::{
 use vilicus_types::ARGON2ID_FLOOR_OPTIONS;
 
 use super::*;
-use crate::unlock::{CheckedPassphrase, FirstFactor, FirstFactorKind, UnlockGate};
+use crate::unlock::{CheckedPassphrase, FirstFactor, FirstFactorKind, UnlockRefused};
 use crate::unlock::{passphrase_wrapper_change, prepare};
 
 fn key_memory() {
@@ -131,13 +131,14 @@ fn a_bad_secret_or_header_is_refused_before_an_admission_is_asked_for() {
         ..floor
     };
     let mut wrappers = Wrappers::create(&scratch("headers")).expect("wrappers.db");
+    let gate = &UnlockGate::new();
     let mut prepared = |kdf: Kdf, salt: &[u8], seed: u8| {
         let dek = new_dek(seed);
         let row = stated(&dek, &kek, kdf, salt, seed);
         wrappers
             .write(&set_key, &set_key, &[replacing(row, None)])
             .expect("written");
-        prepare_recovery(dek.member(), read(), &wrappers)
+        prepare_recovery(gate, dek.member(), read(), &wrappers)
     };
     assert!(matches!(
         prepared(Kdf::Argon2id(below), &[1; 16], 1),
@@ -154,7 +155,7 @@ fn a_bad_secret_or_header_is_refused_before_an_admission_is_asked_for() {
     let good = prepared(Kdf::Argon2id(floor), &[1; 16], 4);
     assert!(good.is_ok_and(|good| good.cost.params() == floor));
     assert!(matches!(
-        prepare_recovery(at(5).1, read(), &wrappers),
+        prepare_recovery(gate, at(5).1, read(), &wrappers),
         Err(RecoveryRefused::NoRecoveryWrapper)
     ));
     assert!(matches!(
@@ -241,17 +242,57 @@ fn of_two_first_recovery_wrappers_the_second_is_refused() {
     assert_eq!(dek_bytes(&opened), dek_bytes(&dek));
 }
 
+/// Story 4.5 review, I4, D128: a member has one request in flight, unlock or recovery; the next is
+/// refused before the limiter, and an unknown member makes no entry.
+#[test]
+fn a_member_has_one_recovery_or_unlock_in_flight() {
+    let set_key = set_key();
+    let (_, paper) = issued();
+    let read = || RecoverySecret::read(&paper).expect("the secret on the paper");
+    let kek = SymmetricKey::generate().expect("kek");
+    let mut wrappers = Wrappers::create(&scratch("flight")).expect("wrappers.db");
+    let deks = [new_dek(15), new_dek(16)];
+    let kdf = Kdf::Argon2id(Argon2idParams::PASSPHRASE_V1);
+    let rows = [(&deks[0], 15), (&deks[1], 16)]
+        .map(|(dek, seed)| replacing(stated(dek, &kek, kdf, &[1; 16], seed), None));
+    wrappers.write(&set_key, &set_key, &rows).expect("written");
+    let [member, other] = [deks[0].member(), deks[1].member()];
+    let gate = UnlockGate::new();
+    let begin = |member| {
+        let factor = FirstFactor::for_tests(member, FirstFactorKind::HostCli);
+        gate.begin(member, Some(factor), Instant::now())
+    };
+
+    let recovery = prepare_recovery(&gate, member, read(), &wrappers).expect("the first");
+    assert!(matches!(
+        prepare_recovery(&gate, member, read(), &wrappers),
+        Err(RecoveryRefused::InFlight)
+    ));
+    assert!(matches!(begin(member), Err(UnlockRefused::InFlight)));
+    assert!(prepare_recovery(&gate, other, read(), &wrappers).is_ok());
+    drop(recovery);
+
+    let unlock = begin(member).expect("the recovery ended");
+    assert!(matches!(
+        prepare_recovery(&gate, member, read(), &wrappers),
+        Err(RecoveryRefused::InFlight)
+    ));
+    drop(unlock);
+    assert!(prepare_recovery(&gate, member, read(), &wrappers).is_ok());
+}
+
 /// The derivation moves to a thread of the blocking pool, whose closures are `Send` and `'static`.
 #[test]
 fn a_recovery_moves_to_the_blocking_pool() {
     fn moves<T: Send + 'static>() {}
-    moves::<PreparedRecovery>();
+    moves::<PreparedRecovery<'static>>();
     moves::<RecoverySecret>();
 }
 
 fn open_with(paper: &str, member: Id, wrappers: &Wrappers) -> Result<MemberDek, RecoveryRefused> {
     let secret = RecoverySecret::read(paper).expect("the secret on the paper");
-    let prepared = prepare_recovery(member, secret, wrappers)?;
+    let gate = UnlockGate::new();
+    let prepared = prepare_recovery(&gate, member, secret, wrappers)?;
     let permit = block_on(prepared.admission(sleep)).expect("admitted");
     prepared.open(permit)
 }
@@ -318,4 +359,36 @@ fn the_recovery_secret_opens_the_dek_the_passphrase_opens_until_it_is_replaced()
     let recovered = open_with(&new_paper, member, &wrappers).expect("recovered");
     assert_eq!(dek_bytes(&recovered), dek_bytes(&dek));
     assert_eq!(unlock(&wrappers), dek_bytes(&dek));
+}
+
+/// Story 4.5 review, I1: a DEK older than the one the stored recovery wrapper holds is not wrapped in
+/// its place, and nothing is derived; a newer one, as at the end of a recovery, is.
+#[test]
+#[ignore = "locks Argon2id working memory at the version 1 cost"]
+fn a_dek_older_than_the_stored_wrappers_is_refused() {
+    key_memory();
+    let member = at(30).1;
+    let deks = [1, 2, 3].map(|version| MemberDek::generate(member, version).expect("dek"));
+    let kek = SymmetricKey::generate().expect("kek");
+    let previous = stated(&deks[1], &kek, Kdf::None, &[], 30);
+    let change = |dek: &MemberDek| {
+        let permit =
+            block_on(admit_derivation(&current_cost().expect("cost"), sleep)).expect("admitted");
+        let (created_at, id) = at(31);
+        recovery_wrapper_change(
+            permit,
+            dek,
+            issued().0,
+            Some(previous.clone()),
+            created_at,
+            id,
+        )
+    };
+    assert!(matches!(change(&deks[0]), Err(RecoveryRefused::StaleDek)));
+    for dek in &deks[1..] {
+        assert!(matches!(
+            change(dek),
+            Ok(WrapperChange::ReplaceDekWrapper { row, .. }) if row.dek_version == dek.version()
+        ));
+    }
 }

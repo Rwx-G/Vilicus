@@ -294,7 +294,7 @@ impl UnlockGate {
         let mut members = self.members();
         // Reached only with a first factor of this member, so only an authenticated member makes
         // an entry: at most one per member of the household. Entries stay for the life of the
-        // process, and the delay they hold is lost when the Core restarts (accepted, D156 draft).
+        // process, and the delay they hold is lost when the Core restarts (accepted, D156).
         let state = members.entry(member).or_default();
         if state.in_flight {
             return Err(UnlockRefused::InFlight);

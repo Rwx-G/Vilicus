@@ -59,7 +59,7 @@ use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use unicode_normalization::char::{decompose_canonical, is_public_assigned};
+use unicode_normalization::char::decompose_canonical;
 use vilicus_crypto::{
     Admission, Argon2idParams, CheckedCost, CryptoError, DerivationPermit, Kdf, KekDerivation,
     MemberDek, Wrapper, admit_derivation, derive_passphrase_kek, passphrase_salt,
@@ -72,6 +72,7 @@ use vilicus_types::{
 
 use crate::keys::{KeyError, Wrappers};
 
+pub(crate) mod characters;
 pub mod nfc;
 #[cfg(test)]
 mod tests;
@@ -130,8 +131,8 @@ pub enum UnlockRefused {
     /// The passphrase's canonical decomposition has a run of more than
     /// `PASSPHRASE_MAX_COMBINING_RUN` combining marks.
     PassphraseCombiningRun,
-    /// The passphrase holds a private-use character or one Unicode has not assigned, whose
-    /// normalisation a later version of the tables may change.
+    /// The passphrase holds a character its member could not see or type again, or one without a
+    /// fixed meaning ([`PassphraseUnusable::Character`]).
     PassphraseCharacter,
     /// The member has no passphrase wrapper.
     NoPassphraseWrapper,
@@ -163,7 +164,7 @@ impl fmt::Display for UnlockRefused {
                 formatter.write_str("the passphrase stacks too many combining marks")
             }
             Self::PassphraseCharacter => {
-                formatter.write_str("the passphrase holds a character with no fixed meaning")
+                formatter.write_str("the passphrase holds a character that cannot be typed again")
             }
             Self::NoPassphraseWrapper => formatter.write_str("the member has no passphrase"),
             Self::NotAPassphraseWrapper => {
@@ -194,13 +195,38 @@ impl From<CryptoError> for UnlockRefused {
     }
 }
 
+/// Why no passphrase wrapper can be derived from a text, whatever its strength.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassphraseUnusable {
+    /// Its canonical decomposition is longer than `PASSPHRASE_MAX_LEN` bytes.
+    TooLong,
+    /// It holds a character its member could not see or type again: an invisible one, a control,
+    /// white space that is not a space, or one private or unassigned in Unicode.
+    Character,
+    /// Its canonical decomposition has a run of more than `PASSPHRASE_MAX_COMBINING_RUN` combining
+    /// marks.
+    CombiningRun,
+}
+
+impl From<PassphraseUnusable> for UnlockRefused {
+    fn from(unusable: PassphraseUnusable) -> Self {
+        match unusable {
+            PassphraseUnusable::TooLong => Self::PassphraseTooLong,
+            PassphraseUnusable::Character => Self::PassphraseCharacter,
+            PassphraseUnusable::CombiningRun => Self::PassphraseCombiningRun,
+        }
+    }
+}
+
 /// A passphrase the Core accepts to derive from, at enrollment, at a passphrase change and at
 /// unlock alike (`doc/qa/argon2-review.md`, U6; review L1, L-D, I-A). Its canonical decomposition
 /// is at most [`PASSPHRASE_MAX_LEN`] bytes and has no run of more than
 /// [`PASSPHRASE_MAX_COMBINING_RUN`](vilicus_types::PASSPHRASE_MAX_COMBINING_RUN) combining marks,
 /// so that its NFC form is computed on the stack ([`nfc`]); every canonically equivalent form gets
 /// the same verdict on both. Every character is one Unicode has assigned, whose normalisation no
-/// later version of the tables changes, so a passphrase accepted once stays the same passphrase.
+/// later version of the tables changes, so a passphrase accepted once stays the same passphrase,
+/// and one its member can see and type again (`unlock/characters.rs`). These are the only rules on
+/// what a passphrase may be made of: [`crate::strength`] judges a `CheckedPassphrase`.
 ///
 /// `P` holds the text and never changes it: the Core's own buffer, which wipes itself when
 /// dropped, or a borrow of one. The passphrase is never copied out of it, and this type has no
@@ -223,24 +249,27 @@ fn decomposed_len(text: &str) -> usize {
 }
 
 impl<P: AsRef<str>> CheckedPassphrase<P> {
-    /// `text` checked: [`UnlockRefused::PassphraseTooLong`],
-    /// [`UnlockRefused::PassphraseCharacter`] or [`UnlockRefused::PassphraseCombiningRun`]
-    /// otherwise.
-    pub fn new(text: P) -> Result<Self, UnlockRefused> {
+    /// `text` checked.
+    pub fn new(text: P) -> Result<Self, PassphraseUnusable> {
         // The first bound refuses no text the second accepts; it caps the work on what was received.
         let received = text.as_ref();
         if received.len() > MAX_DECOMPOSITION_SHRINK * PASSPHRASE_MAX_LEN
             || decomposed_len(received) > PASSPHRASE_MAX_LEN
         {
-            return Err(UnlockRefused::PassphraseTooLong);
+            return Err(PassphraseUnusable::TooLong);
         }
-        if !received.chars().all(is_public_assigned) {
-            return Err(UnlockRefused::PassphraseCharacter);
+        if !characters::all_retypable(received) {
+            return Err(PassphraseUnusable::Character);
         }
         if !nfc::within_combining_bound(received) {
-            return Err(UnlockRefused::PassphraseCombiningRun);
+            return Err(PassphraseUnusable::CombiningRun);
         }
         Ok(Self { text })
+    }
+
+    /// The text, for the strength check, which reads it in place.
+    pub(crate) fn text(&self) -> &str {
+        self.text.as_ref()
     }
 
     /// The passphrase's characters in NFC, as the derivation takes them.

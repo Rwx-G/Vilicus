@@ -10,7 +10,9 @@ use vilicus_crypto::{PublicKeyWrapper, testing};
 use vilicus_types::{Id, UtcMillis};
 
 use crate::cases::{CaseRng, to_hex};
-use crate::provider::{Provider, SeededLibcrux, SeededRustCrypto, independent, public_key};
+#[cfg(feature = "rustcrypto")]
+use crate::provider::SeededRustCrypto;
+use crate::provider::{Provider, SeededLibcrux, independent, public_key};
 
 const CASES: usize = 1_000;
 
@@ -178,6 +180,7 @@ pub fn known_answer() -> String {
         seed: [0x22; 32],
     };
     let expected = wrap.independent::<SeededLibcrux>();
+    #[cfg(feature = "rustcrypto")]
     assert_eq!(wrap.independent::<SeededRustCrypto>(), expected);
     assert_eq!(wrap.core(&expected), (expected.clone(), wrap.household_key));
     to_hex(&expected)

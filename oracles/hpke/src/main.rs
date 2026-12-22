@@ -1,6 +1,7 @@
 //! The HPKE oracle of Story 4.6 (AC2; D61, D120, D153): the Core's HPKE profile and its household
 //! key wraps against `hpke-rs` 0.8.0, a second implementation, once with its RustCrypto provider and
-//! once with its libcrux provider. Each check prints `PASS <name>: <what it covered>` or
+//! once with its libcrux provider. Without the `rustcrypto` feature, only the libcrux checks are
+//! built, over the crates below `hpke` with the features the Core ships. Each check prints `PASS <name>: <what it covered>` or
 //! `FAIL <name>`, and the run exits non-zero when one failed.
 //!
 //! Every input comes from a recorded seed, so a failing case replays; `HPKE_CROSS_TEST_SEED`
@@ -14,7 +15,9 @@ mod wraps;
 
 use std::process::ExitCode;
 
-use provider::{SeededLibcrux, SeededRustCrypto};
+use provider::SeededLibcrux;
+#[cfg(feature = "rustcrypto")]
+use provider::SeededRustCrypto;
 
 /// A check's name, and the check, which panics when it fails and returns what it covered.
 type Check = (&'static str, Box<dyn Fn() -> String>);
@@ -34,9 +37,10 @@ fn main() -> ExitCode {
     vilicus_crypto::harden_process().expect("a hardened process");
     vilicus_crypto::lock_key_memory().expect("the key pool");
     let seed = seed();
-    let checks: [Check; 9] = [
+    let checks: Vec<Check> = vec![
         ("vector-subset", Box::new(vectors::subset_is_upstream)),
         ("vector-profile", Box::new(vectors::profile_matches)),
+        #[cfg(feature = "rustcrypto")]
         (
             "vector-rustcrypto",
             Box::new(vectors::independent_matches::<SeededRustCrypto>),
@@ -45,6 +49,7 @@ fn main() -> ExitCode {
             "vector-libcrux",
             Box::new(vectors::independent_matches::<SeededLibcrux>),
         ),
+        #[cfg(feature = "rustcrypto")]
         (
             "cross-test-rustcrypto",
             Box::new(move || cross_test::run::<SeededRustCrypto>(seed)),
@@ -53,6 +58,7 @@ fn main() -> ExitCode {
             "cross-test-libcrux",
             Box::new(move || cross_test::run::<SeededLibcrux>(seed)),
         ),
+        #[cfg(feature = "rustcrypto")]
         (
             "wraps-rustcrypto",
             Box::new(move || wraps::run::<SeededRustCrypto>(seed)),

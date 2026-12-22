@@ -964,8 +964,10 @@ def _unvendored_oracle_packages(where: str, oracle_lock: Path, workspace_lock: P
     """What an oracle with an `unvendored` reason still owes, in place of `_stale_oracle_packages`:
     every package that is not a path crate comes from crates.io with a checksum; one that both
     lockfiles hold has one checksum; and from the workspace crates down, a dependency both
-    lockfiles give a package is at the same version, so the oracle tests the code the workspace
-    builds. A dependency only one of them gives is a feature the other does not enable."""
+    lockfiles give a package is at the same version, so the oracle tests the source the
+    workspace builds. Lockfiles say nothing of features, which the oracle's other dependencies may
+    switch on in those crates: oracles/hpke/run.sh compares them, and runs without those
+    dependencies too. A dependency only one lockfile gives is a feature the other does not enable."""
     oracle, workspace = _locked_packages(oracle_lock), _locked_packages(workspace_lock)
     violations = []
     checksums = {(package["name"], package["version"]): package.get("checksum") for package in workspace}

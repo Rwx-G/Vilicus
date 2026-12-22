@@ -7,9 +7,12 @@ use std::convert::Infallible;
 use hpke_rs::hpke_types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
 use hpke_rs::{Hpke, Mode};
 use hpke_rs_crypto::HpkeCrypto;
+#[cfg(feature = "rustcrypto")]
 use hpke_rs_crypto::error::Error;
+#[cfg(feature = "rustcrypto")]
 use hpke_rs_crypto::types::{SingleStageKdfAlgorithm, TwoStageKdfAlgorithm};
 use hpke_rs_libcrux::HpkeLibcrux;
+#[cfg(feature = "rustcrypto")]
 use hpke_rs_rust_crypto::HpkeRustCrypto;
 
 /// Randomness that serves exactly the bytes it was loaded with, then panics. Both
@@ -66,9 +69,11 @@ impl hpke_rs_crypto::TryCryptoRng for QueuedBytes {}
 /// primitive is delegated unchanged to `HpkeRustCrypto`; only the source of the ephemeral seed
 /// differs. The two randomized KEM entry points serve no DH KEM, which draws its seed through
 /// `Hpke::random`, so they refuse here.
+#[cfg(feature = "rustcrypto")]
 #[derive(Debug)]
 pub struct SeededRustCrypto;
 
+#[cfg(feature = "rustcrypto")]
 impl HpkeCrypto for SeededRustCrypto {
     type HpkePrng = QueuedBytes;
 

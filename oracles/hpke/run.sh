@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # The HPKE cross-test of Story 4.6 (D61, D153), in a container of the pinned image: the Core's HPKE
 # profile and its stored household key wraps against hpke-rs 0.8.0, on its RustCrypto and libcrux
-# providers, and both against the RFC 9180 vector (src/main.rs lists the checks). Prints one
+# providers, and both against the RFC 9180 vector (src/main.rs lists the checks). The oracle runs
+# twice: with both providers, and as `core-features`, with libcrux alone, because the RustCrypto
+# provider switches on features of the crates below `hpke` that the Core does not ship. The
+# `core-features-resolved` check compares those features with the workspace's. Prints one
 # `PASS <name>` or `FAIL <name>` line per check and exits non-zero if any fails.
 #
 # The network serves the toolchain, the oracle's crates, from crates.io at its lockfile's checksums
@@ -50,10 +53,30 @@ echo "image ${IMAGE}, Debian $(cat /etc/debian_version)"
 check toolchain rustup component add clippy rustfmt
 check fetch cargo fetch --locked
 check fetch-vectors curl -fsSL --retry 3 -o "${HPKE_UPSTREAM_VECTORS}" "${VECTORS_URL}"
+# The crates below hpke, their versions and their features, as cargo resolves them in the current
+# directory for the arguments given.
+features_below_hpke() {
+    cargo tree --frozen -e normal --no-dedupe --prefix depth -f ' {p} [{f}]' "$@" |
+        awk '{ depth = $1 + 0 }
+             $2 == "hpke" { below = depth; inside = 1; print $2, $3, $4; next }
+             inside && depth <= below { inside = 0 }
+             inside { sub(/^[0-9]+ /, ""); print }' | sort -u
+}
+core_features_resolved() {
+    features_below_hpke --no-default-features >"${logs}/oracle.features" || return 1
+    (cd ../.. && features_below_hpke -p vilicus-crypto --config ci/cargo-vendored.toml) >"${logs}/core.features" || return 1
+    grep -q '^x25519-dalek ' "${logs}/core.features" || return 1
+    diff "${logs}/core.features" "${logs}/oracle.features"
+}
+
 check fmt cargo fmt --check
 check clippy cargo clippy --release --frozen -- -D warnings
+check clippy-core-features cargo clippy --release --frozen --no-default-features -- -D warnings
+check core-features-resolved core_features_resolved
 check oracle cargo run --release --frozen
 grep -h -E '^(PASS|FAIL) ' "${logs}/oracle.log" | sed 's/^/  /'
+check core-features cargo run --release --frozen --no-default-features
+grep -h -E '^(PASS|FAIL) ' "${logs}/core-features.log" | sed 's/^/  /'
 
 if [ "${failures}" -ne 0 ]; then
     echo "${failures} check(s) failed"

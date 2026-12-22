@@ -13,6 +13,13 @@ publish = false
 # this lockfile's checksums.
 [workspace]
 
+[features]
+default = ["rustcrypto"]
+# hpke-rs-rust-crypto takes x25519-dalek with its default features, `precomputed-tables` among them,
+# and Cargo unifies them into the crates below `hpke`: public keys then come from a table the Core
+# does not ship. run.sh runs the oracle without this feature too, on the Core's own features.
+rustcrypto = ["dep:hpke-rs-rust-crypto", "hpke-rs/rustcrypto"]
+
 [dependencies]
 # The profile and the wraps under test, through their `testing` API.
 vilicus-crypto = { path = "../../crates/vilicus-crypto", features = ["testing"] }
@@ -20,9 +27,9 @@ vilicus-types = { path = "../../crates/vilicus-types" }
 # The independent implementation (owner approval, Story 1.2), with its two providers: RustCrypto, and
 # libcrux, whose X25519 and AES-GCM share no code with the dalek and RustCrypto crates below `hpke`
 # (doc/qa/hpke-review-0.15.3.md, F11).
-hpke-rs = { version = "=0.8.0", default-features = false, features = ["rustcrypto", "libcrux-no-sys-rng", "std"] }
+hpke-rs = { version = "=0.8.0", default-features = false, features = ["libcrux-no-sys-rng", "std"] }
 hpke-rs-crypto = { version = "=0.8.0", default-features = false }
-hpke-rs-rust-crypto = { version = "=0.8.0", default-features = false }
+hpke-rs-rust-crypto = { version = "=0.8.0", default-features = false, optional = true }
 hpke-rs-libcrux = { version = "=0.8.0", default-features = false }
 # Reads the RFC 9180 vector file as published, at the version the workspace pins.
 serde_json = "=1.0.157"

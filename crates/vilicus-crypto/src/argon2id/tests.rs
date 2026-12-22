@@ -15,6 +15,7 @@ use super::test_runtime::{block_on, sleep};
 use super::*;
 use crate::memory::working_memory_wiped;
 use crate::test_support::{hex, key_memory};
+use crate::written_secret::tests::VECTOR;
 
 /// A closure run inside each derivation of this thread, after the passphrase is encoded and
 /// before Argon2id runs, so that a test can panic or signal there.
@@ -569,6 +570,16 @@ fn the_crate_is_called_only_as_the_review_requires() {
     assert_eq!(count("Some(PASSPHRASE_KEK_LEN)"), 1);
     assert_eq!(count(".hash_password_into_with_memory("), 1);
     assert_eq!(count("hash_password_into("), 0);
+    // Every entry point checks the limiter's permit first, and the derivation has no other caller:
+    // the passphrase, the recovery secret and, in test builds, a passphrase below the floor.
+    assert_eq!(count("permit:DerivationPermit<'_>,cost:&CheckedCost,"), 2);
+    assert_eq!(count("{permit.check(cost)?;"), 2);
+    assert_eq!(
+        count("derive_into("),
+        1 + 3,
+        "its definition and its callers"
+    );
+    assert_eq!(count("derive_from_secret("), 1 + 2);
     for forbidden in [
         "new_with_secret",
         "ParamsBuilder",
@@ -611,4 +622,36 @@ fn a_derivation_spends_its_permit() {
         derive_passphrase_kek(permit, &cost, "passphrase".chars(), &[7; 16]).expect("derived");
     }
     assert_eq!(limiter.peaks().0, 1, "never more than the one admitted");
+}
+
+/// Story 4.5, AC3, AC6: the recovery KEK is Argon2id of the secret's symbols, without hyphens, in
+/// one working memory that is zeroes afterwards; it needs a permit of its own cost, checked before
+/// any working memory is taken, and spends it.
+#[test]
+fn the_recovery_kek_is_argon2id_of_the_symbols_under_a_permit() {
+    key_memory();
+    let limiter = DerivationLimiter::new(1, 1 << 20, std::time::Duration::from_secs(4));
+    let cost = CheckedCost::below_the_floor(params(64, 1, 1)).expect("cost");
+    let other = CheckedCost::below_the_floor(params(128, 1, 1)).expect("cost");
+    let secret = RecoverySecret::read(VECTOR).expect("the vector");
+    let salt = [7; 16];
+
+    working_memory_wiped::take();
+    let permit = block_on(limiter.admit(&other, sleep)).expect("admitted");
+    let refused = derive_recovery_kek(permit, &cost, &secret, &salt);
+    assert!(matches!(refused, Err(CryptoError::PermitMismatch)));
+    assert!(working_memory_wiped::take().is_empty());
+
+    for _ in 0..2 {
+        let permit = block_on(limiter.admit(&cost, sleep)).expect("the last permit was spent");
+        let kek = derive_recovery_kek(permit, &cost, &secret, &salt).expect("kek");
+        let wiped = working_memory_wiped::take();
+        assert_eq!(wiped.len(), 1);
+        assert!(wiped[0].2, "all zeroes after the derivation");
+        assert_eq!(
+            kek_bytes(&kek),
+            reference(cost.params(), VECTOR.replace('-', "").as_bytes(), &salt)
+        );
+    }
+    assert_eq!(limiter.peaks().0, 1);
 }

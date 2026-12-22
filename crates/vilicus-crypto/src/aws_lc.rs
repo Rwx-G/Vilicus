@@ -46,6 +46,12 @@ pub(crate) fn fill_random(out: &mut [u8]) -> Result<(), Unspecified> {
     rand::fill(out)
 }
 
+/// Whether `left` and `right` hold the same bytes, compared in constant time.
+#[inline(never)]
+pub(crate) fn equal(left: &[u8], right: &[u8]) -> bool {
+    constant_time::verify_slices_are_equal(left, right).is_ok()
+}
+
 /// Seals `in_out` in place with AES-256-GCM under `key`, `nonce` and the additional data `aad`,
 /// and returns the tag.
 #[inline(never)]

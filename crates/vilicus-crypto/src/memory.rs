@@ -9,8 +9,8 @@
 //!   framed by a `PROT_NONE` guard page on each side, advised `MADV_DONTDUMP` and
 //!   `MADV_WIPEONFORK`, locked with `mlock`, and cut into two classes of slots: [`PLANNED_SLOTS`]
 //!   slots of [`KEY_LEN`] bytes for keys, and [`PLANNED_TEXT_SLOTS`] slots that hold a key's
-//!   SQLCipher key text ([`SQLCIPHER_KEY_TEXT_LEN`] bytes). It refuses a process that is not
-//!   hardened or that holds `CAP_IPC_LOCK`, refuses a second pool, and refuses, never replaces by
+//!   SQLCipher key text ([`SQLCIPHER_KEY_TEXT_LEN`] bytes) or the text of a written secret. It
+//!   refuses a process that is not hardened or that holds `CAP_IPC_LOCK`, refuses a second pool, and refuses, never replaces by
 //!   unlocked memory, a pool `mlock` turns down. Without a pool no key can be created.
 //! - A [`Slot`] is one buffer of the pool, wiped with volatile writes when it is dropped. Its
 //!   bytes are lent only through [`Slot::with_key`] and [`Slot::with_key_mut`], which run the
@@ -93,10 +93,16 @@ pub const SQLCIPHER_KEY_TEXT_LEN: usize = 2 + 2 * KEY_LEN + 1;
 /// Bytes of a slot of the text class: the key text, rounded up to 16.
 pub(crate) const TEXT_SLOT_LEN: usize = SQLCIPHER_KEY_TEXT_LEN.next_multiple_of(16);
 
+/// Written secrets each planned adult holds at once, at most, at the end of a recovery: the one
+/// they typed and the new one they are re-typing (Story 4.5).
+const WRITTEN_SECRETS_PER_ADULT: usize = 2;
+
 /// Slots of the text class. A key text exists only while a file is being keyed, a transient
-/// buffer, so the class holds the planned transient slots of the adults and of the instance.
-pub const PLANNED_TEXT_SLOTS: usize =
-    PLANNED_ADULTS * TRANSIENT_SLOTS_PER_ADULT + INSTANCE_TRANSIENT_SLOTS;
+/// buffer, so the class holds the planned transient slots of the adults and of the instance, and
+/// the written secrets, which are held while a person types.
+pub const PLANNED_TEXT_SLOTS: usize = PLANNED_ADULTS
+    * (TRANSIENT_SLOTS_PER_ADULT + WRITTEN_SECRETS_PER_ADULT)
+    + INSTANCE_TRANSIENT_SLOTS;
 
 /// The slot classes, by class index: the bytes of one slot and how many the pool holds.
 const CLASSES: [(usize, usize); 2] = [
@@ -184,7 +190,8 @@ fn is_hardened() -> Result<bool, KeyMemoryError> {
 
 /// Fills `out` from the operating system's generator, `getrandom(2)` with no flag, so that it
 /// blocks until the generator is seeded, retrying an interrupted call and a short read: the salt
-/// of each passphrase wrapper (`doc/qa/argon2-review.md`, U6).
+/// of each passphrase and recovery wrapper (`doc/qa/argon2-review.md`, U6), and the choice of the
+/// groups of a recovery secret to re-type.
 pub(crate) fn os_random(out: &mut [u8]) -> Result<(), CryptoError> {
     let mut filled = 0;
     while filled < out.len() {
@@ -647,7 +654,7 @@ pub(crate) struct Slot<const N: usize> {
 /// The buffer of a key.
 pub(crate) type KeySlot = Slot<KEY_LEN>;
 
-/// The buffer of a key's SQLCipher key text.
+/// The buffer of a key's SQLCipher key text, or of a written secret.
 pub(crate) type TextSlot = Slot<TEXT_SLOT_LEN>;
 
 impl<const N: usize> Slot<N> {

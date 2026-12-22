@@ -83,6 +83,8 @@ pub enum CryptoError {
     Argon2idBusy,
     /// A derivation was given the permit of another cost than its own.
     PermitMismatch,
+    /// A typed secret is not one the Core could have printed.
+    WrittenSecret(WrittenSecretError),
     /// The `argon2` crate refused a derivation: never expected once the cost, the salt and the
     /// buffer are checked, and never retried.
     Argon2id,
@@ -91,6 +93,12 @@ pub enum CryptoError {
 impl From<KeyMemoryError> for CryptoError {
     fn from(error: KeyMemoryError) -> Self {
         Self::KeyMemory(error)
+    }
+}
+
+impl From<WrittenSecretError> for CryptoError {
+    fn from(error: WrittenSecretError) -> Self {
+        Self::WrittenSecret(error)
     }
 }
 
@@ -153,12 +161,43 @@ impl fmt::Display for CryptoError {
             Self::PermitMismatch => {
                 formatter.write_str("the derivation permit was admitted for another cost")
             }
+            Self::WrittenSecret(error) => write!(formatter, "{error}"),
             Self::Argon2id => formatter.write_str("the Argon2id derivation was refused"),
         }
     }
 }
 
 impl std::error::Error for CryptoError {}
+
+/// Why a typed secret was refused: found from its text alone, before anything is derived from it.
+/// It says no more than the group to look at again, never a position in it or what was typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WrittenSecretError {
+    /// It does not have as many symbols as a secret has.
+    Length,
+    /// A group is mistyped: the first whose check symbol does not hold, or, when a new secret is
+    /// re-typed, the first that differs from the secret.
+    Group {
+        /// The group's number, from 1.
+        group: usize,
+    },
+    /// Its check symbols hold, but it is a secret of another kind, or of a format this Core does
+    /// not know.
+    OtherSecret,
+}
+
+impl fmt::Display for WrittenSecretError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Length => formatter.write_str("the secret does not have the expected length"),
+            Self::Group { group } => write!(formatter, "group {group} of the secret is mistyped"),
+            Self::OtherSecret => formatter.write_str("this is not a secret of the expected kind"),
+        }
+    }
+}
+
+impl std::error::Error for WrittenSecretError {}
 
 /// Key memory that could not be set up at the Core's start, or a slot the pool could not hand
 /// out (spine AD-4, D131). Each start error stops the Core: none is answered by keeping keys

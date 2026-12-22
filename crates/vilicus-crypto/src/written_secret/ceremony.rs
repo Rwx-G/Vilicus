@@ -40,8 +40,7 @@ pub type ConfirmedRecoverySecret = ConfirmedSecret<Recovery>;
 /// A recovery secret a member typed back: what a recovery wrapper is opened with.
 pub type RecoverySecret = TypedSecret<Recovery>;
 
-/// Groups of a new secret the person re-types to show it was copied (FR-7,
-/// `[ASSUMPTION]`).
+/// Groups of a new secret the person re-types to show it was copied (FR-7, D160).
 pub const RETYPED_GROUPS: usize = 3;
 
 const _: () = assert!(RETYPED_GROUPS > 0 && RETYPED_GROUPS < SECRET_GROUPS);

@@ -82,8 +82,8 @@ development_status:
   4-1-crypto-suite-and-versioned-wrappers: done
   4-2-locked-memory-and-key-hygiene: done
   4-3-key-hierarchy-and-derived-file-keys: done
-  4-4-passphrase-kek-argon2id-gate-and-strength-check: ready-for-dev
-  4-5-recovery-secret-format-and-recovery-kek: ready-for-dev
+  4-4-passphrase-kek-argon2id-gate-and-strength-check: review
+  4-5-recovery-secret-format-and-recovery-kek: done
   4-6-household-key-hpke-wrap-with-ci-cross-test: ready-for-dev
   4-7-member-public-key-authentication-ad-36: ready-for-dev
   4-8-backup-key-pair-from-the-backup-secret: ready-for-dev

@@ -98,7 +98,9 @@
 //!
 //! A key is wrapped to a public key in another format, [`PublicKeyWrapper`], with its own version
 //! and the HPKE identifiers of its suite; its whole header joins the HPKE `info`, so it is
-//! authenticated like that of a [`Wrapper`].
+//! authenticated like that of a [`Wrapper`]. What a backup carries sealed to the backup public key
+//! ([`BackupPublicKey`]) is in a third format, [`BackupSeal`], for the reasons `backup_seal.rs`
+//! gives.
 //!
 //! # Key types
 //!
@@ -117,6 +119,8 @@
 //! | `core.db` key | [`DatabaseKey`] | the instance key, `vilicus/v1/core/db` |
 //! | `audit.db` key | [`DatabaseKey`] | the audit key, `vilicus/v1/audit/db` |
 //! | module file key | [`FileKey`] | its partition's root ([`PartitionRoot`]), `vilicus/v1/db/` |
+//! | backup private key | [`BackupPrivateKey`] | the backup secret, through Argon2id and HPKE's `DeriveKeyPair`, for a restore only |
+//! | backup commitment key | private to the crate | the instance key or the audit key, `vilicus/v1/backup/commitment-key` |
 //! | `wrappers.db` set MAC key | [`WrapperSetKey`] | the household key, `vilicus/v1/hk/wrappers-set-mac/` |
 //!
 //! A module file key's context is the module, the partition and the key epoch (the root's
@@ -131,9 +135,10 @@
 //! # Written secrets
 //!
 //! A secret the Core generates for a person to write down and type back, the member recovery secret
-//! ([`RecoverySecret`]), is text with a check symbol in each group, so that a mistyped one is
+//! ([`RecoverySecret`]) or the backup secret ([`BackupSecret`]), is text with a check symbol in each group, so that a mistyped one is
 //! refused before anything is derived from it. A new one ([`NewRecoverySecret`]) is shown once and
-//! protects nothing before its asked groups are re-typed ([`ConfirmedRecoverySecret`]). The format
+//! protects nothing before its asked groups are re-typed ([`ConfirmedRecoverySecret`]), and so is a
+//! new backup secret. The format
 //! is `written_secret.rs`'s, and the check
 //! symbols are an error-detecting code, not cryptography.
 //!
@@ -175,6 +180,8 @@ compile_error!("vilicus-crypto locks its key memory with Linux system calls; bui
 
 mod argon2id;
 mod aws_lc;
+mod backup_key;
+mod backup_seal;
 mod derive;
 mod error;
 mod hierarchy;
@@ -191,6 +198,14 @@ use vilicus_types::SHA256_LEN;
 pub use argon2id::{
     Admission, CheckedCost, DerivationPermit, admit_derivation, derive_new_recovery_kek,
     derive_passphrase_kek, derive_recovery_kek, passphrase_salt,
+};
+pub use backup_key::{
+    BACKUP_PUBLIC_KEY_LEN, BACKUP_PUBLIC_KEY_VERSION, BackupCost, BackupPrivateKey,
+    BackupPublicKey, derive_backup_private_key, derive_new_backup_public_key,
+};
+pub use backup_seal::{
+    BACKUP_SEAL_VERSION, BackupItem, BackupRun, BackupSeal, BackupSealer, UnconfirmedAuditKey,
+    UnconfirmedBackupData, UnconfirmedInstanceKey,
 };
 pub use derive::{Label, LabelError};
 pub use error::{CryptoError, KeyMemoryError, WrapperError, WrittenSecretError};
@@ -219,9 +234,10 @@ pub use wrapper::{
 };
 pub use wrapper_set::{WRAPPER_SET_MAC_LEN, WRAPPER_SET_MAC_VERSION, WrapperSetKey, WrapperSetMac};
 pub use written_secret::{
-    ConfirmedRecoverySecret, ConfirmedSecret, NewRecoverySecret, NewSecret, RETYPED_GROUPS,
-    Recovery, RecoverySecret, RetypeRefused, SECRET_GROUP_LEN, SECRET_GROUPS, SECRET_TEXT_LEN,
-    SecretKind, ShownRecoverySecret, ShownSecret, TypedSecret,
+    Backup, BackupSecret, ConfirmedBackupSecret, ConfirmedRecoverySecret, ConfirmedSecret,
+    NewBackupSecret, NewRecoverySecret, NewSecret, RETYPED_GROUPS, Recovery, RecoverySecret,
+    RetypeRefused, SECRET_GROUP_LEN, SECRET_GROUPS, SECRET_TEXT_LEN, SecretKind, ShownBackupSecret,
+    ShownRecoverySecret, ShownSecret, TypedSecret,
 };
 
 /// The SHA-256 digest of `data`: the hash the Core compares with each migration's frozen hash

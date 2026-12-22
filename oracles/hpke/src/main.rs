@@ -1,5 +1,5 @@
-//! The HPKE oracle of Story 4.6 (AC2; D61, D120, D153): the Core's HPKE profile and its household
-//! key wraps against `hpke-rs` 0.8.0, a second implementation, once with its RustCrypto provider and
+//! The HPKE oracle of Story 4.6 (AC2; D61, D120, D153): the Core's HPKE profile, its household key
+//! wraps and its backup seals (Story 4.8) against `hpke-rs` 0.8.0, a second implementation, once with its RustCrypto provider and
 //! once with its libcrux provider. Without the `rustcrypto` feature, only the libcrux checks are
 //! built, over the crates below `hpke` with the features the Core ships. Each check prints `PASS <name>: <what it covered>` or
 //! `FAIL <name>`, and the run exits non-zero when one failed.
@@ -7,6 +7,7 @@
 //! Every input comes from a recorded seed, so a failing case replays; `HPKE_CROSS_TEST_SEED`
 //! (hexadecimal) replaces it for exploration.
 
+mod backups;
 mod cases;
 mod cross_test;
 mod provider;
@@ -68,6 +69,17 @@ fn main() -> ExitCode {
             Box::new(move || wraps::run::<SeededLibcrux>(seed)),
         ),
         ("known-answer", Box::new(wraps::known_answer)),
+        ("backup-key-pair", Box::new(backups::key_pairs)),
+        #[cfg(feature = "rustcrypto")]
+        (
+            "backup-seals-rustcrypto",
+            Box::new(move || backups::run::<SeededRustCrypto>(seed)),
+        ),
+        (
+            "backup-seals-libcrux",
+            Box::new(move || backups::run::<SeededLibcrux>(seed)),
+        ),
+        ("backup-known-answer", Box::new(backups::known_answer)),
     ];
     let mut failed = false;
     for (name, check) in checks {

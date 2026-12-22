@@ -8,14 +8,18 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::argon2id::{CheckedCost, derive_into};
+use crate::argon2id::test_runtime::{block_on, sleep};
+use crate::argon2id::{CheckedCost, admit_derivation, derive_into};
+use crate::backup_key::BackupCost;
+use crate::backup_key::tests::BACKUP_SECRET;
 use crate::derive::derive_key;
 use crate::memory::working_memory_wiped;
 use crate::test_support::{key_memory, written_secrets};
 use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{
-    Argon2idParams, AuthenticatedRecipient, HouseholdKey, Kdf, KekDerivation, Label,
-    MemberPrivateKey, PERMANENT_MAC_LEN, SymmetricKey, WrapParams, Wrapper,
+    Argon2idParams, AuthenticatedRecipient, BackupRun, BackupSecret, HouseholdKey, InstanceKey,
+    Kdf, KekDerivation, Label, MemberPrivateKey, PERMANENT_MAC_LEN, SymmetricKey, WrapParams,
+    Wrapper, derive_backup_private_key,
 };
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
@@ -448,6 +452,35 @@ fn every_key_operation_is_within_the_scrub() {
         .open_household_key(&household_wrap, 1, &mac)
         .expect("open");
     let hpke_open = canary::take_deepest();
+    let cost = small_cost(4);
+    let admitted = || block_on(admit_derivation(&cost, sleep)).expect("admitted");
+    let typed = BackupSecret::read(BACKUP_SECRET).expect("read");
+    let permit = admitted();
+    canary::take_deepest();
+    let backup_key =
+        derive_backup_private_key(permit, &BackupCost(cost), &typed).expect("backup key");
+    let backup_key_pair = canary::take_deepest();
+    let run = BackupRun {
+        sequence_number: 1,
+        created_at: vilicus_types::UtcMillis::UNIX_EPOCH,
+    };
+    let instance_key = InstanceKey::from_key(SymmetricKey::generate().expect("generate"), 1);
+    let public_key = backup_key.planted_public_key();
+    canary::take_deepest();
+    let (sealed_key, mut sealer) = instance_key
+        .seal_for_backup(&public_key, run)
+        .expect("seal");
+    let backup_seal_key = canary::take_deepest();
+    let sealed_name = sealer.file_name(b"household/tasks.db").expect("seal");
+    let backup_seal_data = canary::take_deepest();
+    let restored = backup_key
+        .open_instance_key(&sealed_key, run)
+        .expect("open");
+    let backup_open_key = canary::take_deepest();
+    backup_key
+        .open_file_name(&sealed_name, run, 0)
+        .expect("open");
+    let backup_open_data = canary::take_deepest();
     for (operation, depth) in [
         ("generate", generate),
         ("derive_key", derive),
@@ -463,12 +496,18 @@ fn every_key_operation_is_within_the_scrub() {
         ("hpke public key", hpke_public_key),
         ("hpke seal", hpke_seal),
         ("hpke open", hpke_open),
+        ("backup key pair", backup_key_pair),
+        ("backup seal of a key", backup_seal_key),
+        ("backup seal of data", backup_seal_data),
+        ("backup open of a key", backup_open_key),
+        ("backup open of data", backup_open_data),
     ] {
         let depth = depth.unwrap_or_else(|| panic!("{operation} ran no guarded call"));
         assert!(within_the_scrub(depth), "{operation}: {depth} bytes");
     }
     drop((kek, derived, unwrapped, passphrase_kek, recovery_kek));
     drop((private_key, household_key, opened));
+    drop((backup_key, restored));
 }
 
 /// A guarded call inside another is not scrubbed or measured on its own: the outermost one covers

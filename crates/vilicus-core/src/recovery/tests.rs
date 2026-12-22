@@ -1,0 +1,293 @@
+//! The recovery wrapper (Story 4.5, AC2, AC3, AC5, AC6). As in `unlock/tests.rs`, the derivations at
+//! real costs lock more memory than a test runner allows: they are ignored here and run by the
+//! `argon2id` job (`oracles/argon2id/run.sh`).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
+
+use vilicus_crypto::testing::{self, block_on, sleep};
+use vilicus_crypto::{
+    Argon2idParams, NewRecoverySecret, SymmetricKey, WrapperSetKey, WrittenSecretError,
+};
+use vilicus_types::ARGON2ID_FLOOR_OPTIONS;
+
+use super::*;
+use crate::unlock::{CheckedPassphrase, FirstFactor, FirstFactorKind, UnlockGate};
+use crate::unlock::{passphrase_wrapper_change, prepare};
+
+fn key_memory() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        vilicus_crypto::harden_process().expect("hardened");
+        match vilicus_crypto::lock_key_memory() {
+            Ok(()) | Err(vilicus_crypto::KeyMemoryError::AlreadyLocked) => {}
+            Err(error) => panic!("the key pool of the tests: {error}"),
+        }
+    });
+}
+
+fn scratch(label: &str) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "vilicus-core-recovery-{}-{}-{label}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).expect("scratch directory");
+    dir
+}
+
+fn at(seed: u8) -> (UtcMillis, Id) {
+    let time = UtcMillis::from_millis(1_793_577_600_000 + i64::from(seed)).expect("time");
+    (time, Id::new_v7(time, [seed; 10]).expect("id"))
+}
+
+fn new_dek(seed: u8) -> MemberDek {
+    MemberDek::generate(at(seed).1, 1).expect("dek")
+}
+
+fn set_key() -> WrapperSetKey {
+    key_memory();
+    let household = testing::household_key(1).expect("household key");
+    household.wrapper_set_key().expect("set key")
+}
+
+fn dek_bytes(dek: &MemberDek) -> [u8; 32] {
+    testing::with_key(dek, |bytes| *bytes).expect("not wiped")
+}
+
+/// A new secret, shown, its asked groups re-typed, and the text on the paper.
+fn issued() -> (RecoverySecret, String) {
+    let (shown, paper) = NewRecoverySecret::generate()
+        .expect("secret")
+        .show(|text| String::from_utf8(text.to_vec()).expect("ASCII"))
+        .expect("shown");
+    let groups: Vec<&str> = paper.split('-').collect();
+    let typed = shown.asked_groups().map(|group| groups[group - 1]);
+    let secret = shown.confirm(typed).ok().expect("confirmed");
+    (secret, paper)
+}
+
+/// A recovery wrapper of `dek` under `kek` whose header states `kdf` and `salt`, derived from
+/// nothing.
+fn stated(dek: &MemberDek, kek: &SymmetricKey, kdf: Kdf, salt: &[u8], seed: u8) -> DekWrapperRow {
+    let (created_at, id) = at(seed);
+    Wrappers::dek_wrapper_row(
+        dek,
+        KekKind::Recovery,
+        kek,
+        kdf,
+        KekDerivation::Direct,
+        salt.to_vec(),
+        created_at,
+        id,
+    )
+    .expect("row")
+}
+
+fn stored(wrappers: &Wrappers, member: Id) -> Option<DekWrapperRow> {
+    wrappers
+        .own_dek_wrapper(member, KekKind::Recovery)
+        .expect("read")
+}
+
+/// Whether a file of `directory` holds `bytes`.
+fn on_disk(directory: &Path, bytes: &[u8]) -> bool {
+    fs::read_dir(directory).expect("directory").any(|entry| {
+        let content = fs::read(entry.expect("entry").path()).expect("file");
+        content.windows(bytes.len()).any(|window| window == bytes)
+    })
+}
+
+/// AC2, AC6: a mistyped secret, a member without a recovery wrapper, and a header outside the floor
+/// and the ceiling or with another salt or KDF are refused before an admission can be asked for:
+/// only [`PreparedRecovery`] gives one, and it is made of a checked secret and a checked header.
+#[test]
+fn a_bad_secret_or_header_is_refused_before_an_admission_is_asked_for() {
+    let set_key = set_key();
+    let (_, paper) = issued();
+    let mut mistyped: Vec<char> = paper.chars().collect();
+    mistyped[8] = if mistyped[8] == '7' { '9' } else { '7' };
+    let mistyped: String = mistyped.into_iter().collect();
+    assert!(matches!(
+        RecoverySecret::read(&mistyped),
+        Err(CryptoError::WrittenSecret(WrittenSecretError::Group {
+            group: 2
+        }))
+    ));
+
+    let read = || RecoverySecret::read(&paper).expect("the secret on the paper");
+    let kek = SymmetricKey::generate().expect("kek");
+    let (memory_kib, passes) = ARGON2ID_FLOOR_OPTIONS[1];
+    let floor = Argon2idParams {
+        memory_kib,
+        passes,
+        lanes: 4,
+    };
+    let below = Argon2idParams {
+        memory_kib: memory_kib - 1,
+        ..floor
+    };
+    let mut wrappers = Wrappers::create(&scratch("headers")).expect("wrappers.db");
+    let mut prepared = |kdf: Kdf, salt: &[u8], seed: u8| {
+        let dek = new_dek(seed);
+        let row = stated(&dek, &kek, kdf, salt, seed);
+        wrappers
+            .write(&set_key, &set_key, &[replacing(row, None)])
+            .expect("written");
+        prepare_recovery(dek.member(), read(), &wrappers)
+    };
+    assert!(matches!(
+        prepared(Kdf::Argon2id(below), &[1; 16], 1),
+        Err(RecoveryRefused::Cost(CryptoError::Argon2idCost { .. }))
+    ));
+    assert!(matches!(
+        prepared(Kdf::Argon2id(floor), &[1; 15], 2),
+        Err(RecoveryRefused::NotARecoveryWrapper)
+    ));
+    assert!(matches!(
+        prepared(Kdf::None, &[1; 16], 3),
+        Err(RecoveryRefused::NotARecoveryWrapper)
+    ));
+    let good = prepared(Kdf::Argon2id(floor), &[1; 16], 4);
+    assert!(good.is_ok_and(|good| good.cost.params() == floor));
+    assert!(matches!(
+        prepare_recovery(at(5).1, read(), &wrappers),
+        Err(RecoveryRefused::NoRecoveryWrapper)
+    ));
+    assert!(matches!(
+        RecoveryRefused::from(CryptoError::Argon2idBusy),
+        RecoveryRefused::Busy
+    ));
+}
+
+/// AC5: the write of a new recovery wrapper removes the previous one in its transaction, from the
+/// set and from the files; and it replaces the one read when the secret was issued, no other.
+#[test]
+fn a_new_recovery_wrapper_removes_the_previous_one_in_one_write() {
+    let set_key = set_key();
+    let dek = new_dek(10);
+    let [first_kek, second_kek, late_kek] =
+        [(); 3].map(|()| SymmetricKey::generate().expect("kek"));
+    let row = |kek, seed| stated(&dek, kek, Kdf::None, &[], seed);
+    let directory = scratch("replace");
+    let mut wrappers = Wrappers::create(&directory).expect("wrappers.db");
+    let first = row(&first_kek, 10);
+    let written = wrappers
+        .write(&set_key, &set_key, &[replacing(first.clone(), None)])
+        .expect("the first");
+    let previous = stored(&wrappers, dek.member());
+    assert_eq!(previous.as_ref(), Some(&first));
+    assert!(on_disk(&directory, &first.wrapper), "the control");
+
+    let second = row(&second_kek, 11);
+    let replaced = wrappers
+        .write(
+            &set_key,
+            &set_key,
+            &[replacing(second.clone(), previous.clone())],
+        )
+        .expect("the second");
+    assert_eq!(replaced.counter, written.counter + 1, "one write");
+    assert!(replaced.checkpoint.is_none());
+    let verified = wrappers
+        .open_verified(&set_key, Some(replaced.counter))
+        .expect("verified");
+    let open = |kek| verified.unwrap_member_dek(dek.member(), KekKind::Recovery, kek);
+    assert!(matches!(
+        open(&first_kek),
+        Err(KeyError::Crypto(CryptoError::Open))
+    ));
+    let opened = open(&second_kek).expect("opened").expect("a wrapper");
+    assert_eq!(dek_bytes(&opened), dek_bytes(&dek));
+    assert!(on_disk(&directory, &second.wrapper));
+    assert!(!on_disk(&directory, &first.wrapper), "gone from the files");
+
+    let late = replacing(row(&late_kek, 12), previous);
+    assert!(matches!(
+        wrappers.write(&set_key, &set_key, &[late]),
+        Err(KeyError::Storage(vilicus_storage::Error::WrapperSuperseded))
+    ));
+    assert_eq!(stored(&wrappers, dek.member()), Some(second));
+}
+
+/// The derivation moves to a thread of the blocking pool, whose closures are `Send` and `'static`.
+#[test]
+fn a_recovery_moves_to_the_blocking_pool() {
+    fn moves<T: Send + 'static>() {}
+    moves::<PreparedRecovery>();
+    moves::<RecoverySecret>();
+}
+
+fn open_with(paper: &str, member: Id, wrappers: &Wrappers) -> Result<MemberDek, RecoveryRefused> {
+    let secret = RecoverySecret::read(paper).expect("the secret on the paper");
+    let prepared = prepare_recovery(member, secret, wrappers)?;
+    let permit = block_on(prepared.admission(sleep)).expect("admitted");
+    prepared.open(permit)
+}
+
+/// AC3, AC5: a member's DEK wrapped under their passphrase and their recovery secret is the same
+/// key through both; the recovery wrapper is a version 1 wrapper at the current cost; once a new
+/// secret is written the old one opens nothing, and the passphrase still does.
+#[test]
+#[ignore = "locks Argon2id working memory at the version 1 cost"]
+fn the_recovery_secret_opens_the_dek_the_passphrase_opens_until_it_is_replaced() {
+    let set_key = set_key();
+    let dek = new_dek(20);
+    let member = dek.member();
+    let admitted =
+        || block_on(admit_derivation(&current_cost().expect("cost"), sleep)).expect("admitted");
+    let (created_at, id) = at(20);
+    let passphrase = CheckedPassphrase::new("correct horse battery staple").expect("checked");
+    let by_passphrase = passphrase_wrapper_change(admitted(), &dek, &passphrase, created_at, id)
+        .expect("passphrase wrapper");
+    let (secret, paper) = issued();
+    let by_recovery = recovery_wrapper_change(admitted(), &dek, secret, None, created_at, id)
+        .expect("recovery wrapper");
+    let mut wrappers = Wrappers::create(&scratch("both")).expect("wrappers.db");
+    wrappers
+        .write(&set_key, &set_key, &[by_passphrase, by_recovery])
+        .expect("written");
+
+    let row = stored(&wrappers, member).expect("a recovery wrapper");
+    let wrapper = Wrapper::from_bytes(&row.wrapper).expect("a wrapper");
+    assert_eq!(wrapper.version(), vilicus_crypto::FORMAT_VERSION);
+    assert_eq!(wrapper.kdf(), Kdf::Argon2id(Argon2idParams::PASSPHRASE_V1));
+    assert_eq!(wrapper.kek_reference().len(), PASSPHRASE_SALT_LEN);
+
+    let unlock = |wrappers: &Wrappers| {
+        let gate = UnlockGate::new();
+        let factor = Some(FirstFactor::for_tests(member, FirstFactorKind::HostCli));
+        let text = "correct horse battery staple";
+        let prepared =
+            prepare(&gate, member, factor, text, wrappers, Instant::now()).expect("prepared");
+        let permit = block_on(prepared.admission(sleep)).expect("admitted");
+        dek_bytes(prepared.unlock(permit).expect("unlocked").dek())
+    };
+    let recovered = open_with(&paper, member, &wrappers).expect("recovered");
+    assert_eq!(dek_bytes(&recovered), dek_bytes(&dek));
+    assert_eq!(unlock(&wrappers), dek_bytes(&recovered));
+
+    let (secret, new_paper) = issued();
+    let change = recovery_wrapper_change(
+        admitted(),
+        &dek,
+        secret,
+        stored(&wrappers, member),
+        created_at,
+        at(21).1,
+    )
+    .expect("the new recovery wrapper");
+    wrappers
+        .write(&set_key, &set_key, &[change])
+        .expect("written");
+    assert!(matches!(
+        open_with(&paper, member, &wrappers),
+        Err(RecoveryRefused::WrongSecret)
+    ));
+    let recovered = open_with(&new_paper, member, &wrappers).expect("recovered");
+    assert_eq!(dek_bytes(&recovered), dek_bytes(&dek));
+    assert_eq!(unlock(&wrappers), dek_bytes(&dek));
+}

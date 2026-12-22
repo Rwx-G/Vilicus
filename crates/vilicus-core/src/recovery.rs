@@ -1,0 +1,200 @@
+//! The recovery wrapper of a member's DEK (FR-14, D6, D39; Story 4.5): written when a recovery
+//! secret is issued, opened when the member types it back.
+//!
+//! The secret itself, its text, its one display and its partial re-typing are `vilicus-crypto`'s
+//! ([`NewRecoverySecret`](vilicus_crypto::NewRecoverySecret)). A [`RecoverySecret`] is one whose
+//! check symbols hold, so nothing here takes a mistyped one, and every derivation spends an
+//! admission of the one Argon2id limiter (D128), at a cost held to the same floor and ceiling as a
+//! passphrase's.
+//!
+//! To issue a secret: the member's stored recovery wrapper is read ([`Wrappers::own_dek_wrapper`]),
+//! the new secret is generated, shown and confirmed, a derivation of
+//! [`current_cost`] is admitted, then [`recovery_wrapper_change`]
+//! derives and wraps on a thread of the blocking pool, and [`Wrappers::write`] commits the change.
+//!
+//! To open one: [`prepare_recovery`], its [`admission`](PreparedRecovery::admission), then
+//! [`open`](PreparedRecovery::open) on a thread of the blocking pool.
+//!
+//! What stands around an attempt is not here: who may start one, its rate limit and its audit, the
+//! waiting period and the alerts are stories 9.13 and 9.14's.
+
+use std::fmt;
+use std::future::Future;
+use std::time::Duration;
+
+use vilicus_crypto::{
+    Admission, CheckedCost, CryptoError, DerivationPermit, Kdf, KekDerivation, MemberDek,
+    RecoverySecret, Wrapper, admit_derivation, derive_recovery_kek, passphrase_salt,
+};
+use vilicus_storage::{DekWrapperRow, KekKind, WrapperChange};
+use vilicus_types::{Id, PASSPHRASE_SALT_LEN, UtcMillis};
+
+use crate::keys::{KeyError, Wrappers};
+use crate::unlock::current_cost;
+
+#[cfg(test)]
+mod tests;
+
+/// Why a recovery secret opened or wrapped no DEK.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RecoveryRefused {
+    /// The member has no recovery wrapper.
+    NoRecoveryWrapper,
+    /// The recovery wrapper is not derived by Argon2id, or its salt is not 16 bytes.
+    NotARecoveryWrapper,
+    /// The wrapper header's cost is below the floor or above the ceiling (D128).
+    Cost(CryptoError),
+    /// The limiter admitted no derivation in time: retryable, and the time waited is not said.
+    Busy,
+    /// The secret is well formed but does not open the DEK: another member's, or a replaced one.
+    WrongSecret,
+    /// A key operation failed.
+    Crypto(CryptoError),
+    /// `wrappers.db` was refused or failed.
+    Keys(KeyError),
+}
+
+impl fmt::Display for RecoveryRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoRecoveryWrapper => formatter.write_str("the member has no recovery secret"),
+            Self::NotARecoveryWrapper => {
+                formatter.write_str("the recovery wrapper is not an Argon2id wrapper")
+            }
+            Self::Cost(error) | Self::Crypto(error) => write!(formatter, "{error}"),
+            Self::Busy => formatter.write_str("no derivation could start in time: retry later"),
+            Self::WrongSecret => formatter.write_str("the recovery secret did not open the key"),
+            Self::Keys(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for RecoveryRefused {}
+
+impl From<KeyError> for RecoveryRefused {
+    fn from(error: KeyError) -> Self {
+        Self::Keys(error)
+    }
+}
+
+impl From<CryptoError> for RecoveryRefused {
+    fn from(error: CryptoError) -> Self {
+        match error {
+            CryptoError::Argon2idBusy => Self::Busy,
+            other => Self::Crypto(other),
+        }
+    }
+}
+
+/// A recovery secret and the member's recovery wrapper it is tried on, its header checked: what is
+/// left is the derivation.
+pub struct PreparedRecovery {
+    secret: RecoverySecret,
+    row: DekWrapperRow,
+    wrapper: Wrapper,
+    cost: CheckedCost,
+    salt: [u8; PASSPHRASE_SALT_LEN],
+}
+
+/// Reads `member`'s recovery wrapper from `wrappers` and checks its header, before anything is
+/// queued: the cost within the floor and the ceiling, the salt 16 bytes. `secret` passed its check
+/// symbols when it was read.
+pub fn prepare_recovery(
+    member: Id,
+    secret: RecoverySecret,
+    wrappers: &Wrappers,
+) -> Result<PreparedRecovery, RecoveryRefused> {
+    let row = wrappers
+        .own_dek_wrapper(member, KekKind::Recovery)?
+        .ok_or(RecoveryRefused::NoRecoveryWrapper)?;
+    let wrapper = Wrapper::from_bytes(&row.wrapper).map_err(KeyError::Format)?;
+    let Kdf::Argon2id(params) = wrapper.kdf() else {
+        return Err(RecoveryRefused::NotARecoveryWrapper);
+    };
+    let salt = wrapper
+        .kek_reference()
+        .try_into()
+        .map_err(|_| RecoveryRefused::NotARecoveryWrapper)?;
+    let cost = CheckedCost::new(params).map_err(RecoveryRefused::Cost)?;
+    Ok(PreparedRecovery {
+        secret,
+        row,
+        wrapper,
+        cost,
+        salt,
+    })
+}
+
+impl PreparedRecovery {
+    /// The limiter's admission of this derivation, with `sleep`, the runtime's timer, for the wait
+    /// bound ([`admit_derivation`]).
+    pub fn admission<T: Future<Output = ()>>(
+        &self,
+        sleep: impl FnOnce(Duration) -> T,
+    ) -> Admission<'static, T> {
+        admit_derivation(&self.cost, sleep)
+    }
+
+    /// Derives the recovery KEK, spending `permit`, and opens the member's DEK with it, on a thread
+    /// of the blocking pool. The secret is wiped whatever the outcome; one that does not open the
+    /// DEK is [`RecoveryRefused::WrongSecret`].
+    pub fn open(self, permit: DerivationPermit<'_>) -> Result<MemberDek, RecoveryRefused> {
+        let kek = derive_recovery_kek(permit, &self.cost, &self.secret, &self.salt)?;
+        MemberDek::unwrap(&self.wrapper, &kek, self.row.member, self.row.dek_version).map_err(
+            |error| match error {
+                CryptoError::Open => RecoveryRefused::WrongSecret,
+                other => other.into(),
+            },
+        )
+    }
+}
+
+/// The change that makes `secret` the recovery secret of `dek`'s member: `dek` wrapped under the
+/// KEK Argon2id derives from it at the current cost with a new salt, spending `permit`, an
+/// admission of [`current_cost`]. The secret is wiped before this returns, and nothing but the KEK's
+/// wrapper is kept of it.
+///
+/// `previous` is the member's recovery wrapper as it was read when the secret was issued, `None`
+/// when they had none. A member has one recovery wrapper, so the write that commits the change
+/// removes the previous one in the same statement, and the secret it was made from opens nothing any
+/// more (AC5). It replaces the wrapper that was read and no other
+/// ([`WrapperChange::ReplaceDekWrapper`]): of two secrets issued at once the second write is
+/// refused (`WrapperSuperseded`), so its member learns that the paper in their hand is worthless,
+/// where an unconditional write would silently void the first paper; and a wrapper of a DEK rotated
+/// meanwhile is never put back.
+pub fn recovery_wrapper_change(
+    permit: DerivationPermit<'_>,
+    dek: &MemberDek,
+    secret: RecoverySecret,
+    previous: Option<DekWrapperRow>,
+    created_at: UtcMillis,
+    wrapper_id: Id,
+) -> Result<WrapperChange, RecoveryRefused> {
+    let cost = current_cost()?;
+    let salt = passphrase_salt()?;
+    let kek = derive_recovery_kek(permit, &cost, &secret, &salt)?;
+    drop(secret);
+    let row = Wrappers::dek_wrapper_row(
+        dek,
+        KekKind::Recovery,
+        &kek,
+        Kdf::Argon2id(cost.params()),
+        KekDerivation::Direct,
+        salt.to_vec(),
+        created_at,
+        wrapper_id,
+    )?;
+    Ok(replacing(row, previous))
+}
+
+/// The change that writes `row` in place of `previous`, or as the first.
+fn replacing(row: DekWrapperRow, previous: Option<DekWrapperRow>) -> WrapperChange {
+    match previous {
+        Some(previous) => WrapperChange::ReplaceDekWrapper {
+            row,
+            replaces: previous.wrapper,
+        },
+        None => WrapperChange::PutDekWrapper(row),
+    }
+}

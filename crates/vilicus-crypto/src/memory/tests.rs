@@ -12,7 +12,10 @@ use crate::argon2id::{CheckedCost, derive_into};
 use crate::derive::derive_key;
 use crate::memory::working_memory_wiped;
 use crate::test_support::key_memory;
-use crate::{Argon2idParams, Kdf, KekDerivation, Label, SymmetricKey, WrapParams, Wrapper};
+use crate::{
+    Argon2idParams, AuthenticatedRecipient, HouseholdKey, Kdf, KekDerivation, Label,
+    MemberPrivateKey, PERMANENT_MAC_LEN, SymmetricKey, WrapParams, Wrapper,
+};
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
 const PURPOSE: Label = crate::label!("vilicus/v1/wrap/test");
@@ -402,17 +405,40 @@ fn every_key_operation_is_within_the_scrub() {
     )
     .expect("argon2id");
     let argon2id = canary::take_deepest();
+    let member = vilicus_types::Id::new_v7(vilicus_types::UtcMillis::UNIX_EPOCH, [2; 10])
+        .expect("member id");
+    let private_key = MemberPrivateKey::generate(member).expect("member private key");
+    let hpke_key_pair = canary::take_deepest();
+    let public_key = private_key.public_key().expect("public key");
+    let hpke_public_key = canary::take_deepest();
+    let household_key = HouseholdKey::generate(1).expect("household key");
+    canary::take_deepest();
+    let mac = [3; PERMANENT_MAC_LEN];
+    let household_wrap =
+        AuthenticatedRecipient::assume_authenticated(&household_key, member, public_key, mac)
+            .wrap_household_key(vilicus_types::UtcMillis::UNIX_EPOCH)
+            .expect("wrap");
+    let hpke_seal = canary::take_deepest();
+    let opened = private_key
+        .open_household_key(&household_wrap, 1, &mac)
+        .expect("open");
+    let hpke_open = canary::take_deepest();
     for (operation, depth) in [
         ("generate", generate),
         ("derive_key", derive),
         ("wrap_key", wrap),
         ("unwrap_key", unwrap),
         ("argon2id", argon2id),
+        ("hpke key pair", hpke_key_pair),
+        ("hpke public key", hpke_public_key),
+        ("hpke seal", hpke_seal),
+        ("hpke open", hpke_open),
     ] {
         let depth = depth.unwrap_or_else(|| panic!("{operation} ran no guarded call"));
         assert!(within_the_scrub(depth), "{operation}: {depth} bytes");
     }
     drop((kek, derived, unwrapped, passphrase_kek));
+    drop((private_key, household_key, opened));
 }
 
 /// A guarded call inside another is not scrubbed or measured on its own: the outermost one covers

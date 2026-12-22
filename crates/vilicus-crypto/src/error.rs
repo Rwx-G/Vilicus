@@ -11,12 +11,13 @@ pub enum CryptoError {
     /// The CSPRNG of aws-lc-rs failed to fill a key or a nonce, or the operating system's
     /// generator a salt.
     Random,
-    /// AES-256-GCM refused to seal.
+    /// AES-256-GCM, or HPKE for a wrap to a public key, refused to seal.
     Seal,
-    /// The wrapper did not open: a wrong key encryption key, another context, or a wrapper whose
-    /// bytes were changed. AES-256-GCM does not tell these apart, and neither does this error.
+    /// The wrapper did not open: a wrong key, another context, or a wrapper whose bytes were
+    /// changed. AES-256-GCM does not tell these apart, and neither does this error, for HPKE
+    /// wrappers too.
     Open,
-    /// HKDF-SHA-256 refused to derive.
+    /// HKDF-SHA-256 refused to derive, or the public key of a private key could not be computed.
     Derive,
     /// A part of a derivation's context is longer than `u16::MAX` bytes, the most its length
     /// prefix holds.
@@ -86,6 +87,9 @@ pub enum CryptoError {
     /// The `argon2` crate refused a derivation: never expected once the cost, the salt and the
     /// buffer are checked, and never retried.
     Argon2id,
+    /// The creation time of a wrap to a public key is before the Unix epoch, which its id cannot
+    /// hold.
+    CreationTime,
 }
 
 impl From<KeyMemoryError> for CryptoError {
@@ -154,6 +158,9 @@ impl fmt::Display for CryptoError {
                 formatter.write_str("the derivation permit was admitted for another cost")
             }
             Self::Argon2id => formatter.write_str("the Argon2id derivation was refused"),
+            Self::CreationTime => {
+                formatter.write_str("the wrap's creation time is before the Unix epoch")
+            }
         }
     }
 }
@@ -343,6 +350,14 @@ pub enum WrapperError {
         /// The identifier the bytes state.
         id: u16,
     },
+    /// The HPKE KEM identifier of a public key or a public-key wrapper is not the suite's.
+    UnknownKem {
+        /// The identifier the bytes state.
+        id: u16,
+    },
+    /// The public key is not the canonical encoding of its X25519 value: a wrap to it would never
+    /// open.
+    NonCanonicalPublicKey,
 }
 
 impl fmt::Display for WrapperError {
@@ -377,6 +392,10 @@ impl fmt::Display for WrapperError {
             Self::InvalidId => formatter.write_str("wrapper id is not a UUIDv7"),
             Self::UnknownMacAlgorithm { id } => {
                 write!(formatter, "unknown MAC algorithm identifier {id:#06x}")
+            }
+            Self::UnknownKem { id } => write!(formatter, "unknown KEM identifier {id:#06x}"),
+            Self::NonCanonicalPublicKey => {
+                formatter.write_str("the public key is not canonically encoded")
             }
         }
     }

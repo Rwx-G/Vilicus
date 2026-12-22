@@ -131,7 +131,7 @@ macro_rules! label {
 /// The HKDF `info` of `label` and `context`, in parts: the encoded label, then each context part
 /// preceded by its length as a `u16` big-endian, so that no two pairs of a label and a context
 /// give the same `info`. `lengths` holds the length prefixes the parts borrow.
-fn info_parts<'a>(
+pub(crate) fn info_parts<'a>(
     label: Label,
     context: &[&'a [u8]],
     lengths: &'a mut Vec<[u8; 2]>,

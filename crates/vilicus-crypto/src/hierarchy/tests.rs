@@ -211,6 +211,10 @@ fn every_label() -> Vec<(Label, Role)> {
     let mut labels: Vec<(Label, Role)> = DERIVATIONS.iter().map(|d| (d.label, d.parent)).collect();
     labels.push((MEMBER_DEK_WRAP, Role::MemberDek));
     labels.push((crate::wrapper_set::SET_MAC_DOMAIN, Role::WrapperSetKey));
+    labels.push((
+        crate::household_wrap::HOUSEHOLD_KEY_WRAP,
+        Role::MemberPrivateKey,
+    ));
     labels
 }
 
@@ -225,6 +229,7 @@ fn no_derivation_from_the_instance_key_opens_a_personal_or_household_file() {
         Role::FileKey(PartitionKind::Personal),
         Role::FileKey(PartitionKind::Household),
         Role::WrapperSetKey,
+        Role::MemberPrivateKey,
     ];
     for start in [Role::InstanceKey, Role::AuditKey] {
         let reached = reached_from(start);

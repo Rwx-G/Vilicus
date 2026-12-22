@@ -76,6 +76,8 @@ pub enum Role {
     FileKey(PartitionKind),
     /// The MAC key of the `wrappers.db` record set, derived from the household key.
     WrapperSetKey,
+    /// A member's X25519 private key, which opens the household key wraps made to them.
+    MemberPrivateKey,
 }
 
 impl Role {
@@ -89,7 +91,8 @@ impl Role {
             | (Self::HomePartitionRoot, Self::HomePartitionRoot)
             | (Self::CoreMetadataKey, Self::CoreMetadataKey)
             | (Self::AuditDatabaseKey, Self::AuditDatabaseKey)
-            | (Self::WrapperSetKey, Self::WrapperSetKey) => true,
+            | (Self::WrapperSetKey, Self::WrapperSetKey)
+            | (Self::MemberPrivateKey, Self::MemberPrivateKey) => true,
             _ => false,
         }
     }
@@ -548,10 +551,10 @@ impl PartitionRoot for MemberDek {
     }
 }
 
-/// The household key (HK): the root of the household partition, versioned. It is created and
-/// wrapped to each adult with HPKE by the household key's own path (Story 4.6), which no public
-/// constructor here stands in for. Not `Clone`, `Debug` or `Display`; its slot is wiped when it is
-/// dropped.
+/// The household key (HK): the root of the household partition, versioned. It exists in the locked
+/// pool and, wrapped to each adult's public key with HPKE, in `wrappers.db`
+/// ([`AuthenticatedRecipient`](crate::AuthenticatedRecipient)). Not `Clone`, `Debug` or `Display`;
+/// its slot is wiped when it is dropped.
 pub struct HouseholdKey {
     key: SymmetricKey,
     version: u32,
@@ -566,6 +569,24 @@ impl HoldsKey for HouseholdKey {
 }
 
 impl HouseholdKey {
+    /// A new household key of version `version`: 256 bits drawn from the CSPRNG of aws-lc-rs into a
+    /// slot of the locked pool (`doc/key-management.md` section 2).
+    ///
+    /// ```
+    /// use vilicus_crypto::{HouseholdKey, PartitionRoot};
+    /// # vilicus_crypto::harden_process()?;
+    /// # vilicus_crypto::lock_key_memory()?;
+    /// let household_key = HouseholdKey::generate(1)?;
+    /// assert_eq!(household_key.version(), 1);
+    /// # Ok::<(), vilicus_crypto::CryptoError>(())
+    /// ```
+    pub fn generate(version: u32) -> Result<Self, CryptoError> {
+        Ok(Self {
+            key: SymmetricKey::generate()?,
+            version,
+        })
+    }
+
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn from_key(key: SymmetricKey, version: u32) -> Self {
         Self { key, version }

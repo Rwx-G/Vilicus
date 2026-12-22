@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 
-use vilicus_types::Id;
+use vilicus_types::{Id, UtcMillis};
 
 use super::{PANIC_OBSERVER, POOL, Slot, canary};
 /// Argon2id below the floor through the derivation the Core runs, for the vectors, the
@@ -22,6 +22,11 @@ pub use crate::derive::derive_key;
 use crate::error::CryptoError;
 use crate::hierarchy::sealed::token;
 use crate::hierarchy::{HouseholdKey, Key, MemberDek};
+use crate::household_wrap::{
+    AuthenticatedRecipient, MemberPrivateKey, MemberPublicKey, PERMANENT_MAC_LEN, PublicKeyWrapper,
+    UnconfirmedHouseholdKey,
+};
+use crate::hpke_profile::{self, CryptoRng, FixedSeed, RngCore};
 use crate::key::{KEY_LEN, SymmetricKey};
 
 /// A key read from `file` at `offset` straight into a slot, so that no other copy of it exists in
@@ -49,8 +54,7 @@ pub fn member_dek_from_file(
 }
 
 /// A household key of `version` read from `file` at `offset` straight into a slot, as
-/// [`key_from_file`] reads a key. The household key's own creation is story 4.6's; this stands in
-/// for it in the harness and in the Core's tests only.
+/// [`key_from_file`] reads a key.
 pub fn household_key_from_file(file: &File, offset: u64, version: u32) -> io::Result<HouseholdKey> {
     Ok(HouseholdKey::from_key(
         key_from_file(file, offset)?,
@@ -58,10 +62,145 @@ pub fn household_key_from_file(file: &File, offset: u64, version: u32) -> io::Re
     ))
 }
 
-/// A random household key of `version`, for the Core's tests of what derives from it; its own
-/// creation and HPKE wrap are story 4.6's.
+/// A random household key of `version`, for the Core's tests of what derives from it.
 pub fn household_key(version: u32) -> Result<HouseholdKey, CryptoError> {
-    Ok(HouseholdKey::from_key(SymmetricKey::generate()?, version))
+    HouseholdKey::generate(version)
+}
+
+/// The private key of `member` read from `file` at `offset` straight into a slot, as
+/// [`key_from_file`] reads a key.
+pub fn member_private_key_from_file(
+    file: &File,
+    offset: u64,
+    member: Id,
+) -> io::Result<MemberPrivateKey> {
+    Ok(MemberPrivateKey::from_key(
+        key_from_file(file, offset)?,
+        member,
+    ))
+}
+
+/// `public_key` of `member` taken as authenticated next to `permanent_mac` under `household_key`,
+/// with no MAC verified: story 4.7 makes the product's recipients (REVIEW.md, U8).
+pub fn assume_authenticated(
+    household_key: &HouseholdKey,
+    member: Id,
+    public_key: MemberPublicKey,
+    permanent_mac: [u8; PERMANENT_MAC_LEN],
+) -> AuthenticatedRecipient<'_> {
+    AuthenticatedRecipient::assume_authenticated(household_key, member, public_key, permanent_mac)
+}
+
+/// `household_key` taken as confirmed, with nothing checked: story 4.7 confirms the product's
+/// (REVIEW.md, U10).
+pub fn assume_confirmed(household_key: UnconfirmedHouseholdKey) -> HouseholdKey {
+    household_key.assume_confirmed()
+}
+
+/// The household key wrap to `recipient` with the wrapper id `id` and the ephemeral seed `seed`,
+/// through the path of the product's wraps.
+pub fn wrap_with_seed(
+    recipient: &AuthenticatedRecipient<'_>,
+    created_at: UtcMillis,
+    id: Id,
+    seed: [u8; 32],
+) -> Result<PublicKeyWrapper, CryptoError> {
+    recipient.wrap_with(created_at, id, &mut FixedSeed::new(seed))
+}
+
+/// [`wrap_with_seed`] with the seed read from `file` at `offset` straight into the buffer the seal
+/// draws it into, so that no other copy of it exists in the process: the key memory harness then
+/// finds only the copies the wrap itself makes.
+pub fn wrap_with_seed_from_file(
+    recipient: &AuthenticatedRecipient<'_>,
+    created_at: UtcMillis,
+    id: Id,
+    file: &File,
+    offset: u64,
+) -> Result<PublicKeyWrapper, CryptoError> {
+    recipient.wrap_with(created_at, id, &mut SeedInFile { file, offset })
+}
+
+struct SeedInFile<'a> {
+    file: &'a File,
+    offset: u64,
+}
+
+impl RngCore for SeedInFile<'_> {
+    fn next_u32(&mut self) -> u32 {
+        panic!("a seal draws its seed in one call")
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        panic!("a seal draws its seed in one call")
+    }
+
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        self.file
+            .read_exact_at(out, self.offset)
+            .expect("the seed of the material file");
+    }
+}
+
+impl CryptoRng for SeedInFile<'_> {}
+
+/// The HPKE profile of the Core over plain buffers, for the cross-tests of `oracles/hpke`
+/// and the default shape of the key memory harness, whose keys protect nothing; no call here is
+/// guarded: `None` is the profile's one refusal.
+pub mod hpke_buffers {
+    use super::{FixedSeed, KEY_LEN, hpke_profile};
+
+    /// An encapsulated key and a tag.
+    pub type Sealed = (
+        [u8; hpke_profile::PUBLIC_KEY_LEN],
+        [u8; hpke_profile::TAG_LEN],
+    );
+
+    /// `DeriveKeyPair` of `ikm`: the private key, then the public key.
+    pub fn derive_key_pair(ikm: &[u8; KEY_LEN]) -> ([u8; KEY_LEN], [u8; KEY_LEN]) {
+        let mut private_key = [0; KEY_LEN];
+        let public_key = hpke_profile::derive_key_pair(ikm, &mut private_key);
+        (private_key, public_key)
+    }
+
+    /// The public key of `private_key`.
+    pub fn public_key_of(private_key: &[u8; KEY_LEN]) -> Option<[u8; KEY_LEN]> {
+        hpke_profile::public_key_of(private_key).ok()
+    }
+
+    /// Seals `in_out` to `recipient` with the ephemeral seed `seed`, which the seal must draw.
+    pub fn seal(
+        recipient: &[u8; KEY_LEN],
+        info: &[u8],
+        additional_data: &[u8],
+        in_out: &mut [u8],
+        seed: [u8; 32],
+    ) -> Option<Sealed> {
+        let mut generator = FixedSeed::new(seed);
+        let sealed =
+            hpke_profile::seal(recipient, info, additional_data, in_out, &mut generator).ok()?;
+        generator.is_drawn().then_some(sealed)
+    }
+
+    /// Opens `in_out`, a ciphertext, with `private_key`.
+    pub fn open(
+        private_key: &[u8; KEY_LEN],
+        sealed: &Sealed,
+        info: &[u8],
+        additional_data: &[u8],
+        in_out: &mut [u8],
+    ) -> Option<()> {
+        let (encapsulated_key, tag) = sealed;
+        hpke_profile::open(
+            private_key,
+            encapsulated_key,
+            info,
+            additional_data,
+            in_out,
+            tag,
+        )
+        .ok()
+    }
 }
 
 /// Lends the bytes of `key`, a key of any role, to `operation` under the guard of a key

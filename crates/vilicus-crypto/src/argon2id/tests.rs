@@ -38,7 +38,7 @@ pub(crate) mod hooks {
     pub(crate) fn during_derivation() {
         let hook = DURING.with(|slot| slot.borrow_mut().take());
         if let Some(mut hook) = hook {
-            // Put back before it runs, so that a hook that panics stays set for the test to clear.
+            // Taken out while it runs, so that it may set another; one that panics is not put back.
             hook();
             DURING.with(|slot| {
                 let mut slot = slot.borrow_mut();

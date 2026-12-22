@@ -588,6 +588,17 @@ class OracleTest(WorkspaceTestCase):
         self.assertTrue(any("no [workspace] table of its own" in v for v in violations))
         self.assertTrue(any("no Cargo.lock of its own" in v for v in violations))
 
+    def test_an_oracle_redirecting_its_dependencies_fails(self) -> None:
+        self.full_graph()
+        for table, fragment in (
+            ('[patch.crates-io]\nargon2 = { path = "../elsewhere" }', "has a [patch] table"),
+            ('[replace]\n"argon2:0.6.0" = { path = "../elsewhere" }', "has a [replace] table"),
+            ('[workspace.dependencies]\nargon2 = { path = "../elsewhere" }', "has [workspace.dependencies]"),
+        ):
+            with self.subTest(fragment):
+                self.oracle(f"\n{table}")
+                self.assert_single(self.check(), fragment)
+
     def test_an_oracle_that_is_a_member_or_a_dependency_fails(self) -> None:
         names = self.full_graph()
         _, table = self.table()

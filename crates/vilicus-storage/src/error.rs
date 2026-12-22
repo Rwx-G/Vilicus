@@ -222,6 +222,8 @@ pub enum Error {
     MalformedWrapperRow,
     /// A write to `wrappers.db` removes a record that is not there.
     WrapperRecordMissing,
+    /// A write to `wrappers.db` replaces a DEK wrapper that is no longer the stored one.
+    WrapperSuperseded,
     /// Any other SQLite failure.
     Sqlite(rusqlite::Error),
     /// A file system failure on the file, its sidecar or its directory.
@@ -450,6 +452,9 @@ impl fmt::Display for Error {
             Self::WrapperRecordMissing => {
                 formatter.write_str("the wrappers.db record to remove is not there")
             }
+            Self::WrapperSuperseded => {
+                formatter.write_str("the wrapper to replace is no longer the stored one")
+            }
             Self::Sqlite(error) => write!(formatter, "SQLite: {}", Summary(error)),
             Self::Io(error) => write!(formatter, "file system: {error}"),
         }
@@ -502,6 +507,7 @@ impl fmt::Debug for Error {
             Self::WrappersSchemaChanged => "WrappersSchemaChanged",
             Self::MalformedWrapperRow => "MalformedWrapperRow",
             Self::WrapperRecordMissing => "WrapperRecordMissing",
+            Self::WrapperSuperseded => "WrapperSuperseded",
             Self::Sqlite(_) => "Sqlite",
             Self::Io(_) => "Io",
         };

@@ -376,7 +376,7 @@ fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
     let permit =
         block_on(admit_derivation(&current_cost().expect("cost"), sleep)).expect("admitted");
     let checked = CheckedPassphrase::new(NFC).expect("a passphrase");
-    let change = passphrase_wrapper_change(permit, &dek, checked, at, id).expect("change");
+    let change = passphrase_wrapper_change(permit, &dek, &checked, at, id).expect("change");
     let wrappers = wrappers_with("v1", &set_key, &[change]);
     let row = wrappers
         .own_dek_wrapper(dek.member(), KekKind::Passphrase)
@@ -402,7 +402,7 @@ fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
     )
     .expect("prepared");
     let permit = block_on(prepared.admission(sleep)).expect("admitted");
-    let unlocked = prepared.unlock(permit, now).expect("unlocked");
+    let unlocked = prepared.unlock(permit).expect("unlocked");
     assert!(!unlocked.needs_rewrap());
     assert_eq!(dek_bytes(unlocked.dek()), dek_bytes(&dek));
     drop(unlocked);
@@ -417,10 +417,13 @@ fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
     )
     .expect("prepared");
     let permit = block_on(prepared.admission(sleep)).expect("admitted");
+    let derivation_started = Instant::now();
     assert!(matches!(
-        prepared.unlock(permit, now),
+        prepared.unlock(permit),
         Err(UnlockRefused::WrongPassphrase)
     ));
+    // Review L-A: the whole delay is left when the refusal returns, neither the wait for the
+    // admission nor the derivation being part of it.
     assert!(matches!(
         prepare(
             &gate,
@@ -428,7 +431,7 @@ fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
             passkey(dek.member()),
             NFC,
             &wrappers,
-            now
+            derivation_started + PASSPHRASE_BACKOFF_BASE
         ),
         Err(UnlockRefused::Backoff)
     ));
@@ -481,15 +484,19 @@ fn a_wrapper_at_an_older_cost_is_rewritten_at_its_unlock() {
     .expect("prepared");
     assert_eq!(prepared.cost(), older, "unlocked with its header's cost");
     let first = block_on(prepared.admission(sleep)).expect("first derivation");
-    let unlocked = prepared.unlock(first, now).expect("unlocked");
+    let unlocked = prepared.unlock(first).expect("unlocked");
     assert!(unlocked.needs_rewrap());
     let second = block_on(admit_derivation(&current_cost().expect("cost"), sleep)).expect("second");
     let (at, id) = created(41);
     let rewrap = unlocked.rewrap(second, at, id).expect("rewrap");
     drop(unlocked);
     wrappers
-        .write(&set_key, &set_key, &[rewrap])
+        .write(&set_key, &set_key, std::slice::from_ref(&rewrap))
         .expect("rewritten");
+    assert!(
+        wrappers.write(&set_key, &set_key, &[rewrap]).is_err(),
+        "a rewrap replaces the wrapper its unlock opened, not one written since (review L-B)"
+    );
 
     let row = wrappers
         .own_dek_wrapper(dek.member(), KekKind::Passphrase)
@@ -508,9 +515,7 @@ fn a_wrapper_at_an_older_cost_is_rewritten_at_its_unlock() {
     )
     .expect("prepared");
     let permit = block_on(prepared.admission(sleep)).expect("admitted");
-    let again = prepared
-        .unlock(permit, now)
-        .expect("opens at the current cost");
+    let again = prepared.unlock(permit).expect("opens at the current cost");
     assert!(!again.needs_rewrap());
     assert_eq!(dek_bytes(again.dek()), dek_bytes(&dek));
 }
@@ -591,4 +596,60 @@ fn every_decomposition_fits_the_stack_buffer() {
         }
     }
     assert_eq!(longest, nfc::MAX_DECOMPOSITION);
+}
+
+/// Review L-C: with a gate that lives as long as the process and a passphrase it owns, an unlock
+/// moves to a thread of the blocking pool, whose closures are `Send` and `'static`.
+#[test]
+fn an_unlock_moves_to_the_blocking_pool() {
+    fn moves<T: Send + 'static>() {}
+    moves::<Prepared<'static, Box<str>>>();
+    moves::<Unlocked<'static, Box<str>>>();
+    moves::<DerivationPermit<'static>>();
+}
+
+/// Review L-D: the length bound reads the canonical decomposition, so a passphrase at the bound is
+/// accepted, and one past it refused, in NFC and in NFD alike, though one form is shorter.
+#[test]
+fn the_length_bound_is_the_same_for_every_form() {
+    for (unit, bytes) in [("\u{e9}", 3), ("\u{ac01}", 9), ("a", 1), ("\u{1fef}", 1)] {
+        let longest = PASSPHRASE_MAX_LEN / bytes;
+        for (count, accepted) in [(longest, true), (longest + 1, false)] {
+            let text = unit.repeat(count);
+            for typed in [text.nfc().collect::<String>(), nfd(&text), text] {
+                let verdict = CheckedPassphrase::new(typed.as_str());
+                assert_eq!(verdict.is_ok(), accepted, "{count} of {unit:?}");
+                if !accepted {
+                    assert!(matches!(verdict, Err(UnlockRefused::PassphraseTooLong)));
+                }
+            }
+        }
+    }
+}
+
+/// Review L-D: the bound on the bytes received refuses no passphrase the length bound accepts,
+/// since no Unicode scalar value shrinks further when it is decomposed.
+#[test]
+fn no_character_shrinks_past_the_received_bound() {
+    let shrinks = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .map(|c| {
+            c.len_utf8()
+                .div_ceil(decomposed_len(c.encode_utf8(&mut [0; 4])))
+        })
+        .max();
+    assert_eq!(shrinks, Some(MAX_DECOMPOSITION_SHRINK));
+}
+
+/// Review I-A: a character whose normalisation a later Unicode version may define is refused: one
+/// not assigned, and a private-use one. An emoji Unicode has assigned is accepted.
+#[test]
+fn a_passphrase_with_an_unassigned_character_is_refused() {
+    for character in ['\u{378}', '\u{e000}', '\u{10ffff}'] {
+        assert!(matches!(
+            CheckedPassphrase::new(format!("a passphrase {character}")),
+            Err(UnlockRefused::PassphraseCharacter)
+        ));
+    }
+    assert!(CheckedPassphrase::new("a passphrase \u{1f600}").is_ok());
 }

@@ -15,10 +15,15 @@
 //!    refusal after `ARGON2ID_QUEUE_WAIT`; no thread waits in the queue.
 //! 3. [`Prepared::unlock`], on a thread of the blocking pool, spending the admission: the
 //!    derivation over the checked passphrase normalised to NFC, then the DEK opened. A wrong
-//!    passphrase starts the member's delay.
+//!    passphrase starts the member's delay, counted from the end of the derivation.
 //! 4. When the header's cost is not the current one, [`Unlocked::rewrap`] under a second
 //!    admission: the wrapper rewritten at the current cost under the same passphrase, so that an
-//!    unlock at an older cost costs two derivations (D128).
+//!    unlock at an older cost costs two derivations (D128). It replaces the wrapper this unlock
+//!    read and no other, so a passphrase changed meanwhile stays changed.
+//!
+//! The unlock owns its passphrase, whatever holds it: the Core moves in the buffer it received it
+//! in, which wipes itself when dropped, so that step 3 moves to a thread of the blocking pool
+//! without a copy of the passphrase.
 //!
 //! A first factor is spent by the request it is presented with, and an admission by the
 //! derivation it admits: neither is `Clone`, and each is taken by value. The first block below
@@ -54,6 +59,7 @@ use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use unicode_normalization::char::{decompose_canonical, is_public_assigned};
 use vilicus_crypto::{
     Admission, Argon2idParams, CheckedCost, CryptoError, DerivationPermit, Kdf, KekDerivation,
     MemberDek, Wrapper, admit_derivation, derive_passphrase_kek, passphrase_salt,
@@ -119,11 +125,14 @@ pub enum UnlockRefused {
     InFlight,
     /// The member's delay after a failed passphrase has not passed (D128).
     Backoff,
-    /// The passphrase is longer than `PASSPHRASE_MAX_LEN` bytes.
+    /// The passphrase's canonical decomposition is longer than `PASSPHRASE_MAX_LEN` bytes.
     PassphraseTooLong,
     /// The passphrase's canonical decomposition has a run of more than
     /// `PASSPHRASE_MAX_COMBINING_RUN` combining marks.
     PassphraseCombiningRun,
+    /// The passphrase holds a private-use character or one Unicode has not assigned, whose
+    /// normalisation a later version of the tables may change.
+    PassphraseCharacter,
     /// The member has no passphrase wrapper.
     NoPassphraseWrapper,
     /// The passphrase wrapper is not derived by Argon2id, or its salt is not 16 bytes.
@@ -152,6 +161,9 @@ impl fmt::Display for UnlockRefused {
             Self::PassphraseTooLong => formatter.write_str("the passphrase is too long"),
             Self::PassphraseCombiningRun => {
                 formatter.write_str("the passphrase stacks too many combining marks")
+            }
+            Self::PassphraseCharacter => {
+                formatter.write_str("the passphrase holds a character with no fixed meaning")
             }
             Self::NoPassphraseWrapper => formatter.write_str("the member has no passphrase"),
             Self::NotAPassphraseWrapper => {
@@ -183,33 +195,57 @@ impl From<CryptoError> for UnlockRefused {
 }
 
 /// A passphrase the Core accepts to derive from, at enrollment, at a passphrase change and at
-/// unlock alike (`doc/qa/argon2-review.md`, U6; review L1): at most
-/// [`PASSPHRASE_MAX_LEN`] bytes as received, and no run of more than
-/// [`PASSPHRASE_MAX_COMBINING_RUN`](vilicus_types::PASSPHRASE_MAX_COMBINING_RUN) combining marks in
-/// its canonical decomposition, so that its NFC form is computed on the stack ([`nfc`]). It
-/// borrows the Core's buffer of what was received, which the Core wipes; it never copies it, and
-/// has no `Debug`.
-#[derive(Clone, Copy)]
-pub struct CheckedPassphrase<'p> {
-    text: &'p str,
+/// unlock alike (`doc/qa/argon2-review.md`, U6; review L1, L-D, I-A). Its canonical decomposition
+/// is at most [`PASSPHRASE_MAX_LEN`] bytes and has no run of more than
+/// [`PASSPHRASE_MAX_COMBINING_RUN`](vilicus_types::PASSPHRASE_MAX_COMBINING_RUN) combining marks,
+/// so that its NFC form is computed on the stack ([`nfc`]); every canonically equivalent form gets
+/// the same verdict on both. Every character is one Unicode has assigned, whose normalisation no
+/// later version of the tables changes, so a passphrase accepted once stays the same passphrase.
+///
+/// `P` holds the text and never changes it: the Core's own buffer, which wipes itself when
+/// dropped, or a borrow of one. The passphrase is never copied out of it, and this type has no
+/// `Debug`.
+pub struct CheckedPassphrase<P> {
+    text: P,
 }
 
-impl<'p> CheckedPassphrase<'p> {
-    /// `text` checked: [`UnlockRefused::PassphraseTooLong`] or
-    /// [`UnlockRefused::PassphraseCombiningRun`] otherwise.
-    pub fn new(text: &'p str) -> Result<Self, UnlockRefused> {
-        if text.len() > PASSPHRASE_MAX_LEN {
+/// The most times longer a text is than its canonical decomposition, in bytes of UTF-8; the tests
+/// hold it to every Unicode scalar value.
+const MAX_DECOMPOSITION_SHRINK: usize = 3;
+
+/// The length of `text`'s canonical decomposition, in bytes of UTF-8.
+fn decomposed_len(text: &str) -> usize {
+    let mut len = 0;
+    for character in text.chars() {
+        decompose_canonical(character, |part| len += part.len_utf8());
+    }
+    len
+}
+
+impl<P: AsRef<str>> CheckedPassphrase<P> {
+    /// `text` checked: [`UnlockRefused::PassphraseTooLong`],
+    /// [`UnlockRefused::PassphraseCharacter`] or [`UnlockRefused::PassphraseCombiningRun`]
+    /// otherwise.
+    pub fn new(text: P) -> Result<Self, UnlockRefused> {
+        // The first bound refuses no text the second accepts; it caps the work on what was received.
+        let received = text.as_ref();
+        if received.len() > MAX_DECOMPOSITION_SHRINK * PASSPHRASE_MAX_LEN
+            || decomposed_len(received) > PASSPHRASE_MAX_LEN
+        {
             return Err(UnlockRefused::PassphraseTooLong);
         }
-        if !nfc::within_combining_bound(text) {
+        if !received.chars().all(is_public_assigned) {
+            return Err(UnlockRefused::PassphraseCharacter);
+        }
+        if !nfc::within_combining_bound(received) {
             return Err(UnlockRefused::PassphraseCombiningRun);
         }
         Ok(Self { text })
     }
 
     /// The passphrase's characters in NFC, as the derivation takes them.
-    fn nfc(self) -> impl Iterator<Item = char> + 'p {
-        nfc::nfc(self.text)
+    fn nfc(&self) -> impl Iterator<Item = char> + '_ {
+        nfc::nfc(self.text.as_ref())
     }
 }
 
@@ -258,7 +294,7 @@ impl UnlockGate {
         let mut members = self.members();
         // Reached only with a first factor of this member, so only an authenticated member makes
         // an entry: at most one per member of the household. Entries stay for the life of the
-        // process, and the delay they hold is lost when the Core restarts (accepted, D156 draft).
+        // process, and the delay they hold is lost when the Core restarts (accepted, D156).
         let state = members.entry(member).or_default();
         if state.in_flight {
             return Err(UnlockRefused::InFlight);
@@ -321,9 +357,9 @@ impl Drop for UnlockTicket<'_> {
 
 /// An unlock that passed every check made before the queue: its ticket, the checked passphrase,
 /// the member's passphrase wrapper and the cost and salt its header states.
-pub struct Prepared<'g, 'p> {
+pub struct Prepared<'g, P> {
     ticket: UnlockTicket<'g>,
-    passphrase: CheckedPassphrase<'p>,
+    passphrase: CheckedPassphrase<P>,
     row: DekWrapperRow,
     wrapper: Wrapper,
     cost: CheckedCost,
@@ -335,14 +371,14 @@ pub struct Prepared<'g, 'p> {
 /// ([`CheckedPassphrase`]), then the member's own passphrase wrapper in `wrappers` and its header,
 /// whose cost must be within the floor and the ceiling and whose salt must be 16 bytes. The
 /// unlock then derives from this passphrase and no other.
-pub fn prepare<'g, 'p>(
+pub fn prepare<'g, P: AsRef<str>>(
     gate: &'g UnlockGate,
     member: Id,
     first_factor: Option<FirstFactor>,
-    passphrase: &'p str,
+    passphrase: P,
     wrappers: &Wrappers,
     now: Instant,
-) -> Result<Prepared<'g, 'p>, UnlockRefused> {
+) -> Result<Prepared<'g, P>, UnlockRefused> {
     let ticket = gate.begin(member, first_factor, now)?;
     let passphrase = CheckedPassphrase::new(passphrase)?;
     let row = wrappers
@@ -367,9 +403,9 @@ pub fn prepare<'g, 'p>(
     })
 }
 
-impl<'g, 'p> Prepared<'g, 'p> {
+impl<'g, P: AsRef<str>> Prepared<'g, P> {
     /// Step 2: the limiter's admission of this unlock's derivation, with `sleep`, the runtime's
-    /// timer, for the wait bound.
+    /// timer, for the wait bound; awaited at once ([`admit_derivation`]).
     pub fn admission<T: Future<Output = ()>>(
         &self,
         sleep: impl FnOnce(Duration) -> T,
@@ -385,27 +421,25 @@ impl<'g, 'p> Prepared<'g, 'p> {
     /// Step 3, on a thread of the blocking pool: the KEK derived from the checked passphrase,
     /// normalised to NFC, spending `permit`, then the member's DEK opened with it. A passphrase that
     /// does not open it is [`UnlockRefused::WrongPassphrase`] and starts or doubles the member's
-    /// delay from `now`; a success clears it.
-    pub fn unlock(
-        self,
-        permit: DerivationPermit<'_>,
-        now: Instant,
-    ) -> Result<Unlocked<'g, 'p>, UnlockRefused> {
+    /// delay from the end of the derivation, so that no time spent queued or deriving counts in
+    /// it; a success clears it.
+    pub fn unlock(self, permit: DerivationPermit<'_>) -> Result<Unlocked<'g, P>, UnlockRefused> {
         let kek = derive_passphrase_kek(permit, &self.cost, self.passphrase.nfc(), &self.salt)?;
         let opened = MemberDek::unwrap(&self.wrapper, &kek, self.row.member, self.row.dek_version);
         drop(kek);
         match opened {
             Ok(dek) => {
-                self.ticket.record(true, now);
+                self.ticket.record(true, Instant::now());
                 Ok(Unlocked {
                     ticket: self.ticket,
                     passphrase: self.passphrase,
+                    opened: self.row.wrapper,
                     dek,
                     outdated: self.cost.params() != Argon2idParams::PASSPHRASE_V1,
                 })
             }
             Err(CryptoError::Open) => {
-                self.ticket.record(false, now);
+                self.ticket.record(false, Instant::now());
                 Err(UnlockRefused::WrongPassphrase)
             }
             Err(other) => Err(other.into()),
@@ -414,14 +448,16 @@ impl<'g, 'p> Prepared<'g, 'p> {
 }
 
 /// A member's DEK opened by their passphrase; the request stays in flight while this lives.
-pub struct Unlocked<'g, 'p> {
+pub struct Unlocked<'g, P> {
     ticket: UnlockTicket<'g>,
-    passphrase: CheckedPassphrase<'p>,
+    passphrase: CheckedPassphrase<P>,
+    /// The stored bytes of the wrapper this unlock opened.
+    opened: Vec<u8>,
     dek: MemberDek,
     outdated: bool,
 }
 
-impl Unlocked<'_, '_> {
+impl<P: AsRef<str>> Unlocked<'_, P> {
     /// The member's DEK.
     pub fn dek(&self) -> &MemberDek {
         &self.dek
@@ -446,14 +482,21 @@ impl Unlocked<'_, '_> {
     /// Step 4, on a thread of the blocking pool, spending `permit`, an admission of the current
     /// cost: the change that rewrites the member's passphrase wrapper at the current cost under a
     /// new salt and the passphrase that opened it, made at `created_at` with the id `wrapper_id`.
-    /// The caller writes it into `wrappers.db` with the household key's set key.
+    /// The caller writes it into `wrappers.db` with the household key's set key; the write is refused
+    /// (`WrapperSuperseded`) when the wrapper this unlock opened is no longer the stored one, a
+    /// passphrase change having replaced it, and the caller then keeps what is stored.
     pub fn rewrap(
         &self,
         permit: DerivationPermit<'_>,
         created_at: UtcMillis,
         wrapper_id: Id,
     ) -> Result<WrapperChange, UnlockRefused> {
-        passphrase_wrapper_change(permit, &self.dek, self.passphrase, created_at, wrapper_id)
+        let row =
+            passphrase_wrapper_row(permit, &self.dek, &self.passphrase, created_at, wrapper_id)?;
+        Ok(WrapperChange::ReplaceDekWrapper {
+            row,
+            replaces: self.opened.clone(),
+        })
     }
 }
 
@@ -469,17 +512,28 @@ pub fn current_cost() -> Result<CheckedCost, CryptoError> {
 /// spending `permit`, an admission of [`current_cost`]. The passphrase passed the same checks as at
 /// unlock, so a passphrase written here is one an unlock accepts. The KEK is used for the wrap and
 /// dropped.
-pub fn passphrase_wrapper_change(
+pub fn passphrase_wrapper_change<P: AsRef<str>>(
     permit: DerivationPermit<'_>,
     dek: &MemberDek,
-    passphrase: CheckedPassphrase<'_>,
+    passphrase: &CheckedPassphrase<P>,
     created_at: UtcMillis,
     wrapper_id: Id,
 ) -> Result<WrapperChange, UnlockRefused> {
+    passphrase_wrapper_row(permit, dek, passphrase, created_at, wrapper_id)
+        .map(WrapperChange::PutDekWrapper)
+}
+
+fn passphrase_wrapper_row<P: AsRef<str>>(
+    permit: DerivationPermit<'_>,
+    dek: &MemberDek,
+    passphrase: &CheckedPassphrase<P>,
+    created_at: UtcMillis,
+    wrapper_id: Id,
+) -> Result<DekWrapperRow, UnlockRefused> {
     let cost = current_cost()?;
     let salt = passphrase_salt()?;
     let kek = derive_passphrase_kek(permit, &cost, passphrase.nfc(), &salt)?;
-    Ok(Wrappers::dek_wrapper_change(
+    Ok(Wrappers::dek_wrapper_row(
         dek,
         KekKind::Passphrase,
         &kek,

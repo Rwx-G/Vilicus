@@ -483,3 +483,40 @@ fn a_failed_checkpoint_after_the_commit_keeps_the_counter() {
         1
     );
 }
+
+/// Story 4.4 review, L-B: a replacement is written only over the wrapper it names. One prepared
+/// from a wrapper that a passphrase change has since replaced, or that is gone, is refused and
+/// changes nothing.
+#[test]
+fn a_replacement_never_undoes_a_later_change() {
+    let dir = scratch_dir("story44-wrappers-replace");
+    let mut store = create_wrappers(&dir).expect("create");
+    let first = wrapper_row(1, KekKind::Passphrase);
+    let rewritten = |tag: u8| DekWrapperRow {
+        wrapper: vec![0x00, 0x01, 1, tag],
+        ..first.clone()
+    };
+    let replace = |row: DekWrapperRow| {
+        [WrapperChange::ReplaceDekWrapper {
+            row,
+            replaces: first.wrapper.clone(),
+        }]
+    };
+    let absent = store.write(&replace(rewritten(0xbb)), accept, |c, r| Ok(seal_of(c, r)));
+    assert!(matches!(absent, Err(Error::WrapperSuperseded)));
+    store
+        .write(
+            &[WrapperChange::PutDekWrapper(first.clone())],
+            accept,
+            |c, r| Ok(seal_of(c, r)),
+        )
+        .expect("the first wrapper");
+    store
+        .write(&replace(rewritten(0xbb)), accept, |c, r| Ok(seal_of(c, r)))
+        .expect("the wrapper it names is the stored one");
+    let before = store.snapshot().expect("snapshot");
+    assert_eq!(before.dek_wrappers, [rewritten(0xbb)]);
+    let late = store.write(&replace(rewritten(0xcc)), accept, |c, r| Ok(seal_of(c, r)));
+    assert!(matches!(late, Err(Error::WrapperSuperseded)));
+    assert_eq!(store.snapshot().expect("snapshot"), before);
+}

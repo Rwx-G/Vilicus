@@ -911,6 +911,19 @@ def _locked_packages(lockfile: Path) -> list[dict]:
     return tomllib.loads(lockfile.read_text(encoding="utf-8")).get("package", [])
 
 
+def _redirected_oracle_dependencies(where: str, manifest: dict) -> list[str]:
+    """The ways a manifest takes other code than its dependency tables show: an oracle that used one
+    would judge another crate than the one the product ships (Story 4.4 review, L-G)."""
+    violations = [
+        f"oracle: {where} has a [{table}] table, which would replace the crates it tests"
+        for table in ("patch", "replace")
+        if table in manifest
+    ]
+    if "dependencies" in (manifest.get("workspace") or {}):
+        violations.append(f"oracle: {where} has [workspace.dependencies]: it declares its dependencies in its own tables")
+    return violations
+
+
 def _stale_oracle_packages(where: str, oracle_lock: Path, workspace_lock: Path) -> list[str]:
     """An oracle builds offline from the workspace's vendor/, which holds the packages of the
     workspace's lockfile alone: every registry package the oracle locks must be one of them, at the
@@ -939,7 +952,7 @@ def check_oracles(config: dict, metadata: dict) -> list[str]:
     """Cross-test oracles outside the workspace ([oracle.*] of ci/crate_graph.toml; D153, Story
     4.4): each is its own workspace with its own lockfile, which locks only what the workspace's
     lockfile does, at the same version and checksum; no workspace crate is it or depends on
-    it, and its path dependencies are workspace crates of the nodes it lists, none of which is or
+    it, it redirects no dependency, and its path dependencies are workspace crates of the nodes it lists, none of which is or
     reaches a shipped crate."""
     violations: list[str] = []
     workspace_root = Path(metadata["workspace_root"])
@@ -967,6 +980,7 @@ def check_oracles(config: dict, metadata: dict) -> list[str]:
         manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(manifest.get("workspace"), dict):
             violations.append(f"oracle: {where} has no [workspace] table of its own: it would join the Vilicus workspace")
+        violations.extend(_redirected_oracle_dependencies(where, manifest))
         if not (directory / "Cargo.lock").is_file():
             violations.append(f"oracle: {where} has no Cargo.lock of its own")
         else:

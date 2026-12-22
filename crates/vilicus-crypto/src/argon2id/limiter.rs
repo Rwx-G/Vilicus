@@ -11,6 +11,9 @@
 //!
 //! The queue is strict: only the oldest request may start, even when a smaller one behind it
 //! would fit the budget, so a request at the ceiling's memory is never overtaken indefinitely.
+//!
+//! No waker is woken or dropped and no timer is dropped under the limiter's lock: they are the
+//! runtime's code, which may come back to the limiter or panic (Story 4.4 review, L-E).
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -40,6 +43,10 @@ static LIMITER: DerivationLimiter = DerivationLimiter::new(
 /// [`CryptoError::Argon2idBusy`] once the timer `sleep` makes for [`ARGON2ID_QUEUE_WAIT`] fires
 /// first. `cost` passed the floor and the ceiling before the request was made, so a header outside
 /// them is never queued.
+///
+/// The request takes its place in the queue at this call and leaves it only when it is polled or
+/// dropped, so the future is awaited at once: one kept without being polled holds back every request
+/// behind it past the wait bound.
 ///
 /// The Core gives the timer of its runtime, `tokio::time::sleep` (story 5.1).
 pub fn admit_derivation<T: Future<Output = ()>>(
@@ -133,22 +140,29 @@ impl DerivationLimiter {
         }
     }
 
-    /// Wakes the oldest request, which may now be admissible.
-    fn wake_head(state: &mut State) {
-        if let Some(waker) = state.waiting.front_mut().and_then(|head| head.waker.take()) {
-            waker.wake();
-        }
+    /// The waker of the oldest request, which may now be admissible: the caller wakes it once it
+    /// has released the lock.
+    fn take_head_waker(state: &mut State) -> Option<Waker> {
+        state.waiting.front_mut().and_then(|head| head.waker.take())
     }
 
     /// Removes `ticket` from the queue, waking the next request when it was the oldest.
     fn leave(&self, ticket: u64) {
         let mut state = self.state();
-        if let Some(position) = state.waiting.iter().position(|w| w.ticket == ticket) {
-            state.waiting.remove(position);
-            if position == 0 {
-                Self::wake_head(&mut state);
-            }
+        let Some(position) = state.waiting.iter().position(|w| w.ticket == ticket) else {
+            return;
+        };
+        let left = state.waiting.remove(position);
+        let next = if position == 0 {
+            Self::take_head_waker(&mut state)
+        } else {
+            None
+        };
+        drop(state);
+        if let Some(waker) = next {
+            waker.wake();
         }
+        drop(left);
     }
 
     /// The most derivations and the most working memory, in KiB, ever admitted at once.
@@ -184,7 +198,8 @@ impl<'l, T: Future<Output = ()>> Future for Admission<'l, T> {
         if this.timer.is_none() {
             return Poll::Ready(Err(CryptoError::Argon2idBusy));
         }
-        {
+        let waker = context.waker().clone();
+        let replaced = {
             let limiter = this.limiter;
             let mut state = limiter.state();
             let fits = state.running < limiter.limit
@@ -199,31 +214,39 @@ impl<'l, T: Future<Output = ()>> Future for Admission<'l, T> {
                     #[cfg(test)]
                     state.admitted.push(this.ticket);
                     // The next request may fit beside this one.
-                    DerivationLimiter::wake_head(&mut state);
-                    this.timer = None;
-                    return Poll::Ready(Ok(DerivationPermit {
+                    let next = DerivationLimiter::take_head_waker(&mut state);
+                    drop(state);
+                    // Before the runtime's code runs: if that panics, the permit's drop releases
+                    // what was counted above.
+                    let permit = DerivationPermit {
                         limiter,
                         cost: this.cost,
-                    }));
+                    };
+                    if let Some(next) = next {
+                        next.wake();
+                    }
+                    this.timer = None;
+                    return Poll::Ready(Ok(permit));
                 }
                 _ => {
                     // Stored under the lock that checked admissibility, so a derivation that ends
                     // after the check finds the waker and none is lost.
-                    if let Some(waiting) =
-                        state.waiting.iter_mut().find(|w| w.ticket == this.ticket)
-                    {
-                        waiting.waker = Some(context.waker().clone());
-                    }
+                    state
+                        .waiting
+                        .iter_mut()
+                        .find(|w| w.ticket == this.ticket)
+                        .and_then(|waiting| waiting.waker.replace(waker))
                 }
             }
-        }
+        };
+        drop(replaced);
         let fired = this
             .timer
             .as_mut()
             .is_some_and(|timer| timer.as_mut().poll(context).is_ready());
         if fired {
-            this.timer = None;
             this.limiter.leave(this.ticket);
+            this.timer = None;
             return Poll::Ready(Err(CryptoError::Argon2idBusy));
         }
         Poll::Pending
@@ -263,6 +286,10 @@ impl Drop for DerivationPermit<'_> {
         let mut state = self.limiter.state();
         state.running -= 1;
         state.memory_kib -= self.cost.working_memory_kib();
-        DerivationLimiter::wake_head(&mut state);
+        let next = DerivationLimiter::take_head_waker(&mut state);
+        drop(state);
+        if let Some(waker) = next {
+            waker.wake();
+        }
     }
 }

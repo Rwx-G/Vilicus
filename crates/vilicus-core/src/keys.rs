@@ -441,13 +441,38 @@ impl Wrappers {
         created_at: UtcMillis,
         wrapper_id: Id,
     ) -> Result<WrapperChange, KeyError> {
+        Self::dek_wrapper_row(
+            dek,
+            kind,
+            kek,
+            kdf,
+            kek_derivation,
+            kek_reference,
+            created_at,
+            wrapper_id,
+        )
+        .map(WrapperChange::PutDekWrapper)
+    }
+
+    /// The row [`dek_wrapper_change`](Self::dek_wrapper_change) writes.
+    #[allow(clippy::too_many_arguments)] // Each is a field of the wrapper or of its row.
+    pub(crate) fn dek_wrapper_row(
+        dek: &MemberDek,
+        kind: KekKind,
+        kek: &SymmetricKey,
+        kdf: Kdf,
+        kek_derivation: KekDerivation,
+        kek_reference: Vec<u8>,
+        created_at: UtcMillis,
+        wrapper_id: Id,
+    ) -> Result<DekWrapperRow, KeyError> {
         let params = WrapParams::new(kdf, kek_derivation, kek_reference, created_at, wrapper_id)?;
-        Ok(WrapperChange::PutDekWrapper(DekWrapperRow {
+        Ok(DekWrapperRow {
             member: dek.member(),
             kek: kind,
             dek_version: dek.version(),
             wrapper: dek.wrap(kek, params)?.to_bytes(),
-        }))
+        })
     }
 
     /// Closes `wrappers.db`.

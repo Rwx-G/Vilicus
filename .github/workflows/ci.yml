@@ -233,58 +233,16 @@ jobs:
           path: ${{ env.FUZZ_OUT }}/artifacts
           if-no-files-found: warn
 
-  # D61, D120: the RFC 9180 vector, the cross-test and the other checks of the HPKE spike, plus
-  # an advisory gate on its lockfile (gate HPKE-3). The job always runs and ci/must_run.py filters
-  # paths inside it, so that it can be a required check: a workflow-level `paths` filter would
-  # leave such a check pending on every other pull request. Without a change under the watched
-  # paths, the steps are skipped and the job passes; on schedule and workflow_dispatch they always
-  # run.
-  hpke-review:
-    name: Crypto - HPKE vectors and cross-test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Detect a change under the watched paths
-        id: changes
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: |
-          watched=(spikes/hpke-review .github/workflows/ci.yml .github/actions/cargo-tool ci/must_run.py ci/check_audit_report.py)
-          run="$(python3 ci/must_run.py --event "$EVENT" --base "$BASE" "${watched[@]}")"
-          echo "run=${run}" >> "$GITHUB_OUTPUT"
-          echo "run the HPKE spike: ${run}"
-      - name: Run the HPKE spike
-        if: steps.changes.outputs.run == 'true'
-        run: bash spikes/hpke-review/run.sh
-      - name: Install the pinned toolchain
-        if: steps.changes.outputs.run == 'true'
-        run: rustup toolchain install
-      - if: steps.changes.outputs.run == 'true'
-        uses: ./.github/actions/cargo-tool
-        with:
-          tool: cargo-audit
-          version: 0.22.2
-      # `cargo audit --deny warnings` with reasoned exceptions: cargo-audit cannot except a single
-      # yanked crate, so its JSON report is judged by ci/check_audit_report.py, which fails on every
-      # vulnerability and on every warning not listed in spikes/hpke-review/audit-exceptions.toml.
-      # A crashed cargo-audit leaves no JSON, which fails the check.
-      - name: Advisories on the spike lockfile
-        if: steps.changes.outputs.run == 'true'
-        run: |
-          cargo audit --file spikes/hpke-review/Cargo.lock --json > "$RUNNER_TEMP/hpke-audit.json" || true
-          python3 ci/check_audit_report.py spikes/hpke-review/audit-exceptions.toml "$RUNNER_TEMP/hpke-audit.json"
-
-  # Story 4.6 (D61, D153): the HPKE profile and the household key wraps vilicus-crypto ships, against
-  # hpke-rs with its RustCrypto and libcrux providers. It runs on every merge, unlike hpke-review,
-  # which replays the reviewed spike. The oracle's lockfile holds hpke-rs's tree, which the audit job
-  # does not see, so it has its own advisory gate.
+  # Story 4.6 (D61, D120, D153): the HPKE profile and the household key wraps vilicus-crypto ships,
+  # against the RFC 9180 vector and hpke-rs with its RustCrypto and libcrux providers. It took over
+  # from the job of the HPKE spike, which runs the version the Core no longer uses, and it runs on
+  # every merge. The oracle's lockfile holds hpke-rs's tree, which the audit job does not see, so it
+  # has its own advisory gate: cargo-audit cannot except a single yanked crate, so its JSON report
+  # is judged by ci/check_audit_report.py, which fails on every vulnerability and on every warning
+  # not listed in oracles/hpke/audit-exceptions.toml. A crashed cargo-audit leaves no JSON, which
+  # fails the check.
   hpke-oracle:
-    name: Crypto - HPKE cross-test of the Core's wraps
+    name: Crypto - HPKE vectors and cross-test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -306,9 +264,12 @@ jobs:
 
   # D143: regenerates the vendored SQLCipher amalgamation from its official release tag and
   # compares it byte for byte with the committed files, which ci/check_sqlcipher_source.py only
-  # checks against SHA256SUMS. Path-filtered inside the job like hpke-review; it always runs on
-  # the weekly schedule and on manual runs. The pinned build
-  # image clones the tag, the only network access, and the checkout is mounted read-only.
+  # checks against SHA256SUMS. The job always runs and ci/must_run.py filters paths inside it, so
+  # that it can be a required check: a workflow-level `paths` filter would leave such a check
+  # pending on every other pull request. Without a change under the watched paths, the steps are
+  # skipped and the job passes; on the weekly schedule and on manual runs they always run. The
+  # pinned build image clones the tag, the only network access, and the checkout is mounted
+  # read-only.
   sqlcipher-regenerate:
     name: Supply chain - SQLCipher matches its tag
     runs-on: ubuntu-24.04

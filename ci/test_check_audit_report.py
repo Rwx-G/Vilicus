@@ -11,7 +11,8 @@ from pathlib import Path
 
 import check_audit_report as car
 
-SPIKE_EXCEPTIONS = Path(car.__file__).resolve().parent.parent / "spikes" / "hpke-review" / "audit-exceptions.toml"
+REPO = Path(car.__file__).resolve().parent.parent
+EXCEPTIONS_FILES = (REPO / "ci" / "audit-exceptions.toml", REPO / "oracles" / "hpke" / "audit-exceptions.toml")
 
 
 def package(name: str, version: str) -> dict:
@@ -77,13 +78,15 @@ class JudgeTest(unittest.TestCase):
             ],
         )
 
-    def test_spike_exceptions_file_gives_a_reason_for_each_entry(self) -> None:
-        exceptions = tomllib.loads(SPIKE_EXCEPTIONS.read_text(encoding="utf-8"))
-        self.assertEqual(set(exceptions), {"advisories", "yanked"})
-        for table in exceptions.values():
-            for key, reason in table.items():
-                with self.subTest(key=key):
-                    self.assertTrue(reason.strip())
+    def test_each_exceptions_file_gives_a_reason_for_each_entry(self) -> None:
+        for path in EXCEPTIONS_FILES:
+            exceptions = tomllib.loads(path.read_text(encoding="utf-8"))
+            self.assertLessEqual({"advisories"}, set(exceptions), path)
+            self.assertLessEqual(set(exceptions), {"advisories", "yanked"}, path)
+            for table in exceptions.values():
+                for key, reason in table.items():
+                    with self.subTest(path=path, key=key):
+                        self.assertTrue(reason.strip())
 
 
 if __name__ == "__main__":

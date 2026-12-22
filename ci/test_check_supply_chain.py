@@ -622,17 +622,8 @@ GATE_JOBS = {
             'python3 ci/check_audit_report.py ci/audit-exceptions.toml "$RUNNER_TEMP/audit.json"',
         ),
     ),
-    "hpke-review": (
-        "Crypto - HPKE vectors and cross-test",
-        (
-            'run="$(python3 ci/must_run.py --event "$EVENT" --base "$BASE" "${watched[@]}")"',
-            "bash spikes/hpke-review/run.sh",
-            'cargo audit --file spikes/hpke-review/Cargo.lock --json > "$RUNNER_TEMP/hpke-audit.json" || true',
-            'python3 ci/check_audit_report.py spikes/hpke-review/audit-exceptions.toml "$RUNNER_TEMP/hpke-audit.json"',
-        ),
-    ),
     "hpke-oracle": (
-        "Crypto - HPKE cross-test of the Core's wraps",
+        "Crypto - HPKE vectors and cross-test",
         (
             "bash oracles/hpke/run.sh",
             'cargo audit --file oracles/hpke/Cargo.lock --json > "$RUNNER_TEMP/hpke-oracle-audit.json" || true',
@@ -648,7 +639,7 @@ GATE_JOBS = {
     ),
 }
 # Gate jobs whose steps after a path detection run only when it says so (ci/must_run.py).
-PATH_FILTERED_JOBS = ("hpke-review", "sqlcipher-regenerate")
+PATH_FILTERED_JOBS = ("sqlcipher-regenerate",)
 # The Debian 13 VM job of Story 2.3, written out by hand like GATE_JOBS. It is not a merge gate
 # yet, so it may run its result collection and its teardown under `if: always()`, and the smoke
 # and the release gates of Story 2.6 on any booted VM, even after a failed run step, so that the
@@ -765,8 +756,7 @@ class WorkflowAgreementTest(unittest.TestCase):
         flag = f"--config {sc.VENDORED_CONFIG_FILE}"
         commands = [
             line
-            for job_id, job in self.jobs.items()
-            if job_id != "hpke-review"
+            for job in self.jobs.values()
             for line in command_lines(job)
             if VENDORED_SUBCOMMANDS.search(line)
         ]

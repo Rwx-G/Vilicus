@@ -9,6 +9,8 @@ date: 2026-10-16
 
 Author: Rwx-G. Prepared with model assistance as AD-18 requires (Claude Opus 5.5, 2026-10-16). This is an internal review under the D61 exception to D28. It is not an audit, and the crate is not audited: its own README says it "has not been formally audited". Nothing in this file or elsewhere may call it audited.
 
+> Update of 2026-12-22 (Story 4.6): this review covers `hpke` 0.13.0, which the Core no longer uses. `doc/qa/hpke-review-0.15.3.md` reviews the version it does use and states what became of the findings and usage rules below. This spike and its lockfile stay as the record of Story 1.2: `run.sh` and the `hpke` phase of `e2e/run.sh` replay them by hand, and the CI job `hpke-oracle` took over the vectors, the cross-test and the advisory gate.
+
 ## 1. What was reviewed
 
 | Item | Value |

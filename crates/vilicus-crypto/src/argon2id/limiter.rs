@@ -113,6 +113,8 @@ impl DerivationLimiter {
         cost: &CheckedCost,
         sleep: impl FnOnce(Duration) -> T,
     ) -> Admission<'_, T> {
+        // The timer first: a constructor that panics leaves nothing queued behind it.
+        let timer = Box::pin(sleep(self.wait));
         let ticket = {
             let mut state = self.state();
             let ticket = state.next_ticket;

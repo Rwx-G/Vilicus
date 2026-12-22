@@ -196,3 +196,21 @@ fn a_dropped_request_leaves_the_queue() {
     assert!(block_on(behind).is_ok());
     assert!(started.elapsed() < Duration::from_secs(1));
 }
+
+/// Review L2: a runtime whose timer panics while a request is made leaves nothing queued: the
+/// timer is made before the ticket, so the next request of an idle limiter is admitted at once.
+#[test]
+fn a_panicking_timer_leaves_no_request_queued() {
+    let wait = Duration::from_millis(300);
+    let limiter = leaked(2, 1 << 20, wait);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _admission = limiter.admit(
+            &cost(64),
+            |_: Duration| -> super::super::test_runtime::Sleep { panic!("no timer") },
+        );
+    }));
+    assert!(panicked.is_err(), "the timer's panic reached the caller");
+    let started = Instant::now();
+    assert!(block_on(limiter.admit(&cost(64), sleep)).is_ok());
+    assert!(started.elapsed() < wait, "admitted at once");
+}

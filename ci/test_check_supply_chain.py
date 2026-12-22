@@ -559,6 +559,7 @@ GATE_JOBS = {
             "python3 ci/check_sqlcipher_source.py",
             "python3 ci/check_packaging.py",
             "python3 ci/release_gates.py check",
+            "python3 ci/check_hpke_wording.py",
         ),
     ),
     "lint": (

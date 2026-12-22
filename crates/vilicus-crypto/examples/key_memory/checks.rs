@@ -10,6 +10,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 
 use vilicus_crypto::{PLANNED_SLOTS, STACK_SCRUB_LEN, STACK_SCRUB_MARGIN, testing};
 
+use crate::backup;
 use crate::material::{
     self, DEK, Field, HOUSEHOLD, INSTANCE, KEK, KEY, MARKER, Material, PARENT, Pattern, ROOT,
     pattern,
@@ -414,6 +415,31 @@ const NO_CONTROL_HPKE_OPEN: &[(&str, &str)] = &[
     ("member-key-clamped", SCALAR_OVERWRITTEN),
     ("member-key-radix-16", SCALAR_OVERWRITTEN),
 ];
+const NO_CONTROL_BACKUP_SEAL: &[(&str, &str)] = &[
+    HPKE_RAW_GHASH,
+    INSTANCE_INTERMEDIATES[0],
+    INSTANCE_INTERMEDIATES[1],
+    INSTANCE_INTERMEDIATES[2],
+    INSTANCE_INTERMEDIATES[3],
+    ("eph-key-clamped", SCALAR_OVERWRITTEN),
+    ("eph-key-radix-16", SCALAR_OVERWRITTEN),
+];
+const NO_CONTROL_BACKUP_RESTORE: &[(&str, &str)] = &[
+    HPKE_RAW_GHASH,
+    NO_CONTROL_PASSPHRASE[0],
+    (
+        "backup-key",
+        "a private key is kept clamped, and that form has the control; the form before the clamping is overwritten later in the same call",
+    ),
+    ("backup-key-radix-16", SCALAR_OVERWRITTEN),
+];
+/// The intermediates of `DeriveKeyPair` over the stretched backup secret, whose copies come and go
+/// like those of an ephemeral key ([`HPKE_WRAP_VARYING`]): the same function derives both.
+const KEY_PAIR_VARYING: &[&str] = &[
+    "key-pair-prk",
+    "key-pair-prk-hmac-ipad",
+    "key-pair-prk-hmac-opad",
+];
 const NO_CONTROL_THREAD: &[(&str, &str)] = &[
     RAW_GHASH,
     (
@@ -557,6 +583,18 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             no_control: NO_CONTROL_PASSPHRASE,
             varying: &[],
         },
+        "backup-seal" => PathPatterns {
+            held: vec!["instance", "commitment-key"],
+            all: backup::seal_patterns(m, path)?,
+            no_control: NO_CONTROL_BACKUP_SEAL,
+            varying: HPKE_WRAP_VARYING,
+        },
+        "backup-restore" => PathPatterns {
+            held: vec!["symbols", "backup-key-clamped", "instance"],
+            all: backup::restore_patterns(m, path)?,
+            no_control: NO_CONTROL_BACKUP_RESTORE,
+            varying: [HPKE_SCHEDULE, KEY_PAIR_VARYING].concat().leak(),
+        },
         other => return Err(io::Error::other(format!("no patterns for {other}"))),
     })
 }
@@ -654,6 +692,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
     vilicus_crypto::harden_process().map_err(io::Error::other)?;
     vilicus_crypto::lock_key_memory().map_err(io::Error::other)?;
     m.write_wrap_files(path)?;
+    backup::write_files(m, path)?;
     hygiene(m, path, report)?;
     capacity(path, report)?;
     unhardened(path, report)?;
@@ -671,6 +710,8 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "hpke-open",
         "passphrase",
         "recovery",
+        "backup-seal",
+        "backup-restore",
     ] {
         code_path(name, m, path, report)?;
     }

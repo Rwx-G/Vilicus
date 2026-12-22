@@ -11,6 +11,7 @@
 //! process. `ci/key_memory.py` runs each group in a container given only the capabilities and
 //! limits its checks need.
 
+mod backup;
 mod checks;
 mod material;
 mod scan;

@@ -26,6 +26,7 @@ use vilicus_crypto::{
 use vilicus_types::{Id, ModuleName, UtcMillis};
 use zeroize::Zeroize;
 
+use crate::backup;
 use crate::material::{
     self, ARGON2ID_COST, ARGON2ID_OVER_MEMLOCK, ARGON2ID_SALT, DEK, DERIVE_CONTEXT, DERIVE_LABEL,
     EPHEMERAL_SEED, Field, GENERATION, HOUSEHOLD, HOUSEHOLD_VERSION, KEK, KEY, MARKER, MEMBER_KEY,
@@ -43,7 +44,7 @@ const CONTEXT: &[u8] = b"key-memory";
 const OTHER_CONTEXT: &[u8] = b"another record";
 const NONCE: [u8; 12] = *b"key-memory-n";
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn run(scenario: &str, variant: &str, material: &Path) -> i32 {
     match run_inner(scenario, variant, material) {
@@ -55,14 +56,14 @@ pub fn run(scenario: &str, variant: &str, material: &Path) -> i32 {
     }
 }
 
-fn say(line: &str) {
+pub fn say(line: &str) {
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
 }
 
 /// Announces `phase`, waits for the harness to answer, and returns the answer.
-fn pause(phase: &str) -> String {
+pub fn pause(phase: &str) -> String {
     say(phase);
     let mut answer = String::new();
     let _ = io::stdin().lock().read_line(&mut answer);
@@ -133,6 +134,8 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "hpke-open" => hpke_open(&file, material, core),
         "passphrase" => passphrase(&file, core),
         "recovery" => recovery(&file, core),
+        "backup-seal" => backup::seal_path_subject(&file, material, core),
+        "backup-restore" => backup::restore_path_subject(&file, material, core),
         "passphrase-over-memlock" => passphrase_over_memlock(&file),
         "thread" => thread(&file, core),
         "panic-hook" => panic_hook(&file),
@@ -146,7 +149,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
 /// The secret of `field`, read straight into a heap copy for the default shape and reported as
 /// planted: at offset 32 of a 64-byte allocation, so that the allocator's free-list pointers,
 /// written over the first 16 bytes of a freed chunk, do not hide it.
-fn planted_plain(file: &File, field: Field, name: &str) -> Result<Vec<u8>> {
+pub fn planted_plain(file: &File, field: Field, name: &str) -> Result<Vec<u8>> {
     let mut heap = vec![0_u8; 64];
     file.read_exact_at(&mut heap[32..], field.0)?;
     say(&format!("PLANTED {name} {:x}", heap[32..].as_ptr().addr()));
@@ -155,7 +158,7 @@ fn planted_plain(file: &File, field: Field, name: &str) -> Result<Vec<u8>> {
 
 /// Runs `operation`, a key operation of the crate, and reports how deep its guarded calls
 /// reached, as `STACK <name> <bytes>`.
-fn measured<T>(name: &str, operation: impl FnOnce() -> T) -> T {
+pub fn measured<T>(name: &str, operation: impl FnOnce() -> T) -> T {
     testing::take_deepest_stack_use();
     let result = operation();
     let depth =
@@ -372,7 +375,7 @@ fn key_text(file: &File, core: bool) -> Result<()> {
 
 /// The default shape of an HKDF-SHA-256 derivation from `ikm` under `info`: the PRK object and the
 /// child kept in heap memory until the drop.
-fn asis_derive(ikm: &[u8], info: &[u8]) -> Result<(aws_lc_rs::hkdf::Prk, Vec<u8>)> {
+pub fn asis_derive(ikm: &[u8], info: &[u8]) -> Result<(aws_lc_rs::hkdf::Prk, Vec<u8>)> {
     let prk = Salt::new(HKDF_SHA256, &[]).extract(ikm);
     let mut child = vec![0_u8; 32];
     prk.expand(&[info], HKDF_SHA256)

@@ -17,8 +17,8 @@ use crate::memory::working_memory_wiped;
 use crate::test_support::{key_memory, written_secrets};
 use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{
-    Argon2idParams, AuthenticatedRecipient, BackupRun, BackupSecret, HouseholdKey, InstanceKey,
-    Kdf, KekDerivation, Label, MemberPrivateKey, PERMANENT_MAC_LEN, SymmetricKey, WrapParams,
+    Argon2idParams, BackupRun, BackupSecret, EnrollmentToken, FoundedHousehold, InstanceKey, Kdf,
+    KekDerivation, Label, MemberDek, MemberKeyPairs, MemberPrivateKey, SymmetricKey, WrapParams,
     Wrapper, derive_backup_private_key,
 };
 
@@ -438,20 +438,66 @@ fn every_key_operation_is_within_the_scrub() {
         .expect("member id");
     let private_key = MemberPrivateKey::generate(member).expect("member private key");
     let hpke_key_pair = canary::take_deepest();
-    let public_key = private_key.public_key().expect("public key");
+    private_key.public_key().expect("public key");
     let hpke_public_key = canary::take_deepest();
-    let household_key = HouseholdKey::generate(1).expect("household key");
+    let at = vilicus_types::UtcMillis::UNIX_EPOCH;
+    let member_dek = MemberDek::generate(member, 1).expect("dek");
+    let key_pairs = MemberKeyPairs::generate(member).expect("key pairs");
     canary::take_deepest();
-    let mac = [3; PERMANENT_MAC_LEN];
-    let household_wrap =
-        AuthenticatedRecipient::assume_authenticated(&household_key, member, public_key, mac)
-            .wrap_household_key(vilicus_types::UtcMillis::UNIX_EPOCH)
-            .expect("wrap");
+    let household_key = FoundedHousehold::create(1, &key_pairs, &member_dek, at)
+        .expect("founded")
+        .household_key;
+    let found = canary::take_deepest();
+    let private_keys = key_pairs.wrap(&member_dek, at).expect("wrapped");
+    let wrap_key_pairs = canary::take_deepest();
+    MemberKeyPairs::unwrap(&private_keys, &member_dek).expect("opened");
+    let unwrap_key_pairs = canary::take_deepest();
+    let prepared = household_key
+        .prepare_enrollment(member, at)
+        .expect("prepared");
+    let prepare_enrollment = canary::take_deepest();
+    let typed = prepared.token.show(|token| *token).expect("shown");
+    let show_token = canary::take_deepest();
+    let token = EnrollmentToken::read(&mut typed.clone()).expect("read");
+    let read_token = canary::take_deepest();
+    prepared.pending.check_token(&token).expect("the token");
+    let check_token = canary::take_deepest();
+    let redeemed = prepared
+        .pending
+        .redeem(token, &key_pairs, &member_dek)
+        .expect("redeemed");
+    let redeem_token = canary::take_deepest();
+    let public_keys = key_pairs.public_keys().expect("public keys");
+    canary::take_deepest();
+    let admitted = household_key
+        .admit(
+            &public_keys,
+            prepared.pending.enrollment_key(),
+            &redeemed.enrollment_tag,
+            at,
+        )
+        .expect("admitted");
+    let admit = canary::take_deepest();
+    let recipient = household_key
+        .authenticate(&public_keys, &admitted.permanent_mac)
+        .expect("authenticated");
+    let authenticate = canary::take_deepest();
+    let household_wrap = recipient.wrap_household_key(at).expect("wrap");
     let hpke_seal = canary::take_deepest();
-    let opened = private_key
-        .open_household_key(&household_wrap, 1, &mac)
-        .expect("open");
+    let open = || {
+        key_pairs
+            .member_key()
+            .open_household_key(&household_wrap, &admitted.permanent_mac)
+            .expect("open")
+    };
+    let unconfirmed = open();
     let hpke_open = canary::take_deepest();
+    let opened = unconfirmed
+        .confirm_commitment(&member_dek, &redeemed.commitment)
+        .expect("confirmed");
+    let confirm_commitment = canary::take_deepest();
+    member_dek.commit_household_key(&opened).expect("commits");
+    let commit = canary::take_deepest();
     let cost = small_cost(4);
     let admitted = || block_on(admit_derivation(&cost, sleep)).expect("admitted");
     let typed = BackupSecret::read(BACKUP_SECRET).expect("read");
@@ -496,6 +542,18 @@ fn every_key_operation_is_within_the_scrub() {
         ("hpke public key", hpke_public_key),
         ("hpke seal", hpke_seal),
         ("hpke open", hpke_open),
+        ("found a household", found),
+        ("wrap key pairs", wrap_key_pairs),
+        ("unwrap key pairs", unwrap_key_pairs),
+        ("prepare enrollment", prepare_enrollment),
+        ("show token", show_token),
+        ("read token", read_token),
+        ("check token", check_token),
+        ("redeem token", redeem_token),
+        ("admit", admit),
+        ("authenticate", authenticate),
+        ("commit", commit),
+        ("confirm commitment", confirm_commitment),
         ("backup key pair", backup_key_pair),
         ("backup seal of a key", backup_seal_key),
         ("backup seal of data", backup_seal_data),

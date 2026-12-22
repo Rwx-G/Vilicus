@@ -76,15 +76,21 @@ const TRANSIENT_SLOTS_PER_ADULT: usize = 4;
 /// The keys of the instance itself: the instance key, the home partition root and the audit key.
 const INSTANCE_KEYS: usize = 3;
 
+/// The keys of the one enrollment the instance may hold until its token is spent: the key of the
+/// record set and the digest of the household key
+/// ([`PendingEnrollment`](crate::PendingEnrollment)).
+const PENDING_ENROLLMENT_KEYS: usize = 2;
+
 /// The working buffers of the instance's own operations.
 const INSTANCE_TRANSIENT_SLOTS: usize = 5;
 
 /// Slots of the key class: for each planned adult, the keys they hold, their open file keys and
-/// their transient slots, then the instance's keys and transient slots (D131's sizing rule). The
+/// their transient slots, then the instance's keys, a pending enrollment's and transient slots (D131's sizing rule). The
 /// pool holds exactly this many; one more is refused.
 pub const PLANNED_SLOTS: usize = PLANNED_ADULTS
     * (KEYS_PER_ADULT + FILE_KEYS_PER_ADULT + TRANSIENT_SLOTS_PER_ADULT)
     + INSTANCE_KEYS
+    + PENDING_ENROLLMENT_KEYS
     + INSTANCE_TRANSIENT_SLOTS;
 
 /// Bytes of SQLCipher's raw key text of a key: `x'`, the key's lowercase hex digits, then `'`.

@@ -52,9 +52,10 @@ pub enum CryptoError {
     /// A MAC did not verify: the authenticated bytes, the key or the tag differ from those it was
     /// computed with. The check does not tell these apart, and neither does this error.
     Mac,
-    /// A MAC states another household key version than the key it is checked with.
+    /// A MAC, or a wrap made under a household key, states another version than the household key it
+    /// is checked or opened with.
     HouseholdKeyVersion {
-        /// The version the MAC states.
+        /// The version the value states.
         stated: u32,
         /// The version of the key it is checked with.
         held: u32,
@@ -92,9 +93,15 @@ pub enum CryptoError {
     /// The `argon2` crate refused a derivation: never expected once the cost, the salt and the
     /// buffer are checked, and never retried.
     Argon2id,
-    /// The creation time of a wrap to a public key is before the Unix epoch, which its id cannot
-    /// hold.
+    /// The creation time of a wrap whose id the crate makes is before the Unix epoch, which that id
+    /// cannot hold.
     CreationTime,
+    /// An enrollment token is not the one its member was added with: a wrong one, or another
+    /// member's.
+    TokenRefused,
+    /// Two values of one operation belong to two members, such as the key pairs of one and the DEK
+    /// of another.
+    OtherMember,
 }
 
 impl From<KeyMemoryError> for CryptoError {
@@ -148,7 +155,7 @@ impl fmt::Display for CryptoError {
             Self::Mac => formatter.write_str("the MAC did not verify"),
             Self::HouseholdKeyVersion { stated, held } => write!(
                 formatter,
-                "the MAC states household key version {stated}, the key is version {held}"
+                "the value states household key version {stated}, the key is version {held}"
             ),
             Self::Argon2idCost {
                 memory_kib,
@@ -176,6 +183,8 @@ impl fmt::Display for CryptoError {
             Self::CreationTime => {
                 formatter.write_str("the wrap's creation time is before the Unix epoch")
             }
+            Self::TokenRefused => formatter.write_str("the enrollment token was refused"),
+            Self::OtherMember => formatter.write_str("the values belong to two members"),
         }
     }
 }

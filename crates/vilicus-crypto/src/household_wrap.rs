@@ -4,26 +4,26 @@
 //! HPKE base mode authenticates neither side, so the types carry what must happen around it
 //! (`doc/qa/hpke-review-0.15.3.md`, U8 and U10):
 //! - a wrap is made only from an [`AuthenticatedRecipient`], a member public key whose permanent
-//!   MAC verified under the household key being wrapped, which the recipient borrows;
-//! - an opened wrap is an [`UnconfirmedHouseholdKey`], which derives nothing and opens nothing.
+//!   MAC verified under the household key being wrapped, which the recipient borrows:
+//!   [`HouseholdKey::authenticate`] is the one way to it;
+//! - an opened wrap is an [`UnconfirmedHouseholdKey`], which derives nothing and opens nothing before
+//!   the member's commitment turns it into a [`HouseholdKey`] (D121).
 //!
-//! The two steps between them, verifying the MAC and confirming the opened key, are story 4.7's:
-//! until it adds them, product code can make neither an `AuthenticatedRecipient` nor a
-//! [`HouseholdKey`] out of an opened wrap, and only the `testing` feature and the tests can.
+//! The values those checks read are `member_auth`'s.
 
 use vilicus_types::{Id, UtcMillis};
 
 use crate::derive::{Label, info_parts};
 use crate::error::{CryptoError, WrapperError};
 use crate::hierarchy::sealed::{HoldsKey, Token, token};
-use crate::hierarchy::{HouseholdKey, PartitionRoot, Role};
+use crate::hierarchy::{HouseholdKey, MemberDek, PartitionRoot, Role};
 use crate::hpke_profile::{
     self, AEAD_AES_256_GCM, CryptoRng, KDF_HKDF_SHA256, KEM_X25519_HKDF_SHA256, OsGenerator,
     PUBLIC_KEY_LEN, TAG_LEN,
 };
 use crate::key::{KEY_LEN, Slot, SymmetricKey};
-use crate::memory;
-use crate::wrapper::Reader;
+use crate::member_auth::{HouseholdKeyCommitment, MemberPublicKeys, PermanentMac};
+use crate::wrapper::{Reader, new_wrapper_id};
 
 /// The format version of a stored member public key this Core writes and reads.
 pub const MEMBER_PUBLIC_KEY_VERSION: u16 = 1;
@@ -34,10 +34,6 @@ pub const MEMBER_PUBLIC_KEY_LEN: usize = 2 + 2 + PUBLIC_KEY_LEN;
 /// The format version of the public-key wrapper this Core writes and reads. It fixes HPKE's base
 /// mode; another mode would be another version.
 pub const PUBLIC_KEY_WRAPPER_VERSION: u16 = 1;
-
-/// Bytes of the permanent MAC tag of a member's public keys, HMAC-SHA-256 (AD-36), the additional
-/// data of the wrap.
-pub const PERMANENT_MAC_LEN: usize = 32;
 
 /// The start of the HPKE `info` of a household key wrap.
 pub(crate) const HOUSEHOLD_KEY_WRAP: Label = crate::label!("vilicus/v1/hk/wrap/");
@@ -78,7 +74,7 @@ impl MemberPublicKey {
 }
 
 /// Refuses any format version but `current`, the only one there is.
-fn check_version(version: u16, current: u16) -> Result<(), WrapperError> {
+pub(crate) fn check_version(version: u16, current: u16) -> Result<(), WrapperError> {
     match version.cmp(&current) {
         core::cmp::Ordering::Less => Err(WrapperError::OlderThanAccepted { version }),
         core::cmp::Ordering::Equal => Ok(()),
@@ -147,6 +143,10 @@ impl MemberPrivateKey {
         Self { key, member }
     }
 
+    pub(crate) fn symmetric_key(&self) -> &SymmetricKey {
+        &self.key
+    }
+
     /// The member this private key belongs to.
     pub fn member(&self) -> Id {
         self.member
@@ -161,10 +161,9 @@ impl MemberPrivateKey {
             .map_err(|_| CryptoError::Derive)
     }
 
-    /// Opens `wrapper` as this member's wrap of the household key of version
-    /// `household_key_version`, made next to `permanent_mac`, straight into a slot of the locked
-    /// pool. Another private key, member, version or MAC, or an edited wrapper is
-    /// [`CryptoError::Open`], which does not tell them apart (review of `hpke`, U6), and the slot is
+    /// Opens `wrapper` as this member's wrap of the household key of the version `permanent_mac`
+    /// states, made next to that MAC, straight into a slot of the locked pool. Another private key,
+    /// member, version or MAC, or an edited wrapper is [`CryptoError::Open`], which does not tell them apart (review of `hpke`, U6), and the slot is
     /// wiped.
     ///
     /// Anyone who has the member's public key can make a wrap that opens, so the result is
@@ -172,9 +171,9 @@ impl MemberPrivateKey {
     pub fn open_household_key(
         &self,
         wrapper: &PublicKeyWrapper,
-        household_key_version: u32,
-        permanent_mac: &[u8; PERMANENT_MAC_LEN],
+        permanent_mac: &PermanentMac,
     ) -> Result<UnconfirmedHouseholdKey, CryptoError> {
+        let household_key_version = permanent_mac.household_key_version();
         let info = wrap_info(self.member, household_key_version, &wrapper.header())?;
         let mut opened = Slot::new()?;
         self.key
@@ -186,7 +185,7 @@ impl MemberPrivateKey {
                         private_key,
                         &wrapper.encapsulated_key,
                         &info,
-                        permanent_mac,
+                        permanent_mac.tag(),
                         in_out,
                         &wrapper.tag,
                     )
@@ -194,16 +193,16 @@ impl MemberPrivateKey {
             })??
             .map_err(|_| CryptoError::Open)?;
         Ok(UnconfirmedHouseholdKey {
-            key: SymmetricKey::from_slot(opened),
-            version: household_key_version,
+            opened: HouseholdKey::from_key(SymmetricKey::from_slot(opened), household_key_version),
         })
     }
 }
 
 /// A household key opened from a wrap and not confirmed yet: whoever wrote the wrap chose it
-/// (review of `hpke`, F12). It gives its version and nothing else, no file key, no set MAC key and no wrap,
-/// until it is confirmed against what a disk writer could not have produced, the step of story 4.7
-/// (D121) that turns it into a [`HouseholdKey`]. Its slot is wiped when it is dropped.
+/// (review of `hpke`, F12). It gives its version and nothing else, no file key, no set MAC key and no
+/// wrap, until it is confirmed against what a disk writer could not have produced (D121), which turns
+/// it into a [`HouseholdKey`]. Its slot is wiped when it is dropped, and so is that of a key whose
+/// confirmation fails.
 ///
 /// ```compile_fail,E0599
 /// use vilicus_crypto::{PartitionRoot, UnconfirmedHouseholdKey};
@@ -212,65 +211,62 @@ impl MemberPrivateKey {
 /// }
 /// ```
 pub struct UnconfirmedHouseholdKey {
-    #[cfg_attr(
-        not(any(test, feature = "testing")),
-        allow(
-            dead_code,
-            reason = "story 4.7's confirmation is the only product code that will read it"
-        )
-    )]
-    key: SymmetricKey,
-    version: u32,
+    opened: HouseholdKey,
 }
 
 impl UnconfirmedHouseholdKey {
     /// The version the wrap was opened as.
     pub fn version(&self) -> u32 {
-        self.version
+        self.opened.version()
     }
 
-    /// Takes the key as confirmed, which no product code can do before story 4.7.
-    #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn assume_confirmed(self) -> HouseholdKey {
-        HouseholdKey::from_key(self.key, self.version)
+    /// Confirms the key, at the member's first unlock as at every other, by their own commitment to it
+    /// under `dek`, with the refusals of [`MemberDek::verify_commitment`].
+    pub fn confirm_commitment(
+        self,
+        dek: &MemberDek,
+        commitment: &HouseholdKeyCommitment,
+    ) -> Result<HouseholdKey, CryptoError> {
+        dek.verify_commitment(&self.opened, commitment)?;
+        Ok(self.opened)
     }
 }
 
 /// A member public key that may receive the household key it borrows: its permanent MAC verified
-/// under that key, and so at its version (AD-36; review of `hpke`, U8). Story 4.7 makes it, by verifying
-/// the MAC; no product code can before.
+/// under that key, and so at its version (AD-36; review of `hpke`, U8). [`HouseholdKey::authenticate`]
+/// makes it, and nothing else does.
 ///
 /// ```compile_fail,E0451
-/// use vilicus_crypto::{AuthenticatedRecipient, HouseholdKey, MemberPublicKey};
-/// fn forge(household_key: &HouseholdKey, member: vilicus_types::Id, public_key: MemberPublicKey) {
-///     let permanent_mac = [0; vilicus_crypto::PERMANENT_MAC_LEN];
-///     let _ = AuthenticatedRecipient { household_key, member, public_key, permanent_mac };
+/// use vilicus_crypto::{AuthenticatedRecipient, HouseholdKey, MemberPublicKeys, PermanentMac};
+/// fn forge(household_key: &HouseholdKey, public_keys: MemberPublicKeys, permanent_mac: PermanentMac) {
+///     let _ = AuthenticatedRecipient { household_key, public_keys, permanent_mac };
 /// }
 /// ```
 pub struct AuthenticatedRecipient<'a> {
     household_key: &'a HouseholdKey,
-    member: Id,
-    public_key: MemberPublicKey,
-    permanent_mac: [u8; PERMANENT_MAC_LEN],
+    public_keys: MemberPublicKeys,
+    permanent_mac: PermanentMac,
 }
 
-impl<'a> AuthenticatedRecipient<'a> {
-    /// Takes `public_key` as authenticated, which no product code can do before story 4.7.
-    #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn assume_authenticated(
-        household_key: &'a HouseholdKey,
-        member: Id,
-        public_key: MemberPublicKey,
-        permanent_mac: [u8; PERMANENT_MAC_LEN],
-    ) -> Self {
-        Self {
-            household_key,
-            member,
-            public_key,
-            permanent_mac,
-        }
+impl HouseholdKey {
+    /// The member of `public_keys` as one this household key may be wrapped to, once `permanent_mac`
+    /// verifies over both keys under it, in constant time: [`CryptoError::HouseholdKeyVersion`] for a
+    /// MAC of another version, [`CryptoError::Mac`] for a key or a MAC that was changed.
+    pub fn authenticate(
+        &self,
+        public_keys: &MemberPublicKeys,
+        permanent_mac: &PermanentMac,
+    ) -> Result<AuthenticatedRecipient<'_>, CryptoError> {
+        self.verify_permanent_mac(public_keys, permanent_mac)?;
+        Ok(AuthenticatedRecipient {
+            household_key: self,
+            public_keys: *public_keys,
+            permanent_mac: permanent_mac.clone(),
+        })
     }
+}
 
+impl AuthenticatedRecipient<'_> {
     /// Wraps the household key to this recipient with one HPKE single-shot seal under a fresh
     /// ephemeral key, the permanent MAC tag as additional data. Its `info` is
     /// `vilicus/v1/hk/wrap/`, the member, the household key version and the wrapper's whole header,
@@ -287,9 +283,7 @@ impl<'a> AuthenticatedRecipient<'a> {
         &self,
         created_at: UtcMillis,
     ) -> Result<PublicKeyWrapper, CryptoError> {
-        let mut random = [0; 10];
-        memory::os_random(&mut random)?;
-        let id = Id::new_v7(created_at, random).map_err(|_| CryptoError::CreationTime)?;
+        let id = new_wrapper_id(created_at)?;
         self.wrap_with(created_at, id, &mut OsGenerator::new())
     }
 
@@ -308,7 +302,11 @@ impl<'a> AuthenticatedRecipient<'a> {
             ciphertext: [0; KEY_LEN],
             tag: [0; TAG_LEN],
         };
-        let info = wrap_info(self.member, self.household_key.version(), &wrapper.header())?;
+        let info = wrap_info(
+            self.public_keys.member,
+            self.household_key.version(),
+            &wrapper.header(),
+        )?;
         // The key is sealed in place in a slot, so a failed seal leaves no copy of it behind; the
         // ciphertext leaves the slot in the same guarded call.
         let mut sealed = Slot::new()?;
@@ -320,9 +318,9 @@ impl<'a> AuthenticatedRecipient<'a> {
                 sealed.with_key_mut(|in_out| {
                     in_out.copy_from_slice(household_key);
                     hpke_profile::seal(
-                        &self.public_key.0,
+                        &self.public_keys.member_key.0,
                         &info,
-                        &self.permanent_mac,
+                        self.permanent_mac.tag(),
                         in_out,
                         generator,
                     )
@@ -437,4 +435,4 @@ impl PublicKeyWrapper {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

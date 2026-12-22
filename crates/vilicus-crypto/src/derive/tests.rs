@@ -51,8 +51,8 @@ fn encoded_labels_are_prefix_free() {
         label!("vilicus/v1/db"),
         label!("vilicus/v1/db/"),
         label!("vilicus/v1/db/tasks"),
-        label!("vilicus/v1/hk/confirm"),
-        label!("vilicus/v1/hk/confirm-key/"),
+        label!("vilicus/v1/hk/digest"),
+        label!("vilicus/v1/hk/digest/"),
     ];
     for left in labels {
         for right in labels.iter().copied().filter(|right| *right != left) {

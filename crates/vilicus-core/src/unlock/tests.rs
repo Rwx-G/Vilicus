@@ -63,7 +63,9 @@ fn passkey(member: Id) -> Option<FirstFactor> {
 /// `wrappers.db` in a new directory, holding `changes`, sealed under `set_key`.
 fn wrappers_with(label: &str, set_key: &WrapperSetKey, changes: &[WrapperChange]) -> Wrappers {
     let mut wrappers = Wrappers::create(&scratch(label)).expect("wrappers.db");
-    wrappers.write(set_key, set_key, changes).expect("write");
+    wrappers
+        .write_now(set_key, set_key, changes)
+        .expect("write");
     wrappers
 }
 
@@ -288,6 +290,10 @@ fn unlock_refuses_a_bad_header_before_queuing() {
             &wrappers,
             started,
         );
+        assert_eq!(
+            refused.as_ref().err().and_then(UnlockRefused::alert),
+            Some(AdultsAlert::WrappersRefused)
+        );
         assert!(
             matches!(
                 refused,
@@ -302,6 +308,26 @@ fn unlock_refuses_a_bad_header_before_queuing() {
             "refused before the queue"
         );
     }
+    assert_eq!(UnlockRefused::WrongPassphrase.alert(), None);
+    let dek = MemberDek::generate(member(21), 1).expect("dek");
+    let mut malformed = stated_wrapper(&dek, Kdf::Argon2id(floor), &[1; 16], 21);
+    if let WrapperChange::PutDekWrapper(row) = &mut malformed {
+        row.wrapper.truncate(8);
+    }
+    let wrappers = wrappers_with("malformed", &set_key, &[malformed]);
+    let refused = prepare(
+        &gate,
+        dek.member(),
+        passkey(dek.member()),
+        "passphrase",
+        &wrappers,
+        Instant::now(),
+    );
+    assert!(matches!(
+        &refused,
+        Err(error @ UnlockRefused::Keys(KeyError::Format(_)))
+            if error.alert() == Some(AdultsAlert::WrappersRefused)
+    ));
     let dek = MemberDek::generate(member(20), 1).expect("dek");
     let wrappers = wrappers_with(
         "good-header",
@@ -491,10 +517,10 @@ fn a_wrapper_at_an_older_cost_is_rewritten_at_its_unlock() {
     let rewrap = unlocked.rewrap(second, at, id).expect("rewrap");
     drop(unlocked);
     wrappers
-        .write(&set_key, &set_key, std::slice::from_ref(&rewrap))
+        .write_now(&set_key, &set_key, std::slice::from_ref(&rewrap))
         .expect("rewritten");
     assert!(
-        wrappers.write(&set_key, &set_key, &[rewrap]).is_err(),
+        wrappers.write_now(&set_key, &set_key, &[rewrap]).is_err(),
         "a rewrap replaces the wrapper its unlock opened, not one written since (review L-B)"
     );
 

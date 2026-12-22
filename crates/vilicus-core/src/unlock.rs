@@ -70,7 +70,8 @@ use vilicus_types::{
     UtcMillis,
 };
 
-use crate::keys::{KeyError, Wrappers};
+use crate::alert::AdultsAlert;
+use crate::keys::{KeyError, OpenedDek, Wrappers};
 
 pub(crate) mod characters;
 pub mod nfc;
@@ -148,6 +149,19 @@ pub enum UnlockRefused {
     Crypto(CryptoError),
     /// `wrappers.db` was refused or failed.
     Keys(KeyError),
+}
+
+impl UnlockRefused {
+    /// The alert for every adult, when the member's DEK wrapper is one no Core writes or `wrappers.db`
+    /// shows tampering. The unlock's caller raises it. An edited wrapper that keeps its form gives none:
+    /// it opens no better than with a wrong secret, and cannot be told from one.
+    pub fn alert(&self) -> Option<AdultsAlert> {
+        match self {
+            Self::NotAPassphraseWrapper | Self::Cost(_) => Some(AdultsAlert::WrappersRefused),
+            Self::Keys(error) => error.alert(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for UnlockRefused {
@@ -476,8 +490,7 @@ impl<'g, P: AsRef<str>> Prepared<'g, P> {
                 Ok(Unlocked {
                     ticket: self.ticket,
                     passphrase: self.passphrase,
-                    opened: self.row.wrapper,
-                    dek,
+                    opened: OpenedDek::new(dek, self.row),
                     outdated: self.cost.params() != Argon2idParams::PASSPHRASE_V1,
                 })
             }
@@ -494,21 +507,27 @@ impl<'g, P: AsRef<str>> Prepared<'g, P> {
 pub struct Unlocked<'g, P> {
     ticket: UnlockTicket<'g>,
     passphrase: CheckedPassphrase<P>,
-    /// The stored bytes of the wrapper this unlock opened.
-    opened: Vec<u8>,
-    dek: MemberDek,
+    opened: OpenedDek,
     outdated: bool,
 }
 
 impl<P: AsRef<str>> Unlocked<'_, P> {
     /// The member's DEK.
     pub fn dek(&self) -> &MemberDek {
-        &self.dek
+        self.opened.dek()
     }
 
-    /// The DEK, ending the request.
-    pub fn into_dek(self) -> MemberDek {
-        self.dek
+    /// The DEK with the row it was opened from, as the member's receipt of the household key takes it
+    /// ([`receive_household_key`](crate::member_keys::receive_household_key)).
+    pub fn opened(&self) -> &OpenedDek {
+        &self.opened
+    }
+
+    /// The same, ending the request. A caller about to receive the household key keeps the request and
+    /// borrows ([`opened`](Self::opened)): the member's wrapper, changed by another of their requests
+    /// before the receipt, would show there as tampering.
+    pub fn into_opened(self) -> OpenedDek {
+        self.opened
     }
 
     /// Whether the wrapper was written at another cost than the current one, and is rewritten at
@@ -535,10 +554,10 @@ impl<P: AsRef<str>> Unlocked<'_, P> {
         wrapper_id: Id,
     ) -> Result<WrapperChange, UnlockRefused> {
         let row =
-            passphrase_wrapper_row(permit, &self.dek, &self.passphrase, created_at, wrapper_id)?;
+            passphrase_wrapper_row(permit, self.dek(), &self.passphrase, created_at, wrapper_id)?;
         Ok(WrapperChange::ReplaceDekWrapper {
             row,
-            replaces: self.opened.clone(),
+            replaces: self.opened.row().wrapper.clone(),
         })
     }
 }

@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use vilicus_types::{Id, ModuleName, Partition, UtcMillis};
 
 use super::*;
+use crate::hierarchy::sealed::token;
+use crate::member_auth;
+use crate::member_auth::tests::derivations as member_auth_derivations;
 use crate::test_support::hex;
 use crate::wrapper::{Kdf, KekDerivation};
 use crate::wrapper_set::WrapperSetKey;
@@ -215,6 +218,12 @@ fn every_label() -> Vec<(Label, Role)> {
         crate::household_wrap::HOUSEHOLD_KEY_WRAP,
         Role::MemberPrivateKey,
     ));
+    labels.extend([
+        (member_auth::COMMITMENT, Role::CommitmentKey),
+        (member_auth::ENROLLMENT_KEY_WRAP, Role::EnrollmentKey),
+        (member_auth::MEMBER_PRIVATE_KEY_WRAP, Role::MemberPrivateKey),
+        (member_auth::INBOX_PRIVATE_KEY_WRAP, Role::InboxPrivateKey),
+    ]);
     labels.push((
         crate::backup_key::BACKUP_SECRET_SALT,
         Role::BackupPrivateKey,
@@ -225,6 +234,34 @@ fn every_label() -> Vec<(Label, Role)> {
         Role::BackupCommitmentKey,
     ));
     labels
+}
+
+/// Labels an earlier form of a construction used and none may use again, for any purpose: a value made
+/// then must never be read as one made now (`doc/key-management.md` section 2).
+const RETIRED_LABELS: [&str; 3] = [
+    "vilicus/v1/hk/confirm-key/",
+    "vilicus/v1/hk/confirm/",
+    "vilicus/v1/wrap/confirmation-key",
+];
+
+/// No source file outside the tests names a retired label, and key management section 2 lists each.
+#[test]
+fn a_retired_label_is_documented_and_not_used_again() {
+    let key_management = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/key-management.md"),
+    )
+    .expect("the document");
+    for label in RETIRED_LABELS {
+        for (path, source) in sources() {
+            assert!(!source.contains(label), "{} names {label}", path.display());
+        }
+        assert!(every_label().iter().all(|(used, _)| used.as_str() != label));
+        let retired = key_management
+            .lines()
+            .find(|line| line.starts_with("- **Retired labels.**"))
+            .expect("the list");
+        assert!(retired.contains(&format!("`{label}`")), "{label}");
+    }
 }
 
 /// AC3 (D9), over every label of the crate: no chain of derivations from the instance key (nor
@@ -239,6 +276,13 @@ fn no_derivation_from_the_instance_key_opens_a_personal_or_household_file() {
         Role::FileKey(PartitionKind::Household),
         Role::WrapperSetKey,
         Role::MemberPrivateKey,
+        Role::InboxPrivateKey,
+        Role::MemberWrapKey,
+        Role::EnrollmentKey,
+        Role::EnrollmentWrapKey,
+        Role::PublicKeyMacKey,
+        Role::HouseholdKeyDigest,
+        Role::CommitmentKey,
         // Nor the key that opens a backup: a host never holds what derives it.
         Role::BackupPrivateKey,
     ];
@@ -433,7 +477,7 @@ fn a_member_dek_wrapper_opens_only_as_its_member_and_version() {
     let purpose = crate::label!("vilicus/v1/wrap/member-private-key");
     assert_eq!(
         wrapper
-            .unwrap_key(&kek, purpose, &MemberDek::wrap_context(member(), 2))
+            .unwrap_key(&kek, purpose, &wrap_context(member(), 2))
             .err(),
         Some(CryptoError::Open)
     );
@@ -470,7 +514,7 @@ fn produced_role(derivation: &Derivation) -> Role {
             <BackupCommitmentKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::AuditKey => database_role(audit.database_key().expect("audit.db key")),
-        Role::MemberDek => dek(root, member(), 1)
+        Role::MemberDek if label == FILE_KEY_LABEL.as_str() => dek(root, member(), 1)
             .file_key(&module, 0)
             .expect("file key")
             .role(),
@@ -483,6 +527,12 @@ fn produced_role(derivation: &Derivation) -> Role {
             <WrapperSetKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::HomePartitionRoot => home(root, 1).file_key(&module, 0).expect("file key").role(),
+        _ if let Some((_, role, ..)) = member_auth_derivations()
+            .iter()
+            .find(|(known, ..)| known.label.as_str() == label) =>
+        {
+            *role
+        }
         other => panic!("no derivation of the code from {other:?} under {label}"),
     }
 }

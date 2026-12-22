@@ -32,7 +32,8 @@ use vilicus_crypto::{
 use vilicus_storage::{DekWrapperRow, KekKind, WrapperChange};
 use vilicus_types::{Id, PASSPHRASE_SALT_LEN, UtcMillis};
 
-use crate::keys::{KeyError, Wrappers};
+use crate::alert::AdultsAlert;
+use crate::keys::{KeyError, OpenedDek, Wrappers};
 use crate::unlock::{UnlockGate, UnlockTicket, current_cost};
 
 #[cfg(test)]
@@ -60,6 +61,19 @@ pub enum RecoveryRefused {
     Crypto(CryptoError),
     /// `wrappers.db` was refused or failed.
     Keys(KeyError),
+}
+
+impl RecoveryRefused {
+    /// The alert for every adult, when the member's DEK wrapper is one no Core writes or `wrappers.db`
+    /// shows tampering. The recovery's caller raises it. An edited wrapper that keeps its form gives none:
+    /// it opens no better than with a wrong secret, and cannot be told from one.
+    pub fn alert(&self) -> Option<AdultsAlert> {
+        match self {
+            Self::NotARecoveryWrapper | Self::Cost(_) => Some(AdultsAlert::WrappersRefused),
+            Self::Keys(error) => error.alert(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for RecoveryRefused {
@@ -155,14 +169,13 @@ impl PreparedRecovery<'_> {
     /// Derives the recovery KEK, spending `permit`, and opens the member's DEK with it, on a thread
     /// of the blocking pool. The secret is wiped whatever the outcome; one that does not open the
     /// DEK is [`RecoveryRefused::WrongSecret`].
-    pub fn open(self, permit: DerivationPermit<'_>) -> Result<MemberDek, RecoveryRefused> {
+    pub fn open(self, permit: DerivationPermit<'_>) -> Result<OpenedDek, RecoveryRefused> {
         let kek = derive_recovery_kek(permit, &self.cost, &self.secret, &self.salt)?;
-        MemberDek::unwrap(&self.wrapper, &kek, self.row.member, self.row.dek_version).map_err(
-            |error| match error {
-                CryptoError::Open => RecoveryRefused::WrongSecret,
-                other => other.into(),
-            },
-        )
+        match MemberDek::unwrap(&self.wrapper, &kek, self.row.member, self.row.dek_version) {
+            Ok(dek) => Ok(OpenedDek::new(dek, self.row)),
+            Err(CryptoError::Open) => Err(RecoveryRefused::WrongSecret),
+            Err(other) => Err(other.into()),
+        }
     }
 }
 

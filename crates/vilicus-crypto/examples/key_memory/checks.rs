@@ -11,6 +11,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use vilicus_crypto::{PLANNED_SLOTS, STACK_SCRUB_LEN, STACK_SCRUB_MARGIN, testing};
 
 use crate::backup;
+use crate::enrollment;
 use crate::material::{
     self, DEK, Field, HOUSEHOLD, INSTANCE, KEK, KEY, MARKER, Material, PARENT, Pattern, ROOT,
     pattern,
@@ -417,6 +418,24 @@ const NO_CONTROL_HPKE_OPEN: &[(&str, &str)] = &[
     ("member-key-clamped", SCALAR_OVERWRITTEN),
     ("member-key-radix-16", SCALAR_OVERWRITTEN),
 ];
+/// The raw GHASH keys and the HKDF intermediates of the enrollment path (Story 4.7), without a
+/// control for the reasons of [`RAW_GHASH`] and [`HKDF_INTERMEDIATES`].
+const NO_CONTROL_ENROLLMENT: &[(&str, &str)] = &[
+    ("enrollment-wrap-key-gcm-h", RAW_GHASH.1),
+    ("member-wrap-key-gcm-h", RAW_GHASH.1),
+    ("token-hkdf-prk", HKDF_INTERMEDIATES[0].1),
+    ("token-prk-hmac-ipad", HKDF_INTERMEDIATES[1].1),
+    ("token-prk-hmac-opad", HKDF_INTERMEDIATES[2].1),
+    ("token-extract-inner", HKDF_INTERMEDIATES[3].1),
+    ("hk-hkdf-prk", HKDF_INTERMEDIATES[0].1),
+    ("hk-prk-hmac-ipad", HKDF_INTERMEDIATES[1].1),
+    ("hk-prk-hmac-opad", HKDF_INTERMEDIATES[2].1),
+    ("hk-extract-inner", HKDF_INTERMEDIATES[3].1),
+    ("dek-hkdf-prk", HKDF_INTERMEDIATES[0].1),
+    ("dek-prk-hmac-ipad", HKDF_INTERMEDIATES[1].1),
+    ("dek-prk-hmac-opad", HKDF_INTERMEDIATES[2].1),
+    ("dek-extract-inner", HKDF_INTERMEDIATES[3].1),
+];
 const NO_CONTROL_BACKUP_SEAL: &[(&str, &str)] = &[
     HPKE_RAW_GHASH,
     INSTANCE_INTERMEDIATES[0],
@@ -571,6 +590,12 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             no_control: NO_CONTROL_HPKE_OPEN,
             varying: HPKE_OPEN_VARYING,
         },
+        "enrollment" => PathPatterns {
+            held: enrollment::HELD.to_vec(),
+            all: enrollment::patterns(m)?,
+            no_control: NO_CONTROL_ENROLLMENT,
+            varying: &[],
+        },
         "passphrase" => PathPatterns {
             held: vec!["kek"],
             all: m.argon2id()?,
@@ -708,6 +733,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "set-mac",
         "hpke-wrap",
         "hpke-open",
+        "enrollment",
         "passphrase",
         "recovery",
         "backup-seal",

@@ -33,6 +33,7 @@
 //! use vilicus_crypto::derive_key as _;
 //! ```
 
+use core::cmp::Ordering;
 use core::fmt;
 use std::path::Path;
 
@@ -41,10 +42,13 @@ use vilicus_crypto::{
     Wrapper, WrapperError, WrapperSetKey, WrapperSetMac,
 };
 use vilicus_storage::{
-    DekWrapperRow, FileKeying, Handle, KekKind, KeyEpoch, ModuleFile, PublicKeyRow, Role,
-    WrapperChange, WrapperSet, WrapperSnapshot, WrapperStore, WrapperWrite, Write,
+    DekWrapperRow, FileKeying, Handle, HouseholdAccess, KekKind, KeyEpoch, ModuleFile,
+    OwnHouseholdRecords, PrivateKeyRow, PublicKeyKind, PublicKeyRow, Role, WrapperChange,
+    WrapperSet, WrapperSnapshot, WrapperStore, WrapperWrite, Write,
 };
 use vilicus_types::{Id, Partition, UtcMillis};
+
+use crate::alert::AdultsAlert;
 
 /// Why the Core did not key a file, or refused `wrappers.db`.
 #[derive(Debug)]
@@ -81,6 +85,20 @@ pub enum KeyError {
     /// The MAC of the `wrappers.db` record set does not verify: a record was deleted, added or
     /// edited, or the counter changed, since the Core last wrote it.
     SetMac(CryptoError),
+    /// `wrappers.db` is no longer the file a write was prepared from, though its MAC holds: an older
+    /// one, an emptied one, or another one at the same counter was put in its place meanwhile.
+    Replaced {
+        /// The counter of the set the write was prepared from.
+        read: u64,
+        /// The counter found under the write's lock.
+        found: u64,
+    },
+    /// A write gives an enrolled member a new DEK version without what the old DEK protects, or
+    /// leaves them wrappers of two versions: they could not unlock any more.
+    PartialDekChange {
+        /// The member.
+        member: Id,
+    },
     /// A stored value of `wrappers.db` is not one this Core reads.
     Format(WrapperError),
     /// A key operation failed.
@@ -107,6 +125,14 @@ impl fmt::Display for KeyError {
             ),
             Self::Unsealed => formatter.write_str("wrappers.db holds records but no MAC"),
             Self::SetMac(error) => write!(formatter, "the wrappers.db set MAC: {error}"),
+            Self::Replaced { read, found } => write!(
+                formatter,
+                "wrappers.db was replaced: read at counter {read}, found at {found} when writing"
+            ),
+            Self::PartialDekChange { member } => write!(
+                formatter,
+                "a new DEK of member {member} without the keys and the commitment under it"
+            ),
             Self::Format(error) => write!(formatter, "a wrappers.db value: {error}"),
             Self::Crypto(error) => write!(formatter, "{error}"),
             Self::Storage(error) => write!(formatter, "{error}"),
@@ -115,6 +141,45 @@ impl fmt::Display for KeyError {
 }
 
 impl std::error::Error for KeyError {}
+
+impl KeyError {
+    /// Whether only a change of `wrappers.db` behind the Core's back explains this failure of its
+    /// reads and writes: its MAC, counter, schema or a value, and every SQLite error that does not
+    /// come from the state of the host, a corrupt page or a value of another type among them.
+    ///
+    /// Whoever writes the disk can also make the host fail, by a permission or a truncated file:
+    /// such a failure stays an error of the host, and refuses all the same.
+    pub fn shows_tampering(&self) -> bool {
+        use vilicus_storage::Error;
+        match self {
+            Self::RolledBack { .. }
+            | Self::Unsealed
+            | Self::Replaced { .. }
+            | Self::SetMac(CryptoError::Mac | CryptoError::HouseholdKeyVersion { .. })
+            | Self::Format(_) => true,
+            Self::Storage(error) => match error {
+                Error::WrappersSchemaChanged
+                | Error::WrappersSchemaVersion { .. }
+                | Error::MalformedWrapperRow
+                | Error::NotAWrapperFile(_)
+                | Error::Refused(_) => true,
+                Error::Sqlite(_) => !error.is_environmental(),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The alert for every adult when `wrappers.db` is refused outside any member's step on its record
+    /// set: at [`Wrappers::open`], for whoever opens it, the Core as it starts, and at an unlock or a
+    /// recovery ([`UnlockRefused::alert`](crate::unlock::UnlockRefused::alert),
+    /// [`RecoveryRefused::alert`](crate::recovery::RecoveryRefused::alert)). A missing file is none by
+    /// itself: the caller whose `core.db` keeps a counter above 0 knows that there was one.
+    pub fn alert(&self) -> Option<AdultsAlert> {
+        self.shows_tampering()
+            .then_some(AdultsAlert::WrappersRefused)
+    }
+}
 
 impl From<vilicus_storage::Error> for KeyError {
     fn from(error: vilicus_storage::Error) -> Self {
@@ -257,8 +322,8 @@ fn counter_check(counter: u64, core_copy: Option<u64>) -> Result<CounterCheck, K
     }
 }
 
-/// Checks `set`'s MAC under `set_key`: a fresh file, at counter 0 with no MAC, holds no DEK
-/// wrapper and no public key; any other state holds a MAC that verifies over its counter and every
+/// Checks `set`'s MAC under `set_key`: a fresh file, at counter 0 with no MAC, holds no record of a
+/// member; any other state holds a MAC that verifies over its counter and every
 /// record, the schema's included.
 fn verify_set(set: &WrapperSet, set_key: &WrapperSetKey) -> Result<(), KeyError> {
     match (set.counter, &set.mac) {
@@ -284,15 +349,41 @@ fn unwrap_row(row: &DekWrapperRow, kek: &SymmetricKey) -> Result<MemberDek, KeyE
     )?)
 }
 
+/// A member's DEK with the row whose wrapper it was opened from, read before the set could be
+/// verified: the household key it leads to verifies the set, and the row is then held to it
+/// ([`member_keys::receive_household_key`](crate::member_keys::receive_household_key)), so that a
+/// wrapper put back for the time of an unlock is seen.
+pub struct OpenedDek {
+    dek: MemberDek,
+    row: DekWrapperRow,
+}
+
+impl OpenedDek {
+    pub(crate) fn new(dek: MemberDek, row: DekWrapperRow) -> Self {
+        Self { dek, row }
+    }
+
+    /// The DEK.
+    pub fn dek(&self) -> &MemberDek {
+        &self.dek
+    }
+
+    /// The row it was opened from.
+    pub fn row(&self) -> &DekWrapperRow {
+        &self.row
+    }
+}
+
 /// `wrappers.db`, opened by the Core: its record set authenticated by a monotonic counter, the MAC
 /// of the set under a key derived from the household key, and the cross-check of the counter with
 /// `core.db` (gate AD36-1, owner approval).
 ///
 /// Its records are read through [`Verified`] only, once the set's MAC and counter are checked,
-/// with one exception: the unlocking member's own DEK wrapper
-/// ([`unwrap_own_dek`](Self::unwrap_own_dek)), read before the Core holds the household key that
-/// checks the set, since the household key is reached only through that DEK. Nothing the Core
-/// does with that DEK before the check reaches another record of the set.
+/// with one exception: the unlocking member's own rows, their DEK wrapper
+/// ([`unwrap_own_dek`](Self::unwrap_own_dek)), then their wrapped private keys and household access
+/// ([`member_keys::receive_household_key`](crate::member_keys::receive_household_key)), read before
+/// the Core holds the household key that checks the set, since the household key is reached only
+/// through them. Nothing the Core does with them before the check reaches another record of the set.
 pub struct Wrappers {
     store: WrapperStore,
 }
@@ -345,6 +436,137 @@ impl Verified {
     pub fn public_keys(&self) -> &[PublicKeyRow] {
         &self.snapshot.public_keys
     }
+
+    /// The household access of `member`, if they have any.
+    pub fn household_access(&self, member: Id) -> Option<&HouseholdAccess> {
+        self.snapshot
+            .household_access
+            .iter()
+            .find(|row| row.member == member)
+            .map(|row| &row.access)
+    }
+
+    /// The members enrolled and waiting for an unlocked adult to admit them
+    /// ([`member_keys::admit_member`](crate::member_keys::admit_member)). A row is no proof that its
+    /// member is to be admitted: `core.db` says who is, a veto and a suspension included.
+    pub fn awaiting_household_key(&self) -> impl Iterator<Item = Id> {
+        self.snapshot
+            .household_access
+            .iter()
+            .filter(|row| matches!(row.access, HouseholdAccess::AwaitingHouseholdKey { .. }))
+            .map(|row| row.member)
+    }
+
+    /// The wrapped private keys of `member`.
+    pub(crate) fn private_keys(&self, member: Id) -> Vec<PrivateKeyRow> {
+        self.snapshot
+            .private_keys
+            .iter()
+            .filter(|row| row.member == member)
+            .cloned()
+            .collect()
+    }
+
+    /// Whether the set holds `row` as it is.
+    pub(crate) fn holds_dek_wrapper(&self, row: &DekWrapperRow) -> bool {
+        self.snapshot.dek_wrappers.contains(row)
+    }
+
+    /// Refuses `changes` that would leave an enrolled member with DEK wrappers of two versions, or of
+    /// a new version without changes of their private keys and household access. It sees that the
+    /// changes are there, not that they were made under the new DEK: `dek_rotation_changes` makes
+    /// them.
+    fn check_dek_changes(&self, changes: &[WrapperChange]) -> Result<(), KeyError> {
+        let enrolled = |member| !self.private_keys(member).is_empty();
+        for member in changes.iter().filter_map(changed_dek_member) {
+            if !enrolled(member) {
+                continue;
+            }
+            let mut versions: Vec<(KekKind, u32)> = self
+                .snapshot
+                .dek_wrappers
+                .iter()
+                .filter(|row| row.member == member)
+                .map(|row| (row.kek, row.dek_version))
+                .collect();
+            let before = versions.clone();
+            for change in changes {
+                match change {
+                    WrapperChange::PutDekWrapper(row)
+                    | WrapperChange::InsertDekWrapper(row)
+                    | WrapperChange::ReplaceDekWrapper { row, .. }
+                        if row.member == member =>
+                    {
+                        versions.retain(|(kek, _)| *kek != row.kek);
+                        versions.push((row.kek, row.dek_version));
+                    }
+                    WrapperChange::RemoveDekWrapper { member: of, kek } if *of == member => {
+                        versions.retain(|(kind, _)| kind != kek);
+                    }
+                    _ => {}
+                }
+            }
+            let one_version = versions.windows(2).all(|pair| pair[0].1 == pair[1].1);
+            let is_new =
+                |(_, version): &(KekKind, u32)| before.iter().all(|(_, old)| old != version);
+            let moved = PublicKeyKind::ALL.iter().all(|kind| {
+                changes.iter().any(|change| {
+                    matches!(change, WrapperChange::ReplacePrivateKey { row, .. }
+                        if row.member == member && row.kind == *kind)
+                })
+            }) && changes.iter().any(|change| {
+                matches!(change, WrapperChange::ReplaceHouseholdAccess { member: of, .. }
+                    if *of == member)
+            });
+            if !one_version || (versions.iter().any(is_new) && !moved) {
+                return Err(KeyError::PartialDekChange { member });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the set holds any record of `member`.
+    pub(crate) fn holds_member(&self, member: Id) -> bool {
+        self.household_access(member).is_some() || !self.key_removals(member).is_empty()
+    }
+
+    /// The changes that remove every DEK wrapper and key of `member`.
+    pub(crate) fn key_removals(&self, member: Id) -> Vec<WrapperChange> {
+        let WrapperSnapshot {
+            dek_wrappers,
+            public_keys,
+            private_keys,
+            ..
+        } = &self.snapshot;
+        let dek_wrappers = dek_wrappers.iter().filter(|row| row.member == member);
+        let public_keys = public_keys.iter().filter(|row| row.member == member);
+        let private_keys = private_keys.iter().filter(|row| row.member == member);
+        dek_wrappers
+            .map(|row| WrapperChange::RemoveDekWrapper {
+                member,
+                kek: row.kek,
+            })
+            .chain(public_keys.map(|row| WrapperChange::RemovePublicKey {
+                member,
+                kind: row.kind,
+            }))
+            .chain(private_keys.map(|row| WrapperChange::RemovePrivateKey {
+                member,
+                kind: row.kind,
+            }))
+            .collect()
+    }
+}
+
+/// The member whose DEK wrappers `change` changes.
+fn changed_dek_member(change: &WrapperChange) -> Option<Id> {
+    match change {
+        WrapperChange::PutDekWrapper(row)
+        | WrapperChange::InsertDekWrapper(row)
+        | WrapperChange::ReplaceDekWrapper { row, .. } => Some(row.member),
+        WrapperChange::RemoveDekWrapper { member, .. } => Some(*member),
+        _ => None,
+    }
 }
 
 impl Wrappers {
@@ -355,7 +577,8 @@ impl Wrappers {
         })
     }
 
-    /// Opens `wrappers.db` in `directory`; nothing of the instance is needed.
+    /// Opens `wrappers.db` in `directory`; nothing of the instance is needed. The caller raises the
+    /// alert of a refusal ([`KeyError::alert`]).
     pub fn open(directory: &Path) -> Result<Self, KeyError> {
         Ok(Self {
             store: vilicus_storage::open_wrappers(directory)?,
@@ -389,10 +612,10 @@ impl Wrappers {
         member: Id,
         kind: KekKind,
         kek: &SymmetricKey,
-    ) -> Result<Option<MemberDek>, KeyError> {
+    ) -> Result<Option<OpenedDek>, KeyError> {
         self.store
             .own_dek_wrapper(member, kind)?
-            .map(|row| unwrap_row(&row, kek))
+            .map(|row| Ok(OpenedDek::new(unwrap_row(&row, kek)?, row)))
             .transpose()
     }
 
@@ -408,23 +631,72 @@ impl Wrappers {
         Ok(self.store.own_dek_wrapper(member, kind)?)
     }
 
-    /// Applies `changes` in one transaction that first verifies the set as it is under
-    /// `verify_key`, so a write never seals a set changed behind the Core's back, then raises the
-    /// counter and seals the new set under `seal_key`: the same key for a write, the next household
-    /// key version's for the rewrite of a rotation. Returns the new counter, which the Core then
-    /// copies into `core.db`, with the failure of the checkpoint after the commit, if any: the
-    /// write is durable either way.
+    /// Whether the file is as [`create`](Self::create) made it: no write, no record.
+    pub(crate) fn is_fresh(&self) -> Result<bool, KeyError> {
+        let set = self.store.snapshot()?.set;
+        Ok(set.counter == 0 && set.mac.is_none() && !set.holds_member_records)
+    }
+
+    /// The unlocking member's own household access and wrapped private keys, before the set is
+    /// verified ([`member_keys::receive_household_key`](crate::member_keys::receive_household_key),
+    /// which then holds them to the verified set).
+    pub(crate) fn own_household_records(
+        &self,
+        member: Id,
+    ) -> Result<OwnHouseholdRecords, KeyError> {
+        Ok(self.store.own_household_records(member)?)
+    }
+
+    /// Applies `changes`, prepared from what `read` holds, in one transaction, whose lock keeps the
+    /// file still while it checks that the set verifies under `verify_key` and is the one of `read`,
+    /// counter and MAC: so no write seals a set changed behind the Core's back, nor an older or an
+    /// emptied file put back since the counter was compared with `core.db`'s copy
+    /// ([`KeyError::Replaced`]). A set with a higher counter is a later write of the Core itself: the
+    /// changes are prepared again (`WrapperSuperseded`).
+    ///
+    /// It then raises the counter and seals the new set under `seal_key`: the same key for a write, the
+    /// next household key version's for the rewrite of a rotation. Returns the new counter, which the
+    /// Core then copies into `core.db`, with the failure of the checkpoint after the commit, if any:
+    /// the write is durable either way.
+    ///
+    /// Changes that would part an enrolled member from what their DEK protects are refused before
+    /// anything is written ([`KeyError::PartialDekChange`]).
     pub fn write(
+        &mut self,
+        read: &Verified,
+        verify_key: &WrapperSetKey,
+        seal_key: &WrapperSetKey,
+        changes: &[WrapperChange],
+    ) -> Result<WrapperWrite, KeyError> {
+        read.check_dek_changes(changes)?;
+        let read = &read.snapshot.set;
+        self.store.write(
+            changes,
+            |set| {
+                verify_set(set, verify_key)?;
+                match set.counter.cmp(&read.counter) {
+                    Ordering::Equal if set.mac == read.mac => Ok(()),
+                    Ordering::Greater => Err(vilicus_storage::Error::WrapperSuperseded.into()),
+                    _ => Err(KeyError::Replaced {
+                        read: read.counter,
+                        found: set.counter,
+                    }),
+                }
+            },
+            |counter, records| Ok(seal_key.seal(counter, records)?.to_bytes().to_vec()),
+        )
+    }
+
+    /// [`write`](Self::write) of changes prepared from the set as it is now.
+    #[cfg(test)]
+    pub(crate) fn write_now(
         &mut self,
         verify_key: &WrapperSetKey,
         seal_key: &WrapperSetKey,
         changes: &[WrapperChange],
     ) -> Result<WrapperWrite, KeyError> {
-        self.store.write(
-            changes,
-            |set| verify_set(set, verify_key),
-            |counter, records| Ok(seal_key.seal(counter, records)?.to_bytes().to_vec()),
-        )
+        let read = self.open_verified(verify_key, None)?;
+        self.write(&read, verify_key, seal_key, changes)
     }
 
     /// The change that writes `dek`'s wrapper under `kek`, a KEK of kind `kind` obtained as `kdf`

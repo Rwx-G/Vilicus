@@ -1,3 +1,6 @@
+//! Typed alerts to every adult (AD-36, D121): what the Core refused because `wrappers.db` was changed
+//! behind its back. They name a member and a check, never a value.
+//!
 //! Typed alerts to the instance admin (FR-23, FR-24, FR-54, D84, AD-9, AD-54): what the Core
 //! reports when a module file cannot serve, when a module faults, when an event moves to the dead
 //! letters, or when a link request is refused. Each names the file by its module, partition and file name, and carries identifiers,
@@ -12,6 +15,75 @@ use vilicus_storage::{MigrationTrack, ModuleFile, Partition};
 use vilicus_types::{AvailabilityState, Id, ModuleName};
 
 use crate::availability::Fault;
+
+/// A check of the household key's path to a member (`doc/key-management.md` section 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MemberKeyCheck {
+    /// The MAC, the counter or the schema of the whole record set.
+    RecordSet,
+    /// The wrapped enrollment authentication key, or the check of its token.
+    EnrollmentKey,
+    /// The member's public keys: the enrollment tag over them, or the private keys they belong to.
+    PublicKeys,
+    /// The permanent MAC of the member's public keys.
+    PermanentMac,
+    /// The member's private keys, wrapped under their DEK.
+    PrivateKeys,
+    /// The wrap of the household key to the member.
+    HouseholdKeyWrap,
+    /// The member's commitment to the household key.
+    Commitment,
+    /// The household key version of the wrap or of the commitment: older than the last one the member
+    /// confirmed.
+    HouseholdKeyVersion,
+}
+
+impl fmt::Display for MemberKeyCheck {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::RecordSet => "the record set of wrappers.db",
+            Self::EnrollmentKey => "the enrollment authentication key",
+            Self::PublicKeys => "the member's public keys",
+            Self::PermanentMac => "the permanent MAC of the member's public keys",
+            Self::PrivateKeys => "the member's private keys",
+            Self::HouseholdKeyWrap => "the household key wrap",
+            Self::Commitment => "the member's commitment to the household key",
+            Self::HouseholdKeyVersion => "the version of the household key",
+        })
+    }
+}
+
+/// An alert to every adult of the household.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AdultsAlert {
+    /// What `wrappers.db` holds for a member, or its record set as a whole, is not what the Core
+    /// wrote: someone wrote the data directory, or put an older file back. The household key was
+    /// not wrapped to the member, or not accepted at their unlock.
+    MemberKeyRefused {
+        /// The member whose step was refused.
+        member: Id,
+        /// The check that failed.
+        check: MemberKeyCheck,
+    },
+    /// `wrappers.db` was refused outside a member's step on the record set: as it was opened, and then
+    /// nobody can unlock, or for a DEK wrapper no Core writes, met by a member's unlock or recovery.
+    WrappersRefused,
+}
+
+impl fmt::Display for AdultsAlert {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MemberKeyRefused { member, check } => write!(
+                formatter,
+                "member {member}: {check} did not verify; the household key was not handed over"
+            ),
+            Self::WrappersRefused => {
+                formatter.write_str("wrappers.db is not what the Core wrote and was refused")
+            }
+        }
+    }
+}
 
 /// An alert to the instance admin.
 #[derive(Clone, Debug, PartialEq, Eq)]

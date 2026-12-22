@@ -13,6 +13,7 @@
 
 mod backup;
 mod checks;
+mod enrollment;
 mod material;
 mod scan;
 mod subject;

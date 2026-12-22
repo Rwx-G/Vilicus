@@ -17,7 +17,8 @@
 //!   its length, so that no two derivations share an `info`; each derivation is one of the key
 //!   hierarchy ([`PartitionRoot::file_key`] and the other role methods).
 //! - **Message authentication**: HMAC-SHA-256 from aws-lc-rs, for the MAC of the `wrappers.db`
-//!   record set ([`WrapperSetKey`]), its tags compared in constant time.
+//!   record set ([`WrapperSetKey`]) and the tags that authenticate a member's public keys and the
+//!   household key they receive ([`HouseholdKey::admit`]), compared in constant time.
 //! - **Hashing**: SHA-256 from aws-lc-rs ([`sha256`]).
 //! - **Passphrase stretching**: Argon2id from the `argon2` crate, with the `blake2` crate it
 //!   depends on, under the exception to D28 that D129 records, with its `zeroize` feature alone
@@ -122,6 +123,15 @@
 //! | backup private key | [`BackupPrivateKey`] | the backup secret, through Argon2id and HPKE's `DeriveKeyPair`, for a restore only |
 //! | backup commitment key | private to the crate | the instance key or the audit key, `vilicus/v1/backup/commitment-key` |
 //! | `wrappers.db` set MAC key | [`WrapperSetKey`] | the household key, `vilicus/v1/hk/wrappers-set-mac/` |
+//! | inbox private key | [`InboxPrivateKey`] | the CSPRNG, as a member private key |
+//! | enrollment token | [`EnrollmentToken`] | the CSPRNG, 128 bits |
+//! | token check | [`TokenCheck`], not secret | the token, `vilicus/v1/enroll-token-check/` |
+//! | enrollment authentication key | none outside the crate | the token, `vilicus/v1/enroll-auth/` |
+//! | its wrapping key | none outside the crate | the household key, `vilicus/v1/hk/enroll-wrap/` |
+//! | permanent MAC key | none outside the crate | the household key, `vilicus/v1/pubkey-mac/` |
+//! | household key digest, `C(HK)` | none outside the crate | the household key, `vilicus/v1/hk/digest/` |
+//! | commitment key | none outside the crate | the member DEK, `vilicus/v1/dek/hk-commitment-key/` |
+//! | member wrapping key | none outside the crate | the member DEK, `vilicus/v1/dek/wrap-key/` |
 //!
 //! A module file key's context is the module, the partition and the key epoch (the root's
 //! version, the file's generation), so one file's key opens no other file, and the partition comes
@@ -188,6 +198,7 @@ mod hierarchy;
 mod household_wrap;
 mod hpke_profile;
 mod key;
+mod member_auth;
 mod memory;
 mod wrapper;
 mod wrapper_set;
@@ -215,10 +226,15 @@ pub use hierarchy::{
 };
 pub use household_wrap::{
     AuthenticatedRecipient, MEMBER_PUBLIC_KEY_LEN, MEMBER_PUBLIC_KEY_VERSION, MemberPrivateKey,
-    MemberPublicKey, PERMANENT_MAC_LEN, PUBLIC_KEY_WRAPPER_VERSION, PublicKeyWrapper,
-    UnconfirmedHouseholdKey,
+    MemberPublicKey, PUBLIC_KEY_WRAPPER_VERSION, PublicKeyWrapper, UnconfirmedHouseholdKey,
 };
 pub use key::{KEY_LEN, SymmetricKey};
+pub use member_auth::{
+    AdmittedMember, ENROLLMENT_TOKEN_LEN, EnrollmentKeyWrap, EnrollmentTag, EnrollmentToken,
+    FoundedHousehold, HouseholdKeyCommitment, InboxPrivateKey, InboxPublicKey, MEMBER_AUTH_VERSION,
+    MemberKeyPairs, MemberPublicKeys, PendingEnrollment, PermanentMac, PreparedEnrollment,
+    RedeemedToken, TokenCheck, WrappedPrivateKeys,
+};
 /// What the key memory regression harness needs of the crate (Story 4.2, AC10), compiled with
 /// the `testing` feature only, which `ci/check_packaging.py` refuses in a release artefact.
 #[cfg(feature = "testing")]

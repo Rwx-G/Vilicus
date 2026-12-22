@@ -16,7 +16,7 @@ pub const WRAPPER_SET_MAC_VERSION: u16 = 1;
 
 /// The algorithm identifier of HMAC-SHA-256 in a stored wrapper set MAC, numbered from 0x0001 as
 /// the wrapper identifiers are (D153).
-const MAC_HMAC_SHA256: u16 = 0x0001;
+pub(crate) const MAC_HMAC_SHA256: u16 = 0x0001;
 
 /// Bytes of a stored wrapper set MAC: format version, algorithm, household key version, tag.
 pub const WRAPPER_SET_MAC_LEN: usize = 2 + 2 + 4 + HMAC_SHA256_LEN;

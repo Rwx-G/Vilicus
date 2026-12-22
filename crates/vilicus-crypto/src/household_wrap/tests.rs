@@ -5,11 +5,12 @@ use vilicus_types::ModuleName;
 
 use super::*;
 use crate::hpke_profile::FixedSeed;
+use crate::member_auth::InboxPublicKey;
 use crate::memory::wiped;
 use crate::test_support::hex;
 use crate::wrapper::Wrapper;
 
-const MAC: [u8; PERMANENT_MAC_LEN] = [0x6d; PERMANENT_MAC_LEN];
+const MAC: [u8; KEY_LEN] = [0x6d; KEY_LEN];
 const HOUSEHOLD_KEY: [u8; KEY_LEN] = [0x48; KEY_LEN];
 const VERSION: u32 = 3;
 
@@ -51,17 +52,52 @@ fn private_key(fill: u8, member: Id) -> MemberPrivateKey {
     MemberPrivateKey::derive(&key_of([fill; KEY_LEN]), member).expect("key pair")
 }
 
+/// The fixed MAC of these tests, stated at `version`: what a wrap binds is the MAC it is given, and
+/// that it was verified is `member_auth`'s tests' to check.
+fn mac(version: u32) -> PermanentMac {
+    PermanentMac::planted(version, MAC)
+}
+
+/// A recipient whose MAC nobody verified, which only this module, the parent's own, can write.
+fn recipient_of(
+    household_key: &HouseholdKey,
+    member: Id,
+    member_key: MemberPublicKey,
+) -> AuthenticatedRecipient<'_> {
+    let inbox_key = InboxPublicKey::from_bytes(&member_key.to_bytes()).expect("a public key");
+    AuthenticatedRecipient {
+        household_key,
+        public_keys: MemberPublicKeys {
+            member,
+            member_key,
+            inbox_key,
+        },
+        permanent_mac: mac(household_key.version()),
+    }
+}
+
 fn recipient<'a>(
     household_key: &'a HouseholdKey,
     private_key: &MemberPrivateKey,
 ) -> AuthenticatedRecipient<'a> {
     let public_key = private_key.public_key().expect("public key");
-    AuthenticatedRecipient::assume_authenticated(
+    recipient_of(household_key, private_key.member(), public_key)
+}
+
+/// `household_key` sealed to `public_keys` beside `permanent_mac` with nothing verified, as whoever
+/// writes the disk can seal it: HPKE's base mode authenticates no sender.
+pub(crate) fn sealed_by_anyone(
+    household_key: &HouseholdKey,
+    public_keys: &MemberPublicKeys,
+    permanent_mac: &PermanentMac,
+) -> PublicKeyWrapper {
+    AuthenticatedRecipient {
         household_key,
-        private_key.member(),
-        public_key,
-        MAC,
-    )
+        public_keys: *public_keys,
+        permanent_mac: permanent_mac.clone(),
+    }
+    .wrap_household_key(created_at())
+    .expect("the seal")
 }
 
 fn wrapped(private_key: &MemberPrivateKey) -> PublicKeyWrapper {
@@ -94,10 +130,10 @@ fn a_wrapped_household_key_opens_for_its_member() {
     assert_eq!(stored.created_at(), created_at());
 
     let opened = private_key
-        .open_household_key(&stored, VERSION, &MAC)
+        .open_household_key(&stored, &mac(VERSION))
         .expect("open");
     assert_eq!(opened.version(), VERSION);
-    let opened = opened.assume_confirmed();
+    let opened = opened.opened;
     assert_eq!(bytes_of(&opened), bytes_of(&household_key));
     let tasks = ModuleName::from_static("tasks");
     assert_eq!(
@@ -106,14 +142,26 @@ fn a_wrapped_household_key_opens_for_its_member() {
     );
 }
 
-/// The whole wrap under fixed inputs, pinned against `hpke-rs` 0.8.0 with its libcrux provider,
+/// The whole wrap under fixed inputs, next to its own permanent MAC, pinned against `hpke-rs` 0.8.0 with its libcrux provider,
 /// which computed the encapsulated key, the ciphertext and the tag from the `info` written out in
 /// `oracles/hpke/src/wraps.rs` (`known-answer` prints them).
 #[test]
 fn a_wrap_matches_the_known_answer() {
     let id = member();
-    let private_key = private_key(0x11, other_member());
-    let wrapper = recipient(&household_key(), &private_key)
+    let inbox_key = MemberPrivateKey::from_key(key_of([0x42; KEY_LEN]), other_member());
+    let inbox_key = inbox_key.public_key().expect("public key").to_bytes();
+    let public_keys = MemberPublicKeys {
+        member: other_member(),
+        member_key: private_key(0x11, other_member())
+            .public_key()
+            .expect("public key"),
+        inbox_key: InboxPublicKey::from_bytes(&inbox_key).expect("public key"),
+    };
+    let household_key = household_key();
+    let permanent_mac = household_key.permanent_mac(&public_keys).expect("MAC");
+    let wrapper = household_key
+        .authenticate(&public_keys, &permanent_mac)
+        .expect("recipient")
         .wrap_with(created_at(), id, &mut FixedSeed::new([0x22; 32]))
         .expect("wrap");
     let expected = [
@@ -132,7 +180,7 @@ fn a_wrap_matches_the_known_answer() {
 const KNOWN_ENCAPSULATED_KEY: &str =
     "e3b9708aaa21a7f1e62a95ee28d1e5d60b0fceed6c68599013a54b318e9e0b15";
 const KNOWN_CIPHERTEXT: &str = "c30a6fa09a0a99d5da69ee3f8bb548a90f4ae3abf45f619576041b2610f88048";
-const KNOWN_TAG: &str = "d17501b1cdac3f7977a608a0a3011acd";
+const KNOWN_TAG: &str = "a3532431304a4fd8d00cd7ad3956e440";
 
 /// The `info` of D119 and D153, its label, member and version, then the wrapper's header, written
 /// out byte by byte.
@@ -157,11 +205,13 @@ fn assert_refused(
     private_key: &MemberPrivateKey,
     wrapper: &PublicKeyWrapper,
     version: u32,
-    mac: &[u8; PERMANENT_MAC_LEN],
+    mac: &[u8; KEY_LEN],
     what: &str,
 ) {
     wiped::take();
-    let refused = private_key.open_household_key(wrapper, version, mac).err();
+    let refused = private_key
+        .open_household_key(wrapper, &PermanentMac::planted(version, *mac))
+        .err();
     assert_eq!(refused, Some(CryptoError::Open), "{what}");
     let dropped = wiped::take();
     assert_eq!(dropped.len(), 1, "{what}: one slot, the refused one");
@@ -229,7 +279,7 @@ fn every_binding_of_a_wrap_is_checked() {
     }
     assert!(
         private_key
-            .open_household_key(&wrapper, VERSION, &MAC)
+            .open_household_key(&wrapper, &mac(VERSION))
             .is_ok()
     );
 }
@@ -274,8 +324,7 @@ fn under_a_repeated_generator_the_creation_time_separates_two_wraps() {
 fn a_wrap_to_a_small_order_key_is_refused() {
     let household_key = household_key();
     let public_key = MemberPublicKey([0; PUBLIC_KEY_LEN]);
-    let recipient =
-        AuthenticatedRecipient::assume_authenticated(&household_key, member(), public_key, MAC);
+    let recipient = recipient_of(&household_key, member(), public_key);
     wiped::take();
     assert_eq!(
         recipient.wrap_household_key(created_at()).err(),
@@ -357,96 +406,63 @@ fn stored_forms_are_refused_not_repaired() {
     assert_eq!(read(&public_key), None);
 }
 
-/// `source` without its comments and the items compiled for the tests and the `testing` feature.
+/// `source` without its comment lines. What it keeps may still be compiled for the `testing` feature,
+/// which [`ways_out`] lists so that a test sees it.
 fn product_code(source: &str) -> String {
     let code: Vec<&str> = source
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect();
-    let mut rest = code.join("\n");
-    while let Some(start) = rest.find("#[cfg(any(test, feature = \"testing\"))]") {
-        let open = start + rest[start..].find('{').expect("the item's body");
-        let mut depth = 0;
-        let end = rest[open..]
-            .find(|c| {
-                depth += i32::from(c == '{') - i32::from(c == '}');
-                depth == 0
-            })
-            .expect("the body's end");
-        rest.replace_range(start..=open + end, "");
-    }
-    rest
+    code.join("\n")
 }
 
-/// Where the product code of `source` could make an `AuthenticatedRecipient` or read the key of an
-/// `UnconfirmedHouseholdKey`: any use of the first type's name but its definition and its `impl`,
-/// any `Self` in that `impl`, and any `self.key` in the second's.
-fn skipped_checks(source: &str) -> Vec<String> {
-    let code = product_code(source);
-    let body = |start: &str| {
-        let at = code.find(start).expect(start);
-        let end = code[at..].find("\n}").expect("the end of the item");
-        &code[at + start.len()..at + end]
-    };
-    let mut found = Vec::new();
-    for line in code
+/// Every line of `source` outside its comments that could make an `AuthenticatedRecipient` or give up
+/// the key of an `UnconfirmedHouseholdKey`, in order.
+fn ways_out(source: &str) -> Vec<String> {
+    product_code(source)
         .lines()
-        .filter(|line| line.contains("AuthenticatedRecipient"))
-    {
-        if ![
-            "pub struct AuthenticatedRecipient<'a> {",
-            "impl<'a> AuthenticatedRecipient<'a> {",
-        ]
-        .contains(&line)
-        {
-            found.push(line.to_owned());
-        }
-    }
-    for (start, word) in [
-        ("impl<'a> AuthenticatedRecipient<'a> {", "Self"),
-        ("impl UnconfirmedHouseholdKey {", ".key"),
-    ] {
-        found.extend(
-            body(start)
-                .lines()
-                .filter(|line| line.contains(word))
-                .map(str::to_owned),
-        );
-    }
-    found
+        .map(str::trim)
+        .filter(|line| {
+            line.contains("AuthenticatedRecipient")
+                || line.contains("UnconfirmedHouseholdKey {")
+                || line.contains(".opened")
+                || line.contains("HouseholdKey::from_key(")
+                || line.contains("feature = \"testing\"")
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
-/// U8 and U10: no product code makes an `AuthenticatedRecipient` or takes an opened key as
-/// confirmed. Their fields are private to this file, so it alone could, and `HouseholdKey::from_key`
-/// is itself compiled for tests alone. The check reads text: a macro, or a free function of
-/// that file which takes the key out of an `UnconfirmedHouseholdKey`, could hide from it.
-/// Story 4.7 replaces this test with its own.
+/// U8 and U10, beside the behaviour the tests of `member_auth` check: one line of `household_wrap.rs`
+/// makes an `AuthenticatedRecipient`, right after the MAC is verified, and the key of an
+/// `UnconfirmedHouseholdKey` is read by its version and by its confirmation, which returns it right
+/// after its check; nothing in the file is compiled for the `testing` feature. The guarantee is that
+/// file's alone: the fields of both types are private to it, but `HouseholdKey::from_key` is open to
+/// the whole crate. The check reads text: a macro could hide from it.
 #[test]
-fn nothing_but_tests_can_skip_the_authentication_or_the_confirmation() {
+fn one_verified_way_leads_to_a_recipient_and_one_to_a_confirmed_key() {
     let source = include_str!("../household_wrap.rs").replace("\r\n", "\n");
-    assert_eq!(skipped_checks(&source), Vec::<String>::new());
-
-    let recipient = "impl<'a> AuthenticatedRecipient<'a> {\n";
-    let unconfirmed = "impl UnconfirmedHouseholdKey {\n";
-    for (start, added) in [
-        (
-            recipient,
-            "    pub fn new() -> Result<Self, CryptoError> {\n    }\n",
-        ),
-        (recipient, "    pub fn new() -> Option<Self> {\n    }\n"),
-        (
-            unconfirmed,
-            "    pub fn key(self) -> SymmetricKey {\n        self.key\n    }\n",
-        ),
-        (
-            "",
-            "fn forge() -> Option<AuthenticatedRecipient<'static>> {\n}\n",
-        ),
-        ("", "type Recipient<'a> = AuthenticatedRecipient<'a>;\n"),
+    let expected = [
+        "opened: HouseholdKey::from_key(SymmetricKey::from_slot(opened), household_key_version),",
+        "pub struct UnconfirmedHouseholdKey {",
+        "impl UnconfirmedHouseholdKey {",
+        "self.opened.version()",
+        "dek.verify_commitment(&self.opened, commitment)?;",
+        "Ok(self.opened)",
+        "pub struct AuthenticatedRecipient<'a> {",
+        ") -> Result<AuthenticatedRecipient<'_>, CryptoError> {",
+        "Ok(AuthenticatedRecipient {",
+        "impl AuthenticatedRecipient<'_> {",
+    ];
+    let found: Vec<String> = ways_out(&source)
+        .into_iter()
+        .filter(|line| line != "Ok(UnconfirmedHouseholdKey {")
+        .collect();
+    assert_eq!(found, expected);
+    for checked in [
+        "self.verify_permanent_mac(public_keys, permanent_mac)?;\n        Ok(AuthenticatedRecipient {",
+        "dek.verify_commitment(&self.opened, commitment)?;\n        Ok(self.opened)",
     ] {
-        let edited = source.replacen(start, &format!("{start}{added}"), 1);
-        assert_ne!(skipped_checks(&edited), Vec::<String>::new(), "{added}");
+        assert!(product_code(&source).contains(checked), "{checked}");
     }
-    let ungated = source.replace("#[cfg(any(test, feature = \"testing\"))]\n", "");
-    assert_eq!(skipped_checks(&ungated).len(), 3);
 }

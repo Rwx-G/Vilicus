@@ -16,7 +16,7 @@ use std::path::Path;
 
 use vilicus_types::{Id, ModuleName, Partition};
 
-use crate::derive::{Label, derive_key};
+use crate::derive::Label;
 use crate::error::CryptoError;
 use crate::key::{Slot, SymmetricKey};
 use crate::wrapper::{WrapParams, Wrapper};
@@ -78,6 +78,24 @@ pub enum Role {
     WrapperSetKey,
     /// A member's X25519 private key, which opens the household key wraps made to them.
     MemberPrivateKey,
+    /// The X25519 private key of a member's personal inbox.
+    InboxPrivateKey,
+    /// The key that wraps a member's private keys, derived from their DEK.
+    MemberWrapKey,
+    /// An enrollment token, 128 random bits (D74).
+    EnrollmentToken,
+    /// The value an enrollment token is checked against, derived from it.
+    EnrollmentTokenCheck,
+    /// The enrollment authentication key, derived from the token (AD-36).
+    EnrollmentKey,
+    /// The key that wraps an enrollment authentication key, derived from the household key.
+    EnrollmentWrapKey,
+    /// The MAC key of one member's public keys, derived from the household key (AD-36).
+    PublicKeyMacKey,
+    /// `C(HK)`, what a commitment says of the household key (D121).
+    HouseholdKeyDigest,
+    /// The key of a member's commitment to the household key, derived from their DEK (D121).
+    CommitmentKey,
     /// The key of the commitments in a backup's seals, derived from the instance key or the audit key.
     BackupCommitmentKey,
     /// The backup private key, derived from the backup secret and from no key of the hierarchy.
@@ -97,6 +115,15 @@ impl Role {
             | (Self::AuditDatabaseKey, Self::AuditDatabaseKey)
             | (Self::WrapperSetKey, Self::WrapperSetKey)
             | (Self::MemberPrivateKey, Self::MemberPrivateKey)
+            | (Self::InboxPrivateKey, Self::InboxPrivateKey)
+            | (Self::MemberWrapKey, Self::MemberWrapKey)
+            | (Self::EnrollmentToken, Self::EnrollmentToken)
+            | (Self::EnrollmentTokenCheck, Self::EnrollmentTokenCheck)
+            | (Self::EnrollmentKey, Self::EnrollmentKey)
+            | (Self::EnrollmentWrapKey, Self::EnrollmentWrapKey)
+            | (Self::PublicKeyMacKey, Self::PublicKeyMacKey)
+            | (Self::HouseholdKeyDigest, Self::HouseholdKeyDigest)
+            | (Self::CommitmentKey, Self::CommitmentKey)
             | (Self::BackupCommitmentKey, Self::BackupCommitmentKey)
             | (Self::BackupPrivateKey, Self::BackupPrivateKey) => true,
             _ => false,
@@ -174,6 +201,59 @@ pub(crate) const WRAPPER_SET_KEY: Derivation = Derivation {
     child: Role::WrapperSetKey,
 };
 
+/// The value an enrollment token is checked against, from the token, with the member in the context.
+pub(crate) const ENROLLMENT_TOKEN_CHECK: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/enroll-token-check/"),
+    parent: Role::EnrollmentToken,
+    child: Role::EnrollmentTokenCheck,
+};
+
+/// The enrollment authentication key, from the enrollment token, with the member in the context.
+pub(crate) const ENROLLMENT_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/enroll-auth/"),
+    parent: Role::EnrollmentToken,
+    child: Role::EnrollmentKey,
+};
+
+/// The key that wraps an enrollment authentication key, from the household key, with the member and
+/// the household key version in the context.
+pub(crate) const ENROLLMENT_WRAP_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/hk/enroll-wrap/"),
+    parent: Role::HouseholdKey,
+    child: Role::EnrollmentWrapKey,
+};
+
+/// The key of a member's permanent MAC, from the household key, with the member and the household
+/// key version in the context.
+pub(crate) const PUBLIC_KEY_MAC_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/pubkey-mac/"),
+    parent: Role::HouseholdKey,
+    child: Role::PublicKeyMacKey,
+};
+
+/// `C(HK)`, from the household key, with its version in the context.
+pub(crate) const HOUSEHOLD_KEY_DIGEST: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/hk/digest/"),
+    parent: Role::HouseholdKey,
+    child: Role::HouseholdKeyDigest,
+};
+
+/// The key of a member's commitment to the household key, from their DEK, with the member and the DEK
+/// version in the context.
+pub(crate) const COMMITMENT_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/dek/hk-commitment-key/"),
+    parent: Role::MemberDek,
+    child: Role::CommitmentKey,
+};
+
+/// The key that wraps a member's private keys, from their DEK, with the member and the
+/// DEK version in the context.
+pub(crate) const MEMBER_WRAP_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/dek/wrap-key/"),
+    parent: Role::MemberDek,
+    child: Role::MemberWrapKey,
+};
+
 /// The label of a backup commitment key, whichever key it derives from.
 const BACKUP_COMMITMENT_KEY_LABEL: Label = crate::label!("vilicus/v1/backup/commitment-key");
 
@@ -201,7 +281,7 @@ pub(crate) const AUDIT_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
         reason = "the registry is read by the tests; the build checks each entry"
     )
 )]
-pub(crate) const DERIVATIONS: [Derivation; 9] = [
+pub(crate) const DERIVATIONS: [Derivation; 16] = [
     HOME_PARTITION_ROOT,
     CORE_METADATA_KEY,
     AUDIT_DATABASE_KEY,
@@ -209,6 +289,13 @@ pub(crate) const DERIVATIONS: [Derivation; 9] = [
     HOUSEHOLD_FILE_KEY,
     HOME_FILE_KEY,
     WRAPPER_SET_KEY,
+    ENROLLMENT_TOKEN_CHECK,
+    ENROLLMENT_KEY,
+    ENROLLMENT_WRAP_KEY,
+    PUBLIC_KEY_MAC_KEY,
+    HOUSEHOLD_KEY_DIGEST,
+    COMMITMENT_KEY,
+    MEMBER_WRAP_KEY,
     INSTANCE_BACKUP_COMMITMENT_KEY,
     AUDIT_BACKUP_COMMITMENT_KEY,
 ];
@@ -241,7 +328,7 @@ pub(crate) mod sealed {
     }
 }
 
-use sealed::{HoldsKey, Token, token};
+use sealed::{HoldsKey, Token};
 
 /// A key type of the crate: [`SymmetricKey`] and every role of the hierarchy. Sealed: only this
 /// crate defines key types (spine AD-4), and only it reaches the key a type holds, so a role key
@@ -258,7 +345,7 @@ impl HoldsKey for SymmetricKey {
     }
 }
 
-const fn has_role(declared: Option<Role>, role: Role) -> bool {
+pub(crate) const fn has_role(declared: Option<Role>, role: Role) -> bool {
     match declared {
         Some(declared) => declared.is(role),
         None => false,
@@ -272,17 +359,25 @@ macro_rules! derive_child {
     ($parent:expr, $parent_type:ty, $derivation:expr, $context:expr) => {{
         const {
             assert!(
-                has_role(<$parent_type as HoldsKey>::ROLE, $derivation.parent),
+                $crate::hierarchy::has_role(
+                    <$parent_type as $crate::hierarchy::sealed::HoldsKey>::ROLE,
+                    $derivation.parent
+                ),
                 "a derivation from a parent role its registry entry does not name"
             );
         };
-        derive_key(
-            HoldsKey::symmetric($parent, token()),
+        $crate::derive::derive_key(
+            $crate::hierarchy::sealed::HoldsKey::symmetric(
+                $parent,
+                $crate::hierarchy::sealed::token(),
+            ),
             $derivation.label,
             $context,
         )
     }};
 }
+
+pub(crate) use derive_child;
 
 /// Reads a 256-bit key from the credential file at `path` straight into a slot of the pool, so
 /// that no other copy of it exists in the process: the file must hold exactly 32 bytes.
@@ -546,7 +641,7 @@ impl MemberDek {
         })
     }
 
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn from_key(key: SymmetricKey, member: Id, version: u32) -> Self {
         Self {
             key,
@@ -560,15 +655,6 @@ impl MemberDek {
         self.member
     }
 
-    /// The context of the member's DEK wrappers: the member id, then the DEK version as a `u32`
-    /// big-endian.
-    fn wrap_context(member: Id, version: u32) -> [u8; 20] {
-        let mut context = [0_u8; 20];
-        context[..16].copy_from_slice(&member.to_bytes());
-        context[16..].copy_from_slice(&version.to_be_bytes());
-        context
-    }
-
     /// Wraps this DEK under `kek` with `params`, for the purpose `vilicus/v1/wrap/member-dek`, bound
     /// to the member and the DEK version: a wrapper opens only as this member's DEK of this version.
     pub fn wrap(&self, kek: &SymmetricKey, params: WrapParams) -> Result<Wrapper, CryptoError> {
@@ -577,7 +663,7 @@ impl MemberDek {
             &self.key,
             MEMBER_DEK_WRAP,
             params,
-            &Self::wrap_context(self.member, self.version),
+            &wrap_context(self.member, self.version),
         )
     }
 
@@ -589,7 +675,7 @@ impl MemberDek {
         member: Id,
         version: u32,
     ) -> Result<Self, CryptoError> {
-        let key = wrapper.unwrap_key(kek, MEMBER_DEK_WRAP, &Self::wrap_context(member, version))?;
+        let key = wrapper.unwrap_key(kek, MEMBER_DEK_WRAP, &wrap_context(member, version))?;
         Ok(Self {
             key,
             member,
@@ -610,6 +696,15 @@ impl PartitionRoot for MemberDek {
     fn file_key(&self, module: &ModuleName, generation: u32) -> Result<FileKey, CryptoError> {
         file_key_of!(self, Self, PERSONAL_FILE_KEY, module, generation)
     }
+}
+
+/// The context of a wrapper of one member's key: the member id, then the version of the key it is
+/// bound to, as a `u32` big-endian.
+pub(crate) fn wrap_context(member: Id, version: u32) -> [u8; 20] {
+    let mut context = [0_u8; 20];
+    context[..16].copy_from_slice(&member.to_bytes());
+    context[16..].copy_from_slice(&version.to_be_bytes());
+    context
 }
 
 /// The household key (HK): the root of the household partition, versioned. It exists in the locked
@@ -648,7 +743,9 @@ impl HouseholdKey {
         })
     }
 
-    #[cfg(any(test, feature = "testing"))]
+    /// The household key of `version` whose bytes are `key`: outside the tests, one opened from a wrap,
+    /// which stays an [`UnconfirmedHouseholdKey`](crate::UnconfirmedHouseholdKey) until it is
+    /// confirmed.
     pub(crate) fn from_key(key: SymmetricKey, version: u32) -> Self {
         Self { key, version }
     }

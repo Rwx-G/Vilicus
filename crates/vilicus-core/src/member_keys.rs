@@ -40,6 +40,10 @@ use crate::keys::{CounterCheck, KeyError, OpenedDek, Verified, Wrappers};
 /// The generation of the key pairs an enrollment makes.
 const FIRST_GENERATION: u32 = 0;
 
+/// The version of the household key [`found_household`] creates: the first member's
+/// [`LastConfirmedVersion`], which the caller stores in `core.db` before it calls that function.
+pub const FIRST_HOUSEHOLD_KEY_VERSION: u32 = 1;
+
 /// How long after `member add` an enrollment is accepted, in milliseconds (FR-8). The ceremony checks
 /// it on the monotonic clock; [`enroll`] checks it again on the times it is given.
 const ENROLLMENT_LIFETIME_MILLIS: i64 = 15 * 60 * 1000;
@@ -87,6 +91,8 @@ pub enum MemberKeyRefused {
     /// The DEK wrappers given for an enrollment are none, or not first wrappers of the member's DEK:
     /// the member could not unlock what the enrollment writes.
     DekWrappers,
+    /// The new DEK of a rotation does not have a higher version than the one it replaces.
+    DekVersion,
     /// The operation failed for a reason that shows no tampering.
     Keys(KeyError),
 }
@@ -138,6 +144,9 @@ impl fmt::Display for MemberKeyRefused {
             Self::NoHouseholdAccess => formatter.write_str("the member has no household access"),
             Self::DekWrappers => {
                 formatter.write_str("an enrollment needs first wrappers of the member's DEK")
+            }
+            Self::DekVersion => {
+                formatter.write_str("a new DEK needs a higher version than the one it replaces")
             }
             Self::Keys(error) => write!(formatter, "{error}"),
         }
@@ -306,7 +315,7 @@ fn stored_public_keys(set: &Verified, member: Id) -> Result<MemberPublicKeys> {
 
 /// The household key a first member created, and the write that stored their rows.
 pub struct Founded {
-    /// The household key, at version 1.
+    /// The household key, at [`FIRST_HOUSEHOLD_KEY_VERSION`].
     pub household_key: HouseholdKey,
     /// The write, whose counter the Core copies into `core.db`.
     pub written: WrapperWrite,
@@ -320,7 +329,8 @@ pub struct Founded {
 /// `dek_wrappers` are the changes [`passphrase_wrapper_change`](crate::unlock::passphrase_wrapper_change)
 /// and [`recovery_wrapper_change`](crate::recovery::recovery_wrapper_change) made for `dek`.
 /// `core_copy` is the counter `core.db` keeps: a `wrappers.db` put back to empty beside a household
-/// `core.db` knows is a rollback, refused with its alert.
+/// `core.db` knows is a rollback, refused with its alert. [`FIRST_HOUSEHOLD_KEY_VERSION`] is stored in
+/// `core.db` before this, for the reason [`enroll`] gives.
 pub fn found_household(
     wrappers: &mut Wrappers,
     core_copy: Option<u64>,
@@ -334,7 +344,8 @@ pub fn found_household(
     }
     let mut changes = first_dek_wrappers(dek, dek_wrappers)?;
     let key_pairs = MemberKeyPairs::generate(member)?;
-    let founded = FoundedHousehold::create(1, &key_pairs, dek, created_at)?;
+    let founded =
+        FoundedHousehold::create(FIRST_HOUSEHOLD_KEY_VERSION, &key_pairs, dek, created_at)?;
     let set_key = founded.household_key.wrapper_set_key()?;
     let set = verified(wrappers, &set_key, core_copy, member)?;
     changes.extend(first_key_pairs(&key_pairs, dek, created_at)?);
@@ -373,9 +384,45 @@ impl HeldEnrollment {
         self.pending.as_ref().map(PendingEnrollment::member)
     }
 
+    /// The household key version the member will be committed to, which the caller stores in `core.db` as
+    /// their [`LastConfirmedVersion`] before it calls [`enroll`].
+    pub fn household_key_version(&self) -> Option<u32> {
+        self.pending
+            .as_ref()
+            .map(PendingEnrollment::household_key_version)
+    }
+
+    /// Checks, in constant time and without spending it, that `token` is the one shown for the
+    /// enrollment under way, and that at `now` it has not expired. The enrollment page calls it first,
+    /// under its limit on attempts: only a token that passes is worth the two derivations an
+    /// enrollment needs. [`enroll`] checks both again.
+    pub fn check_token(&self, token: &EnrollmentToken, now: UtcMillis) -> Result<()> {
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(MemberKeyRefused::OtherEnrollment)?;
+        not_expired(pending, now)?;
+        let refusals = Refusals {
+            member: pending.member(),
+        };
+        pending
+            .check_token(token)
+            .map_err(refusals.crypto(MemberKeyCheck::EnrollmentKey))
+    }
+
     /// Drops the enrollment under way, whose keys are wiped.
     pub fn clear(&mut self) {
         self.pending = None;
+    }
+}
+
+/// Refuses `pending` at `now` when it is older than a token lives, or was prepared after `now`.
+fn not_expired(pending: &PendingEnrollment, now: UtcMillis) -> Result<()> {
+    let age = now.as_millis() - pending.created_at().as_millis();
+    if (0..=ENROLLMENT_LIFETIME_MILLIS).contains(&age) {
+        Ok(())
+    } else {
+        Err(MemberKeyRefused::TokenExpired)
     }
 }
 
@@ -427,25 +474,22 @@ pub fn add_member(
     })
 }
 
-/// What an enrollment leaves to the caller.
-#[derive(Debug)]
-pub struct Enrolled {
-    /// The household key version the member is committed to, which `core.db` keeps from now on as
-    /// their [`LastConfirmedVersion`].
-    pub household_key_version: u32,
-    /// The write, whose counter the Core copies into `core.db`.
-    pub written: WrapperWrite,
-}
-
 /// Enrolls `dek`'s member with their `token` (step 3): makes their key pairs, tags the public keys
 /// under the enrollment authentication key, commits the member to the household key, and stores all
 /// of it with their DEK wrappers. The token check is erased by the same write and `held` is emptied,
 /// so a token works once.
 ///
 /// The enrollment `held` holds must be this member's, and the stored row the very one it was made
-/// with; it must be no older than a token lives. A refusal leaves it in place: a mistyped token can be
-/// typed again. How often, and the expiry on the monotonic clock, are the caller's to check, before
-/// this.
+/// with; it must be no older than a token lives, until this call and not only when the token was first
+/// typed. A refusal leaves it in place: a mistyped token can be typed again. How often, and the expiry
+/// on the monotonic clock, are the caller's to check, before this ([`HeldEnrollment::check_token`]).
+///
+/// The caller first stores [`HeldEnrollment::household_key_version`] in `core.db` as the member's
+/// [`LastConfirmedVersion`], in place of any value there. The two files share no transaction, and in
+/// the other order a crash between them would leave a member who can unlock and whose version nobody
+/// can state. In this order it leaves a version for a member who has no DEK, so no unlock reads it,
+/// and the next enrollment of that member replaces it before it commits: replaces, not raises, since
+/// what counts is the household key that enrollment commits them to.
 pub fn enroll(
     wrappers: &mut Wrappers,
     held: &mut HeldEnrollment,
@@ -454,17 +498,14 @@ pub fn enroll(
     dek: &MemberDek,
     dek_wrappers: Vec<WrapperChange>,
     created_at: UtcMillis,
-) -> Result<Enrolled> {
+) -> Result<WrapperWrite> {
     let member = dek.member();
     let pending = held
         .pending
         .as_ref()
         .filter(|pending| pending.member() == member)
         .ok_or(MemberKeyRefused::OtherEnrollment)?;
-    let age = created_at.as_millis() - pending.created_at().as_millis();
-    if !(0..=ENROLLMENT_LIFETIME_MILLIS).contains(&age) {
-        return Err(MemberKeyRefused::TokenExpired);
-    }
+    not_expired(pending, created_at)?;
     let set = verified(wrappers, pending.set_key(), core_copy, member)?;
     let from = match set.household_access(member) {
         Some(from) if *from == awaiting_enrollment(pending) => from,
@@ -489,12 +530,8 @@ pub fn enroll(
         },
     });
     let written = write(wrappers, &set, pending.set_key(), member, &changes)?;
-    let household_key_version = pending.household_key_version();
     held.clear();
-    Ok(Enrolled {
-        household_key_version,
-        written,
-    })
+    Ok(written)
 }
 
 /// Cancels the enrollment `held` holds, whose token expired: removes its row and drops it, whatever
@@ -616,10 +653,14 @@ pub fn rewrap_household_key(
 /// wrap and no commitment is accepted. It is what stops an older commitment, which still holds for the
 /// household key it was made for, once a rotation has left that key behind.
 ///
-/// It is set at the member's enrollment ([`Enrolled`], or version 1 for the first member) and raised
-/// after an unlock to the version of the household key it returned; an admission changes nothing, and
-/// a rotation raises it only through that unlock. There is no default: a caller without `core.db`
-/// says so.
+/// It is stored just before the member's enrollment commits ([`HeldEnrollment::household_key_version`],
+/// or [`FIRST_HOUSEHOLD_KEY_VERSION`]) and raised by an unlock to the version of the household key
+/// [`receive_household_key`] returned, after it returned and before a household file is opened. Before
+/// the return the version is only what the file states, and storing it could shut the member out. A
+/// crash in between keeps the lower version, below the one the commitment is at: the next unlock is
+/// accepted and raises it, and until then the member is where they were before this one. An admission
+/// changes nothing, and a rotation raises it only through that unlock. There is no default: a caller
+/// without `core.db` says so, and says it until an accepted unlock gave a version to store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LastConfirmedVersion {
     /// The version `core.db` keeps.
@@ -835,6 +876,9 @@ pub fn dek_rotation_changes(
     created_at: UtcMillis,
 ) -> Result<Vec<WrapperChange>> {
     let member = dek.member();
+    if next.version() <= dek.version() {
+        return Err(MemberKeyRefused::DekVersion);
+    }
     let refusals = Refusals { member };
     let from = set
         .household_access(member)

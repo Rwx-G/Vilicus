@@ -179,10 +179,12 @@ fn product(file: &File) -> Result<()> {
     let prepared = measured("prepare-enrollment", || {
         testing::prepare_enrollment_with(&hk, planted, member(), at)
     })?;
+    let typed = token(file)?;
+    measured("check-token", || prepared.pending.check_token(&typed))?;
     let redeemed = measured("redeem-token", || {
         prepared
             .pending
-            .redeem(token(file)?, &key_pairs, &dek)
+            .redeem(typed, &key_pairs, &dek)
             .map_err(Box::<dyn std::error::Error>::from)
     })?;
     let private_keys = measured("wrap-key-pairs", || key_pairs.wrap(&dek, at))?;

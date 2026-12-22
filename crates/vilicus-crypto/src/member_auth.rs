@@ -532,8 +532,18 @@ impl PendingEnrollment {
         &self.set_key
     }
 
+    /// Checks in constant time that `token` is the one this was prepared with
+    /// ([`CryptoError::TokenRefused`]), without spending it: before an enrollment costs any work.
+    pub fn check_token(&self, token: &EnrollmentToken) -> Result<(), CryptoError> {
+        if aws_lc::equal(&token.check(self.member)?.0, &self.token_check.0) {
+            Ok(())
+        } else {
+            Err(CryptoError::TokenRefused)
+        }
+    }
+
     /// Spends `token` for the member of `key_pairs` and `dek`, who must be the one this was prepared
-    /// for: checks it in constant time ([`CryptoError::TokenRefused`]), then tags the new public keys
+    /// for: checks it ([`check_token`](Self::check_token)), then tags the new public keys
     /// and commits the member to the household key. The token and the enrollment authentication key
     /// are wiped when this returns; the caller erases the stored check with the write that stores the
     /// result and drops this value, which is what makes the token single use.
@@ -544,9 +554,7 @@ impl PendingEnrollment {
         dek: &MemberDek,
     ) -> Result<RedeemedToken, CryptoError> {
         same_member(self.member, key_pairs.member())?;
-        if !aws_lc::equal(&token.check(self.member)?.0, &self.token_check.0) {
-            return Err(CryptoError::TokenRefused);
-        }
+        self.check_token(&token)?;
         Ok(RedeemedToken {
             enrollment_tag: token
                 .enrollment_key(self.member)?

@@ -366,9 +366,16 @@ fn a_wrong_or_foreign_token_is_refused() {
     );
     for token in [wrong, another.token] {
         assert_eq!(
+            mine.pending.check_token(&token),
+            Err(CryptoError::TokenRefused)
+        );
+        assert_eq!(
             mine.pending.redeem(token, &key_pairs, &dek).err(),
             Some(CryptoError::TokenRefused)
         );
+    }
+    for _ in ["checked", "not spent by the check"] {
+        assert_eq!(mine.pending.check_token(&mine.token), Ok(()));
     }
     mine.pending
         .redeem(mine.token, &key_pairs, &dek)

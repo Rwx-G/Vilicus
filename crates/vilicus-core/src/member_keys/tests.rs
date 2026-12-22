@@ -118,7 +118,7 @@ impl House {
     }
 
     fn try_enroll(&mut self, token: EnrollmentToken, dek: &MemberDek) -> Result<()> {
-        let enrolled = enroll(
+        let written = enroll(
             &mut self.wrappers,
             &mut self.held,
             self.core_copy,
@@ -127,8 +127,7 @@ impl House {
             dek_wrappers(dek),
             at(),
         )?;
-        assert_eq!(enrolled.household_key_version, self.household_key.version());
-        self.core_copy = Some(enrolled.written.counter);
+        self.core_copy = Some(written.counter);
         Ok(())
     }
 
@@ -479,13 +478,92 @@ fn an_expired_enrollment_is_refused() {
             UtcMillis::from_millis(at().as_millis() + millis).expect("time"),
         )
     };
+    let check = |house: &House, millis: i64| {
+        house.held.check_token(
+            &EnrollmentToken::read(&mut typed.clone()).expect("token"),
+            UtcMillis::from_millis(at().as_millis() + millis).expect("time"),
+        )
+    };
     for millis in [-1, ENROLLMENT_LIFETIME_MILLIS + 1] {
+        assert!(matches!(
+            check(&house, millis),
+            Err(MemberKeyRefused::TokenExpired)
+        ));
         assert!(matches!(
             spend(&mut house, millis),
             Err(MemberKeyRefused::TokenExpired)
         ));
     }
+    check(&house, ENROLLMENT_LIFETIME_MILLIS).expect("the last instant");
     spend(&mut house, ENROLLMENT_LIFETIME_MILLIS).expect("the last instant");
+}
+
+/// Story 4.7, second review, L2: a token is checked against the enrollment held before anything is
+/// derived, as often as the caller allows, with nothing spent or written; with none held, no token
+/// passes.
+#[test]
+fn a_token_is_checked_without_being_spent() {
+    let mut house = House::found("check-token");
+    let token = house.add(SECOND);
+    let before = house.file();
+    let wrong = EnrollmentToken::read(&mut [0x5a; 16]).expect("token");
+    for _ in ["once", "again"] {
+        let refused = house.held.check_token(&wrong, at()).expect_err("refused");
+        assert!(matches!(refused, MemberKeyRefused::TokenRefused));
+        house
+            .held
+            .check_token(&token, at())
+            .expect("the token shown");
+    }
+    assert_eq!(house.file(), before);
+    let held = std::mem::take(&mut house.held);
+    assert!(matches!(
+        house.held.check_token(&token, at()),
+        Err(MemberKeyRefused::OtherEnrollment)
+    ));
+    house.held = held;
+    house.try_enroll(token, &dek(SECOND)).expect("not spent");
+}
+
+/// Story 4.7, second review, L1: the version stored in `core.db` before an enrollment commits is the
+/// one the member is committed to. A crash right after the commit, `core.db`'s counter one behind,
+/// leaves a member who unlocks; one left by an enrollment that never committed is replaced by the
+/// next, made here under a later household key; and it must be replaced, since the one enrollment
+/// that counts could be at a lower version than a value left behind.
+#[test]
+fn the_version_stored_before_an_enrollment_commits_is_the_members() {
+    let mut house = House::found("version-first");
+    assert_eq!(house.household_key.version(), FIRST_HOUSEHOLD_KEY_VERSION);
+    assert_eq!(house.held.household_key_version(), None);
+    let _ = house.add(SECOND);
+    let left_behind = house.held.household_key_version().expect("held");
+    assert_eq!(left_behind, house.household_key.version());
+    house.cancel(SECOND).expect("never enrolled");
+
+    let next = testing::household_key(left_behind + 1).expect("the next household key");
+    house.seal_under(&next);
+    house.household_key = next;
+    let token = house.add(SECOND);
+    let stored = house.held.household_key_version().expect("held");
+    assert_eq!(stored, left_behind + 1);
+    let dek = dek(SECOND);
+    let counter_before = house.core_copy;
+    house.try_enroll(token, &dek).expect("enrolled");
+    house.core_copy = counter_before;
+    house
+        .admit(SECOND)
+        .expect("admitted, the counter one ahead");
+    for version in [stored, left_behind] {
+        house.last_confirmed = LastConfirmedVersion::Known(version);
+        house.receive(&dek).expect("unlocks");
+    }
+    house.last_confirmed = LastConfirmedVersion::Known(stored + 1);
+    assert_alert(
+        house.receive(&dek),
+        SECOND,
+        MemberKeyCheck::HouseholdKeyVersion,
+        "a higher value left behind",
+    );
 }
 
 /// An expired enrollment is cancelled with what is held alone: its row goes, and so does what was held,
@@ -1430,6 +1508,11 @@ fn a_new_dek_keeps_the_member_to_the_household_key() {
         }
         let next = MemberDek::generate(member(SECOND), 2).expect("dek");
         let set = house.set();
+        let same_version = MemberDek::generate(member(SECOND), 1).expect("dek");
+        assert!(matches!(
+            dek_rotation_changes(&set, &house.household_key, &old, &same_version, at()),
+            Err(MemberKeyRefused::DekVersion)
+        ));
         let moved =
             dek_rotation_changes(&set, &house.household_key, &old, &next, at()).expect("changes");
         let before = house.file();

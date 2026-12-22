@@ -460,6 +460,8 @@ fn every_key_operation_is_within_the_scrub() {
     let show_token = canary::take_deepest();
     let token = EnrollmentToken::read(&mut typed.clone()).expect("read");
     let read_token = canary::take_deepest();
+    prepared.pending.check_token(&token).expect("the token");
+    let check_token = canary::take_deepest();
     let redeemed = prepared
         .pending
         .redeem(token, &key_pairs, &member_dek)
@@ -546,6 +548,7 @@ fn every_key_operation_is_within_the_scrub() {
         ("prepare enrollment", prepare_enrollment),
         ("show token", show_token),
         ("read token", read_token),
+        ("check token", check_token),
         ("redeem token", redeem_token),
         ("admit", admit),
         ("authenticate", authenticate),

@@ -20,17 +20,17 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
-    CryptoError, InstanceKey, Kdf, KekDerivation, Label, MemberPublicKey, PartitionRoot,
-    PublicKeyWrapper, RecoverySecret, SymmetricKey, WrapParams, Wrapper, label, testing,
+    CryptoError, InstanceKey, Kdf, KekDerivation, Label, PartitionRoot, PublicKeyWrapper,
+    RecoverySecret, SymmetricKey, WrapParams, Wrapper, label, testing,
 };
 use vilicus_types::{Id, ModuleName, UtcMillis};
 use zeroize::Zeroize;
 
+use crate::enrollment;
 use crate::material::{
     self, ARGON2ID_COST, ARGON2ID_OVER_MEMLOCK, ARGON2ID_SALT, DEK, DERIVE_CONTEXT, DERIVE_LABEL,
     EPHEMERAL_SEED, Field, GENERATION, HOUSEHOLD, HOUSEHOLD_VERSION, KEK, KEY, MARKER, MEMBER_KEY,
-    MODULE, PARENT, PASSPHRASE, PERMANENT_MAC, RECOVERY, ROOT, ROOT_VERSION, SET_COUNTER,
-    SET_RECORDS,
+    MODULE, PARENT, PASSPHRASE, RECOVERY, ROOT, ROOT_VERSION, SET_COUNTER, SET_RECORDS,
 };
 
 /// Exit status of a subject whose key memory was refused.
@@ -41,9 +41,9 @@ pub const EXIT_ERROR: i32 = 2;
 const PURPOSE: Label = label!("vilicus/v1/wrap/key-memory");
 const CONTEXT: &[u8] = b"key-memory";
 const OTHER_CONTEXT: &[u8] = b"another record";
-const NONCE: [u8; 12] = *b"key-memory-n";
+pub const NONCE: [u8; 12] = *b"key-memory-n";
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn run(scenario: &str, variant: &str, material: &Path) -> i32 {
     match run_inner(scenario, variant, material) {
@@ -62,7 +62,7 @@ fn say(line: &str) {
 }
 
 /// Announces `phase`, waits for the harness to answer, and returns the answer.
-fn pause(phase: &str) -> String {
+pub fn pause(phase: &str) -> String {
     say(phase);
     let mut answer = String::new();
     let _ = io::stdin().lock().read_line(&mut answer);
@@ -131,6 +131,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "set-mac" => set_mac(&file, core),
         "hpke-wrap" => hpke_wrap(&file, material, core),
         "hpke-open" => hpke_open(&file, material, core),
+        "enrollment" => enrollment::run(&file, core),
         "passphrase" => passphrase(&file, core),
         "recovery" => recovery(&file, core),
         "passphrase-over-memlock" => passphrase_over_memlock(&file),
@@ -146,7 +147,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
 /// The secret of `field`, read straight into a heap copy for the default shape and reported as
 /// planted: at offset 32 of a 64-byte allocation, so that the allocator's free-list pointers,
 /// written over the first 16 bytes of a freed chunk, do not hide it.
-fn planted_plain(file: &File, field: Field, name: &str) -> Result<Vec<u8>> {
+pub fn planted_plain(file: &File, field: Field, name: &str) -> Result<Vec<u8>> {
     let mut heap = vec![0_u8; 64];
     file.read_exact_at(&mut heap[32..], field.0)?;
     say(&format!("PLANTED {name} {:x}", heap[32..].as_ptr().addr()));
@@ -155,7 +156,7 @@ fn planted_plain(file: &File, field: Field, name: &str) -> Result<Vec<u8>> {
 
 /// Runs `operation`, a key operation of the crate, and reports how deep its guarded calls
 /// reached, as `STACK <name> <bytes>`.
-fn measured<T>(name: &str, operation: impl FnOnce() -> T) -> T {
+pub fn measured<T>(name: &str, operation: impl FnOnce() -> T) -> T {
     testing::take_deepest_stack_use();
     let result = operation();
     let depth =
@@ -372,7 +373,7 @@ fn key_text(file: &File, core: bool) -> Result<()> {
 
 /// The default shape of an HKDF-SHA-256 derivation from `ikm` under `info`: the PRK object and the
 /// child kept in heap memory until the drop.
-fn asis_derive(ikm: &[u8], info: &[u8]) -> Result<(aws_lc_rs::hkdf::Prk, Vec<u8>)> {
+pub fn asis_derive(ikm: &[u8], info: &[u8]) -> Result<(aws_lc_rs::hkdf::Prk, Vec<u8>)> {
     let prk = Salt::new(HKDF_SHA256, &[]).extract(ikm);
     let mut child = vec![0_u8; 32];
     prk.expand(&[info], HKDF_SHA256)
@@ -489,13 +490,13 @@ fn set_mac(file: &File, core: bool) -> Result<()> {
 /// ephemeral seed read straight into the buffer the seal draws it into. The default shape runs the
 /// same seal on heap keys with no guard, so what `hpke` leaves on the stack stays there.
 fn hpke_wrap(file: &File, material_path: &Path, core: bool) -> Result<()> {
-    let recipient =
-        MemberPublicKey::from_bytes(&std::fs::read(material::recipient_path(material_path))?)?;
+    let (public_keys, permanent_mac) = material::recipient(material_path)?;
     let (created_at, id) = material::wrap_identity();
     if core {
         let hk = testing::household_key_from_file(file, HOUSEHOLD.0, HOUSEHOLD_VERSION)?;
-        let recipient =
-            testing::assume_authenticated(&hk, material::member(), recipient, PERMANENT_MAC);
+        let recipient = measured("authenticate", || {
+            hk.authenticate(&public_keys, &permanent_mac)
+        })?;
         let wrapper = measured("hpke-wrap", || {
             testing::wrap_with_seed_from_file(&recipient, created_at, id, file, EPHEMERAL_SEED.0)
         })?;
@@ -505,12 +506,12 @@ fn hpke_wrap(file: &File, material_path: &Path, core: bool) -> Result<()> {
         let mut hk = planted_plain(file, HOUSEHOLD, "hk")?;
         let mut seed = [0_u8; 32];
         file.read_exact_at(&mut seed, EPHEMERAL_SEED.0)?;
-        let stored = recipient.to_bytes();
+        let stored = public_keys.member_key.to_bytes();
         let public_key = stored.last_chunk().ok_or("a public key")?;
         let info = material::household_wrap_info(&material::wrap_header());
-        let sealed =
-            testing::hpke_buffers::seal(public_key, &info, &PERMANENT_MAC, &mut hk[32..], seed)
-                .ok_or("the seal was refused")?;
+        let tag = &permanent_mac.to_bytes()[8..];
+        let sealed = testing::hpke_buffers::seal(public_key, &info, tag, &mut hk[32..], seed)
+            .ok_or("the seal was refused")?;
         pause("LIVE");
         drop((hk, sealed));
     }
@@ -522,13 +523,14 @@ fn hpke_wrap(file: &File, material_path: &Path, core: bool) -> Result<()> {
 /// The default shape opens it on heap keys with no guard.
 fn hpke_open(file: &File, material_path: &Path, core: bool) -> Result<()> {
     let stored = std::fs::read(material::wrapper_path(material_path))?;
+    let (_, permanent_mac) = material::recipient(material_path)?;
     if core {
         let wrapper = PublicKeyWrapper::from_bytes(&stored)?;
         let member_key =
             testing::member_private_key_from_file(file, MEMBER_KEY.0, material::member())?;
         measured("hpke-public-key", || member_key.public_key())?;
         let opened = measured("hpke-open", || {
-            member_key.open_household_key(&wrapper, HOUSEHOLD_VERSION, &PERMANENT_MAC)
+            member_key.open_household_key(&wrapper, &permanent_mac)
         })?;
         pause("LIVE");
         drop((member_key, opened));
@@ -539,7 +541,8 @@ fn hpke_open(file: &File, material_path: &Path, core: bool) -> Result<()> {
         let sealed = (stored[32..64].try_into()?, stored[96..].try_into()?);
         let mut opened = stored[64..96].to_vec();
         std::hint::black_box(testing::hpke_buffers::public_key_of(private_key));
-        testing::hpke_buffers::open(private_key, &sealed, &info, &PERMANENT_MAC, &mut opened)
+        let tag = &permanent_mac.to_bytes()[8..];
+        testing::hpke_buffers::open(private_key, &sealed, &info, tag, &mut opened)
             .ok_or("the open was refused")?;
         pause("LIVE");
         drop((member_key, opened));

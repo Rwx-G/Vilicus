@@ -5,7 +5,7 @@ use core::fmt;
 
 use crate::aws_lc;
 use crate::error::CryptoError;
-use crate::key::{Slot, SymmetricKey};
+use crate::key::{KEY_LEN, Slot, SymmetricKey};
 
 /// The byte that ends a label wherever the crate encodes one. No label contains it, so no
 /// encoded label is a prefix of another.
@@ -163,12 +163,25 @@ pub fn derive_key(
     label: Label,
     context: &[&[u8]],
 ) -> Result<SymmetricKey, CryptoError> {
+    derive_key_from_first::<KEY_LEN>(parent, label, context)
+}
+
+/// [`derive_key`] from the first `INPUT` bytes of `parent`'s slot alone, for a secret shorter than a
+/// key.
+pub(crate) fn derive_key_from_first<const INPUT: usize>(
+    parent: &SymmetricKey,
+    label: Label,
+    context: &[&[u8]],
+) -> Result<SymmetricKey, CryptoError> {
+    const { assert!(INPUT <= KEY_LEN, "a slot holds one key") };
     let mut lengths = Vec::with_capacity(context.len());
     let info = info_parts(label, context, &mut lengths)?;
     let mut derived = Slot::new()?;
     parent
         .slot()
-        .with_key(|ikm| derived.with_key_mut(|out| aws_lc::hkdf_sha256(ikm, &info, out)))??
+        .with_key(|ikm| {
+            derived.with_key_mut(|out| aws_lc::hkdf_sha256(&ikm[..INPUT], &info, out))
+        })??
         .map_err(|_| CryptoError::Derive)?;
     Ok(SymmetricKey::from_slot(derived))
 }

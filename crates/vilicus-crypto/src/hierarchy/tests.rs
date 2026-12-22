@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use vilicus_types::{Id, ModuleName, Partition, UtcMillis};
 
 use super::*;
+use crate::hierarchy::sealed::token;
+use crate::member_auth;
+use crate::member_auth::tests::derivations as member_auth_derivations;
 use crate::test_support::hex;
 use crate::wrapper::{Kdf, KekDerivation};
 use crate::wrapper_set::WrapperSetKey;
@@ -215,6 +218,14 @@ fn every_label() -> Vec<(Label, Role)> {
         crate::household_wrap::HOUSEHOLD_KEY_WRAP,
         Role::MemberPrivateKey,
     ));
+    labels.extend([
+        (member_auth::CONFIRMATION, Role::ConfirmationKey),
+        (member_auth::COMMITMENT, Role::CommitmentKey),
+        (member_auth::ENROLLMENT_KEY_WRAP, Role::EnrollmentKey),
+        (member_auth::CONFIRMATION_KEY_WRAP, Role::ConfirmationKey),
+        (member_auth::MEMBER_PRIVATE_KEY_WRAP, Role::MemberPrivateKey),
+        (member_auth::INBOX_PRIVATE_KEY_WRAP, Role::InboxPrivateKey),
+    ]);
     labels
 }
 
@@ -230,6 +241,14 @@ fn no_derivation_from_the_instance_key_opens_a_personal_or_household_file() {
         Role::FileKey(PartitionKind::Household),
         Role::WrapperSetKey,
         Role::MemberPrivateKey,
+        Role::InboxPrivateKey,
+        Role::MemberWrapKey,
+        Role::EnrollmentKey,
+        Role::EnrollmentWrapKey,
+        Role::PublicKeyMacKey,
+        Role::ConfirmationKey,
+        Role::HouseholdKeyDigest,
+        Role::CommitmentKey,
     ];
     for start in [Role::InstanceKey, Role::AuditKey] {
         let reached = reached_from(start);
@@ -422,7 +441,7 @@ fn a_member_dek_wrapper_opens_only_as_its_member_and_version() {
     let purpose = crate::label!("vilicus/v1/wrap/member-private-key");
     assert_eq!(
         wrapper
-            .unwrap_key(&kek, purpose, &MemberDek::wrap_context(member(), 2))
+            .unwrap_key(&kek, purpose, &wrap_context(member(), 2))
             .err(),
         Some(CryptoError::Open)
     );
@@ -451,7 +470,7 @@ fn produced_role(derivation: &Derivation) -> Role {
             database_role(instance.core_metadata_key().expect("core.db key"))
         }
         Role::AuditKey => database_role(audit.database_key().expect("audit.db key")),
-        Role::MemberDek => dek(root, member(), 1)
+        Role::MemberDek if label == FILE_KEY_LABEL.as_str() => dek(root, member(), 1)
             .file_key(&module, 0)
             .expect("file key")
             .role(),
@@ -464,6 +483,12 @@ fn produced_role(derivation: &Derivation) -> Role {
             <WrapperSetKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::HomePartitionRoot => home(root, 1).file_key(&module, 0).expect("file key").role(),
+        _ if let Some((_, role, ..)) = member_auth_derivations()
+            .iter()
+            .find(|(known, ..)| known.label.as_str() == label) =>
+        {
+            *role
+        }
         other => panic!("no derivation of the code from {other:?} under {label}"),
     }
 }

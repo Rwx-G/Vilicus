@@ -11,6 +11,7 @@ use crate::aws_lc::{self, NONCE_LEN, TAG_LEN};
 use crate::derive::Label;
 use crate::error::{CryptoError, WrapperError};
 use crate::key::{KEY_LEN, Slot, SymmetricKey};
+use crate::memory;
 
 /// The format version this Core writes.
 pub const FORMAT_VERSION: u16 = 1;
@@ -139,6 +140,30 @@ impl WrapParams {
             id,
         })
     }
+
+    /// The parameters of a wrapper whose KEK is derived from another key of the hierarchy, with an id
+    /// of its own.
+    pub(crate) fn under_a_derived_key(
+        kek_reference: Vec<u8>,
+        created_at: UtcMillis,
+    ) -> Result<Self, CryptoError> {
+        let id = new_wrapper_id(created_at)?;
+        Self::new(
+            Kdf::None,
+            KekDerivation::HkdfSha256,
+            kek_reference,
+            created_at,
+            id,
+        )
+    }
+}
+
+/// A wrapper id of `created_at` and the operating system's generator; refused before the Unix epoch
+/// ([`CryptoError::CreationTime`]).
+pub(crate) fn new_wrapper_id(created_at: UtcMillis) -> Result<Id, CryptoError> {
+    let mut random = [0; 10];
+    memory::os_random(&mut random)?;
+    Id::new_v7(created_at, random).map_err(|_| CryptoError::CreationTime)
 }
 
 /// A key wrapped under a KEK, with its format version and algorithm identifiers.
@@ -446,7 +471,7 @@ impl<'a> Reader<'a> {
         Ok(u16::from_be_bytes(self.array()?))
     }
 
-    fn u32(&mut self) -> Result<u32, WrapperError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, WrapperError> {
         Ok(u32::from_be_bytes(self.array()?))
     }
 

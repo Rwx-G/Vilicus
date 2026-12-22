@@ -11,7 +11,8 @@ use aws_lc_rs::agreement::{self, UnparsedPublicKey, X25519};
 use aws_lc_rs::cipher::{AES_256, EncryptingKey, UnboundCipherKey};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
-    Argon2idParams, InstanceKey, Label, PartitionRoot, SymmetricKey, label, testing,
+    Argon2idParams, InboxPublicKey, InstanceKey, Label, MEMBER_PUBLIC_KEY_LEN, MemberPrivateKey,
+    MemberPublicKey, MemberPublicKeys, PartitionRoot, PermanentMac, SymmetricKey, label, testing,
 };
 use vilicus_types::{Id, ModuleName, UtcMillis};
 
@@ -45,7 +46,9 @@ pub const RECOVERY: Field = Field(288);
 pub const MEMBER_KEY: Field = Field(320);
 /// The 32 bytes the wrap path's seal draws its ephemeral key from (Story 4.6).
 pub const EPHEMERAL_SEED: Field = Field(352);
-const FILE_LEN: usize = 384;
+/// An enrollment token, the first 16 bytes of its field (Story 4.7).
+pub const TOKEN: Field = Field(384);
+const FILE_LEN: usize = 416;
 const SECRET_LEN: usize = 32;
 
 /// The label and context of the derivation the subject runs.
@@ -61,9 +64,6 @@ pub const HOUSEHOLD_VERSION: u32 = 1;
 /// The counter and the records of the set the set MAC path seals.
 pub const SET_COUNTER: u64 = 7;
 pub const SET_RECORDS: [&[u8]; 2] = [b"a wrapper record", b"a public key record"];
-
-/// The permanent MAC the wrap is made next to; any 32 bytes serve, and they are not secret.
-pub const PERMANENT_MAC: [u8; 32] = [0x6d; 32];
 
 /// The Argon2id cost of the passphrase path: below the floor, so that its working memory, locked,
 /// fits the main group's `RLIMIT_MEMLOCK` beside the pool; four lanes and three passes, as the
@@ -101,10 +101,49 @@ pub fn wrap_identity() -> (UtcMillis, Id) {
     (created_at, id)
 }
 
-/// The stored public key of [`MEMBER_KEY`], beside the material file at `material`: the wrap path
-/// seals to it, and must not hold the private key.
+/// The public keys of [`member`], the first being [`MEMBER_KEY`]'s, and their permanent MAC under
+/// [`HOUSEHOLD`], beside the material file at `material`: the wrap path seals to the first, and must
+/// not hold the private key.
 pub fn recipient_path(material: &Path) -> std::path::PathBuf {
     material.with_file_name("recipient.bin")
+}
+
+/// The public keys and the permanent MAC of [`recipient_path`].
+pub fn recipient(material: &Path) -> io::Result<(MemberPublicKeys, PermanentMac)> {
+    let stored = fs::read(recipient_path(material))?;
+    let (member_key, rest) = stored.split_at(MEMBER_PUBLIC_KEY_LEN);
+    let (inbox_key, permanent_mac) = rest.split_at(MEMBER_PUBLIC_KEY_LEN);
+    let public_keys = MemberPublicKeys {
+        member: member(),
+        member_key: MemberPublicKey::from_bytes(member_key).map_err(other)?,
+        inbox_key: InboxPublicKey::from_bytes(inbox_key).map_err(other)?,
+    };
+    Ok((
+        public_keys,
+        PermanentMac::from_bytes(permanent_mac).map_err(other)?,
+    ))
+}
+
+/// The stored permanent MAC of `public_keys` under the household key `hk`, computed here from its
+/// definition (`doc/key-management.md` section 2).
+fn stored_permanent_mac(hk: &[u8; SECRET_LEN], public_keys: [&[u8]; 2]) -> Vec<u8> {
+    let version = HOUSEHOLD_VERSION.to_be_bytes();
+    let member = member().to_bytes();
+    let prk = hmac::Key::new(hmac::HMAC_SHA256, &hkdf_prk(hk));
+    let mut info = hkdf_info("vilicus/v1/pubkey-mac/", &[&member, &version]);
+    info.push(1);
+    let key = hmac::Key::new(hmac::HMAC_SHA256, hmac::sign(&prk, &info).as_ref());
+    let mut input = Vec::new();
+    for field in [&member[..], public_keys[0], public_keys[1]] {
+        input.extend_from_slice(&u16::try_from(field.len()).expect("short").to_be_bytes());
+        input.extend_from_slice(field);
+    }
+    [
+        &[0, 1, 0, 1][..],
+        &version,
+        hmac::sign(&key, &input).as_ref(),
+    ]
+    .concat()
 }
 
 /// The stored wrap of [`HOUSEHOLD`] that the open path opens, beside the material file.
@@ -224,12 +263,22 @@ impl Material {
         let file = fs::File::open(path)?;
         let hk = testing::household_key_from_file(&file, HOUSEHOLD.0, HOUSEHOLD_VERSION)?;
         let private_key = testing::member_private_key_from_file(&file, MEMBER_KEY.0, member())?;
-        let public_key = private_key.public_key().map_err(other)?;
-        let recipient = testing::assume_authenticated(&hk, member(), public_key, PERMANENT_MAC);
-        let wrapper = recipient
-            .wrap_household_key(wrap_identity().0)
+        let member_key = private_key.public_key().map_err(other)?.to_bytes();
+        // Any public key serves as the inbox's.
+        let inbox_key = MemberPrivateKey::generate(member())
+            .and_then(|key| key.public_key())
+            .map_err(other)?
+            .to_bytes();
+        let mac = stored_permanent_mac(&self.get(HOUSEHOLD), [&member_key, &inbox_key]);
+        fs::write(
+            recipient_path(path),
+            [&member_key[..], &inbox_key, &mac].concat(),
+        )?;
+        let (public_keys, permanent_mac) = recipient(path)?;
+        let wrapper = hk
+            .authenticate(&public_keys, &permanent_mac)
+            .and_then(|recipient| recipient.wrap_household_key(wrap_identity().0))
             .map_err(other)?;
-        fs::write(recipient_path(path), public_key.to_bytes())?;
         fs::write(wrapper_path(path), wrapper.to_bytes())
     }
 
@@ -395,7 +444,7 @@ pub fn hpke_schedule_matches_the_rfc_vector() -> io::Result<bool> {
     Ok(agrees)
 }
 
-fn hmac_state_patterns(name: &str, key: &[u8]) -> Vec<Pattern> {
+pub fn hmac_state_patterns(name: &str, key: &[u8]) -> Vec<Pattern> {
     let (ipad, opad) = hmac_states(key);
     vec![
         pattern(format!("{name}-hmac-ipad"), ipad),
@@ -560,7 +609,7 @@ pub fn set_key_info() -> Vec<u8> {
 
 /// The patterns of an HKDF-SHA-256 derivation from `ikm` named `name`: the PRK, the two HMAC
 /// states it keys, and the inner digest of the extract.
-pub fn hkdf_intermediates(name: &str, ikm: &[u8; SECRET_LEN]) -> Vec<Pattern> {
+pub fn hkdf_intermediates(name: &str, ikm: &[u8]) -> Vec<Pattern> {
     let prk = hkdf_prk(ikm);
     let (ipad, opad) = hmac_states(&prk);
     vec![
@@ -598,7 +647,7 @@ fn polyval_mulx(block: [u8; 16]) -> [u8; 16] {
 
 /// The pseudorandom key HKDF-SHA-256 extracts from `ikm` with no salt: HMAC-SHA-256 under a key
 /// of zeroes, which an empty key is.
-pub fn hkdf_prk(ikm: &[u8; SECRET_LEN]) -> Vec<u8> {
+pub fn hkdf_prk(ikm: &[u8]) -> Vec<u8> {
     let key = hmac::Key::new(hmac::HMAC_SHA256, &[]);
     hmac::sign(&key, ikm).as_ref().to_vec()
 }
@@ -794,7 +843,7 @@ pub fn hmac_states(key: &[u8]) -> (Vec<u8>, Vec<u8>) {
 
 /// The inner digest of HKDF-Extract with no salt, SHA-256 of the ipad block of an empty key then
 /// `ikm`: with the opad state, it gives the PRK.
-pub fn extract_inner(ikm: &[u8; SECRET_LEN]) -> Vec<u8> {
+pub fn extract_inner(ikm: &[u8]) -> Vec<u8> {
     let mut data = vec![0x36_u8; 64];
     data.extend_from_slice(ikm);
     aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &data)

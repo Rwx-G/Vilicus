@@ -1,5 +1,5 @@
-//! The HPKE oracle of Story 4.6 (AC2; D61, D120, D153): the Core's HPKE profile and its household
-//! key wraps against `hpke-rs` 0.8.0, a second implementation, once with its RustCrypto provider and
+//! The HPKE oracle of Story 4.6 (AC2; D61, D120, D153): the Core's HPKE profile, its household key
+//! wraps and the authentication around them (Story 4.7) against `hpke-rs` 0.8.0, a second implementation, once with its RustCrypto provider and
 //! once with its libcrux provider. Without the `rustcrypto` feature, only the libcrux checks are
 //! built, over the crates below `hpke` with the features the Core ships. Each check prints `PASS <name>: <what it covered>` or
 //! `FAIL <name>`, and the run exits non-zero when one failed.
@@ -9,6 +9,7 @@
 
 mod cases;
 mod cross_test;
+mod member_auth;
 mod provider;
 mod vectors;
 mod wraps;
@@ -66,6 +67,15 @@ fn main() -> ExitCode {
         (
             "wraps-libcrux",
             Box::new(move || wraps::run::<SeededLibcrux>(seed)),
+        ),
+        #[cfg(feature = "rustcrypto")]
+        (
+            "member-auth-rustcrypto",
+            Box::new(move || member_auth::run::<SeededRustCrypto>(seed)),
+        ),
+        (
+            "member-auth-libcrux",
+            Box::new(move || member_auth::run::<SeededLibcrux>(seed)),
         ),
         ("known-answer", Box::new(wraps::known_answer)),
     ];

@@ -2,7 +2,7 @@
 title: 'Backup key pair from the backup secret'
 epic: 4
 story: 8
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-53, AD-31, D85, D106, D120, D128]
@@ -54,3 +54,78 @@ So that backups run unattended to a public key while only the holder of the secr
 - `doc/key-management.md` section 2 (backup secret, backup key pair) and Backups
 - `doc/decisions.md` D85, D106, D120, D128
 - `spikes/hpke-review/REVIEW.md` section 7 (U3b, U4); `spikes/hpke-review/src/lib.rs` (`derive_backup_keypair`)
+
+## Implementation Notes
+
+**What was built**
+- `Backup`, a kind of the written secret of Story 4.5 with the mark `K`, and its new, shown, confirmed and typed forms. A recovery secret typed as the backup secret, or the reverse, is `WrittenSecretError::OtherSecret` as it is read, before a derivation can be asked for.
+- `crates/vilicus-crypto/src/backup_key.rs`: `derive_new_backup_public_key` takes a confirmed new secret and returns the `BackupPublicKey` only; `derive_backup_private_key` takes a typed one and returns the `BackupPrivateKey`, for a restore or a content check. Both spend a permit of the one limiter, then run Argon2id on its locked working memory and `DeriveKeyPair` from slot to slot. The private key has no encoding and is no `Key`, so nothing that wraps or stores a key takes it. `BackupPublicKey` is stored in 54 bytes: its format version, the cost, then the public key encoding of Story 4.6.
+- `crates/vilicus-crypto/src/backup_seal.rs`: `BackupSealer`, made by the instance key for one backup, seals the instance key, the passphrase wrappers and the file names and numbers them; `AuditKey::seal_for_backup` seals the audit key. `BackupSeal` is the stored form. Opened keys are `UnconfirmedInstanceKey` and `UnconfirmedAuditKey`, which derive nothing; opened data is `UnconfirmedBackupData`. The module documentation holds the case table of a repeating generator.
+- `oracles/hpke`: `DeriveKeyPair` over the stretched secrets, 1 000 stored seals per provider with header, commitment and `info` written out by hand, and the known seals. `oracles/argon2id`: the stretch, by libargon2 and OpenSSL. The key memory harness: the paths `backup-seal` and `backup-restore`. The stack depth test: the five new operations.
+
+**Decisions and why** (drafted decision text below)
+- *Salt: a constant label.* A random salt stops one guess from serving against every household. At 131 random bits, an attacker holding 2^30 public keys still needs about 2^101 Argon2id runs to find one secret, so it would protect nothing. It would have to travel in clear with each backup, and its loss would make the right secret useless. The constant gives up only that per-household separation.
+- *Cost: stated beside the public key and in every seal.* A restore reads it from the backup it opens. It is checked against the floor and the ceiling when read. An edited cost inside them derives another key, which opens nothing; it cannot weaken the secret, which nobody can derive at a cost of their choice.
+- *What separates two seals: a keyed commitment.* The sequence number and the seal's id repeat with a restored snapshot. The creation time does not, unless two backups start in the same millisecond. The `info` therefore also binds HMAC-SHA-256, under a key derived from the instance key or the audit key, of the header and the content. HPKE is used as it is.
+
+| The generator repeats, and | What repeats | What it shows |
+|---|---|---|
+| the header differs (another time, number, item) | the encapsulated key | that the generator repeated |
+| the header repeats, the content differs | the encapsulated key and the header | also that the contents differ |
+| the header and the content repeat | the whole seal | also that the contents are equal |
+
+- *The commitment does not test the content.* It is keyed, and the backup holds the key only inside its own seals. It covers the header, so an unchanged passphrase wrapper has another commitment in the next backup. Whoever holds the instance key can test a guess, and already reads `core.db`. For the two keys the content is not in the message: the commitment key derives from them, so it differs when they do.
+- *Sender.* Base mode authenticates nobody (F12), and the commitment does not either. A test makes a forged seal and opens it. Story 12.4 has to handle it (Open points).
+
+**Known answers.** `tests/data/backup/known_answer.rs` holds the chain from a secret's text to the public key, at a low cost and at the version 1 cost. It was computed outside the crate: the text by a Python script from the format's documentation, the stretch by `openssl kdf`, the private key by `DeriveKeyPair` written with Python's `hmac`, the public key by an RFC 7748 ladder in Python checked against `openssl pkey`. `known_seals.txt` holds one seal of each kind, computed by `hpke-rs`.
+
+**Deviations**
+- *AC1, "at least 128 random bits":* the format of Story 4.5 has 131. No change.
+- *AC4, "an HPKE public-key wrapper of section 9":* the seals have a format of their own. The 112-byte wrapper of Story 4.6 has no place for the cost, the item, the backup or a content of another length. Section 9 is updated.
+- *AC5, "such as the backup sequence number":* a sequence number is not enough by itself, since a restored snapshot repeats it. The commitment and the creation time are bound as well.
+- *AC3, "written to Core metadata":* `core.db` metadata arrives with Story 5.2. This story gives the value and its encoding.
+- *Harness:* the merged fix of the varying HPKE controls (554c4f46) is used by both new paths. The `DeriveKeyPair` intermediates of `backup-restore` are listed as varying because the same function gives the ephemeral key's, seen to vary in Story 4.6; `pattern-recomputation-hpke` holds their computation to the RFC 9180 vector. The material is drawn again when clamping would not change the backup private key, since two patterns would then be one.
+- *`CheckedCost::below_the_floor`* is public under the `testing` feature, so that the harness runs the product's own entry points at a low cost.
+
+**Open points**
+- *Story 5.2:* store `BackupPublicKey::to_bytes` in `core.db`; the public key is trusted for the authenticated pages it is in, nothing else.
+- *Story 8.4:* show and confirm the secret with `NewBackupSecret`, then derive the public key only. A replaced secret takes the delay and veto of rights changes.
+- *Story 12.2:* the Core issues the sequence number and the creation time of a backup and gives both to the audit writer; neither may come from the random generator. One `BackupSealer` makes all the Core's seals of a backup, since a second one would number from 0 again. File names show their length, so they are padded if that matters. The archive shows how many items it seals. The passphrase wrappers must be absent from the copy of `wrappers.db`.
+- *Story 12.4:* whoever has the public key can make a whole archive that opens, manifest MAC included, since the MAC key derives from an audit key they chose. Only the sequence number and manifest hash held by the remote sink, or the operator's explicit acknowledgement without one, tell it apart. That check comes before `UnconfirmedInstanceKey` and `UnconfirmedAuditKey` are confirmed, and this story writes no confirmation for product code. The restore process needs its own locked pool and a `LimitMEMLOCK` that covers the derivation.
+
+**D163, drafted for `doc/decisions.md`** (not applied)
+
+> ## D163. The backup key pair, its salt and cost, and what a backup seal binds
+>
+> Amends D106, D120 and D158. Context: story 4.8 derives the backup key pair from the backup secret and seals to it. The review of Argon2 leaves the salt open (U7); D158 refuses for backups the repeat it accepts for the household key, and a restored snapshot repeats a sequence number with the generator. Decision: the backup secret is a written secret of its own kind (D160), refused by its mark in a recovery secret's place and the reverse. Its symbols are stretched by Argon2id, through the one limiter, under the constant salt `vilicus/v1/backup-secret` with its end byte, at a cost stated in clear beside the stored public key and in every seal, and held to the floor and the ceiling of D128 when read; the 32 bytes are the input of `DeriveKeyPair`. Each item is sealed on its own with HPKE as it is. The `info` is the label `vilicus/v1/backup/seal`, its end byte, then the seal's header and its commitment, length-prefixed as D153 fixes; the additional data is empty. The header holds the format version, the suite, the cost, the kind and number of the item, the backup's sequence number and creation time, the seal's id and the content's length. The commitment is HMAC-SHA-256 of the label `vilicus/v1/backup/commitment`, the header and, for a passphrase wrapper or a file name, the content, under a key derived with `vilicus/v1/backup/commitment-key` from the instance key in the Core and from the audit key in the audit writer. Consequences: a restore needs the backup and its secret only, and a later default cost leaves older backups openable; one secret gives one key pair in every household, which 131 random bits make harmless; under a generator that repeats, two contents never share an AEAD key and nonce short of an HMAC collision, and only the repeat and the equality of two contents show; without the instance key a commitment tests no guess; a seal shows its content's length; base mode still authenticates no sender, so an opened key is unconfirmed until story 12.4 has compared the manifest with what the remote sink holds.
+
+**Edits for the integrator** (not applied)
+- `doc/decisions.md`, table: `| D163 | The backup key pair, its salt and cost, and what a backup seal binds | Accepted |`; D106 `Accepted, amended by D163`; D120 `Accepted, amended by D158 and D163`; D158 `Accepted, amended by D163`.
+- `doc/README.md`, the row of `decisions.md`: the last decision number.
+- `doc/stories/sprint-status.yaml`: `4-8-backup-key-pair-from-the-backup-secret: review`.
+- `doc/architecture-spine.md`, AD-31, after "never chosen.": "Each seal binds its item, its backup and a keyed commitment to its content [ADOPTED, D163]."
+
+## Result
+
+All commands ran on 2026-12-22 in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a` (Docker Desktop on Windows), on LF exports of the commits, never on the working tree.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 (FR-53, D106) | **Pass** | `NewBackupSecret::generate` is Story 4.5's, 131 random bits with check symbols; `a_secret_of_the_other_kind_is_refused_by_its_mark`. No function stores it. Showing it at bootstrap is Story 8.4's. |
+| AC2 (AD-31, D85) | **Pass** | `the_chain_matches_the_known_answer`, and at the version 1 cost `the_chain_matches_the_known_answer_at_the_version_1_cost`, run by `oracles/argon2id/run.sh`; `the_secret_gives_the_same_key_pair_each_time`; the oracles' `backup-secret-stretch` and `backup-key-pair`. |
+| AC3 (AD-31, D85) | **Pass** in the crate | `the_stored_public_key_states_its_cost`, `a_malformed_stored_public_key_is_refused`, `a_new_public_key_leaves_no_private_key`, the `compile_fail` doc tests of `BackupPrivateKey`, the `backup-restore` path of the harness. The table is Story 5.2's. |
+| AC4 (FR-53, D106) | **Pass** (Deviations) | `every_item_opens_as_it_was_sealed`, `another_private_key_opens_nothing`, `a_seal_opens_as_its_own_item_of_its_own_backup_only`, `a_seal_with_any_bit_flipped_is_refused`, `a_malformed_seal_is_refused`; `the_seals_match_the_known_answer` and the oracle's `backup-seals`. |
+| AC5 (D128, D120) | **Pass** | `a_permit_of_another_cost_is_refused`; the 32-byte input type of `DeriveKeyPair`; `a_repeated_generator_in_another_backup_repeats_the_encapsulated_key_only`, `a_repeated_generator_and_header_never_seal_two_contents_under_one_key`, `a_commitment_depends_on_the_key_and_the_backup`. |
+
+**Gates**
+- Each code commit, and the documentation commit after them: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --frozen --config ci/cargo-vendored.toml -- -D warnings`, the same with `--all-features`, and `cargo test --workspace` (871 passed, 5 ignored at the last one): exit 0. The harness commit was checked through the documentation commit that follows it.
+- At the last of them: `cargo build --workspace`, the 311 CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `release_gates.py check`: exit 0.
+- `ci/key_memory.py`, its five groups: 119 `PASS`, no `FAIL`, one `SKIP` (the `coredumpctl` check, which needs a host that pipes core dumps to systemd). On `backup-seal` and `backup-restore` the keys are in the pool alone while live, and none of the 31 and 35 patterns is found after the drop; deepest stack use about 12 KiB of the 64 KiB scrub.
+- `bash oracles/hpke/run.sh`: `all HPKE checks passed`. `bash oracles/argon2id/run.sh`: `all Argon2id checks passed`, the ignored tests at the version 1 cost included.
+
+**Mutations**
+- 25 changes to the product code, one at a time, each refused by a unit test or by the build: the header, the commitment, the creation time or the item number left out of what is bound; the commitment without the content, without the header or under a constant key; the run or the item not compared; a key's length, trailing bytes, the KEM, the KDF, the AEAD, the Argon2 version or the cost bounds not checked; a refused open ignored; items not numbered; another salt; one mark for both kinds, the mark not checked; the permit not checked; another commitment label.
+- The stack scrub removed: both new paths of the harness fail, among others.
+- A copy of the private key leaked to the heap: `backup-restore` fails, alone. A first form of this change was not detected; its unused copy was probably removed by the optimizer, and it was run again with the copy kept.
+
+**Not run:** `cargo deny`, `vet` and `audit`, since no manifest or lockfile changed; the jobs on GitHub's runners (nothing was pushed); `fuzz`, `vm-smoke` and `sqlcipher-regenerate` (nothing under them changed); the reference host.

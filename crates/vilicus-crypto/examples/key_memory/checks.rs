@@ -354,6 +354,52 @@ const HK_INTERMEDIATES: [(&str, &str); 4] = [
 const NO_CONTROL_FILE_KEY: &[(&str, &str)] = &ROOT_INTERMEDIATES;
 const NO_CONTROL_INSTANCE_KEY: &[(&str, &str)] = &INSTANCE_INTERMEDIATES;
 const NO_CONTROL_SET_MAC: &[(&str, &str)] = &HK_INTERMEDIATES;
+/// Why an intermediate of the HPKE key schedule has no control: nothing of it is left where the
+/// default shape can be read. The scan still looks for the right bytes, since the AEAD key, which
+/// has a control, is recomputed through all of them.
+const HPKE_OVERWRITTEN: &str = "wiped by hpke or overwritten later in the same call, in the default shape too; the AEAD key, computed from it, has the control";
+/// Why the forms of an X25519 private key have no control. Unlike [`HPKE_OVERWRITTEN`], no found
+/// copy confirms the pattern.
+const SCALAR_OVERWRITTEN: &str = "wiped by the dalek crates or overwritten later in the same call, in the default shape too; no other pattern confirms this one";
+const HPKE_RAW_GHASH: (&str, &str) = (
+    "aead-key-gcm-h",
+    "ghash keeps the GHASH key only in its POLYVAL form, which has its own control",
+);
+const NO_CONTROL_HPKE_WRAP: &[(&str, &str)] = &[
+    HPKE_RAW_GHASH,
+    (
+        "hk",
+        "the default shape seals its planted copy of the key in place and makes no other",
+    ),
+    ("dh", HPKE_OVERWRITTEN),
+    ("eae-prk", HPKE_OVERWRITTEN),
+    ("eae-prk-hmac-ipad", HPKE_OVERWRITTEN),
+    ("eae-prk-hmac-opad", HPKE_OVERWRITTEN),
+    ("eph-key", HPKE_OVERWRITTEN),
+    ("eph-prk", HPKE_OVERWRITTEN),
+    ("eph-prk-hmac-ipad", HPKE_OVERWRITTEN),
+    ("eph-prk-hmac-opad", HPKE_OVERWRITTEN),
+    ("schedule-secret", HPKE_OVERWRITTEN),
+    ("schedule-secret-hmac-opad", HPKE_OVERWRITTEN),
+    ("shared-secret", HPKE_OVERWRITTEN),
+    ("shared-secret-hmac-ipad", HPKE_OVERWRITTEN),
+    ("shared-secret-hmac-opad", HPKE_OVERWRITTEN),
+    ("eph-key-clamped", SCALAR_OVERWRITTEN),
+    ("eph-key-radix-16", SCALAR_OVERWRITTEN),
+];
+const NO_CONTROL_HPKE_OPEN: &[(&str, &str)] = &[
+    HPKE_RAW_GHASH,
+    ("dh", HPKE_OVERWRITTEN),
+    ("eae-prk", HPKE_OVERWRITTEN),
+    ("eae-prk-hmac-ipad", HPKE_OVERWRITTEN),
+    ("schedule-secret", HPKE_OVERWRITTEN),
+    ("schedule-secret-hmac-opad", HPKE_OVERWRITTEN),
+    ("shared-secret-hmac-ipad", HPKE_OVERWRITTEN),
+    ("shared-secret-hmac-opad", HPKE_OVERWRITTEN),
+    ("member-key", SCALAR_OVERWRITTEN),
+    ("member-key-clamped", SCALAR_OVERWRITTEN),
+    ("member-key-radix-16", SCALAR_OVERWRITTEN),
+];
 const NO_CONTROL_THREAD: &[(&str, &str)] = &[
     RAW_GHASH,
     (
@@ -463,6 +509,16 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 no_control: NO_CONTROL_SET_MAC,
             }
         }
+        "hpke-wrap" => PathPatterns {
+            held: vec!["hk"],
+            all: m.hpke_wrap()?,
+            no_control: NO_CONTROL_HPKE_WRAP,
+        },
+        "hpke-open" => PathPatterns {
+            held: vec!["member-key", "hk"],
+            all: m.hpke_open(path)?,
+            no_control: NO_CONTROL_HPKE_OPEN,
+        },
         "passphrase" => PathPatterns {
             held: vec!["kek"],
             all: m.argon2id()?,
@@ -539,9 +595,15 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         material::blake2b_agrees_with_argon2(m.passphrase().as_bytes())?,
         "the harness's BLAKE2b, which recomputes H0, gives through H' the first block of every lane the argon2 crate writes",
     );
+    report.check(
+        "pattern-recomputation-aes",
+        material::aes_round_keys_match_the_standard(),
+        "the harness's AES-256 key expansion, which recomputes the round keys of the HPKE AEAD key, gives the last round key of FIPS 197 appendix A.3",
+    );
     // The harness derives the child key of the derive path with the crate, in a pool of its own.
     vilicus_crypto::harden_process().map_err(io::Error::other)?;
     vilicus_crypto::lock_key_memory().map_err(io::Error::other)?;
+    m.write_wrap_files(path)?;
     hygiene(m, path, report)?;
     capacity(path, report)?;
     unhardened(path, report)?;
@@ -555,6 +617,8 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "file-key",
         "instance-key",
         "set-mac",
+        "hpke-wrap",
+        "hpke-open",
         "passphrase",
     ] {
         code_path(name, m, path, report)?;

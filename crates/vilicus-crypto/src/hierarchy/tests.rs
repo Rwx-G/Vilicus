@@ -215,6 +215,15 @@ fn every_label() -> Vec<(Label, Role)> {
         crate::household_wrap::HOUSEHOLD_KEY_WRAP,
         Role::MemberPrivateKey,
     ));
+    labels.push((
+        crate::backup_key::BACKUP_SECRET_SALT,
+        Role::BackupPrivateKey,
+    ));
+    labels.push((crate::backup_seal::BACKUP_SEAL, Role::BackupPrivateKey));
+    labels.push((
+        crate::backup_seal::BACKUP_COMMITMENT,
+        Role::BackupCommitmentKey,
+    ));
     labels
 }
 
@@ -230,6 +239,8 @@ fn no_derivation_from_the_instance_key_opens_a_personal_or_household_file() {
         Role::FileKey(PartitionKind::Household),
         Role::WrapperSetKey,
         Role::MemberPrivateKey,
+        // Nor the key that opens a backup: a host never holds what derives it.
+        Role::BackupPrivateKey,
     ];
     for start in [Role::InstanceKey, Role::AuditKey] {
         let reached = reached_from(start);
@@ -449,6 +460,14 @@ fn produced_role(derivation: &Derivation) -> Role {
         }
         Role::InstanceKey if label == CORE_METADATA_KEY.label.as_str() => {
             database_role(instance.core_metadata_key().expect("core.db key"))
+        }
+        Role::InstanceKey if label == INSTANCE_BACKUP_COMMITMENT_KEY.label.as_str() => {
+            instance.backup_commitment_key().expect("commitment key");
+            <BackupCommitmentKey as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::AuditKey if label == AUDIT_BACKUP_COMMITMENT_KEY.label.as_str() => {
+            audit.backup_commitment_key().expect("commitment key");
+            <BackupCommitmentKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::AuditKey => database_role(audit.database_key().expect("audit.db key")),
         Role::MemberDek => dek(root, member(), 1)

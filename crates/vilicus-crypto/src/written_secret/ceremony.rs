@@ -13,6 +13,12 @@
 //! asked groups reached the Core again, not that a person read them from paper: a caller that kept
 //! the text it was lent could send them itself.
 //!
+//! For the backup secret (D106), the public key a host backs up to comes from a
+//! [`ConfirmedBackupSecret`]
+//! ([`derive_new_backup_public_key`](crate::derive_new_backup_public_key)), and the private key of
+//! a restore from a [`BackupSecret`]
+//! ([`derive_backup_private_key`](crate::derive_backup_private_key)).
+//!
 //! **Where a secret leaves the crate.** It must reach the person once, so [`NewSecret::show`] lends
 //! its text to the caller. Until then and from then on it is in the locked pool, and the crate never
 //! writes it anywhere else but in the locked working memory of its derivation. What the caller does

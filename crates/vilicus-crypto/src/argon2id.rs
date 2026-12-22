@@ -1,5 +1,5 @@
 //! Argon2id, for the passphrase KEK and the recovery KEK of a member DEK wrapper (Stories 4.4 and
-//! 4.5, D128, D129), from the `argon2` crate under the exception D129 makes to D28 and the usage
+//! 4.5, D128, D129) and for the stretch of the backup secret (Story 4.8, `backup_key.rs`), from the `argon2` crate under the exception D129 makes to D28 and the usage
 //! rules of
 //! `doc/qa/argon2-review.md`. The crate is not audited; it rests on that internal review, the
 //! vectors of the tests and the cross-tests of `oracles/argon2id` (D129).
@@ -24,7 +24,8 @@
 //!   [`PASSPHRASE_MAX_LEN`] bytes before the limiter. A salt is
 //!   [`PASSPHRASE_SALT_LEN`] bytes of the operating system's generator ([`passphrase_salt`]).
 //!   A recovery secret is its symbols without hyphens ([`RecoverySecret`]), ASCII, which go from
-//!   their slot into the same buffer.
+//!   their slot into the same buffer. So is a backup secret, whose salt is a constant label
+//!   (`backup_key.rs`).
 //!
 //! Every derivation is admitted by the one limiter of D128 ([`admit_derivation`]) and needs its
 //! permit.
@@ -115,7 +116,7 @@ impl CheckedCost {
     /// `params` checked against the crate's bounds only: below the floor, for the tests' vectors
     /// and cross-tests, never for a header.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn below_the_floor(params: Argon2idParams) -> Result<Self, CryptoError> {
+    pub fn below_the_floor(params: Argon2idParams) -> Result<Self, CryptoError> {
         Self::accepted_by_the_crate(params)
     }
 
@@ -250,7 +251,7 @@ pub fn derive_new_recovery_kek(
 }
 
 /// [`derive_from_secret`] under `permit`, spent whatever the outcome.
-fn derive_admitted<K: SecretKind>(
+pub(crate) fn derive_admitted<K: SecretKind>(
     permit: DerivationPermit<'_>,
     cost: &CheckedCost,
     secret: &WrittenSecret<K>,

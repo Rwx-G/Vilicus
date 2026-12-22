@@ -13,8 +13,8 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 fn the_check_allocates_nothing() {
     // The word index, which holds nothing of a candidate, is allocated by the first check.
     assert_eq!(
-        check_passphrase_strength("a first candidate"),
-        Err(PassphraseRefused::TooGuessable)
+        check_passphrase_strength("a first candidate").err(),
+        Some(PassphraseRefused::TooGuessable)
     );
     let candidates = [
         "p4ssw0rd p4ssw0rd".to_owned(),
@@ -23,13 +23,16 @@ fn the_check_allocates_nothing() {
             .nfd()
             .collect(),
         "파란기린이 우산을 들고 춤춘다 2024".to_owned(),
+        "m o t d e p a s s e 1 2 3".to_owned(),
+        "👨\u{200D}👩\u{200D}👧 girafe turquoise 🇫🇷 parapluie".to_owned(),
         format!("a{}", "\u{0301}\u{0323}".repeat(200)),
         "1!il".repeat(PASSPHRASE_MAX_LEN / 4),
         "a".repeat(PASSPHRASE_MAX_LEN + 1),
         "short".to_owned(),
     ];
     for candidate in &candidates {
-        let (verdict, allocations) = allocations_during(|| check_passphrase_strength(candidate));
+        let (verdict, allocations) =
+            allocations_during(|| check_passphrase_strength(candidate).err());
         assert_eq!(allocations, 0, "{candidate}: {verdict:?}");
     }
     // The counter sees a copy.

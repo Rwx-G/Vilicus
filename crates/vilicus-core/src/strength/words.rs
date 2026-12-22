@@ -4,7 +4,7 @@
 use std::sync::LazyLock;
 
 use super::cost::{BIT, Cost, log2};
-use super::fold::Fold;
+use super::fold::Folded;
 
 /// The lists, each most frequent entry first: an entry's rank in its list is the number of guesses
 /// an attacker who tries that list in order needs.
@@ -76,7 +76,11 @@ impl WordIndex {
 
     /// Calls `found` with the length and the cost of every entry that `text` starts with, simple
     /// character substitutions (`p4ssw0rd`) included at one bit each. `text` is read in place.
-    pub(super) fn starting(&self, text: Fold<'_>, found: &mut impl FnMut(usize, Cost)) {
+    pub(super) fn starting(
+        &self,
+        text: impl Iterator<Item = Folded> + Clone,
+        found: &mut impl FnMut(usize, Cost),
+    ) {
         walk(&self.entries, text, 0, 0, found);
     }
 }
@@ -86,7 +90,7 @@ fn letter(byte: u8) -> Option<usize> {
 }
 
 /// The letters `character` commonly stands for.
-fn substituted(character: char) -> &'static [u8] {
+pub(super) fn substituted(character: char) -> &'static [u8] {
     match character {
         '0' => b"o",
         '1' | '!' | '|' => b"il",
@@ -105,7 +109,7 @@ fn substituted(character: char) -> &'static [u8] {
 /// `substitutions`; it recurses once per character of the longest entry at most.
 fn walk(
     entries: &[Entry],
-    mut text: Fold<'_>,
+    mut text: impl Iterator<Item = Folded> + Clone,
     depth: usize,
     substitutions: Cost,
     found: &mut impl FnMut(usize, Cost),

@@ -267,6 +267,11 @@ impl<P: AsRef<str>> CheckedPassphrase<P> {
         Ok(Self { text })
     }
 
+    /// The text, for the strength check, which reads it in place.
+    pub(crate) fn text(&self) -> &str {
+        self.text.as_ref()
+    }
+
     /// The passphrase's characters in NFC, as the derivation takes them.
     fn nfc(&self) -> impl Iterator<Item = char> + '_ {
         nfc::nfc(self.text.as_ref())

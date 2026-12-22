@@ -261,6 +261,10 @@ struct PathPatterns {
     /// planted input: their absence alone shows nothing. The check fails when this list and the
     /// run disagree, either way.
     no_control: &'static [(&'static str, &'static str)],
+    /// Patterns the default shape leaves a copy of or not, as the build and the processor lay the
+    /// stack out: neither outcome fails the run. Another check of the harness must show that their
+    /// bytes are the right ones.
+    varying: &'static [&'static str],
 }
 
 fn secret_pattern(m: &Material, name: &str, field: Field) -> Pattern {
@@ -354,12 +358,42 @@ const HK_INTERMEDIATES: [(&str, &str); 4] = [
 const NO_CONTROL_FILE_KEY: &[(&str, &str)] = &ROOT_INTERMEDIATES;
 const NO_CONTROL_INSTANCE_KEY: &[(&str, &str)] = &INSTANCE_INTERMEDIATES;
 const NO_CONTROL_SET_MAC: &[(&str, &str)] = &HK_INTERMEDIATES;
-/// Why an intermediate of the HPKE key schedule has no control: nothing of it is left where the
-/// default shape can be read. The scan still looks for the right bytes, since the AEAD key, which
-/// has a control, is recomputed through all of them.
-const HPKE_OVERWRITTEN: &str = "wiped by hpke or overwritten later in the same call, in the default shape too; the AEAD key, computed from it, has the control";
-/// Why the forms of an X25519 private key have no control. Unlike [`HPKE_OVERWRITTEN`], no found
-/// copy confirms the pattern.
+/// The intermediates of the HPKE key schedule. Whether one is left on the stack of the default
+/// shape differs between two builds and two processors (Story 4.6). The harness's computation of
+/// them is held to the RFC 9180 vector on each run (`pattern-recomputation-hpke`).
+const HPKE_SCHEDULE: &[&str] = &[
+    "dh",
+    "eae-prk",
+    "eae-prk-hmac-ipad",
+    "eae-prk-hmac-opad",
+    "shared-secret",
+    "shared-secret-hmac-ipad",
+    "shared-secret-hmac-opad",
+    "schedule-secret",
+    "schedule-secret-hmac-ipad",
+    "schedule-secret-hmac-opad",
+    "exporter-secret",
+];
+/// Those of a wrap, which derives an ephemeral key as well.
+const HPKE_WRAP_VARYING: &[&str] = &[
+    "eph-prk",
+    "eph-prk-hmac-ipad",
+    "eph-prk-hmac-opad",
+    "eph-key",
+    "dh",
+    "eae-prk",
+    "eae-prk-hmac-ipad",
+    "eae-prk-hmac-opad",
+    "shared-secret",
+    "shared-secret-hmac-ipad",
+    "shared-secret-hmac-opad",
+    "schedule-secret",
+    "schedule-secret-hmac-ipad",
+    "schedule-secret-hmac-opad",
+    "exporter-secret",
+];
+/// Why the forms of an X25519 private key have no control. No found copy
+/// confirms the pattern.
 const SCALAR_OVERWRITTEN: &str = "wiped by the dalek crates or overwritten later in the same call, in the default shape too; no other pattern confirms this one";
 const HPKE_RAW_GHASH: (&str, &str) = (
     "aead-key-gcm-h",
@@ -371,31 +405,11 @@ const NO_CONTROL_HPKE_WRAP: &[(&str, &str)] = &[
         "hk",
         "the default shape seals its planted copy of the key in place and makes no other",
     ),
-    ("dh", HPKE_OVERWRITTEN),
-    ("eae-prk-hmac-ipad", HPKE_OVERWRITTEN),
-    ("eae-prk-hmac-opad", HPKE_OVERWRITTEN),
-    ("eph-key", HPKE_OVERWRITTEN),
-    ("eph-prk", HPKE_OVERWRITTEN),
-    ("eph-prk-hmac-ipad", HPKE_OVERWRITTEN),
-    ("eph-prk-hmac-opad", HPKE_OVERWRITTEN),
-    ("schedule-secret", HPKE_OVERWRITTEN),
-    ("shared-secret", HPKE_OVERWRITTEN),
-    ("shared-secret-hmac-ipad", HPKE_OVERWRITTEN),
-    ("shared-secret-hmac-opad", HPKE_OVERWRITTEN),
     ("eph-key-clamped", SCALAR_OVERWRITTEN),
     ("eph-key-radix-16", SCALAR_OVERWRITTEN),
 ];
 const NO_CONTROL_HPKE_OPEN: &[(&str, &str)] = &[
     HPKE_RAW_GHASH,
-    ("dh", HPKE_OVERWRITTEN),
-    ("eae-prk-hmac-ipad", HPKE_OVERWRITTEN),
-    ("eae-prk-hmac-opad", HPKE_OVERWRITTEN),
-    ("exporter-secret", HPKE_OVERWRITTEN),
-    ("schedule-secret", HPKE_OVERWRITTEN),
-    ("schedule-secret-hmac-ipad", HPKE_OVERWRITTEN),
-    ("schedule-secret-hmac-opad", HPKE_OVERWRITTEN),
-    ("shared-secret-hmac-ipad", HPKE_OVERWRITTEN),
-    ("shared-secret-hmac-opad", HPKE_OVERWRITTEN),
     ("member-key", SCALAR_OVERWRITTEN),
     ("member-key-clamped", SCALAR_OVERWRITTEN),
     ("member-key-radix-16", SCALAR_OVERWRITTEN),
@@ -417,6 +431,7 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             held: vec!["key"],
             all: vec![secret_pattern(m, "key", KEY)],
             no_control: NO_CONTROL_COPIES,
+            varying: &[],
         },
         "derive" => PathPatterns {
             held: vec!["parent", "child"],
@@ -429,21 +444,25 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 pattern("extract-inner", material::extract_inner(&parent)),
             ],
             no_control: NO_CONTROL_DERIVE,
+            varying: &[],
         },
         "wrap" => PathPatterns {
             held: vec!["kek", "dek"],
             all: wrap_patterns(m)?,
             no_control: NO_CONTROL_WRAP,
+            varying: &[],
         },
         "unwrap" => PathPatterns {
             held: vec!["kek", "dek"],
             all: wrap_patterns(m)?,
             no_control: NO_CONTROL_UNWRAP,
+            varying: &[],
         },
         "unwrap-wrong" => PathPatterns {
             held: vec!["kek"],
             all: wrap_patterns(m)?,
             no_control: NO_CONTROL_UNWRAP_WRONG,
+            varying: &[],
         },
         "key-text" => PathPatterns {
             held: vec!["key"],
@@ -453,11 +472,13 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             ]
             .concat(),
             no_control: NO_CONTROL_KEY_TEXT,
+            varying: &[],
         },
         "thread" => PathPatterns {
             held: vec![],
             all: wrap_patterns(m)?,
             no_control: NO_CONTROL_THREAD,
+            varying: &[],
         },
         "file-key" => {
             let file_key = m.file_key(path)?;
@@ -473,6 +494,7 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 ]
                 .concat(),
                 no_control: NO_CONTROL_FILE_KEY,
+                varying: &[],
             }
         }
         "instance-key" => {
@@ -489,6 +511,7 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 ]
                 .concat(),
                 no_control: NO_CONTROL_INSTANCE_KEY,
+                varying: &[],
             }
         }
         "set-mac" => {
@@ -507,27 +530,32 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 ]
                 .concat(),
                 no_control: NO_CONTROL_SET_MAC,
+                varying: &[],
             }
         }
         "hpke-wrap" => PathPatterns {
             held: vec!["hk"],
             all: m.hpke_wrap()?,
             no_control: NO_CONTROL_HPKE_WRAP,
+            varying: HPKE_WRAP_VARYING,
         },
         "hpke-open" => PathPatterns {
             held: vec!["member-key", "hk"],
             all: m.hpke_open(path)?,
             no_control: NO_CONTROL_HPKE_OPEN,
+            varying: HPKE_SCHEDULE,
         },
         "passphrase" => PathPatterns {
             held: vec!["kek"],
             all: m.argon2id()?,
             no_control: NO_CONTROL_PASSPHRASE,
+            varying: &[],
         },
         "recovery" => PathPatterns {
             held: vec!["symbols", "kek"],
             all: m.recovery()?,
             no_control: NO_CONTROL_PASSPHRASE,
+            varying: &[],
         },
         other => return Err(io::Error::other(format!("no patterns for {other}"))),
     })
@@ -555,7 +583,8 @@ fn controlled(scans: &[&Findings], planted: &[(String, usize)]) -> BTreeSet<Stri
 
 /// Review finding 2: every pattern the product shape is asserted not to leave is paired with a
 /// copy of that same pattern the default shape left on the same path, its planted input excluded,
-/// or is listed, with its reason, among the patterns without a control.
+/// or is listed, with its reason, among the patterns without a control, or among those whose copy
+/// comes and goes.
 fn control_check(
     name: &str,
     patterns: &PathPatterns,
@@ -571,7 +600,7 @@ fn control_check(
         .all
         .iter()
         .map(|p| p.name.as_str())
-        .filter(|p| !controlled.contains(*p))
+        .filter(|p| !controlled.contains(*p) && !patterns.varying.contains(p))
         .collect();
     let unlisted: Vec<&&str> = without.difference(&listed).collect();
     let stale: Vec<&&str> = listed.difference(&without).collect();
@@ -584,6 +613,17 @@ fn control_check(
             listed.intersection(&without).collect::<Vec<_>>()
         ),
     );
+    if !patterns.varying.is_empty() {
+        let absent: Vec<_> = patterns
+            .varying
+            .iter()
+            .filter(|p| !controlled.contains(**p))
+            .collect();
+        report.info(
+            &format!("{name}-varying-without-control"),
+            &format!("in this build, on this processor: {absent:?}"),
+        );
+    }
     for (pattern, reason) in patterns.no_control {
         report.info(&format!("{name}-no-control-{pattern}"), reason);
     }
@@ -599,6 +639,11 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "pattern-recomputation-blake2b",
         material::blake2b_agrees_with_argon2(m.passphrase().as_bytes())?,
         "the harness's BLAKE2b, which recomputes H0, gives through H' the first block of every lane the argon2 crate writes",
+    );
+    report.check(
+        "pattern-recomputation-hpke",
+        material::hpke_schedule_matches_the_rfc_vector()?,
+        "the harness's HPKE computation gives every secret of the RFC 9180 vector of the Core's suite, whose copies in the default shape come and go",
     );
     report.check(
         "pattern-recomputation-aes",

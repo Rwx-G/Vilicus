@@ -259,9 +259,7 @@ impl Material {
     /// forms, and every value of the HPKE key schedule.
     pub fn hpke_wrap(&self) -> io::Result<Vec<Pattern>> {
         let seed = self.get(EPHEMERAL_SEED);
-        let prk = labeled_extract(&KEM_SUITE, b"", b"dkp_prk", &seed);
-        let ephemeral = labeled_expand(&KEM_SUITE, &prk, b"sk", b"", 32);
-        let ephemeral: [u8; 32] = ephemeral.try_into().map_err(other)?;
+        let (prk, ephemeral) = derive_key_pair(&seed)?;
         let recipient = x25519_public(&self.get(MEMBER_KEY))?;
         Ok([
             vec![
@@ -342,6 +340,59 @@ fn labeled_expand(suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: u8) 
     let key = hmac::Key::new(hmac::HMAC_SHA256, prk);
     let labeled = [&[0, len][..], b"HPKE-v1", suite, label, info, &[1]].concat();
     hmac::sign(&key, &labeled).as_ref()[..usize::from(len)].to_vec()
+}
+
+/// RFC 9180 section 7.1.3, `DeriveKeyPair` for X25519: its pseudorandom key and the private key.
+fn derive_key_pair(ikm: &[u8; 32]) -> io::Result<(Vec<u8>, [u8; 32])> {
+    let prk = labeled_extract(&KEM_SUITE, b"", b"dkp_prk", ikm);
+    let private_key = labeled_expand(&KEM_SUITE, &prk, b"sk", b"", 32);
+    Ok((prk, private_key.try_into().map_err(other)?))
+}
+
+/// Whether the harness's own HPKE computation gives every secret of the RFC 9180 vector of the
+/// Core's suite. The values the patterns are made of are then the right ones whether or not a run
+/// finds a copy of them.
+pub fn hpke_schedule_matches_the_rfc_vector() -> io::Result<bool> {
+    const VECTOR: &str =
+        include_str!("../../tests/data/hpke/rfc9180-base-x25519-sha256-aes256gcm.json");
+    let field = |name: &str| -> io::Result<Vec<u8>> {
+        let digits = VECTOR
+            .split_once(&format!("\"{name}\": \""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(digits, _)| digits)
+            .ok_or_else(|| other(format!("no {name} in the vector")))?;
+        (0..digits.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).map_err(other))
+            .collect()
+    };
+    let key = |name: &str| -> io::Result<[u8; 32]> {
+        field(name)?
+            .try_into()
+            .map_err(|_| other(format!("{name} is not 32 bytes")))
+    };
+    let (_, ephemeral) = derive_key_pair(&key("ikmE")?)?;
+    let (_, recipient) = derive_key_pair(&key("ikmR")?)?;
+    let (encapsulated_key, public_key) = (key("enc")?, key("pkRm")?);
+    let dh = x25519(&ephemeral, &public_key)?;
+    let patterns = hpke_schedule(&dh, &encapsulated_key, &public_key, &field("info")?)?;
+    let mut agrees = ephemeral == key("skEm")?
+        && recipient == key("skRm")?
+        && x25519_public(&ephemeral)? == encapsulated_key
+        && x25519(&recipient, &encapsulated_key)? == dh;
+    for (name, expected) in [
+        ("shared-secret", "shared_secret"),
+        ("schedule-secret", "secret"),
+        ("aead-key", "key"),
+        ("base-nonce", "base_nonce"),
+        ("exporter-secret", "exporter_secret"),
+    ] {
+        let expected = field(expected)?;
+        agrees &= patterns
+            .iter()
+            .any(|pattern| pattern.name == name && pattern.bytes == expected);
+    }
+    Ok(agrees)
 }
 
 fn hmac_state_patterns(name: &str, key: &[u8]) -> Vec<Pattern> {

@@ -5,9 +5,11 @@
 //! two shapes are the last functions.
 
 use std::fs::{self, File};
+use std::future::{Pending, pending};
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
@@ -233,6 +235,12 @@ fn planted_secret(file: &File) -> Result<String> {
     Ok(text)
 }
 
+/// The timer of an admission nothing competes with. `testing::sleep` would run a thread that ends
+/// during a scan, and the mappings freed with it could no longer be read.
+fn no_timer(_wait: Duration) -> Pending<()> {
+    pending()
+}
+
 /// The restore path. The default shape keeps the texts, the Argon2id blocks, the stretched secret and
 /// the key pair in heap memory until the drop, and opens the seal with no guard.
 pub fn restore_path_subject(file: &File, material_path: &Path, core: bool) -> Result<()> {
@@ -246,14 +254,14 @@ pub fn restore_path_subject(file: &File, material_path: &Path, core: bool) -> Re
             .asked_groups()
             .map(|group| text.split('-').nth(group - 1).unwrap_or(""));
         let confirmed = shown.confirm(typed).map_err(|refused| refused.error)?;
-        let permit = testing::block_on(admit_derivation(&cost, testing::sleep))?;
+        let permit = testing::block_on(admit_derivation(&cost, no_timer))?;
         let public_key = measured("backup-public-key", || {
             derive_new_backup_public_key(permit, &cost, &confirmed)
         })?;
         drop(confirmed);
         let secret = BackupSecret::read(&text)?;
         let cost = public_key.derivation_cost();
-        let permit = testing::block_on(cost.admit_derivation(testing::sleep))?;
+        let permit = testing::block_on(cost.admit_derivation(no_timer))?;
         let private_key = measured("backup-private-key", || {
             derive_backup_private_key(permit, &cost, &secret)
         })?;

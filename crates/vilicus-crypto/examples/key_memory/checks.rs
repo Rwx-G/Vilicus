@@ -359,10 +359,12 @@ const HK_INTERMEDIATES: [(&str, &str); 4] = [
 const NO_CONTROL_FILE_KEY: &[(&str, &str)] = &ROOT_INTERMEDIATES;
 const NO_CONTROL_INSTANCE_KEY: &[(&str, &str)] = &INSTANCE_INTERMEDIATES;
 const NO_CONTROL_SET_MAC: &[(&str, &str)] = &HK_INTERMEDIATES;
-/// The intermediates of the HPKE key schedule. Whether one is left on the stack of the default
-/// shape differs between two builds and two processors (Story 4.6). The harness's computation of
-/// them is held to the RFC 9180 vector on each run (`pattern-recomputation-hpke`).
-const HPKE_SCHEDULE: &[&str] = &[
+/// What an open computes and may leave on the stack of the default shape: whether it does differs
+/// between two builds and two processors (Story 4.6). The harness's computation of the key schedule
+/// is held to the RFC 9180 vector on each run (`pattern-recomputation-hpke`), and that of the
+/// POLYVAL form to the copies the wrap and unwrap paths must find on each run.
+const HPKE_OPEN_VARYING: &[&str] = &[
+    "aead-key-gcm-h-polyval",
     "dh",
     "eae-prk",
     "eae-prk-hmac-ipad",
@@ -375,7 +377,7 @@ const HPKE_SCHEDULE: &[&str] = &[
     "schedule-secret-hmac-opad",
     "exporter-secret",
 ];
-/// Those of a wrap, which derives an ephemeral key as well.
+/// The key schedule of a wrap, which derives an ephemeral key as well.
 const HPKE_WRAP_VARYING: &[&str] = &[
     "eph-prk",
     "eph-prk-hmac-ipad",
@@ -398,7 +400,7 @@ const HPKE_WRAP_VARYING: &[&str] = &[
 const SCALAR_OVERWRITTEN: &str = "wiped by the dalek crates or overwritten later in the same call, in the default shape too; no other pattern confirms this one";
 const HPKE_RAW_GHASH: (&str, &str) = (
     "aead-key-gcm-h",
-    "ghash keeps the GHASH key only in its POLYVAL form, which has its own control",
+    "ghash keeps the GHASH key only in its POLYVAL form, a pattern of its own",
 );
 const NO_CONTROL_HPKE_WRAP: &[(&str, &str)] = &[
     HPKE_RAW_GHASH,
@@ -567,7 +569,7 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             held: vec!["member-key", "hk"],
             all: m.hpke_open(path)?,
             no_control: NO_CONTROL_HPKE_OPEN,
-            varying: HPKE_SCHEDULE,
+            varying: HPKE_OPEN_VARYING,
         },
         "passphrase" => PathPatterns {
             held: vec!["kek"],
@@ -591,7 +593,7 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             held: vec!["symbols", "backup-key-clamped", "instance"],
             all: backup::restore_patterns(m, path)?,
             no_control: NO_CONTROL_BACKUP_RESTORE,
-            varying: HPKE_SCHEDULE,
+            varying: HPKE_OPEN_VARYING,
         },
         other => return Err(io::Error::other(format!("no patterns for {other}"))),
     })

@@ -60,13 +60,21 @@ fn bytes_of(key: &impl HoldsKey) -> [u8; KEY_LEN] {
 /// One seal of each kind of item, of one backup.
 fn seals(to: &BackupPublicKey, run: BackupRun) -> [BackupSeal; 4] {
     let instance = instance(0x49);
-    let mut sealer = instance.backup_sealer(to, run).expect("sealer");
+    let (instance_key, mut sealer) = instance.seal_for_backup(to, run).expect("seal");
     [
-        sealer.instance_key().expect("seal"),
+        instance_key,
         audit(0x41).seal_for_backup(to, run).expect("seal"),
         sealer.passphrase_wrapper(WRAPPER).expect("seal"),
         sealer.file_name(NAME).expect("seal"),
     ]
+}
+
+/// The seal of the instance key of `fill` and the sealer it comes with, under the id and seed every
+/// other seal of a repeating generator has.
+fn repeating(to: &BackupPublicKey, run: BackupRun, fill: u8) -> (BackupSeal, BackupSealer) {
+    instance(fill)
+        .seal_for_backup_with(to, run, id(), &mut FixedSeed::new([5; 32]))
+        .expect("seal")
 }
 
 /// Opens `seal` as `item`, for its content or its refusal.
@@ -203,6 +211,16 @@ fn a_seal_of_another_cost_is_refused() {
     }
 }
 
+/// Opened data is in a buffer that is wiped when it is dropped.
+#[test]
+fn opened_data_is_wiped_on_drop() {
+    fn is_wiped(_: &impl zeroize::ZeroizeOnDrop) {}
+    let private_key = private_key_of(1);
+    let [.., name] = seals(&private_key.planted_public_key(), RUN);
+    let UnconfirmedBackupData(buffer) = private_key.open_file_name(&name, RUN, 0).expect("open");
+    is_wiped(&buffer);
+}
+
 /// AC5: another private key opens nothing, and the slot a refused key was opened into is wiped.
 #[test]
 fn another_private_key_opens_nothing() {
@@ -302,9 +320,9 @@ fn a_malformed_seal_is_refused() {
 fn a_key_of_another_length_is_refused() {
     let private_key = private_key_of(1);
     let instance = instance(0x49);
-    let sealer = instance
-        .backup_sealer(&private_key.planted_public_key(), RUN)
-        .expect("sealer");
+    let (_, sealer) = instance
+        .seal_for_backup(&private_key.planted_public_key(), RUN)
+        .expect("seal");
     let item = BackupItem::InstanceKey { version: 3 };
     let short = sealer
         .data_with(item, &[7; KEY_LEN - 1], id(), &mut OsGenerator::new())
@@ -328,12 +346,11 @@ fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
 fn a_repeated_generator_in_another_backup_repeats_the_encapsulated_key_only() {
     let to = private_key_of(1).planted_public_key();
     let made = [RUN, later()].map(|run| {
-        let instance = instance(0x49);
-        let sealer = instance.backup_sealer(&to, run).expect("sealer");
+        let (instance_key, sealer) = repeating(&to, run, 0x49);
         let item = BackupItem::FileName { number: 0 };
         let seed = || FixedSeed::new([5; 32]);
         [
-            sealer.instance_key_with(id(), &mut seed()).expect("seal"),
+            instance_key,
             sealer
                 .data_with(item, NAME, id(), &mut seed())
                 .expect("seal"),
@@ -358,20 +375,13 @@ fn a_repeated_generator_and_header_never_seal_two_contents_under_one_key() {
     let mut other_name = NAME.to_vec();
     other_name[0] ^= 1;
     let file_name = |content: &[u8]| {
-        instance(0x49)
-            .backup_sealer(&to, RUN)
-            .and_then(|sealer| {
-                let item = BackupItem::FileName { number: 0 };
-                sealer.data_with(item, content, id(), &mut FixedSeed::new([5; 32]))
-            })
+        let item = BackupItem::FileName { number: 0 };
+        let (_, sealer) = repeating(&to, RUN, 0x49);
+        sealer
+            .data_with(item, content, id(), &mut FixedSeed::new([5; 32]))
             .expect("seal")
     };
-    let instance_key = |fill| {
-        instance(fill)
-            .backup_sealer(&to, RUN)
-            .and_then(|sealer| sealer.instance_key_with(id(), &mut FixedSeed::new([5; 32])))
-            .expect("seal")
-    };
+    let instance_key = |fill| repeating(&to, RUN, fill).0;
     let audit_key = |fill| {
         audit(fill)
             .seal_for_backup_with(&to, RUN, id(), &mut FixedSeed::new([5; 32]))
@@ -406,8 +416,7 @@ fn a_repeated_generator_and_header_never_seal_two_contents_under_one_key() {
 fn a_commitment_depends_on_the_key_and_the_backup() {
     let to = private_key_of(1).planted_public_key();
     let commitment = |fill, run| {
-        let instance = instance(fill);
-        let sealer = instance.backup_sealer(&to, run).expect("sealer");
+        let (_, sealer) = instance(fill).seal_for_backup(&to, run).expect("seal");
         let item = BackupItem::FileName { number: 0 };
         sealer
             .data_with(item, NAME, id(), &mut OsGenerator::new())
@@ -427,9 +436,8 @@ fn a_commitment_depends_on_the_key_and_the_backup() {
 fn a_forged_seal_opens_as_an_unconfirmed_key() {
     let private_key = private_key_of(1);
     let forger = instance(0x66);
-    let forged = forger
-        .backup_sealer(&private_key.planted_public_key(), RUN)
-        .and_then(|sealer| sealer.instance_key())
+    let (forged, _) = forger
+        .seal_for_backup(&private_key.planted_public_key(), RUN)
         .expect("seal");
     assert!(private_key.open_instance_key(&forged, RUN).is_ok());
 }
@@ -439,7 +447,7 @@ fn a_forged_seal_opens_as_an_unconfirmed_key() {
 fn a_sealer_numbers_its_items() {
     let to = private_key_of(1).planted_public_key();
     let instance = instance(0x49);
-    let mut sealer = instance.backup_sealer(&to, RUN).expect("sealer");
+    let (_, mut sealer) = instance.seal_for_backup(&to, RUN).expect("seal");
     let too_long = vec![0; usize::from(u16::MAX) + 1];
     let refused = Some(CryptoError::ContextPartTooLong {
         len: too_long.len(),
@@ -470,9 +478,10 @@ fn a_creation_time_before_the_epoch_is_refused() {
         ..RUN
     };
     let instance = instance(0x49);
-    let mut sealer = instance.backup_sealer(&to, run).expect("sealer");
+    // No sealer comes from the product's entry point for such a run; this one is given its id.
+    let (_, mut sealer) = repeating(&to, run, 0x49);
     for refused in [
-        sealer.instance_key(),
+        instance.seal_for_backup(&to, run).map(|(seal, _)| seal),
         sealer.file_name(NAME),
         sealer.passphrase_wrapper(WRAPPER),
         audit(0x41).seal_for_backup(&to, run),
@@ -498,12 +507,14 @@ fn the_seals_match_the_known_answer() {
         ..RUN
     };
     let instance = instance(0x49);
-    let sealer = instance.backup_sealer(&to, run).expect("sealer");
     let seed = || FixedSeed::new([0x22; 32]);
+    let (instance_key, sealer) = instance
+        .seal_for_backup_with(&to, run, id(), &mut seed())
+        .expect("seal");
     let wrapper = BackupItem::PassphraseWrapper { number: 0 };
     let name = BackupItem::FileName { number: 7 };
     let made = [
-        sealer.instance_key_with(id(), &mut seed()),
+        Ok(instance_key),
         audit(0x41).seal_for_backup_with(&to, run, id(), &mut seed()),
         sealer.data_with(wrapper, WRAPPER, id(), &mut seed()),
         sealer.data_with(name, NAME, id(), &mut seed()),

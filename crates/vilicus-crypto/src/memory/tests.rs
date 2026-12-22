@@ -467,10 +467,9 @@ fn every_key_operation_is_within_the_scrub() {
     let instance_key = InstanceKey::from_key(SymmetricKey::generate().expect("generate"), 1);
     let public_key = backup_key.planted_public_key();
     canary::take_deepest();
-    let mut sealer = instance_key
-        .backup_sealer(&public_key, run)
-        .expect("sealer");
-    let sealed_key = sealer.instance_key().expect("seal");
+    let (sealed_key, mut sealer) = instance_key
+        .seal_for_backup(&public_key, run)
+        .expect("seal");
     let backup_seal_key = canary::take_deepest();
     let sealed_name = sealer.file_name(b"household/tasks.db").expect("seal");
     let backup_seal_data = canary::take_deepest();

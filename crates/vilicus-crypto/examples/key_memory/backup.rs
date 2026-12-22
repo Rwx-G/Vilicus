@@ -122,10 +122,10 @@ pub fn write_files(m: &Material, path: &Path) -> io::Result<()> {
     fs::write(public_key_path(path), to.to_bytes())?;
     let file = File::open(path)?;
     let instance = testing::instance_key_from_file(&file, INSTANCE.0, INSTANCE_VERSION)?;
-    let sealer = instance.backup_sealer(&to, run()).map_err(other)?;
     let id = material::wrap_identity().1;
-    let seal =
-        testing::seal_instance_key_with(&sealer, id, &file, EPHEMERAL_SEED.0).map_err(other)?;
+    let (seal, _) =
+        testing::seal_instance_key_with(&instance, &to, run(), id, &file, EPHEMERAL_SEED.0)
+            .map_err(other)?;
     fs::write(seal_path(path), seal.to_bytes())
 }
 
@@ -209,13 +209,12 @@ pub fn seal_path_subject(file: &File, material_path: &Path, core: bool) -> Resul
     if core {
         let to = BackupPublicKey::from_bytes(&fs::read(public_key_path(material_path))?)?;
         let instance = testing::instance_key_from_file(file, INSTANCE.0, INSTANCE_VERSION)?;
-        let sealer = measured("backup-sealer", || instance.backup_sealer(&to, run()))?;
         let id = material::wrap_identity().1;
-        let seal = measured("backup-seal", || {
-            testing::seal_instance_key_with(&sealer, id, file, EPHEMERAL_SEED.0)
+        let sealed = measured("backup-seal", || {
+            testing::seal_instance_key_with(&instance, &to, run(), id, file, EPHEMERAL_SEED.0)
         })?;
         pause("LIVE");
-        drop((sealer, seal));
+        drop(sealed);
         drop(instance);
     } else {
         seal_asis(file, material_path)?;

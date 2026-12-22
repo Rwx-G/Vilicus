@@ -16,9 +16,11 @@
 //! A virtual machine restored twice from one snapshot may draw the same ephemeral seed twice (review
 //! of `hpke`, F8 and U3b). HPKE then derives the same shared secret for one recipient, and only the
 //! `info` separates the two AEAD keys and nonces. The seal's id is drawn from the same generator, and
-//! the sequence number is part of the snapshot, so both repeat with it. What does not come from the
-//! generator is the creation time and the **commitment**: HMAC-SHA-256, under a key derived from the
-//! instance key or the audit key, of the label [`BACKUP_COMMITMENT`], the header and the content.
+//! the sequence number is part of the snapshot, so both repeat with it. The creation time usually
+//! differs, but a machine resumed with its memory may start from the snapshot's clock, so it may
+//! repeat as well. What separates two contents in every case is the **commitment**: HMAC-SHA-256,
+//! under a key derived from the instance key or the audit key, of the label [`BACKUP_COMMITMENT`],
+//! the header and the content.
 //!
 //! | The generator repeats, and | What repeats | What it shows |
 //! |---|---|---|
@@ -28,7 +30,8 @@
 //!
 //! In the first two cases the `info` differs, so the AEAD key and nonce do; in the last one the same
 //! plaintext is sealed twice to the same bytes. One AEAD key and nonce would seal two plaintexts only
-//! if two commitments were equal, a collision of HMAC-SHA-256.
+//! if two commitments were equal: a collision of HMAC-SHA-256, under one key for two wrappers or two
+//! names, across two keys for two instance keys or two audit keys.
 //!
 //! A commitment stands in clear beside the seal, since the reader needs it to rebuild the `info`. A
 //! plain hash would let anyone test a guess of a file name against it. This one takes a key that the
@@ -48,11 +51,16 @@
 //! [`UnconfirmedAuditKey`], which do nothing until the restore (Story 12.4) confirms them against the
 //! manifest and what the remote sink holds (U10), and the rest as [`UnconfirmedBackupData`].
 //!
+//! A seal speaks for itself only. An item left out, the last ones cut off, or one present twice does
+//! not show in the others: that is for the manifest to state and for the restore to check. The backup
+//! and the item number an opening asks for come from there too, since taken from the seal they would
+//! be compared with themselves.
+//!
 //! A ciphertext is as long as its content, so a sealed file name shows its length: who gives the
 //! names pads them if that matters.
 
 use vilicus_types::{Id, UtcMillis};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::aws_lc::{self, HMAC_SHA256_LEN};
 use crate::backup_key::{
@@ -84,8 +92,8 @@ pub(crate) const BACKUP_COMMITMENT: Label = crate::label!("vilicus/v1/backup/com
 const HEADER_LEN: usize = 4 * 2 + COST_LEN + 2 + 8 + 8 + 8 + 16 + 2;
 
 /// The backup a seal belongs to: its monotonic sequence number, and when it was started. The Core
-/// chooses both, and the manifest states them. After a restored snapshot two backups may have one
-/// sequence number; the creation time then tells them apart.
+/// chooses both, and a reader takes them from the manifest, never from the seal it opens. After a
+/// restored snapshot two backups may have one sequence number, and even one creation time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BackupRun {
     /// The backup sequence number.
@@ -403,9 +411,11 @@ fn new_id(run: BackupRun) -> Result<Id, CryptoError> {
     Id::new_v7(run.created_at, random).map_err(|_| CryptoError::CreationTime)
 }
 
-/// Seals what the Core puts in one backup: the instance key, then as many passphrase wrappers and
-/// file names as the backup has, each numbered in the order it is given. One sealer makes all the
-/// Core's seals of a backup, so no two of them have one item.
+/// Seals the rest of what the Core puts in one backup, once [`InstanceKey::seal_for_backup`] sealed
+/// the instance key: as many passphrase wrappers and file names as the backup has, each numbered in
+/// the order it is given. No two seals of one sealer have one item. A second sealer of the same
+/// backup would number from 0 again, so the caller makes one per backup, and a retry sends the same
+/// seals or is another backup.
 ///
 /// ```no_run
 /// use vilicus_crypto::{BackupPublicKey, BackupRun, CryptoError, InstanceKey};
@@ -416,16 +426,15 @@ fn new_id(run: BackupRun) -> Result<Id, CryptoError> {
 ///     run: BackupRun,
 ///     wrapper: &[u8],
 /// ) -> Result<Vec<Vec<u8>>, CryptoError> {
-///     let mut sealer = instance.backup_sealer(to, run)?;
+///     let (instance_key, mut sealer) = instance.seal_for_backup(to, run)?;
 ///     Ok(vec![
-///         sealer.instance_key()?.to_bytes(),
+///         instance_key.to_bytes(),
 ///         sealer.passphrase_wrapper(wrapper)?.to_bytes(),
 ///         sealer.file_name("household/tasks.db".as_bytes())?.to_bytes(),
 ///     ])
 /// }
 /// ```
-pub struct BackupSealer<'a> {
-    instance: &'a InstanceKey,
+pub struct BackupSealer {
     commitment_key: BackupCommitmentKey,
     to: BackupPublicKey,
     run: BackupRun,
@@ -434,29 +443,42 @@ pub struct BackupSealer<'a> {
 }
 
 impl InstanceKey {
-    /// What seals the Core's items of the backup `run` to `to`.
-    pub fn backup_sealer(
+    /// Seals the instance key, with its version, for the backup `run` to `to`, and returns with it
+    /// what seals the Core's other items of that backup.
+    pub fn seal_for_backup(
         &self,
         to: &BackupPublicKey,
         run: BackupRun,
-    ) -> Result<BackupSealer<'_>, CryptoError> {
-        Ok(BackupSealer {
-            instance: self,
-            commitment_key: self.backup_commitment_key()?,
+    ) -> Result<(BackupSeal, BackupSealer), CryptoError> {
+        self.seal_for_backup_with(to, run, new_id(run)?, &mut OsGenerator::new())
+    }
+
+    /// [`seal_for_backup`](Self::seal_for_backup) with a given id and generator.
+    pub(crate) fn seal_for_backup_with<R: CryptoRng>(
+        &self,
+        to: &BackupPublicKey,
+        run: BackupRun,
+        id: Id,
+        generator: &mut R,
+    ) -> Result<(BackupSeal, BackupSealer), CryptoError> {
+        let commitment_key = self.backup_commitment_key()?;
+        let item = BackupItem::InstanceKey {
+            version: self.version(),
+        };
+        let key = self.symmetric(token());
+        let seal = Target { to, run, id }.seal_key(item, key, &commitment_key, generator)?;
+        let sealer = BackupSealer {
+            commitment_key,
             to: *to,
             run,
             passphrase_wrappers: 0,
             file_names: 0,
-        })
+        };
+        Ok((seal, sealer))
     }
 }
 
-impl BackupSealer<'_> {
-    /// Seals the instance key, with its version.
-    pub fn instance_key(&self) -> Result<BackupSeal, CryptoError> {
-        self.instance_key_with(new_id(self.run)?, &mut OsGenerator::new())
-    }
-
+impl BackupSealer {
     /// Seals the next passphrase wrapper, `wrapper` as the backup's reader expects it, at most
     /// `u16::MAX` bytes.
     pub fn passphrase_wrapper(&mut self, wrapper: &[u8]) -> Result<BackupSeal, CryptoError> {
@@ -478,20 +500,6 @@ impl BackupSealer<'_> {
         Ok(seal)
     }
 
-    /// [`instance_key`](Self::instance_key) with a given id and generator.
-    pub(crate) fn instance_key_with<R: CryptoRng>(
-        &self,
-        id: Id,
-        generator: &mut R,
-    ) -> Result<BackupSeal, CryptoError> {
-        let item = BackupItem::InstanceKey {
-            version: self.instance.version(),
-        };
-        let key = self.instance.symmetric(token());
-        self.target(id)
-            .seal_key(item, key, &self.commitment_key, generator)
-    }
-
     /// The seal of `content` as `item`, a passphrase wrapper or a file name, with a given id and
     /// generator.
     pub(crate) fn data_with<R: CryptoRng>(
@@ -501,16 +509,12 @@ impl BackupSealer<'_> {
         id: Id,
         generator: &mut R,
     ) -> Result<BackupSeal, CryptoError> {
-        self.target(id)
-            .seal_data(item, content, &self.commitment_key, generator)
-    }
-
-    fn target(&self, id: Id) -> Target<'_> {
-        Target {
+        let target = Target {
             to: &self.to,
             run: self.run,
             id,
-        }
+        };
+        target.seal_data(item, content, &self.commitment_key, generator)
     }
 }
 
@@ -612,11 +616,8 @@ impl BackupPrivateKey {
         if seal.item != item {
             return Err(CryptoError::Open);
         }
-        let mut in_out = seal.ciphertext.clone();
-        if let Err(error) = self.open(seal, run, &mut in_out) {
-            in_out.zeroize();
-            return Err(error);
-        }
+        let mut in_out = Zeroizing::new(seal.ciphertext.clone());
+        self.open(seal, run, &mut in_out)?;
         Ok(UnconfirmedBackupData(in_out))
     }
 
@@ -649,7 +650,14 @@ impl BackupPrivateKey {
 
 /// An instance key opened from a backup and not confirmed yet: whoever has the backup public key can
 /// have sealed it. It gives its version and nothing else until the restore confirms it (Story 12.4).
-/// Its slot is wiped when it is dropped.
+/// Its slot is wiped when it is dropped. The first block compiles and the second, which differs by the
+/// type of the key alone, does not.
+///
+/// ```
+/// fn derive(key: &vilicus_crypto::InstanceKey) {
+///     let _ = key.core_metadata_key();
+/// }
+/// ```
 ///
 /// ```compile_fail,E0599
 /// fn derive(key: &vilicus_crypto::UnconfirmedInstanceKey) {
@@ -683,6 +691,12 @@ impl UnconfirmedInstanceKey {
 
 /// An audit key opened from a backup and not confirmed yet, as [`UnconfirmedInstanceKey`] is.
 ///
+/// ```
+/// fn derive(key: &vilicus_crypto::AuditKey) {
+///     let _ = key.database_key();
+/// }
+/// ```
+///
 /// ```compile_fail,E0599
 /// fn derive(key: &vilicus_crypto::UnconfirmedAuditKey) {
 ///     let _ = key.database_key();
@@ -708,9 +722,36 @@ impl UnconfirmedAuditKey {
 }
 
 /// A passphrase wrapper or a file name opened from a backup: like the keys, anyone who has the backup
-/// public key can have sealed it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnconfirmedBackupData(Vec<u8>);
+/// public key can have sealed it. It is not a key, so it is in ordinary memory, wiped when it is
+/// dropped, but outside the host neither may show (D106): it is not `Clone` or `Debug`. In each pair
+/// the first block compiles and the second, which differs by the type alone, does not.
+///
+/// ```
+/// fn log(data: &vilicus_crypto::BackupSeal) {
+///     println!("{data:?}");
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn log(data: &vilicus_crypto::UnconfirmedBackupData) {
+///     println!("{data:?}");
+/// }
+/// ```
+///
+/// ```
+/// fn is_clone(_: &impl Clone) {}
+/// fn copy(data: &vilicus_crypto::BackupSeal) {
+///     is_clone(data);
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn is_clone(_: &impl Clone) {}
+/// fn copy(data: &vilicus_crypto::UnconfirmedBackupData) {
+///     is_clone(data);
+/// }
+/// ```
+pub struct UnconfirmedBackupData(Zeroizing<Vec<u8>>);
 
 impl UnconfirmedBackupData {
     /// The content, to be read as untrusted input until the manifest is verified.

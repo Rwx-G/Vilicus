@@ -53,21 +53,23 @@ pub fn planted_backup_public_key(private_key: &BackupPrivateKey) -> BackupPublic
     private_key.planted_public_key()
 }
 
-/// The seal of the instance key by `sealer`, with the id `id` and the ephemeral seed in `file` at
-/// `offset`.
+/// The seal of the instance key `instance`, with the id `id` and the ephemeral seed in `file` at
+/// `offset`, and the sealer of the backup's other items.
 pub fn seal_instance_key_with(
-    sealer: &BackupSealer<'_>,
+    instance: &InstanceKey,
+    to: &BackupPublicKey,
+    run: BackupRun,
     id: Id,
     file: &File,
     offset: u64,
-) -> Result<BackupSeal, CryptoError> {
-    sealer.instance_key_with(id, &mut SeedInFile { file, offset })
+) -> Result<(BackupSeal, BackupSealer), CryptoError> {
+    instance.seal_for_backup_with(to, run, id, &mut SeedInFile { file, offset })
 }
 
 /// The seal of `content` as `item` by `sealer`, with a given id and seed as
 /// [`seal_instance_key_with`] takes them.
 pub fn seal_data_with(
-    sealer: &BackupSealer<'_>,
+    sealer: &BackupSealer,
     item: BackupItem,
     content: &[u8],
     id: Id,

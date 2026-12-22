@@ -165,12 +165,12 @@ impl Sealed {
                 _ => 1,
             };
             let instance = testing::instance_key_from_file(&file, 0, version).expect("instance");
-            let sealer = instance.backup_sealer(&to, run).expect("sealer");
-            if let BackupItem::InstanceKey { .. } = self.item {
-                testing::seal_instance_key_with(&sealer, id, &file, 64)
-            } else {
-                testing::seal_data_with(&sealer, self.item, &self.content, id, &file, 64)
-            }
+            testing::seal_instance_key_with(&instance, &to, run, id, &file, 64).and_then(
+                |(seal, sealer)| match self.item {
+                    BackupItem::InstanceKey { .. } => Ok(seal),
+                    item => testing::seal_data_with(&sealer, item, &self.content, id, &file, 64),
+                },
+            )
         }
         .expect("the Core's seal");
         let stored = BackupSeal::from_bytes(stored).expect("the stored form");

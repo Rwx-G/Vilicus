@@ -41,6 +41,12 @@ libc.workspace = true
 # workspace pins (owner approval, usage rule U1 of doc/qa/argon2-review.md). No crate names
 # `blake2`, which it brings.
 argon2.workspace = true
+# HPKE of the household key wraps (Story 4.6, D61, D120), at the version and features the workspace
+# pins (owner approval, doc/qa/hpke-review-0.15.3.md).
+hpke.workspace = true
+# Usage rule U1 of that review: named only to switch on the `zeroize` features of AES-GCM in hpke's
+# tree. No code of this crate uses it (`the_feature_only_crates_are_never_named` holds it to that).
+aes-gcm.workspace = true
 
 # The key memory regression harness of Story 4.2 (AC2, AC9, AC10), run by ci/key_memory.py in
 # containers given the capabilities and limits each check needs; never a test of `cargo test`,

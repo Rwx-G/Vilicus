@@ -894,6 +894,8 @@ def run_checks(
     ]
 
 
+# How a lockfile names a package that comes from crates.io.
+CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
 
@@ -948,11 +950,82 @@ def _stale_oracle_packages(where: str, oracle_lock: Path, workspace_lock: Path) 
     return violations
 
 
+def _dependency_versions(package: dict, by_name: dict[str, list[dict]]) -> dict[str, set[str]]:
+    """The versions a lockfile's package depends on, by name. An entry gives the version only when
+    the lockfile holds several of that name."""
+    versions: dict[str, set[str]] = {}
+    for entry in package.get("dependencies", []):
+        name, *version = entry.split()
+        versions.setdefault(name, set()).add(version[0] if version else by_name[name][0]["version"])
+    return versions
+
+
+def _unvendored_oracle_packages(where: str, oracle_lock: Path, workspace_lock: Path) -> list[str]:
+    """What an oracle with an `unvendored` reason still owes, in place of `_stale_oracle_packages`:
+    every package that is not a path crate comes from crates.io with a checksum; one that both
+    lockfiles hold has one checksum; and from the workspace crates down, a dependency both
+    lockfiles give a package is at the same version, so the oracle tests the source the
+    workspace builds. Lockfiles say nothing of features, which the oracle's other dependencies may
+    switch on in those crates: oracles/hpke/run.sh compares them, and runs without those
+    dependencies too. A dependency only one lockfile gives is a feature the other does not enable."""
+    oracle, workspace = _locked_packages(oracle_lock), _locked_packages(workspace_lock)
+    violations = []
+    checksums = {(package["name"], package["version"]): package.get("checksum") for package in workspace}
+    for package in oracle:
+        key = (package["name"], package["version"])
+        source = package.get("source")
+        if source is not None and (source != CRATES_IO_SOURCE or not package.get("checksum")):
+            violations.append(f"oracle: {where} locks {key[0]} {key[1]} from {source}, not from crates.io with a checksum")
+        elif source is not None and checksums.get(key, package["checksum"]) != package["checksum"]:
+            violations.append(f"oracle: {where} locks {key[0]} {key[1]} with another checksum than the workspace's")
+
+    by_name: list[dict[str, list[dict]]] = [{}, {}]
+    for index, lock in enumerate((oracle, workspace)):
+        for package in lock:
+            by_name[index].setdefault(package["name"], []).append(package)
+    find = [
+        {(package["name"], package["version"]): package for package in lock} for lock in (oracle, workspace)
+    ]
+    queue = deque((package["name"], package["version"]) for package in oracle if "source" not in package)
+    seen: set[tuple[str, str]] = set()
+    while queue:
+        key = queue.popleft()
+        if key in seen or any(key not in packages for packages in find):
+            continue
+        seen.add(key)
+        here, there = (_dependency_versions(find[index][key], by_name[index]) for index in range(2))
+        for name in sorted(here.keys() & there.keys()):
+            if here[name] != there[name]:
+                violations.append(
+                    f"oracle: {where} locks {name} {', '.join(sorted(here[name]))} below {key[0]} {key[1]}, where the "
+                    f"workspace's Cargo.lock has {', '.join(sorted(there[name]))}"
+                )
+            queue.extend((name, version) for version in here[name] & there[name])
+    return violations
+
+
+def _independent_packages(where: str, table: dict, manifest: dict, workspace_lock: Path) -> list[str]:
+    """Each package an oracle's `independent` list names is one it depends on, and the workspace's
+    lockfile holds none of them: no workspace artefact reaches the implementation it is tested
+    against (Story 4.6, AC3)."""
+    declared = {name for name, _ in _manifest_dependencies(manifest)}
+    locked = {package["name"] for package in _locked_packages(workspace_lock)}
+    violations = []
+    for name in table.get("independent", []):
+        if name not in declared:
+            violations.append(f"oracle: {where} names {name} as independent and does not depend on it")
+        if name in locked:
+            violations.append(f"oracle: the workspace's Cargo.lock holds {name}, the independent implementation of {where}")
+    return violations
+
+
 def check_oracles(config: dict, metadata: dict) -> list[str]:
     """Cross-test oracles outside the workspace ([oracle.*] of ci/crate_graph.toml; D153, Story
     4.4): each is its own workspace with its own lockfile, which locks only what the workspace's
-    lockfile does, at the same version and checksum; no workspace crate is it or depends on
-    it, it redirects no dependency, and its path dependencies are workspace crates of the nodes it lists, none of which is or
+    lockfile does, at the same version and checksum, unless its table says why not
+    (`unvendored`, Story 4.6); no workspace crate is it, depends on it or reaches its
+    `independent` packages, it redirects no dependency, and its path dependencies are workspace
+    crates of the nodes it lists, none of which is or
     reaches a shipped crate."""
     violations: list[str] = []
     workspace_root = Path(metadata["workspace_root"])
@@ -984,7 +1057,12 @@ def check_oracles(config: dict, metadata: dict) -> list[str]:
         if not (directory / "Cargo.lock").is_file():
             violations.append(f"oracle: {where} has no Cargo.lock of its own")
         else:
-            violations.extend(_stale_oracle_packages(where, directory / "Cargo.lock", workspace_root / "Cargo.lock"))
+            unvendored = table.get("unvendored")
+            if unvendored is not None and not str(unvendored).strip():
+                violations.append(f"oracle: {where} gives no reason for `unvendored`")
+            check_lockfile = _stale_oracle_packages if unvendored is None else _unvendored_oracle_packages
+            violations.extend(check_lockfile(where, directory / "Cargo.lock", workspace_root / "Cargo.lock"))
+        violations.extend(_independent_packages(where, table, manifest, workspace_root / "Cargo.lock"))
         for package in metadata["packages"]:
             if package["id"] not in metadata["workspace_members"]:
                 continue

@@ -20,3 +20,5 @@ crates/vilicus-storage/sqlcipher/** -text
 crates/vilicus-storage/sqlcipher/*.sh text eol=lf
 # Third-party C kept out of GitHub's language statistics; Linguist already skips vendor/ by name
 crates/vilicus-storage/sqlcipher/sqlite3.c linguist-vendored
+# The RFC 9180 vectors of the HPKE profile (Story 4.6), checked against their SHA256SUMS
+crates/vilicus-crypto/tests/data/** -text

@@ -7,12 +7,13 @@ use std::io;
 use std::path::Path;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
+use aws_lc_rs::agreement::{self, UnparsedPublicKey, X25519};
 use aws_lc_rs::cipher::{AES_256, EncryptingKey, UnboundCipherKey};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
     Argon2idParams, InstanceKey, Label, PartitionRoot, SymmetricKey, label, testing,
 };
-use vilicus_types::{Id, ModuleName};
+use vilicus_types::{Id, ModuleName, UtcMillis};
 
 /// A secret of the material file: its byte offset; every secret is 32 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +41,11 @@ pub const PASSPHRASE: Field = Field(256);
 /// A member's recovery secret: 32 random bytes, from which [`recovery_text`] makes its printed form
 /// (Story 4.5).
 pub const RECOVERY: Field = Field(288);
-const FILE_LEN: usize = 320;
+/// A member's X25519 private key, which opens a wrap of [`HOUSEHOLD`] (Story 4.6).
+pub const MEMBER_KEY: Field = Field(320);
+/// The 32 bytes the wrap path's seal draws its ephemeral key from (Story 4.6).
+pub const EPHEMERAL_SEED: Field = Field(352);
+const FILE_LEN: usize = 384;
 const SECRET_LEN: usize = 32;
 
 /// The label and context of the derivation the subject runs.
@@ -56,6 +61,9 @@ pub const HOUSEHOLD_VERSION: u32 = 1;
 /// The counter and the records of the set the set MAC path seals.
 pub const SET_COUNTER: u64 = 7;
 pub const SET_RECORDS: [&[u8]; 2] = [b"a wrapper record", b"a public key record"];
+
+/// The permanent MAC the wrap is made next to; any 32 bytes serve, and they are not secret.
+pub const PERMANENT_MAC: [u8; 32] = [0x6d; 32];
 
 /// The Argon2id cost of the passphrase path: below the floor, so that its working memory, locked,
 /// fits the main group's `RLIMIT_MEMLOCK` beside the pool; four lanes and three passes, as the
@@ -86,6 +94,24 @@ pub fn credential_path(material: &Path) -> std::path::PathBuf {
     material.with_file_name("instance.credential")
 }
 
+/// The creation time and the id of the wrap of the wrap path.
+pub fn wrap_identity() -> (UtcMillis, Id) {
+    let created_at = UtcMillis::from_millis(1_793_577_600_000).expect("the harness's instant");
+    let id = Id::new_v7(created_at, [7; 10]).expect("the harness's wrapper id");
+    (created_at, id)
+}
+
+/// The stored public key of [`MEMBER_KEY`], beside the material file at `material`: the wrap path
+/// seals to it, and must not hold the private key.
+pub fn recipient_path(material: &Path) -> std::path::PathBuf {
+    material.with_file_name("recipient.bin")
+}
+
+/// The stored wrap of [`HOUSEHOLD`] that the open path opens, beside the material file.
+pub fn wrapper_path(material: &Path) -> std::path::PathBuf {
+    material.with_file_name("wrapper.bin")
+}
+
 /// One pattern: a name for the report and the bytes to look for.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pattern {
@@ -110,6 +136,9 @@ impl Material {
     pub fn generate(path: &Path) -> io::Result<Material> {
         let mut bytes = vec![0_u8; FILE_LEN];
         aws_lc_rs::rand::fill(&mut bytes).map_err(other)?;
+        // Clamping clears this bit: one random key in 32 is its own clamped form, and the two
+        // patterns would then be one.
+        bytes[usize::try_from(MEMBER_KEY.0).map_err(other)?] |= 1;
         fs::write(path, &bytes)?;
         let material = Material { bytes };
         fs::write(credential_path(path), material.get(INSTANCE))?;
@@ -187,6 +216,257 @@ impl Material {
         let key = hk.wrapper_set_key().map_err(other)?;
         testing::with_key(&key, |bytes| *bytes).map_err(other)
     }
+
+    /// Writes what the household key wrap paths read beside the material file at `path`: the
+    /// recipient's public key, and a wrap made in the harness's own pool under an ephemeral key of
+    /// the operating system's generator.
+    pub fn write_wrap_files(&self, path: &Path) -> io::Result<()> {
+        let file = fs::File::open(path)?;
+        let hk = testing::household_key_from_file(&file, HOUSEHOLD.0, HOUSEHOLD_VERSION)?;
+        let private_key = testing::member_private_key_from_file(&file, MEMBER_KEY.0, member())?;
+        let public_key = private_key.public_key().map_err(other)?;
+        let recipient = testing::assume_authenticated(&hk, member(), public_key, PERMANENT_MAC);
+        let wrapper = recipient
+            .wrap_household_key(wrap_identity().0)
+            .map_err(other)?;
+        fs::write(recipient_path(path), public_key.to_bytes())?;
+        fs::write(wrapper_path(path), wrapper.to_bytes())
+    }
+
+    /// The patterns of the open of the wrap at [`wrapper_path`]: both keys, the forms the scalar
+    /// multiplication gives the private key, and every value of the HPKE key schedule.
+    pub fn hpke_open(&self, path: &Path) -> io::Result<Vec<Pattern>> {
+        let wrapper = fs::read(wrapper_path(path))?;
+        let private_key = self.get(MEMBER_KEY);
+        let encapsulated_key = wrapper[32..64].try_into().map_err(other)?;
+        Ok([
+            vec![
+                pattern("member-key", private_key),
+                pattern("hk", self.get(HOUSEHOLD)),
+            ],
+            scalar_forms("member-key", &private_key),
+            hpke_schedule(
+                &x25519(&private_key, &encapsulated_key)?,
+                &encapsulated_key,
+                &x25519_public(&private_key)?,
+                &household_wrap_info(&wrapper[..32]),
+            )?,
+        ]
+        .concat())
+    }
+
+    /// The patterns of the wrap path: the household key, the ephemeral seed, private key and its
+    /// forms, and every value of the HPKE key schedule.
+    pub fn hpke_wrap(&self) -> io::Result<Vec<Pattern>> {
+        let seed = self.get(EPHEMERAL_SEED);
+        let prk = labeled_extract(&KEM_SUITE, b"", b"dkp_prk", &seed);
+        let ephemeral = labeled_expand(&KEM_SUITE, &prk, b"sk", b"", 32);
+        let ephemeral: [u8; 32] = ephemeral.try_into().map_err(other)?;
+        let recipient = x25519_public(&self.get(MEMBER_KEY))?;
+        Ok([
+            vec![
+                pattern("hk", self.get(HOUSEHOLD)),
+                pattern("eph-seed", seed),
+                pattern("eph-prk", &prk),
+                pattern("eph-key", ephemeral),
+            ],
+            hmac_state_patterns("eph-prk", &prk),
+            scalar_forms("eph-key", &ephemeral),
+            hpke_schedule(
+                &x25519(&ephemeral, &recipient)?,
+                &x25519_public(&ephemeral)?,
+                &recipient,
+                &household_wrap_info(&wrap_header()),
+            )?,
+        ]
+        .concat())
+    }
+}
+
+/// The first 32 bytes of the wrap path's wrapper (`doc/key-management.md` section 9): the format
+/// version, the suite, the creation time and the id.
+pub fn wrap_header() -> Vec<u8> {
+    let (created_at, id) = wrap_identity();
+    [
+        &[0x00, 0x01, 0x00, 0x20, 0x00, 0x01, 0x00, 0x02][..],
+        &created_at.as_millis().to_be_bytes(),
+        &id.to_bytes(),
+    ]
+    .concat()
+}
+
+/// The HPKE `info` of the wrap of [`HOUSEHOLD`] to [`member`] under the wrapper header `header`.
+pub fn household_wrap_info(header: &[u8]) -> Vec<u8> {
+    hkdf_info(
+        "vilicus/v1/hk/wrap/",
+        &[
+            &member().to_bytes(),
+            &HOUSEHOLD_VERSION.to_be_bytes(),
+            header,
+        ],
+    )
+}
+
+/// X25519 of `private_key` and `public_key`, by aws-lc-rs.
+fn x25519(private_key: &[u8; 32], public_key: &[u8; 32]) -> io::Result<[u8; 32]> {
+    let private_key =
+        agreement::PrivateKey::from_private_key(&X25519, private_key).map_err(other)?;
+    agreement::agree(
+        &private_key,
+        UnparsedPublicKey::new(&X25519, public_key),
+        other("X25519 refused the public key"),
+        |shared| shared.try_into().map_err(other),
+    )
+}
+
+fn x25519_public(private_key: &[u8; 32]) -> io::Result<[u8; 32]> {
+    let private_key =
+        agreement::PrivateKey::from_private_key(&X25519, private_key).map_err(other)?;
+    let public_key = private_key.compute_public_key().map_err(other)?;
+    public_key.as_ref().try_into().map_err(other)
+}
+
+/// The suite identifiers of RFC 9180's KEM and key schedule for the Core's suite.
+const KEM_SUITE: [u8; 5] = *b"KEM\x00\x20";
+const HPKE_SUITE: [u8; 10] = *b"HPKE\x00\x20\x00\x01\x00\x02";
+
+/// RFC 9180 section 4, `LabeledExtract`.
+fn labeled_extract(suite: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]) -> Vec<u8> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, salt);
+    let labeled = [b"HPKE-v1", suite, label, ikm].concat();
+    hmac::sign(&key, &labeled).as_ref().to_vec()
+}
+
+/// RFC 9180 section 4, `LabeledExpand`, for at most one block of output.
+fn labeled_expand(suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: u8) -> Vec<u8> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, prk);
+    let labeled = [&[0, len][..], b"HPKE-v1", suite, label, info, &[1]].concat();
+    hmac::sign(&key, &labeled).as_ref()[..usize::from(len)].to_vec()
+}
+
+fn hmac_state_patterns(name: &str, key: &[u8]) -> Vec<Pattern> {
+    let (ipad, opad) = hmac_states(key);
+    vec![
+        pattern(format!("{name}-hmac-ipad"), ipad),
+        pattern(format!("{name}-hmac-opad"), opad),
+    ]
+}
+
+/// The secrets of an HPKE base-mode context from the X25519 output `dh` (RFC 9180 sections 4.1 and
+/// 5.1), the HMAC states keyed with them, and the AEAD key's round keys and GHASH key.
+fn hpke_schedule(
+    dh: &[u8; 32],
+    encapsulated_key: &[u8; 32],
+    recipient: &[u8; 32],
+    info: &[u8],
+) -> io::Result<Vec<Pattern>> {
+    let eae_prk = labeled_extract(&KEM_SUITE, b"", b"eae_prk", dh);
+    let kem_context = [encapsulated_key.as_slice(), recipient].concat();
+    let shared_secret = labeled_expand(&KEM_SUITE, &eae_prk, b"shared_secret", &kem_context, 32);
+    let context = [
+        vec![0],
+        labeled_extract(&HPKE_SUITE, b"", b"psk_id_hash", b""),
+        labeled_extract(&HPKE_SUITE, b"", b"info_hash", info),
+    ]
+    .concat();
+    let secret = labeled_extract(&HPKE_SUITE, &shared_secret, b"secret", b"");
+    let expand = |label: &[u8], len| labeled_expand(&HPKE_SUITE, &secret, label, &context, len);
+    let key: [u8; 32] = expand(b"key", 32).try_into().map_err(other)?;
+    let mut patterns = vec![
+        pattern("dh", dh),
+        pattern("eae-prk", &eae_prk),
+        pattern("shared-secret", &shared_secret),
+        pattern("schedule-secret", &secret),
+        pattern("base-nonce", expand(b"base_nonce", 12)),
+        pattern("exporter-secret", expand(b"exp", 32)),
+        pattern("aead-key-round-keys", &aes_256_round_keys(&key)[32..]),
+    ];
+    for (name, value) in [
+        ("eae-prk", &eae_prk),
+        ("shared-secret", &shared_secret),
+        ("schedule-secret", &secret),
+    ] {
+        patterns.extend(hmac_state_patterns(name, value));
+    }
+    patterns.extend(aead_key("aead-key", &key)?);
+    Ok(patterns)
+}
+
+/// The forms curve25519-dalek 5.1.0 gives a private key: clamped, and in the signed radix-16 digits
+/// of its variable-base multiplication (`Scalar::as_radix_16`, private to the crate).
+fn scalar_forms(name: &str, private_key: &[u8; 32]) -> Vec<Pattern> {
+    let mut clamped = *private_key;
+    clamped[0] &= 248;
+    clamped[31] = clamped[31] & 127 | 64;
+    let mut digits = [0_i8; 64];
+    for (pair, byte) in digits.as_chunks_mut::<2>().0.iter_mut().zip(clamped) {
+        *pair = [byte & 15, byte >> 4].map(u8::cast_signed);
+    }
+    for index in 0..63 {
+        let carry = (digits[index] + 8) >> 4;
+        digits[index] -= carry << 4;
+        digits[index + 1] += carry;
+    }
+    vec![
+        pattern(format!("{name}-clamped"), clamped),
+        pattern(format!("{name}-radix-16"), digits.map(i8::cast_unsigned)),
+    ]
+}
+
+/// AES-256's key expansion (FIPS 197 section 5.2): the 15 round keys, the first two being the key.
+/// Like SHA-256 above, the scanner's own, which protects nothing;
+/// `aes_round_keys_match_the_standard` holds it to the standard's example on each run.
+fn aes_256_round_keys(key: &[u8; 32]) -> Vec<u8> {
+    let multiply = |mut a: u8, mut b: u8| {
+        let mut product = 0;
+        while b != 0 {
+            if b & 1 == 1 {
+                product ^= a;
+            }
+            a = (a << 1) ^ if a & 0x80 == 0 { 0 } else { 0x1b };
+            b >>= 1;
+        }
+        product
+    };
+    let substitute = |byte: u8| {
+        let inverse = (0..=255)
+            .find(|other| multiply(byte, *other) == 1)
+            .unwrap_or(0);
+        (0..5).fold(0x63, |sum, turn| sum ^ inverse.rotate_left(turn))
+    };
+    let mut words: Vec<[u8; 4]> = key.as_chunks::<4>().0.to_vec();
+    let mut round = 1;
+    for index in 8..60 {
+        let mut word = words[index - 1];
+        if index % 8 == 0 {
+            word.rotate_left(1);
+            word = word.map(substitute);
+            word[0] ^= round;
+            round = multiply(round, 2);
+        } else if index % 8 == 4 {
+            word = word.map(substitute);
+        }
+        for (byte, before) in word.iter_mut().zip(words[index - 8]) {
+            *byte ^= before;
+        }
+        words.push(word);
+    }
+    words.concat()
+}
+
+/// Whether [`aes_256_round_keys`] gives the last round key of FIPS 197's AES-256 example (appendix
+/// A.3).
+pub fn aes_round_keys_match_the_standard() -> bool {
+    let key = [
+        0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe, 0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d, 0x77,
+        0x81, 0x1f, 0x35, 0x2c, 0x07, 0x3b, 0x61, 0x08, 0xd7, 0x2d, 0x98, 0x10, 0xa3, 0x09, 0x14,
+        0xdf, 0xf4,
+    ];
+    let last = [
+        0xfe, 0x48, 0x90, 0xd1, 0xe6, 0x18, 0x8d, 0x0b, 0x04, 0x6d, 0xf3, 0x44, 0x70, 0x6c, 0x63,
+        0x1e,
+    ];
+    aes_256_round_keys(&key).ends_with(&last)
 }
 
 /// The HKDF `info` of `label` and `parts` as `vilicus_crypto` builds it (D153): the label, its 0x00

@@ -332,9 +332,7 @@ impl Wrapper {
         let nonce = reader.array()?;
         let ciphertext = reader.array()?;
         let tag = reader.array()?;
-        if !reader.0.is_empty() {
-            return Err(WrapperError::TrailingBytes);
-        }
+        reader.end()?;
         Ok(Self {
             version,
             kdf,
@@ -427,10 +425,10 @@ impl Wrapper {
 }
 
 /// The unread rest of an encoding.
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Result<&'a [u8], WrapperError> {
+    pub(crate) fn take(&mut self, len: usize) -> Result<&'a [u8], WrapperError> {
         let Some((taken, rest)) = self.0.split_at_checked(len) else {
             return Err(WrapperError::Truncated);
         };
@@ -438,18 +436,27 @@ impl<'a> Reader<'a> {
         Ok(taken)
     }
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], WrapperError> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], WrapperError> {
         let mut array = [0; N];
         array.copy_from_slice(self.take(N)?);
         Ok(array)
     }
 
-    fn u16(&mut self) -> Result<u16, WrapperError> {
+    pub(crate) fn u16(&mut self) -> Result<u16, WrapperError> {
         Ok(u16::from_be_bytes(self.array()?))
     }
 
     fn u32(&mut self) -> Result<u32, WrapperError> {
         Ok(u32::from_be_bytes(self.array()?))
+    }
+
+    /// Refuses bytes left after the last field.
+    pub(crate) fn end(&self) -> Result<(), WrapperError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(WrapperError::TrailingBytes)
+        }
     }
 }
 

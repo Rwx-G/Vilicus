@@ -249,11 +249,111 @@ class PrimitiveSourceTest(unittest.TestCase):
         self.tree.depend(self.member, brought["cipher"])
         self.assert_single("cipher 0.10.3 is classified as cryptographic")
 
+    def requiring(self, *enabled: str) -> str:
+        """A member that names cipher 0.10.3, which kem brings, for the feature kem's record requires
+        of it, with `enabled` resolved on."""
+        self.config["source"]["kem"]["brought_features"] = {"cipher": ["wipe"]}
+        self.config["source"]["kem"]["features_named_by"] = {"member": ["cipher"]}
+        cipher = self.kem_bringing(("cipher", "0.10.3"))["cipher"]
+        self.tree.depend(self.member, cipher)
+        self.features[cipher] = list(enabled)
+        return cipher
+
+    def test_a_member_may_name_a_brought_crate_for_a_required_feature(self) -> None:
+        # Story 4.6, usage rule U1 of the hpke review.
+        self.requiring("aes", "wipe")
+        violations, listing = self.check()
+        self.assertEqual(violations, [])
+        self.assertTrue(any("cipher with `wipe`" in line for line in listing), listing)
+
+    def test_no_other_member_may_name_the_crate_a_member_names_for_its_feature(self) -> None:
+        # Story 4.6 review, finding 1: beside the declared edge, another member's is a use.
+        cipher = self.requiring("wipe")
+        self.tree.depend(self.tree.add("gateway", "0.0.0"), cipher)
+        self.assert_single("cipher 0.10.3 is classified as cryptographic")
+
+    def test_a_member_may_not_name_a_brought_crate_it_is_not_declared_for(self) -> None:
+        self.requiring("wipe")
+        curve = self.kem_bringing(("curve", "4.0.0"))["curve"]
+        self.config["source"]["kem"]["brought_features"]["curve"] = ["wipe"]
+        self.features[curve] = ["wipe"]
+        self.assertEqual(self.check()[0], [])
+        self.tree.depend(self.member, curve)
+        self.assert_single("curve 4.0.0 is classified as cryptographic")
+
+    def test_a_crate_named_for_no_required_feature_fails(self) -> None:
+        self.requiring("wipe")
+        self.config["source"]["kem"]["features_named_by"]["member"].append("curve")
+        self.assert_single("kem lets member name curve, of which it requires no feature")
+
+    def test_a_brought_crate_without_its_required_feature_fails(self) -> None:
+        self.requiring("aes")
+        self.assert_single("cipher 0.10.3, which kem brings, lacks the feature `wipe`")
+
+    def test_a_required_feature_of_a_crate_the_source_does_not_bring_fails(self) -> None:
+        self.config["source"]["kem"]["brought_features"] = {"cipher": ["wipe"]}
+        self.kem_bringing(("curve", "4.0.0"))
+        self.assert_single("kem requires features of cipher, which it does not depend on")
+
+    def test_the_named_crate_must_be_the_package_the_source_brings(self) -> None:
+        self.requiring("wipe")
+        self.tree.depend(self.member, self.cryptographic("cipher", "0.11.0"))
+        self.assert_single("cipher 0.11.0 is classified as cryptographic")
+
+    def test_a_required_feature_covers_no_other_path_and_no_other_crate(self) -> None:
+        cipher = self.requiring("wipe")
+        helper = self.tree.add("helper", "1.0.0")
+        self.tree.depend(self.member, helper)
+        self.tree.depend(helper, cipher)
+        self.assert_single("cipher 0.10.3 is classified as cryptographic")
+
+    def test_the_repository_requires_the_zeroize_features_of_the_hpke_review(self) -> None:
+        # Written out on purpose: usage rule U1 of doc/qa/hpke-review-0.15.3.md.
+        config = tomllib.loads(sc.PRIMITIVE_SOURCES_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(
+            config["source"]["hpke"]["brought_features"],
+            {name: ["zeroize"] for name in ("x25519-dalek", "aes", "aes-gcm", "ghash", "polyval")},
+        )
+        self.assertEqual(config["source"]["hpke"]["features_named_by"], {"vilicus-crypto": ["aes-gcm"]})
+
     def test_coverage_is_by_package_id_not_by_name(self) -> None:
         # Another version of a crate the source brings, reached directly: not covered.
         self.kem_bringing(("cipher", "0.10.3"))
         self.tree.depend(self.member, self.cryptographic("cipher", "0.11.0"))
         self.assert_single("cipher 0.11.0 is classified as cryptographic")
+
+    def two_sources_sharing_digest(self) -> str:
+        self.config["source"]["stretch"]["brings_primitives"] = True
+        digest = self.kem_bringing(("digest", "0.11.3"))["digest"]
+        stretch = self.cryptographic("stretch", "2.0.0")
+        self.tree.depend(self.member, stretch)
+        self.tree.depend(stretch, digest)
+        return digest
+
+    def test_a_package_two_sources_bring_is_covered_by_both(self) -> None:
+        # Story 4.6: argon2 and hpke 0.15.3 share digest and the crates below it.
+        self.two_sources_sharing_digest()
+        violations, listing = self.check()
+        self.assertEqual(violations, [])
+        for name in ("kem", "stretch"):
+            line = next(line for line in listing if line.startswith(f"primitive source: {name} "))
+            self.assertIn("with the primitive crates it depends on: digest 0.11.3", line)
+
+    def test_a_package_two_sources_bring_is_not_covered_where_anything_else_reaches_it(self) -> None:
+        digest = self.two_sources_sharing_digest()
+        self.tree.depend(self.member, digest)
+        self.assert_single("digest 0.11.3 is classified as cryptographic")
+        self.setUp()
+        digest = self.two_sources_sharing_digest()
+        helper = self.tree.add("helper", "1.0.0")
+        self.tree.depend(self.member, helper)
+        self.tree.depend(helper, digest)
+        self.assert_single("digest 0.11.3 is classified as cryptographic")
+
+    def test_a_package_shared_with_a_source_that_brings_none_is_not_covered(self) -> None:
+        self.two_sources_sharing_digest()
+        del self.config["source"]["stretch"]["brings_primitives"]
+        self.assert_single("digest 0.11.3 is classified as cryptographic")
 
     def test_a_package_reached_through_a_non_source_beside_the_source_is_not_covered(self) -> None:
         brought = self.kem_bringing(("digest", "0.10.7"))
@@ -262,10 +362,10 @@ class PrimitiveSourceTest(unittest.TestCase):
         self.tree.depend(helper, brought["digest"])
         self.assert_single("digest 0.10.7 is classified as cryptographic")
 
-    def test_argon2s_real_closure_is_covered_by_argon2_and_its_digest_is_not_hpkes(self) -> None:
+    def test_argon2s_real_closure_is_covered_by_argon2_which_shares_its_digest_with_hpke(self) -> None:
         """argon2 0.6.0 with its dependency closure as `spikes/argon2id-params/Cargo.lock` resolves
         it, without the crates of its `parallel` feature, the crates.io-classified ones marked,
-        beside hpke 0.13.0 bringing digest 0.10.7: each source covers its own versions only."""
+        beside hpke 0.15.3, which brings the same digest."""
         config = tomllib.loads(sc.PRIMITIVE_SOURCES_FILE.read_text(encoding="utf-8"))
         tree = Tree()
         crypto = tree.add("vilicus-crypto", "0.0.0")
@@ -290,14 +390,17 @@ class PrimitiveSourceTest(unittest.TestCase):
             ("ctutils", "0.4.3"): [("cmov", "0.5.4")],
             ("password-hash", "0.6.1"): [("phc", "0.6.1")],
             ("phc", "0.6.1"): [("base64ct", "1.8.3")],
-            ("hpke", "0.13.0"): [("digest", "0.10.7")],
+            ("hpke", "0.15.3"): [("digest", "0.11.3")],
         }
+        # The zeroize lines of hpke's own crates are not this test's subject.
+        del config["source"]["hpke"]["brought_features"]
+        del config["source"]["hpke"]["features_named_by"]
         for source, targets in edges.items():
             source_id = ids.get(source) or add(*source)
             for target in targets:
                 tree.depend(source_id, ids.get(target) or add(*target))
         tree.depend(crypto, ids[("argon2", "0.6.0")])
-        tree.depend(crypto, ids[("hpke", "0.13.0")])
+        tree.depend(crypto, ids[("hpke", "0.15.3")])
         tree.depend(crypto, ids[("zeroize", "1.9.1")])
 
         def check(metadata_tree: Tree, features: dict[str, list[str]] | None = None) -> tuple[list[str], list[str]]:
@@ -314,8 +417,8 @@ class PrimitiveSourceTest(unittest.TestCase):
             self.assertIn(crate, argon2)
         self.assertNotIn("base64ct", argon2)
         hpke = next(line for line in listing if line.startswith("primitive source: hpke "))
-        self.assertIn("digest 0.10.7", hpke)
-        self.assertNotIn("digest 0.11.3", hpke)
+        self.assertIn("digest 0.11.3", hpke)
+        self.assertNotIn("blake2", hpke)
 
         # Usage rule U1 of doc/qa/argon2-review.md: `zeroize` alone passes, and each feature the
         # record forbids fails on its own, whatever else is enabled.
@@ -397,7 +500,7 @@ class PrimitiveSourceTest(unittest.TestCase):
         # Written out on purpose: the sources and pins of AC6 of Story 4.1 (D28, D120, D123, D129).
         for name, pin, exception in (
             ("aws-lc-rs", "", "no exception"),
-            ("hpke", " 0.13.0", "exception to D28: D61, D120"),
+            ("hpke", " 0.15.3", "exception to D28: D61, D120"),
             ("argon2", " 0.6.0", "exception to D28: D129"),
             ("opaque-ke", " 4.0.1", "exception to D28: D123"),
         ):
@@ -512,6 +615,7 @@ GATE_JOBS = {
             "python3 ci/check_sqlcipher_source.py",
             "python3 ci/check_packaging.py",
             "python3 ci/release_gates.py check",
+            "python3 ci/check_hpke_wording.py",
         ),
     ),
     "lint": (
@@ -541,13 +645,12 @@ GATE_JOBS = {
             'python3 ci/check_audit_report.py ci/audit-exceptions.toml "$RUNNER_TEMP/audit.json"',
         ),
     ),
-    "hpke-review": (
+    "hpke-oracle": (
         "Crypto - HPKE vectors and cross-test",
         (
-            'run="$(python3 ci/must_run.py --event "$EVENT" --base "$BASE" "${watched[@]}")"',
-            "bash spikes/hpke-review/run.sh",
-            'cargo audit --file spikes/hpke-review/Cargo.lock --json > "$RUNNER_TEMP/hpke-audit.json" || true',
-            'python3 ci/check_audit_report.py spikes/hpke-review/audit-exceptions.toml "$RUNNER_TEMP/hpke-audit.json"',
+            "bash oracles/hpke/run.sh",
+            'cargo audit --file oracles/hpke/Cargo.lock --json > "$RUNNER_TEMP/hpke-oracle-audit.json" || true',
+            'python3 ci/check_audit_report.py oracles/hpke/audit-exceptions.toml "$RUNNER_TEMP/hpke-oracle-audit.json"',
         ),
     ),
     "sqlcipher-regenerate": (
@@ -559,7 +662,7 @@ GATE_JOBS = {
     ),
 }
 # Gate jobs whose steps after a path detection run only when it says so (ci/must_run.py).
-PATH_FILTERED_JOBS = ("hpke-review", "sqlcipher-regenerate")
+PATH_FILTERED_JOBS = ("sqlcipher-regenerate",)
 # The Debian 13 VM job of Story 2.3, written out by hand like GATE_JOBS. It is not a merge gate
 # yet, so it may run its result collection and its teardown under `if: always()`, and the smoke
 # and the release gates of Story 2.6 on any booted VM, even after a failed run step, so that the
@@ -676,8 +779,7 @@ class WorkflowAgreementTest(unittest.TestCase):
         flag = f"--config {sc.VENDORED_CONFIG_FILE}"
         commands = [
             line
-            for job_id, job in self.jobs.items()
-            if job_id != "hpke-review"
+            for job in self.jobs.values()
             for line in command_lines(job)
             if VENDORED_SUBCOMMANDS.search(line)
         ]

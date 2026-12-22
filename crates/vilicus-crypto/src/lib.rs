@@ -26,13 +26,19 @@
 //!   ([`CheckedCost`]), its working memory locked and wiped. The recovery secret is stretched the
 //!   same way ([`derive_new_recovery_kek`], [`derive_recovery_kek`]).
 //!
-//! The rest of the suite is not in this crate yet. HPKE, which wraps the household key to member
-//! public keys and seals inbox rows, will come from the `hpke` crate under the exception D61 and
-//! D120 record; inside HPKE, the `hpke` crate brings its own primitive crates for X25519, HKDF
-//! and AES-GCM, which aws-lc-rs does not replace there. OPAQUE, for pairing codes, will come from
-//! `opaque-ke` under the exception D123 records. None of `argon2`, `hpke` and `opaque-ke` has a
-//! published audit of the version the Core pins: each one rests on
-//! the reviews, test vectors and cross-tests its record requires. `ci/check_supply_chain.py`
+//! - **Wrapping to a public key**: HPKE (RFC 9180) in base mode, with DHKEM(X25519, HKDF-SHA256),
+//!   HKDF-SHA256 and AES-256-GCM, from the `hpke` crate ([`AuthenticatedRecipient`],
+//!   [`MemberPrivateKey`]), under the exception to D28 that D61 and D120 record; inside HPKE, the
+//!   crate brings its own primitive crates for X25519, HKDF and AES-GCM, which aws-lc-rs does not
+//!   replace there.
+//!
+//! The version of `hpke` the Core pins is not audited. It rests on the internal review of
+//! `doc/qa/hpke-review-0.15.3.md`, whose usage rules this crate follows, on the RFC 9180 test
+//! vectors and on a cross-test against a second implementation (`oracles/hpke`). OPAQUE, for
+//! pairing codes, is not in this crate yet and will come from `opaque-ke` under the exception D123
+//! records. Neither `argon2` nor `opaque-ke` has a published audit of the version pinned either:
+//! each one rests on the reviews, test vectors and cross-tests its record requires.
+//! `ci/check_supply_chain.py`
 //! lists every primitive source with its record (`ci/primitive_sources.toml`) and fails on a
 //! crate of the dependency tree that its publisher classifies as cryptographic and that is not
 //! one of them.
@@ -90,6 +96,10 @@
 //! empty. A wrapper whose header is edited, or that is opened for another purpose or another
 //! record than the ones it was made for, does not open.
 //!
+//! A key is wrapped to a public key in another format, [`PublicKeyWrapper`], with its own version
+//! and the HPKE identifiers of its suite; its whole header joins the HPKE `info`, so it is
+//! authenticated like that of a [`Wrapper`].
+//!
 //! # Key types
 //!
 //! Every key type of Vilicus is defined here: [`SymmetricKey`], and one type per role of the key
@@ -101,7 +111,8 @@
 //! | instance key | [`InstanceKey`] | its systemd credential, read straight into the pool |
 //! | audit key | [`AuditKey`] | the audit writer's credential, read the same way |
 //! | member DEK | [`MemberDek`] | the CSPRNG; wrapped once per KEK in `wrappers.db` |
-//! | household key | [`HouseholdKey`] | its own path (HPKE, story 4.6) |
+//! | household key | [`HouseholdKey`] | the CSPRNG; wrapped with HPKE to each adult's public key |
+//! | member private key | [`MemberPrivateKey`] | the CSPRNG, through HPKE's `DeriveKeyPair` |
 //! | home partition root | [`HomePartitionRoot`] | the instance key, `vilicus/v1/partition/home` |
 //! | `core.db` key | [`DatabaseKey`] | the instance key, `vilicus/v1/core/db` |
 //! | `audit.db` key | [`DatabaseKey`] | the audit key, `vilicus/v1/audit/db` |
@@ -167,6 +178,8 @@ mod aws_lc;
 mod derive;
 mod error;
 mod hierarchy;
+mod household_wrap;
+mod hpke_profile;
 mod key;
 mod memory;
 mod wrapper;
@@ -184,6 +197,11 @@ pub use error::{CryptoError, KeyMemoryError, WrapperError, WrittenSecretError};
 pub use hierarchy::{
     AuditKey, Database, DatabaseKey, FileKey, HomePartitionRoot, HouseholdKey, InstanceKey, Key,
     MemberDek, PartitionRoot,
+};
+pub use household_wrap::{
+    AuthenticatedRecipient, MEMBER_PUBLIC_KEY_LEN, MEMBER_PUBLIC_KEY_VERSION, MemberPrivateKey,
+    MemberPublicKey, PERMANENT_MAC_LEN, PUBLIC_KEY_WRAPPER_VERSION, PublicKeyWrapper,
+    UnconfirmedHouseholdKey,
 };
 pub use key::{KEY_LEN, SymmetricKey};
 /// What the key memory regression harness needs of the crate (Story 4.2, AC10), compiled with

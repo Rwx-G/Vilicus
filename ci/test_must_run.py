@@ -1,4 +1,4 @@
-"""Tests for ci/must_run.py, replaying the events of the `hpke-review` job on a real git repository.
+"""Tests for ci/must_run.py, replaying the events of the `sqlcipher-regenerate` job on a real git repository.
 
 Run from the repository root: python3 -m unittest discover -s ci
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import must_run as mr
 
-WATCHED = ["spikes/hpke-review", ".github/workflows/ci.yml"]
+WATCHED = ["crates/vilicus-storage/sqlcipher", ".github/workflows/ci.yml"]
 ZERO_SHA = "0" * 40
 
 
@@ -24,7 +24,7 @@ class MustRunTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
         self.git("init", "-q")
-        self.commit("base", {"spikes/hpke-review/run.sh": "a", "crates/a/lib.rs": "a", ".github/workflows/ci.yml": "a"})
+        self.commit("base", {"crates/vilicus-storage/sqlcipher/sqlite3.c": "a", "crates/a/lib.rs": "a", ".github/workflows/ci.yml": "a"})
         self.base = self.git("rev-parse", "HEAD")
 
     def git(self, *args: str) -> str:
@@ -48,7 +48,7 @@ class MustRunTest(unittest.TestCase):
                 self.assertFalse(self.run_for(event, self.base))
 
     def test_change_under_each_watched_path_runs_for_each_diff_event(self) -> None:
-        for path in ("spikes/hpke-review/run.sh", ".github/workflows/ci.yml"):
+        for path in ("crates/vilicus-storage/sqlcipher/sqlite3.c", ".github/workflows/ci.yml"):
             self.commit(path, {path: path})
             for event in sorted(mr.DIFF_EVENTS):
                 with self.subTest(path=path, event=event):

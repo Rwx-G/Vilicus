@@ -20,16 +20,17 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
-    CryptoError, InstanceKey, Kdf, KekDerivation, Label, PartitionRoot, RecoverySecret,
-    SymmetricKey, WrapParams, Wrapper, label, testing,
+    CryptoError, InstanceKey, Kdf, KekDerivation, Label, MemberPublicKey, PartitionRoot,
+    PublicKeyWrapper, RecoverySecret, SymmetricKey, WrapParams, Wrapper, label, testing,
 };
 use vilicus_types::{Id, ModuleName, UtcMillis};
 use zeroize::Zeroize;
 
 use crate::material::{
     self, ARGON2ID_COST, ARGON2ID_OVER_MEMLOCK, ARGON2ID_SALT, DEK, DERIVE_CONTEXT, DERIVE_LABEL,
-    Field, GENERATION, HOUSEHOLD, HOUSEHOLD_VERSION, KEK, KEY, MARKER, MODULE, PARENT, PASSPHRASE,
-    RECOVERY, ROOT, ROOT_VERSION, SET_COUNTER, SET_RECORDS,
+    EPHEMERAL_SEED, Field, GENERATION, HOUSEHOLD, HOUSEHOLD_VERSION, KEK, KEY, MARKER, MEMBER_KEY,
+    MODULE, PARENT, PASSPHRASE, PERMANENT_MAC, RECOVERY, ROOT, ROOT_VERSION, SET_COUNTER,
+    SET_RECORDS,
 };
 
 /// Exit status of a subject whose key memory was refused.
@@ -128,6 +129,8 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "file-key" => file_key(&file, core),
         "instance-key" => instance_key(material, core),
         "set-mac" => set_mac(&file, core),
+        "hpke-wrap" => hpke_wrap(&file, material, core),
+        "hpke-open" => hpke_open(&file, material, core),
         "passphrase" => passphrase(&file, core),
         "recovery" => recovery(&file, core),
         "passphrase-over-memlock" => passphrase_over_memlock(&file),
@@ -477,6 +480,69 @@ fn set_mac(file: &File, core: bool) -> Result<()> {
         std::hint::black_box(&tag);
         pause("LIVE");
         drop((hk, prk, set_key, mac_key, tag));
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
+/// Story 4.6: a household key planted in a slot wrapped to a member's public key with HPKE, its
+/// ephemeral seed read straight into the buffer the seal draws it into. The default shape runs the
+/// same seal on heap keys with no guard, so what `hpke` leaves on the stack stays there.
+fn hpke_wrap(file: &File, material_path: &Path, core: bool) -> Result<()> {
+    let recipient =
+        MemberPublicKey::from_bytes(&std::fs::read(material::recipient_path(material_path))?)?;
+    let (created_at, id) = material::wrap_identity();
+    if core {
+        let hk = testing::household_key_from_file(file, HOUSEHOLD.0, HOUSEHOLD_VERSION)?;
+        let recipient =
+            testing::assume_authenticated(&hk, material::member(), recipient, PERMANENT_MAC);
+        let wrapper = measured("hpke-wrap", || {
+            testing::wrap_with_seed_from_file(&recipient, created_at, id, file, EPHEMERAL_SEED.0)
+        })?;
+        pause("LIVE");
+        drop((hk, wrapper));
+    } else {
+        let mut hk = planted_plain(file, HOUSEHOLD, "hk")?;
+        let mut seed = [0_u8; 32];
+        file.read_exact_at(&mut seed, EPHEMERAL_SEED.0)?;
+        let stored = recipient.to_bytes();
+        let public_key = stored.last_chunk().ok_or("a public key")?;
+        let info = material::household_wrap_info(&material::wrap_header());
+        let sealed =
+            testing::hpke_buffers::seal(public_key, &info, &PERMANENT_MAC, &mut hk[32..], seed)
+                .ok_or("the seal was refused")?;
+        pause("LIVE");
+        drop((hk, sealed));
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
+/// Story 4.6: a member's private key planted in a slot opens the wrap the harness made, into a slot.
+/// The default shape opens it on heap keys with no guard.
+fn hpke_open(file: &File, material_path: &Path, core: bool) -> Result<()> {
+    let stored = std::fs::read(material::wrapper_path(material_path))?;
+    if core {
+        let wrapper = PublicKeyWrapper::from_bytes(&stored)?;
+        let member_key =
+            testing::member_private_key_from_file(file, MEMBER_KEY.0, material::member())?;
+        measured("hpke-public-key", || member_key.public_key())?;
+        let opened = measured("hpke-open", || {
+            member_key.open_household_key(&wrapper, HOUSEHOLD_VERSION, &PERMANENT_MAC)
+        })?;
+        pause("LIVE");
+        drop((member_key, opened));
+    } else {
+        let member_key = planted_plain(file, MEMBER_KEY, "member-key")?;
+        let private_key = member_key.last_chunk().ok_or("a private key")?;
+        let info = material::household_wrap_info(&stored[..32]);
+        let sealed = (stored[32..64].try_into()?, stored[96..].try_into()?);
+        let mut opened = stored[64..96].to_vec();
+        std::hint::black_box(testing::hpke_buffers::public_key_of(private_key));
+        testing::hpke_buffers::open(private_key, &sealed, &info, &PERMANENT_MAC, &mut opened)
+            .ok_or("the open was refused")?;
+        pause("LIVE");
+        drop((member_key, opened));
     }
     pause("DROPPED");
     Ok(())

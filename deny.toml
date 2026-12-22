@@ -78,7 +78,9 @@ multiple-versions-include-dev = true
 wildcards = "deny"
 # Workspace crates depend on each other by path without a version; they are never published.
 allow-wildcard-paths = true
-skip = []
+skip = [
+    { crate = "syn@2.0.119", reason = "forced by curve25519-dalek-derive@0.1.1: the procedural macro of curve25519-dalek 5.1.0, below hpke 0.15.3 (D61, D120), uses syn 2, as zeroize_derive 1.5.0 does; serde_derive 1.0.230 uses syn 3.0.10" },
+]
 skip-tree = []
 
 [sources]

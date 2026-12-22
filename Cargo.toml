@@ -28,6 +28,11 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# Story 4.6: the same for X25519, the deepest frames of an HPKE operation, which unoptimized exceed
+# the scrub.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
 # Every crate inherits these lints except the crates where D140 allows unsafe code, listed once
 # under [unsafe_code] in ci/crate_graph.toml; ci/check_workspace.py fails when any other crate
 # stops inheriting them.
@@ -86,6 +91,14 @@ zeroize = "=1.9.1"
 # its blocks unwiped) nor `parallel` (rayon) is compiled; ci/primitive_sources.toml forbids the
 # other features. Any version change reopens that review.
 argon2 = { version = "=0.6.0", default-features = false, features = ["zeroize"] }
+# HPKE of the household key wraps (Story 4.6, AD-18, D61, D120): the internally reviewed version and
+# no other, under the usage rules of doc/qa/hpke-review-0.15.3.md. Any version change reopens that
+# review. `getrandom` stays off: the Core passes its own generator (usage rule U3).
+hpke = { version = "=0.15.3", default-features = false, features = ["x25519", "alloc", "aes"] }
+# Usage rule U1 of that review (finding F1): hpke builds AES-GCM without `zeroize`, and this line
+# switches it on through Cargo's feature unification, for aes, ghash and polyval with it. It adds no
+# crate and no code names it; ci/primitive_sources.toml states the features that must be resolved.
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "zeroize"] }
 # The statvfs call of vilicus-storage's maintenance path (Story 3.7, AD-23), at the version
 # Cargo.lock already holds, without its default `std` feature, which the call does not need.
 libc = { version = "=0.2.191", default-features = false }

@@ -23,6 +23,21 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 criteria = "safe-to-run"
 notes = "Story 2.7: the fuzz targets of vilicus-proto, run in the fuzz job and replayed in build-and-test. Never in a release artefact, and no crate depends on it (ci/crate_graph.toml, [isolated.fuzz]), so its dependencies need to be safe to run, not to deploy."
 
+[[exemptions.aead]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by aes-gcm, hpke."
+
+[[exemptions.aes]]
+version = "0.9.4"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by aes-gcm."
+
+[[exemptions.aes-gcm]]
+version = "0.11.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke, vilicus-crypto."
+
 [[exemptions.arbitrary]]
 version = "1.5.0"
 criteria = "safe-to-run"
@@ -61,7 +76,7 @@ notes = "Not reviewed in this project (Story 4.4), exempted at this exact versio
 [[exemptions.block-buffer]]
 version = "0.12.1"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; required by digest. cargo vet suggests `cargo vet diff block-buffer 0.10.4 0.12.1` (9 files changed, 964 insertions(+), 281 deletions(-))."
+notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by digest. cargo vet suggests `cargo vet diff block-buffer 0.10.4 0.12.1` (9 files changed, 964 insertions(+), 281 deletions(-))."
 
 [[exemptions.cc]]
 version = "1.11.1"
@@ -73,6 +88,11 @@ version = "1.0.5"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack), through cc; required by getrandom. cargo vet suggests `cargo vet diff cfg-if 1.0.4 1.0.5` (7 files changed, 20 insertions(+), 5 deletions(-))."
 
+[[exemptions.cipher]]
+version = "0.5.3"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by aes, aes-gcm, ctr."
+
 [[exemptions.cmake]]
 version = "0.1.58"
 criteria = "safe-to-deploy"
@@ -81,27 +101,52 @@ notes = "Not reviewed in this project (Stories 2.5 and 3.7), exempted at this ex
 [[exemptions.cmov]]
 version = "0.5.4"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; required by ctutils. cargo vet suggests `cargo vet inspect cmov 0.5.4` (2904 lines)."
+notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by ctutils. cargo vet suggests `cargo vet inspect cmov 0.5.4` (2904 lines)."
+
+[[exemptions.cpubits]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by aes, polyval."
 
 [[exemptions.cpufeatures]]
 version = "0.3.1"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; required by argon2 on x86 and aarch64 targets. cargo vet suggest gives no command for it; `cargo vet inspect cpufeatures 0.3.1` is the audit to do."
+notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by argon2 on x86 and aarch64 targets. cargo vet suggest gives no command for it; `cargo vet inspect cpufeatures 0.3.1` is the audit to do."
 
 [[exemptions.crypto-common]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; required by digest. cargo vet suggests `cargo vet diff crypto-common 0.1.6 0.2.2` (8 files changed, 791 insertions(+), 137 deletions(-))."
+notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by digest. cargo vet suggests `cargo vet diff crypto-common 0.1.6 0.2.2` (8 files changed, 791 insertions(+), 137 deletions(-))."
+
+[[exemptions.ctr]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by aes-gcm."
 
 [[exemptions.ctutils]]
 version = "0.4.8"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; required by digest; 0.4.4 or later, past RUSTSEC-2026-0385 (U9). cargo vet suggests `cargo vet inspect ctutils 0.4.8` (4855 lines)."
+notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by digest; 0.4.4 or later, past RUSTSEC-2026-0385 (U9). cargo vet suggests `cargo vet inspect ctutils 0.4.8` (4855 lines)."
+
+[[exemptions.curve25519-dalek]]
+version = "5.1.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke, x25519-dalek."
+
+[[exemptions.curve25519-dalek-derive]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); build-time code of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by curve25519-dalek."
 
 [[exemptions.digest]]
 version = "0.11.3"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; required by blake2. cargo vet suggests `cargo vet inspect digest 0.11.3` (3747 lines)."
+notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by blake2. cargo vet suggests `cargo vet inspect digest 0.11.3` (3747 lines)."
+
+[[exemptions.fiat-crypto]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the lockfile through hpke 0.15.3 (D61, D120) for a curve25519-dalek backend this project does not select, and not compiled on Linux; safe-to-deploy because cargo vet judges every target; required by curve25519-dalek."
 
 [[exemptions.find-msvc-tools]]
 version = "0.1.15"
@@ -118,10 +163,35 @@ version = "0.4.3"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack), through cc; required by jobserver. cargo vet suggests `cargo vet inspect getrandom 0.4.3` (4636 lines)."
 
+[[exemptions.ghash]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by aes-gcm."
+
+[[exemptions.hkdf]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke."
+
+[[exemptions.hmac]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hkdf."
+
+[[exemptions.hpke]]
+version = "0.15.3"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. The primitive source of D61 and D120 itself: a normal dependency of vilicus-crypto since Story 4.6, so safe-to-deploy; the HPKE of the household key wraps, reviewed in doc/qa/hpke-review-0.15.3.md, an internal review that no audit backs; required by vilicus-crypto."
+
 [[exemptions.hybrid-array]]
 version = "0.4.15"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; required by block-buffer and crypto-common. cargo vet suggests `cargo vet inspect hybrid-array 0.4.15` (4817 lines)."
+notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by block-buffer and crypto-common. cargo vet suggests `cargo vet inspect hybrid-array 0.4.15` (4817 lines)."
+
+[[exemptions.inout]]
+version = "0.2.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by aead, cipher."
 
 [[exemptions.itoa]]
 version = "1.0.19"
@@ -158,6 +228,11 @@ version = "2.3.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project as a whole, exempted at this exact version only. The CBOR library under the canonical profile of D130 (owner approval 2026-12-22, in place of dcbor), a normal dependency of vilicus-proto with its `alloc` feature only; no dependency, no build script. The Decoder and Encoder calls the profile layer makes were read: no unsafe code, no panic, no allocation from a declared length. cargo vet suggests `cargo vet inspect minicbor 2.3.1`."
 
+[[exemptions.polyval]]
+version = "0.7.3"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by ghash."
+
 [[exemptions.proc-macro2]]
 version = "1.0.107"
 criteria = "safe-to-deploy"
@@ -168,10 +243,25 @@ version = "6.0.0"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack), through cc; required by getrandom. cargo vet suggests `cargo vet inspect r-efi 6.0.0` (9953 lines)."
 
+[[exemptions.rand_core]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke, x25519-dalek."
+
 [[exemptions.rusqlite]]
 version = "0.41.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 3.1), exempted at this exact version only. The SQLite crate of the spine Stack, a normal dependency of vilicus-storage. Moved from 0.40.2 with libsqlite3-sys for RUSTSEC-2026-0459 (D157). cargo vet suggests `cargo vet inspect rusqlite 0.41.1`."
+
+[[exemptions.rustc_version]]
+version = "0.4.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); build-time code of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by curve25519-dalek."
+
+[[exemptions.semver]]
+version = "1.0.28"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); build-time code of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by rustc_version."
 
 [[exemptions.serde]]
 version = "1.0.230"
@@ -193,10 +283,25 @@ version = "1.0.157"
 criteria = "safe-to-run"
 notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. Dev-dependency tree of vilicus-proto (vector generator and tests), never in a release artefact; required by vilicus-proto. cargo vet suggests `cargo vet diff serde_json 1.0.145 1.0.149`, then the rest to 1.0.157."
 
+[[exemptions.sha2]]
+version = "0.11.3"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke."
+
 [[exemptions.smallvec]]
 version = "1.16.5"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 3.1), exempted at this exact version only. In the tree of rusqlite 0.41.1 (spine Stack), a normal dependency of vilicus-storage; required by rusqlite., 421 deletions(-))."
+
+[[exemptions.subtle]]
+version = "2.6.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by curve25519-dalek, hpke."
+
+[[exemptions.syn]]
+version = "2.0.119"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the build of curve25519-dalek 5.1.0 and zeroize 1.9.1, in the tree of hpke 0.15.3 (D61, D120); build-time code, so safe-to-deploy; required by curve25519-dalek-derive, zeroize_derive."
 
 [[exemptions.syn]]
 version = "3.0.10"
@@ -211,17 +316,32 @@ notes = "Not reviewed in this project (Story 2.5), exempted at this exact versio
 [[exemptions.typenum]]
 version = "1.20.1"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; required by hybrid-array. cargo vet suggests `cargo vet inspect typenum 1.20.1` (41159 lines)."
+notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by hybrid-array. cargo vet suggests `cargo vet inspect typenum 1.20.1` (41159 lines)."
 
 [[exemptions.unicode-ident]]
 version = "1.0.27"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 2.4), exempted at this exact version only. Compile-time dependency of proc-macro2 and syn; cargo vet suggests a delta audit from 1.0.18."
 
+[[exemptions.universal-hash]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by polyval."
+
+[[exemptions.x25519-dalek]]
+version = "3.0.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120), one of the primitive crates named in section 5 of doc/qa/hpke-review-0.15.3.md; a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke."
+
 [[exemptions.zeroize]]
 version = "1.9.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Stories 2.5 and 3.1), exempted at this exact version only. A normal dependency of vilicus-storage since Story 3.1 (key buffers wiped on drop, spine Stack), so safe-to-deploy; also in the dev-dependency tree of vilicus-proto, required by aws-lc-rs. cargo vet suggests `cargo vet diff zeroize 1.8.2 1.9.1` (13 files changed, 635 insertions(+), 217 deletions(-))."
+
+[[exemptions.zeroize_derive]]
+version = "1.5.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); build-time code of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by zeroize."
 
 [[exemptions.zmij]]
 version = "1.0.23"

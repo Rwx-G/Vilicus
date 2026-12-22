@@ -16,6 +16,8 @@ REFUSED = (
     "hpke is not experimental, and was audited.",
     "hpke is audited, not experimental.",
     "Primitives come from audited libraries such as hpke.",
+    "HPKE comes from the `hpke` crate. It was audited in 2026.",
+    "HPKE comes from the `hpke` crate. The crate has received a security audit.",
 )
 ACCEPTED = (
     "The `hpke` crate is not audited.",
@@ -28,6 +30,8 @@ ACCEPTED = (
     "It never calls the `hpke`, `argon2` or `opaque-ke` crates audited.",
     "None of `hpke`, `argon2` and `opaque-ke` has a published audit.",
     "The audit log records it.",
+    "HPKE comes from the `hpke` crate. It is not audited.",
+    "HPKE comes from the `hpke` crate. The other primitives come from audited libraries.",
 )
 
 

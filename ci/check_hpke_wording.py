@@ -8,7 +8,12 @@ a paragraph joined, so a claim split over two comment lines is still one sentenc
 that names HPKE, each claim of CLAIM fails unless a word of NEGATION comes before it in the same
 clause ("is not audited", "never call the crate audited", "no audited implementation exists"). A
 sentence that names audited libraries in general and HPKE as their exception passes: "audited
-libraries, with one recorded exception: HPKE".
+libraries, with one recorded exception: HPKE". A sentence that starts with a word of BACKWARD, as
+"It" or "The crate", is read with the subject of the sentence before it, so "HPKE comes from the
+`hpke` crate. It was audited." fails.
+
+The check reads wording, not meaning: a claim with none of the words of CLAIM ("the audit found
+nothing"), or one that refers to HPKE from further away, passes, and is left to the review.
 
 Usage: check_hpke_wording.py [root]
 Standard library only. Exits 1 and prints every sentence at fault.
@@ -20,6 +25,7 @@ import os
 import re
 import sys
 from collections.abc import Iterator
+from itertools import pairwise
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +40,7 @@ CLAIM = re.compile(
     re.IGNORECASE,
 )
 NEGATION = re.compile(r"\b(?:not|never|no|nor|none|neither|nothing|without|cannot|isn't|wasn't|hasn't)\b", re.IGNORECASE)
+BACKWARD = re.compile(r"[\"'(*_`]*(?:it|(?:the|this|that|its)\s+(?:crate|library|implementation|package|version))\b", re.IGNORECASE)
 GENERAL_CLAIM = re.compile(r"\baudited(?:[ -]cryptographic)?[ -](?:libraries|crates)\b", re.IGNORECASE)
 EXCEPTION = re.compile(r"\bexceptions?\b", re.IGNORECASE)
 CLAUSE_BREAK = re.compile(r"[,;:()|]|\b(?:but|and|because|since)\b", re.IGNORECASE)
@@ -64,8 +71,8 @@ def paragraphs(text: str) -> Iterator[tuple[int, str]]:
         yield start, " ".join(lines)
 
 
-def is_at_fault(sentence: str) -> bool:
-    if not SUBJECT.search(sentence):
+def is_at_fault(sentence: str, previous: str = "") -> bool:
+    if not SUBJECT.search(sentence) and not (SUBJECT.search(previous) and BACKWARD.match(sentence)):
         return False
     sentence = LIST_SEPARATOR.sub(" ", sentence)
     for claim in CLAIM.finditer(sentence):
@@ -80,8 +87,8 @@ def check_text(where: str, text: str) -> list[str]:
     return [
         f"wording: {where}, paragraph at line {line}: HPKE is called audited: {sentence}"
         for line, paragraph in paragraphs(text)
-        for sentence in SENTENCE_END.split(paragraph)
-        if is_at_fault(sentence)
+        for previous, sentence in pairwise(["", *SENTENCE_END.split(paragraph)])
+        if is_at_fault(sentence, previous)
     ]
 
 

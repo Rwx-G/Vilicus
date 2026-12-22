@@ -1,6 +1,6 @@
 //! The text form of a secret the Core generates and a person writes down, then types back: the
-//! member recovery secret ([`Recovery`], Story 4.5), and the backup secret of Story 4.8 as a kind of
-//! its own. The order in which a new one is shown, re-typed and used is `ceremony.rs`'s.
+//! member recovery secret ([`Recovery`], Story 4.5) and the backup secret ([`Backup`], Story 4.8),
+//! each a kind of its own. The order in which a new one is shown, re-typed and used is `ceremony.rs`'s.
 //!
 //! # Format
 //!
@@ -75,8 +75,9 @@ use crate::memory::{TEXT_SLOT_LEN, TextSlot, WRITTEN_SECRET_LIMIT};
 mod ceremony;
 
 pub use ceremony::{
-    ConfirmedRecoverySecret, ConfirmedSecret, NewRecoverySecret, NewSecret, RETYPED_GROUPS,
-    RecoverySecret, RetypeRefused, ShownRecoverySecret, ShownSecret, TypedSecret,
+    BackupSecret, ConfirmedBackupSecret, ConfirmedRecoverySecret, ConfirmedSecret, NewBackupSecret,
+    NewRecoverySecret, NewSecret, RETYPED_GROUPS, RecoverySecret, RetypeRefused, ShownBackupSecret,
+    ShownRecoverySecret, ShownSecret, TypedSecret,
 };
 
 #[cfg(test)]
@@ -305,6 +306,18 @@ impl sealed::Kind for Recovery {
 }
 
 impl SecretKind for Recovery {}
+
+/// The backup secret, from which the backup key pair is derived (FR-53, D106).
+pub enum Backup {}
+
+impl sealed::Kind for Backup {
+    const MARK: u8 = b'K';
+}
+
+impl SecretKind for Backup {}
+
+// A secret of one kind is refused as one of the other by its mark, before any derivation.
+const _: () = assert!(<Recovery as sealed::Kind>::MARK != <Backup as sealed::Kind>::MARK);
 
 /// How many written secrets exist, and how many may.
 struct Places {

@@ -20,7 +20,7 @@
 //! (`doc/key-management.md` section 3), as is the buffer a typed secret arrives in, which its owner
 //! wipes.
 
-use super::{Recovery, SECRET_GROUPS, SecretKind, WrittenSecret};
+use super::{Backup, Recovery, SECRET_GROUPS, SecretKind, WrittenSecret};
 use crate::error::{CryptoError, WrittenSecretError};
 use crate::memory::os_random;
 
@@ -39,6 +39,20 @@ pub type ConfirmedRecoverySecret = ConfirmedSecret<Recovery>;
 
 /// A recovery secret a member typed back: what a recovery wrapper is opened with.
 pub type RecoverySecret = TypedSecret<Recovery>;
+
+/// A new backup secret.
+pub type NewBackupSecret = NewSecret<Backup>;
+
+/// A backup secret shown to the instance admin and not yet confirmed.
+pub type ShownBackupSecret = ShownSecret<Backup>;
+
+/// A new backup secret whose asked groups the instance admin re-typed: what the backup public key is
+/// derived from.
+pub type ConfirmedBackupSecret = ConfirmedSecret<Backup>;
+
+/// A backup secret typed back at a restore or a content check. A recovery secret is not one, and is
+/// refused by its mark before anything is derived from it, as this one is in the other's place.
+pub type BackupSecret = TypedSecret<Backup>;
 
 /// Groups of a new secret the person re-types to show it was copied (FR-7, D160).
 pub const RETYPED_GROUPS: usize = 3;

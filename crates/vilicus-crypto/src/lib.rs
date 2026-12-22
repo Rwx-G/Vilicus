@@ -131,9 +131,10 @@
 //! # Written secrets
 //!
 //! A secret the Core generates for a person to write down and type back, the member recovery secret
-//! ([`RecoverySecret`]), is text with a check symbol in each group, so that a mistyped one is
+//! ([`RecoverySecret`]) or the backup secret ([`BackupSecret`]), is text with a check symbol in each group, so that a mistyped one is
 //! refused before anything is derived from it. A new one ([`NewRecoverySecret`]) is shown once and
-//! protects nothing before its asked groups are re-typed ([`ConfirmedRecoverySecret`]). The format
+//! protects nothing before its asked groups are re-typed ([`ConfirmedRecoverySecret`]), and so is a
+//! new backup secret. The format
 //! is `written_secret.rs`'s, and the check
 //! symbols are an error-detecting code, not cryptography.
 //!
@@ -219,9 +220,10 @@ pub use wrapper::{
 };
 pub use wrapper_set::{WRAPPER_SET_MAC_LEN, WRAPPER_SET_MAC_VERSION, WrapperSetKey, WrapperSetMac};
 pub use written_secret::{
-    ConfirmedRecoverySecret, ConfirmedSecret, NewRecoverySecret, NewSecret, RETYPED_GROUPS,
-    Recovery, RecoverySecret, RetypeRefused, SECRET_GROUP_LEN, SECRET_GROUPS, SECRET_TEXT_LEN,
-    SecretKind, ShownRecoverySecret, ShownSecret, TypedSecret,
+    Backup, BackupSecret, ConfirmedBackupSecret, ConfirmedRecoverySecret, ConfirmedSecret,
+    NewBackupSecret, NewRecoverySecret, NewSecret, RETYPED_GROUPS, Recovery, RecoverySecret,
+    RetypeRefused, SECRET_GROUP_LEN, SECRET_GROUPS, SECRET_TEXT_LEN, SecretKind, ShownBackupSecret,
+    ShownRecoverySecret, ShownSecret, TypedSecret,
 };
 
 /// The SHA-256 digest of `data`: the hash the Core compares with each migration's frozen hash

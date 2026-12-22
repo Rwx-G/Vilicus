@@ -19,9 +19,11 @@
 //! not of entropy: `vilicus_core::strength` states what it does not see.
 
 /// The fewest characters of a passphrase, whatever they are. A character is one a person counts:
-/// a letter and its combining marks are one, and so is a Hangul syllable, composed or not. Twelve
-/// is what four short words or a random password of about 70 bits need; below it, the estimate
-/// would be the only defence of a short string against patterns it does not know.
+/// a letter and its combining marks are one, and so are a Hangul syllable, composed or not, and an
+/// emoji, whatever its code points. Below it, the estimate would be the only defence of a short
+/// string against patterns it does not know. Reaching it is not enough: the estimate undervalues
+/// random text, so that about half of the random 12-character strings of letters and digits are
+/// refused as too guessable, and a member is better advised of 16 such characters, or five words.
 pub const PASSPHRASE_MIN_CHARS: usize = 12;
 
 /// The fewest guesses the estimate must give a passphrase, as a power of two (the module's

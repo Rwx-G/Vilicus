@@ -95,8 +95,8 @@ fn check_kem(id: u16) -> Result<(), WrapperError> {
 }
 
 /// A member's X25519 private key, which opens the household key wraps made to its public key. Not
-/// `Clone`, `Debug` or `Display`, and without equality, since comparing private keys would copy them
-/// (REVIEW.md, U7); its slot is wiped when it is dropped.
+/// `Clone`, `Debug` or `Display`, and without equality, which the Core never needs
+/// (`doc/qa/hpke-review-0.15.3.md`, U7); its slot is wiped when it is dropped.
 ///
 /// ```compile_fail,E0369
 /// fn same(one: &vilicus_crypto::MemberPrivateKey, other: &vilicus_crypto::MemberPrivateKey) -> bool {
@@ -164,7 +164,7 @@ impl MemberPrivateKey {
     /// Opens `wrapper` as this member's wrap of the household key of version
     /// `household_key_version`, made next to `permanent_mac`, straight into a slot of the locked
     /// pool. Another private key, member, version or MAC, or an edited wrapper is
-    /// [`CryptoError::Open`], which does not tell them apart (REVIEW.md, U6), and the slot is
+    /// [`CryptoError::Open`], which does not tell them apart (review of `hpke`, U6), and the slot is
     /// wiped.
     ///
     /// Anyone who has the member's public key can make a wrap that opens, so the result is
@@ -201,7 +201,7 @@ impl MemberPrivateKey {
 }
 
 /// A household key opened from a wrap and not confirmed yet: whoever wrote the wrap chose it
-/// (REVIEW.md, F12). It gives its version and nothing else, no file key, no set MAC key and no wrap,
+/// (review of `hpke`, F12). It gives its version and nothing else, no file key, no set MAC key and no wrap,
 /// until it is confirmed against what a disk writer could not have produced, the step of story 4.7
 /// (D121) that turns it into a [`HouseholdKey`]. Its slot is wiped when it is dropped.
 ///
@@ -237,7 +237,7 @@ impl UnconfirmedHouseholdKey {
 }
 
 /// A member public key that may receive the household key it borrows: its permanent MAC verified
-/// under that key, and so at its version (AD-36; REVIEW.md, U8). Story 4.7 makes it, by verifying
+/// under that key, and so at its version (AD-36; review of `hpke`, U8). Story 4.7 makes it, by verifying
 /// the MAC; no product code can before.
 ///
 /// ```compile_fail,E0451
@@ -278,8 +278,11 @@ impl<'a> AuthenticatedRecipient<'a> {
     /// creation time.
     ///
     /// The wrapper's id is made here, from `created_at` and the operating system's generator, so
-    /// that no two seals share an `info`: a generator that repeats, in a restored snapshot, would
-    /// otherwise repeat an AEAD key and nonce (REVIEW.md, U3b).
+    /// two seals share an `info` only when both repeat (review of `hpke`, U3b). A generator that
+    /// repeats, in a snapshot restored twice, repeats the id's random bits with the ephemeral
+    /// seed: `created_at`, in milliseconds, is then all that separates two wraps for one member and
+    /// version. If it repeats too, the two seals use one AEAD key and nonce. Equal household keys
+    /// give equal wrappers; different ones would show the XOR of the two keys.
     pub fn wrap_household_key(
         &self,
         created_at: UtcMillis,
@@ -287,7 +290,7 @@ impl<'a> AuthenticatedRecipient<'a> {
         let mut random = [0; 10];
         memory::os_random(&mut random)?;
         let id = Id::new_v7(created_at, random).map_err(|_| CryptoError::CreationTime)?;
-        self.wrap_with(created_at, id, &mut OsGenerator)
+        self.wrap_with(created_at, id, &mut OsGenerator::new())
     }
 
     /// [`wrap_household_key`](Self::wrap_household_key) with a given id and generator, for the

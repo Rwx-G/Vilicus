@@ -84,7 +84,7 @@ pub fn member_private_key_from_file(
 }
 
 /// `public_key` of `member` taken as authenticated next to `permanent_mac` under `household_key`,
-/// with no MAC verified: story 4.7 makes the product's recipients (REVIEW.md, U8).
+/// with no MAC verified: story 4.7 makes the product's recipients (`doc/qa/hpke-review-0.15.3.md`, U8).
 pub fn assume_authenticated(
     household_key: &HouseholdKey,
     member: Id,
@@ -95,7 +95,7 @@ pub fn assume_authenticated(
 }
 
 /// `household_key` taken as confirmed, with nothing checked: story 4.7 confirms the product's
-/// (REVIEW.md, U10).
+/// (`doc/qa/hpke-review-0.15.3.md`, U10).
 pub fn assume_confirmed(household_key: UnconfirmedHouseholdKey) -> HouseholdKey {
     household_key.assume_confirmed()
 }

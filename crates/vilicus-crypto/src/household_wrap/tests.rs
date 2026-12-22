@@ -243,27 +243,30 @@ fn two_wraps_share_neither_an_ephemeral_key_nor_an_id() {
     assert_ne!(one.id(), other.id());
 }
 
-/// U3b: under a repeated ephemeral seed, as in a restored snapshot, two wraps of two household keys
-/// to one recipient still use two keystreams, since each `info` holds its wrapper's id.
+/// U3b: a generator that repeats, as in a snapshot restored twice, gives the same random bits of
+/// the id and the same ephemeral seed. The creation time then separates the keystreams of two wraps
+/// to one recipient; at one creation time they are the same, which the design accepts.
 #[test]
-fn a_repeated_seed_does_not_repeat_the_keystream() {
+fn under_a_repeated_generator_the_creation_time_separates_two_wraps() {
     let private_key = private_key(1, member());
-    let keystream = |fill: u8, id: Id| {
+    let keystream = |fill: u8, millis_later: i64| {
+        let created_at =
+            UtcMillis::from_millis(created_at().as_millis() + millis_later).expect("test instant");
+        let id = Id::new_v7(created_at, [5; 10]).expect("id");
         let household_key = HouseholdKey::from_key(key_of([fill; KEY_LEN]), VERSION);
         let wrapper = recipient(&household_key, &private_key)
-            .wrap_with(created_at(), id, &mut FixedSeed::new([9; 32]))
+            .wrap_with(created_at, id, &mut FixedSeed::new([9; 32]))
             .expect("wrap");
         (
             wrapper.encapsulated_key,
             wrapper.ciphertext.map(|byte| byte ^ fill),
         )
     };
-    let one = keystream(0x0f, member());
-    let same_id = keystream(0xf0, member());
-    let other_id = keystream(0xf0, other_member());
-    assert_eq!(one, same_id, "the case the id prevents");
-    assert_eq!(one.0, other_id.0, "the same ephemeral key");
-    assert_ne!(one.1, other_id.1);
+    let first = keystream(0x0f, 0);
+    assert_eq!(first, keystream(0xf0, 0), "the case that stays");
+    let later = keystream(0xf0, 1);
+    assert_eq!(first.0, later.0, "the same ephemeral key");
+    assert_ne!(first.1, later.1);
 }
 
 /// A failed seal is a typed error: a recipient of small order, which HPKE refuses.
@@ -351,27 +354,96 @@ fn stored_forms_are_refused_not_repaired() {
     assert_eq!(read(&public_key), None);
 }
 
-/// U8 and U10: the two values that skip a check are compiled for tests alone, and the types have no
-/// other constructor: each `AuthenticatedRecipient` and `HouseholdKey` made from this file's types
-/// is built in a function under that condition. Story 4.7 replaces this test with its own.
+/// `source` without its comments and the items compiled for the tests and the `testing` feature.
+fn product_code(source: &str) -> String {
+    let code: Vec<&str> = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let mut rest = code.join("\n");
+    while let Some(start) = rest.find("#[cfg(any(test, feature = \"testing\"))]") {
+        let open = start + rest[start..].find('{').expect("the item's body");
+        let mut depth = 0;
+        let end = rest[open..]
+            .find(|c| {
+                depth += i32::from(c == '{') - i32::from(c == '}');
+                depth == 0
+            })
+            .expect("the body's end");
+        rest.replace_range(start..=open + end, "");
+    }
+    rest
+}
+
+/// Where the product code of `source` could make an `AuthenticatedRecipient` or read the key of an
+/// `UnconfirmedHouseholdKey`: any use of the first type's name but its definition and its `impl`,
+/// any `Self` in that `impl`, and any `self.key` in the second's.
+fn skipped_checks(source: &str) -> Vec<String> {
+    let code = product_code(source);
+    let body = |start: &str| {
+        let at = code.find(start).expect(start);
+        let end = code[at..].find("\n}").expect("the end of the item");
+        &code[at + start.len()..at + end]
+    };
+    let mut found = Vec::new();
+    for line in code
+        .lines()
+        .filter(|line| line.contains("AuthenticatedRecipient"))
+    {
+        if ![
+            "pub struct AuthenticatedRecipient<'a> {",
+            "impl<'a> AuthenticatedRecipient<'a> {",
+        ]
+        .contains(&line)
+        {
+            found.push(line.to_owned());
+        }
+    }
+    for (start, word) in [
+        ("impl<'a> AuthenticatedRecipient<'a> {", "Self"),
+        ("impl UnconfirmedHouseholdKey {", ".key"),
+    ] {
+        found.extend(
+            body(start)
+                .lines()
+                .filter(|line| line.contains(word))
+                .map(str::to_owned),
+        );
+    }
+    found
+}
+
+/// U8 and U10: no product code makes an `AuthenticatedRecipient` or takes an opened key as
+/// confirmed. Their fields are private to this file, so it alone could, and `HouseholdKey::from_key`
+/// is itself compiled for tests alone. The check reads text: a macro, or a free function of
+/// that file which takes the key out of an `UnconfirmedHouseholdKey`, could hide from it.
+/// Story 4.7 replaces this test with its own.
 #[test]
 fn nothing_but_tests_can_skip_the_authentication_or_the_confirmation() {
-    let source = include_str!("../household_wrap.rs");
-    let lines: Vec<&str> = source.lines().map(str::trim).collect();
-    let gated = |needle: &str| {
-        let at: Vec<usize> = (0..lines.len())
-            .filter(|index| lines[*index].starts_with(needle))
-            .collect();
-        assert_eq!(at.len(), 1, "{needle}");
-        lines[at[0] - 1] == "#[cfg(any(test, feature = \"testing\"))]"
-    };
-    assert!(gated("pub(crate) fn assume_authenticated("));
-    assert!(gated("pub(crate) fn assume_confirmed("));
-    assert_eq!(source.matches("HouseholdKey::from_key(").count(), 1);
-    let returns_recipient = lines
-        .iter()
-        .filter(|line| line.contains("-> AuthenticatedRecipient") || line.contains("-> Self {"))
-        .count();
-    // `assume_authenticated`'s `-> Self {` and `MemberPrivateKey::from_key`'s.
-    assert_eq!(returns_recipient, 2);
+    let source = include_str!("../household_wrap.rs").replace("\r\n", "\n");
+    assert_eq!(skipped_checks(&source), Vec::<String>::new());
+
+    let recipient = "impl<'a> AuthenticatedRecipient<'a> {\n";
+    let unconfirmed = "impl UnconfirmedHouseholdKey {\n";
+    for (start, added) in [
+        (
+            recipient,
+            "    pub fn new() -> Result<Self, CryptoError> {\n    }\n",
+        ),
+        (recipient, "    pub fn new() -> Option<Self> {\n    }\n"),
+        (
+            unconfirmed,
+            "    pub fn key(self) -> SymmetricKey {\n        self.key\n    }\n",
+        ),
+        (
+            "",
+            "fn forge() -> Option<AuthenticatedRecipient<'static>> {\n}\n",
+        ),
+        ("", "type Recipient<'a> = AuthenticatedRecipient<'a>;\n"),
+    ] {
+        let edited = source.replacen(start, &format!("{start}{added}"), 1);
+        assert_ne!(skipped_checks(&edited), Vec::<String>::new(), "{added}");
+    }
+    let ungated = source.replace("#[cfg(any(test, feature = \"testing\"))]\n", "");
+    assert_eq!(skipped_checks(&ungated).len(), 3);
 }

@@ -2,6 +2,7 @@
 //! level of the profile, and the usage rules of `doc/qa/hpke-review-0.15.3.md` this file can hold
 //! (AC6: U1 to U7).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -156,7 +157,7 @@ fn sealed() -> Sealed {
         b"info",
         b"aad",
         &mut ciphertext,
-        &mut OsGenerator,
+        &mut OsGenerator::new(),
     )
     .expect("seal");
     Sealed {
@@ -243,6 +244,60 @@ fn every_refusal_is_the_same() {
     }
 }
 
+/// Finding F6 and RFC 9180, section 7.1.4: the seven u-coordinates of small order, with bit 255
+/// clear and set, give an all-zero shared secret whatever the private key, and are refused as an
+/// encapsulated key and as a recipient's.
+#[test]
+fn every_encoding_of_a_small_order_point_is_refused() {
+    let good = sealed();
+    for encoding in [
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    ] {
+        for bit_255 in [0, 0x80] {
+            let mut point: [u8; PUBLIC_KEY_LEN] = array(&hex(encoding));
+            point[31] |= bit_255;
+            let parsed = <SuiteKem as Kem>::PublicKey::from_bytes(&point).expect("any 32 bytes");
+            // Past the profile's canonical check, the crate itself refuses the point.
+            assert!(
+                hpke::single_shot_seal_inout_detached_with_rng::<SuiteAead, SuiteKdf, SuiteKem>(
+                    &OpModeS::Base,
+                    &parsed,
+                    b"info",
+                    [0; KEY_LEN].as_mut_slice().into(),
+                    b"aad",
+                    &mut OsGenerator::new(),
+                )
+                .is_err(),
+                "{encoding} {bit_255}"
+            );
+            let sealed = seal(
+                &point,
+                b"info",
+                b"aad",
+                &mut [0; KEY_LEN],
+                &mut OsGenerator::new(),
+            );
+            assert_eq!(sealed, Err(Refused), "{encoding} {bit_255}");
+            let mut in_out = good.ciphertext;
+            let opened = open(
+                &good.private_key,
+                &point,
+                b"info",
+                b"aad",
+                &mut in_out,
+                &good.tag,
+            );
+            assert_eq!(opened, Err(Refused), "{encoding} {bit_255}");
+        }
+    }
+}
+
 /// Finding F3: a private key is one key whether its clamped bits are set or not. Both forms have the
 /// same public key and open the same seal, so a key stored before `hpke` clamped would still open.
 #[test]
@@ -276,7 +331,7 @@ fn a_recipient_key_no_wrap_would_open_with_is_refused() {
             b"info",
             b"aad",
             &mut [0; KEY_LEN],
-            &mut OsGenerator,
+            &mut OsGenerator::new(),
         ) == Err(Refused)
     };
     let canonical = sealed().public_key;
@@ -302,12 +357,14 @@ fn a_recipient_key_no_wrap_would_open_with_is_refused() {
 /// The name of the environment variable that makes the test below the child it starts.
 const ABORTING_CHILD: &str = "VILICUS_HPKE_ABORTING_CHILD";
 
-/// U3: a generator that fails ends the process instead of leaving a buffer unfilled.
+/// U3: a draw the system refuses ends the process instead of leaving a buffer unfilled.
 #[test]
 fn a_failed_generator_aborts() {
-    filled_or_abort(Ok::<(), Refused>(()));
     if std::env::var_os(ABORTING_CHILD).is_some() {
-        filled_or_abort(Err(Refused));
+        let mut failing = OsGenerator {
+            fill: |_| Err(CryptoError::Seal),
+        };
+        failing.fill_bytes(&mut [0; KEY_LEN]);
         return;
     }
     let child = Command::new(std::env::current_exe().expect("the test binary"))
@@ -323,14 +380,14 @@ fn a_failed_generator_aborts() {
 fn the_generator_fills_every_draw_anew() {
     let mut draws = [[0_u8; 64]; 2];
     for draw in &mut draws {
-        OsGenerator.fill_bytes(draw);
+        OsGenerator::new().fill_bytes(draw);
         assert!(draw.chunks(16).all(|part| part != [0; 16]));
     }
     assert_ne!(draws[0], draws[1]);
-    assert_ne!(OsGenerator.next_u64(), OsGenerator.next_u64());
+    assert_ne!(OsGenerator::new().next_u64(), OsGenerator::new().next_u64());
     assert_ne!(
-        (OsGenerator.next_u32(), OsGenerator.next_u32()),
-        (OsGenerator.next_u32(), OsGenerator.next_u32())
+        (OsGenerator::new().next_u32(), OsGenerator::new().next_u32()),
+        (OsGenerator::new().next_u32(), OsGenerator::new().next_u32())
     );
 }
 
@@ -377,37 +434,78 @@ fn paths_from(code: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Why `profile`, the source of the profile, breaks a usage rule; nothing when it breaks none.
+/// Every place `code` names the crate `hpke` itself, whatever the syntax: a path, `use hpke as`,
+/// `extern crate hpke`. `hpke_profile` is another word, and text between quotes names nothing.
+fn names_hpke(code: &str) -> usize {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices("hpke")
+        .filter(|(index, word)| {
+            let (before, rest) = (&code[..*index], &code[index + word.len()..]);
+            let line = &before[before.rfind('\n').map_or(0, |end| end + 1)..];
+            line.matches('"').count().is_multiple_of(2)
+                && !before.ends_with(is_word)
+                && !rest.starts_with(is_word)
+        })
+        .count()
+}
+
+/// The functions `code` names by a path, called or not: each lowercase last segment after a `::`.
+fn functions_by_path(code: &str) -> BTreeSet<&str> {
+    code.match_indices("::")
+        .filter_map(|(index, colons)| {
+            let rest = &code[index + colons.len()..];
+            let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_')?;
+            let is_last = !rest[end..]
+                .strip_prefix("::")
+                .is_some_and(|next| next.starts_with(char::is_alphabetic));
+            (rest.starts_with(|c: char| c.is_lowercase()) && is_last).then_some(&rest[..end])
+        })
+        .collect()
+}
+
+/// Every function the profile names by a path, of `hpke` or not, so that none is left to judge.
+/// The crate's own are the key pair, the public key, the two in-place single-shot calls (U2, U3,
+/// U5) and `from_bytes`; a context, which only a function off this list makes, has methods.
+const PROFILE_FUNCTIONS: [&str; 10] = [
+    "abort",
+    "derive_keypair",
+    "from_bytes",
+    "from_le_bytes",
+    "new",
+    "os_random",
+    "single_shot_open_inout_detached",
+    "single_shot_seal_inout_detached_with_rng",
+    "sk_to_pk",
+    "zeroize",
+];
+
+/// Why `profile`, the source of the profile, breaks a usage rule; nothing when it breaks none. It
+/// reads text: what a macro would write, or `include!` bring, it does not see.
 fn profile_violations(profile: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    // U2, U3 and U5: the two in-place single-shot calls are the only functions of the crate the
-    // profile calls, and base mode the only mode it names. It imports types only, so a call is
-    // always written with its path.
+    // The imports bring types and traits of the crate only, under their own names, and no other
+    // module gets more than the generator traits from here.
     let (imports, code): (Vec<&str>, Vec<&str>) = profile
         .split_inclusive(';')
-        .partition(|statement| statement.contains("use hpke::"));
+        .partition(|statement| statement.contains("use ") && names_hpke(statement) > 0);
     for import in imports {
         let names = import.rsplit("::").next().unwrap_or_default();
-        for name in names.split(|c: char| !c.is_alphanumeric() && c != '_') {
-            if name.starts_with(|c: char| c.is_lowercase()) {
+        for name in names.split(|c: char| !c.is_alphanumeric() && !"_*".contains(c)) {
+            if name.starts_with(|c: char| c.is_lowercase() || c == '*') {
                 violations.push(format!("imports {name}"));
             }
         }
+        if import.contains("pub") && !import.contains("{CryptoRng, TryCryptoRng, TryRng}") {
+            violations.push(format!("exports {import}"));
+        }
     }
-    for path in paths_from(&code.concat(), "hpke") {
-        let last = path
-            .trim_end_matches(':')
-            .rsplit("::")
-            .next()
-            .unwrap_or_default();
-        if last.starts_with(|c: char| c.is_lowercase())
-            && ![
-                "single_shot_seal_inout_detached_with_rng",
-                "single_shot_open_inout_detached",
-            ]
-            .contains(&last)
-        {
-            violations.push(format!("uses {path}"));
+    let code: String = code
+        .into_iter()
+        .filter(|statement| !statement.trim_start().starts_with("use crate::"))
+        .collect();
+    for function in functions_by_path(&code) {
+        if !PROFILE_FUNCTIONS.contains(&function) {
+            violations.push(format!("uses {function}"));
         }
     }
     for mode in ["OpModeS::", "OpModeR::"] {
@@ -452,16 +550,19 @@ fn the_profile_is_the_only_user_of_hpke() {
         if path.ends_with("src/hpke_profile.rs") {
             profile = Some(code);
         } else {
-            assert_eq!(
-                paths_from(&code, "hpke"),
-                Vec::<String>::new(),
-                "{}",
-                path.display()
-            );
+            assert_eq!(names_hpke(&code), 0, "{}", path.display());
         }
     }
+    for user in [
+        "use hpke as h;",
+        "use hpke::*;",
+        "extern crate hpke;",
+        "::hpke::setup_sender()",
+    ] {
+        assert_eq!(names_hpke(user), 1, "{user}");
+    }
     let profile = profile.expect("the profile");
-    assert!(paths_from(&profile, "hpke").len() > 4, "the check reads it");
+    assert!(names_hpke(&profile) > 4, "the check reads it");
     assert_eq!(profile_violations(&profile), Vec::<String>::new());
 
     let after = |from: &str, to: &str| {
@@ -481,6 +582,24 @@ fn the_profile_is_the_only_user_of_hpke() {
         (
             "use hpke::{Deserializable,",
             "use hpke::{setup_sender, Deserializable,",
+        ),
+        (
+            "use hpke::{Deserializable,",
+            "use hpke::{*, Deserializable,",
+        ),
+        (
+            "use hpke::{Deserializable,",
+            "use hpke as h;\nuse hpke::{Deserializable,",
+        ),
+        (
+            "use hpke::{Deserializable,",
+            "pub(crate) use hpke::{Deserializable,",
+        ),
+        ("SuiteKem::derive_keypair(", "SuiteKem::gen_keypair("),
+        ("SuiteKem::sk_to_pk(", "SuiteKem::decap("),
+        (
+            "type SuiteAead",
+            "const ENCAP: Encap = <SuiteKem as Kem>::encap_with_rng;\ntype SuiteAead",
         ),
         ("&OpModeS::Base,", "&OpModeS::Psk(bundle),"),
         ("&OpModeR::Base,", "&OpModeR::Auth(sender),"),

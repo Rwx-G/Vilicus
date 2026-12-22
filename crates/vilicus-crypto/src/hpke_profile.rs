@@ -17,6 +17,7 @@ use hpke::kem::X25519HkdfSha256;
 pub(crate) use hpke::rand_core::{CryptoRng, TryCryptoRng, TryRng};
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 
+use crate::error::CryptoError;
 use crate::key::KEY_LEN;
 use crate::memory;
 
@@ -60,12 +61,16 @@ pub(crate) struct Refused;
 /// `hpke` takes a generator that cannot report a failure, and a seal from an unfilled buffer would
 /// repeat its key and nonce, so a failure aborts the process. The crate's own generator, behind its
 /// `getrandom` feature, would panic instead, and that feature stays off.
-pub(crate) struct OsGenerator;
+pub(crate) struct OsGenerator {
+    /// `memory::os_random`; only the test of the abort gives another.
+    fill: fn(&mut [u8]) -> Result<(), CryptoError>,
+}
 
-/// `filled`, or the end of the process.
-pub(super) fn filled_or_abort<E>(filled: Result<(), E>) {
-    if filled.is_err() {
-        std::process::abort();
+impl OsGenerator {
+    pub(crate) fn new() -> Self {
+        Self {
+            fill: memory::os_random,
+        }
     }
 }
 
@@ -85,7 +90,9 @@ impl TryRng for OsGenerator {
     }
 
     fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Infallible> {
-        filled_or_abort(memory::os_random(out));
+        if (self.fill)(out).is_err() {
+            std::process::abort();
+        }
         Ok(())
     }
 }

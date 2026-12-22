@@ -509,13 +509,18 @@ fn the_working_memory_is_locked_advised_and_between_guard_pages() {
         "a guard page after it"
     );
     drop(memory);
-    let maps = fs::read_to_string("/proc/self/maps").expect("maps");
-    assert!(
-        !maps.lines().any(|line| {
-            parse_range(line).is_some_and(|(start, end)| (start..end).contains(&base))
-        }),
-        "unmapped once dropped"
-    );
+    // Another test's thread may map the freed range before it is looked at, so one of several tries
+    // must find it free; a mapping that is never unmapped fails them all.
+    let unmapped = (0..16).any(|_| {
+        let memory = WorkingMemory::new(64, 4096).expect("working memory");
+        let base = memory.mapping.base.as_ptr().addr();
+        drop(memory);
+        let maps = fs::read_to_string("/proc/self/maps").expect("maps");
+        !maps
+            .lines()
+            .any(|line| parse_range(line).is_some_and(|(start, end)| (start..end).contains(&base)))
+    });
+    assert!(unmapped, "unmapped once dropped");
 }
 
 #[test]

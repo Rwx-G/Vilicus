@@ -467,7 +467,7 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | libfuzzer-sys (fuzz targets of `vilicus-proto`, never shipped, D142) | 0.4.13 |
 | cbor2 (CBOR decoder, web client) | 2.4.0 |
 | ammonia (HTML sanitizer, Gateway, D139) | 4.2.4, pinned exactly |
-| serde | 1.0.229 |
+| serde | 1.0.230 |
 | sd-notify | 0.5.0 |
 | Lit / Vite | 3.3.3 / 8.3.4 |
 | cargo-deb / cargo-deny / cargo-vet / cargo-audit / cargo-cyclonedx | 3.8.0 / 0.20.2 / 0.10.2 / 0.22.2 / 0.5.9 |

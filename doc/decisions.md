@@ -109,7 +109,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D103 | One data type taxonomy, carried by every record | Accepted, amended by D147 |
 | D104 | Structured means fixed at build time; assistant drafts readable as quoted data | Accepted, amended by D146 and D152 |
 | D105 | Out-of-browser channel required at enrollment; named private destinations for the Core | Accepted, amended by D118, D133 and D134 |
-| D106 | Backups to object storage, with passphrase wrappers sealed | Accepted |
+| D106 | Backups to object storage, with passphrase wrappers sealed | Accepted, amended by D163 |
 | D107 | V0.1 events within one partition; crypto gates with done states and fallbacks | Accepted, amended by D117 |
 | D108 | Secrets that open the house entered at the host CLI under a signed boot policy | Accepted |
 | D109 | Relays fail closed; playbooks trigger only on trusted principals | Accepted |
@@ -123,7 +123,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D117 | Fallbacks for the AD-36 construction and the passkey login half of E2 | Accepted |
 | D118 | Out-of-browser channel defaults to a self-hosted UnifiedPush server | Accepted, amended by D135 |
 | D119 | AD-36 construction validated by the key prototype, with fixed encodings | Accepted, amended by D121, D153, D155 and D158 |
-| D120 | HPKE gate passed except its CI job: review, vectors and cross-test of the `hpke` crate | Accepted, amended by D158 |
+| D120 | HPKE gate passed except its CI job: review, vectors and cross-test of the `hpke` crate | Accepted, amended by D158 and D163 |
 | D121 | Confirmation of the household key at its first receipt and at every unlock | Accepted |
 | D122 | Browser device key, pairing code and light confirmation encodings | Accepted |
 | D123 | OPAQUE libraries under a recorded exception to D28 | Accepted |
@@ -131,7 +131,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D125 | Peer identity by cgroup membership and pidfd; default template profile | Accepted |
 | D126 | Extension loading off on every connection; authorizer setup order | Accepted, amended by D127, D144, D148 and D149 |
 | D127 | FTS5 virtual tables allowed in module migrations, under `SQLITE_DBCONFIG_DEFENSIVE` | Accepted, amended by D144 and D149 |
-| D128 | Argon2id parameters and unlock concurrency | Accepted, amended by D156 and D160 |
+| D128 | Argon2id parameters and unlock concurrency | Accepted, amended by D156, D160 and D163 |
 | D129 | Exception to D28 for the `argon2` crate, without its `parallel` feature | Accepted, amended by D153 and D156 |
 | D130 | Canonical CBOR profile and libraries | Accepted, amended by D161 |
 | D131 | Key memory rules from E16 | Accepted, amended by D151, D154 and D156 |
@@ -161,10 +161,11 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D155 | The key hierarchy in types, module file keys, the lent key text, the re-key, and `wrappers.db` authenticated as a whole | Accepted |
 | D156 | Argon2id in locked working memory, one limiter counting a memory budget, and the passphrase unlock | Accepted, amended by D159 |
 | D157 | SQLCipher 4.20.0 and rusqlite 0.41.1, for CVE-2026-119375 | Accepted |
-| D158 | `hpke` 0.15.3, the public-key wrapper, its HPKE `info`, and an oracle with a tree of its own | Accepted |
+| D158 | `hpke` 0.15.3, the public-key wrapper, its HPKE `info`, and an oracle with a tree of its own | Accepted, amended by D163 |
 | D159 | The passphrase strength check is the Core's own | Accepted |
 | D160 | Written secrets, the recovery secret and its wrapper | Accepted |
 | D161 | `minicbor` under the canonical profile, in place of `dcbor` | Accepted |
+| D163 | The backup key pair, its salt and cost, and what a backup seal binds | Accepted |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -809,3 +810,7 @@ Amends D128 and completes D6, D39 and D113. Context: FR-14 and FR-110 ask for a 
 ## D161. `minicbor` under the canonical profile, in place of `dcbor`
 
 Amends D130. Context: `dcbor` 0.25.2, the Core's canonical CBOR crate, requires `chrono` (unmaintained, RUSTSEC-2026-0543) and `paste` (unmaintained, RUSTSEC-2024-0436), has no release without them, and brought 35 of the 103 locked packages. Decision (owner, 2026-12-22): the Core reads and writes CBOR with `minicbor`, pinned exactly at 2.3.1 with its `alloc` feature only, and the profile layer of `vilicus-proto` enforces every rule of D130 itself: shortest heads, definite lengths, map key order and uniqueness, UTF-8 and NFC text, the three simple values, no float, no tag, the nesting bound, the integer range, trailing bytes and the round trip. Each has its own refusal and test. The canonical format, its vectors and its verdicts do not change, and neither do the Unicode tables of D130 or the web client's `cbor2`. Evidence: the comparison with the previous implementation in story 2.5, change of 2026-12-22, which was run once and is not kept as an oracle, since that would commit the unmaintained tree in a second lockfile. Consequences: both advisory exceptions are gone and 68 packages are locked; no library enforces determinism for the Core any more, so the rules are project code, held by the shared vectors, a test per rule, the fuzz targets and the round trip check; `minicbor` has no required dependency and no build script; its licence, BlueOak-1.0.0 (Category A of the ASF third-party licence policy), is allowed in `deny.toml`, and a binary package must carry its text or a link to it, which nothing checks yet.
+
+## D163. The backup key pair, its salt and cost, and what a backup seal binds
+
+Amends D106, D120, D128 and D158. Context: story 4.8 derives the backup key pair from the backup secret and seals to it. The review of Argon2 leaves the salt open (U7); D158 refuses for backups the repeat it accepts for the household key, and a restored snapshot repeats a sequence number with the generator. A backup in object storage cannot be rewritten when D128's bounds move. Decision: the backup secret is a written secret of its own kind (D160), refused by its mark in a recovery secret's place and the reverse. Its symbols are stretched by Argon2id, through the one limiter, under the constant salt `vilicus/v1/backup-secret` with its end byte; the 32 bytes are the input of `DeriveKeyPair`. The cost is stated in clear beside the stored public key and in every seal. A new key pair is made within the floor and the ceiling of D128; a stated cost is read within bounds frozen with the format version, for version 1 m from 64 MiB to 1 GiB, t at least 3, m times t at most 4 GiB and at most 8 lanes, and serves no unlock. Unattended backups go on under a stored cost that D128 no longer accepts for a new key, and the Core says that the secret is to be replaced. The public key a host stores is derived from a new secret its admin confirmed, never from one typed back. Each item is sealed on its own with HPKE as it is. The `info` is the label `vilicus/v1/backup/seal`, its end byte, then the seal's header and its commitment, length-prefixed as D153 fixes; the additional data is empty. The header holds the format version, the suite, the cost, the kind and number of the item, the backup's sequence number and creation time, the seal's id and the content's length. The commitment is HMAC-SHA-256 of the label `vilicus/v1/backup/commitment`, the header and, for a passphrase wrapper or a file name, the content, under a key derived with `vilicus/v1/backup/commitment-key` from the instance key in the Core and from the audit key in the audit writer. Consequences: a restore needs the backup and its secret only, and derives once; no later floor, ceiling or default makes a version 1 backup unreadable, and a ceiling above the frozen one needs a new format version; one secret gives one key pair in every household, which 131 random bits make harmless; under a generator that repeats, the creation time included, two contents never share an AEAD key and nonce short of a collision of HMAC-SHA-256, and only the repeat and the equality of two contents show; without the instance key a commitment tests no guess; a seal shows its content's length, so story 12.2 pads every file name to one length before it is sealed (owner, 2026-12-22), and the number of files stays visible; the audit writer records and alerts every adult to a backup public key that differs from the last one it sealed to, which shows a replaced key and does not stop a compromised Core; a seal does not show that another is missing, cut off or present twice, which is left to the manifest; base mode still authenticates no sender, so an opened key is unconfirmed until story 12.4 has compared the manifest with what the remote sink holds.

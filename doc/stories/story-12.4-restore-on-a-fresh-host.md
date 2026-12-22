@@ -49,6 +49,12 @@ So that the household gets its data back after losing the host, without an old b
 **Then** it refuses because the data directory is not empty
 **And** `vilicus restore --replace` moves the existing data directory aside before restoring, and the documentation calls restore an operation equivalent to root
 
+**AC7 (D163)**
+**Given** an archive with a seal missing, the last seals cut off, one seal present twice, or seals that state different costs (four separate tests)
+**When** the restore runs
+**Then** it is refused before any opened key is used
+**And** the backup and item numbers it opens with come from the manifest, never from the seals, and when no seal opens the message names a wrong secret and a damaged backup as possible causes
+
 **Dependencies:**
 - Story 12.3 (verified backups)
 - Story 9.12 (re-enrollment after a restore)

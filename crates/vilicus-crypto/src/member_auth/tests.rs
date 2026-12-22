@@ -209,6 +209,55 @@ fn the_mac_input_is_the_member_and_both_stored_keys() {
     assert_eq!(public_keys().mac_input(), expected);
 }
 
+/// AC6, as `readme_layouts.rs` of the spike: key management section 2 names every label of the
+/// construction, and each stored value the spike's README lays out is that layout with a version and
+/// an algorithm identifier of two bytes instead of one (D153). The two wraps are another layout: the
+/// crate's [`Wrapper`] and [`PublicKeyWrapper`].
+#[test]
+fn the_labels_and_the_layouts_are_the_documented_ones() {
+    // Read at run time: no crate embeds a file from outside its package.
+    let document = |path: &str| {
+        let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::fs::read_to_string(repository.join(path)).expect(path)
+    };
+    let spike = document("spikes/ad36-key-prototype/README.md");
+    let key_management = document("doc/key-management.md");
+    let labels = derivations()
+        .into_iter()
+        .map(|(derivation, ..)| derivation.label)
+        .chain([CONFIRMATION, COMMITMENT]);
+    for label in labels {
+        let quoted = [
+            format!("\"{}\"", label.as_str()),
+            format!("`{}`", label.as_str()),
+        ];
+        assert!(
+            quoted.iter().any(|label| key_management.contains(label)),
+            "{}",
+            label.as_str()
+        );
+    }
+    let keys = public_keys();
+    let enrollment_tag = token()
+        .enrollment_key(member())
+        .and_then(|key| key.tag(&keys))
+        .expect("tag");
+    let permanent_mac = household_key().permanent_mac(&keys).expect("MAC");
+    for (name, stored) in [
+        (
+            "TokenCheck",
+            token().check(member()).expect("check").to_bytes(),
+        ),
+        ("MemberPublicKey", keys.member_key.to_bytes().to_vec()),
+        ("InboxPublicKey", keys.inbox_key.to_bytes().to_vec()),
+        ("EnrollTag", enrollment_tag.to_bytes()),
+        ("PubkeyMac", permanent_mac.to_bytes()),
+    ] {
+        let row = format!("| `{name}` | {} |", stored.len() - 2);
+        assert!(spike.contains(&row), "{row}");
+    }
+}
+
 /// A new member's enrollment up to an adult's unlock, by `household_key`.
 struct Pending {
     key_pairs: MemberKeyPairs,

@@ -499,7 +499,6 @@ impl EnrollmentToken {
         created_at: UtcMillis,
     ) -> Result<RedeemedToken, CryptoError> {
         let member = key_pairs.member();
-        same_member(member, dek.member())?;
         if !aws_lc::equal(&self.check(member)?.0, &check.0) {
             return Err(CryptoError::TokenRefused);
         }

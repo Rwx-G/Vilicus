@@ -25,8 +25,8 @@ use vilicus_crypto::{
     PublicKeyWrapper, TokenCheck, WrappedPrivateKeys, Wrapper, WrapperError,
 };
 use vilicus_storage::{
-    HouseholdAccess, HouseholdAccessRow, PrivateKeyRow, PublicKeyKind, PublicKeyRow, WrapperChange,
-    WrapperWrite,
+    HouseholdAccess, HouseholdAccessRow, OwnHouseholdRecords, PrivateKeyRow, PublicKeyKind,
+    PublicKeyRow, WrapperChange, WrapperWrite,
 };
 use vilicus_types::{Id, UtcMillis};
 
@@ -604,14 +604,7 @@ pub fn receive_household_key(
     };
 
     let set = verified(wrappers, &household_key, core_copy, member)?;
-    if set.household_access(member) != Some(access) || set.private_keys(member) != own.private_keys
-    {
-        return Err(MemberKeyRefused::tampering(
-            member,
-            MemberKeyCheck::RecordSet,
-            KeyError::SetMac(CryptoError::Mac),
-        ));
-    }
+    held_to_the_set(&set, member, &own)?;
     let public_keys = stored_public_keys(&set, member)?;
     if public_keys != key_pairs.public_keys()? {
         return Err(MemberKeyRefused::tampering(
@@ -645,6 +638,22 @@ pub fn receive_household_key(
             written,
         },
     ))
+}
+
+/// Refuses `own`, what `member`'s unlock read before it could verify the set, unless the verified set
+/// holds the same: a row changed for the first read and put back for the second is seen.
+fn held_to_the_set(set: &Verified, member: Id, own: &OwnHouseholdRecords) -> Result<()> {
+    if set.household_access(member) == own.access.as_ref()
+        && set.private_keys(member) == own.private_keys
+    {
+        Ok(())
+    } else {
+        Err(MemberKeyRefused::tampering(
+            member,
+            MemberKeyCheck::RecordSet,
+            KeyError::SetMac(CryptoError::Mac),
+        ))
+    }
 }
 
 /// The key pairs of `dek`'s member, from both of their `rows`.

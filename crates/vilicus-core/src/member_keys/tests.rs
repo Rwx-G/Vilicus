@@ -844,6 +844,40 @@ fn a_members_unlock_checks_their_rows_and_the_whole_set() {
     );
 }
 
+/// A member's rows read before the set is verified are the verified ones: one changed for the first
+/// read and put back before the second is refused, whichever row it is.
+#[test]
+fn a_row_changed_between_the_two_reads_is_refused() {
+    let mut house = House::found("two-reads");
+    let _ = house.enrolled(SECOND);
+    let intact = house.file();
+    for sql in [
+        "UPDATE member_household_access SET confirmation_key = x'00' WHERE member_id = X2;",
+        "DELETE FROM member_household_access WHERE member_id = X2;",
+        "UPDATE member_private_keys SET wrapper = x'00' WHERE member_id = X2 AND key_kind = 2;",
+    ] {
+        house.tamper(sql);
+        let own = house
+            .wrappers
+            .own_household_records(member(SECOND))
+            .expect("own rows");
+        house.restore(&intact);
+        let set =
+            verified(&house.wrappers, &house.household_key, None, member(SECOND)).expect("set");
+        assert_alert(
+            held_to_the_set(&set, member(SECOND), &own),
+            SECOND,
+            MemberKeyCheck::RecordSet,
+            sql,
+        );
+        let own = house
+            .wrappers
+            .own_household_records(member(SECOND))
+            .expect("own rows");
+        held_to_the_set(&set, member(SECOND), &own).expect("the same rows");
+    }
+}
+
 /// The permanent MAC is checked at a member's unlock beside the wrap it is bound to: made by the
 /// genuine household key over other public keys, it opens the wrap made next to it, the member's
 /// commitment holds, and the check of the MAC itself refuses it.

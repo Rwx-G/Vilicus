@@ -2,7 +2,7 @@
 title: 'Systemd units and sandbox profile check'
 epic: 5
 story: 4
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-2, AD-24, AD-16, D115, D18, D125, D128, D131, D165, D166]
@@ -153,37 +153,7 @@ Each of the last five says it in its `Description=`. `crates/vilicus/tests/units
 
 ## Decision
 
-Drafted for `doc/decisions.md`:
-
-> ## D167. The shipped units, their profile and the clock of the host
->
-> Amends AD-24, D125, D156, D165 and D166. The owner decided on 2026-12-23 that R57 stays open until Story 10.1 closes it (point 3), that chrony is required (point 4), that the Core waits 60 seconds for the clock (point 5), and that restarts have no limit on their number and an exponential delay (point 7).
->
-> **1. One declared profile.** Context: the profile was a list in the architecture document and a block of a spike. Decision: `ci/unit_profiles.toml` declares every line of every shipped unit, and CI fails on any difference, on a drop-in, on a polkit rule and on an exposure above 2.0. The check also holds a table of the exact lines of each unit, beside the profile measured for D125, so a unit weakened together with its declaration fails too. Consequences: a change to a unit is made in three places, on purpose; the review of a change judges `Description=` and how large a time, a limit or another number is.
->
-> **2. A user for each instance.** Context: `DynamicUser=yes` alone gives all instances of a template one user. Decision: `User=va-%i` and `User=vp-%i`. Consequences: an instance name has 28 characters at most, `<role>-<member>-<provider>` included; a host user of such a name would be used.
->
-> **3. Start and stop.** Decision: the units helper takes `start` and `stop` for instances of the two templates only, and answers `queued` without waiting. A start cancels no job (`--job-mode=fail`), and the templates check for a running Core without starting one (`Requisite=`). Consequences: a start neither cancels a stop of the Core nor brings it back; `failed` means that the outcome is not known, and the Core learns it by asking for the cgroup. A compromised Core can start and stop those instances, and chooses what they find at `/run/vilicus/peer`: with a link in the place of the peer directory, systemd mounts another directory of the host there, which a compromised instance then reaches (R57). Story 10.1 closes this before any instance exists.
->
-> **4. The rate of the clock.** Context: D165 leaves it to the installation, and `maxslewrate` alone does not bound it. Decision: chrony is a requirement of the host and a dependency of the package, in the place of `systemd-timesyncd`, with `maxslewrate 500` and `maxdrift 500`. The package ships a check that the configuration on the disk holds both, that chronyd runs with no option that could change them, and that no file changed since it started, which Story 5.7 runs at installation and upgrade. Consequences: a delay ends 0.1 % early at most while both limits are in force; a limit an administrator undoes later, in a file or by an option in `/etc/default/chrony`, is not noticed until the check runs again; chrony corrects 1.8 seconds in an hour, so the operator sets a clock found far off with `chronyc makestep`, which shortens no delay but, above 60 seconds with a security delay pending, suspends the delays and tier 2 until somebody acknowledges (D165).
->
-> **5. The wait for the clock.** Decision: the Core waits for the first synchronisation of a boot, 60 seconds at most, once for each boot. Consequences: a host without network starts the Core a minute later, and its own timers that follow `time-sync.target` too.
->
-> **6. One target, and the order of a stop.** Context: `After=` orders the Core and the audit writer within one job only. Decision: `vilicus.target` holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the units helper's socket (`PartOf=`, `WantedBy=` and `After=`); the operator and the package act on it alone. The AI processes and plugins are not in it, since the Core has them started and they stop with it; the wait for the clock is not, since it has nothing to stop. Consequences: a stop or restart of the target, and the host's stop, end the Core before the audit writer, and the command returns once every member ended, while a start returns before they are ready; the audit writer fails or restarts alone without locking a member; an operator who stops the audit writer by name breaks the order, which Story 6.1 bounds.
->
-> **7. A service that fails.** Decision: systemd starts the Core, the Gateway, the audit writer and the egress proxy again without a limit on the number, after a delay that grows exponentially from 1 to 30 seconds (1, 2, 4, 8, 15, 30). Consequences: a fault that ends, a full disk for one, leaves none of them down; the delay grows with each failure since the last start by hand and does not shrink after a healthy time; a lasting fault shows as `activating (auto-restart)` and in the journal, not as `failed`; a socket unit that fails stays down until the target, or for the units helper's socket the Core, is started again.
->
-> **8. Locked memory.** Context: D156 set `LimitMEMLOCK=1032M`, the Argon2id budget and 8 MiB. Decision: 1040M, the same budget and 16 MiB for the key pool, computed from the Core's constants by a test. Consequences: the pool may grow to 4 MiB, a quarter of the 16 MiB, before the build refuses.
->
-> **9. The credential of an instance.** Decision: the templates name one, `secret`, with `LoadCredential=`. Consequences: nothing makes it, and an instance starts without it; AD-25 still sends the secrets over the socket, and Story 10.1 keeps one of the two.
->
-> **10. The runtime directory.** Decision: under `vilicus-core.service` a missing runtime directory ends the start; elsewhere the Core goes on and serves nobody.
-
-Edits for the reserved documents:
-- `doc/decisions.md`: the text above, the row `| D167 | The shipped units, their profile and the clock of the host | Accepted |`, and "amended by D167" in the rows of D125, D156, D165 and D166. In D156, "(`LimitMEMLOCK=1032M`)" becomes "(`LimitMEMLOCK=1032M`, 1040M since D167)". In D165, Consequences, "story 5.4 requires the setting of chrony" becomes "D167 requires two settings of chrony".
-- `doc/architecture-spine.md`, AD-24, after "with `DynamicUser=yes`": ", each instance under a user of its own named after it, so an instance name has 28 characters at most (D167),".
-- `doc/stories/sprint-status.yaml`: `5-4-systemd-units-and-sandbox-profile-check: review`.
-- `doc/README.md`: nothing.
+**D167** is recorded in `doc/decisions.md`, approved by the owner on 2026-12-23. The edits it asks of D156, D165 and the spine are applied.
 
 ## Questions for the owner
 
@@ -192,8 +162,6 @@ Edits for the reserved documents:
 3. The order of a stop when the operator names the audit writer first. **Settled by the review:** the package ships `vilicus.target`.
 
 4. R57 (D167 point 3) and restarts without a limit (point 7). **Answered on 2026-12-23:** R57 stays open until Story 10.1, which closes it; no limit on the number, with an exponential delay.
-
-D167 may be recorded once the corrections of the second review are tested.
 
 ## Review
 

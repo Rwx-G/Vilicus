@@ -1,0 +1,280 @@
+//! An alert as the queue stores it: its kind, and its parameters as `name=value` joined by `;`. The
+//! grammar of each parameter holds neither sign, so nothing is escaped, and reading accepts only what
+//! writing gives.
+
+use core::fmt;
+
+use vilicus_module_api::is_identifier;
+use vilicus_storage::MigrationTrack;
+use vilicus_types::{AlertAudience, AvailabilityState, Id, ModuleName, Partition, SuspensionCause};
+
+use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, MemberKeyCheck};
+use crate::availability::Fault;
+
+/// What an alert may carry.
+trait Parameter: Sized {
+    fn write(&self) -> String;
+    fn read(text: &str) -> Option<Self>;
+}
+
+/// Parameters whose text is their `Display`, with what reads it.
+macro_rules! displayed {
+    ($($type:ty: $read:expr;)+) => {
+        $(impl Parameter for $type {
+            fn write(&self) -> String {
+                self.to_string()
+            }
+
+            fn read(text: &str) -> Option<Self> {
+                let read: fn(&str) -> Option<Self> = $read;
+                read(text).filter(|value| value.to_string() == text)
+            }
+        })+
+    };
+}
+
+displayed! {
+    u32: |text| text.parse().ok();
+    u64: |text| text.parse().ok();
+    i64: |text| text.parse().ok();
+    Id: |text| Id::parse(text).ok();
+    ModuleName: |text| ModuleName::parse(text).ok();
+    AvailabilityState: |text| AvailabilityState::ALL.iter().copied().find(|state| state.as_str() == text);
+    SuspensionCause: |text| SuspensionCause::ALL.iter().copied().find(|cause| cause.as_str() == text);
+    Partition: |text| match text {
+        "household" => Some(Partition::Household),
+        "home" => Some(Partition::Home),
+        member => Id::parse(member).ok().map(Partition::Member),
+    };
+    DeclaredName: |text| text.split('.').all(is_identifier).then(|| DeclaredName(text.to_owned()));
+}
+
+/// Parameters of a closed set, each member with the name it is stored under.
+macro_rules! named {
+    ($($type:ident { $($member:ident => $name:literal,)+ })+) => {
+        $(impl Parameter for $type {
+            fn write(&self) -> String {
+                match self {
+                    $(Self::$member => $name,)+
+                }
+                .to_owned()
+            }
+
+            fn read(text: &str) -> Option<Self> {
+                match text {
+                    $($name => Some(Self::$member),)+
+                    _ => None,
+                }
+            }
+        })+
+    };
+}
+
+named! {
+    MigrationTrack {
+        Core => "core",
+        Module => "module",
+    }
+    Fault {
+        Panicked => "panicked",
+        TimeBudget => "time_budget",
+    }
+    MemberKeyCheck {
+        RecordSet => "record_set",
+        EnrollmentKey => "enrollment_key",
+        PublicKeys => "public_keys",
+        PermanentMac => "permanent_mac",
+        PrivateKeys => "private_keys",
+        HouseholdKeyWrap => "household_key_wrap",
+        Commitment => "commitment",
+        HouseholdKeyVersion => "household_key_version",
+    }
+}
+
+impl Parameter for Option<ModuleName> {
+    fn write(&self) -> String {
+        self.as_ref().map(Parameter::write).unwrap_or_default()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        if text.is_empty() {
+            Some(None)
+        } else {
+            ModuleName::read(text).map(Some)
+        }
+    }
+}
+
+/// The parameters of a stored alert, taken in the order they were written.
+struct Reader<'a>(core::str::Split<'a, char>);
+
+impl<'a> Reader<'a> {
+    fn new(parameters: &'a str) -> Self {
+        let mut parts = parameters.split(';');
+        if parameters.is_empty() {
+            parts.next();
+        }
+        Self(parts)
+    }
+
+    fn take<T: Parameter>(&mut self, name: &str) -> Option<T> {
+        T::read(self.0.next()?.strip_prefix(name)?.strip_prefix('=')?)
+    }
+
+    fn end(mut self) -> Option<()> {
+        self.0.next().is_none().then_some(())
+    }
+}
+
+/// Parameters that measure an occurrence: two alerts that differ by them alone are the same one,
+/// raised twice.
+const MEASURES: [&str; 2] = ["available", "required"];
+
+/// The stored form of the alerts of one audience, read and written from one list of their kinds and
+/// parameters: the compiler refuses a kind or a parameter this list leaves out.
+macro_rules! stored {
+    ($alert:ident { $($variant:ident = $kind:literal { $($field:ident),* },)+ }) => {
+        impl $alert {
+            #[cfg(test)]
+            pub(super) const KINDS: &[&str] = &[$($kind),+];
+
+            fn write(&self) -> (&'static str, Vec<(&'static str, String)>) {
+                match self {
+                    $(Self::$variant { $($field),* } => {
+                        ($kind, vec![$((stringify!($field), $field.write())),*])
+                    })+
+                }
+            }
+
+            fn read(kind: &str, parameters: &str) -> Option<Self> {
+                #[allow(unused_mut)] // A kind without parameters takes none.
+                let mut reader = Reader::new(parameters);
+                let alert = match kind {
+                    $($kind => Self::$variant { $($field: reader.take(stringify!($field))?),* },)+
+                    _ => return None,
+                };
+                reader.end().map(|()| alert)
+            }
+        }
+    };
+}
+
+stored! {
+    AdultsAlert {
+        MemberKeyRefused = "member_key_refused" { member, check },
+        WrappersRefused = "wrappers_refused" {},
+        SecurityDelaysSuspended = "security_delays_suspended" { cause },
+        WrappersUnchecked = "wrappers_unchecked" {},
+        WrapperWriteMissing = "wrapper_write_missing" {},
+        CoreDbBehind = "core_db_behind" {},
+    }
+}
+
+stored! {
+    InstanceAdminAlert {
+        MigrationFailed = "migration_failed" { module, partition, track, version },
+        NewerThanCode = "newer_than_code" { module, partition, track, found, latest },
+        DeadLetter = "dead_letter" { module, partition, dead_letter, event, topic, consumer },
+        ModuleFaulted = "module_faulted" { module, partition, fault },
+        EventExpired = "event_expired" {
+            module, partition, dead_letter, event, topic, consumer, state
+        },
+        NoSpaceToMigrate = "no_space_to_migrate" { module, partition, available, required },
+        FileNotServed = "file_not_served" { module, partition },
+        MalformedOutboxRow = "malformed_outbox_row" { module, partition, seq },
+        LinkRefused = "link_refused" { module, partition, link, target_module },
+        ConsumerStuck = "consumer_stuck" { module, partition, consumer },
+        AlertsDropped = "alerts_dropped" {},
+    }
+}
+
+/// An alert, with its audience.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Alert {
+    /// To every adult.
+    EveryAdult(AdultsAlert),
+    /// To the instance admin.
+    InstanceAdmin(InstanceAdminAlert),
+}
+
+impl From<AdultsAlert> for Alert {
+    fn from(alert: AdultsAlert) -> Self {
+        Self::EveryAdult(alert)
+    }
+}
+
+impl From<InstanceAdminAlert> for Alert {
+    fn from(alert: InstanceAdminAlert) -> Self {
+        Self::InstanceAdmin(alert)
+    }
+}
+
+impl fmt::Display for Alert {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EveryAdult(alert) => write!(formatter, "alert to every adult: {alert}"),
+            Self::InstanceAdmin(alert) => write!(formatter, "alert to the instance admin: {alert}"),
+        }
+    }
+}
+
+/// An alert as its row holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StoredForm {
+    pub(super) kind: &'static str,
+    pub(super) parameters: String,
+    pub(super) cause: String,
+}
+
+impl Alert {
+    /// Whom it is for.
+    pub fn audience(&self) -> AlertAudience {
+        match self {
+            Self::EveryAdult(_) => AlertAudience::EveryAdult,
+            Self::InstanceAdmin(_) => AlertAudience::InstanceAdmin,
+        }
+    }
+
+    /// Whether it is about security: the queue never drops such an alert. What is told to every adult
+    /// is, and so is the loss of other alerts.
+    pub fn is_security(&self) -> bool {
+        match self {
+            Self::EveryAdult(_) => true,
+            Self::InstanceAdmin(alert) => matches!(alert, InstanceAdminAlert::AlertsDropped),
+        }
+    }
+
+    pub(super) fn stored_form(&self) -> StoredForm {
+        let (kind, parameters) = match self {
+            Self::EveryAdult(alert) => alert.write(),
+            Self::InstanceAdmin(alert) => alert.write(),
+        };
+        let joined = |of_cause: bool| {
+            let parts: Vec<String> = parameters
+                .iter()
+                .filter(|(name, _)| !(of_cause && MEASURES.contains(name)))
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            parts.join(";")
+        };
+        StoredForm {
+            kind,
+            parameters: joined(false),
+            cause: joined(true),
+        }
+    }
+
+    /// The alert a row holds; `None` for one no Core of this version wrote.
+    pub(super) fn from_stored(
+        audience: AlertAudience,
+        kind: &str,
+        parameters: &str,
+    ) -> Option<Self> {
+        match audience {
+            AlertAudience::EveryAdult => AdultsAlert::read(kind, parameters).map(Self::from),
+            AlertAudience::InstanceAdmin => {
+                InstanceAdminAlert::read(kind, parameters).map(Self::from)
+            }
+        }
+    }
+}

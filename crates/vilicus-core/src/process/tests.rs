@@ -11,6 +11,12 @@ use tokio::runtime::Runtime;
 use vilicus_types::{ModuleName, Partition};
 
 use super::*;
+use crate::clock::testing::SetClocks;
+use crate::core_db::{self, BesideNewCoreDb};
+use crate::deadlines::StartDeadline;
+use crate::keys::tests::key_memory;
+use crate::record::tests::{noon, scratch_dir};
+use crate::record::tests_call::ella;
 use crate::registry::Registry;
 
 const WATCHDOG_OF_TESTS: Duration = Duration::from_millis(500);
@@ -209,4 +215,56 @@ fn the_loop_expires_calls_past_their_budget() {
             .iter()
             .any(|line| line.contains("alert to the instance admin"))
     );
+}
+
+/// AD-30: the loop has the deadlines looked at, and the end of the Core leaves `core.db` closed. It is
+/// opened once.
+#[test]
+fn the_loop_ends_the_deadlines_that_are_over() {
+    key_memory();
+    let data = scratch_dir("loop-core-db");
+    let instance_key = data.join("instance-key");
+    std::fs::write(&instance_key, [0x42; 32]).expect("written");
+    let paths = CorePaths { instance_key, data };
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let zone = vilicus_types::TimeZoneName::parse("UTC").expect("a name");
+    core_db::create(&paths, &zone, BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+
+    let (runtime, execution) = started();
+    assert!(execution.core_db().is_none());
+    let open = || execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+    open().expect("opened");
+    assert!(matches!(
+        open(),
+        Err(core_db::CoreDbUnavailable::AlreadyOpen)
+    ));
+    let core_db = execution.core_db().expect("open");
+    let veto = StartDeadline::AdultVeto { change: ella() };
+    runtime
+        .block_on(core_db.start_deadline(veto))
+        .expect("started");
+    clocks.pass(vilicus_types::ADULT_VETO_DELAY);
+
+    let (stopping, stop) = mpsc::channel();
+    main_loop(
+        runtime.handle(),
+        &execution,
+        &stop,
+        Some(WATCHDOG_OF_TESTS),
+        &mut |_| {},
+        |turn| {
+            if turn == 2 {
+                stopping.send(()).expect("the loop turns");
+            }
+        },
+    );
+    let deadlines = runtime.block_on(core_db.deadlines()).expect("read");
+    assert!(deadlines[0].is_over);
+    runtime.block_on(async {
+        execution.stop(CLOSE_BOUND).await;
+        execution
+            .threads_ended(tokio::time::Instant::now() + POOL_BOUND)
+            .await;
+    });
+    assert_eq!(execution.threads_running(), 0);
 }

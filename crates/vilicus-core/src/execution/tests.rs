@@ -30,6 +30,7 @@ use vilicus_types::{
 };
 
 use super::*;
+use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
@@ -393,6 +394,11 @@ impl Instance {
     fn open(&self) -> (Arc<PartitionWriters>, BringUpReport) {
         let begun = self.begin().expect("begun");
         self.runtime.block_on(begun.finished()).expect("opened")
+    }
+
+    /// The alerts raised so far.
+    fn raised(&self) -> Vec<Alert> {
+        self.execution.alerts().raised()
     }
 
     fn state(&self, module: &str) -> AvailabilityState {
@@ -1260,11 +1266,12 @@ fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
         .block_on(async { timeout_in(LONG, other.finished()).await });
     other.expect("not delayed").expect("opened");
 
-    assert!(instance.execution.expire_overdue().is_empty());
+    instance.execution.expire_overdue();
+    assert!(instance.raised().is_empty());
     instance
         .clock
         .advance(HANDLER_TIME_BUDGET + Duration::from_millis(1));
-    assert_eq!(instance.execution.expire_overdue().len(), 1);
+    instance.execution.expire_overdue();
     let stuck = instance
         .runtime
         .block_on(async { timeout_in(LONG, opening_household.finished()).await })
@@ -1279,10 +1286,22 @@ fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
     };
     assert_eq!(*partition, Partition::Household);
     assert_eq!(consumer, "tasks.react");
-    assert!(
-        crate::log::captured::lines()
-            .iter()
-            .any(|line| line.contains(&stuck.to_string()))
+    let registry = instance.execution.handlers().registry();
+    let module = registry.module(&name("tasks")).expect("registered");
+    assert_eq!(
+        instance.raised(),
+        [
+            Alert::from(InstanceAdminAlert::ConsumerStuck {
+                module: ModuleName::from_static(module.name),
+                partition: Partition::Household,
+                consumer: DeclaredName::consumer(module, &CONSUMERS[0]),
+            }),
+            Alert::from(InstanceAdminAlert::ModuleFaulted {
+                module: ModuleName::from_static(module.name),
+                partition: Partition::Household,
+                fault: Fault::TimeBudget,
+            }),
+        ]
     );
     assert_eq!(instance.state("notes"), AvailabilityState::Locked);
     assert!(matches!(instance.begin(), Err(OpenPartitionError::InUse)));

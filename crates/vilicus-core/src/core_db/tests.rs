@@ -1,0 +1,444 @@
+//! Story 5.2: `core.db` in the running Core: what refuses it, its writer, and what is left after a
+//! stop.
+
+use std::fs;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+
+use tokio::runtime::Runtime;
+use vilicus_storage::{ClockRow, Error};
+use vilicus_types::{ADULT_VETO_DELAY, AlertDeliveryState, Partition, SuspensionCause};
+
+use super::*;
+use crate::alert::InstanceAdminAlert;
+use crate::clock::testing::SetClocks;
+use crate::keys::tests::key_memory;
+use crate::record::tests::{noon, scratch_dir};
+use crate::record::tests_call::{ella, noe};
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const HOUR_MILLIS: i64 = 60 * 60 * 1000;
+
+fn utc() -> TimeZoneName {
+    TimeZoneName::parse("UTC").expect("a name")
+}
+
+/// A data directory with an instance key, and no `core.db`.
+fn new_paths(label: &str) -> CorePaths {
+    key_memory();
+    let data = scratch_dir(label);
+    let instance_key = data.join("instance-key");
+    fs::write(&instance_key, [0x42; 32]).expect("written");
+    CorePaths { instance_key, data }
+}
+
+/// A Core with its `core.db`, on clocks the test sets.
+struct Core {
+    runtime: Runtime,
+    paths: CorePaths,
+    clocks: Arc<SetClocks>,
+    alerts: Arc<Alerts>,
+    /// Closed once the writer has ended.
+    writer: Receiver<()>,
+    db: CoreDb,
+}
+
+fn runtime() -> Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime")
+}
+
+impl Core {
+    fn new(label: &str, beside: BesideNewCoreDb) -> Self {
+        let paths = new_paths(label);
+        let clocks = SetClocks::at(noon());
+        create(&paths, &utc(), beside, &clocks).expect("created");
+        Self::on(paths, Arc::new(clocks), Arc::new(Alerts::default()))
+    }
+
+    fn on(paths: CorePaths, clocks: Arc<SetClocks>, alerts: Arc<Alerts>) -> Self {
+        let (running, writer) = channel::<()>();
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
+        let db = CoreDb::open(&paths, on, Arc::clone(&alerts), running).expect("opened");
+        Self {
+            runtime: runtime(),
+            paths,
+            clocks,
+            alerts,
+            writer,
+            db,
+        }
+    }
+
+    fn wait<T>(&self, future: impl Future<Output = T>) -> T {
+        self.runtime.block_on(future)
+    }
+
+    fn stop(&self) {
+        self.db.stop();
+        assert_eq!(
+            self.writer.recv_timeout(Duration::from_secs(30)),
+            Err(RecvTimeoutError::Disconnected),
+            "the writer ended"
+        );
+    }
+
+    /// Stops the Core and starts it again on the same file and clocks.
+    fn restart(self) -> Self {
+        self.stop();
+        Self::on(self.paths, self.clocks, Arc::new(Alerts::default()))
+    }
+
+    /// `time` passes, then a turn, which every later job comes after.
+    fn pass(&self, time: Duration) {
+        self.clocks.pass(time);
+        self.db.tick();
+    }
+
+    fn veto(&self) -> DeadlineId {
+        self.wait(
+            self.db
+                .start_deadline(StartDeadline::AdultVeto { change: ella() }),
+        )
+        .expect("started")
+    }
+
+    fn deadlines(&self) -> Vec<Deadline> {
+        self.wait(self.db.deadlines()).expect("read")
+    }
+
+    fn queued(&self) -> Vec<QueuedAlert> {
+        self.wait(self.db.alerts()).expect("read")
+    }
+}
+
+fn faulted() -> InstanceAdminAlert {
+    InstanceAdminAlert::ModuleFaulted {
+        module: vilicus_types::ModuleName::from_static("tasks"),
+        partition: Partition::Household,
+        fault: crate::availability::Fault::Panicked,
+    }
+}
+
+fn open_at(paths: &CorePaths) -> CoreDbUnavailable {
+    let clocks = Arc::new(SetClocks::at(noon()));
+    CoreDb::open(paths, clocks, Arc::new(Alerts::default()), ()).expect_err("refused")
+}
+
+/// AC1: a `core.db` that is missing, damaged, empty or under another key is refused with its reason,
+/// and stays as it is.
+#[test]
+fn a_core_db_that_cannot_be_opened_is_never_replaced() {
+    let paths = new_paths("core-refused");
+    let file = paths.data.join(vilicus_storage::CORE_FILE_NAME);
+    assert!(matches!(
+        open_at(&paths),
+        CoreDbUnavailable::Refused(Error::CoreDbMissing(_))
+    ));
+    assert!(!file.exists());
+
+    let clocks = SetClocks::at(noon());
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+    let whole = fs::read(&file).expect("read");
+
+    fs::write(&paths.instance_key, [0x43; 32]).expect("another key");
+    assert!(matches!(
+        open_at(&paths),
+        CoreDbUnavailable::Refused(Error::WrongKey)
+    ));
+    assert_eq!(fs::read(&file).expect("read"), whole);
+
+    fs::remove_file(&paths.instance_key).expect("removed");
+    assert!(matches!(
+        open_at(&paths),
+        CoreDbUnavailable::NoInstanceKey(_)
+    ));
+    assert_eq!(fs::read(&file).expect("read"), whole);
+
+    fs::write(&paths.instance_key, [0x42; 32]).expect("the key");
+    for damaged in [vec![], vec![0x5a; whole.len()]] {
+        fs::write(&file, &damaged).expect("damaged");
+        assert!(matches!(open_at(&paths), CoreDbUnavailable::Refused(_)));
+        assert_eq!(fs::read(&file).expect("read"), damaged);
+        let refused = create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks);
+        assert!(matches!(
+            refused,
+            Err(CoreDbUnavailable::Refused(Error::AlreadyExists(_)))
+        ));
+        assert_eq!(fs::read(&file).expect("read"), damaged);
+    }
+}
+
+#[test]
+fn a_deadline_is_cancelled_before_its_end_and_settled_after() {
+    let core = Core::new("core-deadline", BesideNewCoreDb::NewWrappers);
+    let veto = core.veto();
+    assert!(matches!(
+        core.wait(
+            core.db
+                .start_deadline(StartDeadline::AdultVeto { change: ella() })
+        ),
+        Err(CoreDbError::DeadlineExists)
+    ));
+    assert!(matches!(
+        core.wait(core.db.settle_deadline(veto)),
+        Err(CoreDbError::DeadlinePending)
+    ));
+    let cancelled = core.wait(core.db.cancel_deadline(veto)).expect("cancelled");
+    assert_eq!(cancelled.subject, ella());
+    assert!(matches!(
+        core.wait(core.db.cancel_deadline(veto)),
+        Err(CoreDbError::UnknownDeadline)
+    ));
+
+    let veto = core.veto();
+    core.pass(ADULT_VETO_DELAY);
+    assert!(core.deadlines()[0].is_over);
+    assert!(matches!(
+        core.wait(core.db.cancel_deadline(veto)),
+        Err(CoreDbError::DeadlineOver)
+    ));
+    core.wait(core.db.settle_deadline(veto)).expect("settled");
+    assert!(core.deadlines().is_empty());
+}
+
+/// AC4: the suspension is known at once to whoever asks, and ends with its acknowledgement alone.
+#[test]
+fn a_suspension_lasts_until_it_is_acknowledged() {
+    let core = Core::new("core-suspended", BesideNewCoreDb::NewWrappers);
+    assert!(!core.db.is_suspended());
+    let veto = core.veto();
+    core.clocks.move_wall(48 * HOUR_MILLIS);
+    core.pass(ADULT_VETO_DELAY);
+    let suspension = core
+        .wait(core.db.suspension())
+        .expect("read")
+        .expect("it lasts");
+    assert_eq!(suspension.cause, SuspensionCause::ClockJump);
+    assert!(core.db.is_suspended());
+
+    let core = core.restart();
+    assert!(core.db.is_suspended(), "from the opening");
+    assert!(!core.deadlines()[0].is_over);
+    let another = SuspensionId::from_i64(suspension.id.as_i64() + 1);
+    assert!(matches!(
+        core.wait(core.db.acknowledge_suspension(another, noe())),
+        Err(CoreDbError::NotSuspended)
+    ));
+    assert!(core.db.is_suspended());
+    core.wait(core.db.acknowledge_suspension(suspension.id, noe()))
+        .expect("acknowledged");
+    assert!(!core.db.is_suspended());
+    let kept = core.wait(core.db.suspensions()).expect("read");
+    assert_eq!(kept[0].acknowledged.map(|(_, by)| by), Some(noe()));
+    core.pass(Duration::ZERO);
+    assert_eq!(
+        (core.deadlines()[0].id, core.deadlines()[0].is_over),
+        (veto, true)
+    );
+}
+
+/// A doubt that cannot be written suspends all the same; nothing ends meanwhile, and the next turn
+/// that can write records it.
+#[test]
+fn a_doubt_that_cannot_be_written_suspends() {
+    let core = Core::new("core-unwritable", BesideNewCoreDb::NewWrappers);
+    core.veto();
+    let key = CoreKey::at(&core.paths).expect("the key");
+    let mut other = vilicus_storage::open_core(&core.paths.data, &key).expect("opened");
+    other
+        .transaction(|_| {
+            core.clocks.move_wall(48 * HOUR_MILLIS);
+            core.alerts.raise(faulted());
+            // It waits for the lock this transaction holds, and gives up.
+            let refused = core.wait(core.db.run(|keeper| Ok(keeper.try_turn(false))));
+            assert!(refused.expect("ran").is_err());
+            assert!(core.db.is_suspended());
+            assert_eq!(core.alerts.raised(), [faulted().into()]);
+            Ok::<_, Error>(())
+        })
+        .expect("released");
+    drop(other);
+    core.db.tick();
+    assert_eq!(core.wait(core.db.suspensions()).expect("read").len(), 1);
+    assert_eq!(core.queued().len(), 2);
+    assert!(core.alerts.raised().is_empty());
+    assert!(!core.deadlines()[0].is_over);
+}
+
+/// The alerts raised before `core.db` was open, while it is, and as the Core stops are all in the
+/// queue at the next start.
+#[test]
+fn every_alert_raised_is_in_the_queue_after_a_stop() {
+    let paths = new_paths("core-alerts");
+    let clocks = SetClocks::at(noon());
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+    let alerts = Arc::new(Alerts::default());
+    alerts.raise(faulted());
+    let core = Core::on(paths, Arc::new(clocks), alerts);
+    assert!(core.alerts.raised().is_empty(), "stored by the opening");
+    core.alerts.raise(AdultsAlert::WrappersRefused);
+    assert_eq!(core.queued().len(), 2, "the writer was woken");
+
+    let (id, admin) = (core.queued()[0].id, AlertRecipient::InstanceAdmin);
+    core.wait(core.db.address_alert(id, vec![admin]))
+        .expect("addressed");
+    let attempt = core.wait(core.db.begin_delivery(id, admin)).expect("begun");
+    assert!(!attempt.may_repeat);
+    let core = core.restart();
+    assert_eq!(core.queued().len(), 2);
+    assert_eq!(
+        core.queued()[0].deliveries[0].state,
+        AlertDeliveryState::Interrupted
+    );
+    let attempt = core.wait(core.db.begin_delivery(id, admin)).expect("begun");
+    assert!(attempt.may_repeat);
+    let delivered = AttemptOutcome::Delivered;
+    core.wait(core.db.finish_delivery(id, admin, delivered))
+        .expect("ended");
+    assert!(matches!(
+        core.wait(core.db.finish_delivery(id, admin, delivered)),
+        Err(CoreDbError::Delivery(DeliveryRefused::WrongState))
+    ));
+}
+
+/// A stop in order saves the uptime to the moment, then nothing more runs.
+#[test]
+fn a_stop_saves_the_uptime() {
+    let core = Core::new("core-stop", BesideNewCoreDb::NewWrappers);
+    core.clocks.pass(Duration::from_secs(7));
+    core.stop();
+    assert!(matches!(
+        core.wait(core.db.deadlines()),
+        Err(CoreDbError::Closed)
+    ));
+    let key = CoreKey::at(&core.paths).expect("the key");
+    let mut store = vilicus_storage::open_core(&core.paths.data, &key).expect("opened");
+    let clock = store.transaction(|tables| tables.clock()).expect("read");
+    let expected = ClockRow {
+        uptime: 7_000,
+        wall_seen: core.clocks.read().wall,
+    };
+    assert_eq!(clock, expected);
+}
+
+#[test]
+fn a_job_that_panics_stops_no_other() {
+    let core = Core::new("core-panic", BesideNewCoreDb::NewWrappers);
+    let panicked: Result<(), _> = core.wait(core.db.run(|_| panic!("a test")));
+    assert!(matches!(panicked, Err(CoreDbError::Panicked)));
+    core.veto();
+}
+
+/// A queue that stays full refuses an operation, says so, and loses no alert.
+#[test]
+fn a_busy_writer_refuses_an_operation_and_keeps_every_alert() {
+    let mut core = Core::new("core-busy", BesideNewCoreDb::NewWrappers);
+    assert_eq!(core.db.room_within, HANDLER_TIME_BUDGET);
+    core.db.room_within = Duration::ZERO;
+    let (release, released) = channel::<()>();
+    let (started, has_started) = channel::<()>();
+    let queue = core.db.queue().expect("open");
+    let blocking: Job = Box::new(move |_| {
+        started.send(()).expect("the test waits");
+        // Released by the drop of its sender.
+        let _ = released.recv();
+    });
+    assert!(queue.try_send(blocking).is_ok());
+    has_started.recv().expect("it runs");
+    for _ in 0..QUEUED_JOBS {
+        assert!(queue.try_send(Box::new(|_| {})).is_ok());
+    }
+    core.alerts.raise(faulted());
+    core.db.tick();
+    let veto = StartDeadline::AdultVeto { change: ella() };
+    let refused = core.wait(core.db.start_deadline(veto));
+    assert!(matches!(refused, Err(CoreDbError::Busy)));
+    assert_eq!(core.alerts.raised(), [faulted().into()]);
+    drop((release, queue));
+    core.stop();
+    assert!(core.alerts.raised().is_empty(), "stored");
+}
+
+/// AC1: the time zone and the runtime policy, which has a value before anybody set one.
+#[test]
+fn the_time_zone_and_the_policy_are_kept() {
+    let core = Core::new("core-policy", BesideNewCoreDb::NewWrappers);
+    assert_eq!(core.wait(core.db.time_zone()).expect("read"), utc());
+    let policy = core.wait(core.db.policy()).expect("read");
+    let proposed = policy.proposed_unlock_window;
+    assert_eq!(proposed.as_duration(), UNLOCK_WINDOW_DEFAULT);
+
+    let paris = TimeZoneName::parse("Europe/Paris").expect("a name");
+    let policy = RuntimePolicy {
+        proposed_unlock_window: UnlockWindowLength::new(HOUR).expect("in bounds"),
+    };
+    core.wait(core.db.set_time_zone(paris.clone()))
+        .expect("written");
+    core.wait(core.db.set_policy(policy)).expect("written");
+    let core = core.restart();
+    assert_eq!(core.wait(core.db.time_zone()).expect("read"), paris);
+    assert_eq!(core.wait(core.db.policy()).expect("read"), policy);
+}
+
+/// D155: the copy of the counter follows each write of `wrappers.db`, and every way the two can
+/// differ at an opening has its alert, or its refusal.
+#[test]
+fn the_wrapper_counter_is_intended_then_confirmed() {
+    let core = Core::new("core-counter", BesideNewCoreDb::NewWrappers);
+    let copy = || core.wait(core.db.wrapper_counter()).expect("read");
+    let adults = || -> Vec<Alert> { core.queued().into_iter().map(|one| one.alert).collect() };
+    assert_eq!(copy(), Some(0));
+    let intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    assert_eq!(copy(), Some(0), "not before it is confirmed");
+    core.wait(core.db.confirm_wrapper_write(intended))
+        .expect("confirmed");
+    assert_eq!(copy(), Some(1));
+    for counter in [0, 2] {
+        assert!(matches!(
+            core.wait(core.db.intend_wrapper_write(counter)),
+            Err(CoreDbError::WrapperCounter)
+        ));
+    }
+
+    let settle = |counter| core.wait(core.db.settle_counter(counter));
+    settle(1).expect("they agree");
+    // Written, and the Core ended before it confirmed.
+    drop(core.wait(core.db.intend_wrapper_write(1)).expect("next"));
+    settle(2).expect("the intended write");
+    assert_eq!((copy(), adults()), (Some(2), vec![]));
+
+    drop(core.wait(core.db.intend_wrapper_write(2)).expect("next"));
+    settle(2).expect("not written, or put back");
+    let mut expected = vec![Alert::from(AdultsAlert::WrapperWriteMissing)];
+    assert_eq!((copy(), adults()), (Some(2), expected.clone()));
+    settle(2).expect("settled");
+    assert_eq!(core.queued()[0].times, 1, "said once");
+
+    settle(9).expect("further than any write known here");
+    expected.push(AdultsAlert::CoreDbBehind.into());
+    assert_eq!((copy(), adults()), (Some(9), expected.clone()));
+
+    assert!(matches!(settle(8), Err(CoreDbError::WrapperCounter)));
+    assert_eq!((copy(), adults()), (Some(9), expected));
+}
+
+#[test]
+fn a_new_core_db_beside_old_wrappers_says_they_were_not_checked() {
+    let core = Core::new("core-replaced", BesideNewCoreDb::ExistingWrappers);
+    assert_eq!(core.wait(core.db.wrapper_counter()).expect("read"), None);
+    assert!(matches!(
+        core.wait(core.db.intend_wrapper_write(0)),
+        Err(CoreDbError::WrapperCounter)
+    ));
+    core.wait(core.db.settle_counter(12)).expect("settled");
+    assert_eq!(
+        core.queued()[0].alert,
+        AdultsAlert::WrappersUnchecked.into()
+    );
+    assert_eq!(
+        core.wait(core.db.wrapper_counter()).expect("read"),
+        Some(12)
+    );
+}

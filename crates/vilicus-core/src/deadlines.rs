@@ -1,0 +1,384 @@
+//! Durable deadlines (spine AD-30, D113; Story 5.2, AC2 and AC4): every delay longer than a web
+//! session, kept in `core.db`.
+//!
+//! # Two clocks per deadline
+//!
+//! A deadline is stored with its end on the wall clock and the accumulated uptime it started at. The
+//! **accumulated uptime** is how long the Core has run with `core.db` open, over all its processes.
+//! It grows by the monotonic clock ([`clock`](crate::clock)), and what is saved of it was read before
+//! the write: a crash loses what passed since the last save, at most [`SAVE_INTERVAL`] and a turn of
+//! the main loop, and never adds time that did not pass. Time while the Core is stopped or the host
+//! suspended does not count.
+//!
+//! What is over depends on what the deadline is for ([`DeadlineKind::is_security_delay`]):
+//!
+//! - a **security delay** gives somebody the time to object. It is over when *both* clocks say so and
+//!   no suspension lasts;
+//! - an **expiry** takes something away. It is over as soon as *either* clock says so, and a suspension
+//!   does not hold it: that would keep a request or an unlock window alive for whoever moves the clock.
+//!
+//! # Suspension
+//!
+//! The clocks are in doubt ([`SuspensionCause`]) when the wall clock moved against the monotonic one
+//! by more than [`CLOCK_JUMP_THRESHOLD`] since the Core started or a human last acknowledged; when the
+//! Core starts behind the last wall clock it saw; and when the two clocks of a security delay differ by
+//! more than [`DELAY_DISAGREEMENT_THRESHOLD`], which covers what happened while the Core was stopped.
+//! The movements add up, so a clock moved in small steps is found as well.
+//!
+//! No security delay ends from then on. The suspension and its alert are one commit, and it lasts,
+//! over restarts, until an adult acknowledges it. The end of each pending security delay is then set
+//! to the time its uptime still lacks, counted from the acknowledged clock: an acknowledgement repairs
+//! a clock that was wrong and never shortens a delay.
+//!
+//! # What the file cannot give
+//!
+//! `core.db` is authenticated page by page, not as a whole over time: an older copy of it is a valid
+//! one. Whoever can put one back, or restores a backup, gets the uptime of that day, so a delay still
+//! running then only gets longer; but also the deadlines of that day, one vetoed since included, a
+//! suspension not yet recorded, and a lower copy of the `wrappers.db` counter. Whoever waits for a
+//! deadline therefore checks what it was for again before acting. Whoever also holds the instance key
+//! writes what they want.
+
+use std::time::Duration;
+
+use vilicus_storage::{
+    ClockRow, CoreTables, DeadlineId, DeadlineRow, NewDeadline, Result, SuspensionId,
+};
+use vilicus_types::{
+    ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD, DeadlineKind, Id,
+    RECOVERY_CAP, RECOVERY_WAIT, REQUEST_LIFETIME, SuspensionCause, UNLOCK_WINDOW_MAX, UtcMillis,
+};
+
+use crate::alert::{AdultsAlert, queue};
+use crate::clock::ClockReading;
+
+/// How often the accumulated uptime is saved while nothing else is written.
+pub const SAVE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How long an unlock window lasts: more than nothing, and at most [`UNLOCK_WINDOW_MAX`] (PRD FR-12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnlockWindowLength(Duration);
+
+impl UnlockWindowLength {
+    /// `length`, or `None` outside those bounds. Whole seconds count.
+    pub fn new(length: Duration) -> Option<Self> {
+        let whole = Duration::from_secs(length.as_secs());
+        (!whole.is_zero() && length <= UNLOCK_WINDOW_MAX).then_some(Self(whole))
+    }
+
+    /// The length.
+    pub fn as_duration(self) -> Duration {
+        self.0
+    }
+}
+
+/// A deadline to start. The security delays have no length to give: it is a constant (D113).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartDeadline {
+    /// The delay during which any adult may veto a change.
+    AdultVeto {
+        /// The pending change.
+        change: Id,
+    },
+    /// The wait of a member's recovery once the token of its alert was redeemed.
+    RecoveryWait {
+        /// The member.
+        member: Id,
+    },
+    /// The wait of a member's recovery without that token.
+    RecoveryCap {
+        /// The member.
+        member: Id,
+    },
+    /// The life of a pending request.
+    RequestExpiry {
+        /// The request.
+        request: Id,
+    },
+    /// A member's unlock window, in place of the one they have.
+    UnlockWindow {
+        /// The member.
+        member: Id,
+        /// The chosen length.
+        length: UnlockWindowLength,
+    },
+}
+
+impl StartDeadline {
+    fn parts(self) -> (DeadlineKind, Id, Duration) {
+        match self {
+            Self::AdultVeto { change } => (DeadlineKind::AdultVeto, change, ADULT_VETO_DELAY),
+            Self::RecoveryWait { member } => (DeadlineKind::RecoveryWait, member, RECOVERY_WAIT),
+            Self::RecoveryCap { member } => (DeadlineKind::RecoveryCap, member, RECOVERY_CAP),
+            Self::RequestExpiry { request } => {
+                (DeadlineKind::RequestExpiry, request, REQUEST_LIFETIME)
+            }
+            Self::UnlockWindow { member, length } => {
+                (DeadlineKind::UnlockWindow, member, length.as_duration())
+            }
+        }
+    }
+}
+
+/// A deadline as it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Deadline {
+    /// Its id.
+    pub id: DeadlineId,
+    /// What it is for.
+    pub kind: DeadlineKind,
+    /// The change, the member or the request it is about.
+    pub subject: Id,
+    /// When it ends on the wall clock. A security delay may end later, and none ends while a
+    /// suspension lasts.
+    pub ends_at: UtcMillis,
+    /// True once it is over. Only this says so, never a comparison with [`ends_at`](Self::ends_at).
+    pub is_over: bool,
+}
+
+impl From<DeadlineRow> for Deadline {
+    fn from(row: DeadlineRow) -> Self {
+        Self {
+            id: row.id,
+            kind: row.deadline.kind,
+            subject: row.deadline.subject,
+            ends_at: row.deadline.wall_deadline,
+            is_over: row.is_over,
+        }
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// `wall` and `time` later; the last instant there is when that is later still.
+fn later(wall: UtcMillis, time: u64) -> UtcMillis {
+    i64::try_from(time)
+        .ok()
+        .and_then(|time| wall.as_millis().checked_add(time))
+        .and_then(|millis| UtcMillis::from_millis(millis).ok())
+        .unwrap_or(UtcMillis::MAX)
+}
+
+/// How far `wall` is from `reference` beside `elapsed`, which passed since, in milliseconds.
+fn drift(wall: UtcMillis, reference: UtcMillis, elapsed: u64) -> u128 {
+    let moved = i128::from(wall.as_millis()) - i128::from(reference.as_millis());
+    (moved - i128::from(elapsed)).unsigned_abs()
+}
+
+/// What one deadline has accumulated at `uptime`.
+fn accumulated(deadline: &NewDeadline, uptime: u64) -> u64 {
+    uptime.saturating_sub(deadline.uptime_start)
+}
+
+/// True when the clocks of `deadline`, a security delay, differ too much to be trusted.
+fn disagrees(deadline: &NewDeadline, wall: UtcMillis, uptime: u64) -> bool {
+    let elapsed = accumulated(deadline, uptime);
+    // The end and the time the uptime still lacks are both counted from now.
+    let lacks = i128::from(deadline.duration) - i128::from(elapsed);
+    let left = i128::from(deadline.wall_deadline.as_millis()) - i128::from(wall.as_millis());
+    (left - lacks).unsigned_abs() > DELAY_DISAGREEMENT_THRESHOLD.as_millis()
+}
+
+fn is_over(deadline: &NewDeadline, wall: UtcMillis, uptime: u64, suspended: bool) -> bool {
+    let by_wall = wall >= deadline.wall_deadline;
+    let by_uptime = accumulated(deadline, uptime) >= deadline.duration;
+    if deadline.kind.is_security_delay() {
+        !suspended && by_wall && by_uptime
+    } else {
+        by_wall || by_uptime
+    }
+}
+
+/// What a turn did, to be told to [`Timekeeper::committed`] once it is committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Turn {
+    /// A suspension lasts.
+    pub(crate) suspended: bool,
+    /// The suspension this turn recorded.
+    pub(crate) began: Option<SuspensionCause>,
+    /// The clocks were saved, as read at this moment of the monotonic one.
+    saved: Option<Duration>,
+}
+
+/// What the Core knows of its clocks beside `core.db`. Nothing here changes for a transaction that
+/// was not committed.
+#[derive(Debug)]
+pub(crate) struct Timekeeper {
+    /// The accumulated uptime saved in `core.db` as it was opened.
+    resumed_uptime: u64,
+    /// The clocks at that moment.
+    resumed: ClockReading,
+    /// The clocks when they were last known to agree.
+    trusted: ClockReading,
+    /// The monotonic clock at the last save.
+    saved: Duration,
+    /// Why the clocks are in doubt, from the reading that showed it until an acknowledgement: a
+    /// failed write does not lose it.
+    doubt: Option<SuspensionCause>,
+}
+
+impl Timekeeper {
+    /// Goes on from `row`, what `core.db` holds, at `now`.
+    pub(crate) fn resume(row: ClockRow, now: ClockReading) -> Self {
+        let is_behind = drift(now.wall, row.wall_seen, 0) > CLOCK_JUMP_THRESHOLD.as_millis()
+            && now.wall < row.wall_seen;
+        Self {
+            resumed_uptime: row.uptime,
+            resumed: now,
+            trusted: now,
+            saved: now.monotonic,
+            doubt: is_behind.then_some(SuspensionCause::ClockBehind),
+        }
+    }
+
+    /// Compares the clocks at `now` with the last ones that agreed. Called at each reading, before
+    /// anything is decided from it.
+    pub(crate) fn observe(&mut self, now: ClockReading) {
+        let elapsed = millis(now.monotonic.saturating_sub(self.trusted.monotonic));
+        let drift = drift(now.wall, self.trusted.wall, elapsed);
+        if self.doubt.is_none() && drift > CLOCK_JUMP_THRESHOLD.as_millis() {
+            self.doubt = Some(SuspensionCause::ClockJump);
+        }
+    }
+
+    /// True while the clocks are in doubt.
+    pub(crate) fn is_in_doubt(&self) -> bool {
+        self.doubt.is_some()
+    }
+
+    fn uptime(&self, now: ClockReading) -> u64 {
+        let since = now.monotonic.saturating_sub(self.resumed.monotonic);
+        self.resumed_uptime.saturating_add(millis(since))
+    }
+
+    fn save(&self, tables: &CoreTables<'_>, now: ClockReading) -> Result<()> {
+        tables.set_clock(ClockRow {
+            uptime: self.uptime(now),
+            wall_seen: now.wall,
+        })
+    }
+
+    /// Suspends the security delays when the clocks are in doubt, ends the deadlines that are over,
+    /// and saves the uptime when it is due, or anyway when `must_save`.
+    pub(crate) fn turn(
+        &self,
+        tables: &CoreTables<'_>,
+        now: ClockReading,
+        must_save: bool,
+    ) -> Result<Turn> {
+        let uptime = self.uptime(now);
+        let pending: Vec<DeadlineRow> = tables
+            .deadlines()?
+            .into_iter()
+            .filter(|row| !row.is_over)
+            .collect();
+        let lasting = tables.open_suspension()?;
+        let disagreement = || {
+            pending
+                .iter()
+                .map(|row| &row.deadline)
+                .any(|deadline| {
+                    deadline.kind.is_security_delay() && disagrees(deadline, now.wall, uptime)
+                })
+                .then_some(SuspensionCause::DelayDisagreement)
+        };
+        let began = match lasting {
+            Some(_) => None,
+            None => self.doubt.or_else(disagreement),
+        };
+        if let Some(cause) = began {
+            tables.suspend(cause, now.wall)?;
+            let alert = AdultsAlert::SecurityDelaysSuspended { cause };
+            queue::raise(tables, &alert.into(), now.wall)?;
+        }
+        let suspended = lasting.is_some() || began.is_some();
+        let mut ended = false;
+        for row in &pending {
+            if is_over(&row.deadline, now.wall, uptime, suspended) {
+                tables.end_deadline(row.id)?;
+                ended = true;
+            }
+        }
+        let is_due = now.monotonic.saturating_sub(self.saved) >= SAVE_INTERVAL;
+        let saves = must_save || is_due || began.is_some() || ended;
+        if saves {
+            self.save(tables, now)?;
+        }
+        Ok(Turn {
+            suspended,
+            began,
+            saved: saves.then_some(now.monotonic),
+        })
+    }
+
+    /// The turn was committed.
+    pub(crate) fn committed(&mut self, turn: Turn) {
+        if let Some(saved) = turn.saved {
+            self.saved = saved;
+        }
+    }
+
+    /// Stores `start`, from `now`; `None` when a deadline of its kind already runs for its subject,
+    /// or is over and not settled. An unlock window replaces the member's own.
+    pub(crate) fn start(
+        &self,
+        tables: &CoreTables<'_>,
+        now: ClockReading,
+        start: StartDeadline,
+    ) -> Result<Option<DeadlineId>> {
+        let (kind, subject, duration) = start.parts();
+        if kind == DeadlineKind::UnlockWindow {
+            for row in tables.deadlines()? {
+                if row.deadline.kind == kind && row.deadline.subject == subject {
+                    tables.remove_deadline(row.id)?;
+                }
+            }
+        }
+        let duration = millis(duration);
+        tables.insert_deadline(&NewDeadline {
+            kind,
+            subject,
+            duration,
+            wall_deadline: later(now.wall, duration),
+            uptime_start: self.uptime(now),
+        })
+    }
+
+    /// Ends the suspension `id`, acknowledged at `now` by the adult `by`; false, and nothing changes,
+    /// when it does not last.
+    pub(crate) fn acknowledge(
+        &self,
+        tables: &CoreTables<'_>,
+        now: ClockReading,
+        id: SuspensionId,
+        by: Id,
+    ) -> Result<bool> {
+        if !tables.acknowledge(id, now.wall, by)? {
+            return Ok(false);
+        }
+        let uptime = self.uptime(now);
+        for row in tables.deadlines()? {
+            if !row.is_over && row.deadline.kind.is_security_delay() {
+                let lacks = row
+                    .deadline
+                    .duration
+                    .saturating_sub(accumulated(&row.deadline, uptime));
+                tables.move_deadline(row.id, later(now.wall, lacks))?;
+            }
+        }
+        self.save(tables, now)?;
+        Ok(true)
+    }
+
+    /// The acknowledgement at `now` was committed: the clocks are trusted as they are.
+    pub(crate) fn acknowledged(&mut self, now: ClockReading) {
+        self.trusted = now;
+        self.saved = now.monotonic;
+        self.doubt = None;
+    }
+}
+
+#[cfg(test)]
+mod tests;

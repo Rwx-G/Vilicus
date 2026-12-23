@@ -14,12 +14,14 @@
 //!
 //! Then the storage library is initialised: when SQLCipher cannot be, the Core does not start, and
 //! never reports readiness, since no file could be opened until a restart. Then the settings, the
-//! runtime and the pool ([`Execution`]), and the main loop, which reports readiness.
+//! runtime and the pool ([`Execution`]), `core.db` ([`crate::core_db`]), without which the Core goes
+//! on, and the main loop, which reports readiness.
 //!
 //! # The main loop and the watchdog
 //!
 //! The loop runs on the process's first thread, on that thread's own clock. Every [`TICK`] it stops
-//! waiting for the calls of module code that outlived their budget (D151), and, when systemd set
+//! waiting for the calls of module code that outlived their budget (D151), has the writer of `core.db`
+//! look at the durable deadlines, without waiting for it (AD-30), and, when systemd set
 //! `WatchdogSec=`, asks the runtime to run an empty task: the keep-alive leaves at the turn that
 //! finds the task of the turn before done. So a blocked loop stops the keep-alives, and so does a
 //! runtime whose workers are all blocked. One blocked worker does not while another is free, nor
@@ -37,7 +39,8 @@
 //! tells systemd, and the Core stops ([`Execution`]): no job, opening or action starts any more,
 //! queued calls of module code are answered `module_unavailable`, the calls that run end their
 //! transactions, whose connections need no key any more, the files close, and the actions in
-//! progress append their audit entries, all within [`CLOSE_BOUND`]. The threads left then have
+//! progress append their audit entries, all within [`CLOSE_BOUND`]. `core.db` then takes the last
+//! alerts, saves the uptime and closes. The threads left, its own among them, have
 //! [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
 //!
 //! When no thread holds a file or runs a job any more, the process returns from `main`. Otherwise
@@ -61,6 +64,8 @@ use vilicus_crypto::{KeyMemoryError, WIPE_WAIT};
 
 use crate::availability::ModuleStates;
 use crate::boundary::in_module_code;
+use crate::clock::HostClocks;
+use crate::core_db::CorePaths;
 use crate::execution::Execution;
 use crate::handlers::Handlers;
 use crate::log;
@@ -215,6 +220,13 @@ fn serve(
         execution.workers(),
         execution.pool().size()
     ));
+    let clocks = Arc::new(HostClocks::default());
+    if let Err(reason) = execution.open_core_db(&CorePaths::installed(), clocks) {
+        log::line(format_args!(
+            "core.db is not open: {reason}. No waiting delay ends and no alert is kept until it is; \
+             nothing replaces it by itself"
+        ));
+    }
     log::line(format_args!(
         "this version is not finished: it opens no socket and no partition, and serves nobody"
     ));
@@ -290,8 +302,9 @@ fn main_loop(
     let mut probe = runtime.spawn(async {});
     while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(tick) {
         turn += 1;
-        for alert in execution.expire_overdue() {
-            log::line(format_args!("alert to the instance admin: {alert}"));
+        execution.expire_overdue();
+        if let Some(core_db) = execution.core_db() {
+            core_db.tick();
         }
         if watchdog.is_some() && probe.is_finished() {
             tell(NotifyState::Watchdog);

@@ -1,23 +1,33 @@
-//! The alerts of the Core (spine AD-32): what it tells every adult and the instance admin, in closed
-//! types.
+//! The alerts of the Core (spine AD-32; Story 5.2, AC5): what it tells every adult and the instance
+//! admin, in closed types.
 //!
 //! [`AdultsAlert`] is what threatens the household: what the Core refused because `wrappers.db` was
-//! changed behind its back (AD-36, D121). [`InstanceAdminAlert`] is what the instance admin has to
-//! look at: a module file that cannot serve, a module that faults, an event that moves to the dead
-//! letters, a link request refused (FR-23, FR-24, FR-54, D84, AD-9, AD-54). Telling a partition's
-//! members about their file as well (AD-23) is the delivery's.
+//! changed behind its back (AD-36, D121), and clocks that disagree (AD-30). [`InstanceAdminAlert`] is
+//! what the instance admin has to look at: a module file that cannot serve, a module that faults, an
+//! event that moves to the dead letters, a link request refused (FR-23, FR-24, FR-54, D84, AD-9,
+//! AD-54). Telling a partition's members about their file as well (AD-23) is the delivery's.
 //!
 //! No alert carries text a module, a model or a request chose. A parameter is an id the Core made, a
 //! number, a member of a closed set, or a name written in the code of a registered module, which
-//! [`DeclaredName`] takes from the declaration itself.
+//! [`DeclaredName`] takes from the declaration itself. The queue stores those ([`Alert`] writes and
+//! reads them), and whoever delivers an alert writes its text from them.
+//!
+//! An alert is raised with [`Alerts::raise`], which neither waits nor fails.
 
 use core::fmt;
 
 use vilicus_module_api::{Consumer, ModuleDeclaration};
 use vilicus_storage::{MigrationTrack, ModuleFile, Partition};
-use vilicus_types::{AvailabilityState, Id, ModuleName};
+use vilicus_types::{AvailabilityState, Id, ModuleName, SuspensionCause};
 
 use crate::availability::Fault;
+
+mod codec;
+pub(crate) mod queue;
+mod waiting;
+
+pub use codec::Alert;
+pub use waiting::Alerts;
 
 /// A topic or a consumer, named as the declaration of a registered module names it. It is made from
 /// the declaration, which is checked as it is compiled, so it holds no text from anywhere else.
@@ -100,6 +110,21 @@ pub enum AdultsAlert {
     /// `wrappers.db` was refused outside a member's step on the record set: as it was opened, and then
     /// nobody can unlock, or for a DEK wrapper no Core writes, met by a member's unlock or recovery.
     WrappersRefused,
+    /// The host's clocks cannot be trusted: every pending security delay is suspended until an adult
+    /// acknowledges it (AD-30).
+    SecurityDelaysSuspended {
+        /// What was found.
+        cause: SuspensionCause,
+    },
+    /// `core.db` knew no counter for `wrappers.db`, being new: an older `wrappers.db` put in its place
+    /// before now would not have been found (D155).
+    WrappersUnchecked,
+    /// `wrappers.db` does not hold a write the Core was about to make: the Core ended before it made
+    /// it, or the file was put back by that one write (D155).
+    WrapperWriteMissing,
+    /// `wrappers.db` holds writes `core.db` knows nothing of: `core.db` is an older copy, put back or
+    /// restored, and what it says of pending delays is of that day.
+    CoreDbBehind,
 }
 
 impl fmt::Display for AdultsAlert {
@@ -111,6 +136,21 @@ impl fmt::Display for AdultsAlert {
             ),
             Self::WrappersRefused => {
                 formatter.write_str("wrappers.db is not what the Core wrote and was refused")
+            }
+            Self::SecurityDelaysSuspended { cause } => write!(
+                formatter,
+                "the clocks of the host cannot be trusted ({cause}): the security delays are \
+                 suspended until an adult acknowledges it"
+            ),
+            Self::WrappersUnchecked => formatter.write_str(
+                "core.db is new: an older wrappers.db would not have been found until now",
+            ),
+            Self::WrapperWriteMissing => formatter.write_str(
+                "the last write of wrappers.db is missing: the Core ended before it, or the file \
+                 was put back",
+            ),
+            Self::CoreDbBehind => {
+                formatter.write_str("core.db is an older copy: its pending delays are of that day")
             }
         }
     }
@@ -241,6 +281,20 @@ pub enum InstanceAdminAlert {
         /// The module the link targets, when it is a registered one: the request may name anything.
         target_module: Option<ModuleName>,
     },
+    /// An event consumer still ran past its time budget while its partition was being opened: the
+    /// partition is locked, and stays so until the consumer returns or the Core restarts (AD-9,
+    /// D151).
+    ConsumerStuck {
+        /// The consumer's module.
+        module: ModuleName,
+        /// The partition.
+        partition: Partition,
+        /// The consumer, `<module>.<consumer>`.
+        consumer: DeclaredName,
+    },
+    /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
+    /// one was raised. An alert about security never is.
+    AlertsDropped,
 }
 
 impl InstanceAdminAlert {
@@ -431,6 +485,20 @@ impl fmt::Display for InstanceAdminAlert {
                 }
                 formatter.write_str(" in this partition; it is not registered")
             }
+            Self::ConsumerStuck {
+                partition,
+                consumer,
+                ..
+            } => write!(
+                formatter,
+                "{partition}: the consumer {consumer} still runs past its time budget; the \
+                 partition is locked until it returns or the Core restarts"
+            ),
+            Self::AlertsDropped => formatter
+                .write_str("the alert queue was full: an alert to the instance admin was dropped"),
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

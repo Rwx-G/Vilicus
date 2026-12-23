@@ -1,0 +1,546 @@
+//! Story 5.2, AC2 and AC4: when a deadline is over, and what suspends the security delays, on clocks
+//! the tests set, over restarts and crashes of the Core.
+
+use std::path::{Path, PathBuf};
+
+use vilicus_storage::{CoreStore, Error, SuspensionRow, create_core, open_core};
+use vilicus_types::{TimeZoneName, UNLOCK_WINDOW_DEFAULT};
+
+use super::*;
+use crate::clock::Clocks;
+use crate::clock::testing::SetClocks;
+use crate::record::tests::{KEY, noon, scratch_dir};
+use crate::record::tests_call::{ella, noe};
+
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const INSTANT: Duration = Duration::from_millis(1);
+
+fn signed(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).expect("a short time")
+}
+
+/// `core.db` on a host whose clocks the test sets. Dropping the store is a crash: nothing is saved.
+struct Host {
+    directory: PathBuf,
+    clocks: SetClocks,
+    store: CoreStore,
+    time: Timekeeper,
+}
+
+fn resumed(directory: &Path, clocks: &SetClocks) -> (CoreStore, Timekeeper) {
+    let mut store = open_core(directory, &KEY).expect("opened");
+    let row = store
+        .transaction(|tables| tables.clock())
+        .expect("the clocks");
+    (store, Timekeeper::resume(row, clocks.read()))
+}
+
+impl Host {
+    fn new(label: &str) -> Self {
+        let directory = scratch_dir(label);
+        let clocks = SetClocks::at(noon());
+        let zone = TimeZoneName::parse("UTC").expect("a name");
+        create_core(&directory, &KEY, &zone, Some(0), noon())
+            .expect("created")
+            .close()
+            .expect("closed");
+        let (store, time) = resumed(&directory, &clocks);
+        Self {
+            directory,
+            clocks,
+            store,
+            time,
+        }
+    }
+
+    fn within<T>(
+        &mut self,
+        work: impl FnOnce(&Timekeeper, &CoreTables<'_>, ClockReading) -> Result<T>,
+    ) -> T {
+        let now = self.clocks.read();
+        let Self { store, time, .. } = self;
+        store
+            .transaction(|tables| work(time, tables, now))
+            .expect("committed")
+    }
+
+    /// One turn, as the writer of `core.db` makes it.
+    fn turn_with(&mut self, must_save: bool) -> Turn {
+        self.time.observe(self.clocks.read());
+        let turn = self.within(|time, tables, now| time.turn(tables, now, must_save));
+        self.time.committed(turn);
+        turn
+    }
+
+    fn turn(&mut self) -> Turn {
+        self.turn_with(false)
+    }
+
+    /// `time` passes on both clocks, then a turn.
+    fn pass(&mut self, time: Duration) -> Turn {
+        self.clocks.pass(time);
+        self.turn()
+    }
+
+    /// The Core crashed, and starts again after `off`, `moved` milliseconds away on the wall clock.
+    fn crash(&mut self, off: Duration, moved: i64) -> Turn {
+        self.clocks.restart_after(off);
+        self.clocks.move_wall(moved);
+        (self.store, self.time) = resumed(&self.directory, &self.clocks);
+        self.turn_with(true)
+    }
+
+    /// The Core stops in order, and starts again after `off`.
+    fn restart(&mut self, off: Duration) -> Turn {
+        self.turn_with(true);
+        self.crash(off, 0)
+    }
+
+    fn start(&mut self, start: StartDeadline) -> DeadlineId {
+        self.within(|time, tables, now| time.start(tables, now, start))
+            .expect("no such deadline yet")
+    }
+
+    fn veto(&mut self) -> DeadlineId {
+        self.start(StartDeadline::AdultVeto { change: ella() })
+    }
+
+    fn deadlines(&mut self) -> Vec<Deadline> {
+        self.within(|_, tables, _| tables.deadlines())
+            .into_iter()
+            .map(Deadline::from)
+            .collect()
+    }
+
+    fn deadline(&mut self, id: DeadlineId) -> Deadline {
+        self.deadlines()
+            .into_iter()
+            .find(|deadline| deadline.id == id)
+            .expect("kept")
+    }
+
+    fn is_over(&mut self, id: DeadlineId) -> bool {
+        self.deadline(id).is_over
+    }
+
+    fn uptime(&mut self) -> u64 {
+        self.within(|_, tables, _| tables.clock()).uptime
+    }
+
+    fn suspensions(&mut self) -> Vec<SuspensionRow> {
+        self.within(|_, tables, _| tables.suspensions())
+    }
+
+    fn acknowledge(&mut self) {
+        let open = self
+            .within(|_, tables, _| tables.open_suspension())
+            .expect("a suspension");
+        assert!(self.within(|time, tables, now| time.acknowledge(tables, now, open.id, noe())));
+        self.time.acknowledged(self.clocks.read());
+    }
+}
+
+#[test]
+fn each_deadline_lasts_what_its_kind_says() {
+    let mut host = Host::new("deadline-lengths");
+    let length = UnlockWindowLength::new(UNLOCK_WINDOW_DEFAULT).expect("in bounds");
+    let member = ella();
+    for (start, kind, lasts) in [
+        (
+            StartDeadline::AdultVeto { change: member },
+            DeadlineKind::AdultVeto,
+            ADULT_VETO_DELAY,
+        ),
+        (
+            StartDeadline::RecoveryWait { member },
+            DeadlineKind::RecoveryWait,
+            RECOVERY_WAIT,
+        ),
+        (
+            StartDeadline::RecoveryCap { member },
+            DeadlineKind::RecoveryCap,
+            RECOVERY_CAP,
+        ),
+        (
+            StartDeadline::RequestExpiry { request: member },
+            DeadlineKind::RequestExpiry,
+            REQUEST_LIFETIME,
+        ),
+        (
+            StartDeadline::UnlockWindow { member, length },
+            DeadlineKind::UnlockWindow,
+            UNLOCK_WINDOW_DEFAULT,
+        ),
+    ] {
+        let id = host.start(start);
+        let deadline = host.deadline(id);
+        assert_eq!((deadline.kind, deadline.subject), (kind, member));
+        assert_eq!(
+            deadline.ends_at.as_millis() - noon().as_millis(),
+            signed(lasts),
+            "{kind}"
+        );
+        assert!(!deadline.is_over);
+    }
+}
+
+#[test]
+fn an_unlock_window_has_bounds() {
+    assert_eq!(UnlockWindowLength::new(Duration::ZERO), None);
+    assert_eq!(UnlockWindowLength::new(SECOND - INSTANT), None);
+    assert_eq!(UnlockWindowLength::new(UNLOCK_WINDOW_MAX + INSTANT), None);
+    for length in [SECOND, UNLOCK_WINDOW_MAX] {
+        let window = UnlockWindowLength::new(length).expect("in bounds");
+        assert_eq!(window.as_duration(), length);
+    }
+}
+
+#[test]
+fn a_deadline_is_started_once_and_an_unlock_window_is_replaced() {
+    let mut host = Host::new("deadline-once");
+    let veto = host.veto();
+    let again = StartDeadline::AdultVeto { change: ella() };
+    assert_eq!(
+        host.within(|time, tables, now| time.start(tables, now, again)),
+        None
+    );
+    host.pass(ADULT_VETO_DELAY);
+    assert_eq!(
+        host.within(|time, tables, now| time.start(tables, now, again)),
+        None,
+        "over, and not settled"
+    );
+
+    let window = |length| StartDeadline::UnlockWindow {
+        member: ella(),
+        length: UnlockWindowLength::new(length).expect("in bounds"),
+    };
+    host.start(window(HOUR));
+    let second = host.start(window(2 * HOUR));
+    let kept: Vec<_> = host.deadlines().iter().map(|kept| kept.id).collect();
+    assert_eq!(kept, [veto, second]);
+}
+
+/// AC2: over exactly when both clocks reached the end, and it stays so over a restart.
+#[test]
+fn a_security_delay_ends_when_both_clocks_say_so() {
+    let mut host = Host::new("deadline-both");
+    let veto = host.veto();
+    host.pass(ADULT_VETO_DELAY - INSTANT);
+    assert!(!host.is_over(veto));
+    host.pass(INSTANT);
+    assert!(host.is_over(veto));
+    host.crash(MINUTE, 0);
+    assert!(host.is_over(veto));
+}
+
+/// Time while the Core is stopped is on the wall clock only.
+#[test]
+fn a_restart_in_the_middle_keeps_what_passed_and_adds_nothing() {
+    let mut host = Host::new("deadline-restart");
+    let veto = host.veto();
+    host.pass(10 * HOUR);
+    let off = 10 * MINUTE;
+    host.restart(off);
+    host.pass(14 * HOUR - off);
+    assert!(!host.is_over(veto), "the wall clock alone says so");
+    host.pass(off - INSTANT);
+    assert!(!host.is_over(veto));
+    host.pass(INSTANT);
+    assert!(host.is_over(veto));
+    assert!(host.suspensions().is_empty());
+}
+
+/// A crash between two saves loses what passed since the first, and adds nothing.
+#[test]
+fn a_crash_between_two_saves_never_counts_time_that_did_not_pass() {
+    let mut host = Host::new("deadline-crash");
+    let veto = host.veto();
+    host.pass(SAVE_INTERVAL);
+    let saved = host.uptime();
+    assert_eq!(saved, millis(SAVE_INTERVAL), "saved when due");
+    host.pass(SAVE_INTERVAL - INSTANT);
+    assert_eq!(host.uptime(), saved, "not saved before it is due");
+    host.crash(SECOND, 0);
+    assert_eq!(host.uptime(), saved);
+
+    // Crash after crash, the uptime never gets ahead of the time the Core ran.
+    let mut ran = host.uptime();
+    for step in 1..40_u32 {
+        let run = SECOND * (step * 7 % 90);
+        host.pass(run);
+        ran += millis(run);
+        host.crash(SECOND * (step % 3), 0);
+        assert!(host.uptime() <= ran, "{step}");
+    }
+    assert!(!host.is_over(veto));
+}
+
+/// A deadline started after the last save lasts longer after a crash, never less.
+#[test]
+fn a_crash_right_after_a_start_shortens_nothing() {
+    let mut host = Host::new("deadline-crash-start");
+    host.pass(30 * SECOND);
+    let veto = host.veto();
+    host.crash(SECOND, 0);
+    host.pass(ADULT_VETO_DELAY - INSTANT);
+    assert!(!host.is_over(veto));
+    host.pass(31 * SECOND);
+    assert!(host.is_over(veto));
+}
+
+/// AC4: a clock set forward ends nothing. The suspension lasts over restarts until it is
+/// acknowledged, and what the delay still lacks is then counted from there.
+#[test]
+fn a_clock_set_forward_suspends_the_security_delays() {
+    let mut host = Host::new("suspend-forward");
+    let veto = host.veto();
+    host.pass(4 * HOUR);
+    host.clocks.move_wall(signed(20 * HOUR));
+    let turn = host.turn();
+    assert_eq!(turn.began, Some(SuspensionCause::ClockJump));
+    assert!(turn.suspended && !host.is_over(veto));
+
+    let alerts = host.within(|_, tables, _| queue::all(tables));
+    let cause = SuspensionCause::ClockJump;
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(
+        alerts[0].alert,
+        AdultsAlert::SecurityDelaysSuspended { cause }.into()
+    );
+
+    let turn = host.pass(30 * HOUR);
+    assert!(turn.suspended && turn.began.is_none(), "one suspension");
+    assert!(!host.is_over(veto), "both clocks say so, nobody has");
+    assert!(host.restart(SECOND).suspended);
+    assert!(!host.is_over(veto));
+    assert_eq!(host.suspensions().len(), 1);
+}
+
+#[test]
+fn an_acknowledgement_counts_what_a_delay_still_lacks_from_then() {
+    let mut host = Host::new("suspend-acknowledge");
+    let veto = host.veto();
+    host.pass(4 * HOUR);
+    host.clocks.move_wall(signed(48 * HOUR));
+    host.turn();
+    host.pass(HOUR);
+    host.acknowledge();
+    let left = ADULT_VETO_DELAY - 5 * HOUR;
+    let ends_at = host.deadline(veto).ends_at;
+    assert_eq!(ends_at, later(host.clocks.read().wall, millis(left)));
+    assert!(!host.pass(left - INSTANT).suspended);
+    assert!(!host.is_over(veto));
+    host.pass(INSTANT);
+    assert!(host.is_over(veto));
+
+    let suspension = host.suspensions()[0];
+    let (_, by) = suspension.acknowledged.expect("acknowledged");
+    assert_eq!(by, noe());
+}
+
+#[test]
+fn a_clock_set_back_suspends_and_an_acknowledgement_does_not_lengthen() {
+    let mut host = Host::new("suspend-back");
+    let veto = host.veto();
+    host.pass(23 * HOUR);
+    host.clocks.move_wall(-signed(300 * HOUR));
+    assert_eq!(host.turn().began, Some(SuspensionCause::ClockJump));
+    host.acknowledge();
+    host.pass(HOUR - INSTANT);
+    assert!(!host.is_over(veto));
+    host.pass(INSTANT);
+    assert!(host.is_over(veto));
+}
+
+/// The threshold itself is tolerated, in both directions, and small steps add up.
+#[test]
+fn the_wall_clock_may_move_by_the_threshold_in_all() {
+    let threshold = signed(CLOCK_JUMP_THRESHOLD);
+    for direction in [1, -1] {
+        let mut host = Host::new("suspend-threshold");
+        host.clocks.move_wall(direction * threshold);
+        assert!(!host.pass(HOUR).suspended, "{direction}");
+        host.clocks.move_wall(direction);
+        assert!(host.turn().suspended, "{direction}");
+
+        let mut host = Host::new("suspend-steps");
+        for _ in 0..6 {
+            host.clocks.move_wall(direction * threshold / 6);
+            assert!(!host.pass(MINUTE).suspended, "{direction}");
+        }
+        host.clocks.move_wall(direction * threshold / 6);
+        assert!(host.pass(MINUTE).suspended, "{direction}");
+    }
+}
+
+/// AC4: a very long stop, or a clock changed during one, is seen by the clocks of a pending delay.
+#[test]
+fn a_long_stop_suspends_what_was_pending() {
+    let mut host = Host::new("suspend-stop");
+    let veto = host.veto();
+    assert!(!host.restart(DELAY_DISAGREEMENT_THRESHOLD).suspended);
+    assert_eq!(
+        host.restart(INSTANT).began,
+        Some(SuspensionCause::DelayDisagreement)
+    );
+    host.pass(ADULT_VETO_DELAY);
+    assert!(!host.is_over(veto));
+    host.acknowledge();
+    host.turn();
+    assert!(host.is_over(veto), "the time did pass, Core running");
+}
+
+/// Without a pending security delay a long stop puts nothing in doubt.
+#[test]
+fn a_long_stop_suspends_nothing_by_itself() {
+    let mut host = Host::new("stop-nothing-pending");
+    let request = host.start(StartDeadline::RequestExpiry { request: ella() });
+    assert!(!host.restart(1_000 * HOUR).suspended);
+    assert!(host.is_over(request));
+}
+
+/// A host without a battery-backed clock starts in the past, then gets the time from the network.
+#[test]
+fn a_clock_behind_at_start_suspends_until_acknowledged() {
+    let mut host = Host::new("suspend-behind");
+    let veto = host.veto();
+    host.pass(HOUR);
+    let years = signed(20_000 * HOUR);
+    assert_eq!(
+        host.crash(MINUTE, -years).began,
+        Some(SuspensionCause::ClockBehind)
+    );
+    host.pass(30 * SECOND);
+    host.clocks.move_wall(years);
+    let turn = host.turn();
+    assert!(turn.suspended && turn.began.is_none());
+    assert_eq!(host.suspensions().len(), 1, "one to acknowledge");
+    host.acknowledge();
+    assert!(!host.turn().suspended);
+    host.pass(23 * HOUR);
+    assert!(host.is_over(veto));
+}
+
+/// An NTP correction within the threshold, before the Core starts or after, asks nobody anything.
+#[test]
+fn a_small_correction_at_start_suspends_nothing() {
+    let mut host = Host::new("ntp-small");
+    host.veto();
+    host.pass(HOUR);
+    let threshold = signed(CLOCK_JUMP_THRESHOLD);
+    assert!(!host.crash(Duration::ZERO, -threshold).suspended);
+    host.clocks.move_wall(threshold);
+    assert!(!host.pass(SECOND).suspended);
+}
+
+/// An expiry ends on either clock, and a suspension holds none.
+#[test]
+fn an_expiry_ends_on_either_clock_even_while_suspended() {
+    let mut host = Host::new("expiry-either");
+    let request = host.start(StartDeadline::RequestExpiry { request: ella() });
+    let veto = host.veto();
+    host.clocks.move_wall(signed(REQUEST_LIFETIME));
+    assert!(host.turn().suspended);
+    assert!(host.is_over(request), "the wall clock says so");
+    assert!(!host.is_over(veto));
+
+    let mut host = Host::new("expiry-uptime");
+    let request = host.start(StartDeadline::RequestExpiry { request: ella() });
+    host.clocks.move_wall(-signed(10 * HOUR));
+    host.pass(REQUEST_LIFETIME - INSTANT);
+    assert!(!host.is_over(request));
+    assert!(host.pass(INSTANT).suspended);
+    assert!(host.is_over(request), "the uptime says so");
+}
+
+/// The two waits of a recovery run side by side.
+#[test]
+fn a_recovery_waits_less_than_its_cap() {
+    let mut host = Host::new("recovery");
+    let member = ella();
+    let wait = host.start(StartDeadline::RecoveryWait { member });
+    let cap = host.start(StartDeadline::RecoveryCap { member });
+    host.pass(RECOVERY_WAIT);
+    assert!(host.is_over(wait) && !host.is_over(cap));
+    host.pass(RECOVERY_CAP - RECOVERY_WAIT);
+    assert!(host.is_over(cap));
+}
+
+/// A turn that could not be written loses no doubt, even when the clock was put back meanwhile.
+#[test]
+fn a_failed_write_forgets_no_doubt_and_ends_nothing() {
+    let mut host = Host::new("suspend-failed-write");
+    let veto = host.veto();
+    host.clocks.move_wall(signed(ADULT_VETO_DELAY));
+    let now = host.clocks.read();
+    host.time.observe(now);
+    let Host { store, time, .. } = &mut host;
+    let failed: Result<()> = store.transaction(|tables| {
+        time.turn(tables, now, false)?;
+        Err(Error::KeyUnavailable)
+    });
+    failed.expect_err("not committed");
+    assert!(host.time.is_in_doubt());
+    assert!(host.suspensions().is_empty());
+    host.clocks.move_wall(-signed(ADULT_VETO_DELAY));
+    assert_eq!(host.turn().began, Some(SuspensionCause::ClockJump));
+    assert!(!host.is_over(veto));
+}
+
+/// Only the suspension that lasts is acknowledged: one seen earlier says nothing of the next.
+#[test]
+fn an_acknowledgement_names_its_suspension() {
+    let mut host = Host::new("acknowledge-which");
+    host.clocks.move_wall(signed(HOUR));
+    host.turn();
+    let first = host.suspensions()[0].id;
+    host.acknowledge();
+    host.clocks.move_wall(signed(HOUR));
+    host.turn();
+    let refused = host.within(|time, tables, now| time.acknowledge(tables, now, first, noe()));
+    assert!(!refused);
+    assert!(host.turn().suspended);
+}
+
+/// What an older copy of the file brings back (the module documentation): a vetoed change whose
+/// delay then only gets longer.
+#[test]
+fn an_older_core_db_brings_back_a_cancelled_deadline() {
+    let mut host = Host::new("rollback");
+    let veto = host.veto();
+    host.pass(HOUR);
+    host.turn_with(true);
+    let older = scratch_dir("rollback-copy");
+    let Host {
+        directory,
+        clocks,
+        store,
+        ..
+    } = host;
+    store.close().expect("closed");
+    let name = vilicus_storage::CORE_FILE_NAME;
+    std::fs::copy(directory.join(name), older.join(name)).expect("copied");
+
+    let mut store = open_core(&directory, &KEY).expect("opened");
+    store
+        .transaction(|tables| tables.remove_deadline(veto))
+        .expect("vetoed");
+    drop(store);
+
+    clocks.pass(30 * MINUTE);
+    let (store, time) = resumed(&older, &clocks);
+    let mut host = Host {
+        directory: older,
+        clocks,
+        store,
+        time,
+    };
+    assert!(!host.is_over(veto), "it is back");
+    host.pass(ADULT_VETO_DELAY - HOUR - INSTANT);
+    assert!(!host.is_over(veto));
+    host.pass(INSTANT);
+    assert!(host.is_over(veto));
+}

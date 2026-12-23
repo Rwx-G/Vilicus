@@ -26,12 +26,15 @@
 use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time::Instant;
 
+use crate::alert::Alerts;
 use crate::availability::ModuleStates;
+use crate::clock::Clocks;
+use crate::core_db::{CoreDb, CoreDbUnavailable, CorePaths};
 use crate::handlers::Handlers;
 
 mod action;
@@ -97,6 +100,8 @@ pub struct Execution {
     states: Arc<ModuleStates>,
     latencies: Arc<ActionLatencies>,
     partitions: Arc<Partitions>,
+    alerts: Arc<Alerts>,
+    core_db: OnceLock<CoreDb>,
     /// The threads that may hold a file or run a job: the pool's jobs, the writers, the deliveries.
     threads: Progress,
 }
@@ -127,12 +132,15 @@ impl Execution {
             .enable_time()
             .build()?;
         let threads = Progress::new();
+        let alerts = Arc::new(Alerts::default());
         let execution = Self {
             runtime: runtime.handle().clone(),
             workers: cores,
             pool: BlockingPool::new(runtime.handle().clone(), permits, threads.clone()),
             handlers,
-            partitions: Arc::new(Partitions::new(Arc::clone(&states))),
+            partitions: Arc::new(Partitions::new(Arc::clone(&states), Arc::clone(&alerts))),
+            alerts,
+            core_db: OnceLock::new(),
             states,
             latencies: Arc::new(ActionLatencies::default()),
             threads,
@@ -171,6 +179,33 @@ impl Execution {
     /// What the actions of this process took, stage by stage.
     pub fn latencies(&self) -> &Arc<ActionLatencies> {
         &self.latencies
+    }
+
+    /// Where the Core's components raise their alerts.
+    pub fn alerts(&self) -> &Arc<Alerts> {
+        &self.alerts
+    }
+
+    /// `core.db`, when it is open.
+    pub fn core_db(&self) -> Option<&CoreDb> {
+        self.core_db.get()
+    }
+
+    /// Opens `core.db` at `paths`, on `clocks`: once in the life of the process. When it is refused,
+    /// it stays closed and nothing takes its place.
+    pub fn open_core_db(
+        &self,
+        paths: &CorePaths,
+        clocks: Arc<dyn Clocks>,
+    ) -> Result<(), CoreDbUnavailable> {
+        if self.core_db.get().is_some() {
+            return Err(CoreDbUnavailable::AlreadyOpen);
+        }
+        let alerts = Arc::clone(&self.alerts);
+        let opened = CoreDb::open(paths, clocks, alerts, self.threads.begin())?;
+        self.core_db
+            .set(opened)
+            .map_err(|_| CoreDbUnavailable::AlreadyOpen)
     }
 
     /// Waits until no thread holds a file or runs a job, at most until `deadline`.

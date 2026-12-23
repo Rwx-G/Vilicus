@@ -101,7 +101,6 @@ const SCHEMA: &str = "
         confirmed INTEGER CHECK (confirmed >= 0),
         intended INTEGER CHECK (intended >= 0)
     ) STRICT;
-    INSERT INTO wrapper_counter (id, confirmed, intended) VALUES (1, NULL, NULL);
 ";
 
 /// Declares the id of a row of `core.db`.
@@ -289,9 +288,10 @@ fn connect(path: &Path, key: &dyn FileKeying, create: bool) -> Result<(Connectio
     handle::connect_path(path, key, Setup::Role(RoleKind::Write), create)
 }
 
-/// Creates `core.db` in `directory` under `key`, for a household in `time_zone` at the wall clock
-/// `now`, and opens it. A human's step: refused beside a `core.db`, and beside the write-ahead log of
-/// one, whose pages would be read into the new file.
+/// Creates `core.db` in `directory` under `key`, for a household in `time_zone`, with
+/// `wrapper_counter` as its copy of the `wrappers.db` counter, at the wall clock `now`, and opens it.
+/// A human's step: refused beside a `core.db`, and beside the write-ahead log of one, whose pages
+/// would be read into the new file.
 ///
 /// The file is built under another name, synced, then renamed, so that its own name exists only once
 /// it is complete; what a crash left under the other name is discarded.
@@ -299,8 +299,12 @@ pub fn create_core(
     directory: &Path,
     key: &dyn FileKeying,
     time_zone: &TimeZoneName,
+    wrapper_counter: Option<u64>,
     now: UtcMillis,
 ) -> Result<CoreStore> {
+    let wrapper_counter = wrapper_counter
+        .map(|counter| signed(counter, malformed("wrapper_counter", "confirmed")))
+        .transpose()?;
     let path = directory.join(CORE_FILE_NAME);
     for existing in [path.clone(), suffixed(&path, "-wal")] {
         if existing.try_exists()? {
@@ -321,6 +325,10 @@ pub fn create_core(
         connection.execute(
             "INSERT INTO clock (id, uptime, wall_seen) VALUES (1, 0, ?1)",
             [now.as_millis()],
+        )?;
+        connection.execute(
+            "INSERT INTO wrapper_counter (id, confirmed) VALUES (1, ?1)",
+            [wrapper_counter],
         )?;
         Ok(())
     });

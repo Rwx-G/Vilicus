@@ -23,7 +23,7 @@ fn paris() -> TimeZoneName {
 
 fn created(label: &str) -> (PathBuf, CoreStore) {
     let dir = scratch_dir(label);
-    let store = create_core(&dir, &KEY, &paris(), at(1_000)).expect("created");
+    let store = create_core(&dir, &KEY, &paris(), None, at(1_000)).expect("created");
     (dir, store)
 }
 
@@ -233,7 +233,7 @@ fn a_file_is_never_created_over_another() {
     store.close().expect("closed");
     let before = contents(&dir);
     assert!(matches!(
-        create_core(&dir, &KEY, &paris(), at(2_000)),
+        create_core(&dir, &KEY, &paris(), None, at(2_000)),
         Err(Error::AlreadyExists(_))
     ));
     assert_eq!(contents(&dir), before);
@@ -242,7 +242,7 @@ fn a_file_is_never_created_over_another() {
     let wal = left.join("core.db-wal");
     fs::write(&wal, b"pages of the file that was there").expect("left");
     assert!(matches!(
-        create_core(&left, &KEY, &paris(), at(2_000)),
+        create_core(&left, &KEY, &paris(), None, at(2_000)),
         Err(Error::AlreadyExists(path)) if path == wal
     ));
     assert_eq!(contents(&left).len(), 1);
@@ -253,7 +253,7 @@ fn what_an_interrupted_creation_left_is_discarded() {
     let dir = scratch_dir("core-interrupted");
     fs::write(dir.join("core.db.create"), b"half a file").expect("left");
     fs::write(dir.join("core.db.create-wal"), b"half a log").expect("left");
-    let mut store = create_core(&dir, &KEY, &paris(), at(1_000)).expect("created");
+    let mut store = create_core(&dir, &KEY, &paris(), None, at(1_000)).expect("created");
     assert_eq!(within(&mut store, |tables| tables.time_zone()), paris());
 }
 

@@ -1,0 +1,27 @@
+# The socket the Core asks the units helper on (D166).
+[Unit]
+Description=Vilicus units helper socket
+
+[Socket]
+ListenStream=/run/vilicus/units/units.sock
+# systemd makes the directory, for root; the Core checks that nobody else may write in it.
+DirectoryMode=0755
+SocketUser=vilicus-core
+SocketMode=0600
+RemoveOnStop=yes
+# One process for each question. Above the poll limit systemd waits before it accepts more, and that is
+# what bounds a flood: neither the trigger limit, which would stop the socket for good, nor
+# MaxConnections= may ever be reached. systemd itself closes what it accepts above that one, and a
+# connection can hold a descriptor whose last close waits as long as the caller chose: no unit of the
+# host could be started meanwhile. So MaxConnections= stays above what the poll limit lets in while the
+# longest instance lives (RuntimeMaxSec= and TimeoutStopSec= of the service).
+Accept=yes
+Backlog=16
+MaxConnections=128
+PollLimitIntervalSec=2s
+PollLimitBurst=20
+TriggerLimitIntervalSec=2s
+TriggerLimitBurst=200
+
+[Install]
+WantedBy=sockets.target

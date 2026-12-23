@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::{CoreDb, CoreDbUnavailable, CorePaths};
+use tokio::runtime::Handle;
+
+use super::{CoreDb, CoreDbUnavailable, CorePaths, check_wrappers};
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::clock::Clocks;
 use crate::execution::THREAD_STACK;
@@ -124,6 +126,7 @@ impl Opening {
         self: &Arc<Self>,
         alerts: &Arc<Alerts>,
         running: impl Fn() -> R,
+        runtime: &Handle,
     ) -> Option<JoinHandle<()>> {
         let mut state = self.state();
         let State::Waiting { attempt, wait, due } = &mut *state else {
@@ -136,6 +139,7 @@ impl Opening {
         let next = wait.saturating_mul(2).min(RETRY_WAIT_MAX);
         let (again, opening) = (attempt.clone(), Arc::clone(self));
         let (alerts, guards) = (Arc::clone(alerts), (running(), running()));
+        let (data, runtime) = (attempt.paths.data.clone(), runtime.clone());
         let started = std::thread::Builder::new()
             .name("core-db-open".to_owned())
             .stack_size(THREAD_STACK)
@@ -145,6 +149,8 @@ impl Opening {
                     Ok(()) => {
                         log::line(format_args!("core.db is open"));
                         alerts.raise(InstanceAdminAlert::CoreDbOpenedLate);
+                        // Looked at as the Core started, without what `core.db` knows of it (D162).
+                        runtime.block_on(check_wrappers(&data, opening.get(), &alerts));
                     }
                     Err(reason) if reason.may_pass() => {}
                     Err(reason) => log::line(format_args!(

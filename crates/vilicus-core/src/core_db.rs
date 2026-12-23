@@ -830,10 +830,25 @@ impl CoreDb {
         ))
     }
 
-    /// Records that `member` confirmed the household key version `version`; a later one stays. When
-    /// it is called is [`LastConfirmedVersion`]'s to say: before an enrollment commits, and after an
-    /// unlock was accepted.
-    pub async fn confirm_version(&self, member: Id, version: u32) -> Result<(), CoreDbError> {
+    /// Records the household key version `version` a new enrollment is about to commit `member` to, in
+    /// place of any other: before `enroll` or `found_household`, and nowhere else. A higher version, left
+    /// by an enrollment that did not commit, would shut them out.
+    pub async fn replace_confirmed_version(
+        &self,
+        member: Id,
+        version: u32,
+    ) -> Result<(), CoreDbError> {
+        self.read(move |tables| tables.replace_household_key_version(member, version))
+            .await
+    }
+
+    /// Raises the version `member` confirmed to `version`, the one an accepted unlock returned; a later
+    /// one stays.
+    pub async fn raise_confirmed_version(
+        &self,
+        member: Id,
+        version: u32,
+    ) -> Result<(), CoreDbError> {
         self.read(move |tables| tables.raise_household_key_version(member, version))
             .await
     }

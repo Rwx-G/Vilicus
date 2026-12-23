@@ -218,7 +218,9 @@ impl Execution {
                 core_db.tick();
                 None
             }
-            None => self.core_db.retry(&self.alerts, || self.threads.begin()),
+            None => self
+                .core_db
+                .retry(&self.alerts, || self.threads.begin(), &self.runtime),
         }
     }
 

@@ -480,7 +480,7 @@ fn an_alert_keeps_its_count_and_its_deliveries() {
 }
 
 #[test]
-fn a_confirmed_household_key_version_is_never_lowered() {
+fn a_household_key_version_is_lowered_only_by_a_replacement() {
     let (_, mut store) = created("core-versions");
     within(&mut store, |tables| {
         assert_eq!(tables.household_key_version(subject(1))?, None);
@@ -489,6 +489,8 @@ fn a_confirmed_household_key_version_is_never_lowered() {
             assert_eq!(tables.household_key_version(subject(1))?, Some(kept));
         }
         assert_eq!(tables.household_key_version(subject(2))?, None);
+        tables.replace_household_key_version(subject(1), 3)?;
+        assert_eq!(tables.household_key_version(subject(1))?, Some(3));
         Ok(())
     });
     store
@@ -575,6 +577,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
             intended: None,
         })?;
         tables.insert_deadline(&veto(1))?;
+        tables.replace_household_key_version(subject(1), 1)?;
         Ok(id)
     });
     store.close().expect("closed");
@@ -594,6 +597,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
             confirmed: Some(2),
             intended: None,
         })?;
+        tables.replace_household_key_version(subject(1), 2)?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });

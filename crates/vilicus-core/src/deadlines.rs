@@ -65,7 +65,9 @@
 //! - its uptime with its deadlines, so a delay that was running that day still lacks what it lacked;
 //! - a deadline cancelled since, running; and one that was over and not settled that day, over at once;
 //! - no suspension recorded since, and the copy of the `wrappers.db` counter of that day, by which the
-//!   next unlock finds it out ([`AdultsAlert::CoreDbBehind`]) unless `wrappers.db` goes back as well.
+//!   next unlock finds it out ([`AdultsAlert::CoreDbBehind`]) unless `wrappers.db` goes back as well;
+//! - the household key versions of that day (D162), so an older household key passes with the older
+//!   `wrappers.db` it goes with.
 //!
 //! Whoever waits for a deadline therefore stores its [`DeadlineId`] with what it waits for, and acts on
 //! that very one, never on a deadline of the same kind and subject. An id is never given twice by one

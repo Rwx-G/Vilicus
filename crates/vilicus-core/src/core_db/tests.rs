@@ -48,14 +48,14 @@ pub(crate) fn seal() -> Box<dyn RowSeal> {
 }
 
 /// A Core with its `core.db`, on clocks the test sets.
-struct Core {
+pub(crate) struct Core {
     runtime: Runtime,
     paths: CorePaths,
     clocks: Arc<SetClocks>,
     alerts: Arc<Alerts>,
     /// Closed once the writer has ended.
     writer: Receiver<()>,
-    db: CoreDb,
+    pub(crate) db: CoreDb,
 }
 
 fn runtime() -> Runtime {
@@ -66,7 +66,7 @@ fn runtime() -> Runtime {
 }
 
 impl Core {
-    fn new(label: &str, beside: BesideNewCoreDb) -> Self {
+    pub(crate) fn new(label: &str, beside: BesideNewCoreDb) -> Self {
         let paths = new_paths(label);
         let clocks = SetClocks::at(noon());
         create(&paths, &utc(), beside, &clocks).expect("created");
@@ -87,7 +87,7 @@ impl Core {
         }
     }
 
-    fn wait<T>(&self, future: impl Future<Output = T>) -> T {
+    pub(crate) fn wait<T>(&self, future: impl Future<Output = T>) -> T {
         self.runtime.block_on(future)
     }
 
@@ -775,12 +775,16 @@ fn the_household_key_version_a_member_confirmed_is_kept() {
     };
     assert_eq!(last(&core, ella()), LastConfirmedVersion::CoreDbLost);
     for version in [3, 2] {
-        core.wait(core.db.confirm_version(ella(), version))
+        core.wait(core.db.raise_confirmed_version(ella(), version))
             .expect("written");
     }
     let core = core.restart();
     assert_eq!(last(&core, ella()), LastConfirmedVersion::Known(3));
     assert_eq!(last(&core, noe()), LastConfirmedVersion::CoreDbLost);
+
+    core.wait(core.db.replace_confirmed_version(ella(), 1))
+        .expect("written");
+    assert_eq!(last(&core, ella()), LastConfirmedVersion::Known(1));
 }
 
 /// D162: what is said of `wrappers.db` at the start.

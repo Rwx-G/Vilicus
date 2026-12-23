@@ -341,6 +341,38 @@ fn an_opening_the_host_prevents_is_tried_again() {
     assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
 }
 
+/// D162: a `wrappers.db` missing at the start is told once a `core.db` that opened late says there was
+/// one.
+#[test]
+fn a_late_core_db_tells_that_wrappers_is_missing() {
+    let paths = core_db::tests::new_paths("retry-wrappers");
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let zone = vilicus_types::TimeZoneName::parse("UTC").expect("a name");
+    core_db::create(&paths, &zone, BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+    let (runtime, execution) = started();
+    core_db::tests::store_of(&paths)
+        .transaction(|tables| {
+            let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+            assert!(refused.expect_err("locked").may_pass());
+            tables.set_wrapper_counter(vilicus_storage::WrapperCounterRow {
+                confirmed: Some(3),
+                intended: None,
+            })
+        })
+        .expect("written");
+    clocks.pass(Duration::from_secs(1));
+    execution
+        .turn_core_db()
+        .expect("due")
+        .join()
+        .expect("ended");
+    let core_db = execution.core_db().expect("open");
+    let queued = runtime.block_on(core_db.alerts()).expect("read");
+    let missing = crate::alert::Alert::from(crate::alert::AdultsAlert::WrappersMissing);
+    assert!(queued.iter().any(|one| one.alert == missing), "{queued:?}");
+    assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
+}
+
 /// Review M3: the wait between two attempts has a bound, and the end of the Core ends them.
 #[test]
 fn the_wait_is_bounded_and_a_stop_ends_the_attempts() {

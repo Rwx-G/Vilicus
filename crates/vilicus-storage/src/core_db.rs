@@ -48,12 +48,17 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 
 /// The tables whose rows one MAC covers, with what reads them: what is over depends on the first three
 /// together, `sqlite_sequence` keeps the id of a settled deadline from being given again, and the copy
-/// of the counter is what an older `wrappers.db` is found with (D155).
+/// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
+/// household key is (D162).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
     ("suspensions", "SELECT * FROM suspensions"),
     ("wrapper_counter", "SELECT * FROM wrapper_counter"),
+    (
+        "household_key_versions",
+        "SELECT * FROM household_key_versions",
+    ),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -1084,6 +1089,15 @@ impl CoreTables<'_> {
                 u32::try_from(version).map_err(|_| malformed("household_key_versions", "confirmed"))
             })
             .transpose()
+    }
+
+    /// Stores `version` as the household key version of `member`, in place of any other.
+    pub fn replace_household_key_version(&self, member: Id, version: u32) -> Result<()> {
+        self.change(
+            "INSERT OR REPLACE INTO household_key_versions (member, confirmed) VALUES (?1, ?2)",
+            rusqlite::params![member.to_bytes(), version],
+        )
+        .map(drop)
     }
 
     /// Stores that `member` confirmed the household key version `version`, unless a later one is

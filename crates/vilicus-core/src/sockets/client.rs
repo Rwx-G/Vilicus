@@ -82,6 +82,8 @@ pub enum AskError {
     NotTheCore(Refusal),
     /// The Core did not take the connection in time. Nothing was asked.
     NoPlace,
+    /// The Core closed the connection before it answered the `Hello`. Nothing was asked.
+    Closed,
     /// The Core does not speak the protocol of this CLI. Nothing was asked.
     OtherVersion,
     /// The Core answered with an error.
@@ -132,6 +134,10 @@ impl fmt::Display for AskError {
                  administration socket may be taken. Nothing was asked. Try again later.",
                 WAITS.place.as_secs()
             ),
+            Self::Closed => formatter.write_str(
+                "the Core closed the connection before it answered: it may be stopping. Nothing was \
+                 asked.",
+            ),
             Self::OtherVersion => formatter.write_str(
                 "the Core that runs speaks another version of the protocol. Nothing was asked. Restart \
                  it after an upgrade: `systemctl restart vilicus.target`.",
@@ -145,7 +151,8 @@ impl fmt::Display for AskError {
             }
             Self::NoAnswer => write!(
                 formatter,
-                "the connection to the Core ended without an answer.{UNKNOWN_OUTCOME}"
+                "the connection to the Core ended without an answer.{UNKNOWN_OUTCOME} If the \
+                 Core was upgraded, restart it first."
             ),
             Self::Host(error) => write!(formatter, "the host refused: {error}"),
             Self::Secret => formatter.write_str("this command was not asked with what it needs"),
@@ -291,10 +298,13 @@ impl AdminClient {
         };
         let hello =
             wire::encode(&hello).map_err(|error| AskError::Host(io::Error::other(error)))?;
-        // The Core closes a connection it has no time for, as it stops.
-        let closed = |_| AskError::NoPlace;
-        write_frame(&stream, &hello).await.map_err(closed)?;
-        match read::<HelloReply>(&stream).await.map_err(closed)? {
+        write_frame(&stream, &hello)
+            .await
+            .map_err(|_| AskError::Closed)?;
+        match read::<HelloReply>(&stream)
+            .await
+            .map_err(|_| AskError::Closed)?
+        {
             HelloReply::Accepted(FIRST_VERSION) => Ok(stream),
             HelloReply::Accepted(_) | HelloReply::Refused(_) => Err(AskError::OtherVersion),
         }

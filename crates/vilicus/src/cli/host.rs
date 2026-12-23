@@ -29,6 +29,8 @@ pub(crate) enum Failure {
     Nothing(&'static str),
     /// The result could not be written.
     Output(io::Error),
+    /// Nor could it here, after the change that is named was made.
+    OutputAfter(&'static str, io::Error),
     /// The process could not be protected.
     Process(KeyMemoryError),
 }
@@ -46,6 +48,9 @@ impl fmt::Display for Failure {
             Self::OtherAnswer => formatter.write_str("the Core gave the answer to another question."),
             Self::Nothing(why) => formatter.write_str(why),
             Self::Output(error) => write!(formatter, "the result could not be written: {error}."),
+            Self::OutputAfter(done, error) => {
+                write!(formatter, "{done}, but the result could not be written: {error}.")
+            }
             Self::Process(error) => write!(formatter, "this process could not be protected: {error}."),
         }
     }

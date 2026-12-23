@@ -42,6 +42,10 @@ fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
         ),
         None => "Acknowledged. The new ends of the security delays could not be read.\n".to_owned(),
     })
+    .map_err(|failure| match failure {
+        Failure::Output(error) => Failure::OutputAfter("the suspension was acknowledged", error),
+        other => other,
+    })
 }
 
 /// What the operator decides on.
@@ -59,7 +63,7 @@ fn shown(state: &ClockState, suspension: &Suspension) -> String {
         "\
 The security delays are suspended: none of them ends until this is acknowledged.
   Cause: {cause}
-  Since: {}
+  Since, on the clock in doubt: {}
   The clock of this host now shows: {}
 Pending security delays, with the ends they had:
 {}
@@ -92,6 +96,8 @@ fn listed(delays: &[PendingDelay]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
     use vilicus_core::host_cli::{SecretText, UtcMillis};
 
     use super::*;
@@ -103,6 +109,8 @@ mod tests {
         answers: Vec<AdminReply>,
         asked: Vec<AdminRequest>,
         said: String,
+        /// Standard output takes nothing.
+        is_full: bool,
     }
 
     impl Scripted {
@@ -114,12 +122,16 @@ mod tests {
                 answers,
                 asked: Vec::new(),
                 said: String::new(),
+                is_full: false,
             }
         }
     }
 
     impl Host for Scripted {
         fn say(&mut self, text: &str) -> Result<(), Failure> {
+            if self.is_full {
+                return Err(Failure::Output(ErrorKind::StorageFull.into()));
+            }
             self.said.push_str(text);
             Ok(())
         }
@@ -202,6 +214,7 @@ mod tests {
             for time in [9_000, 9_001, 9_002] {
                 assert!(after.contains(&at(time).to_string()), "{after}");
             }
+            assert!(before.contains(&format!("on the clock in doubt: {}", at(1_000))));
             assert!(host.said.chars().all(|c| c == '\n' || !c.is_control()));
             let line = before.lines().find(|line| line.starts_with("  Cause: "));
             causes.push(line.expect("the cause").to_owned());
@@ -237,6 +250,21 @@ mod tests {
         let mut host = Scripted::new(true, [state(SuspensionCause::ClockJump), done]);
         acknowledge(&mut host).expect("done");
         assert!(host.said.contains("Acknowledged. The new ends"));
+    }
+
+    /// Every adult is told of the change: the operator and a script must not take it for one that failed.
+    #[test]
+    fn a_result_that_cannot_be_written_does_not_hide_the_change() {
+        let done = AdminReply::ClockAcknowledged { delays: None };
+        let mut host = Scripted::new(true, [state(SuspensionCause::ClockJump), done]);
+        host.is_full = true;
+        let said = acknowledge(&mut host).expect_err("it is full").to_string();
+        assert!(
+            said.starts_with(
+                "the suspension was acknowledged, but the result could not be written: "
+            ),
+            "{said}"
+        );
     }
 
     #[test]

@@ -355,6 +355,23 @@ fn a_socket_without_a_place_is_said_within_a_bound() {
     drop(freed.join().expect("ended"));
 }
 
+/// Review L3: a Core that stops does so, and no wait has passed.
+#[test]
+fn a_connection_closed_during_the_greeting_is_said() {
+    let (directory, cgroups) = (scratch(), scratch());
+    let path = directory.join("admin.sock");
+    let listener = UnixListener::bind(&path).expect("bound");
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a client");
+        let _ = io::Read::read(&mut stream, &mut [0; 1]);
+    });
+    list(&cgroups, GROUP, &[std::process::id()]);
+    let refused = clock_state(&AdminClient::at(path, in_the_unit(), cgroups, PLACE));
+    assert!(matches!(refused, Err(AskError::Closed)), "{refused:?}");
+    let said = AskError::Closed.to_string();
+    assert!(said.contains("it may be stopping"), "{said}");
+}
+
 /// A queue the kernel takes nobody into any more is waited for in the same bound.
 #[test]
 fn a_full_queue_is_said_within_a_bound() {
@@ -487,6 +504,9 @@ fn every_error_has_words_of_the_cli() {
         let is_unknown = error.retry_class == RetryClass::UnknownOutcome;
         assert_eq!(said.contains("is not known"), is_unknown, "{said}");
     }
+    // Review L4: a Core that runs since before an upgrade closes on a command it does not know.
+    let no_answer = AskError::NoAnswer.to_string();
+    assert!(no_answer.contains("If the Core was upgraded, restart it first."));
     let denied = AskError::Path(io::ErrorKind::PermissionDenied.into());
     assert!(denied.to_string().contains("Only root"));
 }

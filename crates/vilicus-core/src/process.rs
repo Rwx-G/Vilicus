@@ -48,17 +48,20 @@
 //! runs none; SQLite rolls an open transaction back at the next open. The process is not dumpable,
 //! so no core is written, and systemd reports the unit as failed, killed by SIGABRT.
 //!
-//! [`STOP_BOUND`] is the longest all this takes.
+//! [`STOP_BOUND`] is the longest all this takes, also when every worker of the runtime is blocked:
+//! the first thread keeps the time.
 
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::Thread;
 use std::time::Duration;
 
 use sd_notify::NotifyState;
-use tokio::runtime::Handle;
+use tokio::runtime::{Handle, Runtime};
 use tokio::time::Instant;
 use vilicus_crypto::{KeyMemoryError, WIPE_WAIT};
 
@@ -242,19 +245,58 @@ fn serve(
             |turn| at_turn(turn, &execution),
         );
     }
-    let threads_deadline = runtime.block_on(async {
-        execution.stop(CLOSE_BOUND).await;
-        let deadline = Instant::now() + POOL_BOUND;
-        execution.threads_ended(deadline).await;
-        deadline
-    });
-    runtime.shutdown_timeout(threads_deadline.saturating_duration_since(Instant::now()));
-    let running = execution.threads_running();
+    let running = end(runtime, &execution, CLOSE_BOUND, POOL_BOUND);
     if running > 0 {
         abort_beside(running);
     }
     log::line(format_args!("stopped"));
     Ok(())
+}
+
+/// Stops the Core within `close`, then waits for the threads left within `pool`. Returns how many
+/// still hold a file or run a job. The calling thread keeps the time: the runtime's timers fire on
+/// its workers, which may all be blocked.
+fn end(runtime: Runtime, execution: &Execution, close: Duration, pool: Duration) -> usize {
+    let latest = Instant::now() + close + pool;
+    let stopping = async {
+        execution.stop(close).await;
+        let deadline = Instant::now() + pool;
+        execution.threads_ended(deadline).await;
+        deadline
+    };
+    let deadline = {
+        let _entered = runtime.enter();
+        wait_until(latest, stopping).unwrap_or_else(|| {
+            log::line(format_args!("the runtime did not run the end in time"));
+            latest
+        })
+    };
+    runtime.shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
+    execution.threads_running()
+}
+
+/// Polls `future` on this thread until it ends; `None` when it did not at `deadline`.
+fn wait_until<F: Future>(deadline: Instant, future: F) -> Option<F::Output> {
+    struct Unpark(Thread);
+
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return Some(output);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::park_timeout(left);
+    }
 }
 
 /// Ends the process while `running` threads still hold a file or run a job, without the exit

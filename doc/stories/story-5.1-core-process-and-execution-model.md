@@ -92,13 +92,13 @@ So that the services start the same way everywhere and module work never stalls 
 
 **The life of a partition.** One table holds each partition's life (opening, open, closing) with the generation of its unlock, under one lock (`execution/partition.rs`). Opening, closing and locking are changes of that table, so none acts on a later life, and an unlock during a life is refused (`InUse`).
 - An opening has two steps. A pool job re-keys, migrates and opens the files. A thread of the opening's own then delivers the outboxes, starts the writers, and has the partition serve if it was not locked meanwhile. Neither depends on the caller, who may leave.
-- That thread is where event consumers run, at most one thread per partition. It holds no pool permit, so another member's unlock goes on, on one permit too. A consumer past its budget (D151) is reported with its partition as `<module>.<consumer>`; the partition is locked, and refused until the consumer returns or the Core restarts.
+- That thread is where event consumers run, at most one thread per partition. It holds no pool permit, so another member's unlock goes on, on one permit too. A consumer past its budget (D151) is reported with its partition as `<module>.<consumer>`; the partition is locked, and refused until the consumer returns. Open points state the limit exactly.
 
-**Actions.** `Execution::act` is the only public way to answer an action: it runs the write on the file's writer, then the audit append, in a task of its own. The caller may leave; the write and its entry go on. A refused entry gives `ActionError::Unaudited`, which says that the write is committed.
+**Actions.** `Execution::act` is the only public way to answer an action: it runs the write on the file's writer, then the audit append, in a task of its own. The caller may leave; the write and its entry go on. An entry that is refused gives `ActionError::Unaudited` with the outcome of the call, which alone says whether a write is committed. An action on a module that cannot serve is refused at once (`Unavailable`), and the wait for room in a writer's queue of 64 jobs lasts 5 s at most (`WriterError::Busy`).
 
 **Watchdog.** The loop runs on the first thread, on that thread's own clock, every second or at a tenth of `WatchdogSec=` when that is shorter. A keep-alive leaves when an empty task, given to the runtime at the turn before, has run. With the 30 s meant for the unit, a turn can come 28 s late before systemd acts. A blocked loop and a fully blocked runtime both stop the keep-alives. One blocked worker does not while another is free, whichever it is, nor does a handler that blocks its writer. On a one-core host the runtime has one worker, and blocking it stops them.
 
-**End.** SIGTERM wipes the keys first, on the thread of D154 (1 s at most). Then no job, opening or action starts any more, every partition is locked, queued module calls are refused, the running calls commit, the files close (members' partitions before the household's), partitions still opening are given up, and the actions in progress append their entries: 10 s for all of it. The threads left have 5 s more. The sum is `process::STOP_BOUND`, 16 s.
+**End.** SIGTERM wipes the keys first, on the thread of D154 (1 s at most). Then no job, opening or action starts any more, every partition is locked, queued module calls are refused, the running calls commit, the files close (members' partitions before the household's), partitions still opening are given up, and the actions in progress append their entries: 10 s for all of it. The threads left have 5 s more. The sum is `process::STOP_BOUND`, 16 s. The first thread polls the end and keeps its time, since tokio fires its timers on the runtime's workers only (read in the vendored 1.53.3), which may all be blocked.
 - When no thread holds a file or runs a job, the process ends with status 0.
 - Otherwise it logs how many threads are left and calls `std::process::abort`. Returning from `main` would run the exit handlers of SQLCipher, which free memory such a thread still uses. The process is not dumpable and its core limit is 0, set at the start and once more before the abort, so no core is written. systemd reports `code=killed, status=6/ABRT`, `Result=signal`, and the unit `failed`; it does not restart a unit it was asked to stop. An open transaction is rolled back at the next open.
 
@@ -132,28 +132,21 @@ So that the services start the same way everywhere and module work never stalls 
 
 ## Open points
 
-- **Outbox delivery after bring-up, and a consumer that never returns (Story 10.3).** `deliver_outbox` needs, on one thread, the write handle of the source file and those of its consumers. That holds during a partition's bring-up, where it runs unchanged. Afterwards each handle belongs to its writer thread, so nothing delivers the events of later calls until the next unlock. AC2 holds without it. Recommended design: an async task reads a page of pending rows on the source's writer, sends each event as a job to its consumer's writer, where the call commits with its delivery record, then marks the row on the source's writer. A crash between the last two repeats the delivery, which the consumer's record already refuses. The same pass removes a limit that remains today: during an unlock the consumers run before the writers start, so one that never returns keeps its partition closed, and does so again after a restart, since its event is still pending. Criterion to add to Story 10.3:
-  > **Given** a partition that is unlocked with pending events, one of whose consumers never returns
-  > **When** the partition opens
-  > **Then** its other files serve without waiting for that consumer, the consumer's module alone is faulted for this partition, and the event stays pending
-  > **And** the same holds after a restart of the Core (test: a consumer that blocks, two unlocks, a restart between them)
-- **Story 5.2** opens `core.db`, which needs a writer of its own, and gives the partitions a link table; it also takes over the alerts, which are only logged today.
-- **Story 5.3** needs tokio's `net` feature, which is not enabled. Criterion to add:
-  > **Given** a request on a Core socket that writes to a module file
-  > **When** the Core serves it
-  > **Then** the write goes through `Execution::act`, never through `FileWriter::run` alone, and a client that disconnects during its action leaves the write and its audit entry complete (test: close the connection while the handler runs, then read both)
-  > **And** once SIGTERM came, the Core accepts no connection, and a request already read is refused as retryable
-- **Story 5.4** sets `Type=notify`, `WatchdogSec=30` (`process::WATCHDOG`), `TimeoutStopSec=30`, above the 16 s of `process::STOP_BOUND`, `LimitMEMLOCK=` and `LimitCORE=0`. A watchdog kill is a SIGABRT, which ends the process without the wipe; no core dump is written, since the process is not dumpable. A stop that ends in the Core's own abort leaves the unit `failed` (End).
-- **Stories 5.5, 6.1 and 7.1** replace the `run` of the egress proxy, the audit writer and the Gateway.
-- **Story 6.2** gives `Execution::act` the real audit append. Criterion to add:
-  > **Given** an action whose write is committed
-  > **When** its client left, or the Core received SIGTERM and wiped its keys
-  > **Then** its audit entry is still appended and acknowledged before the process ends, within `CLOSE_BOUND`, using no key of the pool (test: SIGTERM between the commit and the append)
-  > **And** a refused append is answered as committed and not audited, never as not done
-  > **And** a write whose entry is missing after a crash or an abort is found from its call record at the next unlock, and its entry is appended then
+- **Outbox delivery after bring-up, and a consumer that never returns (Story 10.3).** `deliver_outbox` needs, on one thread, the write handle of the source file and those of its consumers. That holds during a partition's bring-up, where it runs unchanged. Afterwards each handle belongs to its writer thread, so nothing delivers the events of later calls until the next unlock. AC2 holds without it. Recommended design: an async task reads a page of pending rows on the source's writer, sends each event as a job to its consumer's writer, where the call commits with its delivery record, then marks the row on the source's writer. A crash between the last two repeats the delivery, which the consumer's record already refuses. The pass is Story 10.3's, AC7.
+- **The limit of a consumer that never returns (Story 10.3, AC8 and AC9).** During an unlock the consumers run before the writers start. While one does not return:
+  - every module file of its partition is refused. When that is the household's partition, no member reaches the household's data;
+  - a household file it read, for a member's event, stays open on its thread. Once the household's partition closed, that file alone is not served again in this process;
+  - its thread keeps the keys of the partition's files and those of the household files it was given, though the partition reads `locked`.
 
-  The last clause closes a gap this story cannot: a crash between the commit and the append leaves a write without an entry.
-- **Assumptions to confirm**: the bounds of the settings (backup every 1 to 168 hours, alert 1 to 90 days ahead, spool of 1 000 to 1 000 000 entries), 64 queued jobs per writer, `WatchdogSec=30`.
+  Other members' partitions open. A restart does not help: the attempt is recorded only after the consumer returns, so it is never counted, and the event runs again at each unlock. Recording the attempt first was considered here and left to Story 10.3. It is not a small change: it adds a state of a delivery and a synced write per event in the storage layer, must give the attempt back for a file that is not ready, and gives a crash a meaning it does not have today.
+- **Story 5.2** opens `core.db`, which needs a writer of its own, and gives the partitions a link table; it also takes over the alerts, which are only logged today.
+- **Story 5.3** needs tokio's `net` feature, which is not enabled. Its AC9 holds what this story leaves to it.
+- **Story 5.4** sets `Type=notify`, `WatchdogSec=30` (`process::WATCHDOG`), `TimeoutStopSec=30`, above the 16 s of `process::STOP_BOUND`, `LimitMEMLOCK=` and `LimitCORE=0`, and stops the Core before the audit writer (its AC8). A watchdog kill is a SIGABRT, which ends the process without the wipe; no core dump is written, since the process is not dumpable. A stop that ends in the Core's own abort leaves the unit `failed` (End).
+- **Stories 5.5, 6.1 and 7.1** replace the `run` of the egress proxy, the audit writer and the Gateway.
+- **Story 6.2** gives `Execution::act` the real audit append (its AC5), and finds the writes a crash left without an entry (its AC6), which this story cannot.
+- **Story 6.3** holds an open question: the key that seals the spool is wiped at SIGTERM.
+- The criteria marked "(Story 5.1)" in Stories 5.3, 5.4, 6.2 and 10.3 are proposals for the owner, not decisions.
+- **Assumptions to confirm**: the bounds of the settings (backup every 1 to 168 hours, alert 1 to 90 days ahead, spool of 1 000 to 1 000 000 entries), 64 queued jobs per writer and 5 s for room among them, `WatchdogSec=30`.
 
 ## Review
 
@@ -166,13 +159,13 @@ An independent review of `756b1134` found no High, 5 Medium, 6 Low and 7 Info. E
 | M3: event consumers hold a pool permit | Fixed: a thread of the opening | `a_stuck_consumer_is_reported_and_delays_no_other_partition`. The stuck consumer's own partition stays closed until Story 10.3 (Open points) |
 | M4: a caller that leaves, or a stop, loses the audit entry | Fixed: `Execution::act` | `an_action_whose_caller_left_is_audited`, `the_end_waits_for_the_audit_entry_of_an_action` |
 | M5: no bound on the wait for a permit | Fixed: 4 seconds for both waits | `a_derivation_without_a_permit_in_time_is_refused_and_gives_its_admission_up` |
-| L1: a close may lock a later unlock | Fixed: the lock names its generation | `an_earlier_unlock_locks_nothing_of_a_later_one` |
+| L1: a stop misses a close in progress or a late opening | Fixed with M2: the stop waits for every life of the table | `the_end_waits_for_a_partition_that_opens`; the close in progress has no test of its own |
 | L2: a blocked worker that keeps the timers stops the keep-alives | Fixed: the loop keeps its own time. Confirmed in the vendored tokio 1.53.3, which hands the timers over early only under `tokio_unstable` | `a_blocked_worker_does_not_stop_the_keep_alives` |
 | L3: a failed initialisation is discarded | Fixed: an error, tried again; no readiness without it | `a_failed_initialisation_is_reported_and_tried_again`, `a_core_without_its_storage_library_never_reports_ready` |
 | L4: tests that sleep | Fixed: they wait for what they need, by a message, a gate or the limiter's order | - |
-| L5: a lock during an opening is lost | Fixed with M2 | `a_partition_locked_while_it_opens_does_not_serve` |
+| L5: a close may lock a later unlock, and a lock during an opening is lost | Fixed: the lock names its generation | `an_earlier_unlock_locks_nothing_of_a_later_one`, `a_partition_locked_while_it_opens_does_not_serve` |
 | L6: the bound of the stop is 16 s, not 15 | Fixed: `process::STOP_BOUND`, and the note for Story 5.4 | - |
-| I1, I2, I3, I7 | Fixed: handles close before they are reported closed; the text on a panicked job; `ActionError::Unaudited`; no consumer on the pool | `an_action_says_whether_its_write_is_committed` (I3) |
+| I1, I2, I3, I7 | Fixed: handles close before they are reported closed; the text on a panicked job; `ActionError::Unaudited`; no consumer on the pool | `an_unaudited_action_gives_its_outcome` (I3) |
 
 Not changed:
 
@@ -180,11 +173,26 @@ Not changed:
 - **I5**, a stalled journal blocks the main loop: the lines are few, and a Core whose log is stuck is restarted. Structured logging is the owner's decision.
 - **I6**, SIGINT and SIGHUP end the Core without the wipe: systemd sends SIGTERM. A Core run by hand in a terminal is a development use, and handling more signals changes D154.
 
+### Second review
+
+A second review, of `80d4b5f6`, found M1 to M5 and L1 to L6 closed, and 5 new Low and 5 Info.
+
+| Finding | Fate | Test that fails without the fix |
+| --- | --- | --- |
+| N1: the limit of M3 is not stated exactly, and the alert suggests a restart | The limit is stated (Open points) and the alert says that a restart runs the consumer again. Bounded attempts are Story 10.3's, AC9 | `a_stuck_consumer_is_reported_and_delays_no_other_partition` |
+| N2: a refused call reported as committed | Fixed: the error carries the outcome | `an_unaudited_action_gives_its_outcome` |
+| N3: actions pile up behind a stuck handler | Fixed: refused at once when the module cannot serve, and a bounded wait for room. The 64 jobs already queued wait for the handler | `an_action_on_a_module_that_cannot_serve_is_refused_at_once`, `a_job_without_room_in_the_queue_is_refused_in_time` |
+| N4: the bounds of the end need a worker | Confirmed in the vendored tokio 1.53.3 and fixed: the first thread keeps the time | `the_end_is_bounded_when_every_worker_is_blocked` |
+| N5: the criteria live only here | Moved to Stories 5.3, 5.4, 6.2 and 10.3, completed; the conflict of 6.3 is an open question there | - |
+| R2-I1, R2-I2, R2-I4, R2-I5 | Text: the decision names D151; the table above; `CloseReport::ended`; `Execution::act` | - |
+
+R2-I3 is not changed: `ModuleStates::lock_partition` and `unlock_partition` stay public, since the testbed's gates use them, and the order of closing, members before the household, is documented on `PartitionOpening::household` and kept by the stop, not enforced.
+
 ## Drafted decision text
 
 For `doc/decisions.md`, number to be given at merge:
 
-> **Core process and execution model.** Amends AD-9 and D154. Context: story 5.1 builds the Core process on the values of D136; AD-9 takes the watchdog's keep-alive from the home rule loop, and D154 expects `tracing`. Decision: the Core sets its key memory up as its first action, then its runtime. The blocking pool has the cores minus one permits, at least one; it runs the Core's own code only, never a module's. An Argon2id derivation takes its admission before its permit, has the 4 seconds of D128 for both, and allocates its memory once it holds both. One owner holds each partition's life, from unlock to the close of its files; the event consumers due at an unlock run on a thread of that opening, and one past its budget has the partition locked and reported. An action runs from its write to its audit entry whether or not its caller stays. The keep-alive comes from the main loop, which keeps its own time, every second against a `WatchdogSec=` of 30 seconds, and only while the runtime runs tasks. The Core reports no readiness when SQLCipher could not be initialised. Every thread that may run a key operation has a 2 MiB stack. The time of a write is recorded as that of its `COMMIT`. On SIGTERM the keys are wiped first, then the running calls commit, the files close and the actions in progress are audited, within 16 seconds; when a thread still runs then, the process aborts, without a core dump, rather than run exit handlers that free what the thread uses. The Core logs plain lines on standard error, which journald keeps. Consequences: a hung rule engine does not restart the Core, so the story that builds it supervises it; on one or two cores a derivation delays all other pool work; a stop during a call that never ends leaves the unit failed; outbox delivery after a partition's bring-up, and an unlock that a stuck consumer does not hold back, need a pass split between writers, which story 10.3 builds.
+> **Core process and execution model.** Amends AD-9, D151 and D154. Context: story 5.1 builds the Core process on the values of D136; AD-9 takes the watchdog's keep-alive from the home rule loop, and D154 expects `tracing`. Decision: the Core sets its key memory up as its first action, then its runtime. The blocking pool has the cores minus one permits, at least one; it runs the Core's own code only, never a module's. An Argon2id derivation takes its admission before its permit, has the 4 seconds of D128 for both, and allocates its memory once it holds both. One owner holds each partition's life, from unlock to the close of its files; the event consumers due at an unlock run on a thread of that opening, and one past its budget has the whole partition locked and reported, where D151 lets the other files proceed. An action runs from its write to its audit entry whether or not its caller stays; one on a module that cannot serve is refused at once, and one whose entry is refused is answered with the outcome of its call. The keep-alive comes from the main loop, which keeps its own time, every second against a `WatchdogSec=` of 30 seconds, and only while the runtime runs tasks. The Core reports no readiness when SQLCipher could not be initialised. Every thread that may run a key operation has a 2 MiB stack. The time of a write is recorded as that of its `COMMIT`. On SIGTERM the keys are wiped first, then the running calls commit, the files close and the actions in progress are audited, within 16 seconds that the first thread counts; when a thread still runs then, the process aborts, without a core dump, rather than run exit handlers that free what the thread uses. The Core logs plain lines on standard error, which journald keeps. Consequences: a hung rule engine does not restart the Core, so the story that builds it supervises it; on one or two cores a derivation delays all other pool work; a stop during a call that never ends leaves the unit failed; until story 10.3 splits outbox delivery between the writers, events committed after an unlock wait for the next one, and a consumer that never returns keeps its partition closed at each unlock, for every member when it is the household's, and may keep a household file it read from being served again.
 
 ## Exact edits for documents this story does not touch
 
@@ -206,13 +214,13 @@ For `doc/decisions.md`, number to be given at merge:
 
 No latency was measured in this story: the only numbers are those of the spike.
 
-**Gates**, on an LF export of commit `a0fe0fe6`, the last one that changes code, after the review:
+**Gates**, on an LF export of the tree of commit `2ed7bf07`, the last one that changes code, after the second review:
 
-- `cargo fmt`, `clippy -D warnings`, `build`: exit 0. `cargo test --workspace`: 1008 passed, none failed, 6 ignored, which the `argon2id` oracle runs.
+- `cargo fmt`, `clippy -D warnings`, `build`: exit 0. `cargo test --workspace`: 1011 passed, none failed, 6 ignored, which the `argon2id` oracle runs.
 - `ci` unit tests, `check_workspace.py` (19 crates), `check_supply_chain.py` (95 packages, also `--vendor`), `check_packaging.py`, `check_sqlcipher_source.py`, `release_gates.py check` (3 package, 3 testbed), `check_hpke_wording.py`: exit 0.
 - `cargo deny` (0.20.2), `cargo vet` (0.10.2; 8 audited, 68 exempted) and `cargo audit` (0.22.2; no vulnerability, no warning): passed without an exception.
 - `ci/key_memory.py`: 134 `PASS`, no `FAIL`, one `SKIP` (the `coredumpctl` check, which needs a host that pipes core dumps to systemd). `oracles/hpke/run.sh`: 9 `PASS`. `oracles/argon2id/run.sh`: 6 `PASS`.
-- Each code commit of the review was linted alone (the whole workspace) and tested: `72b0f25c` to `a0fe0fe6` on `vilicus-core`, `vilicus` and `vilicus-testbed`, `66fd7e8b` on `vilicus-storage` and `vilicus-core`.
+- Each code commit of the two reviews was linted alone (the whole workspace) and tested: `72b0f25c` to `a0fe0fe6`, and `82911334` to `2ed7bf07`, on `vilicus-core`, `vilicus` and `vilicus-testbed`; `66fd7e8b` on `vilicus-storage` and `vilicus-core`.
 - The six release gates passed on the release build of that commit in the harness's systemd container (`ci/vm/systemd-container`, Debian 13, systemd 257), started directly on the development machine. The testbed directory held `vilicus-testbed` alone, not the test doubles.
 - The tests of the execution model and the process ran 20 times in a row beside six busy loops, without a failure.
 
@@ -221,6 +229,6 @@ No latency was measured in this story: the only numbers are those of the spike.
 - *Keep-alive without a probe task*, *commits not reset between jobs*: both pieces of code were redundant and were removed. The probe is back since the review, where the loop no longer depends on the runtime, and a test catches its removal.
 - *One changed letter in an error message*: not a behaviour, expected.
 
-For the fixes of the review, 22 more were run, at least one per finding that changes behaviour, and all were caught.
+For the fixes of the first review, 22 more were run, at least one per finding that changes behaviour, and for those of the second review 6. All were caught.
 
 **Not run:** the Debian 13 VM harness (no `/dev/kvm` on the development machine), so the new gates have not run through `ci/release_gates.py run`; the jobs on GitHub's runners (nothing was pushed); the reference host.

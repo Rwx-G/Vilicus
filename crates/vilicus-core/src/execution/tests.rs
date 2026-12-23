@@ -29,6 +29,7 @@ use vilicus_types::{
     Source, Taint, UtcMillis,
 };
 
+use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
 use crate::availability::{Fault, MonotonicClock};
@@ -966,6 +967,38 @@ fn a_core_panic_in_a_job_ends_that_job_only() {
     });
 }
 
+/// The wait for room in the queue of a blocked writer is bounded; the jobs in the queue still run.
+#[test]
+fn a_job_without_room_in_the_queue_is_refused_in_time() {
+    let instance = Instance::new("queue-full");
+    let (writers, _) = instance.open();
+    let (open, opened) = mpsc::channel::<()>();
+    let writer = writers.writer(&name("tasks")).expect("open");
+    let (started, has_started) = mpsc::channel();
+    let blocking = begun(
+        &instance.runtime,
+        writer.run(move |_| {
+            started.send(()).expect("the test waits");
+            opened.recv()
+        }),
+    );
+    has_started.recv_timeout(LONG).expect("the job runs");
+    let queued: Vec<_> = (0..QUEUED_JOBS)
+        .map(|_| begun(&instance.runtime, writer.run(|_| ())))
+        .collect();
+    let refused = instance
+        .runtime
+        .block_on(async { timeout_in(LONG, writer.run(|_| ())).await })
+        .expect("bounded");
+    assert_eq!(refused.expect_err("no room"), WriterError::Busy);
+    open.send(()).expect("the job waits");
+    let first = instance.runtime.block_on(blocking).expect("ran");
+    first.value.expect("opened");
+    for job in queued {
+        instance.runtime.block_on(job).expect("ran");
+    }
+}
+
 /// A typed read of another module opens its file on the writer's own thread, at the first read.
 #[test]
 fn a_call_reads_another_module_on_its_own_thread() {
@@ -1303,6 +1336,17 @@ fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
             }),
         ]
     );
+    // The event stays pending, so a restart does not help and the message says so.
+    assert!(
+        stuck
+            .to_string()
+            .contains("a restart of the Core runs it again")
+    );
+    assert!(
+        crate::log::captured::lines()
+            .iter()
+            .any(|line| line.contains(&stuck.to_string()))
+    );
     assert_eq!(instance.state("notes"), AvailabilityState::Locked);
     assert!(matches!(instance.begin(), Err(OpenPartitionError::InUse)));
 
@@ -1351,7 +1395,7 @@ fn an_action_whose_caller_left_is_audited() {
         async move {
             let append = move |outcome| async move {
                 appended.send(()).expect("the test waits");
-                Ok::<_, ()>(outcome)
+                Ok::<_, (_, ())>(outcome)
             };
             let job = tool_call(handlers, "block", "caller left the action");
             let timer = ActionTimer::start();
@@ -1389,7 +1433,7 @@ fn the_end_waits_for_the_audit_entry_of_an_action() {
             asked.send(()).expect("the test waits");
             acknowledged.await.expect("acknowledged");
             audited.store(true, Ordering::SeqCst);
-            Ok::<_, ()>(outcome)
+            Ok::<_, (_, ())>(outcome)
         }
     };
     let action = begun(
@@ -1415,7 +1459,7 @@ fn the_end_waits_for_the_audit_entry_of_an_action() {
         &writers,
         &tasks,
         |_| (),
-        async |()| Ok::<_, ()>(()),
+        async |()| Ok::<_, ((), ())>(()),
     ));
     assert!(matches!(late, Err(ActionError::Stopping)));
     acknowledge.send(()).expect("the append waits");
@@ -1425,32 +1469,87 @@ fn the_end_waits_for_the_audit_entry_of_an_action() {
     assert!(matches!(answer, Ok(CallResult::Committed(_))));
 }
 
-/// A refused audit entry is told from a write that did not happen.
+/// A refused audit entry comes with the outcome of its call, which says whether a write is
+/// committed: the error itself does not claim it.
 #[test]
-fn an_action_says_whether_its_write_is_committed() {
+fn an_unaudited_action_gives_its_outcome() {
     let instance = Instance::new("action-refused");
     let (writers, _) = instance.open();
     let handlers = instance.execution.handlers();
-    let refused = instance.runtime.block_on(instance.execution.act(
-        ActionTimer::start(),
-        &writers,
-        &name("tasks"),
-        tool_call(handlers, "add", "committed"),
-        async |_| Err::<Outcome, _>("the audit writer is down"),
+    let unaudited = |title: &str| {
+        let error = instance
+            .runtime
+            .block_on(instance.execution.act(
+                ActionTimer::start(),
+                &writers,
+                &name("tasks"),
+                tool_call(handlers, "add", title),
+                async |outcome| Err::<Outcome, _>((outcome, "the audit writer is down")),
+            ))
+            .expect_err("not audited");
+        assert!(!error.to_string().contains("committed"), "{error}");
+        match error {
+            ActionError::Unaudited { outcome, .. } => outcome,
+            other => panic!("{other:?}"),
+        }
+    };
+    let committed = unaudited("committed");
+    assert!(matches!(committed, Ok(CallResult::Committed(_))));
+    let refused = unaudited(&"long".repeat(100));
+    assert!(matches!(
+        refused,
+        Err(HandlerError::Refused(RecordError::Invalid { .. }))
     ));
-    let error = refused.expect_err("not audited");
-    assert!(matches!(error, ActionError::Unaudited(_)));
-    assert!(error.to_string().contains("the write is committed"));
     assert_eq!(
         instance.runtime.block_on(titles(&writers, "tasks")),
         ["committed"]
     );
+}
+
+/// An action on a module that cannot serve is refused at once, though its writer is blocked by the
+/// call that never returned; a file with no writer has its own answer.
+#[test]
+fn an_action_on_a_module_that_cannot_serve_is_refused_at_once() {
+    let instance = Instance::new("action-unavailable");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    let (started, open) = gate("faulted by its budget");
+    let stuck = begun(
+        &instance.runtime,
+        call(
+            &writers,
+            handlers,
+            "tasks",
+            "block",
+            "faulted by its budget",
+        ),
+    );
+    started.recv_timeout(LONG).expect("the handler runs");
+    instance
+        .clock
+        .advance(HANDLER_TIME_BUDGET + Duration::from_millis(1));
+    instance.execution.expire_overdue();
+    let answer = instance.runtime.block_on(async {
+        let tasks = name("tasks");
+        let action = instance.execution.act(
+            ActionTimer::start(),
+            &writers,
+            &tasks,
+            |_| (),
+            async |()| Ok::<_, ((), ())>(()),
+        );
+        timeout_in(LONG, action).await
+    });
+    assert!(matches!(answer, Some(Err(ActionError::Unavailable(_)))));
+    open.send(()).expect("the handler waits");
+    let ended = instance.runtime.block_on(stuck).expect("ran").value;
+    assert!(ended.is_err(), "past its budget: {ended:?}");
     let missing = instance.runtime.block_on(instance.execution.act(
         ActionTimer::start(),
         &writers,
         &ModuleName::from_static("absent"),
         |_| (),
-        async |()| Ok::<_, ()>(()),
+        async |()| Ok::<_, ((), ())>(()),
     ));
     assert!(matches!(missing, Err(ActionError::NotOpen)));
 }

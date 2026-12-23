@@ -178,6 +178,46 @@ fn a_slow_runtime_is_kept_alive() {
     assert!(longest_gap(&told) < WATCHDOG_OF_TESTS, "{told:?}");
 }
 
+/// The bound of the end needs no worker: with every one blocked, no timer of the runtime fires.
+#[test]
+fn the_end_is_bounded_when_every_worker_is_blocked() {
+    const BOUND: Duration = Duration::from_millis(100);
+    const BLOCKED: Duration = Duration::from_secs(20);
+    let (runtime, execution) = started();
+    // A job the end waits for, on a thread of the pool.
+    let (finish, finished) = mpsc::channel::<()>();
+    let (runs, running) = mpsc::channel();
+    let pool = execution.pool().clone();
+    runtime.spawn(async move {
+        let job = move || {
+            runs.send(()).expect("the test waits");
+            finished.recv()
+        };
+        pool.run(job).await
+    });
+    running.recv().expect("the job runs");
+    let (blocked, workers) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    for _ in 0..execution.workers().get() {
+        let (blocked, released) = (blocked.clone(), Arc::clone(&released));
+        runtime.spawn(async move {
+            blocked.send(()).expect("the test waits");
+            // The first holds the lock, the others wait for it; all for as long as the test runs.
+            let _ = released
+                .lock()
+                .map(|released| released.recv_timeout(BLOCKED));
+        });
+    }
+    for _ in 0..execution.workers().get() {
+        workers.recv().expect("a worker is blocked");
+    }
+    let asked = Instant::now();
+    assert_eq!(end(runtime, &execution, BOUND, BOUND), 1, "the job");
+    assert!(asked.elapsed() < BLOCKED / 2, "{:?}", asked.elapsed());
+    drop((finish, release));
+}
+
 /// D151: the loop is the supervisor of the time budgets, so a call that never returns faults its
 /// module within a tick of its budget.
 #[test]

@@ -15,6 +15,8 @@
 //! permit of the pool: another member's unlock goes on. A partition has one life, so there is at
 //! most one such thread per partition. A consumer past its budget is reported with its partition;
 //! the partition is locked, since that thread holds its files, and is refused until it returns.
+//! The thread keeps the keys of its files, and a household file the consumer read stays open on it:
+//! once the household's partition closed, that file is not served again before the consumer returns.
 //!
 //! A delivery needs the write connections of several files on one thread, which no thread has once
 //! the writers are started: what delivers the events of a call committed later is not built (Story
@@ -104,7 +106,7 @@ impl fmt::Display for OpenPartitionError {
             } => write!(
                 formatter,
                 "{partition}: the consumer {consumer} still runs past its time budget; the \
-                 partition is locked until it returns or the Core restarts"
+                 partition is locked until it returns, and a restart of the Core runs it again"
             ),
         }
     }
@@ -158,7 +160,8 @@ pub struct CloseReport {
     /// Each file, for whoever closed the open partition; empty for whoever found it closed, closing
     /// or opening.
     pub files: Vec<(ModuleName, ClosedFile)>,
-    /// True when the partition's life ended within the bound: it can be opened again.
+    /// True when the partition's life ended within the bound: it can be opened again, but for the
+    /// files `files` says are [`Abandoned`](ClosedFile::Abandoned).
     pub ended: bool,
 }
 

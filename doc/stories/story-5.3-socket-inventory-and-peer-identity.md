@@ -62,6 +62,13 @@ So that no process can talk to the Core as another one, and only root reaches th
 **When** it creates a cgroup named like a system unit and a process in it connects to that unit's socket
 **Then** the connection is refused, tested in the Debian 13 VM harness (gate E10-3: not exercised by the spike, on Docker Desktop or in the VM).
 
+**AC9 (Story 5.1) (AD-9, D136)**
+**Given** a request on a Core socket that writes to a module file
+**When** the Core serves it
+**Then** the write goes through `Execution::act`, never through `FileWriter::run` alone, and a client that disconnects during its action leaves the write and its audit entry complete (test: close the connection while the handler runs, then read both)
+**And** a call to a module that cannot serve is refused at once, without waiting for the file's writer (test: a handler that never returns, then calls that are refused without a wait)
+**And** once SIGTERM came, the Core accepts no connection, and a request already read is refused as retryable
+
 **Dependencies:**
 - Story 5.1 (Core process)
 - Story 1.6 (E10 result; D125)

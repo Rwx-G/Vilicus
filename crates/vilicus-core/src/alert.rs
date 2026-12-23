@@ -282,8 +282,8 @@ pub enum InstanceAdminAlert {
         target_module: Option<ModuleName>,
     },
     /// An event consumer still ran past its time budget while its partition was being opened: the
-    /// partition is locked, and stays so until the consumer returns or the Core restarts (AD-9,
-    /// D151).
+    /// partition is locked, and stays so until the consumer returns; its event stays pending, so
+    /// a restart of the Core runs it again (AD-9, D151).
     ConsumerStuck {
         /// The consumer's module.
         module: ModuleName,
@@ -492,7 +492,7 @@ impl fmt::Display for InstanceAdminAlert {
             } => write!(
                 formatter,
                 "{partition}: the consumer {consumer} still runs past its time budget; the \
-                 partition is locked until it returns or the Core restarts"
+                 partition is locked until it returns, and a restart of the Core runs it again"
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

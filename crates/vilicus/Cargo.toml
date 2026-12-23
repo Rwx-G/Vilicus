@@ -22,3 +22,9 @@ vilicus-ai.workspace = true
 # feature never reaches `cargo build -p vilicus`.
 [dev-dependencies]
 vilicus-core = { workspace = true, features = ["testing"] }
+
+# The framework of the host's CLI on a pseudo-terminal (Story 5.6): a process with one thread, which the
+# standard harness does not give.
+[[test]]
+name = "host_cli"
+harness = false

@@ -9,18 +9,26 @@ restore() {
   sudo test ! -e $kept || sudo mv $kept $conf
   sudo systemctl stop vilicus-gate-time 2>/dev/null || true
   sudo systemctl restart chrony
-  sudo rm -f $drift
+  sudo rm -f $drift /etc/chrony/conf.d/zz-gate.conf
 }
 trap restore EXIT
 sudo systemctl restart chrony
 
-# The last line counts, wherever chrony read it.
-loaded=$(sudo chronyd -p)
+check=/usr/lib/vilicus/clock-check
+later=/etc/chrony/conf.d/zz-gate.conf
+warns() {
+  local name=$1 said
+  if said=$(sudo $check 2>&1); then failed "the check says nothing of $name"; fi
+  echo "$said" | grep -q "^vilicus: .*$2" || failed "the check of $name says: $said"
+  echo "ok: the check warns of $name"
+}
+sudo $check || failed "the limits are not loaded"
+echo "ok: chrony loads both limits"
 for limit in maxslewrate maxdrift; do
-  value=$(echo "$loaded" | awk -v key=$limit 'tolower($1) == key { value = $2 } END { print value }')
-  test -n "$value" && test "$value" -le 500 || failed "chrony loads $limit '$value'"
-  echo "ok: chrony loads $limit $value"
+  echo "$limit 1000" | sudo tee $later >/dev/null
+  warns "a later line for $limit" "takes $limit '1000'"
 done
+sudo rm $later
 
 started_in() { before=$(date +%s); sudo systemctl start "$1"; echo $(($(date +%s) - before)); }
 configure() {
@@ -29,6 +37,9 @@ configure() {
   sudo systemctl restart chrony
 }
 sudo cp -a $conf $kept
+sudo sed -i '/^confdir/d' $conf
+warns "a configuration without conf.d" "takes maxdrift 'its default'"
+sudo cp -a $kept $conf
 
 # With a time server whose clock runs 5 % fast, which a hostile one can make as fast as it wants.
 sudo systemd-run --quiet --unit=vilicus-gate-time "$opt/python3" $opt/unit_probe.py time 11123 0.05
@@ -58,6 +69,7 @@ test "$seconds" -lt 10 || failed "a restart waited again, $seconds s"
 echo "ok: a restart of the Core does not wait again"
 
 sudo systemctl stop $core vilicus-clock-wait chrony
+warns "a chrony that does not run" "does not run"
 seconds=$(started_in $core)
 test "$seconds" -lt 15 || failed "without chrony the Core waited $seconds s"
 echo "ok: without chrony the Core does not wait"

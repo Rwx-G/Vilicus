@@ -62,6 +62,7 @@ install_shipped() {
   sudo install -D -m 0644 -t /usr/lib/sysusers.d "$files/packaging/sysusers.d/vilicus.conf"
   sudo install -D -m 0644 -t /etc/chrony/conf.d "$files/packaging/chrony/vilicus.conf"
   sudo install -m 0644 -t /usr/lib/systemd/system "$files"/packaging/systemd/*
+  sudo install -m 0755 "$files/packaging/lib/clock-check" /usr/lib/vilicus/clock-check
   sudo systemd-sysusers /usr/lib/sysusers.d/vilicus.conf
   sudo rm -rf --one-file-system /var/lib/vilicus
   sudo install -d -o vilicus-core -g vilicus-core -m 0711 /var/lib/vilicus

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Says whether the clock of this host is kept as Vilicus needs it (packaging/README.md, "chrony is required"):
+# chrony runs, and the configuration on the disk ends with both limits. An administrator's line read later, or
+# a chrony.conf that no longer reads conf.d, would undo them without a word. It cannot see what chrony read
+# before its files changed: restart chrony first. It changes nothing, and ends with status 1 when it warns.
+status=0
+warn() {
+  echo "vilicus: $1" >&2
+  status=1
+}
+
+systemctl is-active --quiet chrony || warn "chrony does not run: nothing bounds the rate of the clock"
+if loaded=$(chronyd -p 2>/dev/null); then
+  for limit in maxslewrate maxdrift; do
+    # The last line of a kind counts.
+    value=$(echo "$loaded" | awk -v key=$limit 'tolower($1) == key { value = $2 } END { print value }')
+    echo "$value" | awk '/^[0-9]+(\.[0-9]*)?$/ && $1 <= 500 { found = 1 } END { exit !found }' ||
+      warn "chrony takes $limit '${value:-its default}', and Vilicus needs 500 at most: a security delay can end early"
+  done
+else
+  warn "the configuration of chrony cannot be read"
+fi
+exit $status

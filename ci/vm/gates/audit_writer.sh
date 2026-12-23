@@ -89,6 +89,8 @@ for unit in vilicus-gateway vilicus-egress vilicus-ai@probe vilicus-plugin@probe
   done
 done
 sudo systemctl stop $core
+# The directories of the probes are root's, which the Core refuses.
+sudo rm -rf --one-file-system "$run/peer"
 is "none of them added an entry" "$(status)" "$one_entry"
 
 # --- AC5: the socket of the units helper for the writer

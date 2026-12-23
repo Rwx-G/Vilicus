@@ -57,6 +57,7 @@ So that the internal app interfaces of V0.1 are proven by executables that run l
 **When** the units helper answers `failed`, or closes the connection without an answer
 **Then** the Core takes the outcome as not known and asks for the cgroup, and it takes `queued` for a job, not for an instance that runs
 **And** an instance name, `<role>-<member>-<provider>`, fits 28 characters
+**And** the secrets of an instance come one way, over the socket (AD-25) or by the `LoadCredential=` of the templates, and the other is removed
 
 **AC8 (Story 5.4) (AD-24)**
 **Given** a compromised Core that starts instance after instance

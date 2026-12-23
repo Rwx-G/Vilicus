@@ -6,7 +6,6 @@ use std::io;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::timeout;
@@ -21,6 +20,7 @@ use super::Limits;
 use super::identity::PeerUnit;
 use super::race::{First, Stop, first};
 use super::refusal::Refusal;
+use super::thread::{ClientStream, is_passing};
 use crate::pidfd::ProcessEnd;
 
 /// Who a connection was verified to be.
@@ -160,7 +160,7 @@ impl ClientFacingError for NotServed {
 /// Serves `stream` until it ends; `Err` when the Core ends it for a fault of the peer. `process` is that
 /// of the peer, when the connection may not outlive it.
 pub(super) async fn serve<S: Service>(
-    stream: UnixStream,
+    stream: ClientStream,
     service: Arc<S>,
     connection: Arc<Connection>,
     process: Option<&ProcessEnd>,
@@ -192,7 +192,7 @@ pub(super) async fn serve<S: Service>(
 }
 
 struct Conversation<S> {
-    stream: UnixStream,
+    stream: ClientStream,
     service: Arc<S>,
     connection: Arc<Connection>,
     stop: Stop,
@@ -325,42 +325,35 @@ impl<S: Service> Conversation<S> {
     /// Reads the next frame; `None` when the peer left between two. It waits for a first byte as long as
     /// the peer lives, and for the rest within a bound.
     async fn frame(&self) -> Result<Option<Vec<u8>>, Refusal> {
-        let mut frame = IncomingFrame::new(S::KIND);
-        if !self.read_some(&mut frame).await? {
+        let Some(mut frame) = self.read_some(IncomingFrame::new(S::KIND)).await? else {
             return Ok(None);
-        }
+        };
         let rest = async {
             while !frame.is_complete() {
-                if !self.read_some(&mut frame).await? {
-                    return Err(Refusal::Io);
-                }
+                frame = self.read_some(frame).await?.ok_or(Refusal::Io)?;
             }
-            Ok(())
+            Ok(frame.into_message())
         };
         timeout(self.limits.frame, rest)
             .await
-            .map_err(|_| Refusal::FrameTimeout)??;
-        Ok(Some(frame.into_message()))
+            .map_err(|_| Refusal::FrameTimeout)?
+            .map(Some)
     }
 
-    /// Reads what is there into `frame`, once something is. False at the end of the stream.
-    async fn read_some(&self, frame: &mut IncomingFrame) -> Result<bool, Refusal> {
-        loop {
-            self.stream.readable().await.map_err(|_| Refusal::Io)?;
-            match self.stream.try_read(frame.space()) {
-                Ok(0) => return Ok(false),
-                Ok(count) => {
-                    frame.advance(count).map_err(|error| match error {
-                        FrameError::TooLarge { .. } => Refusal::FrameTooLarge,
-                        _ => Refusal::Io,
-                    })?;
-                    return Ok(true);
-                }
-                Err(error) if is_passing(&error) => {}
-                // A peer that left with something of the Core's unread.
-                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return Ok(false),
-                Err(_) => return Err(Refusal::Io),
+    /// Reads what is there into `frame`, once something is. `None` at the end of the stream.
+    async fn read_some(&self, frame: IncomingFrame) -> Result<Option<IncomingFrame>, Refusal> {
+        match self.stream.read(frame).await {
+            Ok((_, 0)) => Ok(None),
+            Ok((mut frame, count)) => {
+                frame.advance(count).map_err(|error| match error {
+                    FrameError::TooLarge { .. } => Refusal::FrameTooLarge,
+                    _ => Refusal::Io,
+                })?;
+                Ok(Some(frame))
             }
+            // A peer that left with something of the Core's unread.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => Ok(None),
+            Err(_) => Err(Refusal::Io),
         }
     }
 
@@ -371,8 +364,8 @@ impl<S: Service> Conversation<S> {
         let write = async {
             let mut left = framed.as_slice();
             while !left.is_empty() {
-                self.stream.writable().await?;
-                match self.stream.try_write(left) {
+                self.stream.get().writable().await?;
+                match self.stream.get().try_write(left) {
                     Ok(count) => left = &left[count..],
                     Err(error) if is_passing(&error) => {}
                     Err(error) => return Err(error),
@@ -385,13 +378,6 @@ impl<S: Service> Conversation<S> {
             .map_err(|_| Refusal::ReplyTimeout)?
             .map_err(|_: io::Error| Refusal::Io)
     }
-}
-
-fn is_passing(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-    )
 }
 
 fn not_served<B, R>(request_id: Id, why: NotServed) -> Message<B, R> {

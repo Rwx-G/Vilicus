@@ -5,7 +5,8 @@
 //!
 //! 1. **Accepted**, when its socket has a place for it: at most [`Limits::connections`] at once, the
 //!    others wait in the kernel's queue. Each socket has its own places and its own task, so no peer
-//!    keeps another, or the administrator, from being served.
+//!    keeps another, or the administrator, from being served. It has its own thread too, the only one
+//!    that reads or closes its clients: what they pass with their bytes can make that wait (`thread`).
 //! 2. **Verified**, before anything is read from it: a peer by its unit (`identity`), the
 //!    administrator as uid 0. A client refused here is sent nothing.
 //! 3. **Greeted**: its first frame is a `Hello` with the socket's protocol, a version the Core speaks
@@ -30,9 +31,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixListener;
 use tokio::runtime::Handle;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::time::sleep;
 
 pub(crate) mod admin;
@@ -43,6 +44,7 @@ mod race;
 mod refusal;
 #[cfg(test)]
 pub(crate) mod tests;
+mod thread;
 
 pub use connection::{Connection, Peer, Service};
 pub use directory::{RUNTIME_DIRECTORY, SocketError};
@@ -54,6 +56,7 @@ use directory::Directory;
 use identity::{CGROUP_ROOT, Evidence, ExpectedUnit};
 use race::{First, first};
 use refusal::Refusals;
+use thread::{ClientStream, ClosedThere, SocketThread};
 
 /// The user the administration socket accepts.
 const ROOT: u32 = 0;
@@ -194,11 +197,13 @@ impl Sockets {
         entry: Entry,
         service: Arc<S>,
     ) -> Result<(), SocketError> {
-        let _entered = self.runtime.enter();
-        let listener = UnixListener::from_std(listener).map_err(|error| SocketError::Io {
+        let failed = |error| SocketError::Io {
             path: name.clone().into(),
             error,
-        })?;
+        };
+        let _entered = self.runtime.enter();
+        let listener = UnixListener::from_std(listener).map_err(failed)?;
+        let thread = SocketThread::start().map_err(failed)?;
         let listening = Arc::new(Listening {
             entry,
             service,
@@ -206,25 +211,35 @@ impl Sockets {
             stop: self.stop.clone(),
             limits: self.limits,
         });
-        self.runtime.spawn(accept(listener, listening));
+        self.runtime.spawn(accept(listener, thread, listening));
         Ok(())
     }
 }
 
 /// Accepts the clients of one socket, each into a task of its own, until the Core stops. The socket
 /// then closes, and so do the connections in its queue.
-async fn accept<S: Service>(listener: UnixListener, listening: Arc<Listening<S>>) {
+async fn accept<S: Service>(
+    listener: UnixListener,
+    thread: Arc<SocketThread>,
+    listening: Arc<Listening<S>>,
+) {
+    // Closing it closes the clients in its queue.
+    let listener = ClosedThere::new(listener, Arc::clone(&thread));
     let places = Arc::new(Semaphore::new(listening.limits.connections));
     let accepting = async {
         loop {
             let Ok(place) = Arc::clone(&places).acquire_owned().await else {
                 return;
             };
-            match listener.accept().await {
+            match listener.get().accept().await {
                 Ok((stream, _)) if !listening.stop.has_begun() => {
-                    tokio::spawn(client(stream, Arc::clone(&listening), place));
+                    let stream = ClientStream::new(stream, place, Arc::clone(&thread));
+                    tokio::spawn(client(stream, Arc::clone(&listening)));
                 }
-                Ok(_) => return,
+                Ok((stream, _)) => {
+                    drop(ClientStream::new(stream, place, Arc::clone(&thread)));
+                    return;
+                }
                 Err(_) => {
                     listening.refusals.record(Refusal::Io, None);
                     sleep(ACCEPT_AGAIN).await;
@@ -238,17 +253,13 @@ async fn accept<S: Service>(listener: UnixListener, listening: Arc<Listening<S>>
 }
 
 /// Verifies the client of `stream`, before anything is read from it, then serves it.
-async fn client<S: Service>(
-    stream: UnixStream,
-    listening: Arc<Listening<S>>,
-    _place: OwnedSemaphorePermit,
-) {
+async fn client<S: Service>(stream: ClientStream, listening: Arc<Listening<S>>) {
     // The first thing done with it: the longer the wait, the likelier the process is gone.
     let evidence = match &listening.entry {
-        Entry::Unit(_) => Evidence::of(&stream).map(Some),
+        Entry::Unit(_) => Evidence::of(stream.get()).map(Some),
         Entry::User(_) => Ok(None),
     };
-    let found = identity::client(&stream).ok();
+    let found = identity::client(stream.get()).ok();
     let ended = async {
         let evidence = evidence?;
         let peer = match (&listening.entry, &evidence) {
@@ -257,7 +268,7 @@ async fn client<S: Service>(
                 Peer::Unit(expected.unit().clone())
             }
             (Entry::User(user), _) => {
-                let client = identity::client(&stream)?;
+                let client = identity::client(stream.get())?;
                 if client.uid != *user {
                     return Err(Refusal::NotRoot);
                 }

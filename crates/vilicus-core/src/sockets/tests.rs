@@ -9,7 +9,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream as Socket;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -139,8 +139,12 @@ pub(crate) fn scratch() -> PathBuf {
 }
 
 pub(crate) fn runtime() -> Runtime {
+    runtime_of(4)
+}
+
+fn runtime_of(workers: usize) -> Runtime {
     Builder::new_multi_thread()
-        .worker_threads(4)
+        .worker_threads(workers)
         .enable_all()
         .build()
         .expect("runtime")
@@ -161,7 +165,11 @@ struct Core {
 
 impl Core {
     fn new(limits: Limits) -> Self {
-        let (runtime, directory, cgroups) = (runtime(), scratch(), scratch());
+        Self::on(runtime(), limits)
+    }
+
+    fn on(runtime: Runtime, limits: Limits) -> Self {
+        let (directory, cgroups) = (scratch(), scratch());
         let stop = Stop::default();
         let sockets = Sockets::open(runtime.handle().clone(), &directory, stop.clone(), limits)
             .expect("open");
@@ -633,6 +641,174 @@ fn the_connection_ends_with_the_process_verified_whoever_holds_it() {
         let _ = sender.send(());
     });
     ended.recv_timeout(LONG).expect("the child saw the end");
+}
+
+/// A process that passes a TCP connection over the socket, with one byte: `SO_LINGER` has whoever closes
+/// it last wait for data its other end never takes. It keeps no copy, says so, and stays.
+const PASS_LINGERING: &str = r#"
+import array, socket, struct, sys
+path, seconds = sys.argv[1], int(sys.argv[2])
+listener = socket.create_server(("127.0.0.1", 0))
+sender = socket.create_connection(listener.getsockname())
+taken = listener.accept()[0]
+sender.setblocking(False)
+try:
+    while True:
+        sender.send(b"a" * 65536)
+except BlockingIOError:
+    pass
+sender.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, seconds))
+print("ready", flush=True)
+sys.stdin.readline()
+core = socket.socket(socket.AF_UNIX)
+core.connect(path)
+passed = array.array("i", [sender.fileno()])
+core.sendmsg([b"a"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, passed)])
+sender.close()
+print("passed", flush=True)
+sys.stdin.read()
+"#;
+
+/// A process that connects and passes what makes its reader or its closer wait, killed when dropped.
+struct Lingering {
+    process: std::process::Child,
+    said: io::Lines<io::BufReader<std::process::ChildStdout>>,
+}
+
+impl Lingering {
+    /// Starts it. It does not connect yet.
+    fn start(path: &Path) -> Self {
+        let mut process = Command::new("python3")
+            .args(["-c", PASS_LINGERING])
+            .arg(path)
+            .arg(LINGER.as_secs().to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("started");
+        let output = process.stdout.take().expect("piped");
+        let mut started = Self {
+            process,
+            said: io::BufRead::lines(io::BufReader::new(output)),
+        };
+        started.says("ready");
+        started
+    }
+
+    fn pass(&mut self) {
+        let input = self.process.stdin.as_mut().expect("piped");
+        writeln!(input).expect("told");
+        self.says("passed");
+    }
+
+    fn says(&mut self, expected: &str) {
+        let said = self.said.next().expect("a line").expect("UTF-8");
+        assert_eq!(said, expected);
+    }
+}
+
+impl Drop for Lingering {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+const ALONE_VAR: &str = "VILICUS_TEST_ALONE";
+
+/// Whether this process runs the test `name` alone. If not, has one that does run it, and succeed. For
+/// tests with a descriptor whose last close waits: the child another test starts has a copy of every
+/// descriptor until its `exec`, and would wait there with the connections of all tests in its hands.
+fn is_alone(name: &str) -> bool {
+    if std::env::var_os(ALONE_VAR).is_some() {
+        return true;
+    }
+    let done = Command::new(std::env::current_exe().expect("this binary"))
+        .args(["--exact", &format!("sockets::tests::{name}"), "--nocapture"])
+        .env(ALONE_VAR, "1")
+        .output()
+        .expect("run");
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(
+        done.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    false
+}
+
+/// Says `group` once the client let go of what it passed: were the Core the first to close it, the close
+/// that waits would be the client's.
+fn said_after(let_go: &Arc<AtomicBool>, group: &'static str) -> Arc<Said> {
+    let let_go = Arc::clone(let_go);
+    Said::new(move || {
+        until(|| let_go.load(Ordering::SeqCst));
+        Ok(group.to_owned())
+    })
+}
+
+/// Far above the patience of a test: what was passed holds its thread to the end of the test.
+const LINGER: Duration = Duration::from_secs(600);
+
+/// What a client passes makes the thread that reads or closes its connection wait, for as long as the
+/// client chose. On the one worker of this Core, that would stop every socket and every timer.
+#[test]
+fn a_client_that_passes_what_blocks_delays_its_own_socket_alone() {
+    if !is_alone("a_client_that_passes_what_blocks_delays_its_own_socket_alone") {
+        return;
+    }
+    let core = Core::on(runtime_of(1), LIMITS);
+    core.list(GROUP, &[std::process::id()]);
+    core.list("/passes", &[]);
+    core.listen(&core.unit, Said::new(|| Ok(GROUP.to_owned())));
+    let closed = core.unit.replace("@t", "@closed");
+    let let_go = Arc::new(AtomicBool::new(false));
+    core.listen(&closed, said_after(&let_go, "/passes"));
+    let read = core.unit.replace("@t", "@read");
+    let let_go_too = Arc::new(AtomicBool::new(false));
+    core.listen(&read, said_after(&let_go_too, "/read"));
+    // Both are started before anything is passed, for the reason `is_alone` gives.
+    let mut refused = Lingering::start(&core.path(&closed));
+    let mut verified = Lingering::start(&core.path(&read));
+    core.list("/read", &[verified.process.id()]);
+    // A client that is refused has its connection closed, with what waits in it.
+    refused.pass();
+    let_go.store(true, Ordering::SeqCst);
+    core.refused(&closed, Refusal::OtherUnit);
+    core.greeted();
+    // One that is verified has its bytes read.
+    verified.pass();
+    let_go_too.store(true, Ordering::SeqCst);
+    core.greeted();
+    // Both threads wait: neither socket serves a client that would be refused or greeted at once.
+    for unit in [&closed, &read] {
+        let mut next = Client::connect(&core.path(unit));
+        assert!(next.is_kept_waiting(), "{unit}");
+    }
+    core.greeted();
+}
+
+/// A connection keeps its place until it is closed: behind a client that makes the thread wait, the Core
+/// takes as many as there are places and no more. Each client here is asked about, then refused.
+#[test]
+fn a_connection_that_cannot_be_closed_keeps_its_place() {
+    if !is_alone("a_connection_that_cannot_be_closed_keeps_its_place") {
+        return;
+    }
+    let core = Core::new(LIMITS);
+    let let_go = Arc::new(AtomicBool::new(false));
+    let said = said_after(&let_go, "");
+    core.listen(&core.unit, Arc::clone(&said) as Arc<dyn UnitCgroups>);
+    let mut refused = Lingering::start(&core.path(&core.unit));
+    refused.pass();
+    let_go.store(true, Ordering::SeqCst);
+    until(|| said.asked.load(Ordering::SeqCst) == 1);
+    let _next: Vec<Client> = (0..LIMITS.connections * 3)
+        .map(|_| core.connect())
+        .collect();
+    until(|| said.asked.load(Ordering::SeqCst) == LIMITS.connections);
+    std::thread::sleep(NOTHING_COMES);
+    assert_eq!(said.asked.load(Ordering::SeqCst), LIMITS.connections);
 }
 
 // The administration socket (AC3)

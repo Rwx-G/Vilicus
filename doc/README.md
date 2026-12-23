@@ -23,7 +23,7 @@ Status: Revision 2, early development: the V0.1 spikes live in `spikes/`, their 
 | [`capability-matrix.md`](capability-matrix.md) | Action by tier by confirmation | Revision 2 |
 | [`decisions.md`](decisions.md) | Decisions D1 to D165 | Revision 2 |
 | [`research-notes.md`](research-notes.md) | Claims and experiments E1 to E32 (E21 unused) | Revision 2 |
-| [`prd.md`](prd.md) | Product requirements FR-1 to FR-112, design changes DC-1 to DC-81 | Final |
+| [`prd.md`](prd.md) | Product requirements FR-1 to FR-119, design changes DC-1 to DC-81 | Final |
 | [`architecture-spine.md`](architecture-spine.md) | Architecture decisions AD-1 to AD-56 | Final |
 | [`backlog.md`](backlog.md) | V0.1 epics and stories, in [`stories/`](stories/), status in [`sprint-status.yaml`](stories/sprint-status.yaml) | Epics 2 and 3 done, Epic 1 in progress |
 | [`qa/epic-1-report.md`](qa/epic-1-report.md) | Spike results, gates in [`qa/gates/`](qa/gates/) | Epic 1 |

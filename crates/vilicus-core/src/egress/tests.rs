@@ -27,6 +27,8 @@ const ONE_CHECK: Bounds = Bounds {
     ..BOUNDS
 };
 
+const ALONE: &str = "VILICUS_TEST_EGRESS_ALONE";
+
 type Answer = fn(&EgressRequest) -> Option<Result<EgressReply, ClientError>>;
 
 fn right(request: &EgressRequest) -> Option<Result<EgressReply, ClientError>> {
@@ -302,6 +304,37 @@ fn a_proxy_started_again_is_given_the_rules_again() {
         assert!(matches!(next, EgressRequest::Configure(_)), "{next:?}");
     }
     assert!(core.alerts.raised().is_empty());
+}
+
+/// One that takes the rules and leaves would have two lines each time.
+#[test]
+fn a_proxy_that_comes_and_goes_is_told_once() {
+    let of_the_proxy = || {
+        let lines = crate::log::captured::lines();
+        lines
+            .iter()
+            .filter(|line| line.contains("egress: "))
+            .count()
+    };
+    if std::env::var_os(ALONE).is_none() {
+        // The log is one for all the tests of a process.
+        let name = "egress::tests::a_proxy_that_comes_and_goes_is_told_once";
+        let status = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", name])
+            .env(ALONE, "1")
+            .status();
+        assert!(status.expect("run").success());
+        return;
+    }
+    let core = Core::new();
+    let requests = proxy(&core.socket, |request| match request {
+        EgressRequest::Configure(_) => right(request),
+        EgressRequest::Health => None,
+    });
+    let _egress = core.watch(BOUNDS);
+    let comes = (0..10).filter_map(|_| requests.recv_timeout(LONG).ok());
+    assert_eq!(comes.count(), 10);
+    assert_eq!(of_the_proxy(), 1);
 }
 
 /// Attempts between two checks are not failures of a check.

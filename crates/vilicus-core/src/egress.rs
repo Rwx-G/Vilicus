@@ -149,7 +149,6 @@ impl Watched {
     ) -> io::Result<()> {
         let mut proxy = self.connect().await?;
         proxy.configure(rules).await?;
-        checks.connected();
         loop {
             let news = first(rules.changed(), proxy.over());
             match first(sleep_until(checks.next), news).await {
@@ -222,13 +221,11 @@ impl Checks {
         }
     }
 
-    fn connected(&mut self) {
+    fn passed(&mut self) {
+        // Not before: one that takes the rules and leaves, again and again, would fill the log.
         if std::mem::take(&mut self.is_away) {
             log::line(format_args!("egress: the proxy is back, and has its rules"));
         }
-    }
-
-    fn passed(&mut self) {
         self.failed = 0;
         self.next = Instant::now() + self.every;
     }

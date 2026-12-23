@@ -178,3 +178,26 @@ Edits for the reserved documents:
 1. chrony becomes a requirement of the host, so a dependency of the package (5.7), and `systemd-timesyncd` is not supported. Agreed?
 2. The wait for the clock: 60 seconds, once for each boot. Agreed?
 3. The order of a stop when the operator names the audit writer first: documented only, or should the package ship a target that stops both in one job?
+
+## Result
+
+All commands ran on 2026-12-23, on an LF export of commit 8a2f866f in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, and in a fresh Debian 13 VM (Linux 6.12.111, systemd 257.13, chrony 4.6.1).
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 | **Pass** | Gate `package-units-hold-their-profile`: four static units under four system users; a connection starts the Gateway's unit. The Gateway, audit writer and egress proxy are placeholders. `testbed-socket-peers`: two instances, two users. |
+| AC2 | **Pass** | `check_units.py` on each service. Gate `package-units-are-confined`: of every family, the Core, the Gateway, the audit writer and both templates make `AF_UNIX` sockets only, the egress proxy also `AF_INET` and `AF_INET6`; the control, of ten families. |
+| AC3 | **Pass** | `request.rs` and `tests.rs` of `vilicus-units`, each refusal on its own. Gate `testbed-units-helper`: an instance is stopped and started; the Gateway, the Core, the other units and `ssh.service` are neither. `check_units.py` refuses a polkit rule. |
+| AC4 | **Pass** | `ci/test_check_units.py`: each declared line of each unit removed in turn, weakened and added lines, a drop-in, an undeclared unit. Exposure 0.2 to 1.1, on systemd 257 and on the 255 of the CI runner's Ubuntu 24.04. |
+| AC5 | **Pass** (Deviations) | Gates `package-units-hold-their-profile` (`--loaded`), `package-units-are-confined`, each probe beside a control that succeeds, and `testbed-socket-peers`, where the plugin double runs under the shipped template. The egress proxy has a profile of its own; the other special units do not exist yet. |
+| AC6 | **Pass** | Rules of `check_units.py`; the loaded filter is read call by call in the first gate. |
+| AC7 | **Pass** | `process/unit_file.rs`; gate `package-core-ready-and-stopped` reads the limits and capabilities of the process. |
+| AC8 | **Pass** (Deviations) | Gate `testbed-audit-writer-stops-last`, with a double for the audit writer: `systemctl stop vilicus-core vilicus-audit`, and one job that stops both as a shutdown does. |
+| AC9 | **Pass** (Deviations) | Gate `package-clock-is-bounded-and-waited-for`: both limits are loaded; with a time server 5 % fast the clock runs 0.1 % fast; without a time source the Core starts after 61 s, and at once when it is restarted. |
+| AC10 | **Pass** (Deviations) | `testbed-units-helper` and `testbed-socket-peers` on the shipped units, the socket back after it failed, the log of the Core; `package-core-ready-and-stopped` for the missing runtime directory. |
+
+**Gates**, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build` and `cargo test --workspace` (1225 passed, 7 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`. In the VM: `release_gates.py run`, its 14 gates, and `vm_harness.py smoke`. From the export: `ci/key_memory.py` (142 `PASS`, one `SKIP`, the `coredumpctl` check), `oracles/argon2id/run.sh` and `oracles/hpke/run.sh`.
+
+**Mutations.** Refused, each by a test of the crate or check it touches: in the helper, a longer instance name, `stop` that starts, `restart` accepted, a refused job believed, no `--no-block`, an inherited environment, the instance in the log; in the Core, a missing directory tolerated, a cgroup that only contains the unit's name, the helper's absence said twice or its return never, another baseline; in the files, `LimitMEMLOCK=`, `TimeoutStopSec=`, `WatchdogSec=`, the socket's user, the credential's name, a description; in the check, each of its comparisons switched off. Refused by the gates in the VM, with file and declaration changed together where the check would have spoken first: no `maxdrift` and one of 5000, a wait of 85 s, no `After=` on the audit writer, `AF_INET` for the Core, the `/run` of the host for plugins, `/opt` executable, one user for all plugins, a line lost, the helper's socket not wanted, and the refusal without a runtime directory when the directory is there. One mutation did not compile: twice the Argon2id budget.
+
+**Not run:** the jobs on GitHub's runners (nothing was pushed) and `cargo deny`, `vet` and `audit` (no manifest or lockfile changed). No host with a real power cycle or without a battery-backed clock was tried.

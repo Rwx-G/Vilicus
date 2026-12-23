@@ -186,5 +186,14 @@ impl Service for PeerGreeting {
     }
 }
 
+/// Every refusal, for the test that the CLI has words for each.
+#[cfg(test)]
+pub(super) const ALL_REFUSED: [AdminRefused; 4] = [
+    AdminRefused::CoreDbNotOpen,
+    AdminRefused::Busy,
+    AdminRefused::CoreDbFailed,
+    AdminRefused::NotSuspended,
+];
+
 #[cfg(test)]
 mod tests;

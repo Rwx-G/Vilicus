@@ -46,6 +46,7 @@ pub mod core_db;
 pub mod deadlines;
 pub mod execution;
 pub mod handlers;
+pub mod host_cli;
 pub mod keys;
 mod log;
 pub mod member_keys;

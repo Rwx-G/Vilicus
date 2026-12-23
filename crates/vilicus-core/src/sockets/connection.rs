@@ -553,6 +553,18 @@ impl Requests {
 }
 
 #[cfg(test)]
+impl NotServed {
+    /// Every one of them, for the test that the CLI has words for each.
+    pub(super) const ALL: [Self; 5] = [
+        Self::Stopping,
+        Self::Busy,
+        Self::NoAnswer,
+        Self::Unsendable,
+        Self::Unsupported,
+    ];
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::mpsc;
 

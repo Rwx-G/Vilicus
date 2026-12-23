@@ -37,13 +37,15 @@ pub(crate) fn control_group(program: &Path, unit: &Unit, bound: Duration) -> Opt
 fn output(child: &mut Child, deadline: Instant) -> Option<Vec<u8>> {
     let stdout = child.stdout.take()?;
     let (sender, whole) = mpsc::channel();
-    std::thread::spawn(move || {
+    // Without a thread there is no output, and the child is killed.
+    let reader = std::thread::Builder::new().spawn(move || {
         let mut read = Vec::new();
         // One more for the end of the line, and one to see that it is too long.
         let limit = MAX_PATH_LEN as u64 + 2;
         let result = stdout.take(limit).read_to_end(&mut read).map(|_| read);
         let _ = sender.send(result);
     });
+    reader.ok()?;
     let left = deadline.saturating_duration_since(Instant::now());
     whole.recv_timeout(left).ok()?.ok()
 }

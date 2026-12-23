@@ -242,6 +242,9 @@ pub enum CoreDbError {
     Delivery(DeliveryRefused),
     /// `wrappers.db` is behind the counter kept here, or a write of it does not follow the counter.
     WrapperCounter,
+    /// Another write of `wrappers.db` was made since the copy of the counter was read, so the two cannot
+    /// be compared, and nothing is wrong: read the copy and open `wrappers.db` verified again.
+    VerifyAgain,
 }
 
 impl fmt::Display for CoreDbError {
@@ -260,6 +263,7 @@ impl fmt::Display for CoreDbError {
                 return write!(formatter, "the delivery of the alert: {refused:?}");
             }
             Self::WrapperCounter => "the counter does not follow the one core.db keeps",
+            Self::VerifyAgain => "wrappers.db was written meanwhile, and is to be verified again",
         })
     }
 }
@@ -337,7 +341,20 @@ impl RuntimePolicy {
 #[must_use = "the write is confirmed once wrappers.db committed it, or withdrawn"]
 pub struct IntendedWrapperWrite {
     counter: u64,
-    _alone: OwnedMutexGuard<()>,
+    /// `None` once it is confirmed or withdrawn.
+    alone: Option<OwnedMutexGuard<()>>,
+}
+
+/// The copy of the `wrappers.db` counter as [`CoreDb::wrapper_counter`] read it, for a verified opening
+/// and its cross-check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrapperCounterCopy(WrapperCounterRow);
+
+impl WrapperCounterCopy {
+    /// The counter, for [`Wrappers::open_verified`]; `None` when a new `core.db` has not seen one yet.
+    pub fn counter(self) -> Option<u64> {
+        self.0.confirmed
+    }
 }
 
 /// What `row`, the copy, says of `wrappers.db` found at `counter`, no lower than the copy. Every write
@@ -862,13 +879,12 @@ impl CoreDb {
             .await
     }
 
-    /// The copy of the `wrappers.db` counter, for [`Wrappers::open_verified`](crate::keys::Wrappers).
-    /// `None` when a new `core.db` has not seen one yet.
-    pub async fn wrapper_counter(&self) -> Result<Option<u64>, CoreDbError> {
-        Ok(self
-            .read(|tables| tables.wrapper_counter())
-            .await?
-            .confirmed)
+    /// The copy of the `wrappers.db` counter, read before a verified opening and given back to its
+    /// cross-check. It waits for a write under way.
+    pub async fn wrapper_counter(&self) -> Result<WrapperCounterCopy, CoreDbError> {
+        let _alone = self.alone_on_wrappers().await?;
+        let row = self.read(|tables| tables.wrapper_counter()).await?;
+        Ok(WrapperCounterCopy(row))
     }
 
     /// Waits until no write of `wrappers.db` is under way, and keeps others from starting.
@@ -903,39 +919,42 @@ impl CoreDb {
                 })?;
                 Ok(IntendedWrapperWrite {
                     counter: next,
-                    _alone: alone,
+                    alone: Some(alone),
                 })
             })
         })
         .await
     }
 
-    /// Records that `wrappers.db` committed the intended write.
+    /// Records that `wrappers.db` committed the intended write. After a failure the write is still
+    /// intended, and the caller tries again: dropped then, it is an intent nobody knows the end of.
     pub async fn confirm_wrapper_write(
         &self,
-        intended: IntendedWrapperWrite,
+        intended: &mut IntendedWrapperWrite,
     ) -> Result<(), CoreDbError> {
         self.end_wrapper_write(intended, true).await
     }
 
     /// Records that the intended write was refused before it reached `wrappers.db`, such as an enrollment
-    /// whose token was wrong: the next cross-check does not look for it.
+    /// whose token was wrong: the next cross-check does not look for it. After a failure the caller tries
+    /// again, as for [`confirm_wrapper_write`](Self::confirm_wrapper_write).
     pub async fn withdraw_wrapper_write(
         &self,
-        intended: IntendedWrapperWrite,
+        intended: &mut IntendedWrapperWrite,
     ) -> Result<(), CoreDbError> {
         self.end_wrapper_write(intended, false).await
     }
 
     async fn end_wrapper_write(
         &self,
-        intended: IntendedWrapperWrite,
+        intended: &mut IntendedWrapperWrite,
         is_written: bool,
     ) -> Result<(), CoreDbError> {
+        let counter = intended.counter;
         self.run(move |keeper| {
             keeper.store.transaction(|tables| {
                 let row = tables.wrapper_counter()?;
-                if row.intended != Some(intended.counter) {
+                if row.intended != Some(counter) {
                     return Err(CoreDbError::WrapperCounter);
                 }
                 tables.set_wrapper_counter(WrapperCounterRow {
@@ -949,22 +968,36 @@ impl CoreDb {
                 Ok(())
             })
         })
-        .await
+        .await?;
+        intended.alone = None;
+        Ok(())
     }
 
     /// Brings the copy to the counter of `verified`, a set whose MAC was checked and whose counter was
-    /// compared with this copy, and alerts every adult when the two do not tell of an ordinary past
-    /// ([`counter_alert`]). It waits for a write under way, whose intent is not a lost write.
-    pub async fn settle_wrapper_counter(&self, verified: &Verified) -> Result<(), CoreDbError> {
-        self.settle_counter(verified.counter()).await
+    /// compared with `copy`, and alerts every adult when the two do not tell of an ordinary past
+    /// ([`counter_alert`]). It waits for a write under way, and answers
+    /// [`VerifyAgain`](CoreDbError::VerifyAgain) after one: what was verified may be from before it.
+    pub async fn settle_wrapper_counter(
+        &self,
+        copy: WrapperCounterCopy,
+        verified: &Verified,
+    ) -> Result<(), CoreDbError> {
+        self.settle_counter(copy, verified.counter()).await
     }
 
-    async fn settle_counter(&self, counter: u64) -> Result<(), CoreDbError> {
+    async fn settle_counter(
+        &self,
+        copy: WrapperCounterCopy,
+        counter: u64,
+    ) -> Result<(), CoreDbError> {
         let _alone = self.alone_on_wrappers().await?;
         self.run(move |keeper| {
             let now = keeper.clocks.read();
             keeper.store.transaction(|tables| {
                 let row = tables.wrapper_counter()?;
+                if row != copy.0 {
+                    return Err(CoreDbError::VerifyAgain);
+                }
                 if row.confirmed.is_some_and(|confirmed| counter < confirmed) {
                     return Err(CoreDbError::WrapperCounter);
                 }

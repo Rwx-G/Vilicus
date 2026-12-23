@@ -685,8 +685,8 @@ fn a_crash_between_any_two_writes_leaves_the_last_one() {
             *intended.lock().expect("held") = Some(next);
         },
         &|| {
-            let next = intended.lock().expect("held").take().expect("intended");
-            core.wait(core.db.confirm_wrapper_write(next))
+            let mut next = intended.lock().expect("held").take().expect("intended");
+            core.wait(core.db.confirm_wrapper_write(&mut next))
                 .expect("confirmed");
         },
         &|| {
@@ -738,12 +738,15 @@ fn a_crash_between_any_two_writes_leaves_the_last_one() {
 #[test]
 fn the_wrapper_counter_is_intended_then_confirmed() {
     let core = Core::new("core-counter", BesideNewCoreDb::NewWrappers);
-    let copy = || core.wait(core.db.wrapper_counter()).expect("read");
+    let copy = || {
+        let row = core.wait(core.db.read(|tables| tables.wrapper_counter()));
+        row.expect("read").confirmed
+    };
     let adults = || -> Vec<Alert> { core.queued().into_iter().map(|one| one.alert).collect() };
     assert_eq!(copy(), Some(0));
-    let intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let mut intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
     assert_eq!(copy(), Some(0), "not before it is confirmed");
-    core.wait(core.db.confirm_wrapper_write(intended))
+    core.wait(core.db.confirm_wrapper_write(&mut intended))
         .expect("confirmed");
     assert_eq!(copy(), Some(1));
     for counter in [0, 2] {
@@ -753,7 +756,7 @@ fn the_wrapper_counter_is_intended_then_confirmed() {
         ));
     }
 
-    let settle = |counter| core.wait(core.db.settle_counter(counter));
+    let settle = |counter| settle(&core, counter);
     settle(1).expect("they agree");
     // Written, and the Core ended before it confirmed.
     drop(core.wait(core.db.intend_wrapper_write(1)).expect("next"));
@@ -775,6 +778,61 @@ fn the_wrapper_counter_is_intended_then_confirmed() {
     assert_eq!((copy(), adults()), (Some(9), expected));
 }
 
+/// A cross-check of a `wrappers.db` verified at `counter`, with nothing in between.
+fn settle(core: &Core, counter: u64) -> Result<(), CoreDbError> {
+    core.wait(async {
+        let copy = core.db.wrapper_counter().await?;
+        core.db.settle_counter(copy, counter).await
+    })
+}
+
+/// Second review, N3: what was verified before another write is compared with nothing: it is no older
+/// file put back, and that write is not missing, however it ended.
+#[test]
+fn a_set_verified_before_another_write_is_verified_again() {
+    let core = Core::new("core-counter-stale", BesideNewCoreDb::NewWrappers);
+    let copy = || core.wait(core.db.wrapper_counter()).expect("read");
+    let settled = |copy, counter| core.wait(core.db.settle_counter(copy, counter));
+    let read = copy();
+    assert_eq!(read.counter(), Some(0));
+    let mut write = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    core.wait(core.db.confirm_wrapper_write(&mut write))
+        .expect("confirmed");
+    assert!(matches!(settled(read, 0), Err(CoreDbError::VerifyAgain)));
+    assert_eq!(copy().counter(), Some(1));
+    settled(copy(), 1).expect("they agree");
+
+    let read = copy();
+    drop(core.wait(core.db.intend_wrapper_write(1)).expect("next"));
+    assert!(matches!(settled(read, 1), Err(CoreDbError::VerifyAgain)));
+    settled(copy(), 2).expect("it was written");
+    assert_eq!(copy().counter(), Some(2));
+    assert!(core.queued().is_empty(), "no false alert");
+}
+
+/// Second review: a write whose end could not be recorded is still intended, and its end is recorded by
+/// the next try.
+#[test]
+fn a_refused_end_of_a_write_is_tried_again() {
+    let core = Core::new("core-counter-again", BesideNewCoreDb::NewWrappers);
+    let mut write = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let mut other = store_of(&core.paths);
+    other
+        .transaction(|_| {
+            // It waits for the lock this transaction holds, and gives up.
+            let refused = core.wait(core.db.withdraw_wrapper_write(&mut write));
+            assert!(matches!(refused, Err(CoreDbError::Storage(_))));
+            Ok::<_, Error>(())
+        })
+        .expect("released");
+    drop(other);
+    core.wait(core.db.withdraw_wrapper_write(&mut write))
+        .expect("withdrawn");
+    // `write` is still held, and keeps nobody waiting once it has ended.
+    settle(&core, 0).expect("they agree");
+    assert!(core.queued().is_empty(), "no write is missing");
+}
+
 /// Review L4: while a write is under way nothing else touches the counter, a refused write leaves no
 /// trace, and an intent whose end nobody knows is settled before the next.
 #[test]
@@ -790,22 +848,23 @@ fn the_steps_of_the_counter_never_overlap() {
         intended,
     };
 
-    // A cross-check and a second write that ask while a write is under way get their turn after it.
-    let first = core.wait(core.db.intend_wrapper_write(0)).expect("next");
-    let settled = core.wait(async {
-        let settle = core.db.settle_counter(1);
-        tokio::pin!(settle);
+    // A reading and a second write that ask while a write is under way get their turn after it.
+    let mut first = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let copy = core.wait(async {
+        let copy = core.db.wrapper_counter();
+        tokio::pin!(copy);
         let early = std::future::poll_fn(|context| {
-            std::task::Poll::Ready(settle.as_mut().poll(context).is_ready())
+            std::task::Poll::Ready(copy.as_mut().poll(context).is_ready())
         });
         assert!(!early.await, "it waits");
         core.db
-            .confirm_wrapper_write(first)
+            .confirm_wrapper_write(&mut first)
             .await
             .expect("confirmed");
-        settle.await
+        copy.await.expect("read")
     });
-    settled.expect("they agree");
+    core.wait(core.db.settle_counter(copy, 1))
+        .expect("they agree");
     assert_eq!(row(), of(1, None));
     assert!(core.queued().is_empty(), "no false alert");
     assert!(matches!(
@@ -813,10 +872,10 @@ fn the_steps_of_the_counter_never_overlap() {
         Err(CoreDbError::WrapperCounter)
     ));
 
-    let refused = core.wait(core.db.intend_wrapper_write(1)).expect("next");
-    core.wait(core.db.withdraw_wrapper_write(refused))
+    let mut refused = core.wait(core.db.intend_wrapper_write(1)).expect("next");
+    core.wait(core.db.withdraw_wrapper_write(&mut refused))
         .expect("withdrawn");
-    core.wait(core.db.settle_counter(1)).expect("they agree");
+    settle(&core, 1).expect("they agree");
     assert_eq!(row(), of(1, None));
     assert!(core.queued().is_empty(), "no write is missing");
 
@@ -826,19 +885,18 @@ fn the_steps_of_the_counter_never_overlap() {
         core.wait(core.db.intend_wrapper_write(1)),
         Err(CoreDbError::WrapperCounter)
     ));
-    core.wait(core.db.settle_counter(2))
-        .expect("it was written");
+    settle(&core, 2).expect("it was written");
     assert_eq!(row(), of(2, None));
 
     // A write whose intent is gone from the file confirms nothing.
-    let stale = core.wait(core.db.intend_wrapper_write(2)).expect("next");
+    let mut stale = core.wait(core.db.intend_wrapper_write(2)).expect("next");
     core.wait(
         core.db
             .read(move |tables| tables.set_wrapper_counter(of(7, None))),
     )
     .expect("written");
     assert!(matches!(
-        core.wait(core.db.confirm_wrapper_write(stale)),
+        core.wait(core.db.confirm_wrapper_write(&mut stale)),
         Err(CoreDbError::WrapperCounter)
     ));
     assert_eq!(row(), of(7, None));
@@ -847,20 +905,18 @@ fn the_steps_of_the_counter_never_overlap() {
 #[test]
 fn a_new_core_db_beside_old_wrappers_says_they_were_not_checked() {
     let core = Core::new("core-replaced", BesideNewCoreDb::ExistingWrappers);
-    assert_eq!(core.wait(core.db.wrapper_counter()).expect("read"), None);
+    let copy = || core.wait(core.db.wrapper_counter()).expect("read");
+    assert_eq!(copy().counter(), None);
     assert!(matches!(
         core.wait(core.db.intend_wrapper_write(0)),
         Err(CoreDbError::WrapperCounter)
     ));
-    core.wait(core.db.settle_counter(12)).expect("settled");
+    settle(&core, 12).expect("settled");
     assert_eq!(
         core.queued()[0].alert,
         AdultsAlert::WrappersUnchecked.into()
     );
-    assert_eq!(
-        core.wait(core.db.wrapper_counter()).expect("read"),
-        Some(12)
-    );
+    assert_eq!(copy().counter(), Some(12));
 }
 
 /// D162: the version is kept over a restart and never lowered; a member it holds none of is told as a
@@ -902,10 +958,10 @@ fn wrappers_refused_or_missing_at_the_start_are_told() {
 
     drop(Wrappers::create(&core.paths.data).expect("created"));
     assert!(told(Some(&core.db)).is_empty());
-    let intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let mut intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
     fs::remove_file(&file).expect("removed");
     assert_eq!(told(Some(&core.db)), missing, "a write was intended");
-    core.wait(core.db.confirm_wrapper_write(intended))
+    core.wait(core.db.confirm_wrapper_write(&mut intended))
         .expect("confirmed");
     assert_eq!(told(Some(&core.db)), missing);
     assert!(told(None).is_empty(), "nothing is known without core.db");

@@ -186,8 +186,8 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              began. Nothing was changed. Run the command again to see."
         }
         "admin.doubted_again" => {
-            "the clock of this host moved again after it was shown. Nothing was changed. Run the \
-             command again, and check the clock it then shows."
+            "the clock of this host moved, or the Core was restarted, after it was shown. Nothing was \
+             changed. Run the command again, and check the clock it then shows."
         }
         _ => "the Core refused, for a reason this version of the CLI does not know.",
     }

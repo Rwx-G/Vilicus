@@ -16,7 +16,8 @@ pub enum AdminRequest {
     ClockAcknowledge {
         /// The [`Suspension::id`] the operator was shown.
         suspension: i64,
-        /// The [`Suspension::last_doubt`] that came with it: refused if the clocks came in doubt since.
+        /// The [`Suspension::last_doubt`] that came with it: refused if the clocks came in doubt, or
+        /// the Core was restarted, since.
         last_doubt: u64,
     },
 }

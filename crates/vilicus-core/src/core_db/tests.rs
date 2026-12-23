@@ -349,7 +349,7 @@ fn a_disagreement_that_cannot_be_written_suspends() {
         .store
         .transaction(|tables| tables.clock())
         .expect("read");
-    keeper.time = Timekeeper::resume(row, clocks.read());
+    keeper.time = Timekeeper::resume(row, clocks.read(), 0);
     keeper.turn(false);
     assert!(!suspended.load(Ordering::SeqCst), "within the threshold");
     clocks.move_wall(2_000);
@@ -393,18 +393,22 @@ fn a_doubt_just_before_an_acknowledgement_is_told() {
 }
 
 /// The CLI asks on a connection of its own each time, so another Core may answer the second one. Neither saw
-/// a doubt itself here: the suspension is from before both.
+/// a doubt itself here: the suspension is from before both, and their clocks start from the same moment, as
+/// those of the host do for each Core.
 #[test]
 fn a_state_shown_by_the_core_before_is_not_acknowledged() {
     let core = Core::new("core-shown-before", BesideNewCoreDb::NewWrappers);
     core.veto();
     core.clocks.move_wall(HOUR_MILLIS);
-    core.db.tick();
-    let core = core.restart();
+    let again = |core: Core| {
+        core.wait(core.db.clock_state()).expect("read");
+        core.clocks.restart_after(Duration::from_millis(1));
+        core.restart()
+    };
+    let core = again(core);
     let shown = core.wait(core.db.clock_state()).expect("read");
     let id = shown.suspension.expect("it lasts").id;
-    core.clocks.pass(Duration::from_millis(1));
-    let core = core.restart();
+    let core = again(core);
     let by = Acknowledger::InstanceAdmin;
     let refused = core.wait(core.db.acknowledge_suspension(id, shown.last_doubt, by));
     assert!(

@@ -33,7 +33,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
-use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey};
+use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal,
     SuspensionId, SuspensionRow, WrapperCounterRow,
@@ -246,7 +246,8 @@ pub enum CoreDbError {
     DeadlinePending,
     /// That suspension does not last: none does, or another one, or it was acknowledged.
     NotSuspended,
-    /// The clocks came in doubt again since the state that was to be acknowledged.
+    /// The clocks came in doubt again, or the Core was restarted, since the state that was to be
+    /// acknowledged.
     DoubtedAgain,
     /// A step of an alert's delivery was refused.
     Delivery(DeliveryRefused),
@@ -269,7 +270,9 @@ impl fmt::Display for CoreDbError {
             Self::DeadlineOver => "the deadline is over",
             Self::DeadlinePending => "the deadline still runs",
             Self::NotSuspended => "no such suspension lasts",
-            Self::DoubtedAgain => "the clocks came in doubt again since they were shown",
+            Self::DoubtedAgain => {
+                "the clocks came in doubt again, or the Core was restarted, since they were shown"
+            }
             Self::Delivery(refused) => {
                 return write!(formatter, "the delivery of the alert: {refused:?}");
             }
@@ -394,6 +397,13 @@ pub struct ClockState {
     pub deadlines: Vec<Deadline>,
 }
 
+/// A random number, and room to count up from it.
+fn first_doubt() -> io::Result<u64> {
+    let mut random = [0; 8];
+    os_random(&mut random).map_err(io::Error::other)?;
+    Ok(u64::from_ne_bytes(random) >> 1)
+}
+
 /// What the writer thread owns.
 struct Keeper {
     store: CoreStore,
@@ -435,7 +445,7 @@ impl Keeper {
         }
         let mut keeper = Self {
             store,
-            time: Timekeeper::resume(clock, now),
+            time: Timekeeper::resume(clock, now, first_doubt()?),
             clocks,
             alerts,
             suspended,
@@ -767,7 +777,7 @@ impl CoreDb {
     }
 
     /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. `last_doubt` came with the
-    /// state `by` was shown ([`ClockState`]): refused if the clocks came in doubt since. The caller has
+    /// state `by` was shown ([`ClockState`]): refused if the clocks came in doubt, or the Core was restarted, since. The caller has
     /// checked who that is: an adult who confirmed this very acknowledgement with a step-up (Story 11.9), or root on
     /// the administration socket (Story 5.6). No delay ends earlier for it
     /// ([`deadlines`](crate::deadlines)). It gives every deadline as it then stands; `None` when they

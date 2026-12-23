@@ -507,6 +507,8 @@ fn every_error_has_words_of_the_cli() {
     // Review L4: a Core that runs since before an upgrade closes on a command it does not know.
     let no_answer = AskError::NoAnswer.to_string();
     assert!(no_answer.contains("If the Core was upgraded, restart it first."));
+    let doubted = explain(&ErrorCode::from_static("admin.doubted_again"));
+    assert!(doubted.contains("or the Core was restarted"), "{doubted}");
     let denied = AskError::Path(io::ErrorKind::PermissionDenied.into());
     assert!(denied.to_string().contains("Only root"));
 }

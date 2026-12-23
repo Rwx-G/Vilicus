@@ -35,7 +35,7 @@ fn resumed(directory: &Path, clocks: &SetClocks) -> (CoreStore, Timekeeper) {
     let row = store
         .transaction(|tables| tables.clock())
         .expect("the clocks");
-    (store, Timekeeper::resume(row, clocks.read()))
+    (store, Timekeeper::resume(row, clocks.read(), 0))
 }
 
 impl Host {

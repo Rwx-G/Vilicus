@@ -27,7 +27,7 @@ pub(super) enum AdminRefused {
     CoreDbFailed,
     /// That suspension does not last: none does, or another one.
     NotSuspended,
-    /// The clocks came in doubt again since the operator was shown them.
+    /// The clocks came in doubt again, or the Core was restarted, since the operator was shown them.
     DoubtedAgain,
 }
 

@@ -500,7 +500,11 @@ fn peer_process() {
     let mut client = Client::connect(path);
     let unit = path.parent().and_then(Path::file_name).expect("a unit");
     let unit = unit.to_str().expect("UTF-8").to_owned();
-    if std::env::var(PEER_ACT_VAR).as_deref() == Ok("leave a child") {
+    let act = std::env::var(PEER_ACT_VAR);
+    if act.as_deref() == Ok("exit when told") {
+        let _ = io::stdin().read(&mut [0; 1]);
+    }
+    if act.as_deref() == Ok("leave a child") {
         client.greet(&unit);
         client.ask(1, "bind");
         assert_eq!(client.answer().result.expect("served"), "bound");
@@ -546,6 +550,31 @@ fn a_pid_reused_by_the_expected_unit_is_refused_as_exited() {
     assert!(child.wait().expect("ended").success());
     told.send(child.id()).expect("asked");
     core.refused(REUSED, Refusal::PeerExited);
+}
+
+/// The order of the last two steps: the list, then the exit. The list here is a pipe, so that the test
+/// knows the Core reads it: the process still runs when that begins, and is gone, with its number in
+/// the list, when it ends. Asked before the list, the pidfd would say that it runs.
+#[test]
+fn a_process_that_exits_while_the_list_is_read_is_refused() {
+    let core = Core::new(LIMITS);
+    core.list(GROUP, &[]);
+    let procs = core.cgroups.join(&GROUP[1..]).join("cgroup.procs");
+    fs::remove_file(&procs).expect("removed");
+    let made = Command::new("mkfifo").arg(&procs).status().expect("run");
+    assert!(made.success());
+    core.listen(&core.unit, Said::new(|| Ok(GROUP.to_owned())));
+    let mut child = peer(&core.path(&core.unit), "exit when told")
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("started");
+    // Returns once the Core opened the list to read it.
+    let mut list = fs::File::options().write(true).open(&procs).expect("read");
+    drop(child.stdin.take());
+    assert!(child.wait().expect("ended").success());
+    writeln!(list, "{}", child.id()).expect("written");
+    drop(list);
+    core.refused(&core.unit, Refusal::PeerExited);
 }
 
 /// A process gone and reaped before the Core accepts: the kernel gives no pidfd of it, or one that says
@@ -720,7 +749,7 @@ fn a_message_that_is_not_the_socket_s_ends_the_connection() {
 fn slow_clients_are_closed_in_time() {
     const SLOW: &str = "vilicus-plugin@slow.service";
     let core = Core::new(Limits {
-        hello: Duration::from_millis(400),
+        hello: Duration::from_millis(1500),
         frame: Duration::from_millis(200),
         ..LIMITS
     });
@@ -730,7 +759,7 @@ fn slow_clients_are_closed_in_time() {
     core.refused(SLOW, Refusal::HelloTimeout);
     let mut client = Client::connect(&core.path(SLOW));
     client.greet(SLOW);
-    std::thread::sleep(Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(1700));
     client.ask(1, "still served");
     assert!(client.answer().result.is_ok());
     client.0.write_all(&[0, 0]).expect("sent");

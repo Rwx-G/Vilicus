@@ -257,6 +257,20 @@ fn a_log_that_does_not_open_stays_as_it_is() {
     assert_eq!(append(&mut restarted, 2).expect("recorded").sequence, 2);
 }
 
+/// A file that opens, whose records another key sealed.
+#[test]
+fn a_log_sealed_under_another_chain_key_is_refused() {
+    let (directory, mut store) = begun("another-chain");
+    append(&mut store, 1).expect("recorded");
+    store.close();
+    let forger = Keys {
+        chain: keys(8).chain,
+        ..keys(7)
+    };
+    let mut store = Store::new(directory, Some(forger));
+    assert_eq!(append(&mut store, 2), Err(AuditError::Damaged));
+}
+
 /// The last entries of a log beside a missing one are of a lost log.
 #[test]
 fn what_is_left_of_a_log_is_not_a_place_for_a_new_one() {

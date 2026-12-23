@@ -265,7 +265,8 @@ impl AuditLog {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let last = last_sequence(&transaction)?;
-        if last != self.head.sequence || stored(&transaction, last)?.hash != self.head.hash {
+        // The hash covers the sequence number.
+        if stored(&transaction, last)?.hash != self.head.hash {
             return Err(Error::AuditLogMoved);
         }
         let known: Option<i64> = transaction

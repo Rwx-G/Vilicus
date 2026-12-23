@@ -213,7 +213,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_a_gate_script_exists_where_the_guest_gets_it(self) -> None:
         self.assertTrue(all(path.exists() for paths in rg.GUEST_FILES.values() for path in paths))
-        scripts = {path.stem for path in (rg.cw.CI_DIR / "vm" / "gates").glob("*.sh")} - {"common"}
+        scripts = {path.stem for path in (rg.cw.CI_DIR / "vm" / "gates").glob("*.sh")} - {"common", "logs"}
         commands = [table["command"] for table in GATES["gate"].values()]
         started = {found for command in commands for found in re.findall(r"\.\./files/ci/gates/([a-z_]+)\.sh", command)}
         self.assertEqual(started, scripts)

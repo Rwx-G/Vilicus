@@ -58,6 +58,20 @@ checks = "no shipped sandbox reaches the system bus, the journal, an abstract so
 timeout = 240
 command = 'bash ../files/ci/gates/sandbox.sh'
 
+# Story 5.5, AC1 to AC4, AC6 and AC10 (gate E14-2).
+[gate.package-egress-proxy]
+target = "package"
+checks = "the shipped egress proxy lets each unit reach what the rules name for it and nothing internal, on a network whose refused hosts all answer, and no sandboxed unit goes out without it"
+timeout = 420
+command = 'bash ../files/ci/gates/egress.sh'
+
+# Story 5.5, AC5 and AC12.
+[gate.package-core-and-egress-proxy]
+target = "package"
+checks = "the Core does not start where IPAddressDeny= does nothing, gives the egress proxy its rules and tells when it is away; the proxy learns the cgroup of the Core and nothing else"
+timeout = 300
+command = 'bash ../files/ci/gates/egress_core.sh'
+
 # Story 5.1, AC4: the settings file as the Core's user meets it. Each refused file differs from the
 # accepted one in one way; a permission the user lacks and an owner other than root can only be seen
 # here. The Core must not start, must say why, and must not repeat the file.

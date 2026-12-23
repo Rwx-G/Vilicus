@@ -108,10 +108,24 @@ sudo systemctl reset-failed $unit
 '''
 
 # Story 5.3, AC1 to AC4 and AC6 to AC8: who the Core lets in on its sockets, seen by systemd's own
-# cgroups. The directory of a peer's socket is closed to everybody else, so the intruders get it by a
-# mount the gate makes as root: what refuses them then is the Core. Each check names what it wants; the
-# journal of every unit is printed when one fails. The reuse of a pid writes `ns_last_pid`, so it takes
-# root, and the hold of the testbed's Core gives it the time.
+# cgroups. The checks go in this order, and each prints its name:
+#
+# - the directories and sockets with their owner and modes, there once the unit is ready;
+# - the unit is served;
+# - refused by the Core, each with the pid the intruder printed: another unit, one of the very user the
+#   unit runs as, a delegated cgroup whose last part is the unit's name, a process outside any unit, and
+#   the unit of a user manager that has the system unit's name (AC8);
+# - a process connects and exits, and one of the expected unit has its pid when the Core looks: the
+#   testbed's Core waits while the file `hold` exists, and the unit forks until a child has the pid;
+# - root alone on the administration socket, also where the Core's own user can connect;
+# - the process verified ends, and the child it left sees the connection close;
+# - restart_core_alone_same_plugin_served_again.
+#
+# The directory of a peer's socket is closed to everybody else, so the intruders get it by a mount the
+# gate makes as root: what refuses them then is the Core. They come 11 seconds apart, since the Core
+# writes one line in 10 about one refusal on one socket. The Core's directory outlives its unit, so the
+# gate removes it, out of the way of a later gate's Core. The harness cuts a command of more than 8,000
+# characters or so on Windows, which is why these notes are not in it.
 [gate.testbed-socket-peers]
 target = "testbed"
 checks = "the Core serves the unit a socket belongs to and root, and refuses every other process, a reused pid and a user manager's cgroup of the same name"
@@ -130,14 +144,9 @@ failed() { echo "FAILED: $1"; sudo journalctl --no-pager --since "-10min" -u 'vi
 wait_for() { what=$1; shift; for _ in $(seq 100); do "$@" && return 0; sleep 0.1; done; failed "$what"; }
 said() { sudo journalctl --no-pager -o cat -u "$1" | grep -qE -- "$2"; }
 main_pid() { systemctl show --property=MainPID --value "$1"; }
-# The refusal is the Core's, of this very process.
 refused() { wait_for "$1" said $core "^vilicus core: $2: refused $3, pid $4,"; echo "ok: $1"; }
-# The pid the double printed, when it was refused.
 pid_in() { echo "$1" | sed -n 's/^refused, pid \([0-9]*\):.*/\1/p'; }
-# The Core writes one line in 10 seconds about one refusal on one socket.
 intruder_refused() { echo "$2"; pid=$(pid_in "$2"); test -n "$pid" || failed "$1"; refused "$1" "peer/$ref" other-unit "$pid"; sleep 11; }
-
-# The Core's directory outlives its unit, and would be in the way of a later gate's Core.
 cleanup() {
   sudo rm -f $gate/hold
   sudo umount $gate/ref $gate/reuse 2>/dev/null || true
@@ -147,7 +156,6 @@ cleanup() {
   sudo rmdir /sys/fs/cgroup/vilicus-gate-outside 2>/dev/null || true
 }
 trap cleanup EXIT
-
 sudo install -D -m 0755 -t $opt ./vilicus-testbed ./vilicus-double-plugin
 id vilicus-gate-core >/dev/null 2>&1 || sudo useradd --system vilicus-gate-core
 id vilicus-gate-user >/dev/null 2>&1 || sudo useradd --create-home vilicus-gate-user
@@ -164,7 +172,6 @@ sudo mkdir -p /run/systemd/system/$fork.d /run/systemd/system/$reuse.d
 printf '%s\n' '[Service]' 'KillMode=process' 'ExecStart=' \
   "ExecStart=$double leave-a-child /run/vilicus/peer/core.sock %n" \
   | sudo tee /run/systemd/system/$fork.d/fork.conf >/dev/null
-# It takes the pid the gate wrote: forks until a child has it.
 printf '%s\n' '#!/bin/bash' "wanted=\$(cat $gate/pid)" 'for _ in $(seq 2000); do' \
   'echo $((wanted - 1)) > /proc/sys/kernel/ns_last_pid; sleep 300 &' \
   "if [ \$! = \$wanted ]; then touch $gate/reused; wait; fi" 'kill $!; done' \
@@ -173,8 +180,6 @@ sudo chmod 0755 $opt/reuse
 printf '%s\n' '[Service]' 'DynamicUser=no' 'User=' 'TemporaryFileSystem=' 'ExecStart=' "ExecStart=$opt/reuse" \
   | sudo tee /run/systemd/system/$reuse.d/reuse.conf >/dev/null
 sudo systemctl daemon-reload
-
-# AC1, AC3, AC7: the sockets are there once the unit is ready, with their owner and modes.
 sudo systemctl start $core
 modes=$(cd / && sudo stat -c '%a %U %n' $run/peer $run/peer/$ref $run/peer/$ref/core.sock $run/admin $run/admin/admin.sock)
 echo "$modes"
@@ -186,23 +191,17 @@ test "$modes" = "700 vilicus-gate-core $run/peer
 sudo systemctl start $ref
 wait_for "the unit is served" said $ref '^served$'
 echo "ok: the unit is served"
-
-# What the intruders reach the socket by.
 for unit in ref reuse; do
   sudo mkdir -p $gate/$unit
   sudo mount --bind $run/peer/vilicus-gate-peer@$unit.service $gate/$unit
 done
 socket=$gate/ref/core.sock
 intrude() { name=$1; shift; sudo systemd-run --quiet --wait --pipe --unit=vilicus-gate-$name "$@"; }
-
-# AC2: another unit, of another user, then of the very user the expected unit runs as.
 answer=$(intrude other --property=User=vilicus-gate-user $double once $socket $ref)
 intruder_refused "another unit" "$answer"
 answer=$(intrude same-uid --property=DynamicUser=yes --property=User=vilicus-gate-peer bash -c "id -u; $double once $socket $ref")
 echo "$answer" | grep -qx "$(stat -c %u /proc/$(main_pid $ref))" || failed "not the user of the unit: $answer"
 intruder_refused "another unit of the same user" "$answer"
-
-# AC2: a cgroup whose last part is the unit's name, in a delegated subtree; then no unit at all.
 answer=$(intrude leaf --property=User=vilicus-gate-user --property=Delegate=yes bash -c "
   own=/sys/fs/cgroup\$(cut -d: -f3 /proc/self/cgroup); mkdir \$own/$ref; echo 0 > \$own/$ref/cgroup.procs
   cut -d: -f3 /proc/self/cgroup; $double once $socket $ref")
@@ -210,8 +209,6 @@ echo "$answer" | grep -q "/vilicus-gate-leaf.service/$ref" || failed "no cgroup 
 intruder_refused "a cgroup of the same name" "$answer"
 answer=$(sudo bash -c "mkdir -p /sys/fs/cgroup/vilicus-gate-outside; echo 0 > /sys/fs/cgroup/vilicus-gate-outside/cgroup.procs; $double once $socket $ref")
 intruder_refused "a process outside any unit" "$answer"
-
-# AC8: a user manager's unit that has the very name of the system unit.
 sudo loginctl enable-linger vilicus-gate-user
 user=$(id -u vilicus-gate-user)
 wait_for "the user manager" systemctl is-active --quiet user@$user.service
@@ -219,8 +216,6 @@ answer=$(sudo -u vilicus-gate-user env XDG_RUNTIME_DIR=/run/user/$user systemd-r
   --unit=$ref --property=Delegate=yes bash -c "cut -d: -f3 /proc/self/cgroup; $double once $socket $ref")
 echo "$answer" | grep -q "/user@$user.service/.*/$ref" || failed "no unit of the same name: $answer"
 intruder_refused "a user manager's unit of the same name" "$answer"
-
-# AC2: a process connects and exits, and a process of the expected unit has its pid when the Core looks.
 sudo touch $gate/hold
 sudo bash -c "$double knock $gate/reuse/core.sock & echo \$! > $gate/pid; wait"
 sudo systemctl start $reuse
@@ -228,20 +223,14 @@ wait_for "the pid is reused" test -e $gate/reused
 grep -qx "$(cat $gate/pid)" /sys/fs/cgroup$(systemctl show --property=ControlGroup --value $reuse)/cgroup.procs || failed "the pid is not the unit's"
 sudo rm $gate/hold
 refused "a pid reused by the expected unit" "peer/$reuse" peer-exited "$(cat $gate/pid)"
-
-# AC3: root alone, also where the Core's own user can connect.
 answer=$(sudo $double once $run/admin/admin.sock cli admin)
 test "$answer" = served || failed "root: $answer"
 sudo -u vilicus-gate-user $double once $run/admin/admin.sock cli admin | grep -q "Permission denied" || failed "admin directory"
 answer=$(sudo -u vilicus-gate-core $double once $run/admin/admin.sock cli admin)
 refused "root alone on the administration socket" admin not-root "$(pid_in "$answer")"
-
-# AC6: the process verified ends, and the child it left sees the connection close.
 sudo systemctl start $fork
 wait_for "the child sees the end" said $fork '^the child saw the end$'
 echo "ok: the connection ends with the process verified"
-
-# AC7: restart_core_alone_same_plugin_served_again.
 pid=$(main_pid $ref)
 inode=$(sudo stat -c %i $run/peer/$ref)
 served=$(sudo journalctl --no-pager -o cat -u $ref | grep -c '^served$')
@@ -251,7 +240,6 @@ wait_for "the plugin is served again" again
 test "$(main_pid $ref)" = "$pid" || failed "another process of the plugin"
 test "$(sudo stat -c %i $run/peer/$ref)" = "$inode" || failed "another directory"
 echo "ok: the Core restarted alone, and the same plugin is served again"
-
 sudo systemctl stop $ref $reuse $fork $core
 sudo journalctl --no-pager -o cat -u $core | grep 'vilicus core'
 wait_for "an orderly end" said $core '^vilicus core: stopped$'

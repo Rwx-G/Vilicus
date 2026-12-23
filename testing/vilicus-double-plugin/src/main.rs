@@ -8,7 +8,7 @@
 //! - `stay <socket> <unit>` connects as `unit`, prints `served` once the Core answered a `Ping`, and
 //!   connects again when the connection ends;
 //! - `once <socket> <unit> [admin]` prints `served`, or `refused` with its pid, and ends;
-//! - `knock <socket>` connects and ends at once;
+//! - `knock <socket>` connects and ends a second later, without a word;
 //! - `leave-a-child <socket> <unit>` ends once served and leaves the connection to a child, which prints
 //!   `the child saw the end` when the Core closes it.
 //!
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
         ["stay", socket, unit] => stay(socket, unit),
         ["once", socket, unit] => once(socket, unit, PEER_PROTOCOL),
         ["once", socket, unit, "admin"] => once(socket, unit, ADMIN_PROTOCOL),
-        ["knock", socket] => drop(UnixStream::connect(socket).expect("connected")),
+        ["knock", socket] => knock(socket),
         ["leave-a-child", socket, unit] => leave_a_child(socket, unit),
         ["wait-for-the-end"] => {
             let _ = io::stdin().read(&mut [0; 1]);
@@ -98,6 +98,12 @@ fn stay(socket: &str, unit: &str) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The Core has the time to take the pidfd of this process, which is gone when it looks at it.
+fn knock(socket: &str) {
+    let _stream = UnixStream::connect(socket).expect("connected");
+    std::thread::sleep(Duration::from_secs(1));
 }
 
 fn once(socket: &str, unit: &str, protocol: &str) {

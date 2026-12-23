@@ -56,7 +56,7 @@ pub use refusal::Refusal;
 use directory::Directory;
 use identity::{CGROUP_ROOT, Evidence, ExpectedUnit};
 use race::{First, first};
-use refusal::Refusals;
+use refusal::{Refusals, Refused};
 use thread::{ClientStream, ClosedThere, SocketThread};
 
 /// The user the administration socket accepts.
@@ -88,6 +88,9 @@ pub struct Limits {
     /// Wait for the service to answer a request. It is above the budget of a call of module code and
     /// the wait for its writer.
     pub answer: Duration,
+    /// Time between two lines of one socket about one refusal: a client that comes back at once and
+    /// again must not push everything else out of the journal.
+    pub line: Duration,
 }
 
 impl Limits {
@@ -101,6 +104,7 @@ impl Limits {
         frame: Duration::from_secs(10),
         reply: Duration::from_secs(10),
         answer: Duration::from_secs(30),
+        line: Duration::from_secs(10),
     };
 }
 
@@ -215,7 +219,7 @@ impl Sockets {
         let listening = Arc::new(Listening {
             entry,
             service,
-            refusals: Refusals::new(name),
+            refusals: Refusals::new(name, self.limits.line),
             stop: self.stop.clone(),
             limits: self.limits,
         });
@@ -248,14 +252,22 @@ async fn accept<S: Service>(
                     drop(ClientStream::new(stream, place, Arc::clone(&thread)));
                     return;
                 }
-                Err(_) => {
-                    listening.refusals.record(Refusal::Io, None);
+                Err(error) => {
+                    let refused = Refused::by_kernel(Refusal::Io, &error);
+                    listening.refusals.record(refused, None);
                     sleep(ACCEPT_AGAIN).await;
                 }
             }
         }
     };
-    let (First::A(()) | First::B(())) = first(listening.stop.begun(), accepting).await;
+    let telling = async {
+        loop {
+            sleep(listening.limits.line).await;
+            listening.refusals.tell_due();
+        }
+    };
+    let ended = first(listening.stop.begun(), accepting);
+    let (First::A(_) | First::B(())) = first(ended, telling).await;
     drop(listener);
     listening.refusals.tell_rest();
 }
@@ -278,11 +290,11 @@ async fn client<S: Service>(stream: ClientStream, listening: Arc<Listening<S>>) 
             (Entry::User(user), _) => {
                 let client = identity::client(stream.get())?;
                 if client.uid != *user {
-                    return Err(Refusal::NotRoot);
+                    return Err(Refusal::NotRoot.into());
                 }
                 Peer::Root
             }
-            (Entry::Unit(_), None) => return Err(Refusal::NoPidfd),
+            (Entry::Unit(_), None) => return Err(Refusal::NoPidfd.into()),
         };
         connection::serve(
             stream,
@@ -293,8 +305,9 @@ async fn client<S: Service>(stream: ClientStream, listening: Arc<Listening<S>>) 
             listening.limits,
         )
         .await
+        .map_err(Refused::from)
     };
-    if let Err(refusal) = ended.await {
-        listening.refusals.record(refusal, found);
+    if let Err(refused) = ended.await {
+        listening.refusals.record(refused, found);
     }
 }

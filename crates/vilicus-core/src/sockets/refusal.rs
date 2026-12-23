@@ -1,16 +1,13 @@
 //! Why the Core refuses a connection or closes one, and what it tells the operator of it.
 
 use std::fmt;
+use std::io;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use vilicus_proto::message::HelloRefusal;
 
 use crate::log;
-
-/// Time between two lines of one socket about one refusal: a client that comes back at once and again
-/// must not push everything else out of the journal.
-const LINE_EVERY: Duration = Duration::from_secs(10);
 
 /// Declares the closed set with the name of each member.
 macro_rules! refusals {
@@ -77,13 +74,65 @@ refusals! {
     RequestIdInUse => "request-id-in-use",
     /// The client of a socket without a watched process stayed silent for too long.
     Idle => "idle",
+    /// The process verified exited, whoever still holds the connection.
+    ProcessExited => "process-exited",
     /// The connection failed.
     Io => "io",
+    /// The host, or the Core's limits, gave no descriptor or memory: no fault of the client.
+    HostShortage => "host-shortage",
 }
 
 impl fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
+    }
+}
+
+/// A refusal, with the kernel's error number where one is its cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Refused {
+    pub(super) refusal: Refusal,
+    pub(super) errno: Option<i32>,
+}
+
+impl Refused {
+    /// The refusal for `error` of the kernel: `refusal`, unless the host is short of what any client
+    /// needs.
+    pub(super) fn by_kernel(refusal: Refusal, error: &io::Error) -> Self {
+        let errno = error.raw_os_error();
+        let is_short = matches!(errno, Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM));
+        Self {
+            refusal: if is_short {
+                Refusal::HostShortage
+            } else {
+                refusal
+            },
+            errno,
+        }
+    }
+}
+
+impl From<Refusal> for Refused {
+    fn from(refusal: Refusal) -> Self {
+        Self {
+            refusal,
+            errno: None,
+        }
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let what = match self.refusal {
+            Refusal::HostShortage => "no client served",
+            Refusal::ProcessExited => "closed",
+            _ => "refused",
+        };
+        write!(formatter, "{what} {}", self.refusal)?;
+        match self.errno {
+            Some(errno) => write!(formatter, " (errno {errno})"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -108,70 +157,80 @@ pub(super) struct Client {
 #[derive(Clone, Copy, Debug, Default)]
 struct Told {
     count: u64,
+    /// How many no line told yet, and the last of them.
     untold: u64,
+    latest: Option<(Refused, Option<Client>)>,
     last: Option<Instant>,
 }
 
 /// The refusals of one socket: each is counted, and told in a line at once or, within
-/// [`LINE_EVERY`] of the last line about the same refusal, with the next one or as the socket closes.
+/// [`Limits::line`](super::Limits::line) of the last line about the same refusal, in one line for them
+/// all once that time is over ([`tell_due`](Self::tell_due)) or as the socket closes.
 pub(super) struct Refusals {
     /// The socket's path under the runtime directory.
     socket: String,
+    every: Duration,
     told: Mutex<Vec<Told>>,
 }
 
 impl Refusals {
-    pub(super) fn new(socket: String) -> Self {
+    pub(super) fn new(socket: String, every: Duration) -> Self {
         Self {
             socket,
+            every,
             told: Mutex::new(vec![Told::default(); Refusal::ALL.len()]),
         }
     }
 
-    pub(super) fn record(&self, refusal: Refusal, client: Option<Client>) {
-        self.record_at(refusal, client, Instant::now());
+    pub(super) fn record(&self, refused: Refused, client: Option<Client>) {
+        self.record_at(refused, client, Instant::now());
     }
 
-    fn record_at(&self, refusal: Refusal, client: Option<Client>, now: Instant) {
-        let untold = {
-            let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-            let told = &mut told[refusal as usize];
-            told.count += 1;
-            if told
-                .last
-                .is_some_and(|last| now.duration_since(last) < LINE_EVERY)
-            {
-                told.untold += 1;
-                return;
-            }
-            told.last = Some(now);
-            std::mem::take(&mut told.untold)
-        };
-        let socket = &self.socket;
-        match client {
-            Some(Client { pid, uid }) => log::line(format_args!(
-                "{socket}: refused {refusal}, pid {pid}, uid {uid}{}",
-                Others(untold)
-            )),
-            None => log::line(format_args!(
-                "{socket}: refused {refusal}{}",
-                Others(untold)
-            )),
-        }
+    fn record_at(&self, refused: Refused, client: Option<Client>, now: Instant) {
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = &mut told[refused.refusal as usize];
+        told.count += 1;
+        told.untold += 1;
+        told.latest = Some((refused, client));
+        self.tell(told, now);
+    }
+
+    /// Tells what waited long enough.
+    pub(super) fn tell_due(&self) {
+        self.tell_due_at(Instant::now());
+    }
+
+    fn tell_due_at(&self, now: Instant) {
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.iter_mut().for_each(|told| self.tell(told, now));
     }
 
     /// Tells what no line told yet.
     pub(super) fn tell_rest(&self) {
         let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        for (refusal, told) in Refusal::ALL.iter().zip(told.iter_mut()) {
-            let untold = std::mem::take(&mut told.untold);
-            if untold > 0 {
-                let socket = &self.socket;
-                log::line(format_args!(
-                    "{socket}: refused {refusal}{}",
-                    Others(untold)
-                ));
-            }
+        for told in told.iter_mut() {
+            told.last = None;
+            self.tell(told, Instant::now());
+        }
+    }
+
+    /// One line for what `told` still has to tell, unless its last one is too recent.
+    fn tell(&self, told: &mut Told, now: Instant) {
+        let is_early = |last| now.duration_since(last) < self.every;
+        if told.last.is_some_and(is_early) {
+            return;
+        }
+        let Some((refused, client)) = told.latest.take() else {
+            return;
+        };
+        told.last = Some(now);
+        let others = Others(std::mem::take(&mut told.untold) - 1);
+        let socket = &self.socket;
+        match client {
+            Some(Client { pid, uid }) => log::line(format_args!(
+                "{socket}: {refused}, pid {pid}, uid {uid}{others}"
+            )),
+            None => log::line(format_args!("{socket}: {refused}{others}")),
         }
     }
 
@@ -197,6 +256,8 @@ impl fmt::Display for Others {
 mod tests {
     use super::*;
 
+    const LINE_EVERY: Duration = Duration::from_secs(10);
+
     fn lines_of(socket: &str) -> Vec<String> {
         let of_socket = |line: &String| line.contains(socket);
         log::captured::lines()
@@ -207,27 +268,46 @@ mod tests {
 
     #[test]
     fn a_flood_of_refusals_is_counted_and_told_in_few_lines() {
-        let refusals = Refusals::new("peer/flood.service".to_owned());
+        let refusals = Refusals::new("peer/flood.service".to_owned(), LINE_EVERY);
         let start = Instant::now();
-        let client = Some(Client { pid: 7, uid: 8 });
-        for _ in 0..1000 {
-            refusals.record_at(Refusal::OtherUnit, client, start);
+        let client = |pid| Some(Client { pid, uid: 8 });
+        for pid in 1..=1000 {
+            refusals.record_at(Refusal::OtherUnit.into(), client(pid), start);
         }
-        refusals.record_at(Refusal::PeerExited, None, start);
-        refusals.record_at(Refusal::OtherUnit, client, start + LINE_EVERY);
-        refusals.record_at(Refusal::OtherUnit, client, start + LINE_EVERY);
+        refusals.record_at(Refusal::PeerExited.into(), None, start);
+        // Nobody comes any more: what was counted is told all the same, once.
+        refusals.tell_due_at(start + LINE_EVERY / 2);
+        refusals.tell_due_at(start + LINE_EVERY);
+        refusals.tell_due_at(start + LINE_EVERY * 3);
+        refusals.record_at(Refusal::OtherUnit.into(), client(7), start + LINE_EVERY * 4);
+        refusals.record_at(Refusal::OtherUnit.into(), client(9), start + LINE_EVERY * 4);
         refusals.tell_rest();
         refusals.tell_rest();
         assert_eq!(refusals.count(Refusal::OtherUnit), 1002);
         assert_eq!(
             lines_of("peer/flood.service"),
             [
-                "vilicus core: peer/flood.service: refused other-unit, pid 7, uid 8\n",
+                "vilicus core: peer/flood.service: refused other-unit, pid 1, uid 8\n",
                 "vilicus core: peer/flood.service: refused peer-exited\n",
-                "vilicus core: peer/flood.service: refused other-unit, pid 7, uid 8, 999 more since the last line\n",
-                "vilicus core: peer/flood.service: refused other-unit, 1 more since the last line\n",
+                "vilicus core: peer/flood.service: refused other-unit, pid 1000, uid 8, 998 more since the last line\n",
+                "vilicus core: peer/flood.service: refused other-unit, pid 7, uid 8\n",
+                "vilicus core: peer/flood.service: refused other-unit, pid 9, uid 8\n",
             ]
         );
+    }
+
+    /// A Core without a descriptor left refuses everybody: the line must not read as an intruder.
+    #[test]
+    fn a_shortage_of_the_host_is_not_told_as_a_fault_of_the_client() {
+        let refused = |errno| {
+            let error = io::Error::from_raw_os_error(errno);
+            Refused::by_kernel(Refusal::NoPidfd, &error).to_string()
+        };
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
+            let expected = format!("no client served host-shortage (errno {errno})");
+            assert_eq!(refused(errno), expected);
+        }
+        assert_eq!(refused(libc::EINVAL), "refused no-pidfd (errno 22)");
     }
 
     #[test]

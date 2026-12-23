@@ -186,7 +186,7 @@ pub(super) async fn serve<S: Service>(
     // it, this is dropped before it, also when the runtime drops this task.
     let _ends = EndsWith(end);
     match first(exited, conversation.run()).await {
-        First::A(()) => Ok(()),
+        First::A(()) => Err(Refusal::ProcessExited),
         First::B(ended) => ended,
     }
 }

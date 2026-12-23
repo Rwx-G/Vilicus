@@ -21,7 +21,7 @@ use tokio::net::UnixStream;
 use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
-use super::refusal::{Client, Refusal};
+use super::refusal::{Client, Refusal, Refused};
 use crate::pidfd::{self, ProcessEnd};
 
 /// Where the control groups are mounted.
@@ -127,15 +127,17 @@ impl ExpectedUnit {
 
     /// Whether `evidence` is of a process of the unit that still runs: the last two steps of the check,
     /// in their order.
-    pub(super) async fn verify(&self, evidence: &Evidence, bound: Duration) -> Result<(), Refusal> {
+    pub(super) async fn verify(&self, evidence: &Evidence, bound: Duration) -> Result<(), Refused> {
         let procs = self.procs(bound).await?;
-        if !is_listed(procs, evidence.client.pid).map_err(|_| Refusal::CgroupUnreadable)? {
-            return Err(Refusal::OtherUnit);
+        if !is_listed(procs, evidence.client.pid)
+            .map_err(|error| Refused::by_kernel(Refusal::CgroupUnreadable, &error))?
+        {
+            return Err(Refusal::OtherUnit.into());
         }
         match evidence.end.has_come() {
             Ok(false) => Ok(()),
             // A process nothing can be said of is not known to run.
-            Ok(true) | Err(_) => Err(Refusal::PeerExited),
+            Ok(true) | Err(_) => Err(Refusal::PeerExited.into()),
         }
     }
 }
@@ -180,10 +182,11 @@ pub(super) struct Evidence {
 impl Evidence {
     /// The first step of the check. Without a pidfd there is no evidence: the pid alone may name another
     /// process by now, and the user alone another unit's.
-    pub(super) fn of(stream: &UnixStream) -> Result<Self, Refusal> {
-        let pidfd = pidfd::of_peer(stream).map_err(|_| Refusal::NoPidfd)?;
+    pub(super) fn of(stream: &UnixStream) -> Result<Self, Refused> {
+        let no_pidfd = |error| Refused::by_kernel(Refusal::NoPidfd, &error);
+        let pidfd = pidfd::of_peer(stream).map_err(no_pidfd)?;
         let client = client(stream)?;
-        let end = ProcessEnd::watch(pidfd).map_err(|_| Refusal::NoPidfd)?;
+        let end = ProcessEnd::watch(pidfd).map_err(no_pidfd)?;
         Ok(Self { client, end })
     }
 }

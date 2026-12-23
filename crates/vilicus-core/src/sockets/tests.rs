@@ -44,6 +44,7 @@ const LIMITS: Limits = Limits {
     frame: Duration::from_secs(60),
     reply: Duration::from_secs(60),
     answer: Duration::from_secs(60),
+    line: Duration::from_secs(60),
 };
 
 /// A request of the test service.
@@ -474,6 +475,35 @@ fn clients_that_wait_for_systemd_together_are_refused_together() {
     assert!(begun.elapsed() < BOUND * 2, "{:?}", begun.elapsed());
 }
 
+/// A burst, then nobody: the clients that no line named are told when the time of a line is over.
+#[test]
+fn refusals_are_told_though_nobody_comes_any_more() {
+    let core = Core::new(Limits {
+        line: Duration::from_millis(400),
+        ..LIMITS
+    });
+    core.list(GROUP, &[]);
+    core.listen(&core.unit, Said::new(|| Ok(GROUP.to_owned())));
+    assert!((0..5).all(|_| core.connect().is_closed()));
+    let told = || {
+        let of_unit = |line: &&String| line.contains(&core.unit);
+        let lines = crate::log::captured::lines();
+        // One for each line, and those it stands for.
+        lines.iter().filter(of_unit).fold(0, |told, line| {
+            let others = line.split_once(", uid ").and_then(|(_, end)| {
+                end.split_once(", ")?
+                    .1
+                    .split(' ')
+                    .next()?
+                    .parse::<u32>()
+                    .ok()
+            });
+            told + 1 + others.unwrap_or(0)
+        })
+    };
+    until(|| told() == 5);
+}
+
 /// The path is asked for until a unit that is active has one, then never again: a unit that moved,
 /// or a systemd that says something else later, changes nothing.
 #[test]
@@ -668,6 +698,15 @@ fn the_connection_ends_with_the_process_verified_whoever_holds_it() {
     let mut output = child.stdout.take().expect("piped");
     assert!(child.wait().expect("ended").success());
     core.ended.recv_timeout(LONG).expect("revoked");
+    let closed = format!(
+        "peer/{}: closed process-exited, pid {},",
+        core.unit,
+        child.id()
+    );
+    until(|| {
+        let lines = crate::log::captured::lines();
+        lines.iter().any(|line| line.contains(&closed))
+    });
     // The pipe ends when `cat` does, which is when the connection it holds is closed.
     let (sender, ended) = mpsc::channel();
     std::thread::spawn(move || {

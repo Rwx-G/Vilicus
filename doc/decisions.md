@@ -99,7 +99,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D93 | Sealed inbox rows are ingested as external by default | Accepted |
 | D94 | Delegated runs read and write through the sealed inbox | Accepted, amended by D111 |
 | D95 | Plugin persistent state | Accepted, amended by D111 |
-| D96 | Instance key sealed to the Secure Boot state only | Accepted, amended by D108 |
+| D96 | Instance key sealed to the Secure Boot state only | Accepted, amended by D108 and D170 |
 | D97 | Claude subscription connector through the unmodified Claude Code binary | Accepted, amended by D101, D110 and D115 |
 | D98 | Structured fields validated against their declaration on write | Accepted, amended by D104 and D146 |
 | D99 | An approval does not launder free text | Accepted, amended by D147 |
@@ -134,7 +134,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D128 | Argon2id parameters and unlock concurrency | Accepted, amended by D156, D160 and D163 |
 | D129 | Exception to D28 for the `argon2` crate, without its `parallel` feature | Accepted, amended by D153 and D156 |
 | D130 | Canonical CBOR profile and libraries | Accepted, amended by D161 |
-| D131 | Key memory rules from E16 | Accepted, amended by D151, D154, D156 and D165 |
+| D131 | Key memory rules from E16 | Accepted, amended by D151, D154, D156, D165 and D170 |
 | D132 | Deletion is `secure_delete` ON plus a TRUNCATE checkpoint | Accepted, amended by D148 |
 | D133 | Egress proxy budgets in tunnels, ranged private destinations, allowlist before lookup | Accepted, amended by D168 |
 | D134 | Domain fronting: SNI check, IP-range fallback not adopted, Host-header fronting a named risk | Accepted, amended by D168 |
@@ -168,11 +168,12 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D162 | A new member is committed to the household key at enrollment; the key's path to a member, as rows, states and refusals | Accepted |
 | D163 | The backup key pair, its salt and cost, and what a backup seal binds | Accepted |
 | D164 | Core process, its settings file and its execution model | Accepted |
-| D165 | Core metadata, durable deadlines and the alert queue | Accepted, amended by D166, D167 and D169 |
+| D165 | Core metadata, durable deadlines and the alert queue | Accepted, amended by D166, D167, D169 and D170 |
 | D166 | The Core's sockets, the units helper and the alerts of the sockets | Accepted, amended by D167, D168 and D169 |
-| D167 | The shipped units, their profile and the clock of the host | Accepted, amended by D168 |
+| D167 | The shipped units, their profile and the clock of the host | Accepted, amended by D168 and D170 |
 | D168 | The egress proxy, its DNS client and the check of the address filter | Accepted |
 | D169 | The host's CLI: its prompt, its check of the Core and the frame of a secret | Accepted |
+| D170 | The Debian package and the command that creates an instance | Proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -914,3 +915,19 @@ Amends AD-24, AD-55, D125, D140, D154, D165 and D166. The owner approved it on 2
 **5. `unsafe`.** Decision: the module D140 names for `vilicus-crypto` also holds the calls on the terminal and the signals. Consequences: no new crate and no dependency for the prompt.
 
 **6. What is acknowledged.** Decision: an acknowledgement names the suspension and the last doubt of the clocks as they were shown, and the Core refuses it when either is another by then, or when the Core was restarted. Consequences: a clock that jumps while the question waits has the person look again; the page of Story 11.9 carries the same two names; a movement below the threshold of a jump (D165) is not a doubt, and is acknowledged unseen.
+
+## D170. The Debian package and the command that creates an instance
+
+Amends AD-22, AD-25, D96, D131, D165 and D167.
+
+**1. Who makes the keys.** Context: AD-25 has the two keys as systemd credentials and says nothing of who makes them; the Core never makes its own `core.db` (D165). Decision: `vilicus instance create`, one process of root, makes the instance key, the audit key and `core.db`, with the Core stopped. It keeps the key memory rules of D131, and gives up `CAP_IPC_LOCK` before it holds a key. Consequences: a second program holds these keys, for a moment, and ends; nothing new runs under the Core's user; no unit is added. Root reads both keys at any time in any case.
+
+**2. How they are sealed.** Decision: `systemd-creds` seals both, bound to their names, to PCR 7 of the TPM, or to the key of the host where there is no TPM. They go through a pipe, and only sealed forms reach the disk, in `/etc/credstore.encrypted`. Going on without a TPM needs a `yes` of the operator, whether the system sees none or one that does not work: a TPM that is off in the firmware looks as one that is not there. The answers come from a terminal alone: without one the command makes nothing, and the package does not run it. Consequences: without a TPM, file permissions are all that protects the keys (R14); no later command seals them to a TPM; a tool that installs packages at a terminal of its own sets `DEBIAN_FRONTEND=noninteractive`, or waits.
+
+**3. The order.** Decision: every file is made whole under a name of its own and checked, then `core.db`, the audit key and the instance key get their names, the instance key last. A name is given by a rename that replaces nothing (`renameat2`, in the FFI module of `vilicus-storage`, D140). Nothing is made beside an audit key that does not open. Consequences: a run that was interrupted is run again, and ends or begins again by itself; a host with one part alone is refused, but for a household that lost its `core.db`. **A household that lost its instance key has no command that brings it back**, though its members' secrets still open what they wrote: Story 12.4 adds it, and until then the messages say to keep every file.
+
+**4. A key that does not open.** Decision: the units import each key by its name and allow the TPM to systemd (`DeviceAllow=char-tpm rw`); each of the two units says what to do when its key does not open. Consequences: the Core does not start then, its login page included (R66); the processes themselves see no TPM. PCR 7 also measures the lists of Secure Boot (`db`, `dbx`), and an update of them may be impossible to undo: until Story 13.4 brings the hook of D108, the operator holds such updates.
+
+**5. The package.** Decision: a script of this repository builds it with `dpkg-deb` and `dpkg-shlibdeps`, in the pinned build image, with the compiler `rust-toolchain.toml` names, which rustup downloads there when the image has another. Consequences: no new tool and no new dependency; the build needs the network when the two differ; the scripts dpkg runs as root are written by hand, short, and tested in a VM. The package lacks the notices of the third-party code: **it is distributed to nobody before Story 13.6 adds them**.
+
+**6. What the package does to a household.** Decision: it acts on `vilicus.target` alone, enables no placeholder but the audit writer, and offers the command when it has a terminal. Neither a removal nor a purge deletes the data or the keys: that is a step of the operator, which the purge and the documentation name. Consequences: a purge is not an erasure (R67).

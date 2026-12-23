@@ -52,6 +52,82 @@ sudo journalctl --no-pager --unit=$unit | grep -F "vilicus core: stopped"
 sudo journalctl --no-pager --unit=$unit | grep -F "$unit.service: Deactivated successfully"
 '''
 
+# Story 5.1, AC4: the settings file as the Core's user meets it. Each refused file differs from the
+# accepted one in one way; a permission the user lacks and an owner other than root can only be seen
+# here. The Core must not start, must say why, and must not repeat the file.
+[gate.package-core-checks-its-settings-file]
+target = "package"
+checks = "vilicus core runs on the operator's settings file, and does not start on one it cannot trust, read or accept"
+timeout = 180
+command = '''
+set -eu
+directory=/etc/vilicus
+file=$directory/vilicus.toml
+secret=vs1-SECRET-shaped-c09e
+count=0
+sudo test ! -e $directory
+sudo install -D -m 0755 ./vilicus /opt/vilicus-gate/vilicus
+trap 'sudo rm -rf $directory' EXIT
+
+settings() {
+  sudo rm -rf $directory
+  sudo install -d -m 0755 $directory
+  printf '%b' "$1" | sudo tee $file >/dev/null
+  sudo chmod 0644 $file
+}
+start() {
+  count=$((count + 1))
+  unit=vilicus-gate-settings-$count
+  sudo systemd-run --unit=$unit --property=Type=notify --property=DynamicUser=yes \
+    /opt/vilicus-gate/vilicus core
+}
+messages() {
+  sudo journalctl --sync
+  sudo journalctl --no-pager --output=cat --unit=$unit
+}
+refused() {
+  if start; then echo "started, and should say: $1"; exit 1; fi
+  messages
+  messages | grep -F "vilicus core: not started: the settings file $file: $1"
+  if messages | grep -F "$secret"; then echo "the file is repeated"; exit 1; fi
+  sudo systemctl reset-failed $unit
+}
+
+settings 'backup_schedule = 12\n'
+start
+messages
+messages | grep -F "settings of $file: backup_schedule = 12,"
+sudo systemctl stop $unit
+
+settings "backup_schedule = 12\\n$secret = 1\\n"
+refused "the key at line 2 is not one of the settings"
+settings "backup_schedule = \"$secret\"\\n"
+refused "backup_schedule is not a whole number"
+settings 'backup_schedule = 0\n'
+refused "backup_schedule is not between"
+settings "backup_schedule = $secret\\n"
+refused "it is not valid TOML, or gives a key twice, at line 1"
+settings 'backup_schedule = 12\n'
+sudo chown nobody $file
+refused "it does not belong to root"
+settings 'backup_schedule = 12\n'
+sudo chmod 0664 $file
+refused "it can be written by its group or by any user"
+settings 'backup_schedule = 12\n'
+sudo chmod 0600 $file
+refused "it cannot be read: permission denied"
+settings 'backup_schedule = 12\n'
+sudo mv $file $directory/other.toml
+sudo ln -s other.toml $file
+refused "it is a link or of the wrong kind"
+settings 'backup_schedule = 12\n'
+sudo chmod 0700 $directory
+refused "it cannot be read: permission denied"
+settings 'backup_schedule = 12\n'
+sudo chown nobody $directory
+refused "its directory does not belong to root"
+'''
+
 [gate.testbed-hung-core-is-restarted]
 target = "testbed"
 checks = "systemd restarts a Core whose main loop hangs, and one whose runtime workers all hang"

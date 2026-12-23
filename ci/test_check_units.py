@@ -295,6 +295,8 @@ class RulesTest(unittest.TestCase):
             (CORE, "ImportCredential", ["*"]),
             (CORE, "DeviceAllow", ["char-* rw"]),
             (CORE, "ExecStopPost", ["-+/usr/bin/vilicus core-ended ${EXIT_STATUS}"]),
+            (audit, "ExecStopPost", []),
+            (audit, "ExecStopPost", ["-/usr/bin/vilicus core-ended ${EXIT_STATUS}"]),
             ("vilicus-gateway.service", "ImportCredential", ["vilicus.instance-key"]),
             ("vilicus-gateway.service", "DeviceAllow", ["char-tpm rw"]),
             (CORE, "LoadCredential", ["x:/var/lib/other/key"]),

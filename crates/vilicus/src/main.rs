@@ -11,7 +11,7 @@ mod registry;
 use std::io::Write;
 use std::process::ExitCode;
 
-use cli::{Command, CoreEnd};
+use cli::{Command, End};
 
 /// Runs what the command line names. The Core sets its key memory up before anything else
 /// ([`vilicus_core::process::run`]), so nothing here starts a thread or reads anything.
@@ -28,9 +28,9 @@ fn main() -> ExitCode {
         Some(Command::Gateway) => vilicus_gateway::run(),
         Some(Command::Audit) => vilicus_audit::run(),
         Some(Command::Egress) => vilicus_egress::run(),
-        Some(Command::CoreEnded(end)) => {
-            if end == CoreEnd::NoCredentials {
-                let _ = std::io::stderr().write_all(cli::NO_CREDENTIALS.as_bytes());
+        Some(Command::Ended(holder, end)) => {
+            if end == End::NoCredentials {
+                let _ = std::io::stderr().write_all(cli::no_credentials(holder).as_bytes());
             }
             ExitCode::SUCCESS
         }

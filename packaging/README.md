@@ -63,8 +63,8 @@ unit listens on the administration socket: when it refuses, look at `journalctl 
 again.
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
-suspended, and the clock of the host: set that clock right first. If the clock moves again while the question
-waits, nothing is acknowledged: run the command again.
+suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
+minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
 A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, and
 anything else with 1, "there is nothing to acknowledge" included.

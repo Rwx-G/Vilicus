@@ -418,6 +418,28 @@ fn every_alert_raised_is_in_the_queue_after_a_stop() {
     ));
 }
 
+/// Review I5: an alert this version does not know, as a later one may have left, keeps the file open and
+/// the others in the queue.
+#[test]
+fn an_alert_of_no_known_kind_refuses_nothing() {
+    let core = Core::new("core-unknown-alert", BesideNewCoreDb::NewWrappers);
+    core.alerts.raise(faulted());
+    core.wait(core.db.read(|tables| {
+        let later = vilicus_storage::NewAlert {
+            audience: vilicus_types::AlertAudience::EveryAdult,
+            kind: "of_a_later_version",
+            parameters: "",
+            cause: "",
+            is_security: true,
+        };
+        tables.insert_alert(&later, 1, noon())
+    }))
+    .expect("written");
+    let core = core.restart();
+    assert_eq!(core.queued().len(), 1);
+    assert!(core.db.clock_trust().is_trusted());
+}
+
 /// A stop in order saves the uptime to the moment, then nothing more runs.
 #[test]
 fn a_stop_saves_the_uptime() {

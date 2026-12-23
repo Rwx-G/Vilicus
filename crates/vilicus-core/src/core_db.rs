@@ -365,13 +365,19 @@ impl Keeper {
         suspended: Arc<AtomicBool>,
     ) -> Result<Self, vilicus_storage::Error> {
         let now = clocks.read();
-        let (clock, interrupted) = store.transaction(|tables| {
+        let (clock, interrupted, unknown) = store.transaction(|tables| {
             RuntimePolicy::read(tables)?;
             tables.time_zone()?;
             tables.wrapper_counter()?;
-            queue::all(tables)?;
-            Ok::<_, vilicus_storage::Error>((tables.clock()?, queue::interrupt(tables, now.wall)?))
+            let unknown = tables.alerts()?.len() - queue::all(tables)?.len();
+            let interrupted = queue::interrupt(tables, now.wall)?;
+            Ok::<_, vilicus_storage::Error>((tables.clock()?, interrupted, unknown))
         })?;
+        if unknown > 0 {
+            log::line(format_args!(
+                "{unknown} alerts of the queue are of no kind this version knows, and are not delivered"
+            ));
+        }
         if interrupted > 0 {
             log::line(format_args!(
                 "{interrupted} alert deliveries were interrupted: their recipients may have the \

@@ -25,7 +25,7 @@
 //! beyond the bound.
 
 use vilicus_storage::{
-    AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, CoreTables, Error, NewAlert, Result,
+    AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, CoreTables, NewAlert, Result,
 };
 use vilicus_types::{AlertAudience, AlertDeliveryState, UtcMillis};
 
@@ -83,14 +83,12 @@ pub enum DeliveryRefused {
     WrongState,
 }
 
-fn stored(row: AlertRow) -> Result<QueuedAlert> {
-    let alert = Alert::from_stored(row.audience, &row.kind, &row.parameters);
-    Ok(QueuedAlert {
+/// `None` for an alert this version does not know, such as a later one's.
+fn stored(row: AlertRow) -> Option<QueuedAlert> {
+    let alert = Alert::from_stored(row.audience, &row.kind, &row.parameters)?;
+    Some(QueuedAlert {
         id: row.id,
-        alert: alert.ok_or(Error::MalformedCoreRow {
-            table: "alerts",
-            column: "parameters",
-        })?,
+        alert,
         raised_at: row.raised_at,
         last_raised_at: row.last_raised_at,
         times: row.times,
@@ -177,9 +175,9 @@ fn make_room(tables: &CoreTables<'_>, for_security: bool, at: UtcMillis) -> Resu
     }
 }
 
-/// Every alert of the queue, the oldest first.
+/// Every alert of the queue this version knows, the oldest first.
 pub(crate) fn all(tables: &CoreTables<'_>) -> Result<Vec<QueuedAlert>> {
-    tables.alerts()?.into_iter().map(stored).collect()
+    Ok(tables.alerts()?.into_iter().filter_map(stored).collect())
 }
 
 /// Settles the recipients of the alert `id`, once.

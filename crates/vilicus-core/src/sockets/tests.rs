@@ -135,6 +135,15 @@ impl UnitCgroups for Said {
     }
 }
 
+/// A systemd that never answers.
+struct Silent;
+
+impl UnitCgroups for Silent {
+    fn control_group<'a>(&'a self, _: &'a PeerUnit) -> ControlGroup<'a> {
+        Box::pin(std::future::pending())
+    }
+}
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// A new directory of this test process, private to it.
@@ -438,12 +447,6 @@ fn a_cgroup_systemd_does_not_say_lets_nobody_in() {
 /// A source that never answers refuses in time, and holds nothing of another socket meanwhile.
 #[test]
 fn a_silent_systemd_is_waited_for_within_a_bound() {
-    struct Silent;
-    impl UnitCgroups for Silent {
-        fn control_group<'a>(&'a self, _: &'a PeerUnit) -> ControlGroup<'a> {
-            Box::pin(std::future::pending())
-        }
-    }
     const SILENT: &str = "vilicus-plugin@silent.service";
     let core = Core::with_this_process(Limits {
         cgroup: Duration::from_millis(200),
@@ -454,6 +457,21 @@ fn a_silent_systemd_is_waited_for_within_a_bound() {
     core.greeted();
     assert!(client.is_closed());
     core.refused(SILENT, Refusal::CgroupUnknown);
+}
+
+/// The bound is of one client's wait, also behind others that ask the same.
+#[test]
+fn clients_that_wait_for_systemd_together_are_refused_together() {
+    const BOUND: Duration = Duration::from_secs(1);
+    let core = Core::new(Limits {
+        cgroup: BOUND,
+        ..LIMITS
+    });
+    core.listen(&core.unit, Arc::new(Silent));
+    let begun = Instant::now();
+    let mut clients: Vec<Client> = (0..LIMITS.connections).map(|_| core.connect()).collect();
+    assert!(clients.iter_mut().all(Client::is_closed));
+    assert!(begun.elapsed() < BOUND * 2, "{:?}", begun.elapsed());
 }
 
 /// The path is asked for until a unit that is active has one, then never again: a unit that moved,

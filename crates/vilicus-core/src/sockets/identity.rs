@@ -115,13 +115,14 @@ impl ExpectedUnit {
     /// The unit's list of processes, at the path pinned by the first call that got one.
     async fn procs(&self, bound: Duration) -> Result<&Path, Refusal> {
         let ask = async || {
-            let path = timeout(bound, self.cgroups.control_group(&self.unit))
-                .await
-                .map_err(|_| Refusal::CgroupUnknown)?
-                .map_err(|_| Refusal::CgroupUnknown)?;
-            procs_file(&self.root, &path)
+            let path = self.cgroups.control_group(&self.unit).await;
+            procs_file(&self.root, &path.map_err(|_| Refusal::CgroupUnknown)?)
         };
-        self.procs.get_or_try_init(ask).await.map(PathBuf::as_path)
+        // The bound covers the wait for another client's question too.
+        timeout(bound, self.procs.get_or_try_init(ask))
+            .await
+            .map_err(|_| Refusal::CgroupUnknown)?
+            .map(PathBuf::as_path)
     }
 
     /// Whether `evidence` is of a process of the unit that still runs: the last two steps of the check,

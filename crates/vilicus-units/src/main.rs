@@ -1,6 +1,7 @@
 //! The units helper: a process of root that answers one question of the Core about a systemd unit, or
 //! starts or stops an instance of an AI process or a plugin for it, and ends (AD-24, D125, D166; Stories
-//! 5.3 and 5.4).
+//! 5.3 and 5.4). On another socket it answers one question of the egress proxy, and before the Core starts it
+//! checks that systemd's address filter works ([`filter`]; D168, Story 5.5).
 //!
 //! The Core holds the keys, so it speaks no D-Bus and starts no process (D131). It connects to a socket
 //! of systemd's instead (`Accept=yes`), and systemd starts this executable for that connection alone.
@@ -13,11 +14,12 @@
 //! start and stop those instances. A start has systemd act on no other unit; a compromised Core still chooses
 //! what the instance finds in its directory of the Core (R57).
 //!
-//! The executable takes one command line, `answer <instance>`, which the unit file gives. It is no role
+//! The unit files give the whole command line, one of [`USAGE`]. It is no role
 //! of `vilicus`: that one links SQLCipher, the cryptographic library and an async runtime, none of which
 //! belongs in a process of root.
 
 mod caller;
+mod filter;
 mod request;
 mod systemctl;
 
@@ -30,8 +32,33 @@ use std::time::{Duration, Instant};
 
 use request::Question;
 
-/// The socket the Core asks on, as systemd makes it: its owner is the only user served.
-const SOCKET: &str = "/run/vilicus/units/units.sock";
+const USAGE: &str = "started by its systemd units only: vilicus-units answer <instance> \
+                     | answer-egress <instance> | filter-witness | filter-probe";
+
+/// What reads the question of a line, or finds none.
+type Parse = fn(&[u8]) -> Option<Question>;
+
+/// One of the sockets systemd makes, and what is answered there.
+struct Listening {
+    /// Its owner is the only user served.
+    socket: &'static str,
+    parse: Parse,
+    /// What the log says of any other user.
+    refused: &'static str,
+}
+
+const FOR_CORE: Listening = Listening {
+    socket: "/run/vilicus/units/units.sock",
+    parse: request::parse,
+    refused: "a caller that is not the Core",
+};
+
+const FOR_EGRESS: Listening = Listening {
+    socket: "/run/vilicus/units/egress.sock",
+    parse: request::parse_of_egress,
+    refused: "a caller that is not the egress proxy",
+};
+
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
 /// Together they end before the Core stops waiting, 5 seconds after it asked.
@@ -56,7 +83,7 @@ enum Answer {
     Inactive,
     /// systemd took the start or the stop, and does it. Whether the unit then runs is another question.
     Queued,
-    /// The question is none this process answers, or the caller is not the Core.
+    /// The question is none this process answers there, or the caller is not the one it serves.
     Refused,
     /// `systemctl` did not answer as it should in time. Of a start or a stop this says that the outcome is not
     /// known, not that systemd did nothing: the cgroup of the unit tells.
@@ -96,31 +123,54 @@ fn main() -> ExitCode {
                 Err(_) => ExitCode::FAILURE,
             }
         }
-        [Some("answer"), Some(instance)] => {
-            answer(instance);
+        [Some("filter-witness")] => checked(filter::witness(Path::new(filter::SOCKET))),
+        [Some("filter-probe")] => checked(filter::probe(Path::new(filter::SOCKET), filter::send)),
+        [Some(command @ ("answer" | "answer-egress")), Some(instance)] => {
+            let listening = if command == "answer" {
+                FOR_CORE
+            } else {
+                FOR_EGRESS
+            };
+            answer(instance, &listening);
             // Also after a refusal: a unit that failed would stay in systemd's memory for the caller to
             // pile up.
             ExitCode::SUCCESS
         }
         _ => {
-            log("started by its systemd units only: vilicus-units answer <instance>");
+            log(USAGE);
             ExitCode::from(2)
         }
     }
 }
 
+/// Says what a part of the check of the address filter found. The Core does not start after a failure.
+fn checked(found: Result<(), filter::Unproven>) -> ExitCode {
+    match found {
+        Ok(()) => {
+            log("the address filter of systemd works");
+            ExitCode::SUCCESS
+        }
+        Err(filter::Unproven(why)) => {
+            log(&format!(
+                "IPAddressDeny= is not known to work on this host, so the Core does not start: {why}"
+            ));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Answers the connection systemd gave as standard input, whose caller `instance` names.
-fn answer(instance: &str) {
+fn answer(instance: &str, listening: &Listening) {
     let connection = io::stdin().as_fd().try_clone_to_owned();
     let Ok(connection) = connection.map(UnixStream::from) else {
         log("no connection was given");
         return;
     };
-    let is_core = caller::is_owner(instance, Path::new(SOCKET));
-    let (what, answer) = if is_core {
-        serve(&connection, Path::new(SYSTEMCTL), &BOUNDS)
+    let is_served = caller::is_owner(instance, Path::new(listening.socket));
+    let (what, answer) = if is_served {
+        serve(&connection, listening.parse, Path::new(SYSTEMCTL), &BOUNDS)
     } else {
-        ("a caller that is not the Core".to_owned(), Answer::Refused)
+        (listening.refused.to_owned(), Answer::Refused)
     };
     log(&format!("{what}: {}", answer.name()));
     let _ = connection.set_write_timeout(Some(BOUNDS.answer));
@@ -128,11 +178,16 @@ fn answer(instance: &str) {
     let _ = (&connection).write_all(answer.line().as_bytes());
 }
 
-/// Reads the one question of `connection` and has `systemctl` answer it. Returns what was asked, in
-/// words of this program.
-fn serve(connection: &UnixStream, systemctl: &Path, bounds: &Bounds) -> (String, Answer) {
+/// Reads the one question of `connection`, as `parse` does, and has `systemctl` answer it. Returns what was
+/// asked, in words of this program.
+fn serve(
+    connection: &UnixStream,
+    parse: Parse,
+    systemctl: &Path,
+    bounds: &Bounds,
+) -> (String, Answer) {
     let line = read_line(connection, bounds.request);
-    match line.as_deref().and_then(request::parse) {
+    match line.as_deref().and_then(parse) {
         Some(Question::ControlGroup(unit)) => {
             let answer = match systemctl::control_group(systemctl, &unit, bounds.systemd) {
                 Some(path) if path.is_empty() => Answer::Inactive,

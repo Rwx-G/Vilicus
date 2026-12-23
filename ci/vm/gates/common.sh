@@ -47,7 +47,7 @@ unit_holds() {
 }
 
 reset_units() {
-  sudo systemctl stop 'vilicus-*' 2>/dev/null || true
+  sudo systemctl stop vilicus.target 'vilicus-*' 2>/dev/null || true
   sudo systemctl reset-failed 'vilicus-*' 2>/dev/null || true
   local file
   for file in "$overrides"/vilicus-*; do sudo rm -rf "$file"; done
@@ -72,6 +72,8 @@ install_shipped() {
   # Python itself, for a unit that may not execute /usr/bin.
   sudo install -m 0755 "$(readlink -f /usr/bin/python3)" "$opt/python3"
   reset_units
+  # Not vilicus-gateway.socket, which has no Gateway behind it yet.
+  sudo systemctl enable --quiet vilicus.target vilicus-core vilicus-audit vilicus-gateway vilicus-egress vilicus-units.socket
 }
 
 begun=$(date '+%Y-%m-%d %H:%M:%S')

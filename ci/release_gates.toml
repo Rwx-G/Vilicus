@@ -206,7 +206,7 @@ command = 'bash ../files/ci/gates/units_helper.sh'
 # Story 5.4, AC8.
 [gate.testbed-audit-writer-stops-last]
 target = "testbed"
-checks = "when the Core and the audit writer are stopped at once during an action, the entry of that action is recorded"
+checks = "when the target, the host or the operator stops the Core and the audit writer during an action, its entry is recorded; the audit writer alone fails and restarts without the Core"
 timeout = 120
 command = 'bash ../files/ci/gates/audit_order.sh'
 

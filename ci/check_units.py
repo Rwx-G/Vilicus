@@ -29,6 +29,7 @@ if sys.version_info < (3, 11):
     sys.exit(f"ci/check_units.py needs Python 3.11 or later (tomllib); this is {sys.version.split()[0]}")
 
 import argparse
+import math
 import re
 import subprocess
 import tomllib
@@ -48,7 +49,7 @@ Lines = dict[tuple[str, str], list[str]]
 
 SECTION = re.compile(r"\[([A-Z][A-Za-z]*)\]")
 DIRECTIVE = re.compile(r"([A-Z][A-Za-z]*)=(.*)")
-UNIT_FILE = re.compile(r"vilicus-[a-z-]+@?\.(service|socket)")
+UNIT_FILE = re.compile(r"vilicus-[a-z-]+@?\.(service|socket)|vilicus\.target")
 # Any text: it grants nothing. crates/vilicus/tests/units.rs checks what it says of a role not built.
 FREE_KEYS = {("Unit", "Description")}
 UNIT_KEYS = frozenset({"lines", "profile", "replaces"})
@@ -304,8 +305,12 @@ UNORDERED = frozenset({"IPAddressDeny", "RestrictAddressFamilies"})
 
 
 def seconds(text: str) -> float:
+    if text == "infinity":
+        return math.inf
     if text.isdigit():
         return int(text)
+    if not re.fullmatch(r"([0-9.]+(us|ms|s|min|h) ?)+", text):
+        return math.nan
     return sum(float(number) * SECONDS[unit] for number, unit in re.findall(r"([0-9.]+)(us|ms|s|min|h)\b", text))
 
 

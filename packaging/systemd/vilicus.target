@@ -1,0 +1,8 @@
+# All of Vilicus. Stop, start and restart this unit, not its members by name: systemd then does it in one job,
+# in which the Core ends before the audit writer that records its last actions (AD-17). A member that fails, or
+# is restarted alone, leaves the others running.
+[Unit]
+Description=Vilicus
+
+[Install]
+WantedBy=multi-user.target

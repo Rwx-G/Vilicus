@@ -13,8 +13,8 @@
 #   replaces  the keys of the profile whose lines the unit does not take, each with the reason; its own
 #             lines say what stands in their place, if anything does
 #
-# Rules that no declaration here may break are in ci/check_units.py: those of the criteria of Story 5.4, and
-# what the architecture document lists for every sandboxed service.
+# ci/check_units.py also has rules no declaration here may break, and says there which keys they leave to the
+# review of a change.
 
 [profile.service]
 lines = '''
@@ -70,12 +70,20 @@ MemoryMax=64M
 TasksMax=16
 '''
 
+[unit."vilicus.target"]
+lines = '''
+[Install]
+WantedBy=multi-user.target
+'''
+
 [unit."vilicus-core.service"]
 profile = "service"
 lines = '''
 [Unit]
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
 After=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
+PartOf=vilicus.target
+StartLimitIntervalSec=0
 [Service]
 Type=notify
 User=vilicus-core
@@ -85,6 +93,8 @@ ImportCredential=vilicus.instance-key:instance-key
 WatchdogSec=30
 Restart=on-failure
 RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
 TimeoutStopSec=30
 RuntimeDirectory=vilicus/core
 RuntimeDirectoryMode=0700
@@ -98,7 +108,7 @@ MemoryMax=1536M
 LimitMEMLOCK=1040M
 TasksMax=512
 [Install]
-WantedBy=multi-user.target
+WantedBy=vilicus.target
 '''
 
 [unit."vilicus-gateway.service"]
@@ -106,6 +116,8 @@ profile = "service"
 lines = '''
 [Unit]
 After=vilicus-core.service
+PartOf=vilicus.target
+StartLimitIntervalSec=0
 [Service]
 Type=exec
 User=vilicus-gateway
@@ -113,25 +125,32 @@ Group=vilicus-gateway
 ExecStart=/usr/bin/vilicus gateway
 Restart=on-failure
 RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
 PrivateUsers=yes
 ExecPaths=/usr/bin/vilicus /usr/lib
 MemoryMax=256M
 TasksMax=64
 [Install]
-WantedBy=multi-user.target
+WantedBy=vilicus.target
 '''
 
 [unit."vilicus-gateway.socket"]
 lines = '''
+[Unit]
+PartOf=vilicus.target
 [Socket]
 ListenStream=127.0.0.1:443
 [Install]
-WantedBy=sockets.target
+WantedBy=vilicus.target
 '''
 
 [unit."vilicus-audit.service"]
 profile = "service"
 lines = '''
+[Unit]
+PartOf=vilicus.target
+StartLimitIntervalSec=0
 [Service]
 Type=exec
 User=vilicus-audit
@@ -139,17 +158,22 @@ Group=vilicus-audit
 ExecStart=/usr/bin/vilicus audit
 Restart=on-failure
 RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
 ReadWritePaths=/var/lib/vilicus/audit
 ExecPaths=/usr/bin/vilicus /usr/lib
 MemoryMax=128M
 TasksMax=32
 [Install]
-WantedBy=multi-user.target
+WantedBy=vilicus.target
 '''
 
 [unit."vilicus-egress.service"]
 profile = "service"
 lines = '''
+[Unit]
+PartOf=vilicus.target
+StartLimitIntervalSec=0
 [Service]
 Type=exec
 User=vilicus-egress
@@ -157,13 +181,15 @@ Group=vilicus-egress
 ExecStart=/usr/bin/vilicus egress
 Restart=on-failure
 RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
 PrivateNetwork=no
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ExecPaths=/usr/bin/vilicus /usr/lib
 MemoryMax=256M
 TasksMax=128
 [Install]
-WantedBy=multi-user.target
+WantedBy=vilicus.target
 '''
 
 [unit."vilicus-egress.service".replaces]
@@ -198,6 +224,8 @@ LoadCredential=secret:vilicus-plugin.%i
 
 [unit."vilicus-units.socket"]
 lines = '''
+[Unit]
+PartOf=vilicus.target
 [Socket]
 ListenStream=/run/vilicus/units/units.sock
 DirectoryMode=0755
@@ -212,7 +240,7 @@ PollLimitBurst=20
 TriggerLimitIntervalSec=2s
 TriggerLimitBurst=200
 [Install]
-WantedBy=sockets.target
+WantedBy=vilicus.target
 '''
 
 [unit."vilicus-units@.service"]

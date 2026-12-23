@@ -8,7 +8,7 @@ echo "$verified"
 is "systemd finds nothing else to say of the unit files" \
   "$(echo "$verified" | grep -E 'vilicus' | grep -vc 'Command /usr/lib/vilicus/plugins/.* is not executable' || true)" 0
 static="core gateway audit egress"
-for name in $static; do sudo systemctl start vilicus-$name; done
+sudo systemctl start vilicus.target
 # systemd shows the watchdog of a unit that runs only.
 python3 "$files/ci/check_units.py" --loaded --security || failed "the profile"
 users=
@@ -23,7 +23,7 @@ is "each under a user of its own" "$(echo $users | tr ' ' '\n' | sort -u | wc -l
 for name in gateway audit egress; do
   wait_for "$name says it is not built" said vilicus-$name "is not built in this version"
 done
-is "the helper's socket came with the Core" "$(systemctl is-active vilicus-units.socket)" active
+is "the helper's socket runs" "$(systemctl is-active vilicus-units.socket)" active
 is "root's directory, the Core's socket" "$(sudo stat -c '%a %U' /run/vilicus/units /run/vilicus/units/units.sock | xargs)" \
   "755 root 600 vilicus-core"
 
@@ -40,4 +40,10 @@ for template in ai plugin; do
   sudo systemctl start "$unit" 2>/dev/null || true
   sleep 1
   is "$unit has nothing to run" "$(systemctl is-active "$unit" || true)" inactive
+done
+
+sudo systemctl start vilicus-gateway
+sudo systemctl stop vilicus.target
+for name in $static units.socket; do
+  is "vilicus-$name stopped with the target" "$(systemctl is-active vilicus-$name || true)" inactive
 done

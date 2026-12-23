@@ -6,6 +6,9 @@ Description=Vilicus Core
 # its emergency entries, or starts on a clock that may be wrong, and says so.
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
 After=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
+# Stopped and restarted with the audit writer in one job, which keeps the order above.
+PartOf=vilicus.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
@@ -16,8 +19,12 @@ ExecStart=/usr/bin/vilicus core
 # starts and says that core.db stays closed.
 ImportCredential=vilicus.instance-key:instance-key
 WatchdogSec=30
+# It is started again for as long as it fails, each time later, up to half a minute: a full disk or a
+# directory not mounted yet must not leave it down once they are gone. The journal has every failure.
 Restart=on-failure
 RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
 # Above the 16 seconds an orderly end takes at most.
 TimeoutStopSec=30
 
@@ -81,4 +88,4 @@ TasksMax=512
 LimitCORE=0
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=vilicus.target

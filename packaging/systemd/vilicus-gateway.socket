@@ -2,9 +2,10 @@
 # there is a Gateway a client would connect and wait for ever.
 [Unit]
 Description=Vilicus Gateway socket (the Gateway is not built in this version)
+PartOf=vilicus.target
 
 [Socket]
 ListenStream=127.0.0.1:443
 
 [Install]
-WantedBy=sockets.target
+WantedBy=vilicus.target

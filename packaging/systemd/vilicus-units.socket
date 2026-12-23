@@ -1,6 +1,7 @@
 # The socket the Core asks the units helper on (D166).
 [Unit]
 Description=Vilicus units helper socket
+PartOf=vilicus.target
 
 [Socket]
 ListenStream=/run/vilicus/units/units.sock
@@ -24,4 +25,4 @@ TriggerLimitIntervalSec=2s
 TriggerLimitBurst=200
 
 [Install]
-WantedBy=sockets.target
+WantedBy=vilicus.target

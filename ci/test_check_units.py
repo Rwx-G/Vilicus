@@ -7,6 +7,7 @@ Run from the repository root: python3 -m unittest discover -s ci
 from __future__ import annotations
 
 import copy
+import math
 import re
 import shutil
 import subprocess
@@ -82,7 +83,7 @@ class FilesTest(unittest.TestCase):
 
     def test_an_added_line_is_found(self) -> None:
         for name in DECLARED:
-            section = "Service" if name in SERVICES else "Socket"
+            section = "Service" if name in SERVICES else "Socket" if name.endswith(".socket") else "Install"
             for line in ("AmbientCapabilities=CAP_NET_ADMIN", "ExecStartPre=+/bin/true", "IPAddressAllow=localhost", "UnknownKey=1"):
                 with self.subTest(unit=name, line=line):
                     self.change(name, f"[{section}]\n", f"[{section}]\n{line}\n")
@@ -324,7 +325,7 @@ class SystemdTest(unittest.TestCase):
         self.assertTrue(cu.loaded_violations(name, DECLARED[name], show))
 
     def test_times_are_read_as_systemd_prints_them(self) -> None:
-        for text, value in (("1min 30s", 90), ("5s", 5), ("100ms", 0.1), ("0", 0), ("infinity", 0)):
+        for text, value in (("1min 30s", 90), ("5s", 5), ("100ms", 0.1), ("0", 0), ("infinity", math.inf)):
             self.assertAlmostEqual(cu.seconds(text), value)
 
 

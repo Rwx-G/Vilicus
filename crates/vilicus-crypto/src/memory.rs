@@ -127,6 +127,22 @@ const CLASSES: [(usize, usize); 2] = [
     (TEXT_SLOT_LEN, PLANNED_TEXT_SLOTS),
 ];
 
+/// Bytes the pool locks, before they are rounded up to whole pages: what the Core's `LimitMEMLOCK=`
+/// covers beside the Argon2id budget.
+pub const KEY_POOL_LEN: usize = {
+    let (mut len, mut class) = (0, 0);
+    while class < CLASSES.len() {
+        len = pool_len_with(len, CLASSES[class]);
+        class += 1;
+    }
+    len
+};
+
+/// The length of a pool of `len` bytes once a class of slots, each of a length and in a number, is added.
+const fn pool_len_with(len: usize, (slot_len, slots): (usize, usize)) -> usize {
+    (len + slot_len * slots).next_multiple_of(16)
+}
+
 /// Bytes of stack the guard of a key operation overwrites below the guarded call once it returns.
 pub const STACK_SCRUB_LEN: usize = 64 * 1024;
 
@@ -586,7 +602,7 @@ impl Pool {
                 slot_len,
                 in_use: Mutex::new(vec![false; slots]),
             };
-            offset = (offset + slot_len * slots).next_multiple_of(16);
+            offset = pool_len_with(offset, (slot_len, slots));
             class
         });
         let mapping =

@@ -64,6 +64,13 @@ fn fill_class<const N: usize>(pool: &'static Pool, class: usize, planned: usize)
     assert!(again.bytes().iter().all(|byte| *byte == 0));
 }
 
+/// The length the Core's unit is sized from is the one that is locked.
+#[test]
+fn the_pool_locks_its_stated_length_in_whole_pages() {
+    let page = page_size().expect("known");
+    assert_eq!(private_pool().len, KEY_POOL_LEN.next_multiple_of(page));
+}
+
 #[test]
 fn the_pool_holds_the_planned_slots_and_refuses_one_more() {
     let pool = private_pool();

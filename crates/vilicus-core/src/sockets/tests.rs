@@ -719,8 +719,15 @@ fn a_helper_that_comes_back_is_asked_again() {
     assert!(core.connect().is_closed(), "nobody listens");
     core.refused(&core.unit, Refusal::CgroupUnknown);
     assert!(!helper.was_asked());
+    let said = |what: &str| {
+        let line = format!("the units helper is {what}: {}", stale.display());
+        let lines = crate::log::captured::lines();
+        lines.iter().filter(|said| said.contains(&line)).count()
+    };
+    assert_eq!((said("away"), said("back")), (1, 0));
     fs::rename(&away, &stale).expect("moved back");
     core.greeted();
+    assert_eq!((said("away"), said("back")), (1, 1));
 }
 
 /// What another user could have put there is not asked: each of these would let this process in.

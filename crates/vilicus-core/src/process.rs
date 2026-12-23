@@ -26,7 +26,8 @@
 //! of the instance key ([`crate::core_db`]), without which the Core goes on, a look at `wrappers.db`,
 //! the sockets, and the main loop, which reports readiness: what systemd starts after the Core finds
 //! them there. A Core that cannot make them does not start, except where its runtime directory does not
-//! exist, as outside systemd: it then says so and serves nobody. A second Core does not start either,
+//! exist outside its unit, as in a test: it then says so and serves nobody. Under [`UNIT`] a missing
+//! directory ends the start. A second Core does not start either,
 //! and opens no file of the first: the runtime directory is locked, and so is the data directory, which
 //! is all there is where the first does not exist. A start that fails once there are threads ends as an
 //! orderly stop does.
@@ -106,6 +107,21 @@ pub const TICK: Duration = Duration::from_secs(1);
 
 /// The `WatchdogSec=` of the Core's unit (Story 5.4). `[ASSUMPTION]`.
 pub const WATCHDOG: Duration = Duration::from_secs(30);
+
+/// The Core's unit, which `packaging/systemd/` ships. The checks of that file against what this module
+/// states are its tests.
+pub const UNIT: &str = "vilicus-core.service";
+
+/// What `MemoryMax=` of the Core's unit gives the Core beside the memory of its Argon2id derivations
+/// ([`vilicus_types::ARGON2ID_MEMORY_BUDGET_KIB`]): the page caches of the files it has open first, 2 MiB
+/// for each of the 128 the key pool is planned for, then its threads and their buffers. `[ASSUMPTION]`.
+pub const MEMORY_BASELINE: u64 = 512 * 1024 * 1024;
+
+/// What `LimitMEMLOCK=` of the Core's unit gives beside the same memory, for the key pool
+/// ([`vilicus_crypto::KEY_POOL_LEN`]), which takes a small part of it. `[ASSUMPTION]`.
+pub const LOCKED_BASELINE: u64 = 16 * 1024 * 1024;
+
+const _: () = assert!(vilicus_crypto::KEY_POOL_LEN as u64 * 4 <= LOCKED_BASELINE);
 
 /// Keep-alives that fit in `WatchdogSec=` at least, whatever its value.
 const TICKS_PER_WATCHDOG: u32 = 10;
@@ -299,12 +315,15 @@ fn serve(
         Execution::start_on_host(handlers, states).map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
     let started = |runtime: &Runtime| {
-        let directory = Path::new(RUNTIME_DIRECTORY);
+        let directory = RuntimeDirectory {
+            path: Path::new(RUNTIME_DIRECTORY),
+            is_needed: is_under_its_unit(),
+        };
         let prepared = prepare(
             runtime,
             &execution,
             &paths,
-            directory,
+            &directory,
             &sockets_stop,
             listen,
         );
@@ -349,13 +368,33 @@ fn until_ended<T>(
     done.map(drop)
 }
 
+/// Where the sockets are made.
+struct RuntimeDirectory<'a> {
+    path: &'a Path,
+    /// Whether the Core starts without it.
+    is_needed: bool,
+}
+
+/// Whether this process is one of [`UNIT`], as the kernel lists its cgroup. When it cannot be told, it is.
+fn is_under_its_unit() -> bool {
+    std::fs::read_to_string("/proc/self/cgroup").map_or(true, |cgroups| names_the_unit(&cgroups))
+}
+
+/// Whether the last part of a path in `cgroups` is [`UNIT`]. Anybody can give a cgroup that name, and
+/// gains a refused start.
+fn names_the_unit(cgroups: &str) -> bool {
+    cgroups
+        .lines()
+        .any(|line| line.rsplit('/').next() == Some(UNIT))
+}
+
 /// Everything between the first threads and the main loop. Both locks come before the first look at a
 /// file: that on `directory`, and the one on the data directory, which `core.db` is opened behind.
 fn prepare(
     runtime: &Runtime,
     execution: &Execution,
     paths: &CorePaths,
-    directory: &Path,
+    directory: &RuntimeDirectory<'_>,
     stop: &Stop,
     listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
 ) -> Result<Option<Sockets>, StartError> {
@@ -410,17 +449,17 @@ fn at_sigterm(sockets: Stop, main_loop: mpsc::Sender<()>) -> impl FnOnce() + Sen
     }
 }
 
-/// Takes `directory` for the sockets. Without it there is none, which is said: only systemd makes it, for
-/// the Core's unit.
+/// Takes `directory` for the sockets. Only systemd makes it, for the Core's unit. Without it there is no
+/// socket: where it is needed that is an error, and it is said otherwise.
 fn open_directory(
     runtime: &Handle,
-    directory: &Path,
+    directory: &RuntimeDirectory<'_>,
     stop: Stop,
     alerts: &Arc<Alerts>,
 ) -> Result<Option<Sockets>, SocketError> {
     let alerts = Arc::clone(alerts);
-    match Sockets::open(runtime.clone(), directory, stop, Limits::CORE, alerts) {
-        Err(missing @ SocketError::NoDirectory(_)) => {
+    match Sockets::open(runtime.clone(), directory.path, stop, Limits::CORE, alerts) {
+        Err(missing @ SocketError::NoDirectory(_)) if !directory.is_needed => {
             log::line(format_args!("no socket is open: {missing}"));
             Ok(None)
         }
@@ -543,3 +582,5 @@ fn main_loop(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unit_file;

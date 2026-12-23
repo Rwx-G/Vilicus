@@ -32,6 +32,14 @@ fn started() -> (Runtime, Execution) {
 
 // The sockets at the start (Story 5.3)
 
+/// A directory the Core does without, as outside its unit.
+fn optional(path: &Path) -> RuntimeDirectory<'_> {
+    RuntimeDirectory {
+        path,
+        is_needed: false,
+    }
+}
+
 /// They are there when the function returns, which is before readiness: the administration socket, then
 /// what the caller adds.
 #[test]
@@ -44,7 +52,7 @@ fn the_sockets_are_made_before_the_loop() {
     };
     let sockets = open_directory(
         runtime.handle(),
-        &directory,
+        &optional(&directory),
         Stop::default(),
         &Arc::default(),
     );
@@ -66,19 +74,55 @@ fn sigterm_stops_the_sockets_and_the_loop() {
     assert!(stop.has_begun());
 }
 
-/// Without its directory the Core opens no socket and goes on; with one it cannot trust, it does not
-/// start.
+/// Without its directory the Core opens no socket: outside its unit it goes on, under it it does not
+/// start. With one it cannot trust, it never starts.
 #[test]
-fn a_core_without_its_directory_goes_on_and_one_with_another_s_does_not() {
+fn a_core_without_its_directory_goes_on_outside_its_unit_only() {
     let (runtime, directory) = (runtime(), scratch());
-    let open =
-        |path: &Path| open_directory(runtime.handle(), path, Stop::default(), &Arc::default());
-    assert!(open(&directory.join("absent")).expect("goes on").is_none());
-    std::fs::write(directory.join("admin"), "planted").expect("written");
+    let open = |path: &Path, is_needed| {
+        let directory = RuntimeDirectory { path, is_needed };
+        open_directory(
+            runtime.handle(),
+            &directory,
+            Stop::default(),
+            &Arc::default(),
+        )
+    };
+    let absent = directory.join("absent");
+    assert!(open(&absent, false).expect("goes on").is_none());
     assert!(matches!(
-        open(&directory),
-        Err(SocketError::UnsafeDirectory(_))
+        open(&absent, true),
+        Err(SocketError::NoDirectory(path)) if path == absent
     ));
+    std::fs::write(directory.join("admin"), "planted").expect("written");
+    for is_needed in [false, true] {
+        assert!(matches!(
+            open(&directory, is_needed),
+            Err(SocketError::UnsafeDirectory(_))
+        ));
+    }
+}
+
+#[test]
+fn the_unit_is_known_by_the_last_part_of_the_cgroup() {
+    for cgroups in [
+        "0::/system.slice/vilicus-core.service\n",
+        "0::/vilicus-core.service",
+        "4:memory:/x\n1:name=systemd:/system.slice/vilicus-core.service\n0::/\n",
+    ] {
+        assert!(names_the_unit(cgroups), "{cgroups}");
+    }
+    for cgroups in [
+        "",
+        "0::/\n",
+        "0::/system.slice/run-u1.service\n",
+        "0::/system.slice/vilicus-core.service/child\n",
+        "0::/system.slice/not-vilicus-core.service\n",
+        "0::/user.slice/session-1.scope\n",
+    ] {
+        assert!(!names_the_unit(cgroups), "{cgroups}");
+    }
+    assert!(!is_under_its_unit(), "a test is not run by the unit");
 }
 
 // Two Cores, and a start that fails (Story 5.3, second review, M1)
@@ -109,7 +153,8 @@ fn a_second_core_opens_no_file_of_the_first() {
     let (first_runtime, first) = started();
     let prepare = |runtime: &Runtime, execution: &Execution, directory: &Path| {
         let stop = Stop::default();
-        prepare(runtime, execution, &paths, directory, &stop, |_| Ok(()))
+        let directory = optional(directory);
+        prepare(runtime, execution, &paths, &directory, &stop, |_| Ok(()))
     };
     let _first = prepare(&first_runtime, &first, &directory).expect("started");
     assert!(first.core_db().is_some());
@@ -143,6 +188,7 @@ fn the_data_directory_is_free_once_its_core_ended() {
         let (runtime, execution) = started();
         let started = |runtime: &Runtime| {
             let stop = Stop::default();
+            let directory = optional(&directory);
             prepare(runtime, &execution, &paths, &directory, &stop, |_| Ok(()))
         };
         until_ended(runtime, &execution, started).expect("started");
@@ -159,6 +205,7 @@ fn a_start_that_fails_beside_an_open_core_db_waits_for_its_end() {
     let (runtime, execution) = started();
     let refused = until_ended(runtime, &execution, |runtime| {
         let stop = Stop::default();
+        let directory = optional(&directory);
         prepare(runtime, &execution, &paths, &directory, &stop, |_| Ok(()))
     });
     let refused = refused.expect_err("refused");

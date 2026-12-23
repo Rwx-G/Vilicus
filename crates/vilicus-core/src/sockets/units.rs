@@ -9,7 +9,8 @@
 //! ```
 //!
 //! or `inactive`, `refused` and `failed`. Whatever is wrong is an error, on which the Core lets nobody
-//! in; it never makes a path up.
+//! in; it never makes a path up. That the helper cannot be reached is said once in the log, and that it is
+//! back: it is away while the package is upgraded, and for longer when its socket unit failed.
 //!
 //! An answer decides who is a peer, so who gives it is checked first: the directory of the socket is
 //! root's and nobody else may write in it, what is there is a socket and no link, and the process that
@@ -19,15 +20,17 @@ use std::fs::{self, Metadata};
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::net::UnixStream;
 
 use super::directory::WRITABLE_BY_OTHERS;
 use super::identity::{ControlGroup, PeerUnit, UnitCgroups};
 use super::thread::is_passing;
+use crate::log;
 
 /// The socket of the helper, in a directory systemd makes for its unit.
-const SOCKET: &str = "/run/vilicus/units/units.sock";
+pub(crate) const SOCKET: &str = "/run/vilicus/units/units.sock";
 
 const ROOT: u32 = 0;
 
@@ -39,6 +42,7 @@ const MAX_ANSWER_LEN: usize = 4096 + 64;
 pub struct UnitsHelper {
     socket: PathBuf,
     owner: u32,
+    is_away: AtomicBool,
 }
 
 impl UnitsHelper {
@@ -47,23 +51,50 @@ impl UnitsHelper {
         Self {
             socket: SOCKET.into(),
             owner: ROOT,
+            is_away: AtomicBool::new(false),
         }
     }
 
     /// One at `socket`, run by `owner`.
     #[cfg(test)]
     pub(super) fn at(socket: PathBuf, owner: u32) -> Self {
-        Self { socket, owner }
+        Self {
+            socket,
+            owner,
+            is_away: AtomicBool::new(false),
+        }
     }
 
     async fn ask(&self, unit: &PeerUnit) -> io::Result<String> {
+        let reached = self.reach().await;
+        self.tell(reached.as_ref().err());
+        let stream = reached?;
+        write(&stream, format!("cgroup {unit}\n").as_bytes()).await?;
+        parse(&read(&stream).await?)
+    }
+
+    /// A connection to the helper, once it is sure who listens.
+    async fn reach(&self) -> io::Result<UnixStream> {
         self.check_path()?;
         let stream = UnixStream::connect(&self.socket).await?;
         if stream.peer_cred()?.uid() != self.owner {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        write(&stream, format!("cgroup {unit}\n").as_bytes()).await?;
-        parse(&read(&stream).await?)
+        Ok(stream)
+    }
+
+    /// Says in the log when the helper goes away or is back.
+    fn tell(&self, error: Option<&io::Error>) {
+        let was_away = self.is_away.swap(error.is_some(), Ordering::Relaxed);
+        let socket = self.socket.display();
+        match error {
+            Some(error) if !was_away => log::line(format_args!(
+                "the units helper is away: {socket}: {error}. No unit whose cgroup is not known yet is \
+                 served until it is back (vilicus-units.socket)"
+            )),
+            None if was_away => log::line(format_args!("the units helper is back: {socket}")),
+            _ => {}
+        }
     }
 
     /// Reads the memory of `/run`, never a disk.

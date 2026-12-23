@@ -22,7 +22,7 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
-    CryptoError, InstanceKey, Kdf, KekDerivation, Label, PartitionRoot, PublicKeyWrapper,
+    AuditKey, CryptoError, InstanceKey, Kdf, KekDerivation, Label, PartitionRoot, PublicKeyWrapper,
     RecoverySecret, SecretText, SymmetricKey, WrapParams, Wrapper, label, testing,
 };
 use vilicus_types::{Id, ModuleName, UtcMillis};
@@ -142,6 +142,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "instance-key" => instance_key(material, core),
         "new-credential" => new_credential(&file, core),
         "core-rows-mac" => core_rows_mac(material, core),
+        "audit-chain" => audit_chain(material, core),
         "set-mac" => set_mac(&file, core),
         "hpke-wrap" => hpke_wrap(&file, material, core),
         "hpke-open" => hpke_open(&file, material, core),
@@ -534,6 +535,38 @@ fn core_rows_mac(material_path: &Path, core: bool) -> Result<()> {
         std::hint::black_box(&tag);
         pause("LIVE");
         drop((instance, prk, rows_key, mac_key, tag));
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
+/// Story 6.1: the audit key read from its credential, here the file of [`core_rows_mac`], derives the key of
+/// the audit log's chain, which hashes an entry and verifies it. The default shape is as there.
+fn audit_chain(material_path: &Path, core: bool) -> Result<()> {
+    let credential = material::credential_path(material_path);
+    let [previous, entry] = SET_RECORDS;
+    if core {
+        let audit = AuditKey::from_credential(&credential)?;
+        let chain_key = measured("chain-key", || audit.chain_key())?;
+        let hash = measured("chain-link", || chain_key.link(1, previous, entry))?;
+        measured("chain-verify", || {
+            chain_key.verify(&hash, 1, previous, entry)
+        })?;
+        pause("LIVE");
+        drop((audit, chain_key));
+    } else {
+        let read = std::fs::read(&credential)?;
+        let mut audit = vec![0_u8; 64];
+        audit[32..].copy_from_slice(&read);
+        drop(read);
+        say(&format!("PLANTED audit {:x}", audit[32..].as_ptr().addr()));
+        let info = material::hkdf_info("vilicus/v1/audit/chain-mac", &[]);
+        let (prk, chain_key) = asis_derive(&audit[32..], &info)?;
+        let mac_key = hmac::Key::new(hmac::HMAC_SHA256, &chain_key);
+        let tag = hmac::sign(&mac_key, entry);
+        std::hint::black_box(&tag);
+        pause("LIVE");
+        drop((audit, prk, chain_key, mac_key, tag));
     }
     pause("DROPPED");
     Ok(())

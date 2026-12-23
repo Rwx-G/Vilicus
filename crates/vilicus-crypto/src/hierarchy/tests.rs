@@ -70,7 +70,7 @@ fn each_derivation_matches_a_known_answer() {
     };
     let audit = AuditKey { key: key_of(root) };
     let tasks = ModuleName::from_static("tasks");
-    let cases: [(&str, [u8; 32]); 7] = [
+    let cases: [(&str, [u8; 32]); 8] = [
         (
             "b421e6334792c6e038b770df07a85de3f5d84555ea420138d7b525cfdb85b9f8",
             bytes_of(&instance.home_partition_root().expect("home root")),
@@ -86,6 +86,10 @@ fn each_derivation_matches_a_known_answer() {
         (
             "a3a285aba2422c1fac9dede6dd1e169203868e5af031a3d72920a3e5d3d4cef4",
             bytes_of(&audit.database_key().expect("audit.db key")),
+        ),
+        (
+            "b74d8e88fbcef864dabfc85421d0d9b6966f40a1f36e8b4a9a2520fd34d54c58",
+            bytes_of(&audit.chain_key().expect("chain key")),
         ),
         (
             "f4326520699464ddeee274afefbd82d8bd878b0246e231b6dfb7658263d995f6",
@@ -219,6 +223,7 @@ fn every_label() -> Vec<(Label, Role)> {
     labels.push((MEMBER_DEK_WRAP, Role::MemberDek));
     labels.push((crate::wrapper_set::SET_MAC_DOMAIN, Role::WrapperSetKey));
     labels.push((crate::core_rows::ROWS_MAC_DOMAIN, Role::CoreRowsKey));
+    labels.push((crate::audit_chain::AUDIT_CHAIN_DOMAIN, Role::AuditChainKey));
     labels.push((
         crate::household_wrap::HOUSEHOLD_KEY_WRAP,
         Role::MemberPrivateKey,
@@ -558,6 +563,10 @@ fn produced_role(derivation: &Derivation) -> Role {
         Role::AuditKey if label == AUDIT_BACKUP_COMMITMENT_KEY.label.as_str() => {
             audit.backup_commitment_key().expect("commitment key");
             <BackupCommitmentKey as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::AuditKey if label == AUDIT_CHAIN_KEY.label.as_str() => {
+            audit.chain_key().expect("chain key");
+            <AuditChainKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::AuditKey => database_role(audit.database_key().expect("audit.db key")),
         Role::MemberDek if label == FILE_KEY_LABEL.as_str() => dek(root, member(), 1)

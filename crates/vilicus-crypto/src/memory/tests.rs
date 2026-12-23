@@ -18,9 +18,9 @@ use crate::memory::working_memory_wiped;
 use crate::test_support::{key_memory, written_secrets};
 use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{
-    Argon2idParams, BackupRun, BackupSecret, EnrollmentToken, FoundedHousehold, InstanceKey, Kdf,
-    KekDerivation, Label, MemberDek, MemberKeyPairs, MemberPrivateKey, SymmetricKey, WrapParams,
-    Wrapper, derive_backup_private_key,
+    Argon2idParams, AuditKey, BackupRun, BackupSecret, EnrollmentToken, FoundedHousehold,
+    InstanceKey, Kdf, KekDerivation, Label, MemberDek, MemberKeyPairs, MemberPrivateKey,
+    SymmetricKey, WrapParams, Wrapper, derive_backup_private_key,
 };
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
@@ -154,15 +154,22 @@ fn the_wipe_of_sigterm_leaves_a_kept_key_alone() {
     assert_eq!(kept.with_key(|_| ()), Err(KeyMemoryError::Wiped));
 }
 
-/// N1: the MAC key of the `core.db` rows is the one kept.
+/// N1, and Story 6.1: each process keeps one MAC key, the Core that of the `core.db` rows and the audit
+/// writer that of its chain.
 #[test]
-fn only_the_key_of_the_core_rows_is_kept() {
+fn only_the_key_of_the_core_rows_and_that_of_the_audit_chain_are_kept() {
     let instance = InstanceKey::from_key(SymmetricKey::generate().expect("key"), 1);
     let is_kept = |key: &SymmetricKey| key.slot().is_kept;
     let rows = instance.core_rows_key().expect("rows key");
     assert!(is_kept(rows.symmetric(token())));
     assert!(!is_kept(instance.symmetric(token())));
     let file = instance.core_metadata_key().expect("file key");
+    assert!(!is_kept(file.symmetric(token())));
+    let audit = AuditKey::from_key(SymmetricKey::generate().expect("key"));
+    let chain = audit.chain_key().expect("chain key");
+    assert!(is_kept(chain.symmetric(token())));
+    assert!(!is_kept(audit.symmetric(token())));
+    let file = audit.database_key().expect("file key");
     assert!(!is_kept(file.symmetric(token())));
 }
 
@@ -579,6 +586,15 @@ fn every_key_operation_is_within_the_scrub() {
     let seal_rows = canary::take_deepest();
     rows_key.verify(&rows_mac, &[b"row"]).expect("its own");
     let verify_rows = canary::take_deepest();
+    let audit_key = AuditKey::from_key(SymmetricKey::generate().expect("generate"));
+    canary::take_deepest();
+    let chain_key = audit_key.chain_key().expect("chain key");
+    let derive_chain_key = canary::take_deepest();
+    let hash = chain_key.link(1, b"before", b"entry").expect("link");
+    let link_entry = canary::take_deepest();
+    let verified = chain_key.verify(&hash, 1, b"before", b"entry");
+    let verify_entry = canary::take_deepest();
+    verified.expect("its own");
     let public_key = backup_key.planted_public_key();
     canary::take_deepest();
     let (sealed_key, mut sealer) = instance_key
@@ -625,6 +641,9 @@ fn every_key_operation_is_within_the_scrub() {
         ("core rows key", derive_rows_key),
         ("core rows seal", seal_rows),
         ("core rows verify", verify_rows),
+        ("audit chain key", derive_chain_key),
+        ("audit chain link", link_entry),
+        ("audit chain verify", verify_entry),
         ("backup key pair", backup_key_pair),
         ("backup seal of a key", backup_seal_key),
         ("backup seal of data", backup_seal_data),

@@ -361,6 +361,13 @@ const HK_INTERMEDIATES: [(&str, &str); 4] = [
     ("hk-prk-hmac-opad", HKDF_INTERMEDIATES[2].1),
     ("hk-extract-inner", HKDF_INTERMEDIATES[3].1),
 ];
+const AUDIT_INTERMEDIATES: [(&str, &str); 4] = [
+    ("audit-hkdf-prk", HKDF_INTERMEDIATES[0].1),
+    ("audit-prk-hmac-ipad", HKDF_INTERMEDIATES[1].1),
+    ("audit-prk-hmac-opad", HKDF_INTERMEDIATES[2].1),
+    ("audit-extract-inner", HKDF_INTERMEDIATES[3].1),
+];
+const NO_CONTROL_AUDIT_CHAIN: &[(&str, &str)] = &AUDIT_INTERMEDIATES;
 const NO_CONTROL_FILE_KEY: &[(&str, &str)] = &ROOT_INTERMEDIATES;
 const NO_CONTROL_INSTANCE_KEY: &[(&str, &str)] = &INSTANCE_INTERMEDIATES;
 const NO_CONTROL_SET_MAC: &[(&str, &str)] = &HK_INTERMEDIATES;
@@ -589,6 +596,25 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 varying: &[],
             }
         }
+        "audit-chain" => {
+            let chain_key = m.chain_key(path)?;
+            let (ipad, opad) = material::hmac_states(&chain_key);
+            PathPatterns {
+                held: vec!["audit", "chain-key"],
+                all: [
+                    vec![
+                        secret_pattern(m, "audit", INSTANCE),
+                        pattern("chain-key", chain_key),
+                        pattern("chain-key-hmac-ipad", ipad),
+                        pattern("chain-key-hmac-opad", opad),
+                    ],
+                    material::hkdf_intermediates("audit", &m.get(INSTANCE)),
+                ]
+                .concat(),
+                no_control: NO_CONTROL_AUDIT_CHAIN,
+                varying: &[],
+            }
+        }
         "set-mac" => {
             let set_key = m.set_key(path)?;
             let (ipad, opad) = material::hmac_states(&set_key);
@@ -762,6 +788,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "instance-key",
         "new-credential",
         "core-rows-mac",
+        "audit-chain",
         "set-mac",
         "hpke-wrap",
         "hpke-open",

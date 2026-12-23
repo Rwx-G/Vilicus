@@ -1,7 +1,7 @@
 //! Key types, key wrappers and key derivation of Vilicus, and the Core's hashing.
 //!
-//! A dependency of `vilicus-core` only, so no module, adapter or test crate can name a key type
-//! (`doc/architecture-spine.md`, AD-3 and AD-4). Unsafe code is allowed here for memory locking,
+//! A dependency of `vilicus-core` and, for the audit key it alone reads, of `vilicus-audit` (D171), so no
+//! module, adapter or test crate can name a key type (`doc/architecture-spine.md`, AD-3 and AD-4). Unsafe code is allowed here for memory locking,
 //! per block and with a `// SAFETY:` comment, in one module (D140). Linux only: the key memory
 //! rests on Linux system calls.
 //!
@@ -18,7 +18,8 @@
 //!   hierarchy ([`PartitionRoot::file_key`] and the other role methods).
 //! - **Message authentication**: HMAC-SHA-256 from aws-lc-rs, for the MAC of the `wrappers.db`
 //!   record set ([`WrapperSetKey`]) and the tags that authenticate a member's public keys and the
-//!   household key they receive ([`HouseholdKey::admit`]), compared in constant time.
+//!   household key they receive ([`HouseholdKey::admit`]), compared in constant time, and for the
+//!   hash chain of the audit log ([`AuditChainKey`]).
 //! - **Hashing**: SHA-256 from aws-lc-rs ([`sha256`]).
 //! - **Passphrase stretching**: Argon2id from the `argon2` crate, with the `blake2` crate it
 //!   depends on, under the exception to D28 that D129 records, with its `zeroize` feature alone
@@ -120,6 +121,7 @@
 //! | `core.db` key | [`DatabaseKey`] | the instance key, `vilicus/v1/core/db` |
 //! | `core.db` rows MAC key | [`CoreRowsKey`] | the instance key, `vilicus/v1/core/rows-mac` |
 //! | `audit.db` key | [`DatabaseKey`] | the audit key, `vilicus/v1/audit/db` |
+//! | audit chain key | [`AuditChainKey`] | the audit key, `vilicus/v1/audit/chain-mac` |
 //! | module file key | [`FileKey`] | its partition's root ([`PartitionRoot`]), `vilicus/v1/db/` |
 //! | backup private key | [`BackupPrivateKey`] | the backup secret, through Argon2id and HPKE's `DeriveKeyPair`, for a restore only |
 //! | backup commitment key | private to the crate | the instance key or the audit key, `vilicus/v1/backup/commitment-key` |
@@ -190,6 +192,7 @@
 compile_error!("vilicus-crypto locks its key memory with Linux system calls; build it on Linux");
 
 mod argon2id;
+mod audit_chain;
 mod aws_lc;
 mod backup_key;
 mod backup_seal;
@@ -213,6 +216,7 @@ pub use argon2id::{
     Admission, CheckedCost, DerivationPermit, admit_derivation, derive_new_recovery_kek,
     derive_passphrase_kek, derive_recovery_kek, passphrase_salt,
 };
+pub use audit_chain::{AUDIT_HASH_LEN, AuditChainKey};
 pub use backup_key::{
     BACKUP_PUBLIC_KEY_LEN, BACKUP_PUBLIC_KEY_VERSION, BackupCost, BackupPrivateKey,
     BackupPublicKey, derive_backup_private_key, derive_new_backup_public_key,

@@ -48,6 +48,12 @@ hpke.workspace = true
 # tree. No code of this crate uses it (`the_feature_only_crates_are_never_named` holds it to that).
 aes-gcm.workspace = true
 
+# The prompt of the host's CLI on a pseudo-terminal (Story 5.6): a process with one thread, which the
+# standard harness does not give.
+[[test]]
+name = "prompt"
+harness = false
+
 # The key memory regression harness of Story 4.2 (AC2, AC9, AC10), run by ci/key_memory.py in
 # containers given the capabilities and limits each check needs; never a test of `cargo test`,
 # which runs without them.

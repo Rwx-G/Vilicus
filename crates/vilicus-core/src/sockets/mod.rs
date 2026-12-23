@@ -14,7 +14,8 @@
 //! 4. **Served**: frames within the bounds of the socket's kind, requests answered by the socket's
 //!    [`Service`].
 //!
-//! A peer connection also ends when the process verified exits, whoever still holds the socket. What was
+//! A peer connection also ends when the process verified exits, whoever still holds the socket. No
+//! process is watched on the administration socket, so a silent client there is closed in time. What was
 //! granted over a connection ends with it ([`Connection::bind`]).
 //!
 //! Every refusal is counted and logged, by a closed name and the numbers the kernel gives of the
@@ -77,6 +78,9 @@ pub struct Limits {
     pub cgroup: Duration,
     /// Wait for a whole `Hello`, from the moment the client is verified.
     pub hello: Duration,
+    /// Wait for the next frame of a client whose process is not watched: that of the administration
+    /// socket. A client that has nothing to ask keeps its connection with `Ping`.
+    pub idle: Duration,
     /// Wait for the rest of a frame, once it started.
     pub frame: Duration,
     /// Wait for the peer to read an answer.
@@ -93,6 +97,7 @@ impl Limits {
         requests: 8,
         cgroup: Duration::from_secs(5),
         hello: Duration::from_secs(5),
+        idle: Duration::from_secs(60),
         frame: Duration::from_secs(10),
         reply: Duration::from_secs(10),
         answer: Duration::from_secs(30),
@@ -101,6 +106,9 @@ impl Limits {
 
 const _: () =
     assert!(Limits::CORE.answer.as_secs() > 2 * vilicus_types::HANDLER_TIME_BUDGET.as_secs());
+
+// A client that waits for the answer to its last request is not idle yet.
+const _: () = assert!(Limits::CORE.idle.as_secs() > Limits::CORE.answer.as_secs());
 
 /// Who a socket lets in.
 enum Entry {

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
@@ -179,6 +180,7 @@ pub(super) async fn serve<S: Service>(
         connection,
         stop,
         limits,
+        idle: process.is_none().then_some(limits.idle),
     };
     // What the connection granted ends first, then the conversation, which owns the stream: declared after
     // it, this is dropped before it, also when the runtime drops this task.
@@ -195,6 +197,8 @@ struct Conversation<S> {
     connection: Arc<Connection>,
     stop: Stop,
     limits: Limits,
+    /// How long a client may stay silent between two frames, where nothing else ends it.
+    idle: Option<Duration>,
 }
 
 /// A message to send, with the place of its request among those in progress.
@@ -321,9 +325,15 @@ impl<S: Service> Conversation<S> {
     }
 
     /// Reads the next frame; `None` when the peer left between two. It waits for a first byte as long as
-    /// the peer lives, and for the rest within a bound.
+    /// the peer's process lives or, where no process is watched, within a bound, and for the rest
+    /// within another.
     async fn frame(&self) -> Result<Option<Vec<u8>>, Refusal> {
-        let Some(mut frame) = self.read_some(IncomingFrame::new(S::KIND)).await? else {
+        let begins = self.read_some(IncomingFrame::new(S::KIND));
+        let begun = match self.idle {
+            Some(idle) => timeout(idle, begins).await.map_err(|_| Refusal::Idle)?,
+            None => begins.await,
+        };
+        let Some(mut frame) = begun? else {
             return Ok(None);
         };
         let rest = async {

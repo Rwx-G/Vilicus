@@ -75,6 +75,8 @@ refusals! {
     UnexpectedMessage => "unexpected-message",
     /// A request carries the id of another still in progress on the connection.
     RequestIdInUse => "request-id-in-use",
+    /// The client of a socket without a watched process stayed silent for too long.
+    Idle => "idle",
     /// The connection failed.
     Io => "io",
 }

@@ -40,6 +40,7 @@ const LIMITS: Limits = Limits {
     requests: 2,
     cgroup: Duration::from_secs(60),
     hello: Duration::from_secs(60),
+    idle: Duration::from_secs(60),
     frame: Duration::from_secs(60),
     reply: Duration::from_secs(60),
     answer: Duration::from_secs(60),
@@ -828,8 +829,17 @@ fn a_connection_that_cannot_be_closed_keeps_its_place() {
 
 // The administration socket (AC3)
 
+fn own_user() -> u32 {
+    let own = fs::metadata("/proc/self").expect("own process");
+    std::os::unix::fs::MetadataExt::uid(&own)
+}
+
 fn admin_core(user: u32) -> (Core, PathBuf) {
-    let core = Core::new(LIMITS);
+    admin_core_with(user, LIMITS)
+}
+
+fn admin_core_with(user: u32, limits: Limits) -> (Core, PathBuf) {
+    let core = Core::new(limits);
     let listener = core.sockets.directory.admin().expect("made");
     let name = format!("admin-{user}");
     core.sockets
@@ -847,8 +857,7 @@ fn admin_core(user: u32) -> (Core, PathBuf) {
 /// The user of this process stands for root, then root is asked for of a process that is not.
 #[test]
 fn the_administration_socket_is_for_one_user() {
-    let own = fs::metadata("/proc/self").expect("own process");
-    let own = std::os::unix::fs::MetadataExt::uid(&own);
+    let own = own_user();
     let (_core, path) = admin_core(own);
     let mut client = Client::connect(&path);
     let reply = client.hello("any text", vilicus_proto::message::ADMIN_PROTOCOL);
@@ -865,6 +874,34 @@ fn the_administration_socket_is_for_one_user() {
         let lines = crate::log::captured::lines();
         lines.iter().any(|line| line.contains(&expected))
     });
+}
+
+/// No process is watched there, so a client that says nothing more gives its place back; one that sends
+/// `Ping` keeps it.
+#[test]
+fn a_silent_client_does_not_keep_a_place_on_the_administration_socket() {
+    let (core, path) = admin_core_with(
+        own_user(),
+        Limits {
+            idle: Duration::from_millis(1500),
+            ..LIMITS
+        },
+    );
+    let greet = || {
+        let mut client = Client::connect(&path);
+        client.hello("cli", vilicus_proto::message::ADMIN_PROTOCOL);
+        client
+    };
+    let mut held: Vec<Client> = (0..LIMITS.connections).map(|_| greet()).collect();
+    let mut asking = held.pop().expect("one");
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(500));
+        asking.send(&Message::<Ask, String>::Ping);
+        assert_eq!(asking.receive::<Message<Ask, String>>(), Message::Pong);
+    }
+    assert!(held.iter_mut().all(Client::is_closed));
+    greet();
+    drop(core);
 }
 
 // The handshake and the frames (AC5)

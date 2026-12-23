@@ -41,7 +41,8 @@
 //! # End
 //!
 //! On SIGTERM the key pool is wiped first, by a thread that waits for nobody (D154), which then has the
-//! sockets accept nobody and serve no request any more. The loop then
+//! sockets accept nobody and serve no request any more: until that wipe ends, at most [`WIPE_WAIT`]
+//! after the signal, a client may still be accepted and served. The loop then
 //! tells systemd, and the Core stops ([`Execution`]): no job, opening or action starts any more,
 //! queued calls of module code are answered `module_unavailable`, the calls that run end their
 //! transactions, whose connections need no key any more, the files close, and the actions in

@@ -67,7 +67,8 @@ const ROOT: u32 = 0;
 const ACCEPT_AGAIN: Duration = Duration::from_millis(200);
 
 /// What one client can take of the Core. `[ASSUMPTION]`: no document fixes these values. The first two
-/// also bound its memory: each request in progress holds a frame and may wait with another.
+/// also bound its memory: each request in progress holds a frame and may wait with another. They are
+/// meant for control sockets; the first data socket, whose frames are larger, needs its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Connections open at once on one socket.

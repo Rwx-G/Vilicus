@@ -350,7 +350,7 @@ fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
     });
     let twice: Result<SuspensionId> =
         store.transaction(|tables| tables.suspend(SuspensionCause::ClockBehind, at(6)));
-    assert!(twice.is_err());
+    assert!(matches!(twice, Err(Error::AlreadySuspended)));
     within(&mut store, |tables| {
         assert!(tables.acknowledge(first, at(7), by)?);
         assert!(!tables.acknowledge(first, at(8), Acknowledger::InstanceAdmin)?);
@@ -667,6 +667,27 @@ fn a_table_the_mac_does_not_cover_is_named_here() {
     let mut named: Vec<&str> = NOT_COVERED.into_iter().chain(covered).collect();
     named.sort_unstable();
     assert_eq!(tables, named);
+}
+
+/// Second review, N2: a table the MAC covers has no index, whose own pages an older copy could fill, so
+/// that a query on it reads what the MAC read. A table without a rowid is itself the index of its key.
+#[test]
+fn a_table_the_mac_covers_has_no_index() {
+    let (dir, store) = created("core-indexes");
+    store.close().expect("closed");
+    let connection = raw_connection(&dir.join(CORE_FILE_NAME));
+    let mut statement = connection
+        .prepare("SELECT tbl_name FROM sqlite_master WHERE type = 'index'")
+        .expect("prepared");
+    let indexed: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .expect("read")
+        .collect::<rusqlite::Result<_>>()
+        .expect("names");
+    assert!(indexed.contains(&"alerts".to_owned()), "{indexed:?}");
+    for (table, _) in AUTHENTICATED {
+        assert!(!indexed.iter().any(|name| name == table), "{table}");
+    }
 }
 
 /// What the MAC reads of a row: its table, then each column, each with its type and its length.

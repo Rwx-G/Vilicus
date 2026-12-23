@@ -17,6 +17,9 @@
 //! not cover is refused ([`Error::CoreDbMixed`]). An older copy of the whole file passes: nothing in
 //! the file can tell its age.
 //!
+//! The MAC reads the tables, and an index has pages of its own, which an older copy can fill. So these
+//! tables have none, and what must be unique in them is checked among the rows the MAC covers.
+//!
 //! A file that is missing, damaged, under another key, of another version or of another schema is
 //! refused as it is. [`open_core`] never creates one, and [`create_core`] refuses to run beside
 //! anything left of one: replacing a `core.db` drops every pending delay and alert, which is a human's
@@ -93,8 +96,7 @@ const SCHEMA: &str = "
         duration INTEGER NOT NULL CHECK (duration > 0),
         wall_deadline INTEGER NOT NULL,
         uptime_start INTEGER NOT NULL CHECK (uptime_start >= 0),
-        is_over INTEGER NOT NULL DEFAULT 0 CHECK (is_over IN (0, 1)),
-        UNIQUE (kind, subject)
+        is_over INTEGER NOT NULL DEFAULT 0 CHECK (is_over IN (0, 1))
     ) STRICT;
     CREATE TABLE suspensions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,8 +106,6 @@ const SCHEMA: &str = "
         acknowledged_by BLOB CHECK (length(acknowledged_by) IN (0, 16)),
         CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL))
     ) STRICT;
-    CREATE UNIQUE INDEX one_open_suspension ON suspensions (acknowledged_at IS NULL)
-        WHERE acknowledged_at IS NULL;
     CREATE TABLE alerts (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         audience TEXT NOT NULL,
@@ -791,9 +791,15 @@ impl CoreTables<'_> {
 
     /// Stores `deadline`; `None` when one of its kind is stored for its subject.
     pub fn insert_deadline(&self, deadline: &NewDeadline) -> Result<Option<DeadlineId>> {
-        let inserted = self.change(
+        let is_same = |row: &DeadlineRow| {
+            (row.deadline.kind, row.deadline.subject) == (deadline.kind, deadline.subject)
+        };
+        if self.deadlines()?.iter().any(is_same) {
+            return Ok(None);
+        }
+        self.change(
             "INSERT INTO deadlines (kind, subject, duration, wall_deadline, uptime_start) \
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (kind, subject) DO NOTHING",
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
                 deadline.kind.as_str(),
                 deadline.subject.to_bytes(),
@@ -805,7 +811,7 @@ impl CoreTables<'_> {
                 )?,
             ],
         )?;
-        Ok(inserted.then(|| DeadlineId(self.0.last_insert_rowid())))
+        Ok(Some(DeadlineId(self.0.last_insert_rowid())))
     }
 
     /// Marks a deadline over.
@@ -841,17 +847,15 @@ impl CoreTables<'_> {
 
     /// The suspension that lasts, if one does.
     pub fn open_suspension(&self) -> Result<Option<SuspensionRow>> {
-        let open = self.rows(
-            "SELECT id, cause, suspended_at, acknowledged_at, acknowledged_by \
-             FROM suspensions WHERE acknowledged_at IS NULL",
-            [],
-            suspension_of,
-        )?;
-        Ok(open.into_iter().next())
+        let every = self.suspensions()?;
+        Ok(every.into_iter().find(|one| one.acknowledged.is_none()))
     }
 
     /// Records a suspension; fails while one lasts.
     pub fn suspend(&self, cause: SuspensionCause, at: UtcMillis) -> Result<SuspensionId> {
+        if self.open_suspension()?.is_some() {
+            return Err(Error::AlreadySuspended);
+        }
         self.change(
             "INSERT INTO suspensions (cause, suspended_at) VALUES (?1, ?2)",
             rusqlite::params![cause.as_str(), at.as_millis()],

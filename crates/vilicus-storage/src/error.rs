@@ -236,6 +236,8 @@ pub enum Error {
     /// The rows of `core.db` that must agree are not of one moment, or not written by the Core: part of
     /// an older copy was put back.
     CoreDbMixed,
+    /// A suspension of the security delays lasts already: there is one at a time.
+    AlreadySuspended,
     /// Any other SQLite failure.
     Sqlite(rusqlite::Error),
     /// A file system failure on the file, its sidecar or its directory.
@@ -478,6 +480,9 @@ impl fmt::Display for Error {
             Self::CoreDbMixed => {
                 formatter.write_str("parts of core.db are of another moment than the rest")
             }
+            Self::AlreadySuspended => {
+                formatter.write_str("a suspension of the security delays lasts already")
+            }
             Self::Sqlite(error) => write!(formatter, "SQLite: {}", Summary(error)),
             Self::Io(error) => write!(formatter, "file system: {error}"),
         }
@@ -535,6 +540,7 @@ impl fmt::Debug for Error {
             Self::CoreDbSchemaVersion { .. } => "CoreDbSchemaVersion",
             Self::CoreDbSchemaChanged => "CoreDbSchemaChanged",
             Self::CoreDbMixed => "CoreDbMixed",
+            Self::AlreadySuspended => "AlreadySuspended",
             Self::Sqlite(_) => "Sqlite",
             Self::Io(_) => "Io",
         };

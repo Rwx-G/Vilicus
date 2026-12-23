@@ -224,6 +224,32 @@ fn a_proxy_that_does_not_answer_well_is_told() {
     }
 }
 
+/// One of its callers is not served: the others keep their tunnels, which end with the connection.
+#[test]
+fn a_proxy_that_is_ill_in_part_is_told_and_keeps_its_rules() {
+    let core = Core::new();
+    let requests = proxy(&core.socket, |request| match request {
+        EgressRequest::Configure(_) => right(request),
+        EgressRequest::Health => Some(Err(ClientError {
+            code: ErrorCode::from_static("egress.caller_stuck"),
+            message_key: MessageKey::from_static("error.egress.caller_stuck"),
+            retry_class: RetryClass::Retryable,
+        })),
+    });
+    let _egress = core.watch(BOUNDS);
+    let waited = core.told_after();
+    assert!(
+        waited >= BOUNDS.every * (FAILURES - 1) * 9 / 10,
+        "{waited:?}"
+    );
+    std::thread::sleep(BOUNDS.every * (FAILURES + 1));
+    assert_eq!(core.alerts.times_raised(), 1);
+    let asked: Vec<_> = requests.try_iter().collect();
+    let is_rules = |request: &&EgressRequest| matches!(request, EgressRequest::Configure(_));
+    assert_eq!(asked.iter().filter(is_rules).count(), 1, "one connection");
+    assert!(asked.len() > FAILURES as usize);
+}
+
 /// The right words, for another request.
 #[test]
 fn an_answer_to_another_request_is_none() {

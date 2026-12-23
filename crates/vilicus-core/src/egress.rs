@@ -4,8 +4,8 @@
 //! The Core connects to the proxy, which has no way to the Core. It keeps one connection, on which it first
 //! gives the rules as a whole, and again each time they change. The proxy keeps them for as long as that
 //! connection lasts, so the Core notices its end and connects again at once. Every [`Bounds::every`] it
-//! asks for the proxy's health. A proxy that cannot be reached, refuses the rules or does not answer
-//! has failed that check, and after [`FAILURES`] in a row the instance admin is told, once until it works
+//! asks for the proxy's health. A proxy that cannot be reached, refuses the rules, does not answer or says
+//! that a caller is not served has failed that check, and after [`FAILURES`] in a row the instance admin is told, once until it works
 //! again.
 //!
 //! The proxy is the process most exposed to the network, so nothing of it is trusted here: its answers are
@@ -154,10 +154,16 @@ impl Watched {
             let news = first(rules.changed(), proxy.over());
             match first(sleep_until(checks.next), news).await {
                 First::A(()) => {
-                    proxy
+                    // A proxy that is ill in part keeps its rules: the end of the connection would cut
+                    // off the callers it serves.
+                    if proxy
                         .ask(EgressRequest::Health, EgressReply::Healthy)
-                        .await?;
-                    checks.passed();
+                        .await?
+                    {
+                        checks.passed();
+                    } else if checks.is_ill() {
+                        self.alerts.raise(InstanceAdminAlert::EgressProxyAway);
+                    }
                 }
                 First::B(First::A(Ok(()))) => proxy.configure(rules).await?,
                 First::B(First::A(Err(_))) => return Ok(()),
@@ -227,6 +233,14 @@ impl Checks {
         self.next = Instant::now() + self.every;
     }
 
+    /// The proxy says that it does not work as it should. Whether the instance admin is to be told.
+    fn is_ill(&mut self) -> bool {
+        log::line(format_args!(
+            "egress: the proxy does not serve every caller; its log says which"
+        ));
+        self.count()
+    }
+
     /// Whether the instance admin is to be told.
     fn failed(&mut self, error: &io::Error) -> bool {
         if !std::mem::replace(&mut self.is_away, true) {
@@ -237,6 +251,10 @@ impl Checks {
         if Instant::now() < self.next {
             return false;
         }
+        self.count()
+    }
+
+    fn count(&mut self) -> bool {
         self.next = Instant::now() + self.every;
         self.failed = self.failed.saturating_add(1);
         self.failed == FAILURES
@@ -269,12 +287,16 @@ impl Proxy {
     /// Gives the last rules.
     async fn configure(&mut self, rules: &mut watch::Receiver<EgressRules>) -> io::Result<()> {
         let rules = Box::new(rules.borrow_and_update().clone());
-        self.ask(EgressRequest::Configure(rules), EgressReply::Configured)
-            .await
+        let configure = EgressRequest::Configure(rules);
+        if self.ask(configure, EgressReply::Configured).await? {
+            Ok(())
+        } else {
+            Err(io::Error::other("it refused; its log says why"))
+        }
     }
 
-    /// Sends `request`, which must be answered with `expected`.
-    async fn ask(&mut self, request: EgressRequest, expected: EgressReply) -> io::Result<()> {
+    /// Sends `request`, which must be answered with `expected`, or refused: then this gives false.
+    async fn ask(&mut self, request: EgressRequest, expected: EgressReply) -> io::Result<bool> {
         self.asked += 1;
         // Of this connection only, where nothing else asks: a count tells the answers apart.
         let mut count = [0; 10];
@@ -283,9 +305,9 @@ impl Proxy {
         match self.exchange(&request.message(id)).await? {
             EgressMessage::Response(response) if response.request_id == id => {
                 match response.result {
-                    Ok(reply) if reply == expected => Ok(()),
+                    Ok(reply) if reply == expected => Ok(true),
                     Ok(_) => Err(io::Error::other("it answered another question")),
-                    Err(_) => Err(io::Error::other("it refused; its log says why")),
+                    Err(_) => Ok(false),
                 }
             }
             Message::Request(_)

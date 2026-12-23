@@ -67,7 +67,17 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 **When** the package is installed
 **Then** the installation says that an instance of that name would run under that user
 
+**AC10 (Stories 5.2, 5.6) (AD-22, AD-25, D165)**
+**Given** a host without an instance key and without a `core.db`
+**When** the operator runs the `vilicus <noun> <verb>` command that creates the instance, with the household's time zone, which the installation runs as a step of its own while the Core is stopped
+**Then** it creates the instance key as AC2 says and `core.db` beside it, owned by the Core's user, and the Core then starts with `core.db` open
+**And** the Core never creates either by itself: without them it says in its log which command does
+**And** the command replaces nothing: beside an instance key, a `core.db` or its write-ahead log, whatever their state, it changes nothing, names what it found, and says that moving it away is a step of the operator's, who loses what only that file or key opens
+**And** an upgrade or a reinstallation that finds both leaves them as they are and is no failure; one that finds a single one of them says so to the operator, and does not make the other (test per case, comparing file hashes before and after)
+**And** beside the `wrappers.db` of a household that lost its `core.db`, the operator has to say that this is the case, and every adult is alerted (Story 5.2)
+
 **Dependencies:**
+- Story 5.2 (`core.db`, whose creation AC10 gives a command)
 - Story 5.4 (units)
 - Story 5.5 (egress proxy)
 - Story 5.6 (CLI framework)

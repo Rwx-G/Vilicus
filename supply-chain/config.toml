@@ -228,10 +228,15 @@ version = "2.3.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project as a whole, exempted at this exact version only. The CBOR library under the canonical profile of D130 (owner approval 2026-12-22, in place of dcbor), a normal dependency of vilicus-proto with its `alloc` feature only; no dependency, no build script. The Decoder and Encoder calls the profile layer makes were read: no unsafe code, no panic, no allocation from a declared length. cargo vet suggests `cargo vet inspect minicbor 2.3.1`."
 
+[[exemptions.mio]]
+version = "1.2.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 5.3), exempted at this exact version only. The readiness of sockets under tokio's `net` feature, which the Core's Unix sockets need (AD-12), a normal dependency of vilicus-core's tree, so safe-to-deploy; required by tokio."
+
 [[exemptions.pin-project-lite]]
 version = "0.2.19"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 5.1), exempted at this exact version only. The one crate tokio 1.53.3 brings with the features the Core enables (spine Stack), a normal dependency of vilicus-core's tree, so safe-to-deploy; required by tokio."
+notes = "Not reviewed in this project (Story 5.1), exempted at this exact version only. Brought by tokio 1.53.3 with every set of its features (spine Stack), a normal dependency of vilicus-core's tree, so safe-to-deploy; required by tokio."
 
 [[exemptions.polyval]]
 version = "0.7.3"
@@ -303,6 +308,11 @@ version = "1.16.5"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 3.1), exempted at this exact version only. In the tree of rusqlite 0.41.1 (spine Stack), a normal dependency of vilicus-storage; required by rusqlite., 421 deletions(-))."
 
+[[exemptions.socket2]]
+version = "0.6.7"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 5.3), exempted at this exact version only. tokio's `net` feature cannot be built without it (AD-12); a normal dependency of vilicus-core's tree, so safe-to-deploy; required by tokio."
+
 [[exemptions.subtle]]
 version = "2.6.1"
 criteria = "safe-to-deploy"
@@ -326,7 +336,7 @@ notes = "Not reviewed in this project (Story 2.5), exempted at this exact versio
 [[exemptions.tokio]]
 version = "1.53.3"
 criteria = "safe-to-deploy"
-notes = "Not reviewed in this project (Story 5.1), exempted at this exact version only. The async runtime of the Core (AD-9, spine Stack) with its rt-multi-thread, sync and time features only, a normal dependency of vilicus-core, so safe-to-deploy; required by vilicus-core. cargo vet suggests `cargo vet inspect tokio 1.53.3` (147936 lines)."
+notes = "Not reviewed in this project (Story 5.1), exempted at this exact version only. The async runtime of the Core (AD-9, spine Stack) with its rt-multi-thread, net, sync and time features only, a normal dependency of vilicus-core, so safe-to-deploy; required by vilicus-core. cargo vet suggests `cargo vet inspect tokio 1.53.3` (147936 lines)."
 
 [[exemptions.typenum]]
 version = "1.20.1"
@@ -342,6 +352,21 @@ notes = "Not reviewed in this project (Story 2.4), exempted at this exact versio
 version = "0.6.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by polyval."
+
+[[exemptions.wasi]]
+version = "0.11.1+wasi-snapshot-preview1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 5.3), exempted at this exact version only. In the lockfile for targets the Core is never built for, compiled into no Linux build; the criterion is what cargo vet asks of a crate of the lockfile, whatever its target; required by mio."
+
+[[exemptions.windows-link]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 5.3), exempted at this exact version only. In the lockfile for targets the Core is never built for, compiled into no Linux build; the criterion is what cargo vet asks of a crate of the lockfile, whatever its target; required by windows-sys."
+
+[[exemptions.windows-sys]]
+version = "0.61.2"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 5.3), exempted at this exact version only. In the lockfile for targets the Core is never built for, compiled into no Linux build; the criterion is what cargo vet asks of a crate of the lockfile, whatever its target; required by mio, socket2 and tokio."
 
 [[exemptions.x25519-dalek]]
 version = "3.0.0"

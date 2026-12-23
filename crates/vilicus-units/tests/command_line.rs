@@ -26,6 +26,7 @@ fn any_other_command_line_is_refused_and_not_repeated() {
         &["answer"],
         &["answer", "1-2-3", "SECRET"],
         &["answer-egress"],
+        &["answer-audit"],
         &["filter-probe", "SECRET"],
         &["filter-witness", "SECRET"],
         &["SECRET"],
@@ -48,7 +49,11 @@ fn any_other_command_line_is_refused_and_not_repeated() {
 /// the same, or systemd would keep a failed unit for each refusal.
 #[test]
 fn a_caller_that_does_not_own_the_socket_is_refused_before_it_asks() {
-    for (command, served) in [("answer", "Core"), ("answer-egress", "egress proxy")] {
+    for (command, served) in [
+        ("answer", "Core"),
+        ("answer-egress", "egress proxy"),
+        ("answer-audit", "audit writer"),
+    ] {
         let (mut caller, connection) = UnixStream::pair().expect("a pair");
         caller
             .set_read_timeout(Some(Duration::from_secs(20)))

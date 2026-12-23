@@ -175,6 +175,10 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
+fn nanos(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
 /// `wall` and `time` later; the last instant there is when that is later still.
 fn later(wall: UtcMillis, time: u64) -> UtcMillis {
     i64::try_from(time)
@@ -240,6 +244,10 @@ pub(crate) struct Timekeeper {
     /// Why the clocks came in doubt, from the reading that showed it until a turn that dealt with it is
     /// committed: a failed write does not lose it.
     doubt: Option<SuspensionCause>,
+    /// Names the last doubt, for an acknowledgement to say which state it is about: the monotonic clock at
+    /// that doubt, or as this Core opened `core.db`, in nanoseconds. It grows from one Core to the next
+    /// too, so a state shown before a restart is not taken for one shown after it.
+    last_doubt: u64,
 }
 
 /// What is told of a doubt.
@@ -269,6 +277,7 @@ impl Timekeeper {
             trusted: now,
             saved: now.monotonic,
             doubt: is_behind.then_some(SuspensionCause::ClockBehind),
+            last_doubt: nanos(now.monotonic),
         }
     }
 
@@ -280,12 +289,18 @@ impl Timekeeper {
         if drift > CLOCK_JUMP_THRESHOLD.as_millis() {
             self.doubt.get_or_insert(SuspensionCause::ClockJump);
             self.trusted = now;
+            self.last_doubt = nanos(now.monotonic).max(self.last_doubt.saturating_add(1));
         }
     }
 
     /// True while a doubt waits to be written.
     pub(crate) fn is_in_doubt(&self) -> bool {
         self.doubt.is_some()
+    }
+
+    /// See the field.
+    pub(crate) fn last_doubt(&self) -> u64 {
+        self.last_doubt
     }
 
     fn uptime(&self, now: ClockReading) -> u64 {

@@ -246,6 +246,8 @@ pub enum CoreDbError {
     DeadlinePending,
     /// That suspension does not last: none does, or another one, or it was acknowledged.
     NotSuspended,
+    /// The clocks came in doubt again since the state that was to be acknowledged.
+    DoubtedAgain,
     /// A step of an alert's delivery was refused.
     Delivery(DeliveryRefused),
     /// `wrappers.db` is behind the counter kept here, or a write of it does not follow the counter.
@@ -267,6 +269,7 @@ impl fmt::Display for CoreDbError {
             Self::DeadlineOver => "the deadline is over",
             Self::DeadlinePending => "the deadline still runs",
             Self::NotSuspended => "no such suspension lasts",
+            Self::DoubtedAgain => "the clocks came in doubt again since they were shown",
             Self::Delivery(refused) => {
                 return write!(formatter, "the delivery of the alert: {refused:?}");
             }
@@ -385,6 +388,8 @@ pub struct ClockState {
     pub now: UtcMillis,
     /// The suspension that lasts, if one does.
     pub suspension: Option<SuspensionRow>,
+    /// Names the last time the clocks came in doubt, for [`CoreDb::acknowledge_suspension`].
+    pub last_doubt: u64,
     /// Every deadline that runs, or is over and not settled, the oldest first.
     pub deadlines: Vec<Deadline>,
 }
@@ -451,8 +456,8 @@ impl Keeper {
     }
 
     /// Stores the waiting alerts, or the first of many, looks at the clocks and at every deadline, in one
-    /// commit.
-    fn try_turn(&mut self, must_save: bool) -> Result<(), vilicus_storage::Error> {
+    /// commit. It gives the reading it looked at.
+    fn try_turn(&mut self, must_save: bool) -> Result<ClockReading, vilicus_storage::Error> {
         let now = self.look();
         let Self {
             store,
@@ -479,12 +484,12 @@ impl Keeper {
         if let Some(alert) = turn.alert() {
             log::line(format_args!("{alert}"));
         }
-        Ok(())
+        Ok(now)
     }
 
     fn turn(&mut self, must_save: bool) {
         match self.try_turn(must_save) {
-            Ok(()) => self.is_failing = false,
+            Ok(_) => self.is_failing = false,
             Err(error) => {
                 if !error.is_environmental() {
                     // Not the host's: what the file says of the clocks is not known any more.
@@ -503,22 +508,34 @@ impl Keeper {
 
     /// The clocks as they stand now, once what they show was written.
     fn clock_state(&mut self) -> Result<ClockState, CoreDbError> {
-        self.try_turn(false)?;
+        let now = self.try_turn(false)?;
         Ok(ClockState {
-            now: self.clocks.read().wall,
+            now: now.wall,
             suspension: self.store.transaction(|tables| tables.open_suspension())?,
+            last_doubt: self.time.last_doubt(),
             deadlines: self.deadlines()?,
         })
     }
 
-    fn acknowledge(&mut self, id: SuspensionId, by: Acknowledger) -> Result<(), CoreDbError> {
-        // A doubt nobody was told of is written first.
-        self.try_turn(false)?;
-        let now = self.clocks.read();
+    fn acknowledge(
+        &mut self,
+        id: SuspensionId,
+        last_doubt: u64,
+        by: Acknowledger,
+    ) -> Result<(), CoreDbError> {
+        // A doubt nobody was told of is written first. The clocks are acknowledged as this turn read them:
+        // a movement after it is a doubt of its own.
+        let now = self.try_turn(false)?;
         let Self { store, time, .. } = self;
-        if !store.transaction(|tables| time.acknowledge(tables, now, id, by))? {
-            return Err(CoreDbError::NotSuspended);
-        }
+        store.transaction(|tables| {
+            if !time.acknowledge(tables, now, id, by)? {
+                return Err(CoreDbError::NotSuspended);
+            }
+            if time.last_doubt() != last_doubt {
+                return Err(CoreDbError::DoubtedAgain);
+            }
+            Ok(())
+        })?;
         self.time.acknowledged(now);
         self.suspended.store(false, Ordering::SeqCst);
         let alert = Alert::from(AdultsAlert::SuspensionAcknowledged { by });
@@ -749,18 +766,20 @@ impl CoreDb {
         self.read(|tables| tables.suspensions()).await
     }
 
-    /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. The caller has checked who
-    /// that is: an adult who confirmed this very acknowledgement with a step-up (Story 11.9), or root on
+    /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. `last_doubt` came with the
+    /// state `by` was shown ([`ClockState`]): refused if the clocks came in doubt since. The caller has
+    /// checked who that is: an adult who confirmed this very acknowledgement with a step-up (Story 11.9), or root on
     /// the administration socket (Story 5.6). No delay ends earlier for it
     /// ([`deadlines`](crate::deadlines)). It gives every deadline as it then stands; `None` when they
     /// could not be read, which takes nothing back.
     pub async fn acknowledge_suspension(
         &self,
         id: SuspensionId,
+        last_doubt: u64,
         by: Acknowledger,
     ) -> Result<Option<Vec<Deadline>>, CoreDbError> {
         self.run(move |keeper| {
-            keeper.acknowledge(id, by)?;
+            keeper.acknowledge(id, last_doubt, by)?;
             Ok(keeper.deadlines().ok())
         })
         .await

@@ -16,6 +16,8 @@ pub enum AdminRequest {
     ClockAcknowledge {
         /// The [`Suspension::id`] the operator was shown.
         suspension: i64,
+        /// The [`Suspension::last_doubt`] that came with it: refused if the clocks came in doubt since.
+        last_doubt: u64,
     },
 }
 
@@ -32,9 +34,15 @@ impl Wire for AdminRequest {
     fn to_cbor(&self) -> Cbor {
         match self {
             Self::ClockState => Cbor::from("clock_state"),
-            Self::ClockAcknowledge { suspension } => wire::tagged(
+            Self::ClockAcknowledge {
+                suspension,
+                last_doubt,
+            } => wire::tagged(
                 "clock_acknowledge",
-                wire::record([("suspension", suspension.to_cbor())]),
+                wire::record([
+                    ("suspension", suspension.to_cbor()),
+                    ("last_doubt", last_doubt.to_cbor()),
+                ]),
             ),
         }
     }
@@ -46,9 +54,12 @@ impl Wire for AdminRequest {
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let suspension = fields.required("suspension")?;
+                let request = Self::ClockAcknowledge {
+                    suspension: fields.required("suspension")?,
+                    last_doubt: fields.required("last_doubt")?,
+                };
                 fields.finish()?;
-                Ok(Self::ClockAcknowledge { suspension })
+                Ok(request)
             }
             _ => Err(read.unknown(TYPE)),
         }
@@ -140,6 +151,9 @@ pub struct Suspension {
     pub cause: SuspensionCause,
     /// When it began, on the clock that was in doubt.
     pub since: UtcMillis,
+    /// Names the last time the clocks came in doubt, which a later one during the same suspension
+    /// changes. For [`AdminRequest::ClockAcknowledge`], and for nobody to read.
+    pub last_doubt: u64,
 }
 
 impl Wire for Suspension {
@@ -148,6 +162,7 @@ impl Wire for Suspension {
             ("id", self.id.to_cbor()),
             ("cause", self.cause.to_cbor()),
             ("since", self.since.to_cbor()),
+            ("last_doubt", self.last_doubt.to_cbor()),
         ])
     }
 
@@ -157,6 +172,7 @@ impl Wire for Suspension {
             id: fields.required("id")?,
             cause: fields.required("cause")?,
             since: fields.required("since")?,
+            last_doubt: fields.required("last_doubt")?,
         };
         fields.finish()?;
         Ok(suspension)
@@ -209,7 +225,10 @@ mod tests {
 
     #[test]
     fn every_request_round_trips_and_the_one_that_changes_something_writes() {
-        let acknowledge = AdminRequest::ClockAcknowledge { suspension: 7 };
+        let acknowledge = AdminRequest::ClockAcknowledge {
+            suspension: 7,
+            last_doubt: 8,
+        };
         for (request, writes) in [(AdminRequest::ClockState, false), (acknowledge, true)] {
             let bytes = encode(&request).expect("in the profile");
             assert_eq!(decode::<AdminRequest>(&bytes), Ok(request));
@@ -224,6 +243,7 @@ mod tests {
             id: 3,
             cause: *cause,
             since: UtcMillis::UNIX_EPOCH,
+            last_doubt: 5,
         });
         let states = suspensions.map(Some).chain([None]).map(|suspension| {
             AdminReply::ClockState(ClockState {

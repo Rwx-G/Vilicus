@@ -106,6 +106,13 @@ impl Core {
         self.db.tick();
     }
 
+    /// Acknowledges the suspension `id` as the clocks stand.
+    fn acknowledge(&self, id: SuspensionId, by: Acknowledger) -> Result<(), CoreDbError> {
+        let last_doubt = self.wait(self.db.clock_state()).expect("read").last_doubt;
+        self.wait(self.db.acknowledge_suspension(id, last_doubt, by))
+            .map(drop)
+    }
+
     fn veto(&self) -> DeadlineId {
         self.wait(
             self.db
@@ -270,12 +277,11 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
     let by = Acknowledger::Adult(noe());
     let another = SuspensionId::from_i64(suspension.id.as_i64() + 1);
     assert!(matches!(
-        core.wait(core.db.acknowledge_suspension(another, by)),
+        core.acknowledge(another, by),
         Err(CoreDbError::NotSuspended)
     ));
     assert!(core.db.clock_trust() == ClockTrust::Suspended);
-    core.wait(core.db.acknowledge_suspension(suspension.id, by))
-        .expect("acknowledged");
+    core.acknowledge(suspension.id, by).expect("acknowledged");
     assert!(core.db.clock_trust().is_trusted());
     let kept = core.wait(core.db.suspensions()).expect("read");
     assert_eq!(kept[0].acknowledged.map(|(_, by)| by), Some(by));
@@ -353,27 +359,59 @@ fn a_disagreement_that_cannot_be_written_suspends() {
     assert!(suspended.load(Ordering::SeqCst));
 }
 
-/// Review I3: a second doubt that appears before an acknowledgement is told, not erased by it.
+/// Review I3: a second doubt that appears before an acknowledgement is told, not erased by it. The clock it
+/// left was shown to nobody (Story 5.6, review L2), so nothing is acknowledged before it is.
 #[test]
 fn a_doubt_just_before_an_acknowledgement_is_told() {
     let core = Core::new("core-second-doubt", BesideNewCoreDb::NewWrappers);
     core.veto();
     core.clocks.move_wall(HOUR_MILLIS);
     core.db.tick();
-    let open = core.wait(core.db.suspension()).expect("read");
+    let shown = core.wait(core.db.clock_state()).expect("read");
+    let id = shown.suspension.expect("it lasts").id;
     core.clocks.move_wall(HOUR_MILLIS);
     let by = Acknowledger::InstanceAdmin;
-    core.wait(
-        core.db
-            .acknowledge_suspension(open.expect("it lasts").id, by),
-    )
-    .expect("acknowledged");
+    let refused = core.wait(core.db.acknowledge_suspension(id, shown.last_doubt, by));
+    assert!(
+        matches!(refused, Err(CoreDbError::DoubtedAgain)),
+        "{refused:?}"
+    );
+    assert!(core.db.clock_trust() == ClockTrust::Suspended);
+    assert!(
+        core.wait(core.db.suspensions()).expect("read")[0]
+            .acknowledged
+            .is_none()
+    );
     let told = Alert::from(AdultsAlert::SecurityDelaysSuspended {
         cause: SuspensionCause::ClockJump,
     });
     let queued = core.queued();
     let times = queued.iter().find(|one| one.alert == told);
     assert_eq!(times.expect("told").times, 2);
+    core.acknowledge(id, by).expect("as it is shown now");
+    assert!(core.db.clock_trust().is_trusted());
+}
+
+/// The CLI asks on a connection of its own each time, so another Core may answer the second one. Neither saw
+/// a doubt itself here: the suspension is from before both.
+#[test]
+fn a_state_shown_by_the_core_before_is_not_acknowledged() {
+    let core = Core::new("core-shown-before", BesideNewCoreDb::NewWrappers);
+    core.veto();
+    core.clocks.move_wall(HOUR_MILLIS);
+    core.db.tick();
+    let core = core.restart();
+    let shown = core.wait(core.db.clock_state()).expect("read");
+    let id = shown.suspension.expect("it lasts").id;
+    core.clocks.pass(Duration::from_millis(1));
+    let core = core.restart();
+    let by = Acknowledger::InstanceAdmin;
+    let refused = core.wait(core.db.acknowledge_suspension(id, shown.last_doubt, by));
+    assert!(
+        matches!(refused, Err(CoreDbError::DoubtedAgain)),
+        "{refused:?}"
+    );
+    core.acknowledge(id, by).expect("as it is shown now");
 }
 
 /// Review M1: a deadline is ended by its id, and those beside it stay.
@@ -720,11 +758,8 @@ fn a_crash_between_any_two_writes_leaves_the_last_one() {
         &|| {
             let open = core.wait(core.db.suspension()).expect("read");
             let by = Acknowledger::InstanceAdmin;
-            core.wait(
-                core.db
-                    .acknowledge_suspension(open.expect("it lasts").id, by),
-            )
-            .expect("acknowledged");
+            core.acknowledge(open.expect("it lasts").id, by)
+                .expect("acknowledged");
         },
         &|| core.pass(half - Duration::from_millis(1)),
         &|| {

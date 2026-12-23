@@ -185,6 +185,10 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "that suspension does not last any more: it was acknowledged meanwhile, or another one \
              began. Nothing was changed. Run the command again to see."
         }
+        "admin.doubted_again" => {
+            "the clock of this host moved again after it was shown. Nothing was changed. Run the \
+             command again, and check the clock it then shows."
+        }
         _ => "the Core refused, for a reason this version of the CLI does not know.",
     }
 }

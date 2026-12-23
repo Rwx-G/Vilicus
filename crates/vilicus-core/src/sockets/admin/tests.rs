@@ -64,7 +64,11 @@ impl Core {
     }
 
     fn acknowledge(&self, suspension: i64) -> Result<AdminReply, AdminRefused> {
-        self.answer(AdminRequest::ClockAcknowledge { suspension })
+        let last_doubt = self.state().suspension.map_or(0, |shown| shown.last_doubt);
+        self.answer(AdminRequest::ClockAcknowledge {
+            suspension,
+            last_doubt,
+        })
     }
 
     fn answer(&self, request: AdminRequest) -> Result<AdminReply, AdminRefused> {
@@ -170,6 +174,26 @@ fn no_other_suspension_than_the_one_shown_is_acknowledged() {
     let next = core.state().suspension.expect("it jumped again");
     assert_eq!(core.acknowledge(shown.id), Err(AdminRefused::NotSuspended));
     assert_eq!(core.state().suspension, Some(next));
+}
+
+/// Review L2: the same suspension lasts, and the operator vouches for the clock they saw alone.
+#[test]
+fn a_clock_that_moved_again_is_not_acknowledged_unseen() {
+    let core = Core::new("admin-moved-again");
+    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.clocks.move_wall(48 * HOUR_MILLIS);
+    let shown = core.state().suspension.expect("the clock jumped");
+    let as_shown = AdminRequest::ClockAcknowledge {
+        suspension: shown.id,
+        last_doubt: shown.last_doubt,
+    };
+    core.clocks.pass(HOUR);
+    core.clocks.move_wall(365 * 24 * HOUR_MILLIS);
+    assert_eq!(core.answer(as_shown), Err(AdminRefused::DoubtedAgain));
+    assert_eq!(core.acknowledged_by_the_instance_admin(), 0);
+    let now = core.state().suspension.expect("it lasts");
+    assert_eq!((now.id, now.since), (shown.id, shown.since));
+    core.acknowledge(shown.id).expect("the clock was shown");
 }
 
 #[test]

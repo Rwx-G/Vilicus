@@ -27,12 +27,15 @@ pub(super) enum AdminRefused {
     CoreDbFailed,
     /// That suspension does not last: none does, or another one.
     NotSuspended,
+    /// The clocks came in doubt again since the operator was shown them.
+    DoubtedAgain,
 }
 
 impl From<CoreDbError> for AdminRefused {
     fn from(error: CoreDbError) -> Self {
         match error {
             CoreDbError::NotSuspended => Self::NotSuspended,
+            CoreDbError::DoubtedAgain => Self::DoubtedAgain,
             CoreDbError::Busy => Self::Busy,
             CoreDbError::Closed => Self::CoreDbNotOpen,
             _ => Self::CoreDbFailed,
@@ -47,6 +50,7 @@ impl ClientFacingError for AdminRefused {
             Self::Busy => "admin.busy",
             Self::CoreDbFailed => "admin.core_db_failed",
             Self::NotSuspended => "admin.not_suspended",
+            Self::DoubtedAgain => "admin.doubted_again",
         })
     }
 
@@ -56,13 +60,14 @@ impl ClientFacingError for AdminRefused {
             Self::Busy => "error.admin.busy",
             Self::CoreDbFailed => "error.admin.core_db_failed",
             Self::NotSuspended => "error.admin.not_suspended",
+            Self::DoubtedAgain => "error.admin.doubted_again",
         })
     }
 
     fn retry_class(&self) -> RetryClass {
         match self {
             Self::CoreDbNotOpen | Self::Busy | Self::CoreDbFailed => RetryClass::Retryable,
-            Self::NotSuspended => RetryClass::NotRetryable,
+            Self::NotSuspended | Self::DoubtedAgain => RetryClass::NotRetryable,
         }
     }
 }
@@ -83,20 +88,25 @@ impl AdminService {
         match request {
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
+                let last_doubt = state.last_doubt;
                 Ok(AdminReply::ClockState(ClockState {
                     now: state.now,
                     suspension: state.suspension.map(|row| Suspension {
                         id: row.id.as_i64(),
                         cause: row.cause,
                         since: row.suspended_at,
+                        last_doubt,
                     }),
                     delays: pending(&state.deadlines),
                 }))
             }
-            AdminRequest::ClockAcknowledge { suspension } => {
+            AdminRequest::ClockAcknowledge {
+                suspension,
+                last_doubt,
+            } => {
                 let id = SuspensionId::from_i64(suspension);
                 let deadlines = core_db
-                    .acknowledge_suspension(id, Acknowledger::InstanceAdmin)
+                    .acknowledge_suspension(id, last_doubt, Acknowledger::InstanceAdmin)
                     .await?;
                 Ok(AdminReply::ClockAcknowledged {
                     delays: deadlines.as_deref().map(pending),
@@ -188,11 +198,12 @@ impl Service for PeerGreeting {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 4] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 5] = [
     AdminRefused::CoreDbNotOpen,
     AdminRefused::Busy,
     AdminRefused::CoreDbFailed,
     AdminRefused::NotSuspended,
+    AdminRefused::DoubtedAgain,
 ];
 
 #[cfg(test)]

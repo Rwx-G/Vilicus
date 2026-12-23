@@ -28,9 +28,10 @@ fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
     // On the terminal with the question, wherever standard output goes: nobody confirms what they do not
     // see.
     host.confirm(&(shown(&state, &suspension) + "Acknowledge this suspension?"))?;
-    // This one alone: another that began meanwhile is refused.
+    // What was shown alone: another suspension, or a clock that moved again meanwhile, is refused.
     let request = AdminRequest::ClockAcknowledge {
         suspension: suspension.id,
+        last_doubt: suspension.last_doubt,
     };
     let AdminReply::ClockAcknowledged { delays } = host.ask(request)? else {
         return Err(Failure::OtherAnswer);
@@ -186,6 +187,7 @@ mod tests {
                 id: 41,
                 cause,
                 since: at(1_000),
+                last_doubt: 77,
             }),
             delays: delays(5_000),
         })
@@ -202,7 +204,10 @@ mod tests {
             };
             let mut host = Scripted::new(true, [state(*cause), done]);
             acknowledge(&mut host).expect("done");
-            let acknowledged = AdminRequest::ClockAcknowledge { suspension: 41 };
+            let acknowledged = AdminRequest::ClockAcknowledge {
+                suspension: 41,
+                last_doubt: 77,
+            };
             assert_eq!(host.asked, [AdminRequest::ClockState, acknowledged]);
             let (before, after) = host
                 .said

@@ -257,6 +257,119 @@ fn the_loop_expires_calls_past_their_budget() {
     );
 }
 
+/// Review M3: an opening the host prevents is tried again, off the loop's thread, after a wait that
+/// doubles; once it succeeds, what waited is stored and the instance admin told. A wrong key is tried
+/// once.
+#[test]
+fn an_opening_the_host_prevents_is_tried_again() {
+    key_memory();
+    let data = scratch_dir("retry-core-db");
+    let instance_key = data.join("instance-key");
+    std::fs::write(&instance_key, [0x42; 32]).expect("written");
+    let paths = CorePaths { instance_key, data };
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let zone = vilicus_types::TimeZoneName::parse("UTC").expect("a name");
+    core_db::create(&paths, &zone, BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+    let second = Duration::from_secs(1);
+    let wall = noon();
+
+    let (runtime, execution) = started();
+    execution
+        .alerts()
+        .raise(crate::alert::AdultsAlert::WrappersRefused);
+    let mut other = core_db::tests::store_of(&paths);
+    other
+        .transaction(|_| {
+            // The write lock is held, so no opening can write.
+            let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+            assert!(refused.expect_err("locked").may_pass());
+            for wait in [1, 2, 4] {
+                clocks.pass(second * wait - Duration::from_millis(1));
+                assert!(execution.turn_core_db().is_none(), "not due, {wait}");
+                clocks.pass(Duration::from_millis(1));
+                let attempt = execution.turn_core_db().expect("due");
+                attempt.join().expect("ended");
+                assert!(execution.core_db().is_none());
+            }
+            Ok::<_, vilicus_storage::Error>(())
+        })
+        .expect("released");
+    drop(other);
+    clocks.pass(second * 8);
+    execution
+        .turn_core_db()
+        .expect("due")
+        .join()
+        .expect("ended");
+    let core_db = execution.core_db().expect("open");
+    let queued = runtime.block_on(core_db.alerts()).expect("read");
+    let alerts: Vec<_> = queued.iter().map(|one| one.alert.clone()).collect();
+    assert_eq!(
+        alerts,
+        [
+            crate::alert::Alert::from(crate::alert::AdultsAlert::WrappersRefused),
+            crate::alert::InstanceAdminAlert::CoreDbOpenedLate.into(),
+        ]
+    );
+    assert!(queued[0].raised_at > wall);
+    assert!(
+        execution.turn_core_db().is_none(),
+        "a turn of the open file"
+    );
+    assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
+
+    let (runtime, execution) = started();
+    std::fs::write(&paths.instance_key, [0x43; 32]).expect("another key");
+    let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+    assert!(!refused.expect_err("another key").may_pass());
+    clocks.pass(second * 3600);
+    assert!(execution.turn_core_db().is_none());
+
+    // A credential that cannot be read for now, and then holds another key.
+    std::fs::remove_file(&paths.instance_key).expect("removed");
+    let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+    assert!(refused.expect_err("no key").may_pass());
+    std::fs::write(&paths.instance_key, [0x43; 32]).expect("another key");
+    clocks.pass(second);
+    execution
+        .turn_core_db()
+        .expect("due")
+        .join()
+        .expect("ended");
+    clocks.pass(second * 3600);
+    assert!(execution.turn_core_db().is_none(), "refused for good");
+    assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
+}
+
+/// Review M3: the wait between two attempts has a bound, and the end of the Core ends them.
+#[test]
+fn the_wait_is_bounded_and_a_stop_ends_the_attempts() {
+    key_memory();
+    let data = scratch_dir("retry-bounded");
+    let instance_key = data.join("instance-key");
+    let paths = CorePaths { instance_key, data };
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let (runtime, execution) = started();
+    let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+    assert!(refused.expect_err("no key").may_pass());
+    let longest = Duration::from_secs(300);
+    for _ in 0..20 {
+        clocks.pass(longest);
+        execution
+            .turn_core_db()
+            .expect("due")
+            .join()
+            .expect("ended");
+    }
+    clocks.pass(longest);
+    assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
+    assert!(execution.turn_core_db().is_none(), "stopped");
+    assert!(matches!(
+        execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks)),
+        Err(core_db::CoreDbUnavailable::AlreadyOpen)
+    ));
+}
+
 /// AD-30: the loop has the deadlines looked at, and the end of the Core leaves `core.db` closed. It is
 /// opened once.
 #[test]

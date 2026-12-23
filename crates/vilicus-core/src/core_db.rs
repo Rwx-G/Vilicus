@@ -4,7 +4,8 @@
 //!
 //! The Core opens `core.db` as it starts, under a key it derives from the instance key, its unit's
 //! credential. When it cannot, it starts all the same, without it: members unlock from `wrappers.db`
-//! (`doc/architecture.md` sections 5.2 and 17). It says why in the log, and no durable deadline can be
+//! (`doc/architecture.md` sections 5.2 and 17). What the host may stop preventing is tried again
+//! ([`opening`]). It says why in the log, and no durable deadline can be
 //! started or found over, since [`Execution::core_db`](crate::execution::Execution::core_db) gives
 //! nothing to do it with. Nothing here creates the file: a new one would hold no pending veto, no
 //! suspension and no alert, so putting one in the place of the old is a human's step ([`create`]).
@@ -51,6 +52,9 @@ use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
 
+mod opening;
+pub(crate) use opening::Opening;
+
 /// Jobs the writer keeps waiting beside the one it runs; a further caller waits for room.
 /// `[ASSUMPTION]`, as for a module file.
 const QUEUED_JOBS: usize = 64;
@@ -91,6 +95,24 @@ pub enum CoreDbUnavailable {
     Thread(io::Error),
     /// It is open.
     AlreadyOpen,
+}
+
+impl CoreDbUnavailable {
+    /// True when the state of the host is what prevented the opening, so that a later one may succeed on
+    /// the same file. A wrong key is not: SQLCipher answers it for a damaged file as well.
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Self::NoInstanceKey(error) => matches!(
+                error,
+                CryptoError::Credential { .. } | CryptoError::KeyMemory(_)
+            ),
+            Self::Refused(error) => {
+                error.is_environmental() && !matches!(error, vilicus_storage::Error::WrongKey)
+            }
+            Self::Thread(_) => true,
+            Self::AlreadyOpen => false,
+        }
+    }
 }
 
 impl fmt::Display for CoreDbUnavailable {

@@ -584,9 +584,7 @@ impl Execution {
                 self.partitions.actions.count()
             ));
         }
-        if let Some(core_db) = self.core_db() {
-            core_db.stop();
-        }
+        self.core_db.stop();
     }
 }
 

@@ -26,7 +26,8 @@
 use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time::Instant;
@@ -34,7 +35,7 @@ use tokio::time::Instant;
 use crate::alert::Alerts;
 use crate::availability::ModuleStates;
 use crate::clock::Clocks;
-use crate::core_db::{CoreDb, CoreDbUnavailable, CorePaths};
+use crate::core_db::{CoreDb, CoreDbUnavailable, CorePaths, Opening};
 use crate::handlers::Handlers;
 
 mod action;
@@ -101,7 +102,7 @@ pub struct Execution {
     latencies: Arc<ActionLatencies>,
     partitions: Arc<Partitions>,
     alerts: Arc<Alerts>,
-    core_db: OnceLock<CoreDb>,
+    core_db: Arc<Opening>,
     /// The threads that may hold a file or run a job: the pool's jobs, the writers, the deliveries.
     threads: Progress,
 }
@@ -140,7 +141,7 @@ impl Execution {
             handlers,
             partitions: Arc::new(Partitions::new(Arc::clone(&states), Arc::clone(&alerts))),
             alerts,
-            core_db: OnceLock::new(),
+            core_db: Arc::default(),
             states,
             latencies: Arc::new(ActionLatencies::default()),
             threads,
@@ -192,20 +193,27 @@ impl Execution {
     }
 
     /// Opens `core.db` at `paths`, on `clocks`: once in the life of the process. When it is refused,
-    /// it stays closed and nothing takes its place.
+    /// nothing takes its place; a refusal that [may pass](CoreDbUnavailable::may_pass) is tried again from
+    /// the main loop.
     pub fn open_core_db(
         &self,
         paths: &CorePaths,
         clocks: Arc<dyn Clocks>,
     ) -> Result<(), CoreDbUnavailable> {
-        if self.core_db.get().is_some() {
-            return Err(CoreDbUnavailable::AlreadyOpen);
-        }
-        let alerts = Arc::clone(&self.alerts);
-        let opened = CoreDb::open(paths, clocks, alerts, self.threads.begin())?;
         self.core_db
-            .set(opened)
-            .map_err(|_| CoreDbUnavailable::AlreadyOpen)
+            .open(paths, clocks, &self.alerts, self.threads.begin())
+    }
+
+    /// Has the deadlines looked at and the waiting alerts stored, or `core.db` opened when an attempt is
+    /// due, on the thread this returns. It waits for neither.
+    pub(crate) fn turn_core_db(&self) -> Option<JoinHandle<()>> {
+        match self.core_db() {
+            Some(core_db) => {
+                core_db.tick();
+                None
+            }
+            None => self.core_db.retry(&self.alerts, || self.threads.begin()),
+        }
     }
 
     /// Waits until no thread holds a file or runs a job, at most until `deadline`.

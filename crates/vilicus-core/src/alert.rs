@@ -318,6 +318,9 @@ pub enum InstanceAdminAlert {
         /// What was found.
         cause: SuspensionCause,
     },
+    /// `core.db` could not be opened as the Core started, and is open now: until then no security delay
+    /// ended, none was started and no alert was delivered.
+    CoreDbOpenedLate,
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -524,6 +527,10 @@ impl fmt::Display for InstanceAdminAlert {
                 formatter,
                 "the clocks of the host moved ({cause}): no security delay was pending, and nothing is \
                  suspended"
+            ),
+            Self::CoreDbOpenedLate => formatter.write_str(
+                "core.db could not be opened as the Core started, and is open now: no delay ran and no \
+                 alert was delivered until then",
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

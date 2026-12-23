@@ -226,9 +226,14 @@ fn serve(
     let clocks = Arc::new(HostClocks::default());
     let paths = CorePaths::installed();
     if let Err(reason) = execution.open_core_db(&paths, clocks) {
+        let next = if reason.may_pass() {
+            "it is tried again"
+        } else {
+            "nothing replaces it by itself"
+        };
         log::line(format_args!(
             "core.db is not open: {reason}. No waiting delay ends and no alert is kept until it is; \
-             nothing replaces it by itself"
+             {next}"
         ));
     }
     runtime.block_on(check_wrappers(
@@ -351,9 +356,8 @@ fn main_loop(
     while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(tick) {
         turn += 1;
         execution.expire_overdue();
-        if let Some(core_db) = execution.core_db() {
-            core_db.tick();
-        }
+        // An attempt to open it ends by itself, and is counted among the threads the end waits for.
+        drop(execution.turn_core_db());
         if watchdog.is_some() && probe.is_finished() {
             tell(NotifyState::Watchdog);
             probe = runtime.spawn(async {});

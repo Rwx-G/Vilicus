@@ -210,6 +210,7 @@ stored! {
         LinkRefused = "link_refused" { module, partition, link, target_module },
         ConsumerStuck = "consumer_stuck" { module, partition, consumer },
         ClocksMoved = "clocks_moved" { cause },
+        CoreDbOpenedLate = "core_db_opened_late" {},
         AlertsDropped = "alerts_dropped" {},
     }
 }

@@ -19,17 +19,23 @@ use crate::record::tests_call::{ella, noe};
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const HOUR_MILLIS: i64 = 60 * 60 * 1000;
 
-fn utc() -> TimeZoneName {
+pub(crate) fn utc() -> TimeZoneName {
     TimeZoneName::parse("UTC").expect("a name")
 }
 
 /// A data directory with an instance key, and no `core.db`.
-fn new_paths(label: &str) -> CorePaths {
+pub(crate) fn new_paths(label: &str) -> CorePaths {
     key_memory();
     let data = scratch_dir(label);
     let instance_key = data.join("instance-key");
     fs::write(&instance_key, [0x42; 32]).expect("written");
     CorePaths { instance_key, data }
+}
+
+/// The file of `paths`, opened beside the Core.
+pub(crate) fn store_of(paths: &CorePaths) -> CoreStore {
+    let (key, seal) = keys_at(paths).expect("the keys");
+    vilicus_storage::open_core(&paths.data, &key, seal).expect("opened")
 }
 
 /// What seals the rows of a test's `core.db`: the product's, of a fixed instance key.
@@ -320,8 +326,7 @@ fn an_expiry_is_over_before_it_is_written() {
 fn a_doubt_that_cannot_be_written_suspends() {
     let core = Core::new("core-unwritable", BesideNewCoreDb::NewWrappers);
     core.veto();
-    let (key, seal) = keys_at(&core.paths).expect("the keys");
-    let mut other = vilicus_storage::open_core(&core.paths.data, &key, seal).expect("opened");
+    let mut other = store_of(&core.paths);
     other
         .transaction(|_| {
             core.clocks.move_wall(48 * HOUR_MILLIS);
@@ -388,8 +393,7 @@ fn a_stop_saves_the_uptime() {
         core.wait(core.db.deadlines()),
         Err(CoreDbError::Closed)
     ));
-    let (key, seal) = keys_at(&core.paths).expect("the keys");
-    let mut store = vilicus_storage::open_core(&core.paths.data, &key, seal).expect("opened");
+    let mut store = store_of(&core.paths);
     let clock = store.transaction(|tables| tables.clock()).expect("read");
     let expected = ClockRow {
         uptime: 7_000,
@@ -465,10 +469,7 @@ fn an_operation_that_was_not_begun_in_time_never_runs() {
     });
     assert!(matches!(ended, Ok(7)));
     core.stop();
-    let mut store = {
-        let (key, seal) = keys_at(&core.paths).expect("the keys");
-        vilicus_storage::open_core(&core.paths.data, &key, seal).expect("opened")
-    };
+    let mut store = store_of(&core.paths);
     let kept = store
         .transaction(|tables| tables.deadlines())
         .expect("read");

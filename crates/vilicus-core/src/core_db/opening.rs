@@ -1,0 +1,208 @@
+//! The opening of `core.db`, tried again while the host is what prevents it: a full disk, a lock held by
+//! another process, a file or a credential that cannot be read for now. A wrong key, a damaged or foreign
+//! file or a missing one stays as it is until a human looks at it, and is tried once.
+//!
+//! The main loop says when an attempt is due, after a wait that doubles up to [`RETRY_WAIT_MAX`], and a
+//! thread of its own makes it: opening reads the disk and waits for locks. Once the file is open the
+//! instance admin is told, by the first alert it could take.
+
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use super::{CoreDb, CoreDbUnavailable, CorePaths};
+use crate::alert::{Alerts, InstanceAdminAlert};
+use crate::clock::Clocks;
+use crate::execution::THREAD_STACK;
+use crate::log;
+
+/// The wait before the first new attempt.
+const RETRY_WAIT_FIRST: Duration = Duration::from_secs(1);
+
+/// The longest wait between two attempts.
+const RETRY_WAIT_MAX: Duration = Duration::from_secs(5 * 60);
+
+/// What an attempt needs.
+#[derive(Clone)]
+struct Attempt {
+    paths: CorePaths,
+    clocks: Arc<dyn Clocks>,
+}
+
+#[derive(Default)]
+enum State {
+    /// Nothing is to be tried: it is open, or refused for good, or nobody asked for it.
+    #[default]
+    Settled,
+    Waiting {
+        attempt: Attempt,
+        /// The wait this is.
+        wait: Duration,
+        /// Its end, on the monotonic clock.
+        due: Duration,
+    },
+    Trying,
+    /// The Core stops: a file opened from now on is closed at once.
+    Stopped,
+}
+
+/// `core.db`, open or not yet.
+#[derive(Default)]
+pub(crate) struct Opening {
+    open: OnceLock<CoreDb>,
+    state: Mutex<State>,
+}
+
+impl Opening {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `core.db`, when it is open.
+    pub(crate) fn get(&self) -> Option<&CoreDb> {
+        self.open.get()
+    }
+
+    /// Opens it, once in the life of the process; a refusal that may pass is tried again
+    /// ([`retry`](Self::retry)).
+    pub(crate) fn open(
+        &self,
+        paths: &CorePaths,
+        clocks: Arc<dyn Clocks>,
+        alerts: &Arc<Alerts>,
+        running: impl Send + 'static,
+    ) -> Result<(), CoreDbUnavailable> {
+        {
+            let mut state = self.state();
+            if self.open.get().is_some() || !matches!(*state, State::Settled) {
+                return Err(CoreDbUnavailable::AlreadyOpen);
+            }
+            *state = State::Trying;
+        }
+        let paths = paths.clone();
+        self.attempt(Attempt { paths, clocks }, RETRY_WAIT_FIRST, alerts, running)
+    }
+
+    /// One attempt, after which the next waits for `wait`.
+    fn attempt(
+        &self,
+        attempt: Attempt,
+        wait: Duration,
+        alerts: &Arc<Alerts>,
+        running: impl Send + 'static,
+    ) -> Result<(), CoreDbUnavailable> {
+        let clocks = Arc::clone(&attempt.clocks);
+        let opened = CoreDb::open(&attempt.paths, clocks, Arc::clone(alerts), running);
+        let mut state = self.state();
+        if matches!(*state, State::Stopped) {
+            if let Ok(opened) = &opened {
+                opened.stop();
+            }
+            return opened.map(drop);
+        }
+        match opened {
+            Ok(opened) => {
+                *state = State::Settled;
+                self.open
+                    .set(opened)
+                    .map_err(|_| CoreDbUnavailable::AlreadyOpen)
+            }
+            Err(reason) => {
+                *state = if reason.may_pass() {
+                    let due = attempt.clocks.read().monotonic.saturating_add(wait);
+                    State::Waiting { attempt, wait, due }
+                } else {
+                    State::Settled
+                };
+                Err(reason)
+            }
+        }
+    }
+
+    /// Tries again when an attempt is due, on a thread that holds what `running` gives; returns it.
+    pub(crate) fn retry<R: Send + 'static>(
+        self: &Arc<Self>,
+        alerts: &Arc<Alerts>,
+        running: impl Fn() -> R,
+    ) -> Option<JoinHandle<()>> {
+        let mut state = self.state();
+        let State::Waiting { attempt, wait, due } = &mut *state else {
+            return None;
+        };
+        let now = attempt.clocks.read().monotonic;
+        if now < *due {
+            return None;
+        }
+        let next = wait.saturating_mul(2).min(RETRY_WAIT_MAX);
+        let (again, opening) = (attempt.clone(), Arc::clone(self));
+        let (alerts, guards) = (Arc::clone(alerts), (running(), running()));
+        let started = std::thread::Builder::new()
+            .name("core-db-open".to_owned())
+            .stack_size(THREAD_STACK)
+            .spawn(move || {
+                let (of_thread, of_writer) = guards;
+                match opening.attempt(again, next, &alerts, of_writer) {
+                    Ok(()) => {
+                        log::line(format_args!("core.db is open"));
+                        alerts.raise(InstanceAdminAlert::CoreDbOpenedLate);
+                    }
+                    Err(reason) if reason.may_pass() => {}
+                    Err(reason) => log::line(format_args!(
+                        "core.db is not open and is not tried again: {reason}"
+                    )),
+                }
+                drop(of_thread);
+            });
+        match started {
+            Ok(thread) => {
+                *state = State::Trying;
+                Some(thread)
+            }
+            Err(_) => {
+                *wait = next;
+                *due = now.saturating_add(next);
+                None
+            }
+        }
+    }
+
+    /// Has the writer close the file, or an attempt under way close it as soon as it is open.
+    pub(crate) fn stop(&self) {
+        *self.state() = State::Stopped;
+        if let Some(core_db) = self.get() {
+            core_db.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+
+    use super::*;
+    use crate::clock::testing::SetClocks;
+    use crate::core_db::tests::{new_paths, utc};
+    use crate::core_db::{BesideNewCoreDb, create};
+    use crate::record::tests::noon;
+
+    /// An attempt that opens the file after the Core was told to stop closes it again.
+    #[test]
+    fn a_file_opened_as_the_core_stops_is_closed() {
+        let paths = new_paths("opening-stopped");
+        let clocks = Arc::new(SetClocks::at(noon()));
+        create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+        let opening = Opening::default();
+        opening.stop();
+        let (running, writer) = channel::<()>();
+        let attempt = Attempt { paths, clocks };
+        opening
+            .attempt(attempt, RETRY_WAIT_FIRST, &Arc::default(), running)
+            .expect("opened");
+        assert!(opening.get().is_none());
+        assert_eq!(
+            writer.recv_timeout(Duration::from_secs(30)),
+            Err(RecvTimeoutError::Disconnected),
+            "its writer ended"
+        );
+    }
+}

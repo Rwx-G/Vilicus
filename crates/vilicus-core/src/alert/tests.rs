@@ -123,6 +123,7 @@ fn samples() -> Vec<Alert> {
             consumer: consumer.clone(),
         }
         .into(),
+        InstanceAdminAlert::CoreDbOpenedLate.into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
     samples.extend([MigrationTrack::Core, MigrationTrack::Module].map(|track| {

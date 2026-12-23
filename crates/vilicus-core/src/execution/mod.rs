@@ -3,12 +3,17 @@
 //!
 //! - The **async runtime** waits: for sockets, timers, and the replies of the two below. Nothing
 //!   that blocks runs on it.
-//! - The **blocking pool** ([`BlockingPool`]) runs what takes the processor for long: Argon2id, HPKE,
-//!   file copies, migrations, a partition's bring-up. It has one permit fewer than the host's
-//!   cores ([`pool_permits`]).
+//! - The **blocking pool** ([`BlockingPool`]) runs the Core's own work that takes the processor for
+//!   long: Argon2id, HPKE, file copies, migrations, the opening of a partition's files. It has one
+//!   permit fewer than the host's cores ([`pool_permits`]). Module code never runs on it: it may
+//!   never return, and would keep the permit.
 //! - One **writer thread** per open module file ([`FileWriter`]) owns the file's only write
 //!   connection and runs, in arrival order, every call of module code on that file, inside the
 //!   boundary of [`Boundary`](crate::boundary::Boundary).
+//! - One **delivery thread** per partition being opened runs the event consumers due at its unlock,
+//!   before the writers start, and ends then.
+//!
+//! An action ([`Execution::act`]) runs in a task of its own, from its write to its audit entry.
 //!
 //! `spikes/core-execution` (Story 1.15, E32) measured this model; the code here is the product's.
 //!
@@ -21,29 +26,33 @@
 use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
-use tokio::runtime::{Builder, Runtime};
+use tokio::runtime::{Builder, Handle, Runtime};
+use tokio::time::Instant;
 
 use crate::availability::ModuleStates;
 use crate::handlers::Handlers;
 
+mod action;
 pub(crate) mod commit_clock;
 mod latency;
 mod partition;
 mod pool;
+mod progress;
 #[cfg(test)]
 mod tests;
 mod writer;
 
-pub use latency::{
-    ACTION_LATENCY_TARGET, ActionLatencies, ActionLatency, ActionTimer, Stage, Unacknowledged,
-};
+pub use action::ActionError;
+pub use latency::{ACTION_LATENCY_TARGET, ActionLatencies, ActionLatency, ActionTimer, Stage};
+use partition::Partitions;
 pub use partition::{
-    CloseReport, ClosedFile, OpenPartitionError, PartitionOpening, PartitionWriters,
+    CloseReport, ClosedFile, OpenPartitionError, PartitionBringUp, PartitionClose,
+    PartitionOpening, PartitionWriters,
 };
 pub use pool::{BlockingPool, DeriveError, PoolError};
+use progress::Progress;
 pub use writer::{Commits, FileWriter, OpenFile, ScopeFile, TimedWrite, WriteTiming, WriterError};
 
 /// Bytes of stack of every thread that may run a key operation or module code: the threads of the
@@ -79,14 +88,17 @@ fn cores() -> io::Result<NonZeroUsize> {
 }
 
 /// The execution model as one Core process holds it: the pool, what the writers share, and the
-/// partitions whose files are open.
+/// partitions, whose lives it owns.
 pub struct Execution {
+    runtime: Handle,
     workers: NonZeroUsize,
     pool: BlockingPool,
     handlers: Handlers,
     states: Arc<ModuleStates>,
     latencies: Arc<ActionLatencies>,
-    partitions: Mutex<Vec<Arc<PartitionWriters>>>,
+    partitions: Arc<Partitions>,
+    /// The threads that may hold a file or run a job: the pool's jobs, the writers, the deliveries.
+    threads: Progress,
 }
 
 impl fmt::Debug for Execution {
@@ -114,13 +126,16 @@ impl Execution {
             .thread_name("vilicus-core")
             .enable_time()
             .build()?;
+        let threads = Progress::new();
         let execution = Self {
+            runtime: runtime.handle().clone(),
             workers: cores,
-            pool: BlockingPool::new(runtime.handle().clone(), permits),
+            pool: BlockingPool::new(runtime.handle().clone(), permits, threads.clone()),
             handlers,
+            partitions: Arc::new(Partitions::new(Arc::clone(&states))),
             states,
             latencies: Arc::new(ActionLatencies::default()),
-            partitions: Mutex::new(Vec::new()),
+            threads,
         };
         Ok((runtime, execution))
     }
@@ -158,21 +173,13 @@ impl Execution {
         &self.latencies
     }
 
-    /// The open partitions, whatever a thread that panicked left: the list changes in one step.
-    fn partitions(&self) -> std::sync::MutexGuard<'_, Vec<Arc<PartitionWriters>>> {
-        self.partitions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Waits until no thread holds a file or runs a job, at most until `deadline`.
+    pub(crate) async fn threads_ended(&self, deadline: Instant) {
+        self.threads.none(deadline).await;
     }
 
-    /// Closes every open partition, the last opened first, all within `bound`.
-    pub(crate) async fn close_partitions(&self, bound: Duration) {
-        let deadline = Instant::now() + bound;
-        loop {
-            let last = self.partitions().last().cloned();
-            let Some(partition) = last else { return };
-            let left = deadline.saturating_duration_since(Instant::now());
-            self.close_partition(&partition, left).await;
-        }
+    /// How many threads still hold a file or run a job.
+    pub(crate) fn threads_running(&self) -> usize {
+        self.threads.count()
     }
 }

@@ -1,13 +1,14 @@
-//! The Core stopped while a call of module code runs (Story 5.1): SIGTERM wipes its keys at once,
-//! and the call still commits before the files close. `tests/stop.rs` sends the signal and reads
-//! what this process prints.
+//! The Core stopped while a call of module code runs (Story 5.1): SIGTERM wipes its keys at once.
+//! A call that ends still commits, and its audit entry is asked for, before the files close and the
+//! process ends in order; one that never ends has the process abort. `tests/stop.rs` sends the
+//! signal and reads what this process prints.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vilicus_core::bus::{Link, LinkTable};
-use vilicus_core::execution::{Execution, PartitionOpening};
+use vilicus_core::execution::{ActionTimer, Execution, OpenFile, PartitionOpening};
 use vilicus_core::process::{StartError, run_with};
 use vilicus_core::record::{Authority, Call, CallResult, Consumed, Invocation, Stamper};
 use vilicus_core::startup::NothingToRekey;
@@ -18,16 +19,33 @@ use vilicus_types::{CallId, Id, ModuleName, Principal, Source, Taint, UtcMillis}
 
 use crate::registry::{HANDLERS, REGISTRY};
 
-/// How long the call runs once it wrote: the signal comes meanwhile, and the end waits for it.
-const CALL: Duration = Duration::from_secs(2);
-
-/// Runs the Core over new files in `directory`, with one call running, until SIGTERM.
-pub(crate) fn run(directory: &str) -> Result<(), StartError> {
-    let directory = PathBuf::from(directory);
-    run_with(HANDLERS, |execution| call(execution, directory))
+/// How long the call runs once it wrote.
+#[derive(Clone, Copy)]
+pub(crate) enum CallLength {
+    /// The signal comes meanwhile, and the end waits for it.
+    Short,
+    /// Longer than the process.
+    Endless,
 }
 
-async fn call(execution: Arc<Execution>, directory: PathBuf) {
+impl CallLength {
+    fn duration(self) -> Duration {
+        match self {
+            Self::Short => Duration::from_secs(2),
+            Self::Endless => Duration::from_secs(24 * 60 * 60),
+        }
+    }
+}
+
+/// Runs the Core over new files in `directory`, with one call running, until SIGTERM.
+pub(crate) fn run(directory: &str, length: CallLength) -> Result<(), StartError> {
+    let directory = PathBuf::from(directory);
+    run_with(HANDLERS, move |execution| {
+        call(execution, directory, length)
+    })
+}
+
+async fn call(execution: Arc<Execution>, directory: PathBuf, length: CallLength) {
     let mut stamps = Stamps(0);
     let member = Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch");
     let files: Vec<_> = REGISTRY
@@ -39,65 +57,68 @@ async fn call(execution: Arc<Execution>, directory: PathBuf) {
         })
         .collect();
     let opening = PartitionOpening {
-        generation: execution
-            .states()
-            .unlock_partition(&REGISTRY, Partition::Member(member)),
+        partition: Partition::Member(member),
         files: files.clone(),
         household: Vec::new(),
         rekey: Box::new(NothingToRekey),
         links: Box::new(NoLinks),
         stamper: Box::new(Stamps(100)),
     };
-    let (writers, _) = execution.open_partition(opening).await.expect("opened");
-    let writer = writers
-        .writer(&ModuleName::from_static(REFERENCE.name))
-        .expect("an open file");
-    let written = writer
-        .run(move |file| {
-            let mut stamps = Stamps(200);
-            let invocation = Invocation {
-                call_id: CallId::from(
-                    Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch"),
-                ),
-                request_hash: None,
-                delivery: None,
-            };
-            let own_action = Call {
-                principal: Principal::Member,
-                source: Source::Member(member),
-                session: Taint::Trusted,
-                consumed: Consumed::NOTHING,
-                authority: Authority::OwnAction { member },
-                read: Vec::new(),
-                implicit_inputs: Vec::new(),
-            };
-            file.boundary.run(
-                file.handle,
-                &REFERENCE,
-                &own_action,
-                &invocation,
-                &mut stamps,
-                |records| {
-                    let fields = [
-                        ("title", Value::Text("kept".into())),
-                        ("status", Value::Text("open".into())),
-                        ("quantity", Value::Integer(1)),
-                    ];
-                    records.insert("items", &fields, &[])?;
-                    println!("the call runs");
-                    std::thread::sleep(CALL);
-                    Ok(())
-                },
-            )
-        })
+    let begun = execution.open_partition(opening).expect("begun");
+    let (writers, _) = begun.finished().await.expect("opened");
+    let module = ModuleName::from_static(REFERENCE.name);
+    let job = move |file: &OpenFile<'_>| {
+        let mut stamps = Stamps(200);
+        let invocation = Invocation {
+            call_id: CallId::from(
+                Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch"),
+            ),
+            request_hash: None,
+            delivery: None,
+        };
+        let own_action = Call {
+            principal: Principal::Member,
+            source: Source::Member(member),
+            session: Taint::Trusted,
+            consumed: Consumed::NOTHING,
+            authority: Authority::OwnAction { member },
+            read: Vec::new(),
+            implicit_inputs: Vec::new(),
+        };
+        file.boundary.run(
+            file.handle,
+            &REFERENCE,
+            &own_action,
+            &invocation,
+            &mut stamps,
+            |records| {
+                let fields = [
+                    ("title", Value::Text("kept".into())),
+                    ("status", Value::Text("open".into())),
+                    ("quantity", Value::Integer(1)),
+                ];
+                records.insert("items", &fields, &[])?;
+                println!("the call runs");
+                std::thread::sleep(length.duration());
+                Ok(())
+            },
+        )
+    };
+    // The end of the process waits for this entry, so the line is out before it.
+    let append = async move |outcome| {
+        let keys_wiped = matches!(
+            files[0].key.lend_key_text(&mut |_| Ok(())),
+            Err(StorageError::KeyUnavailable)
+        );
+        let committed = matches!(outcome, Ok(CallResult::Committed(_)));
+        println!("committed: {committed}, keys wiped: {keys_wiped}");
+        Ok::<_, StorageError>(outcome)
+    };
+    let (answer, _) = execution
+        .act(ActionTimer::start(), &writers, &module, job, append)
         .await
-        .expect("ran");
-    let keys_wiped = matches!(
-        files[0].key.lend_key_text(&mut |_| Ok(())),
-        Err(StorageError::KeyUnavailable)
-    );
-    let committed = matches!(written.value, Ok(CallResult::Committed(_)));
-    println!("committed: {committed}, keys wiped: {keys_wiped}");
+        .expect("answered");
+    answer.expect("committed");
 }
 
 struct NoLinks;

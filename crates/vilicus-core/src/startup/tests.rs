@@ -18,7 +18,7 @@ use vilicus_types::{
 
 use super::{
     BringUpError, BringUpReport, Delivery, FileOutcome, NothingToRekey, PartitionFiles, Rekey,
-    bring_up, bring_up_with_space,
+    bring_up, open_files_with_space,
 };
 use crate::alert::InstanceAdminAlert;
 use crate::availability::{ModuleStates, Stage, StageRefused};
@@ -595,21 +595,16 @@ impl ConsumerCode for NoConsumers {
 /// migration` with an alert naming both sizes, not held, while a current file serves.
 #[test]
 fn a_file_without_the_space_to_migrate_is_not_served_and_not_held() {
-    let mut partitioned = partitioned("space", "UPDATE tasks SET title = title;");
+    let partitioned = partitioned("space", "UPDATE tasks SET title = title;");
     let states = ModuleStates::new();
     states.unlock_partition(&partitioned.registry, Partition::Household);
     let targets = targets(&partitioned.files);
-    let (open, report) = bring_up_with_space(
+    let (open, report) = open_files_with_space(
         &partitioned.registry,
-        &boundary(&states),
+        &states,
         states.generation(Partition::Household),
         &targets,
         &mut NothingToRekey,
-        Delivery {
-            code: &mut NoConsumers,
-            links: &mut NoLinks,
-            stamper: &mut partitioned.stamper,
-        },
         &|_| Ok(0),
     )
     .expect("a bring-up");

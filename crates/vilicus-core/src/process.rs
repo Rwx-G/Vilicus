@@ -30,11 +30,18 @@
 //! # End
 //!
 //! On SIGTERM the key pool is wiped first, by a thread that waits for nobody (D154). The loop then
-//! tells systemd, the pool takes no new job, and each partition is closed: queued calls of module
-//! code are answered `module_unavailable`, the call that runs ends its transaction, whose
-//! connection needs no key any more, and the files close. Every wait is bounded ([`CLOSE_BOUND`],
-//! [`POOL_BOUND`]): what still runs then ends with the process, and SQLite rolls its transaction back
-//! at the next open. A key operation that overlaps the wipe fails with an error that says so.
+//! tells systemd, and the Core stops ([`Execution`]): no job, opening or action starts any more,
+//! queued calls of module code are answered `module_unavailable`, the calls that run end their
+//! transactions, whose connections need no key any more, the files close, and the actions in
+//! progress append their audit entries, all within [`CLOSE_BOUND`]. The threads left then have
+//! [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
+//!
+//! When no thread holds a file or runs a job any more, the process returns from `main`. Otherwise
+//! it aborts: the exit handlers of SQLCipher free the memory such a thread still uses. The abort
+//! runs none; SQLite rolls an open transaction back at the next open. The process is not dumpable,
+//! so no core is written, and systemd reports the unit as failed, killed by SIGABRT.
+//!
+//! [`STOP_BOUND`] is the longest all this takes.
 
 use std::fmt;
 use std::io;
@@ -44,8 +51,8 @@ use std::time::Duration;
 
 use sd_notify::NotifyState;
 use tokio::sync::Notify;
-use tokio::time::timeout;
-use vilicus_crypto::KeyMemoryError;
+use tokio::time::{Instant, timeout};
+use vilicus_crypto::{KeyMemoryError, WIPE_WAIT};
 
 use crate::availability::ModuleStates;
 use crate::boundary::in_module_code;
@@ -65,12 +72,24 @@ const TICKS_PER_WATCHDOG: u32 = 10;
 
 const _: () = assert!(TICK.as_secs() * TICKS_PER_WATCHDOG as u64 <= WATCHDOG.as_secs());
 
-/// How long the end of the process waits for the partitions to close: a call of module code at its
-/// budget ([`vilicus_types::HANDLER_TIME_BUDGET`]), then its commit and the last checkpoint.
+/// How long the end of the process waits for the partitions to close and the actions to end: a call
+/// of module code at its budget ([`vilicus_types::HANDLER_TIME_BUDGET`]), then its commit, the last
+/// checkpoint and the audit entry.
 pub const CLOSE_BOUND: Duration = Duration::from_secs(10);
 
-/// How long the end of the process then waits for the jobs of the blocking pool.
+/// How long the end of the process then waits for the threads left, the jobs of the blocking pool
+/// among them.
 pub const POOL_BOUND: Duration = Duration::from_secs(5);
+
+/// The longest an orderly end takes after SIGTERM: the wipe of the keys, then the two bounds above.
+/// `TimeoutStopSec=` of the Core's unit is longer (Story 5.4).
+pub const STOP_BOUND: Duration =
+    Duration::from_secs(WIPE_WAIT.as_secs() + CLOSE_BOUND.as_secs() + POOL_BOUND.as_secs());
+
+const _: () = assert!(
+    WIPE_WAIT.subsec_nanos() == 0,
+    "STOP_BOUND counts whole seconds"
+);
 
 const _: () = assert!(CLOSE_BOUND.as_secs() > vilicus_types::HANDLER_TIME_BUDGET.as_secs());
 
@@ -180,12 +199,34 @@ fn serve(
             |turn| at_turn(turn, &execution),
         )
         .await;
-        execution.pool().stop();
-        execution.close_partitions(CLOSE_BOUND).await;
     });
-    runtime.shutdown_timeout(POOL_BOUND);
+    let threads_deadline = runtime.block_on(async {
+        execution.stop(CLOSE_BOUND).await;
+        let deadline = Instant::now() + POOL_BOUND;
+        execution.threads_ended(deadline).await;
+        deadline
+    });
+    runtime.shutdown_timeout(threads_deadline.saturating_duration_since(Instant::now()));
+    let running = execution.threads_running();
+    if running > 0 {
+        abort_beside(running);
+    }
     log::line(format_args!("stopped"));
     Ok(())
+}
+
+/// Ends the process while `running` threads still hold a file or run a job, without the exit
+/// handlers that would free what they use (the module documentation).
+fn abort_beside(running: usize) -> ! {
+    log::line(format_args!(
+        "aborting: {running} threads did not end within {} s of SIGTERM; what they had not \
+         committed is rolled back at the next open",
+        STOP_BOUND.as_secs()
+    ));
+    // Done at the start (D131), and once more so that nothing in between lets a core be written. A
+    // failure leaves what the start set.
+    let _ = vilicus_crypto::harden_process();
+    std::process::abort();
 }
 
 /// Sends `state` to systemd; without systemd, to nobody.
@@ -216,7 +257,7 @@ async fn main_loop(
     let mut turn = 0;
     while timeout(tick, stop.notified()).await.is_err() {
         turn += 1;
-        for alert in execution.states().expire_overdue() {
+        for alert in execution.expire_overdue() {
             log::line(format_args!("alert to the instance admin: {alert}"));
         }
         if watchdog.is_some() {

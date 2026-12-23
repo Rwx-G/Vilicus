@@ -315,6 +315,16 @@ impl Files {
             number: *number,
         }
     }
+
+    /// Every file of `partition` is `locked`, under a new generation.
+    fn lock(&mut self, partition: Partition) {
+        self.next_generation(partition);
+        for ((_, file_partition), entry) in &mut self.entries {
+            if *file_partition == partition {
+                entry.stage = Stage::Locked;
+            }
+        }
+    }
 }
 
 /// The availability state of every module file of the instance, shared by the threads of the
@@ -414,12 +424,15 @@ impl ModuleStates {
     /// file. A fault, a deactivation and a writer that bring-up still holds stay, and calls still
     /// running end on their own.
     pub fn lock_partition(&self, partition: Partition) {
+        self.files().lock(partition);
+    }
+
+    /// Locks the partition `generation` unlocked, unless it was locked, or unlocked again, since: the
+    /// check and the lock are one step, so a later unlock is never undone.
+    pub(crate) fn lock_if_current(&self, generation: Generation) {
         let mut files = self.files();
-        files.next_generation(partition);
-        for ((_, file_partition), entry) in &mut files.entries {
-            if *file_partition == partition {
-                entry.stage = Stage::Locked;
-            }
+        if files.generations.get(&generation.partition) == Some(&generation.number) {
+            files.lock(generation.partition);
         }
     }
 
@@ -706,6 +719,20 @@ mod tests {
             other.state(&tasks(), Partition::Household),
             AvailabilityState::Ready
         );
+    }
+
+    /// A close or a failed opening of an earlier unlock does not lock the partition of a later one.
+    #[test]
+    fn an_earlier_unlock_locks_nothing_of_a_later_one() {
+        let states = ModuleStates::new();
+        let earlier = states.generation(Partition::Household);
+        states.lock_partition(Partition::Household);
+        ready(&states);
+        states.lock_if_current(earlier);
+        let state = || states.state(&tasks(), Partition::Household);
+        assert_eq!(state(), AvailabilityState::Ready);
+        states.lock_if_current(states.generation(Partition::Household));
+        assert_eq!(state(), AvailabilityState::Locked);
     }
 
     #[test]

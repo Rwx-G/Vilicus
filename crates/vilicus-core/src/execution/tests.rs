@@ -5,12 +5,13 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use tokio::runtime::Runtime;
+use tokio::sync::oneshot;
 use tokio::time::sleep;
 use vilicus_crypto::testing::take_deepest_stack_use;
 use vilicus_crypto::{
@@ -18,13 +19,14 @@ use vilicus_crypto::{
     STACK_SCRUB_MARGIN, admit_derivation, derive_passphrase_kek,
 };
 use vilicus_module_api::{
-    Confirmation, DataType, Field, FieldKind, MatrixRow, ModuleCode, ModuleDeclaration, Query,
-    Records, Table, Tier, Tool, ToolCall, ToolHandler, Value, WriteError,
+    Confirmation, Consumer, ConsumerHandler, DataType, Event, Field, FieldKind, MatrixRow,
+    ModuleCode, ModuleDeclaration, Query, Records, Table, Tier, Tool, ToolCall, ToolHandler, Topic,
+    Value, WriteError,
 };
 use vilicus_storage::{KeyEpoch, ModuleFile, Partition};
 use vilicus_types::{
-    ARGON2ID_QUEUE_WAIT, AvailabilityState, CallId, Id, ModuleName, Principal, Source, Taint,
-    UtcMillis,
+    ARGON2ID_QUEUE_WAIT, AvailabilityState, CallId, HANDLER_TIME_BUDGET, Id, ModuleName, Principal,
+    Source, Taint, UtcMillis,
 };
 
 use super::*;
@@ -97,6 +99,26 @@ const ADD_NOTE: Tool = Tool {
     ..ADD
 };
 
+const ADDED: &str = "notes.note.added";
+
+/// `notes` tells `tasks` of the notes its tool `announce` adds.
+const TOPICS: &[Topic] = &[Topic {
+    name: ADDED,
+    version: 1,
+    consumers: &["tasks"],
+}];
+
+const CONSUMERS: &[Consumer] = &[Consumer {
+    name: "react",
+    topic: ADDED,
+}];
+
+/// Adds a note and emits an event about it, whose payload is the title.
+const ANNOUNCE: Tool = Tool {
+    name: "announce",
+    ..ADD_NOTE
+};
+
 const CRASH: Tool = Tool {
     name: "crash",
     ..ADD
@@ -130,20 +152,30 @@ static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
 
 fn block(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
     add_task(call, records)?;
-    let Value::Text(title) = title_of(call) else {
-        return Ok(());
-    };
+    if let Value::Text(title) = title_of(call) {
+        assert!(wait_at_gate(&title), "a gate");
+    }
+    Ok(())
+}
+
+/// Says that the call titled `title` started, then waits for its gate. False when it has none.
+fn wait_at_gate(title: &str) -> bool {
     let (_, started, open) = {
         let mut gates = GATES.lock().expect("gates");
-        let index = gates
-            .iter()
-            .position(|(name, _, _)| *name == title)
-            .expect("a gate");
+        let Some(index) = gates.iter().position(|(name, _, _)| name == title) else {
+            return false;
+        };
         gates.remove(index)
     };
     started.send(()).expect("the test waits");
     // The test opens the gate, or ended.
     let _ = open.recv();
+    true
+}
+
+/// The consumer of `tasks`: waits at the gate of the event's title, if the test made one.
+fn react(event: &Event<'_>, _: &mut dyn Records) -> Result<(), WriteError> {
+    wait_at_gate(std::str::from_utf8(event.payload).expect("a title"));
     Ok(())
 }
 
@@ -175,7 +207,10 @@ const TASK_CODE: ModuleCode = ModuleCode {
         },
     ],
     undo_handlers: &[],
-    consumers: &[],
+    consumers: &[ConsumerHandler {
+        consumer: "react",
+        consume: react,
+    }],
 };
 
 fn add_note(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
@@ -183,12 +218,28 @@ fn add_note(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteE
     Ok(())
 }
 
+fn announce(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    let title = title_of(call);
+    let note = records.insert("notes", &[("title", title.clone())], &[])?;
+    let Value::Text(title) = title else {
+        return Ok(());
+    };
+    records.emit(ADDED, note.id, title.as_bytes())?;
+    Ok(())
+}
+
 const NOTE_CODE: ModuleCode = ModuleCode {
     module: "notes",
-    tools: &[ToolHandler {
-        tool: "add",
-        run: add_note,
-    }],
+    tools: &[
+        ToolHandler {
+            tool: "add",
+            run: add_note,
+        },
+        ToolHandler {
+            tool: "announce",
+            run: announce,
+        },
+    ],
     undo_handlers: &[],
     consumers: &[],
 };
@@ -198,10 +249,9 @@ fn declare(
     tables: &'static [Table],
     matrix_sections: &'static [&'static str],
     tools: &'static [Tool],
-    queries: &'static [Query],
-) -> &'static ModuleDeclaration {
+) -> ModuleDeclaration {
     let create: String = tables.iter().map(create_sql).collect::<Vec<_>>().join("\n");
-    Box::leak(Box::new(ModuleDeclaration {
+    ModuleDeclaration {
         name,
         tables,
         fts5_tables: &[],
@@ -210,33 +260,46 @@ fn declare(
         tools,
         topics: &[],
         consumers: &[],
-        queries,
-    }))
+        queries: &[],
+    }
 }
 
 fn handlers() -> Handlers {
-    let registry = Registry::new(
-        vec![
-            declare("tasks", TASKS, &["2"], &[ADD, CRASH, BLOCK], &[]),
-            declare("notes", NOTES, &["3"], &[ADD_NOTE], TITLES),
-        ]
-        .leak(),
-    )
-    .expect("a valid registry");
+    let tasks = ModuleDeclaration {
+        consumers: CONSUMERS,
+        ..declare("tasks", TASKS, &["2"], &[ADD, CRASH, BLOCK])
+    };
+    let notes = ModuleDeclaration {
+        topics: TOPICS,
+        queries: TITLES,
+        ..declare("notes", NOTES, &["3"], &[ADD_NOTE, ANNOUNCE])
+    };
+    let modules: Vec<&'static ModuleDeclaration> =
+        vec![Box::leak(Box::new(tasks)), Box::leak(Box::new(notes))];
+    let registry = Registry::new(modules.leak()).expect("a valid registry");
     Handlers::new(registry, &[&TASK_CODE, &NOTE_CODE]).expect("the code binds")
 }
 
-/// A monotonic clock that never moves: no call outlives its time budget, whatever the host's load.
-struct StillClock;
+/// A monotonic clock that moves when the test says so, in milliseconds: no call outlives its time
+/// budget before, whatever the host's load.
+#[derive(Default)]
+struct HandClock(AtomicU64);
 
-impl MonotonicClock for StillClock {
+impl HandClock {
+    fn advance(&self, by: Duration) {
+        let by = by.as_millis().try_into().expect("in range");
+        self.0.fetch_add(by, Ordering::SeqCst);
+    }
+}
+
+impl MonotonicClock for HandClock {
     fn now(&self) -> Duration {
-        Duration::ZERO
+        Duration::from_millis(self.0.load(Ordering::SeqCst))
     }
 }
 
 fn still_states() -> Arc<ModuleStates> {
-    Arc::new(ModuleStates::with_clock(Arc::new(StillClock)))
+    Arc::new(ModuleStates::with_clock(Arc::new(HandClock::default())))
 }
 
 struct NoLinks;
@@ -261,79 +324,131 @@ fn pool(count: usize) -> (Runtime, BlockingPool) {
         .enable_time()
         .build()
         .expect("runtime");
-    let pool = BlockingPool::new(runtime.handle().clone(), permits(count));
+    let pool = BlockingPool::new(runtime.handle().clone(), permits(count), Progress::new());
     (runtime, pool)
 }
 
-/// One instance: its execution model on four cores, and new files of its two modules in `partition`.
+/// New files of the two modules in `partition`, under `directory`.
+fn new_files(directory: &Path, partition: Partition) -> Vec<ScopeFile> {
+    ["tasks", "notes"]
+        .map(|module| {
+            let file = ModuleFile::new(directory, ModuleName::from_static(module), partition);
+            vilicus_storage::create(&file, &KEY, EPOCH)
+                .expect("create")
+                .close()
+                .expect("close");
+            ScopeFile {
+                file,
+                key: Arc::new(KEY),
+            }
+        })
+        .to_vec()
+}
+
+fn opening(files: &[ScopeFile]) -> PartitionOpening {
+    PartitionOpening {
+        partition: files[0].file.partition(),
+        files: files.to_vec(),
+        household: Vec::new(),
+        rekey: Box::new(NothingToRekey),
+        links: Box::new(NoLinks),
+        stamper: Box::new(UniqueIds),
+    }
+}
+
+/// One instance: its execution model, and new files of its two modules in one partition.
 struct Instance {
     runtime: Runtime,
-    execution: Execution,
+    execution: Arc<Execution>,
+    clock: Arc<HandClock>,
     files: Vec<ScopeFile>,
 }
 
 impl Instance {
     fn new(label: &str) -> Self {
-        let directory = scratch_dir(label);
-        let files = ["tasks", "notes"]
-            .map(|module| {
-                let file = ModuleFile::new(
-                    &directory,
-                    ModuleName::from_static(module),
-                    Partition::Household,
-                );
-                vilicus_storage::create(&file, &KEY, EPOCH)
-                    .expect("create")
-                    .close()
-                    .expect("close");
-                ScopeFile {
-                    file,
-                    key: Arc::new(KEY),
-                }
-            })
-            .to_vec();
-        Self::with_files(files)
+        Self::on_cores(4, new_files(&scratch_dir(label), Partition::Household))
     }
 
-    fn with_files(files: Vec<ScopeFile>) -> Self {
+    fn on_cores(cores: usize, files: Vec<ScopeFile>) -> Self {
+        let clock = Arc::new(HandClock::default());
+        let states = Arc::new(ModuleStates::with_clock(Arc::<HandClock>::clone(&clock)));
         let (runtime, execution) =
-            Execution::start(handlers(), still_states(), permits(4)).expect("started");
+            Execution::start(handlers(), states, permits(cores)).expect("started");
         Self {
             runtime,
-            execution,
+            execution: Arc::new(execution),
+            clock,
             files,
         }
     }
 
+    fn partition(&self) -> Partition {
+        self.files[0].file.partition()
+    }
+
+    fn begin(&self) -> Result<PartitionBringUp, OpenPartitionError> {
+        self.execution.open_partition(opening(&self.files))
+    }
+
     fn open(&self) -> (Arc<PartitionWriters>, BringUpReport) {
-        let partition = self.files[0].file.partition();
-        let registry = self.execution.handlers().registry();
-        let generation = self
-            .execution
-            .states()
-            .unlock_partition(&registry, partition);
-        self.runtime
-            .block_on(self.execution.open_partition(PartitionOpening {
-                generation,
-                files: self.files.clone(),
-                household: Vec::new(),
-                rekey: Box::new(NothingToRekey),
-                links: Box::new(NoLinks),
-                stamper: Box::new(UniqueIds),
-            }))
-            .expect("opened")
+        let begun = self.begin().expect("begun");
+        self.runtime.block_on(begun.finished()).expect("opened")
     }
 
     fn state(&self, module: &str) -> AvailabilityState {
         self.execution
             .states()
-            .state(&name(module), self.files[0].file.partition())
+            .state(&name(module), self.partition())
     }
 
-    fn close(&self, writers: &Arc<PartitionWriters>, bound: Duration) -> CloseReport {
-        self.runtime
-            .block_on(self.execution.close_partition(writers, bound))
+    fn close(&self, bound: Duration) -> CloseReport {
+        let closing = self.execution.close_partition(self.partition(), bound);
+        self.runtime.block_on(closing.finished())
     }
+
+    /// Leaves an event for the consumer of `tasks` in the partition, which is closed again.
+    fn leave_an_event(&self, title: &str) {
+        let (writers, _) = self.open();
+        let announced = call(
+            &writers,
+            self.execution.handlers(),
+            "notes",
+            "announce",
+            title,
+        );
+        let written = self.runtime.block_on(announced).expect("ran").value;
+        assert!(matches!(written, Ok(CallResult::Committed(_))));
+        assert!(self.close(LONG).ended);
+    }
+
+    /// Opens the partition until the consumer of `tasks` waits at the gate of `title`. Returns the
+    /// opening, and what opens the gate.
+    fn open_until_the_consumer_waits(&self, title: &str) -> (PartitionBringUp, mpsc::Sender<()>) {
+        self.leave_an_event(title);
+        let (started, gate) = gate(title);
+        let begun = self.begin().expect("begun");
+        started.recv_timeout(LONG).expect("the consumer runs");
+        (begun, gate)
+    }
+}
+
+/// Waits for `condition`, which another thread makes true.
+fn until(condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !condition() {
+        assert!(Instant::now() < deadline, "it never came true");
+        std::thread::yield_now();
+    }
+}
+
+/// Polls `future` once, on `runtime`: what its first steps do is done when this returns.
+fn begun<F: Future>(runtime: &Runtime, future: F) -> Pin<Box<F>> {
+    let mut future = Box::pin(future);
+    runtime.block_on(std::future::poll_fn(|context| {
+        assert!(future.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    }));
+    future
 }
 
 fn name(module: &str) -> ModuleName {
@@ -342,29 +457,38 @@ fn name(module: &str) -> ModuleName {
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
-/// Calls `tool` on the writer of `module`, as the pipeline will.
+type Outcome = Result<CallResult<()>, HandlerError>;
+
+/// The job that calls `tool`, as the pipeline will.
+fn tool_call(
+    handlers: Handlers,
+    tool: &'static str,
+    title: &str,
+) -> impl FnOnce(&OpenFile<'_>) -> Outcome + Send + 'static {
+    let title = title.to_owned();
+    move |file| {
+        handlers.call_tool(
+            &file.boundary,
+            file.handle,
+            tool,
+            &[("title", Value::Text(title))],
+            &own_action(),
+            &invocation(),
+            &mut UniqueIds,
+        )
+    }
+}
+
+/// Calls `tool` on the writer of `module`.
 async fn call(
     writers: &PartitionWriters,
     handlers: Handlers,
     module: &str,
     tool: &'static str,
     title: &str,
-) -> Result<TimedWrite<Result<CallResult<()>, HandlerError>>, WriterError> {
-    let title = title.to_owned();
+) -> Result<TimedWrite<Outcome>, WriterError> {
     let writer = writers.writer(&name(module)).expect("an open file");
-    writer
-        .run(move |file| {
-            handlers.call_tool(
-                &file.boundary,
-                file.handle,
-                tool,
-                &[("title", Value::Text(title))],
-                &own_action(),
-                &invocation(),
-                &mut UniqueIds,
-            )
-        })
-        .await
+    writer.run(tool_call(handlers, tool, title)).await
 }
 
 fn own_action() -> Call {
@@ -426,16 +550,6 @@ async fn titles(writers: &PartitionWriters, module: &'static str) -> Vec<String>
         .await
         .expect("run")
         .value
-}
-
-/// Polls `future` once, on `runtime`: what its first steps do is done when this returns.
-fn begun<F: Future>(runtime: &Runtime, future: F) -> Pin<Box<F>> {
-    let mut future = Box::pin(future);
-    runtime.block_on(std::future::poll_fn(|context| {
-        assert!(future.as_mut().poll(context).is_pending());
-        Poll::Ready(())
-    }));
-    future
 }
 
 // The pool (AC5)
@@ -902,9 +1016,11 @@ fn a_call_reads_another_module_on_its_own_thread() {
         }
     });
     // Every connection is counted, so the next unlock may migrate every file.
-    let closed = instance.close(&writers, LONG);
+    let closed = instance.close(LONG);
+    assert!(closed.ended);
     assert!(
         closed
+            .files
             .iter()
             .all(|(_, file)| matches!(file, ClosedFile::Closed)),
         "{closed:?}"
@@ -932,18 +1048,19 @@ fn closing_a_partition_ends_the_running_call_and_refuses_the_queued_ones() {
         async move { call(&writers, handlers, "tasks", "block", "running at the lock").await }
     });
     started.recv_timeout(LONG).expect("the handler runs");
-    let queued = instance.runtime.spawn({
-        let writers = Arc::clone(&writers);
-        async move { call(&writers, handlers, "tasks", "add", "queued").await }
-    });
-    // The queued call is on its way to the queue: given to the writer before the lock.
-    std::thread::sleep(Duration::from_millis(100));
-    let opener = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        open.send(()).expect("the handler waits");
-    });
-    let report = instance.close(&writers, LONG);
-    opener.join().expect("opened");
+    // Given to the writer before the lock.
+    let queued = begun(
+        &instance.runtime,
+        call(&writers, handlers, "tasks", "add", "queued"),
+    );
+    let closing = instance
+        .execution
+        .close_partition(Partition::Household, LONG);
+    assert_eq!(instance.state("tasks"), AvailabilityState::Locked);
+    open.send(()).expect("the handler waits");
+    let report = instance.runtime.block_on(closing.finished());
+    assert!(report.ended);
+    let report = report.files;
     assert!(
         report
             .iter()
@@ -956,7 +1073,7 @@ fn closing_a_partition_ends_the_running_call_and_refuses_the_queued_ones() {
         running.expect("ran").value,
         Ok(CallResult::Committed(_))
     ));
-    let queued = instance.runtime.block_on(queued).expect("joined");
+    let queued = instance.runtime.block_on(queued);
     assert!(matches!(
         queued.expect("ran").value,
         Err(HandlerError::Unavailable(_))
@@ -967,7 +1084,7 @@ fn closing_a_partition_ends_the_running_call_and_refuses_the_queued_ones() {
         writer.run(|_| ()).await
     });
     assert_eq!(late.expect_err("closed"), WriterError::Closed);
-    assert!(instance.close(&writers, LONG).is_empty(), "closed once");
+    assert!(instance.close(LONG).files.is_empty(), "closed once");
 
     let (writers, _) = instance.open();
     let kept = instance.runtime.block_on(titles(&writers, "tasks"));
@@ -988,10 +1105,11 @@ fn a_call_that_outlives_the_bound_keeps_its_file_from_the_next_unlock() {
     });
     started.recv_timeout(LONG).expect("the handler runs");
     let asked = Instant::now();
-    let report = instance.close(&writers, Duration::from_millis(200));
+    let report = instance.close(Duration::from_millis(200));
     assert!(asked.elapsed() < LONG, "the wait is bounded");
     let of = |report: &CloseReport, module: &str| {
         report
+            .files
             .iter()
             .find(|(file, _)| file.as_str() == module)
             .map(|(_, outcome)| matches!(outcome, ClosedFile::Abandoned))
@@ -1002,7 +1120,7 @@ fn a_call_that_outlives_the_bound_keeps_its_file_from_the_next_unlock() {
     let (second, report) = instance.open();
     assert!(second.writer(&name("tasks")).is_none(), "{report:?}");
     assert!(second.writer(&name("notes")).is_some(), "{report:?}");
-    instance.close(&second, LONG);
+    instance.close(LONG);
 
     open.send(()).expect("the handler waits");
     instance
@@ -1019,22 +1137,303 @@ fn a_call_that_outlives_the_bound_keeps_its_file_from_the_next_unlock() {
             break;
         }
         assert!(Instant::now() < deadline, "the file is served again");
-        instance.close(&third, LONG);
+        instance.close(LONG);
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
-/// Every open partition is closed at the end of the process.
+/// The end of the process: every open partition closes, no thread is left, and nothing starts any
+/// more.
 #[test]
 fn the_end_of_the_process_closes_every_partition() {
     let instance = Instance::new("close-all");
     let (writers, _) = instance.open();
+    instance.runtime.block_on(instance.execution.stop(LONG));
+    assert!(instance.execution.writers(Partition::Household).is_none());
+    assert_eq!(instance.state("tasks"), AvailabilityState::Locked);
+    let late = instance.runtime.block_on(async {
+        writers
+            .writer(&name("tasks"))
+            .expect("kept")
+            .run(|_| ())
+            .await
+    });
+    assert_eq!(late.expect_err("closed"), WriterError::Closed);
+    let ended = tokio::time::Instant::now() + LONG;
     instance
         .runtime
-        .block_on(instance.execution.close_partitions(LONG));
-    assert!(instance.execution.partitions().is_empty());
+        .block_on(instance.execution.threads_ended(ended));
+    assert_eq!(instance.execution.threads_running(), 0);
+    assert!(matches!(
+        instance.begin(),
+        Err(OpenPartitionError::Pool(PoolError::Stopping))
+    ));
+}
+
+// The life of a partition
+
+/// One life at a time: an open partition is not opened again under its writers.
+#[test]
+fn an_open_partition_is_refused_a_second_opening() {
+    let instance = Instance::new("open-twice");
+    let (writers, _) = instance.open();
+    assert!(matches!(instance.begin(), Err(OpenPartitionError::InUse)));
+    assert_eq!(instance.state("tasks"), AvailabilityState::Ready);
+    let current = instance.execution.writers(Partition::Household);
+    assert!(Arc::ptr_eq(&current.expect("open"), &writers));
+}
+
+/// The opening goes on without its caller, and the partition is the owner's to close.
+#[test]
+fn an_opening_whose_caller_left_serves_and_is_closed() {
+    let instance = Instance::new("caller-left");
+    let (opening, gate) = instance.open_until_the_consumer_waits("caller left");
+    drop(opening);
+    gate.send(()).expect("the consumer waits");
+    until(|| instance.execution.writers(Partition::Household).is_some());
+    assert_eq!(instance.state("tasks"), AvailabilityState::Ready);
+    let report = instance.close(LONG);
+    assert_eq!(report.files.len(), 2);
+    assert!(report.ended);
+}
+
+/// A lock that comes while the partition opens wins: it never serves, whatever its thread does
+/// after, and it is opened again only once that thread gave its files back.
+#[test]
+fn a_partition_locked_while_it_opens_does_not_serve() {
+    let instance = Instance::new("lock-while-opening");
+    let (opening, gate) = instance.open_until_the_consumer_waits("locked while it opens");
+    let closing = instance
+        .execution
+        .close_partition(Partition::Household, LONG);
+    assert!(matches!(
+        instance.runtime.block_on(opening.finished()),
+        Err(OpenPartitionError::Locked)
+    ));
+    assert!(matches!(instance.begin(), Err(OpenPartitionError::InUse)));
+    gate.send(()).expect("the consumer waits");
+    assert!(instance.runtime.block_on(closing.finished()).ended);
+    assert!(instance.execution.writers(Partition::Household).is_none());
     assert_eq!(instance.state("tasks"), AvailabilityState::Locked);
-    assert!(instance.close(&writers, LONG).is_empty(), "closed already");
+    let (_, report) = instance.open();
+    assert!(
+        report
+            .files
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, FileOutcome::Ready)),
+        "{report:?}"
+    );
+}
+
+/// The end of the process waits for a partition that opens: its files are closed when it returns.
+#[test]
+fn the_end_waits_for_a_partition_that_opens() {
+    let instance = Instance::new("stop-while-opening");
+    let (opening, gate) = instance.open_until_the_consumer_waits("stopped while it opens");
+    let stop = begun(&instance.runtime, instance.execution.stop(LONG));
+    assert!(matches!(
+        instance.runtime.block_on(opening.finished()),
+        Err(OpenPartitionError::Locked)
+    ));
+    gate.send(()).expect("the consumer waits");
+    instance.runtime.block_on(stop);
+    assert!(instance.close(Duration::ZERO).ended, "its life ended");
+}
+
+/// An event consumer that never returns holds no permit, so on the smallest host
+/// another member's partition opens. Past its budget it is reported with its partition, which is
+/// locked and refused until the consumer returns.
+#[test]
+fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
+    let directory = scratch_dir("stuck-consumer");
+    let instance = Instance::on_cores(2, new_files(&directory, Partition::Household));
+    assert_eq!(instance.execution.pool().size(), permits(1));
+    let (opening_household, gate) = instance.open_until_the_consumer_waits("never returns");
+
+    let files = new_files(&directory, Partition::Member(ella()));
+    let other = instance
+        .execution
+        .open_partition(opening(&files))
+        .expect("begun");
+    let other = instance
+        .runtime
+        .block_on(async { timeout_in(LONG, other.finished()).await });
+    other.expect("not delayed").expect("opened");
+
+    assert!(instance.execution.expire_overdue().is_empty());
+    instance
+        .clock
+        .advance(HANDLER_TIME_BUDGET + Duration::from_millis(1));
+    assert_eq!(instance.execution.expire_overdue().len(), 1);
+    let stuck = instance
+        .runtime
+        .block_on(async { timeout_in(LONG, opening_household.finished()).await })
+        .expect("answered while the consumer runs")
+        .expect_err("not opened");
+    let OpenPartitionError::StuckConsumer {
+        partition,
+        consumer,
+    } = &stuck
+    else {
+        panic!("{stuck:?}");
+    };
+    assert_eq!(*partition, Partition::Household);
+    assert_eq!(consumer, "tasks.react");
+    assert!(
+        crate::log::captured::lines()
+            .iter()
+            .any(|line| line.contains(&stuck.to_string()))
+    );
+    assert_eq!(instance.state("notes"), AvailabilityState::Locked);
+    assert!(matches!(instance.begin(), Err(OpenPartitionError::InUse)));
+
+    gate.send(()).expect("the consumer waits");
+    until(|| !matches!(instance.begin(), Err(OpenPartitionError::InUse)));
+    until(|| instance.execution.writers(Partition::Household).is_some());
+}
+
+/// A bring-up the pool refuses, or that is refused before it starts, leaves no life behind.
+#[test]
+fn a_refused_opening_leaves_the_partition_locked_and_free() {
+    let instance = Instance::new("refused-opening");
+    let twice = vec![instance.files[0].clone(), instance.files[0].clone()];
+    let refused = instance
+        .execution
+        .open_partition(opening(&twice))
+        .expect("begun");
+    assert!(matches!(
+        instance.runtime.block_on(refused.finished()),
+        Err(OpenPartitionError::BringUp(_))
+    ));
+    assert_eq!(instance.state("tasks"), AvailabilityState::Locked);
+    instance.open();
+    instance.close(LONG);
+    instance.execution.pool().stop();
+    let refused = instance.begin().expect("begun");
+    assert!(matches!(
+        instance.runtime.block_on(refused.finished()),
+        Err(OpenPartitionError::Pool(PoolError::Stopping))
+    ));
+    assert_eq!(instance.state("tasks"), AvailabilityState::Locked);
+}
+
+// Actions (AC6)
+
+/// An action goes on to its audit entry when its caller leaves during its write.
+#[test]
+fn an_action_whose_caller_left_is_audited() {
+    let instance = Instance::new("action-caller-left");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    let (started, open) = gate("caller left the action");
+    let (appended, entries) = mpsc::channel();
+    let action = instance.runtime.spawn({
+        let (execution, tasks) = (Arc::clone(&instance.execution), name("tasks"));
+        async move {
+            let append = move |outcome| async move {
+                appended.send(()).expect("the test waits");
+                Ok::<_, ()>(outcome)
+            };
+            let job = tool_call(handlers, "block", "caller left the action");
+            let timer = ActionTimer::start();
+            let answer = execution.act(timer, &writers, &tasks, job, append).await;
+            answer.map(|_| ())
+        }
+    });
+    started.recv_timeout(LONG).expect("the handler runs");
+    action.abort();
+    assert!(
+        instance
+            .runtime
+            .block_on(action)
+            .expect_err("left")
+            .is_cancelled()
+    );
+    open.send(()).expect("the handler waits");
+    entries.recv_timeout(LONG).expect("the entry is appended");
+}
+
+/// The end of the process waits for the audit entry of an action whose write is committed, and takes
+/// no new action.
+#[test]
+fn the_end_waits_for_the_audit_entry_of_an_action() {
+    let instance = Instance::new("action-stop");
+    let (writers, _) = instance.open();
+    let tasks = name("tasks");
+    let handlers = instance.execution.handlers();
+    let (asked, append_asked) = mpsc::channel();
+    let (acknowledge, acknowledged) = oneshot::channel::<()>();
+    let audited = Arc::new(AtomicBool::new(false));
+    let append = {
+        let audited = Arc::clone(&audited);
+        move |outcome| async move {
+            asked.send(()).expect("the test waits");
+            acknowledged.await.expect("acknowledged");
+            audited.store(true, Ordering::SeqCst);
+            Ok::<_, ()>(outcome)
+        }
+    };
+    let action = begun(
+        &instance.runtime,
+        instance.execution.act(
+            ActionTimer::start(),
+            &writers,
+            &tasks,
+            tool_call(handlers, "add", "stopped before its entry"),
+            append,
+        ),
+    );
+    append_asked.recv_timeout(LONG).expect("the write is done");
+    let mut stop = begun(&instance.runtime, instance.execution.stop(LONG));
+    // Every file is closed long before, and the end still waits.
+    until(|| instance.execution.threads_running() == 0);
+    let early = instance
+        .runtime
+        .block_on(async { timeout_in(Duration::from_millis(50), &mut stop).await });
+    assert!(early.is_none(), "the entry is not acknowledged");
+    let late = instance.runtime.block_on(instance.execution.act(
+        ActionTimer::start(),
+        &writers,
+        &tasks,
+        |_| (),
+        async |()| Ok::<_, ()>(()),
+    ));
+    assert!(matches!(late, Err(ActionError::Stopping)));
+    acknowledge.send(()).expect("the append waits");
+    instance.runtime.block_on(stop);
+    assert!(audited.load(Ordering::SeqCst));
+    let (answer, _) = instance.runtime.block_on(action).expect("answered");
+    assert!(matches!(answer, Ok(CallResult::Committed(_))));
+}
+
+/// A refused audit entry is told from a write that did not happen.
+#[test]
+fn an_action_says_whether_its_write_is_committed() {
+    let instance = Instance::new("action-refused");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    let refused = instance.runtime.block_on(instance.execution.act(
+        ActionTimer::start(),
+        &writers,
+        &name("tasks"),
+        tool_call(handlers, "add", "committed"),
+        async |_| Err::<Outcome, _>("the audit writer is down"),
+    ));
+    let error = refused.expect_err("not audited");
+    assert!(matches!(error, ActionError::Unaudited(_)));
+    assert!(error.to_string().contains("the write is committed"));
+    assert_eq!(
+        instance.runtime.block_on(titles(&writers, "tasks")),
+        ["committed"]
+    );
+    let missing = instance.runtime.block_on(instance.execution.act(
+        ActionTimer::start(),
+        &writers,
+        &ModuleName::from_static("absent"),
+        |_| (),
+        async |()| Ok::<_, ()>(()),
+    ));
+    assert!(matches!(missing, Err(ActionError::NotOpen)));
 }
 
 // Key operations on the threads of the model (D154)
@@ -1065,8 +1464,10 @@ fn key_operations_on_pool_and_writer_threads_stay_within_the_scrub() {
         let key = Arc::new(HeldFileKey::for_file(key, &file).expect("its file"));
         ScopeFile { file, key }
     };
-    let instance =
-        Instance::with_files(vec![keyed("tasks", &directory), keyed("notes", &directory)]);
+    let instance = Instance::on_cores(
+        4,
+        vec![keyed("tasks", &directory), keyed("notes", &directory)],
+    );
     let (writers, _) = instance.open();
     let notes = instance.files[1].clone();
     let reopen = move || {
@@ -1130,10 +1531,10 @@ fn an_action_is_answered_and_counted_after_the_audit_acknowledgement() {
     let audit = Duration::from_millis(60);
     let (answer, latency) = runtime
         .block_on(ActionTimer::start().written(written(timing)).acknowledged(
-            async |answer: &&str| {
-                assert_eq!(*answer, "answer", "the entry is built from the outcome");
+            async |answer: &'static str| {
+                assert_eq!(answer, "answer", "the entry is built from the outcome");
                 sleep(audit).await;
-                Ok::<_, ()>(())
+                Ok::<_, ()>(answer)
             },
             &latencies,
         ))
@@ -1154,7 +1555,7 @@ fn an_action_whose_audit_entry_is_refused_is_not_answered() {
     let refused = runtime.block_on(
         ActionTimer::start()
             .written(written(WriteTiming::default()))
-            .acknowledged(async |_: &&str| Err("the audit writer is down"), &latencies),
+            .acknowledged(async |_| Err("the audit writer is down"), &latencies),
     );
     assert_eq!(
         refused.map(|(answer, _)| answer),
@@ -1184,7 +1585,7 @@ fn a_storage_stall_is_told_from_queueing() {
         .block_on(
             action
                 .written(written(stalled))
-                .acknowledged(async |_: &&str| Ok::<_, ()>(()), &latencies),
+                .acknowledged(async |answer| Ok::<_, ()>(answer), &latencies),
         )
         .expect("acknowledged");
     assert_eq!(latencies.max(Stage::Commit), slow);
@@ -1210,7 +1611,7 @@ fn a_percentile_is_rounded_up_to_its_step() {
             .block_on(
                 ActionTimer::start()
                     .written(written(timing))
-                    .acknowledged(async |_: &&str| Ok::<_, ()>(()), &latencies),
+                    .acknowledged(async |answer| Ok::<_, ()>(answer), &latencies),
             )
             .expect("acknowledged");
     }

@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 use vilicus_storage::{FileKeying, Handle, ModuleFile, Partition, Read, Write};
 use vilicus_types::{HANDLER_TIME_BUDGET, ModuleName};
 
+use super::progress::InProgress;
 use super::{THREAD_STACK, commit_clock};
 use crate::api::{ApiFiles, Apis};
 use crate::availability::ModuleStates;
@@ -115,8 +116,9 @@ pub struct TimedWrite<T> {
 pub enum WriterError {
     /// The writer is closed, or closing: the job did not run.
     Closed,
-    /// The Core's code panicked in the job, whose transaction was rolled back. The Core process
-    /// aborts before this is returned (D131); a panic of module code never gives it (D151).
+    /// The Core's code panicked in the job. The transaction it was in was rolled back; what the job
+    /// committed before stays. The Core process aborts before this is returned (D131); a panic of
+    /// module code never gives it (D151).
     Panicked,
 }
 
@@ -144,12 +146,14 @@ pub struct FileWriter {
 impl FileWriter {
     /// Starts the writer of `handle`'s file, which owns `handle` from now on. Its calls read the
     /// files of `scope` through the typed APIs of `registry`'s modules. `states` counts the
-    /// handle's connection already, and is told when the thread closed it.
+    /// handle's connection already, and is told when the thread closed it; `running` counts the
+    /// thread until then.
     pub(super) fn spawn(
         handle: Handle<Write>,
         scope: Vec<ScopeFile>,
         registry: Registry,
         states: Arc<ModuleStates>,
+        running: InProgress,
     ) -> io::Result<Self> {
         let file = handle.file().clone();
         let (queue, jobs) = mpsc::channel(QUEUED_JOBS);
@@ -158,6 +162,7 @@ impl FileWriter {
             .name(format!("writer-{}", file.module()))
             .stack_size(THREAD_STACK)
             .spawn(move || {
+                let _running = running;
                 // Nobody may be waiting for the report any more.
                 let _ = report.send(serve(handle, scope, registry, &states, jobs));
             })?;
@@ -247,7 +252,7 @@ fn serve(
         };
         if catch_unwind(AssertUnwindSafe(|| job(&file))).is_err() {
             log::line(format_args!(
-                "{}: a job of the writer panicked and was rolled back",
+                "{}: a job of the writer panicked; its open transaction was rolled back",
                 handle.file().file_name()
             ));
         }

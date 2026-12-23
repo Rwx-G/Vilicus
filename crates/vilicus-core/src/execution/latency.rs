@@ -1,29 +1,8 @@
 //! What an action took, stage by stage, until its answer may leave (D116, D136; Story 5.1, AC6).
 //!
 //! An action's latency runs from its reception to the acknowledgement of its audit entry, whatever
-//! its tier. The types hold the order: the outcome of a write is [`Unacknowledged`], which gives
-//! nothing out before the audit writer acknowledged the entry, so no answer leaves early and none
-//! goes uncounted. The first block below compiles; the second, which answers before the
-//! acknowledgement, does not.
-//!
-//! ```
-//! use vilicus_core::execution::{ActionLatencies, ActionTimer, TimedWrite};
-//!
-//! async fn answered(written: TimedWrite<u8>, latencies: &ActionLatencies) -> Result<u8, ()> {
-//!     let action = ActionTimer::start().written(written);
-//!     let (answer, _latency) = action.acknowledged(async |_| Ok::<_, ()>(()), latencies).await?;
-//!     Ok(answer)
-//! }
-//! ```
-//!
-//! ```compile_fail,E0616
-//! use vilicus_core::execution::{ActionLatencies, ActionTimer, TimedWrite};
-//!
-//! async fn answered(written: TimedWrite<u8>, latencies: &ActionLatencies) -> Result<u8, ()> {
-//!     let action = ActionTimer::start().written(written);
-//!     Ok(action.value)
-//! }
-//! ```
+//! its tier. [`Execution::act`](super::Execution::act) is the one way an action is answered, and
+//! gives its outcome out only then, so no answer leaves early and none goes uncounted.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -126,7 +105,7 @@ impl ActionTimer {
     }
 
     /// The action's call ran on its file's writer.
-    pub fn written<T>(self, write: TimedWrite<T>) -> Unacknowledged<T> {
+    pub(super) fn written<T>(self, write: TimedWrite<T>) -> Unacknowledged<T> {
         Unacknowledged {
             received: self.received,
             value: write.value,
@@ -136,30 +115,30 @@ impl ActionTimer {
 }
 
 /// The outcome of an action whose audit entry is not acknowledged yet.
-pub struct Unacknowledged<T> {
+pub(super) struct Unacknowledged<T> {
     received: Instant,
     value: T,
     write: WriteTiming,
 }
 
 impl<T> Unacknowledged<T> {
-    /// Awaits `append`, which appends the audit entry of the outcome and resolves once the audit
-    /// writer acknowledged it, records the action's latency in `latencies`, and gives the outcome
-    /// out. An append that fails gives its error, and the outcome is not answered.
-    pub async fn acknowledged<E>(
+    /// Awaits `append`, which appends the audit entry of the outcome and gives the outcome back once
+    /// the audit writer acknowledged it, and records the action's latency in `latencies`. An append
+    /// that fails gives its error, and the outcome is not answered.
+    pub(super) async fn acknowledged<E, F: Future<Output = Result<T, E>>>(
         self,
-        append: impl AsyncFnOnce(&T) -> Result<(), E>,
+        append: impl FnOnce(T) -> F,
         latencies: &ActionLatencies,
     ) -> Result<(T, ActionLatency), E> {
         let asked = Instant::now();
-        append(&self.value).await?;
+        let value = append(self.value).await?;
         let latency = ActionLatency {
             write: self.write,
             audit: asked.elapsed(),
             total: self.received.elapsed(),
         };
         latencies.record(&latency);
-        Ok((self.value, latency))
+        Ok((value, latency))
     }
 }
 

@@ -5,7 +5,8 @@
 //!
 //! An Argon2id derivation needs an admission of the limiter (D128) and a permit of the pool, always
 //! asked for in that order by [`BlockingPool::derive`]. This cannot deadlock: a job of the pool is
-//! synchronous code that never waits for the limiter, so it ends. Whoever holds a pool permit gives it back.
+//! the Core's own synchronous code, never a module's, so it ends, and it never waits for the
+//! limiter. Whoever holds a pool permit gives it back.
 //!
 //! One bound of time covers both waits: a derivation that has no permit
 //! [`ARGON2ID_QUEUE_WAIT`] after it was asked for is refused as retryable (D128), and gives its
@@ -26,6 +27,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, timeout_at};
 use vilicus_crypto::{Admission, CryptoError, DerivationPermit};
 use vilicus_types::ARGON2ID_QUEUE_WAIT;
+
+use super::progress::Progress;
 
 /// Why a job of the pool gave no result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,15 +79,18 @@ pub struct BlockingPool {
     runtime: Handle,
     permits: Arc<Semaphore>,
     size: NonZeroUsize,
+    /// The jobs running are counted here.
+    threads: Progress,
 }
 
 impl BlockingPool {
-    /// A pool of `size` permits over `runtime`'s blocking threads.
-    pub(crate) fn new(runtime: Handle, size: NonZeroUsize) -> Self {
+    /// A pool of `size` permits over `runtime`'s blocking threads, its jobs counted in `threads`.
+    pub(super) fn new(runtime: Handle, size: NonZeroUsize, threads: Progress) -> Self {
         Self {
             runtime,
             permits: Arc::new(Semaphore::new(size.get())),
             size,
+            threads,
         }
     }
 
@@ -94,7 +100,8 @@ impl BlockingPool {
     }
 
     /// Runs `job` on a thread of the pool once a permit is free, in arrival order. The job holds the
-    /// permit until it ends, also when the caller stopped waiting for it.
+    /// permit until it ends, also when the caller stopped waiting for it. `job` is the Core's own
+    /// code: a module's may never return.
     pub async fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce() -> T + Send + 'static,
@@ -115,12 +122,15 @@ impl BlockingPool {
         permit: OwnedSemaphorePermit,
         job: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, PoolError> {
+        let running = self.threads.begin();
         self.runtime
             .spawn_blocking(move || {
                 let _permit = permit;
-                job()
+                // The result goes first when nobody waits for it: it may hold a file.
+                (job(), running)
             })
             .await
+            .map(|(result, _running)| result)
             .map_err(|error| {
                 if error.is_panic() {
                     PoolError::Panicked

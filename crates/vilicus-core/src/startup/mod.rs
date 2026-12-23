@@ -4,7 +4,7 @@
 //! Unlock completes when the keys are derived and the session is usable:
 //! [`ModuleStates::unlock_partition`] puts every module file of the partition in `opening` at
 //! once, and a typed call to any of them is answered `module_unavailable`, `retryable`, until its
-//! file is ready. [`bring_up`] then runs in the background (on the Core's blocking pool) and moves
+//! file is ready. [`bring_up`] then runs in the background and moves
 //! the files on in this order: each file is re-keyed if it must be, then migrated forward on a
 //! copy, then opened and checked, and only once every file of the partition stands where it can,
 //! the outbox of each ready file is delivered, so a consumer is ready before the events due to it
@@ -236,17 +236,8 @@ pub struct Delivery<'a> {
 }
 
 /// Brings up `files`, the module files of the partition `generation` unlocked, with their keys
-/// (AD-54): each is re-keyed through `rekey` if it must be, then migrated by `registry`'s runner,
-/// then opened and checked, each move recorded in `boundary`'s availability states under
-/// `generation`; then the outbox of each ready file is delivered through `delivery`, its
-/// consumers' code run inside `boundary`, their typed API reads served from the partition's
-/// ready files, then from the files `boundary` serves (the household's, for a member's
-/// partition). A registered module whose file is not given is reported
-/// and left `locked`. Once the partition is locked again the bring-up stops where it is: no stage
-/// change of it moves a file any more, it opens nothing and delivers nothing. Returns the ready
-/// files, which the Core holds from then on, and what became of each file. Refused, before any
-/// file is touched, when a file is of another partition or of no registered module, or two files
-/// are of one module.
+/// (AD-54), in the two steps the Core runs on threads of their own ([`open_files`], then
+/// [`deliver_outboxes`]), here on one: for the gates that hold the files themselves.
 pub fn bring_up(
     registry: &Registry,
     boundary: &Boundary<'_>,
@@ -255,26 +246,43 @@ pub fn bring_up(
     rekey: &mut dyn Rekey,
     delivery: Delivery<'_>,
 ) -> Result<(PartitionFiles, BringUpReport), BringUpError> {
-    bring_up_with_space(
+    let (open, mut report) = open_files(registry, boundary.states, generation, files, rekey)?;
+    deliver_outboxes(registry, boundary, generation, &open, delivery, &mut report);
+    Ok((open, report))
+}
+
+/// The first step of a bring-up, which runs no module code: each file is re-keyed through `rekey` if
+/// it must be, then migrated by `registry`'s runner, then opened and checked, each move recorded in
+/// `states` under `generation`. A registered module whose file is not given is reported and left
+/// `locked`. Once the partition is locked again the bring-up stops where it is: no stage change of
+/// it moves a file any more, and it opens nothing. Returns the ready files, which the Core holds
+/// from then on, and what became of each file. Refused, before any file is touched, when a file is
+/// of another partition or of no registered module, or two files are of one module.
+pub(crate) fn open_files(
+    registry: &Registry,
+    states: &ModuleStates,
+    generation: Generation,
+    files: &[FileToMigrate<'_>],
+    rekey: &mut dyn Rekey,
+) -> Result<(PartitionFiles, BringUpReport), BringUpError> {
+    open_files_with_space(
         registry,
-        boundary,
+        states,
         generation,
         files,
         rekey,
-        delivery,
         &maintenance::available_space,
     )
 }
 
-/// [`bring_up`], with the free space of the data directory read by `available_space`: `statvfs`
+/// [`open_files`], with the free space of the data directory read by `available_space`: `statvfs`
 /// in production, a fixed value in the tests.
-pub(crate) fn bring_up_with_space(
+pub(crate) fn open_files_with_space(
     registry: &Registry,
-    boundary: &Boundary<'_>,
+    states: &ModuleStates,
     generation: Generation,
     files: &[FileToMigrate<'_>],
     rekey: &mut dyn Rekey,
-    delivery: Delivery<'_>,
     available_space: &dyn Fn(&Path) -> Result<u64, vilicus_storage::Error>,
 ) -> Result<(PartitionFiles, BringUpReport), BringUpError> {
     let partition = generation.partition();
@@ -293,10 +301,7 @@ pub(crate) fn bring_up_with_space(
             return Err(BringUpError::DuplicateFile(module.clone()));
         }
     }
-    let mover = Mover {
-        states: boundary.states,
-        generation,
-    };
+    let mover = Mover { states, generation };
     let mut report = BringUpReport::default();
     let mut outcomes: Vec<Option<FileOutcome>> = files.iter().map(|_| None).collect();
     for (target, outcome) in files.iter().zip(&mut outcomes) {
@@ -343,9 +348,24 @@ pub(crate) fn bring_up_with_space(
             report.files.push((name, FileOutcome::NotGiven));
         }
     }
-    if !boundary.states.is_current(generation) {
-        return Ok((mover.stopped(open, &mut report), report));
+    if !states.is_current(generation) {
+        open = mover.stopped(open, &mut report);
     }
+    Ok((open, report))
+}
+
+/// The second step of a bring-up: the outbox of each file of `open` is delivered through `delivery`,
+/// its consumers' code run inside `boundary`, their typed API reads served from the partition's
+/// ready files, then from the files `boundary` serves (the household's, for a member's partition).
+/// Once the partition `generation` unlocked is locked again, no further outbox is delivered.
+pub(crate) fn deliver_outboxes(
+    registry: &Registry,
+    boundary: &Boundary<'_>,
+    generation: Generation,
+    open: &PartitionFiles,
+    delivery: Delivery<'_>,
+    report: &mut BringUpReport,
+) {
     let Delivery {
         code,
         links,
@@ -356,7 +376,7 @@ pub(crate) fn bring_up_with_space(
         None => &NoApiFiles,
     };
     let files = Layered {
-        first: &open,
+        first: open,
         then: given,
     };
     let boundary = Boundary {
@@ -367,7 +387,10 @@ pub(crate) fn bring_up_with_space(
         ..*boundary
     };
     for handle in &open.handles {
-        let delivered = deliver_outbox(registry, handle, &open, &boundary, code, links, stamper);
+        if !boundary.states.is_current(generation) {
+            return;
+        }
+        let delivered = deliver_outbox(registry, handle, open, &boundary, code, links, stamper);
         if let Ok(delivered) = &delivered {
             report.alerts.extend(delivered.alerts.iter().cloned());
         }
@@ -375,7 +398,6 @@ pub(crate) fn bring_up_with_space(
             .deliveries
             .push((handle.file().module().clone(), delivered));
     }
-    Ok((open, report))
 }
 
 /// The stage changes of one bring-up, all under the generation of its unlock.

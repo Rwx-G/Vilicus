@@ -8,8 +8,11 @@ check fails when
   file, a directory of drop-ins included;
 - a unit file lacks a declared line, holds another value for it, or holds a line that is not declared;
 - anything under packaging/ is a drop-in of a unit or a polkit rule, wherever it lies;
-- a declaration breaks a rule: what the architecture document lists for every sandboxed service, and the
-  criteria of Story 5.4 (`rule_violations`). So a weaker profile does not pass by being declared.
+- a declaration breaks a rule (`rule_violations`). A service has each line of the profile the spike of E10
+  measured, but for the departures named here; every other key is refused unless a rule allows its value; and
+  no key is repeated or emptied. So a weaker declaration does not pass by being declared, except in the keys
+  of `UNJUDGED_KEYS`, the numbers of `MemoryMax=` and `TasksMax=`, the command of `ExecStart=` within its two
+  directories, and `Description=`, which only the review of a change judges.
 
 With `--security`, `systemd-analyze security` must give each service an exposure of 2.0 at most.
 
@@ -42,6 +45,7 @@ PROFILES_FILE = REPO_ROOT / "ci" / "unit_profiles.toml"
 PACKAGING_DIR = REPO_ROOT / "packaging"
 UNITS_DIR = PACKAGING_DIR / "systemd"
 ARCHITECTURE = REPO_ROOT / "doc" / "architecture.md"
+REFERENCE_FILE = REPO_ROOT / "spikes" / "sandbox-profile" / "units" / "vilicus-plugin@.service"
 
 # (section, key) -> its values, in the order of the file: the order counts for a list such as
 # SystemCallFilter=, and between keys it does not.
@@ -60,11 +64,14 @@ MAX_EXPOSURE_TENTHS = 20
 
 CORE = "vilicus-core.service"
 HELPER = "vilicus-units@.service"
+HELPER_SOCKET = "vilicus-units.socket"
 EGRESS = "vilicus-egress.service"
+AUDIT = "vilicus-audit.service"
+CLOCK_WAIT = "vilicus-clock-wait.service"
+TARGET = "vilicus.target"
 TEMPLATES = frozenset({"vilicus-ai@.service", "vilicus-plugin@.service"})
-IO_URING = frozenset({"io_uring_setup", "io_uring_enter", "io_uring_register"})
 # What the loaded filter must refuse and allow (AC6).
-REFUSED_CALLS = IO_URING | {"mount", "setuid"}
+REFUSED_CALLS = frozenset({"io_uring_setup", "io_uring_enter", "io_uring_register", "mount", "setuid"})
 ALLOWED_CALLS = frozenset({"pidfd_open"})
 
 
@@ -158,8 +165,134 @@ def documented_directives(architecture: str) -> list[tuple[str, str | None]]:
     return [(match.group(1), match.group(2) or None) for match in found if match and match.group(1) != "LoadCredential"]
 
 
-def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | None]]) -> list[str]:
-    """The rules `lines`, those of the service `name`, break."""
+def reference_lines(template: str) -> Lines:
+    """The fixed profile measured by the spike of E10 (D125), less what each unit sets for itself."""
+    block = parse(template.partition("# Fixed profile")[2].partition("\n")[2], "Service")
+    return {key: values for key, values in block.items() if key[1] not in SET_BY_EACH_UNIT}
+
+
+# Lines of the reference that a rule of their own judges.
+SET_BY_EACH_UNIT = frozenset({"TemporaryFileSystem", "BindPaths", "PrivateUsers", "MemoryMax", "TasksMax"})
+# The units that depart from the reference, and to what.
+DEPARTURES = {
+    (EGRESS, "PrivateNetwork"): ["no"],
+    (EGRESS, "RestrictAddressFamilies"): ["AF_UNIX AF_INET AF_INET6"],
+    (HELPER, "UMask"): ["0777"],
+    (HELPER, "SystemCallFilter"): [
+        "@system-service",
+        "~@privileged @resources @aio",
+        "~io_uring_setup io_uring_enter io_uring_register",
+    ],
+}
+
+# An empty value empties these on purpose. Everywhere else it takes back what an earlier line gave.
+EMPTY_KEYS = frozenset({"CapabilityBoundingSet", "AmbientCapabilities"})
+# The one key whose lines add up here. Of any other a second line replaces the first or adds to it unseen.
+REPEATED_KEYS = frozenset({"SystemCallFilter"})
+# Keys a rule cannot judge, or that only take something away: a person reads them in the review.
+UNJUDGED_KEYS = frozenset(
+    "Type RemainAfterExit Restart RestartSec RestartSteps RestartMaxDelaySec TimeoutStartSec TimeoutStopSec "
+    "WatchdogSec RuntimeMaxSec InaccessiblePaths LimitNOFILE".split()
+)
+UNIT_NAMES = r"(vilicus(-[a-z-]+@?)?\.(service|socket|target)|chrony\.service|time-sync\.target)"
+HELPER_SOCKET_LINES = {
+    "ListenStream": "/run/vilicus/units/units.sock",
+    "DirectoryMode": "0755",
+    "SocketUser": "vilicus-core",
+    "SocketMode": "0600",
+    "RemoveOnStop": "yes",
+    "Accept": "yes",
+}
+HELPER_SOCKET_BOUNDS = frozenset(
+    "Backlog MaxConnections PollLimitIntervalSec PollLimitBurst TriggerLimitIntervalSec TriggerLimitBurst".split()
+)
+
+
+def may_hold(name: str, key: str, value: str) -> bool:
+    """Whether the service `name` may have `value` for `key`, one the reference does not hold. A key without a
+    rule is refused, so a new one comes with its rule."""
+    each = value.split()
+    template = name in TEMPLATES
+
+    def all_match(pattern: str) -> bool:
+        return bool(each) and all(re.fullmatch(pattern, one) for one in each)
+
+    match key:
+        case "ExecStart":
+            # A `+` or a `!` has systemd run the command outside the sandbox.
+            return re.match(r"-?/usr/(bin|lib/vilicus)/", value) is not None
+        case "User" | "Group":
+            if template:
+                return key == "User" and re.fullmatch(r"v[ap]-%i", value) is not None
+            # systemd obeys root alone on its private socket (D166).
+            return name != HELPER and re.fullmatch(r"vilicus-[a-z]+" if name != CLOCK_WAIT else "_chrony", value) is not None
+        case "DynamicUser":
+            return template and value == "yes"
+        case "PrivateUsers":
+            # The Core and those that will check a peer need the real users (D125).
+            return name not in (CORE, HELPER) and value == "yes"
+        case "MemoryMax":
+            return re.fullmatch(r"[1-9][0-9]*M", value) is not None
+        case "TasksMax":
+            return re.fullmatch(r"[1-9][0-9]*", value) is not None
+        case "MemorySwapMax":
+            return value == "0"
+        case "LimitMEMLOCK":
+            # Its value is computed by crates/vilicus-core/src/process/unit_file.rs.
+            return name == CORE
+        case "KeyringMode":
+            return value == "private"
+        case "NoExecPaths":
+            return value == "/"
+        case "PrivateMounts":
+            return value == "yes"
+        case "ExecPaths":
+            return value == "/usr" if template else all_match(r"/usr/lib|/usr/bin/[a-z]+")
+        case "TemporaryFileSystem":
+            return each[:1] == ["/run:ro"] and all_match(r"/[a-z]+:ro")
+        case "ReadWritePaths":
+            return not template and all_match(r"/var/lib/vilicus(/[a-z]+)?")
+        case "BindPaths":
+            if template:
+                return value == "/run/vilicus/core/peer/%n:/run/vilicus/peer"
+            return value == "/run/chrony" if name == CLOCK_WAIT else all_match(r"/run/vilicus/[a-z]+")
+        case "BindReadOnlyPaths":
+            if name == HELPER:
+                return value == "/run/systemd/private /run/systemd/system /run/vilicus/units"
+            return not template and all_match(r"/run/vilicus|/run/systemd/notify")
+        case "RuntimeDirectory":
+            return not template and all_match(r"vilicus/[a-z]+")
+        case "RuntimeDirectoryMode":
+            return value == "0700"
+        case "RuntimeDirectoryPreserve":
+            return value == "yes"
+        case "ImportCredential":
+            return name == CORE and value == "vilicus.instance-key:instance-key"
+        case "LoadCredential":
+            return template and value == f"secret:{name.removesuffix('@.service')}.%i"
+        case "StandardInput" | "StandardOutput" | "StandardError":
+            return name == HELPER and value == {"StandardInput": "socket", "StandardOutput": "null", "StandardError": "journal"}[key]
+    return key in UNJUDGED_KEYS
+
+
+def unit_section_may_hold(name: str, key: str, value: str) -> bool:
+    """The same for [Unit] and [Install], of every kind of unit."""
+    each = value.split()
+    match key:
+        case "Wants" | "PartOf" | "Requisite" | "After" | "Before":
+            # A template that wants or requires a unit has its start start that unit too.
+            return (key != "Wants" or name not in TEMPLATES) and bool(each) and all(re.fullmatch(UNIT_NAMES, one) for one in each)
+        case "CollectMode":
+            return value == "inactive-or-failed"
+        case "StartLimitIntervalSec":
+            return value == "0"
+        case "WantedBy":
+            return value == ("multi-user.target" if name == TARGET else TARGET)
+    return False
+
+
+def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | None]], reference: Lines) -> list[str]:
+    """The rules `lines`, those of the unit `name`, break."""
 
     def values(key: str, section: str = "Service") -> list[str]:
         return lines.get((section, key), [])
@@ -170,42 +303,74 @@ def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | N
         if not holds:
             broken.append(f"units: {name}: {text}")
 
-    keys = {key for _, key in lines}
-    rule("IPAddressAllow" not in keys, "no unit receives IPAddressAllow= (D115)")
-    if not name.endswith(".service"):
+    service = name.endswith(".service")
+    expected = {key: DEPARTURES.get((name, key[1]), found) for key, found in reference.items()} if service else {}
+    for key, found in expected.items():
+        rule(lines.get(key) == found, f"{key[1]}= is not that of the measured profile, {found} (D125)")
+    for (section, key), found in lines.items():
+        rule(len(found) == 1 or key in REPEATED_KEYS, f"{key}= has {len(found)} lines, of which systemd may keep the last")
+        rule(all(found) or key in EMPTY_KEYS, f"{key}= is given an empty value, which takes back what is before it")
+        if (section, key) in expected or (section, key) in FREE_KEYS:
+            continue
+        for value in found:
+            if section in ("Unit", "Install"):
+                holds = unit_section_may_hold(name, key, value)
+            elif section == "Service":
+                holds = service and may_hold(name, key, value)
+            elif name == HELPER_SOCKET:
+                holds = section == "Socket" and (HELPER_SOCKET_LINES.get(key) == value or (key in HELPER_SOCKET_BOUNDS and value.removesuffix("s").isdigit()))
+            else:
+                # The loopback alone until Story 7.1.
+                holds = section == "Socket" and (key, value) == ("ListenStream", "127.0.0.1:443")
+            rule(holds, f"no rule allows [{section}] {key}={value}")
+    if name == HELPER_SOCKET:
+        for key in (*HELPER_SOCKET_LINES, *sorted(HELPER_SOCKET_BOUNDS)):
+            rule(values(key, "Socket") != [], f"lacks {key}=")
+    if not service:
         return broken
+
     for key, value in documented:
         rule(values(key) != [] and (value is None or value in values(key)), f"lacks {key}={value or ''} of doc/architecture.md section 4")
-    families = values("RestrictAddressFamilies")
-    rule(families == ["AF_UNIX"] or name == EGRESS, "only the egress proxy has another family than AF_UNIX (AD-16)")
-    for key in ("MemoryMax", "TasksMax"):
-        rule(len(values(key)) == 1 and values(key)[0] not in ("", "infinity"), f"{key}= sets no limit")
-    rule(values("LimitCORE") == ["0"], "LimitCORE= is not 0 (D131)")
-    denied = {call for value in values("SystemCallFilter") if value.startswith("~") for call in value[1:].split()}
-    allowed = {call for value in values("SystemCallFilter") if not value.startswith("~") for call in value.split()}
-    rule(IO_URING <= denied, "does not deny every io_uring call (D125)")
-    rule(allowed == {"@system-service"}, "allows another system call than those of @system-service")
-    rule("Delegate" not in keys, "no Vilicus unit sets Delegate= (D125)")
-    rule(values("CapabilityBoundingSet") == [""] and values("AmbientCapabilities") == [""], "holds a capability")
-    rule(values("KillMode") == ["control-group"], "KillMode= is not control-group (D125)")
-    rule(values("NoExecPaths") == ["/"] and values("ExecPaths") != [], "may execute what it was not given")
-    commands = [value for (section, key), found in lines.items() if section == "Service" and key.startswith("Exec") and not key.endswith("Paths") for value in found]
-    rule(len(commands) == 1, "runs more than one command")
-    # A `+` or a `!` has systemd run the command outside the sandbox.
-    rule(all(re.match(r"-?/", command) for command in commands), "runs a command that is not a plain path")
+    for key in ("ExecStart", "NoExecPaths", "ExecPaths", "TemporaryFileSystem", "MemoryMax", "TasksMax", "MemorySwapMax", "KeyringMode"):
+        rule(values(key) != [], f"lacks {key}=")
     if name in TEMPLATES:
         rule(values("DynamicUser") == ["yes"], "is a template without DynamicUser=yes (AD-24)")
-        rule(all("%i" in user for user in values("User")) and values("User") != [], "gives its instances one user")
-        rule(values("PrivateUsers") == ["yes"] and values("ExecPaths") == ["/usr"], "is not under the default template profile (D125)")
-    elif name == HELPER:
-        rule(not values("User") and not values("DynamicUser"), "runs as another user than root, whom systemd does not obey (D166)")
-    else:
-        rule(values("User") not in ([], ["root"], ["0"]) and not values("DynamicUser"), "has no static user of its own (AD-24)")
+        rule(values("User") != [], "gives its instances one user")
+        rule(values("PrivateUsers") == ["yes"] and values("BindPaths") != [], "is not under the default template profile (D125)")
+        rule(values("Requisite", "Unit") == [CORE] and CORE in " ".join(values("After", "Unit")).split(), "does not depend on a Core that runs")
+    elif name != HELPER:
+        rule(values("User") != [], "has no static user of its own (AD-24)")
+        rule(values("Group") in ([], values("User")), "has the group of another user")
     if name == CORE:
-        rule(values("PrivateUsers") in ([], ["no"]), "PrivateUsers= hides the users the Core checks (D125)")
-        rule("vilicus-audit.service" in " ".join(values("After", "Unit")).split(), "does not stop before the audit writer (AD-17)")
-        rule("time-sync.target" in " ".join(values("After", "Unit")).split(), "does not wait for the clock (AD-30)")
+        after = " ".join(values("After", "Unit")).split()
+        rule(AUDIT in after, "does not stop before the audit writer (AD-17)")
+        rule("time-sync.target" in after, "does not wait for the clock (AD-30)")
+        rule(values("LimitMEMLOCK") != [], "lacks LimitMEMLOCK= (D131)")
+    if name in (CORE, AUDIT):
+        rule(values("PartOf", "Unit") == [TARGET] and values("WantedBy", "Install") == [TARGET], f"is not stopped and started with {TARGET} (AD-17)")
+        rule(values("StartLimitIntervalSec", "Unit") == ["0"] and values("Restart") == ["on-failure"], "stays down after a few failures")
     return broken
+
+
+def flood_violations(units: dict[str, Lines]) -> list[str]:
+    """The limits of the helper's socket: systemd must never close a connection itself, nor stop the socket for
+    good (D166). So more may be open than the poll limit lets in while the longest instance lives."""
+    socket, helper = units.get(HELPER_SOCKET), units.get(HELPER)
+    if socket is None or helper is None:
+        return ["units: the helper or its socket is not declared"]
+    try:
+        bound = {key: float(socket["Socket", key][0].removesuffix("s")) for key in HELPER_SOCKET_BOUNDS}
+        life = sum(float(helper["Service", key][0]) for key in ("RuntimeMaxSec", "TimeoutStopSec"))
+        most = bound["PollLimitBurst"] * (2 + life // bound["PollLimitIntervalSec"])
+        triggers = bound["PollLimitBurst"] * (2 + bound["TriggerLimitIntervalSec"] // bound["PollLimitIntervalSec"])
+    except (KeyError, ValueError, ZeroDivisionError) as error:
+        return [f"units: {HELPER_SOCKET}: no usable limits: {error!r}"]
+    violations = []
+    if bound["MaxConnections"] <= most:
+        violations.append(f"units: {HELPER_SOCKET}: MaxConnections= is not above the {most:.0f} that can be open")
+    if bound["TriggerLimitBurst"] <= triggers:
+        violations.append(f"units: {HELPER_SOCKET}: TriggerLimitBurst= is not above the {triggers:.0f} that can come")
+    return violations
 
 
 def users_violations(units: dict[str, Lines]) -> list[str]:
@@ -268,11 +433,11 @@ def check_packaging(directory: Path) -> list[str]:
     return violations
 
 
-def check(directory: Path, config: dict, architecture: str) -> list[str]:
+def check(directory: Path, config: dict, architecture: str, reference: Lines) -> list[str]:
     declarations = load(config)
     documented = documented_directives(architecture)
-    rules = [broken for name, lines in declarations.units.items() for broken in rule_violations(name, lines, documented)]
-    return [*declarations.violations, *rules, *users_violations(declarations.units), *check_files(directory, declarations.units)]
+    rules = [broken for name, lines in declarations.units.items() for broken in rule_violations(name, lines, documented, reference)]
+    return [*declarations.violations, *rules, *users_violations(declarations.units), *flood_violations(declarations.units), *check_files(directory, declarations.units)]
 
 
 # --- systemd ---------------------------------------------------------------------------------------
@@ -299,7 +464,7 @@ def check_security(directory: Path, names: list[str], run: Callable = run) -> li
 
 SECONDS = {"us": 1e-6, "ms": 1e-3, "s": 1, "min": 60, "h": 3600}
 # systemd adds dependencies of its own to these.
-GROWING = frozenset({"After", "Before", "Wants", "Requisite"})
+GROWING = frozenset({"After", "Before", "Wants"})
 # Sets, which systemd prints in an order of its own.
 UNORDERED = frozenset({"IPAddressDeny", "RestrictAddressFamilies"})
 
@@ -419,7 +584,12 @@ def main(argv: list[str] | None = None) -> int:
         violations = [*declarations.violations, *check_loaded(args.loaded, declarations.units, frozenset(args.ignored))]
     else:
         violations = [
-            *check(UNITS_DIR, config, ARCHITECTURE.read_text(encoding="utf-8")),
+            *check(
+                UNITS_DIR,
+                config,
+                ARCHITECTURE.read_text(encoding="utf-8"),
+                reference_lines(REFERENCE_FILE.read_text(encoding="utf-8")),
+            ),
             *check_packaging(PACKAGING_DIR),
         ]
     if args.security:

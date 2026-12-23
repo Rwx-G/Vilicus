@@ -91,7 +91,7 @@ development_status:
 
   epic-5: in-progress
   5-1-core-process-and-execution-model: review
-  5-2-core-metadata-durable-deadlines-and-alert-queue: ready-for-dev
+  5-2-core-metadata-durable-deadlines-and-alert-queue: done
   5-3-socket-inventory-and-peer-identity: ready-for-dev
   5-4-systemd-units-and-sandbox-profile-check: ready-for-dev
   5-5-egress-proxy-with-per-caller-allowlists: ready-for-dev

@@ -2,7 +2,7 @@
 title: 'Core metadata, durable deadlines and alert queue'
 epic: 5
 story: 2
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [AD-30, AD-32, AD-22, D113]
@@ -82,7 +82,7 @@ So that a veto window or a recovery wait cannot be shortened by restarting the h
 | Very long stop | With a security delay pending, the two clocks differ by more than 1 h and the delays are suspended. With none, nothing happens. |
 | NTP correction at boot | Within 60 s, nothing. A clock that starts behind the last time seen, then is corrected, gives one suspension to acknowledge when a security delay is pending. |
 
-**Limit: a clock that is sped up.** A time daemon that slews changes the rate of `CLOCK_MONOTONIC`, and the wall clock follows, so nothing disagrees. A hostile time server that keeps it slewing shortens a delay by the rate the daemon allows. At 83 333 ppm, chrony's default, 24 h end after 22 h 09, 48 h after 44 h 18, and 7 days 12 h 55 early. `systemd-timesyncd` hands the kernel up to 0.4 s at each poll, 32 s apart at the least, so about 1.3 % at most: 24 h end 18 min early, 7 days about 2 h 09. At 500 ppm, `maxslewrate 500` in chrony, 24 h end 43 s early. The figures are read from the chrony manual and the sources of systemd 257 and Linux 6.12, not measured. `CLOCK_MONOTONIC_RAW` is not slewed, but no crate of the workspace reads it without unsafe code; the decision offers that remedy. `CLOCK_BOOTTIME` is slewed too. No margin was added: it would lengthen every honest delay by about 2 h a day.
+**Limit: a clock that is sped up.** A time daemon that slews changes the rate of `CLOCK_MONOTONIC`, and the wall clock follows, so nothing disagrees. A hostile time server that keeps it slewing shortens a delay by the rate the daemon allows. At 83 333 ppm, chrony's default, 24 h end after 22 h 09, 48 h after 44 h 18, and 7 days 12 h 55 early. `systemd-timesyncd` hands the kernel up to 0.4 s at each poll, 32 s apart at the least, so about 1.3 % at most: 24 h end 18 min early, 7 days about 2 h 09. At 500 ppm, `maxslewrate 500` in chrony, 24 h end 43 s early. The figures are read from the chrony manual and the sources of systemd 257 and Linux 6.12, not measured. `CLOCK_MONOTONIC_RAW` is not slewed, but no crate of the workspace reads it without unsafe code, and the owner kept the limit (D165). `CLOCK_BOOTTIME` is slewed too. No margin was added: it would lengthen every honest delay by about 2 h a day.
 
 **An expiry.** It is computed from the clocks each time it is read, whether or not its end could be written, so a full disk keeps nothing alive. A doubt on the clocks ends it.
 
@@ -90,7 +90,7 @@ So that a veto window or a recovery wait cannot be shortened by restarting the h
 
 What counts after an acknowledgement is the accumulated uptime alone, all of it since the delay started: before, during and after the suspension. Each pending delay ends at the acknowledged clock plus the uptime it still lacks, so it is never shorter than its whole duration of uptime. One that already has it ends at the next turn. The time the Core was stopped or the host asleep never counts.
 
-**One moment (M1).** SQLCipher authenticates each page alone, so pages of an older copy could stand beside today's. The rows that must agree (the clocks, the deadlines, the suspensions, the copy of the wrapper counter, the ids already given, and with D162 the household key versions) carry one HMAC-SHA-256, under a key derived from the instance key with its own label (`vilicus/v1/core/rows-mac`). It is checked at the opening and at the start of every transaction; a mixed file is refused (`Error::CoreDbMixed`). These tables have no index, since an index has pages of its own that the MAC does not read: what must be unique in them is checked among their rows. The alerts and their deliveries, the runtime policy and the time zone are not covered, so pages of an older copy can change them unseen: they can hide the alert of a suspension, though not the suspension, and bring back an earlier proposed unlock window or time zone. Cost of a whole transaction in release on a memory file system, both reads and the MAC included: 36 to 42 microseconds without a deadline, 132 to 163 with 200 of them.
+**One moment (M1).** SQLCipher authenticates each page alone, so pages of an older copy could stand beside today's. The rows that must agree (the clocks, the deadlines, the suspensions, the copy of the wrapper counter, the ids already given, and with D162 the household key versions) carry one HMAC-SHA-256, under a key derived from the instance key with its own label (`vilicus/v1/core/rows-mac`). It is checked at the opening and at the start of every transaction; a mixed file is refused (`Error::CoreDbMixed`). These tables have no index, since an index has pages of its own that the MAC does not read: what must be unique in them is checked among their rows. A statement that looks for one row of them goes by inner pages that a scan does not use, so one that does not change exactly the row meant for it fails (`Error::CoreDbMixed`). The alerts and their deliveries, the runtime policy and the time zone are not covered, so pages of an older copy can change them unseen: they can hide the alert of a suspension, though not the suspension, and bring back an earlier proposed unlock window or time zone. Cost of a whole transaction in release on a memory file system, both reads and the MAC included: 36 to 42 microseconds without a deadline, 132 to 163 with 200 of them.
 
 **An older `core.db` as a whole.** It is a valid file, and nothing in it tells its age. Whoever puts one back, or restores one, gets that day again:
 
@@ -113,7 +113,7 @@ The alerts Story 5.1 only logged (faults, stuck consumers, deliveries, bring-up)
 
 **The stop.** At SIGTERM every key is wiped at once but one: the MAC key of the rows, without which the last alerts and the uptime could not be stored. The writer drops it, which wipes it, after its last transaction and before the last checkpoint. SQLCipher keeps the key of the file in its own memory until that close, and the MAC key opens and forges nothing without it. The two together let their holder forge the rows, which the file key alone does not; but whoever reads the memory of the Core at that moment can read the instance key as well, in the credential that systemd keeps until the unit ends, and both derive from it. A panic wipes this key with the others, and an abort wipes it first.
 
-What an abort loses depends on the writer. When another thread is the one that did not end, it stored everything. When it is stuck itself, or no worker of the runtime was free to tell it to stop, two things are lost: the uptime since its last save, at most a minute and a turn, and the alerts not stored yet, which are in the log only. These are those of the last turn, or all those raised since the writer got stuck. The last commit stands.
+What an abort loses depends on the writer. When another thread is the one that did not end, it stored what it had. An alert raised once it closed, by a delivery that outlives the bound of the close, is in the log only, however the process ends. When it is stuck itself, or no worker of the runtime was free to tell it to stop, two things are lost: the uptime since its last save, at most a minute and a turn, and the alerts not stored yet, which are in the log only. These are those of the last turn, or all those raised since the writer got stuck. The last commit stands.
 
 **Counter of `wrappers.db` (D155).** `intend_wrapper_write`, then the write, then `confirm_wrapper_write`, or `withdraw_wrapper_write` when the write was refused; `settle_wrapper_counter` after a verified opening, with the copy `wrapper_counter` gave for it. One write is intended at a time, and a reading of the copy or a cross-check waits for it. When another write was made since the copy was read, the cross-check answers `VerifyAgain` and changes nothing. A confirmation or a withdrawal that is refused leaves the write intended, and is tried again. It alerts every adult when `core.db` was new, when an intended write is missing, and when `wrappers.db` is further than any write `core.db` knows.
 
@@ -128,20 +128,20 @@ D162 is accepted (`a0616376` on `feat/epic-4-keys`). Its two duties for this sto
 
 ## Deviations
 
-1. **AC4, "every pending delay".** A suspension holds the security delays only. A request's expiry and an unlock window end as soon as either clock says so, suspended or not: holding them would keep a request or an unlocked partition alive for whoever moves the clock. Question for the owner.
-2. **AC4, tier 2.** AD-30 suspends tier 2 as well. There is no tier 2 yet: its story asks `Execution::clock_trust`, and only `Trusted` lets an action run. After a jump with no security delay pending the answer is `Trusted`, unlike AD-30. Question for the owner, in point 3 of the decision.
+1. **AC4, "every pending delay".** A suspension holds the security delays only. A request's expiry and an unlock window end as soon as either clock says so, suspended or not: holding them would keep a request or an unlocked partition alive for whoever moves the clock. Accepted with D165.
+2. **AC4, tier 2.** AD-30 suspends tier 2 as well. There is no tier 2 yet: its story asks `Execution::clock_trust`, and only `Trusted` lets an action run. After a jump with no security delay pending the answer is `Trusted`, as the owner decided (D165, point 3). The wait of D59 after any jump is a state of its own, to come with the actions on safety-relevant devices.
 3. **AC5, "survives a restart".** An alert raised outside a transaction is stored by the writer right after. A crash in between leaves its log line only.
 4. **Recovery.** The wait and its cap are two deadlines, started and ended in one transaction (`start_recovery`, `close_recovery`), so that the redeemed token changes which one is asked, not a stored length.
-5. **AC4, a jump with no security delay pending** suspends nothing. It is recorded as an alert to the instance admin (`ClocksMoved`), who can repair the clock; an adult has nothing to do. A delay started right after needs its whole duration of uptime.
+5. **AC4, a jump with no security delay pending** suspends nothing. It is recorded as an alert to the instance admin (`ClocksMoved`), who can repair the clock; an adult has nothing to do. A delay started right after needs its whole duration of uptime. Accepted with D165.
 6. **AC4, who acknowledges.** An adult, or the instance admin as root on the host, as the owner decided on 2026-12-23.
 
 ## Open points
 
 - **Day-based data.** `TimeZoneName` checks the form of a name, not that the zone exists. Computing a local day needs a time zone library; none was added or written. Question for the owner.
-- **Story 5.4**: the unit and credential names above, and `After=time-sync.target`, so that a host without a battery-backed clock does not start each time in the past. That target waits only with a unit such as `systemd-time-wait-sync.service` enabled, which needs a bound for a host without network. The installation documents a slew limit of the time daemon: `maxslewrate 500` with chrony is the tightest; `systemd-timesyncd` has no setting for it.
+- **Story 5.4**: the unit and credential names above, and `After=time-sync.target`, so that a host without a battery-backed clock does not start each time in the past. That target waits only with a unit such as `systemd-time-wait-sync.service` enabled, which needs a bound for a host without network. The slew limit of the time daemon is AC9 there.
 - **Story 9.3**: without `core.db` a member can unlock and no durable deadline can end the window. It ends then on the monotonic clock (`ShortExpiry`), with the shortest length there is a reason for.
 - **Story 11.9**: `acknowledge_suspension` takes `Acknowledger::Adult`, and every adult is already told in its commit.
-- **Stories 9.x**: whoever cross-checks `wrappers.db` reads the copy, opens the file verified with it, and does both again on `VerifyAgain`, which is no rollback.
+- **Stories 9.x**: whoever cross-checks `wrappers.db` reads the copy, opens the file verified with it, and does both again on `VerifyAgain`, which is no rollback. It bounds the tries at a small number, then refuses with an error that may be tried again, and uses nothing that was verified in a refused round.
 - **Story 5.6**: the command by which root acknowledges a suspension; its criterion is added there.
 - **Stories 5.6 and 5.7**: the command that calls `core_db::create`, and how a new installation gets its instance key.
 - **Story 10.3**: a tool call that faults its module gives its alert to its caller (`HandlerError::Faulted`), who raises it through `Execution::alerts`. Nothing else does.
@@ -183,13 +183,15 @@ A second review of the fixes found 1 Medium, 3 Low and 6 Info. All were confirme
 | N1, nothing is stored after the wipe of SIGTERM | Fixed: the MAC key is kept until the writer closes. It broke AC5 at each stop. | `850a1617`, `2530a94a`; gate `a40586d4` |
 | N2, a suspension is found through an index the MAC does not cover | Fixed: no table it covers has an index. | `6f2591d6` |
 | N3, an honest unlock beside a write is taken for a rollback | Fixed: `VerifyAgain`. | `2385e6fa` |
-| N4, tier 2 goes on after a jump with nothing pending | Stated, for the owner. | |
-| Info 1, a remedy for L1 | Named in the decision. | |
+| N4, tier 2 goes on after a jump with nothing pending | Settled by the owner as built: D165, point 3. | |
+| Info 1, a remedy for L1 | Weighed by the owner, who kept the limit. | |
 | Info 2, a refused withdrawal leaves its intent | Fixed: it can be tried again. | `2385e6fa` |
 | Info 3, a doubt that a reading sees | Fixed: it counts at once. | `21ceac9e` |
 | Info 4, what is left of I4 | Stated above. | |
 | Info 5, an unknown audience or delivery state refuses the file | Kept: both are closed sets of the schema, and a new member comes with a new version of it. A kind is not: kinds are added without one. | |
 | Info 6, the log of the opening | Fixed. | `3337876a` |
+
+A third check found 6 Info and nothing above. A change that misses its row now fails (`5c9874b6`); the others are in the text of D165, in "Open points" and in the documents edited.
 
 `Execution` and `CoreDb` changed for the stories that call them; Story 5.3 was started on `b20fd507`:
 
@@ -204,30 +206,14 @@ A second review of the fixes found 1 Medium, 3 Low and 6 Info. All were confirme
 
 ## Drafted decision text
 
-For `doc/decisions.md`, as D165:
+**D165** is recorded in `doc/decisions.md`, approved by the owner on 2026-12-23. The owner settled point 3 as recommended, and kept the limit on a slewed clock.
 
-> **Core metadata, durable deadlines and the alert queue.** Amends AD-30, AD-32 and D154. Context: story 5.2 builds `core.db`; AD-30 gives no threshold, clock or save interval, suspends every pending delay, and leaves open which human ends a suspension; the PRD (FR-50) names an adult in the member web, which a household whose only adult is in recovery does not have. D154 wipes every key at SIGTERM, before the Core stores what is left. Decision:
->
-> 1. *Uptime.* The accumulated uptime is one number for the Core, taken from `CLOCK_MONOTONIC`, saved every 60 seconds and as the Core stops, always as read before the write.
-> 2. *What ends.* A security delay (veto, recovery wait and cap) ends when wall clock and uptime both agree and no suspension lasts. An expiry (request, unlock window) ends on either clock or at a doubt on the clocks, is computed at each read, and is not held by a suspension.
-> 3. *Doubt.* The clocks are in doubt when the wall clock moves by more than 60 seconds in all against the monotonic clock, when the Core starts more than 60 seconds behind the last wall clock it saw, or when the two clocks of a pending security delay differ by more than 1 hour. With a security delay pending, the delays are suspended and every adult alerted. With none, the clocks are taken as they are and the instance admin is alerted. **Open, for the owner: a jump with no security delay pending does not stop tier 2.** AD-30 says today that any jump suspends tier 2 until a human acknowledges; `doc/architecture.md` section 17 says the same, and with D59 that actions on safety-relevant devices wait for a human after a jump. As built, there is then nothing to acknowledge, for either. Recommended: keep this for tier 2, since a doubt ends every request in progress, the short expiries do not use the wall clock, and otherwise each long sleep of the host or late time correction would stop tier 2 until somebody acknowledges; and keep D59 as it is, after any jump, with a state and an acknowledgement of its own in the story that builds those actions, since home rules do read the time of day. This gives up that an adult must notice such a jump before the next tier 2 action: only the instance admin is told. Without an open `core.db` the trust in the clocks is unknown, and treated as a suspension.
-> 4. *Who ends a suspension.* An adult with a step-up, or the instance admin as root on the host (settled by the owner on 2026-12-23), by an acknowledgement that names the suspension. The Core records who gave it and alerts every adult; that the caller is that person is checked by story 11.9 for an adult and by story 5.6 for root. It shortens nothing: each delay then ends once its whole duration of uptime has accumulated since it started. Rejected: no acknowledgement from the host, a suspended delay ending after a full new wait counted on uptime alone, which every clock jump would cost an honest household, and which whoever moves the clock could repeat for ever.
-> 5. *One moment.* The rows of `core.db` that must agree (the clocks, the deadlines and the ids given to them, the suspensions, the copy of the `wrappers.db` counter, the household key version each member confirmed) carry one MAC, under a key derived from the instance key; no index stands beside them, and a mixed file is refused. The MAC leaves out the alerts and their deliveries, the runtime policy and the time zone: pages of an older copy can change these unseen, and so hide the alert of a suspension, not the suspension. An older copy of the whole file is not found by itself.
-> 6. *The stop, amending D154.* At SIGTERM every key is wiped first, but the MAC key of point 5. The writer of `core.db` wipes it after its last transaction, before it closes the file, within the bound of the stop. A panic wipes it with the others, and an abort wipes it first. It exposes nothing more: SQLCipher holds the key of the file until the same close, the MAC key is of no use without it, and whoever could read both from the memory of the Core could read the instance key they derive from, in the credential systemd keeps until the unit ends.
-> 7. *Opening.* The Core starts without a `core.db` it cannot open, says why, and never creates one; creating one is an explicit step. What the host prevents is tried again.
-> 8. *Alerts.* They are closed types without text. The queue holds one alert per kind and subject with a count, 1000 in all, never drops one about security and counts every other it drops. An interrupted delivery is sent again only as a possible repeat.
->
-> Consequences: a host that slept, or was off for more than an hour, with a delay pending asks for an acknowledgement. Root can end a suspension, which gives it no delay it could not already wait out. An older `core.db` brings back the deadlines of its day, so whoever acts on a deadline checks its cause again. A time daemon that slews fast shortens a delay by its rate, about 8 % at chrony's default, so the installation bounds the slew. The alternative is the owner's to take: reading `CLOCK_MONOTONIC_RAW`, which no daemon slews, removes this limit for one unsafe block in `vilicus-core`, a direct dependency on `libc` and an entry in the list of D140. A crash leaves the alerts not stored yet, those of about the last second, in the log only, and loses the uptime since the last save. So does an abort when the writer of `core.db` is stuck or was never told to stop, with every alert raised since it got stuck; an abort for another thread loses neither.
+## Documents edited with D165
 
-## Exact edits for documents this story does not touch
-
-- `doc/architecture-spine.md`, AD-30: "it suspends completion of every pending delay and tier 2 until a human acknowledges" becomes "with a security delay pending, it suspends completion of every security delay and tier 2 until an adult, or the instance admin as root on the host, acknowledges; expiries still end". "With a security delay pending" covers tier 2 only if the owner takes the recommendation of point 3; otherwise the edit reads "it suspends tier 2 and, when one is pending, completion of every security delay", and the code changes.
-- `doc/architecture.md` section 17, "Host clock wrong or jumps": "suspend tier 2 and pending delays until a human acknowledges" becomes "with a security delay pending, suspend tier 2 and the security delays until an adult, or the instance admin as root on the host, acknowledges", under the same condition for tier 2. "actions on safety-relevant devices wait for a human acknowledgement (D59)" stays, and gains "after any jump, whether or not a delay is pending".
-- The story that builds the actions of D59 on safety-relevant devices: the wait after a jump needs a state of its own, since `clock_trust` answers `Trusted` when nothing was pending. The acknowledgement is the row of `doc/capability-matrix.md` that exists already.
-- `doc/decisions.md`: D154 is marked amended by D165 in the table.
-- `doc/prd.md` FR-50, row "Acknowledge a wall-clock jump that suspended pending delays (D59)": actor "adult" becomes "adult, or operator"; surface "member web" becomes "member web, or root CLI"; confirmation "step-up bound to the acknowledgement, every adult notified" becomes "step-up bound to the acknowledgement in the member web, none at the CLI; every adult notified". FR-3 adds the command to those that need no member passphrase and never unlock anything. The CLI row of the spine's conventions names it as well: `vilicus clock acknowledge`. Edit the authoring copies, then republish.
-- `doc/architecture.md` section 5.2, row `core.db`: after "pending deadlines," add "the suspensions of the security delays, the accumulated uptime, the household time zone, the alert queue, the copy of the `wrappers.db` counter, the household key version each member last confirmed,".
-- `doc/stories/sprint-status.yaml`: story 5.2 to `review`.
+- `doc/architecture-spine.md`: AD-30, AD-32, AD-41 and the CLI row of the conventions. `doc/prd.md`: FR-3, FR-50 and FR-84. Both have an authoring copy outside the repository, to bring in line.
+- `doc/architecture.md` sections 5.2 and 17, `doc/key-management.md` section 10, `doc/capability-matrix.md`, and in `doc/README.md` the range of the decisions and the term **Security delay**.
+- Story 5.4: the slew of the time daemon. Story 5.6: the dependency of AC6. Story 11.9: what is suspended, and what it leaves out.
+- The wait of D59 after any jump is written in AD-41, FR-84 and the capability matrix: no story builds actions on safety-relevant devices yet, since the home module comes after V0.1.
 
 ## Result
 
@@ -242,13 +228,13 @@ For `doc/decisions.md`, as D165:
 
 The clocks of every deadline test are set by the test.
 
-**Gates**, on an LF export of commit `eef9549b`, the last one that changes a source file:
+**Gates**, on an LF export of commit `3faccbe8`, the merge with Story 5.1's settings file and the last one that changes a source file:
 
-- `cargo fmt`, `clippy -D warnings`, `build`: exit 0. `cargo test --workspace`: 1122 passed, none failed, 6 ignored, which the `argon2id` oracle runs.
+- `cargo fmt`, `clippy -D warnings`, `build`: exit 0. `cargo test --workspace`: 1136 passed, none failed, 6 ignored, which the `argon2id` oracle runs.
 - `ci` unit tests, `check_workspace.py`, `check_supply_chain.py` (also `--vendor`), `check_packaging.py`, `check_sqlcipher_source.py`, `release_gates.py check`, `check_hpke_wording.py`: exit 0.
-- `ci/key_memory.py`: 142 `PASS`, no `FAIL`, one `SKIP` (the `coredumpctl` check). `oracles/argon2id/run.sh`: 6 `PASS`. `oracles/hpke/run.sh`: 9 `PASS`.
-- The release gates under systemd in the Debian 13 VM (`ci/vm_harness.py`, `ci/release_gates.py run`): all 7 pass. They ran on the sources of `a40586d4`; `eef9549b` adds a check of the key memory harness only.
+- `ci/key_memory.py`: 142 `PASS`, no `FAIL`, one `SKIP` (the `coredumpctl` check). `oracles/argon2id/run.sh`: 6 `PASS`, on its second run; in the first the oracle was not built, since the loaded development host had no memory left to read a source file (`ENOMEM`). `oracles/hpke/run.sh`: 9 `PASS`.
+- The release gates under systemd in the Debian 13 VM (`ci/vm_harness.py`, `ci/release_gates.py run`): all 8 pass.
 
-**Mutations.** 65 were run before the review and 58 on its fixes. Thirteen of the 58 survived at first, among them every table left out of the MAC but the clock's. Each got a test (`eb2c5588`, `de5e9087`), and all are now found. One of the 58, a caller that waits for ever for its turn, is found because the test then hangs. The second review's fixes had 29, all found.
+**Mutations.** 65 were run before the review and 58 on its fixes. Thirteen of the 58 survived at first, among them every table left out of the MAC but the clock's. Each got a test (`eb2c5588`, `de5e9087`), and all are now found. One of the 58, a caller that waits for ever for its turn, is found because the test then hangs. The second review's fixes had 29 and the third check's 6, all found.
 
-**Not run:** `cargo deny`, `cargo vet` and `cargo audit`, since no manifest or lockfile changed.
+**Supply chain**, at the versions CI pins: `cargo deny --locked check`, `cargo vet --locked` and `cargo audit`, judged by `ci/check_audit_report.py`, pass without a warning.

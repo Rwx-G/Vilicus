@@ -106,3 +106,38 @@ test "$(systemctl show --property=NRestarts --value $unit)" = 0
 test "$(systemctl show --property=ActiveState --value $unit)" = failed
 sudo systemctl reset-failed $unit
 '''
+
+# Story 5.2: the keys are wiped at SIGTERM, but for the one the writer of core.db needs to store what is
+# left. The alert is raised after the wipe, and the uptime is saved each minute otherwise. The state
+# directory outlives the unit, and its user is the one of the units that make and read the file.
+[gate.testbed-stop-keeps-alerts-and-uptime]
+target = "testbed"
+checks = "a Core that systemd stops leaves the alert raised after its keys were wiped, and its uptime, in core.db"
+timeout = 120
+command = '''
+set -eu
+unit=vilicus-gate-core-db
+sudo install -D -m 0755 ./vilicus-testbed /opt/vilicus-gate/vilicus-testbed
+as_unit() {
+  name=$1
+  shift
+  sudo systemd-run --unit="$name" --property=DynamicUser=yes --property=User=$unit \
+    --property=StateDirectory=$unit "$@"
+}
+as_unit $unit-create --wait --pipe \
+  /opt/vilicus-gate/vilicus-testbed core --create-core-db /var/lib/$unit
+as_unit $unit --property=Type=notify --property=Restart=on-failure --property=TimeoutStopSec=30 \
+  /opt/vilicus-gate/vilicus-testbed core --stop-during-a-call /var/lib/$unit
+for _ in $(seq 30); do
+  sudo journalctl --no-pager --unit=$unit | grep -qF "the call runs" && break
+  sleep 1
+done
+sudo systemctl stop $unit
+sudo journalctl --no-pager --unit=$unit
+sudo journalctl --no-pager --unit=$unit | grep -F "$unit.service: Deactivated successfully"
+stored=$(as_unit $unit-read --wait --pipe \
+  /opt/vilicus-gate/vilicus-testbed core --read-core-db /var/lib/$unit)
+echo "$stored"
+echo "$stored" | grep -F "alert: InstanceAdmin(CoreDbOpenedLate)"
+test "$(echo "$stored" | sed -n 's/^uptime: \([0-9]*\) ms$/\1/p')" -ge 1900
+'''

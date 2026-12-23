@@ -48,6 +48,24 @@ So that a wrong or hostile call is stopped before it touches my data.
 **When** the static check runs
 **Then** no H action is reachable as a tool through the pipeline
 
+**AC7 (Story 5.1) (AD-10, AD-27)**
+**Given** an unlocked partition whose files each belong to their writer thread
+**When** a call commits with events in its outbox
+**Then** they are delivered to their consumers without waiting for the next unlock, each on its consumer's writer
+**And** a consumer's write goes through the same path as any action, and has its audit entry
+
+**AC8 (Story 5.1) (AD-9, AD-54, D151)**
+**Given** a partition that is unlocked with pending events, one of whose consumers never returns
+**When** the partition opens
+**Then** its other files serve without waiting for that consumer, and the consumer's module alone is faulted for this partition; for the household's partition, the other members keep the rest of the household's data
+**And** a household file that the consumer of a member's event read is still served after the household's partition was closed and opened again while the consumer runs
+
+**AC9 (Story 5.1) (AD-29, D150)**
+**Given** an event whose consumer never returns, or ends the process each time it runs
+**When** the Core has started its delivery the number of times D150 allows
+**Then** the event is moved to the dead letters with an alert, and the consumer's later events proceed: the attempt is recorded before the consumer runs
+**And** an orderly stop during a delivery, and a consumer that waits for a file not ready, count no attempt, and an event that a crash interrupted is delivered at the next start while attempts are left (test each)
+
 **Dependencies:**
 - Story 10.2 (capability tokens)
 - Story 3.8 (events and outbox)

@@ -15,7 +15,7 @@ serde_derive = "procedural macro behind serde's `derive` feature: expands #[deri
 proc-macro2 = "dependency of serde_derive; build script runs `rustc --version` and compiles a probe file into OUT_DIR to detect proc_macro_span support, then prints cfg flags"
 quote = "dependency of serde_derive; build script runs `rustc --version` and prints one cfg flag for compilers before 1.78"
 # The tree of aws-lc-sys's build through cc, and vilicus-storage's statvfs call.
-libc = "dependency of vilicus-storage (Story 3.7) and vilicus-crypto, and of cc's jobserver; build script runs `rustc --version` and prints cfg flags for the target; no network, no file written"
+libc = "dependency of vilicus-storage (Story 3.7), vilicus-crypto and vilicus-core (Story 5.1), and of cc's jobserver; build script runs `rustc --version` and prints cfg flags for the target; no network, no file written"
 getrandom = "dependency of jobserver, which cc uses; build script reads CARGO_CFG_SANITIZE and prints one cfg flag; no network, no file written"
 # Dev-dependencies of vilicus-proto (Story 2.5): the E19 vector generator and its tests; aws-lc-rs
 # is also one of vilicus-core (Story 3.6), for the E17 file inspection tests. serde_json and zmij

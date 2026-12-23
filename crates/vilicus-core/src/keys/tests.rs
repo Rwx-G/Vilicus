@@ -14,7 +14,7 @@ use super::*;
 
 /// Hardens the test process and locks its key pool once, as the Core's start does
 /// (`vilicus_crypto::start_key_memory`, D154), so the tests can hold keys.
-fn key_memory() {
+pub(crate) fn key_memory() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         vilicus_crypto::harden_process().expect("hardened");
@@ -221,7 +221,7 @@ mod with_the_household_key {
     }
 
     fn raw(dir: &Path) -> Connection {
-        Connection::open(dir.join(WRAPPERS_FILE_NAME)).expect("open with no key")
+        crate::record::tests::open_bare(dir.join(WRAPPERS_FILE_NAME))
     }
 
     /// Writes `changes`, verified and sealed under the one `set_key`, and returns the counter.

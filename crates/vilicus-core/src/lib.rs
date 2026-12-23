@@ -22,6 +22,10 @@
 //! after their first factor and through the Argon2id limiter (FR-11, AD-9, D128); [`strength`]
 //! refuses a weak one when it is chosen (FR-7, FR-110); [`recovery`] writes and opens the wrapper of
 //! their recovery secret (FR-14, D6).
+//!
+//! [`process`] is the Core as a process: its start order, its main loop and its orderly end;
+//! [`execution`] is the threads it runs on, one writer per open file and a bounded pool (AD-9, D136);
+//! [`settings`] holds the three values the host may tune (AD-22).
 
 // AD-9, D131: a module's panic is caught at the boundary of its call and never unwinds into the
 // Core, which needs unwinding; a build that aborts on panic would take the Core down with any
@@ -34,12 +38,16 @@ pub mod api;
 pub mod availability;
 pub mod boundary;
 pub mod bus;
+pub mod execution;
 pub mod handlers;
 pub mod keys;
+mod log;
 pub mod member_keys;
+pub mod process;
 pub mod record;
 pub mod recovery;
 pub mod registry;
+pub mod settings;
 pub mod startup;
 pub mod strength;
 pub mod unlock;

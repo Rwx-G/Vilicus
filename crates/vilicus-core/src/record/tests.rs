@@ -4,7 +4,7 @@
 //! surface reaches (AC5).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use vilicus_module_api::{
@@ -48,6 +48,14 @@ pub(crate) const KEY_BYTES: [u8; 32] = [0x4d; 32];
 pub(crate) const KEY: crate::testing::TestKeyText = crate::testing::sqlcipher_key_text(KEY_BYTES);
 
 static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
+
+/// A connection to `path` without the storage layer's setup, for a test that looks at a file from
+/// outside: the library is initialised first, as the storage layer does before it opens a file.
+pub(crate) fn open_bare(path: impl AsRef<Path>) -> rusqlite::Connection {
+    vilicus_storage::initialise().expect("the library is initialised");
+    rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::default())
+        .expect("open without the storage layer")
+}
 
 pub(crate) fn scratch_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -323,8 +331,7 @@ pub(super) fn content(handle: &Handle<Write>) -> Vec<Vec<Vec<SqlValue>>> {
 /// A connection to `file` keyed with [`KEY`] and nothing else: no setup, no authorizer. Test code
 /// only, to read what no handle reads.
 pub(crate) fn raw_connection(file: &ModuleFile) -> rusqlite::Connection {
-    let connection =
-        rusqlite::Connection::open(file.path()).expect("open without the storage layer");
+    let connection = crate::record::tests::open_bare(file.path());
     let text = std::str::from_utf8(&KEY.0).expect("a key text is ASCII");
     connection
         .execute_batch(&format!("PRAGMA key = \"{text}\";"))

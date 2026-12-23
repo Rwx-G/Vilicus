@@ -27,6 +27,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Params, Row, Statement};
 use vilicus_types::{Id, UtcMillis, is_vocabulary_label};
 
 use crate::authorizer::{self, Policy};
+use crate::connection;
 use crate::core_schema::{CORE_MIGRATIONS, CORE_SCHEMA_VERSION};
 use crate::error::{Error, Result};
 use crate::ffi;
@@ -283,7 +284,7 @@ pub trait FileKeying {
 /// Refuses a key text that is not `x'`, 64 lowercase hex digits, then `'`, which SQLCipher would
 /// otherwise take for a passphrase and stretch into another key ([`Error::MalformedKeyText`]).
 /// The digits are checked without a branch on any of them, since they are the key.
-fn check_key_text(text: &[u8]) -> Result<()> {
+pub(crate) fn check_key_text(text: &[u8]) -> Result<()> {
     let [b'x', b'\'', digits @ .., b'\''] = text else {
         return Err(Error::MalformedKeyText);
     };
@@ -356,7 +357,7 @@ pub(crate) fn open_path(path: &Path, create: bool) -> Result<Connection> {
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
-    let connection = Connection::open_with_flags(path, flags)?;
+    let connection = connection::open(path, flags)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     ffi::set_extension_loading_api(&connection, false)?;
     Ok(connection)

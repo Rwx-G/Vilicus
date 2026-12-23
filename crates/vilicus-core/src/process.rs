@@ -1,0 +1,359 @@
+//! The Core process, from its start to its end (spine AD-2, AD-9, D131, D154; Story 5.1).
+//!
+//! # Start
+//!
+//! [`run`] sets the key memory up first ([`vilicus_crypto::start_key_memory`]), before any thread,
+//! any file and any secret, and the order matters:
+//!
+//! - until the process is non-dumpable, a crash could write its memory to a core dump and another
+//!   process of the same user could read it, so nothing worth reading exists before;
+//! - SIGTERM is blocked in the one thread there is, and every later thread inherits the mask; a
+//!   thread made earlier would take the signal and end the process with the keys unwiped, so
+//!   `start_key_memory` refuses to run beside one;
+//! - the panic hook is in place before the first thread that could panic.
+//!
+//! Then the operator's settings are read ([`crate::settings`]), and a file that is refused ends the
+//! start. This is the place where the least is exposed to the file and its parser: the process is
+//! hardened, a panic of the parser meets the hook, there is one thread, and no key is in memory. So
+//! whatever loads a key, the instance key first, comes after.
+//!
+//! Then the storage library is initialised: when SQLCipher cannot be, the Core does not start, and
+//! never reports readiness, since no file could be opened until a restart. Then the runtime and the
+//! pool ([`Execution`]), and the main loop, which reports readiness.
+//!
+//! # The main loop and the watchdog
+//!
+//! The loop runs on the process's first thread, on that thread's own clock. Every [`TICK`] it stops
+//! waiting for the calls of module code that outlived their budget (D151), and, when systemd set
+//! `WatchdogSec=`, asks the runtime to run an empty task: the keep-alive leaves at the turn that
+//! finds the task of the turn before done. So a blocked loop stops the keep-alives, and so does a
+//! runtime whose workers are all blocked. One blocked worker does not while another is free, nor
+//! does a handler that blocks its writer: the task comes from outside the runtime, which wakes a
+//! free worker for it, even when the blocked worker is the one that kept the runtime's timers. On a
+//! host with one core the runtime has one worker, and blocking it blocks them all.
+//!
+//! The keep-alives must outpace the watchdog by far, since a restart locks every partition. With
+//! [`WATCHDOG`], the value for the Core's unit, a turn or its task may come 28 seconds late before
+//! systemd acts. A shorter `WatchdogSec=` shortens the tick to a tenth of it.
+//!
+//! # End
+//!
+//! On SIGTERM the key pool is wiped first, by a thread that waits for nobody (D154). The loop then
+//! tells systemd, and the Core stops ([`Execution`]): no job, opening or action starts any more,
+//! queued calls of module code are answered `module_unavailable`, the calls that run end their
+//! transactions, whose connections need no key any more, the files close, and the actions in
+//! progress append their audit entries, all within [`CLOSE_BOUND`]. The threads left then have
+//! [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
+//!
+//! When no thread holds a file or runs a job any more, the process returns from `main`. Otherwise
+//! it aborts: the exit handlers of SQLCipher free the memory such a thread still uses. The abort
+//! runs none; SQLite rolls an open transaction back at the next open. The process is not dumpable,
+//! so no core is written, and systemd reports the unit as failed, killed by SIGABRT.
+//!
+//! [`STOP_BOUND`] is the longest all this takes, also when every worker of the runtime is blocked:
+//! the first thread keeps the time.
+
+use std::fmt;
+use std::io;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::Thread;
+use std::time::Duration;
+
+use sd_notify::NotifyState;
+use tokio::runtime::{Handle, Runtime};
+use tokio::time::Instant;
+use vilicus_crypto::{KeyMemoryError, WIPE_WAIT};
+
+use crate::availability::ModuleStates;
+use crate::boundary::in_module_code;
+use crate::execution::Execution;
+use crate::handlers::Handlers;
+use crate::log;
+use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
+
+/// Time between two turns of the main loop.
+pub const TICK: Duration = Duration::from_secs(1);
+
+/// The `WatchdogSec=` of the Core's unit (Story 5.4). `[ASSUMPTION]`.
+pub const WATCHDOG: Duration = Duration::from_secs(30);
+
+/// Keep-alives that fit in `WatchdogSec=` at least, whatever its value.
+const TICKS_PER_WATCHDOG: u32 = 10;
+
+const _: () = assert!(TICK.as_secs() * TICKS_PER_WATCHDOG as u64 <= WATCHDOG.as_secs());
+
+/// How long the end of the process waits for the partitions to close and the actions to end: a call
+/// of module code at its budget ([`vilicus_types::HANDLER_TIME_BUDGET`]), then its commit, the last
+/// checkpoint and the audit entry.
+pub const CLOSE_BOUND: Duration = Duration::from_secs(10);
+
+/// How long the end of the process then waits for the threads left, the jobs of the blocking pool
+/// among them.
+pub const POOL_BOUND: Duration = Duration::from_secs(5);
+
+/// The longest an orderly end takes after SIGTERM: the wipe of the keys, then the two bounds above.
+/// `TimeoutStopSec=` of the Core's unit is longer (Story 5.4).
+pub const STOP_BOUND: Duration =
+    Duration::from_secs(WIPE_WAIT.as_secs() + CLOSE_BOUND.as_secs() + POOL_BOUND.as_secs());
+
+const _: () = assert!(
+    WIPE_WAIT.subsec_nanos() == 0,
+    "STOP_BOUND counts whole seconds"
+);
+
+const _: () = assert!(CLOSE_BOUND.as_secs() > vilicus_types::HANDLER_TIME_BUDGET.as_secs());
+
+/// Why the Core did not start.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum StartError {
+    /// The key memory could not be protected.
+    KeyMemory(KeyMemoryError),
+    /// The operator's settings file was refused.
+    Settings(SettingsError),
+    /// SQLite or SQLCipher could not be initialised: no file could be opened.
+    Storage(vilicus_storage::Error),
+    /// The threads of the runtime did not start.
+    Runtime(io::Error),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeyMemory(error) => write!(formatter, "the key memory: {error}"),
+            Self::Settings(error) => {
+                write!(formatter, "the settings file {SETTINGS_FILE}: {error}")
+            }
+            Self::Storage(error) => write!(formatter, "the storage library: {error}"),
+            Self::Runtime(error) => write!(formatter, "the runtime: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// Runs the Core with the modules of `handlers` until SIGTERM. The process must have one thread, and
+/// read nothing secret before.
+pub fn run(handlers: Handlers) -> Result<(), StartError> {
+    serve(handlers, vilicus_storage::initialise, |_, _| {})
+}
+
+/// [`run`], with a storage library that cannot be initialised.
+#[cfg(feature = "testing")]
+pub fn run_without_storage(handlers: Handlers) -> Result<(), StartError> {
+    let refused = || Err(vilicus_storage::Error::KeyUnavailable);
+    serve(handlers, refused, |_, _| {})
+}
+
+/// What a release gate makes the Core do wrong, to see systemd restart it (Story 5.1, AC3).
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hang {
+    /// The main loop never comes back.
+    MainLoop,
+    /// Every worker of the runtime is blocked.
+    Workers,
+}
+
+/// [`run`], which hangs as `hang` says at its third turn.
+#[cfg(feature = "testing")]
+pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> {
+    const NEVER: Duration = Duration::from_secs(24 * 60 * 60);
+    serve(
+        handlers,
+        vilicus_storage::initialise,
+        move |turn, execution| {
+            if turn != 3 {
+                return;
+            }
+            log::line(format_args!("hanging for a release gate: {hang:?}"));
+            match hang {
+                Hang::MainLoop => std::thread::sleep(NEVER),
+                Hang::Workers => {
+                    // More tasks than workers, so that each worker takes one.
+                    for _ in 0..4 * execution.workers().get() {
+                        tokio::spawn(async { std::thread::sleep(NEVER) });
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// [`run`], with the task `work` makes run beside the loop once the Core is ready: what a gate makes
+/// it do before it stops it.
+#[cfg(feature = "testing")]
+pub fn run_with<F: Future<Output = ()> + Send + 'static>(
+    handlers: Handlers,
+    work: impl FnOnce(Arc<Execution>) -> F,
+) -> Result<(), StartError> {
+    let mut work = Some(work);
+    serve(
+        handlers,
+        vilicus_storage::initialise,
+        move |_, execution| {
+            if let Some(work) = work.take() {
+                tokio::spawn(work(Arc::clone(execution)));
+            }
+        },
+    )
+}
+
+/// [`run`], with `initialise_storage` in the place of the storage layer's, and `at_turn` called at
+/// each turn of the loop with its number, from 1.
+fn serve(
+    handlers: Handlers,
+    initialise_storage: impl FnOnce() -> Result<(), vilicus_storage::Error>,
+    mut at_turn: impl FnMut(u64, &Arc<Execution>),
+) -> Result<(), StartError> {
+    let (sigterm, stop) = mpsc::channel();
+    let on_sigterm = move || {
+        // The loop may have ended.
+        let _ = sigterm.send(());
+    };
+    vilicus_crypto::start_key_memory(on_sigterm, in_module_code).map_err(StartError::KeyMemory)?;
+    let (settings, given) = Settings::of_host().map_err(StartError::Settings)?;
+    let origin = if given { "of" } else { "by default, without" };
+    log::line(format_args!(
+        "settings {origin} {SETTINGS_FILE}: {settings}"
+    ));
+    initialise_storage().map_err(StartError::Storage)?;
+    let states = Arc::new(ModuleStates::new());
+    let (runtime, execution) =
+        Execution::start_on_host(handlers, states).map_err(StartError::Runtime)?;
+    let execution = Arc::new(execution);
+    log::line(format_args!(
+        "{} runtime workers, {} blocking permits",
+        execution.workers(),
+        execution.pool().size()
+    ));
+    log::line(format_args!(
+        "this version is not finished: it opens no socket and no partition, and serves nobody"
+    ));
+    {
+        // What a gate makes the loop do starts tasks.
+        let _entered = runtime.enter();
+        main_loop(
+            runtime.handle(),
+            &execution,
+            &stop,
+            sd_notify::watchdog_enabled(),
+            &mut tell_systemd,
+            |turn| at_turn(turn, &execution),
+        );
+    }
+    let running = end(runtime, &execution, CLOSE_BOUND, POOL_BOUND);
+    if running > 0 {
+        abort_beside(running);
+    }
+    log::line(format_args!("stopped"));
+    Ok(())
+}
+
+/// Stops the Core within `close`, then waits for the threads left within `pool`. Returns how many
+/// still hold a file or run a job. The calling thread keeps the time: the runtime's timers fire on
+/// its workers, which may all be blocked.
+fn end(runtime: Runtime, execution: &Execution, close: Duration, pool: Duration) -> usize {
+    let latest = Instant::now() + close + pool;
+    let stopping = async {
+        execution.stop(close).await;
+        let deadline = Instant::now() + pool;
+        execution.threads_ended(deadline).await;
+        deadline
+    };
+    let deadline = {
+        let _entered = runtime.enter();
+        wait_until(latest, stopping).unwrap_or_else(|| {
+            log::line(format_args!("the runtime did not run the end in time"));
+            latest
+        })
+    };
+    runtime.shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
+    execution.threads_running()
+}
+
+/// Polls `future` on this thread until it ends; `None` when it did not at `deadline`.
+fn wait_until<F: Future>(deadline: Instant, future: F) -> Option<F::Output> {
+    struct Unpark(Thread);
+
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return Some(output);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
+/// Ends the process while `running` threads still hold a file or run a job, without the exit
+/// handlers that would free what they use (the module documentation).
+fn abort_beside(running: usize) -> ! {
+    log::line(format_args!(
+        "aborting: {running} threads did not end within {} s of SIGTERM; what they had not \
+         committed is rolled back at the next open",
+        STOP_BOUND.as_secs()
+    ));
+    // Done at the start (D131), and once more so that nothing in between lets a core be written. A
+    // failure leaves what the start set.
+    let _ = vilicus_crypto::harden_process();
+    std::process::abort();
+}
+
+/// Sends `state` to systemd; without systemd, to nobody.
+fn tell_systemd(state: NotifyState<'_>) {
+    if let Err(error) = sd_notify::notify(&[state]) {
+        log::line(format_args!("systemd was not notified: {error}"));
+    }
+}
+
+/// The time between two turns under `watchdog`, the `WatchdogSec=` systemd set.
+fn tick_under(watchdog: Option<Duration>) -> Duration {
+    watchdog.map_or(TICK, |watchdog| TICK.min(watchdog / TICKS_PER_WATCHDOG))
+}
+
+/// Turns until `stop` is told, or can no longer be (the module documentation). It says `Ready` once
+/// the runtime ran a first task, `Watchdog` at each turn that finds the task of the turn before done
+/// when `watchdog` is set, and `Stopping` at its end.
+fn main_loop(
+    runtime: &Handle,
+    execution: &Execution,
+    stop: &Receiver<()>,
+    watchdog: Option<Duration>,
+    tell: &mut dyn FnMut(NotifyState<'_>),
+    mut at_turn: impl FnMut(u64),
+) {
+    if runtime.block_on(runtime.spawn(async {})).is_ok() {
+        tell(NotifyState::Ready);
+    }
+    let tick = tick_under(watchdog);
+    let mut turn = 0;
+    let mut probe = runtime.spawn(async {});
+    while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(tick) {
+        turn += 1;
+        for alert in execution.expire_overdue() {
+            log::line(format_args!("alert to the instance admin: {alert}"));
+        }
+        if watchdog.is_some() && probe.is_finished() {
+            tell(NotifyState::Watchdog);
+            probe = runtime.spawn(async {});
+        }
+        at_turn(turn);
+    }
+    tell(NotifyState::Stopping);
+}
+
+#[cfg(test)]
+mod tests;

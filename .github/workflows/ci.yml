@@ -361,7 +361,7 @@ jobs:
       - name: Run the binary in the guest
         timeout-minutes: 10
         env:
-          GUEST_COMMAND: '~/artefacts/vilicus; status=$?; echo "vilicus exited $status on $(. /etc/os-release && echo "$PRETTY_NAME")"; exit $status'
+          GUEST_COMMAND: '~/artefacts/vilicus --version; status=$?; echo "vilicus exited $status on $(. /etc/os-release && echo "$PRETTY_NAME")"; exit $status'
         run: python3 ci/vm_harness.py run --log "$VM_RESULTS/vilicus-run.log" -- "$GUEST_COMMAND"
       # AC2: a guest command's exit status must reach the job unchanged.
       - name: Check that the guest exit status reaches the job

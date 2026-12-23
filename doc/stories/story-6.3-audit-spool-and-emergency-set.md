@@ -43,6 +43,8 @@ So that an audit outage neither blocks the household nor opens a gap in the chai
 **When** the Core replays it
 **Then** the MAC check fails, the entry is not appended as valid, and an instance admin alert is raised in the Core alert queue
 
+**Open question for the owner (Story 5.1):** SIGTERM wipes the key pool before the running actions end (D154), so the instance key and what is derived from it are gone when their entries are appended. If the audit writer does not answer at that moment, AC1 cannot seal them into the spool. Recommendation: keep the wipe first and let the stopping Core spool nothing. A committed write then gets its entry at the next unlock from its call record (Story 6.2, AC6), and Story 5.4 stops the Core before the audit writer, so the case needs a writer already down. This gives up the entries of refusals and authentication events of those last seconds, which have no call record, and it holds only if an entry appended late is accepted in the chain. Keeping the spool key alive until the end would close that gap, and would leave a key derived from the instance key in memory for up to 15 seconds after SIGTERM.
+
 **Dependencies:**
 - Story 6.2 (append path)
 

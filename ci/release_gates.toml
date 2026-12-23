@@ -16,8 +16,8 @@
 
 [gate.package-executables-start]
 target = "package"
-checks = "every shipped executable starts on Debian 13 and exits 0"
-command = 'for executable in ./*; do "$executable" || exit 1; echo "$executable exited 0"; done'
+checks = "every shipped executable starts on Debian 13 and prints its version"
+command = 'for executable in ./*; do "$executable" --version || exit 1; done'
 
 [gate.package-sees-no-testbed-artefact]
 target = "package"
@@ -28,3 +28,157 @@ command = 'test ! -e ../testbed'
 target = "testbed"
 checks = "vilicus-testbed and every test double start on Debian 13 and exit 0, each as its own executable"
 command = 'for executable in ./*; do "$executable" || exit 1; echo "$executable exited 0"; done'
+
+# Story 5.1, AC1 and AC3: the Core as systemd runs it, under a user of its own without capabilities,
+# since it refuses to start with CAP_IPC_LOCK. systemd-run returns once a `notify` unit is ready.
+# The unit is copied out of the test user's home, which that user cannot enter.
+[gate.package-core-ready-and-stopped]
+target = "package"
+checks = "systemd sees vilicus core ready, keeps it for longer than its watchdog, and stops it in order"
+timeout = 120
+command = '''
+set -eu
+unit=vilicus-gate-core
+sudo install -D -m 0755 ./vilicus /opt/vilicus-gate/vilicus
+sudo systemd-run --unit=$unit --property=Type=notify --property=DynamicUser=yes \
+  --property=WatchdogSec=5 --property=Restart=on-failure /opt/vilicus-gate/vilicus core
+main=$(systemctl show --property=MainPID --value $unit)
+sleep 12
+systemctl is-active $unit
+test "$(systemctl show --property=MainPID --value $unit)" = "$main"
+sudo systemctl stop $unit
+sudo journalctl --no-pager --unit=$unit
+sudo journalctl --no-pager --unit=$unit | grep -F "vilicus core: stopped"
+sudo journalctl --no-pager --unit=$unit | grep -F "$unit.service: Deactivated successfully"
+'''
+
+# Story 5.1, AC4: the settings file as the Core's user meets it. Each refused file differs from the
+# accepted one in one way; a permission the user lacks and an owner other than root can only be seen
+# here. The Core must not start, must say why, and must not repeat the file.
+[gate.package-core-checks-its-settings-file]
+target = "package"
+checks = "vilicus core runs on the operator's settings file, and does not start on one it cannot trust, read or accept"
+timeout = 180
+command = '''
+set -eu
+directory=/etc/vilicus
+file=$directory/vilicus.toml
+secret=vs1-SECRET-shaped-c09e
+count=0
+sudo test ! -e $directory
+sudo install -D -m 0755 ./vilicus /opt/vilicus-gate/vilicus
+trap 'sudo rm -rf $directory' EXIT
+
+settings() {
+  sudo rm -rf $directory
+  sudo install -d -m 0755 $directory
+  printf '%b' "$1" | sudo tee $file >/dev/null
+  sudo chmod 0644 $file
+}
+start() {
+  count=$((count + 1))
+  unit=vilicus-gate-settings-$count
+  sudo systemd-run --unit=$unit --property=Type=notify --property=DynamicUser=yes \
+    /opt/vilicus-gate/vilicus core
+}
+messages() {
+  sudo journalctl --sync
+  sudo journalctl --no-pager --output=cat --unit=$unit
+}
+refused() {
+  if start; then echo "started, and should say: $1"; exit 1; fi
+  messages
+  messages | grep -F "vilicus core: not started: the settings file $file: $1"
+  if messages | grep -F "$secret"; then echo "the file is repeated"; exit 1; fi
+  sudo systemctl reset-failed $unit
+}
+
+settings 'backup_schedule = 12\n'
+start
+messages
+messages | grep -F "settings of $file: backup_schedule = 12,"
+sudo systemctl stop $unit
+
+settings "backup_schedule = 12\\n$secret = 1\\n"
+refused "the key at line 2 is not one of the settings"
+settings "backup_schedule = \"$secret\"\\n"
+refused "backup_schedule is not a whole number"
+settings 'backup_schedule = 0\n'
+refused "backup_schedule is not between"
+settings "backup_schedule = $secret\\n"
+refused "it is not valid TOML, or gives a key twice, at line 1"
+settings 'backup_schedule = 12\n'
+sudo chown nobody $file
+refused "it does not belong to root"
+settings 'backup_schedule = 12\n'
+sudo chmod 0664 $file
+refused "it can be written by its group or by any user"
+settings 'backup_schedule = 12\n'
+sudo chmod 0600 $file
+refused "it cannot be read: permission denied"
+settings 'backup_schedule = 12\n'
+sudo mv $file $directory/other.toml
+sudo ln -s other.toml $file
+refused "it is a link or of the wrong kind"
+settings 'backup_schedule = 12\n'
+sudo chmod 0700 $directory
+refused "it cannot be read: permission denied"
+settings 'backup_schedule = 12\n'
+sudo chown nobody $directory
+refused "its directory does not belong to root"
+'''
+
+[gate.testbed-hung-core-is-restarted]
+target = "testbed"
+checks = "systemd restarts a Core whose main loop hangs, and one whose runtime workers all hang"
+timeout = 180
+command = '''
+set -eu
+sudo install -D -m 0755 ./vilicus-testbed /opt/vilicus-gate/vilicus-testbed
+for hang in main-loop workers; do
+  unit=vilicus-gate-hung-$hang
+  sudo systemd-run --unit=$unit --property=Type=notify --property=DynamicUser=yes \
+    --property=WatchdogSec=5 --property=Restart=on-watchdog --property=RestartSec=1 \
+    /opt/vilicus-gate/vilicus-testbed core --hang $hang
+  restarts=0
+  for _ in $(seq 60); do
+    restarts=$(systemctl show --property=NRestarts --value $unit)
+    test "$restarts" -ge 1 && break
+    sleep 1
+  done
+  sudo systemctl stop $unit || true
+  sudo journalctl --no-pager --unit=$unit
+  test "$restarts" -ge 1
+  sudo journalctl --no-pager --unit=$unit | grep -F "Watchdog timeout"
+done
+'''
+
+# A call of module code that never ends holds its file: the Core aborts at its bound of 16 seconds,
+# under a TimeoutStopSec= above it, instead of ending through exit handlers that free what the call
+# uses. A stop asked for by the operator is not followed by a restart.
+[gate.testbed-endless-call-ends-in-an-abort]
+target = "testbed"
+checks = "systemd sees a Core stopped during an endless call end by SIGABRT, with no core and no restart"
+timeout = 120
+command = '''
+set -eu
+unit=vilicus-gate-endless
+sudo install -D -m 0755 ./vilicus-testbed /opt/vilicus-gate/vilicus-testbed
+sudo systemd-run --unit=$unit --property=Type=notify --property=DynamicUser=yes \
+  --property=RuntimeDirectory=$unit --property=Restart=on-failure --property=TimeoutStopSec=30 \
+  /opt/vilicus-gate/vilicus-testbed core --stop-during-an-endless-call /run/$unit
+for _ in $(seq 30); do
+  sudo journalctl --no-pager --unit=$unit | grep -qF "the call runs" && break
+  sleep 1
+done
+sudo journalctl --no-pager --unit=$unit | grep -F "the call runs"
+sudo systemctl stop $unit || true
+sudo journalctl --no-pager --unit=$unit
+systemctl show --property=ActiveState,Result,ExecMainCode,ExecMainStatus,NRestarts $unit
+sudo journalctl --no-pager --unit=$unit | grep -F "aborting: 1 threads"
+sudo journalctl --no-pager --unit=$unit | grep -F "code=killed, status=6/ABRT"
+test "$(systemctl show --property=Result --value $unit)" = signal
+test "$(systemctl show --property=NRestarts --value $unit)" = 0
+test "$(systemctl show --property=ActiveState --value $unit)" = failed
+sudo systemctl reset-failed $unit
+'''

@@ -34,6 +34,7 @@
 //! record set as a whole (gate AD36-1); the caller computes the MAC.
 
 mod authorizer;
+mod connection;
 mod core_schema;
 mod error;
 mod event;
@@ -51,6 +52,7 @@ mod schema;
 mod wrappers;
 
 pub use authorizer::{CORE_PRIVATE_TABLES, CORE_TABLES};
+pub use connection::initialise;
 pub use core_schema::{CORE_SCHEMA_VERSION, core_migrations};
 pub use error::{Error, Result, is_refusal};
 pub use event::{

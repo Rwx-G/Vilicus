@@ -3,10 +3,8 @@
 //! a module run against it.
 //!
 //! It holds the reference module and the testbed's second module, `reader`, which reads the
-//! reference module's records through its typed API (Story 3.10). Like the shipped binary's
-//! registry (Story 3.3), it is compiled with the tests only until `main` starts the Core: naming
-//! the Core in the executable links SQLCipher, and with it the system `libcrypto`, into an
-//! executable that does not use them yet.
+//! reference module's records through its typed API (Story 3.10).
+//! `main` starts the Core with it (Story 5.1).
 
 use vilicus_core::handlers::Handlers;
 use vilicus_core::registry::Registry;

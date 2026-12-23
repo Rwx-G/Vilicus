@@ -260,6 +260,27 @@ impl FileKeying for KeyText<'_> {
     }
 }
 
+/// A file key kept for the threads that open its file for as long as its partition is unlocked
+/// ([`ScopeFile`](crate::execution::ScopeFile)): it lends its text as [`KeyText`] does.
+pub struct HeldFileKey(FileKey);
+
+impl HeldFileKey {
+    /// `key` for `file`, refused as [`KeyText::for_file`] refuses it.
+    pub fn for_file(key: FileKey, file: &ModuleFile) -> Result<Self, KeyError> {
+        KeyText::for_file(&key, file)?;
+        Ok(Self(key))
+    }
+}
+
+impl FileKeying for HeldFileKey {
+    fn lend_key_text(
+        &self,
+        key_with: &mut dyn FnMut(&[u8]) -> vilicus_storage::Result<()>,
+    ) -> vilicus_storage::Result<()> {
+        KeyText { key: &self.0 }.lend_key_text(key_with)
+    }
+}
+
 /// Opens `file` in role `R` with `key`: the key text is lent for the call that keys the connection,
 /// and the file's epoch, the sidecar's as checked against `_meta`, must be the one `key` was
 /// derived for, or the handle is closed and the open refused ([`KeyError::OtherEpoch`]).
@@ -754,4 +775,4 @@ impl Wrappers {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

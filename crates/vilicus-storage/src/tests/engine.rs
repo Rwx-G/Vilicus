@@ -16,7 +16,7 @@ const PINNED_SQLCIPHER: &str = "4.20.0";
 const REGENERATE_SCRIPT: &str = include_str!("../../sqlcipher/regenerate.sh");
 
 fn keyed_in_memory() -> Connection {
-    let connection = Connection::open_in_memory().expect("open in memory");
+    let connection = crate::connection::open_in_memory().expect("open in memory");
     connection
         .execute_batch(&raw_key_pragma(&KEY_TEXT))
         .expect("key");

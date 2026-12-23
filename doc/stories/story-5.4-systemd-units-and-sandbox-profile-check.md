@@ -58,6 +58,12 @@ So that a compromised process is confined by systemd and no unit drifts from the
 **Then** it runs under its own static user, sets `LimitMEMLOCK` to the key pool size with a margin and `LimitCORE=0`, and holds no `CAP_IPC_LOCK`
 **And** its `MemoryMax=` covers the Argon2id limit times m (at most 1 GiB, Story 4.4 AC6) plus the Core's baseline.
 
+**AC8 (Story 5.1) (AD-17, D154)**
+**Given** the Core and the audit writer running
+**When** the host or the operator stops both
+**Then** systemd stops the Core first and the audit writer only once the Core ended (`After=` the audit writer's unit in the Core's, which orders the stops in reverse), so the entries of the last actions are acknowledged (test in the Debian 13 VM: stop both during an action, then read its entry)
+**And** the Core's `TimeoutStopSec=` is above `process::STOP_BOUND`
+
 **Dependencies:**
 - Story 5.3 (sockets and peer identity)
 - Story 2.3 (Debian 13 VM harness)

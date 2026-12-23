@@ -263,7 +263,7 @@ fn a_label_outside_the_form_is_not_confirmed() {
 /// autocommit again and nothing was written.
 #[test]
 fn a_failed_commit_ends_the_transaction() {
-    let connection = rusqlite::Connection::open_in_memory().expect("open");
+    let connection = crate::connection::open_in_memory().expect("open");
     connection
         .execute_batch(
             "PRAGMA foreign_keys = ON;

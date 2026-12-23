@@ -295,6 +295,8 @@ fn an_opening_the_host_prevents_is_tried_again() {
         })
         .expect("released");
     drop(other);
+    let lines = crate::log::captured::lines().concat();
+    assert!(lines.contains("core.db is still not open: "), "{lines}");
     clocks.pass(second * 8);
     execution
         .turn_core_db()

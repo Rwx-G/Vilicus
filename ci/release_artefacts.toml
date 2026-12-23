@@ -9,12 +9,11 @@
 never_packaged = ["testing", "testbed"]
 
 # Each [artefact.<name>] is a file a release ships that cargo builds: the bin target `binary` of
-# the workspace package `package`. The `package` release gates run against these files, and
-# ci/check_packaging.py fails when one of them is built from, or links, a never-packaged crate.
+# the workspace package `package`. ci/check_packaging.py fails when one of them is built from, or links,
+# a never-packaged crate. ci/build_package.py puts each of them, and no other executable, into the Debian
+# package the `package` release gates run against, and fails while one has no place there.
 #
-# There is no Debian package yet (Epic 5, Story 5.7), so the shipped artefacts are two executables:
-# `vilicus`, and the units helper, which runs as root for the Core (D166). When the package exists, its cargo-deb assets must name exactly these binaries, and
-# its file listing goes through `ci/check_packaging.py --contents`.
+# `vilicus` is every component and the host's CLI; `vilicus-units` runs as root for the Core (D166).
 [artefact.vilicus]
 package = "vilicus"
 binary = "vilicus"

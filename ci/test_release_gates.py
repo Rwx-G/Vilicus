@@ -132,11 +132,18 @@ class ArtefactTest(unittest.TestCase):
         self.metadata = tcp.Metadata(Path(temp.name)).document()
 
     def test_each_target_names_its_artefact(self) -> None:
-        binaries = rg.artefact_binaries(self.metadata, tcp.GRAPH, tcp.CONFIG)
-        self.assertEqual(binaries["package"], sorted({a.binary for a in tcp.cp.load_artefacts(tcp.CONFIG)}))
-        self.assertEqual(binaries["testbed"], tcp.cp.testbed_binaries(self.metadata, tcp.GRAPH, tcp.CONFIG))
-        self.assertIn(tcp.DOUBLE, binaries["testbed"])
-        self.assertFalse(set(binaries["package"]) & set(binaries["testbed"]))
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp)
+            files = rg.artefact_files(self.metadata, tcp.GRAPH, tcp.CONFIG, target)
+            self.assertEqual(files["package"], [])
+            package = target / rg.ARTEFACT_DIRS["package"] / "vilicus_1_amd64.deb"
+            package.parent.mkdir()
+            package.touch()
+            files = rg.artefact_files(self.metadata, tcp.GRAPH, tcp.CONFIG, target)
+        self.assertEqual(files["package"], [package])
+        names = [path.name for path in files["testbed"]]
+        self.assertEqual(names, tcp.cp.testbed_binaries(self.metadata, tcp.GRAPH, tcp.CONFIG))
+        self.assertIn(tcp.DOUBLE, names)
 
     def test_each_artefact_is_built_alone_from_vendored_sources(self) -> None:
         packages = rg.artefact_packages(self.metadata, tcp.GRAPH, tcp.CONFIG)
@@ -149,10 +156,13 @@ class ArtefactTest(unittest.TestCase):
                 # Review of Story 3.10: a workspace build unifies the features test crates enable,
                 # `testing` of vilicus-core among them, into the shipped binary; each artefact is
                 # built from its own packages only, with no feature flag.
-                self.assertEqual(command[5::2], ["--package"] * len(packages[target]))
+                # What ships has the profile of a release; the testbed keeps the checks of a debug build.
+                self.assertEqual(command[5:6] == ["--release"], target == "package")
+                arguments = command[6:] if target == "package" else command[5:]
+                self.assertEqual(arguments[::2], ["--package"] * len(packages[target]))
                 for unified in ("--workspace", "--all", "--all-features", "--features", "-F"):
                     self.assertNotIn(unified, command)
-                built = set(command[6::2])
+                built = set(arguments[1::2])
                 self.assertEqual(built, set(packages[target]))
                 if target == "package":
                     self.assertFalse(built & never_packaged)
@@ -161,7 +171,7 @@ class ArtefactTest(unittest.TestCase):
 
 
 class RunnerTest(unittest.TestCase):
-    BINARIES = {"package": ["shipped"], "testbed": ["testbed", "double"]}
+    FILES = {"package": [Path("package/shipped.deb")], "testbed": [Path("debug/testbed"), Path("debug/double")]}
 
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
@@ -169,8 +179,8 @@ class RunnerTest(unittest.TestCase):
         self.out = Path(temp.name)
         self.lines: list[str] = []
 
-    def run_gates(self, gates: list[rg.Gate], guest: FakeGuest, binaries: dict | None = None) -> int:
-        return rg.run_gates(guest, gates, binaries or self.BINARIES, Path("artefacts"), self.out, self.lines.append)
+    def run_gates(self, gates: list[rg.Gate], guest: FakeGuest, files: dict | None = None) -> int:
+        return rg.run_gates(guest, gates, files or self.FILES, self.out, self.lines.append)
 
     @staticmethod
     def gates(*targets: str) -> list[rg.Gate]:
@@ -193,7 +203,7 @@ class RunnerTest(unittest.TestCase):
         for target in rg.TARGETS:
             with self.subTest(target=target):
                 directory = f"{rg.GUEST_GATES_DIR}/{target}"
-                self.assertEqual(copies[directory], self.BINARIES[target])
+                self.assertEqual(copies[directory], [path.name for path in self.FILES[target]])
                 streams = [event[1] for event in guest.events if event[0] == "stream" and f"gate-{target}" in event[1]]
                 self.assertEqual(len(streams), 1)
                 self.assertTrue(streams[0].startswith(f"cd {directory} || exit 1; "))
@@ -213,7 +223,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_a_gate_script_exists_where_the_guest_gets_it(self) -> None:
         self.assertTrue(all(path.exists() for paths in rg.GUEST_FILES.values() for path in paths))
-        scripts = {path.stem for path in (rg.cw.CI_DIR / "vm" / "gates").glob("*.sh")} - {"common", "logs"}
+        scripts = {path.stem for path in (rg.cw.CI_DIR / "vm" / "gates").glob("*.sh")} - {"common", "instance", "logs"}
         commands = [table["command"] for table in GATES["gate"].values()]
         started = {found for command in commands for found in re.findall(r"\.\./files/ci/gates/([a-z_]+)\.sh", command)}
         self.assertEqual(started, scripts)
@@ -227,7 +237,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_target_with_gates_and_no_executable_fails_without_running_them(self) -> None:
         guest = FakeGuest()
-        status = self.run_gates(self.gates("package", "testbed"), guest, {"package": ["shipped"], "testbed": []})
+        status = self.run_gates(self.gates("package", "testbed"), guest, {**self.FILES, "testbed": []})
         self.assertEqual(status, 1)
         self.assertFalse(any(event[0] == "stream" and "gate-testbed" in event[1] for event in guest.events))
         self.assertTrue(any(line.startswith("FAIL testbed_artefact_defined") for line in self.lines))

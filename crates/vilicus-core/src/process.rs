@@ -87,7 +87,7 @@ use std::time::Duration;
 use sd_notify::NotifyState;
 use tokio::runtime::{Handle, Runtime};
 use tokio::time::Instant;
-use vilicus_crypto::{KeyMemoryError, WIPE_WAIT};
+use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
 use crate::alert::Alerts;
 use crate::availability::ModuleStates;
@@ -97,6 +97,7 @@ use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
 use crate::egress::EgressProxy;
 use crate::execution::Execution;
 use crate::handlers::Handlers;
+use crate::instance::CREATE_COMMAND;
 use crate::log;
 use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 use crate::sockets::admin::AdminService;
@@ -430,6 +431,15 @@ fn prepare(
     if let Err(reason) = execution.open_core_db(paths, clocks) {
         if let CoreDbUnavailable::DataInUse(data) = reason {
             return Err(StartError::DataInUse(data));
+        }
+        if let CoreDbUnavailable::NoInstanceKey(CryptoError::Credential { .. })
+        | CoreDbUnavailable::Refused(vilicus_storage::Error::CoreDbMissing(_)) = reason
+        {
+            log::line(format_args!(
+                "a new installation needs its instance made: stop vilicus.target, run `{CREATE_COMMAND}` as \
+                 root at a terminal, start it again. On any other the command replaces nothing, and says \
+                 what this host has"
+            ));
         }
         let next = if reason.may_pass() {
             "it is tried again"

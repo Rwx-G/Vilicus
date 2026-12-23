@@ -19,9 +19,14 @@ Group=vilicus-core
 # It opens the sockets of the egress proxy, and nothing else (D168).
 SupplementaryGroups=vilicus-egress
 ExecStart=/usr/bin/vilicus core
-# The instance key, from the credential stores of the host, sealed or not (AD-22). Without it the Core
-# starts and says that core.db stays closed.
-ImportCredential=vilicus.instance-key:instance-key
+# The instance key, from the credential stores of the host, sealed or not (AD-22, D170). Where there is
+# none the Core starts and says that core.db stays closed. One that does not open here has systemd start
+# nothing, so the line after says what to do, whatever ended the Core.
+ImportCredential=vilicus.instance-key
+# For systemd, which opens a credential sealed to the TPM under the device rules of the unit. The Core's own /dev
+# has no TPM (PrivateDevices=).
+DeviceAllow=char-tpm rw
+ExecStopPost=-/usr/bin/vilicus core-ended ${EXIT_STATUS}
 WatchdogSec=30
 # It is started again for as long as it fails, each time later, up to half a minute: a full disk or a
 # directory not mounted yet must not leave it down once they are gone. The journal has every failure.

@@ -68,6 +68,7 @@ pub use event::{
     DeadLetter, DeliveryRow, DeliveryState, EventIntent, EventRow, LinkIntent, LinkRow, OutboxKind,
     OutboxPurge, OutboxRow, OutboxState, PendingRow,
 };
+pub use ffi::rename_to_new_name;
 pub use file::{KeyEpoch, ModuleFile, read_epoch};
 pub use handle::{
     BUSY_TIMEOUT, CHECKPOINT_ATTEMPTS, CheckpointRetryObserver, FileKeying, Handle, Inspect,

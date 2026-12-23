@@ -18,6 +18,7 @@
 #   VM_SSH_PORT  host port forwarded to the guest's SSH, bound to 127.0.0.1 (default 2222)
 #   VM_CPUS, VM_MEMORY_MIB, VM_DISK_SIZE  guest size, passed to entrypoint.sh when set
 #                (its defaults: 4, 8192, 60G)
+#   VM_TPM       1 (default) boots with UEFI firmware and a software TPM, 0 with neither
 #   VM_IMAGES_DIR  host directory holding the verified base image instead of the
 #                vilicus-vm-images volume, so that CI can cache it (ci/vm/README.md)
 #   E2E_*, E[0-9]*_*  forwarded to e2e/run.sh in the VM (for example E2E_TIMEOUT_SCALE=2,
@@ -130,7 +131,7 @@ cmd_up() {
   # `--env NAME` without a value passes NAME only when it is set here; entrypoint.sh defaults it.
   docker run --detach --name "$CONTAINER" \
     --device /dev/kvm \
-    --env VM_CPUS --env VM_MEMORY_MIB --env VM_DISK_SIZE \
+    --env VM_CPUS --env VM_MEMORY_MIB --env VM_DISK_SIZE --env VM_TPM \
     --publish "127.0.0.1:$VM_SSH_PORT:2222" \
     --volume "$images:/images" \
     --volume "$RUN_VOLUME:/vm-run" \

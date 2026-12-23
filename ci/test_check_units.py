@@ -293,6 +293,12 @@ class RulesTest(unittest.TestCase):
             (CORE, "SupplementaryGroups", ["adm"]),
             (CORE, "EnvironmentFile", ["/opt/x"]),
             (CORE, "ImportCredential", ["*"]),
+            (CORE, "DeviceAllow", ["char-* rw"]),
+            (CORE, "ExecStopPost", ["-+/usr/bin/vilicus core-ended ${EXIT_STATUS}"]),
+            (audit, "ExecStopPost", []),
+            (audit, "ExecStopPost", ["-/usr/bin/vilicus core-ended ${EXIT_STATUS}"]),
+            ("vilicus-gateway.service", "ImportCredential", ["vilicus.instance-key"]),
+            ("vilicus-gateway.service", "DeviceAllow", ["char-tpm rw"]),
             (CORE, "LoadCredential", ["x:/var/lib/other/key"]),
             (CORE, "RuntimeDirectoryMode", ["0777"]),
             (CORE, "RuntimeDirectory", ["systemd"]),
@@ -500,16 +506,18 @@ class SystemdTest(unittest.TestCase):
                 }[value]
             elif key == "SystemCallErrorNumber":
                 value = "1"
-            elif key == "ImportCredential":
-                value = value.split(":")[0]
             elif key in ("BindPaths", "BindReadOnlyPaths"):
                 value = " ".join(f"{path}:{path.removeprefix('-')}:rbind" for path in value.split())
             elif key.endswith("Sec"):
                 key, value = f"{key[:-3]}USec", f"{value}s"
             elif found := re.fullmatch(r"([0-9]+)M", value):
                 value = str(int(found.group(1)) * 1024 * 1024)
-            elif key == "ExecStart":
-                key, value = "ExecStartEx", f"{{ path={value.split()[0]} ; argv[]={value} ; flags= ; start_time=[n/a] ; pid=0 }}"
+            elif key in ("ExecStart", "ExecStopPost"):
+                flags = "ignore-failure" if value.startswith("-") else ""
+                value = value.removeprefix("-")
+                key, value = f"{key}Ex", f"{{ path={value.split()[0]} ; argv[]={value} ; flags={flags} ; start_time=[n/a] ; pid=0 }}"
+            elif key == "DeviceAllow":
+                value = f"{cu.CLOCK_DEVICE}\n{value}"
             elif key in cu.GROWING:
                 value += " sysinit.target"
             show[key] = value
@@ -529,6 +537,12 @@ class SystemdTest(unittest.TestCase):
         for calls in ("read", *(f"pidfd_open {call}" for call in cu.REFUSED_CALLS)):
             with self.subTest(calls=calls):
                 self.assertTrue(cu.loaded_violations(name, DECLARED[name], {**whole, "SystemCallFilter": calls}))
+
+    def test_a_device_the_unit_does_not_declare_is_seen(self) -> None:
+        name = "vilicus-core.service"
+        for devices in ("char-tpm rw\n/dev/kvm rw", "char-tpm r", cu.CLOCK_DEVICE):
+            with self.subTest(devices):
+                self.assertTrue(cu.loaded_violations(name, DECLARED[name], {**self.shown(name), "DeviceAllow": devices}))
 
     def test_a_flag_of_the_command_is_seen(self) -> None:
         name = "vilicus-core.service"

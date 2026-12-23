@@ -246,17 +246,23 @@ fn the_core_reports_ready_keeps_alive_and_ends_in_order() {
 }
 
 /// Story 5.6, AC3: the CLI reaches the Core's code through one module, which has the prompt, the client
-/// and the messages, and nothing that derives a key, opens a file or decides.
+/// and the messages, and nothing that derives a key, opens a file or decides. The command that makes an
+/// instance reaches one more, and it alone, with what seals for it and what says why it failed (D170).
 #[test]
 fn the_cli_takes_nothing_of_the_core_but_what_asks_it() {
     let cli = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/cli");
     let mut sources = 0;
     for entry in std::fs::read_dir(cli).expect("read") {
-        let source = std::fs::read_to_string(entry.expect("an entry").path()).expect("read");
+        let entry = entry.expect("an entry");
+        let source = std::fs::read_to_string(entry.path()).expect("read");
+        let file = entry.file_name();
+        let makes_an_instance =
+            ["instance.rs", "sealer.rs", "host.rs"].contains(&file.to_str().expect("a name"));
         for (place, _) in source.match_indices("vilicus_") {
             let name = &source[place..];
             assert!(
-                name.starts_with("vilicus_core::host_cli::"),
+                name.starts_with("vilicus_core::host_cli::")
+                    || (makes_an_instance && name.starts_with("vilicus_core::instance::")),
                 "{}",
                 name.lines().next().unwrap_or_default()
             );
@@ -341,5 +347,6 @@ fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
     }
     assert!(found.len() > 50, "{} sources", found.len());
     assert_eq!(hooks, ["memory.rs"]);
-    assert_eq!(starters, ["systemctl.rs", "systemctl.rs"]);
+    starters.sort();
+    assert_eq!(starters, ["program.rs", "systemctl.rs"]);
 }

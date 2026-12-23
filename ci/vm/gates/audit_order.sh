@@ -20,9 +20,10 @@ round() {
   sudo install -d -o vilicus-core -m 0700 /var/lib/vilicus/work
   begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')
   sudo systemctl start vilicus.target
-  unit_holds $core ExecStart
   wait_for "the audit writer came with the Core" said $audit '^listening$'
   wait_for "the action" said $core '^the call runs$'
+  # Not before it runs: systemd shows no watchdog for a unit it never started.
+  unit_holds $core ExecStart
   sudo test ! -e $entries || failed "an entry before the end of the action"
   "$@"
   wait_for "$name: the Core ended" said $core '^vilicus core: stopped$'

@@ -38,10 +38,17 @@ So that I know what an upgrade will touch and that it will not strand the instan
 **When** the CI upgrade test inspects its migrations
 **Then** it fails if any `core.db` schema change of the release makes the schema unreadable by the previous version before the acknowledgement
 
+**AC5 (D108, D170, R66)**
+**Given** a host whose instance key and audit key are sealed to PCR 7, and an update of the Secure Boot lists (`db`, `dbx`) or of SBAT that is about to be applied
+**When** the pcrlock hook of D108 runs before it
+**Then** both keys are sealed again so that they open both before the update and after it, in the way E31 establishes on Debian 13
+**And** an update the hook cannot foresee is reported before it is applied, and `packaging/README.md` no longer tells the operator to hold such updates
+
 **Dependencies:**
 - Story 13.3 (anti-rollback marker)
 
 **References:**
 - `doc/prd.md` FR-54
 - `doc/architecture-spine.md` AD-23, AD-33, AD-41
-- `doc/decisions.md` D84
+- `doc/decisions.md` D84, D108, D170
+- `doc/research-notes.md` E31

@@ -5,16 +5,105 @@ author: Rwx-G
 
 # Packaging
 
-What the Debian package installs beside the executables. Story 5.4 ships these files and their check;
-Story 5.7 builds the package, which puts them in place, makes the directories below and enables the units.
-Until then the release gates install them (`install_shipped` in `ci/vm/gates/common.sh`).
+What the Debian package is made of, and how a host is run with it. `ci/build_package.py` names every file of the
+package and where it goes, and builds it with `dpkg-deb`; `debian/` holds the scripts dpkg runs. The package
+installs this file as `/usr/share/doc/vilicus/README.md`.
 
-| File | Installed as |
-|---|---|
-| `systemd/*` | `/usr/lib/systemd/system/` |
-| `sysusers.d/vilicus.conf` | `/usr/lib/sysusers.d/vilicus.conf` |
-| `chrony/vilicus.conf` | `/etc/chrony/conf.d/vilicus.conf` |
-| `lib/clock-check` | `/usr/lib/vilicus/clock-check` |
+## Installing
+
+On a Debian 13 host, amd64, as root at a terminal:
+
+```
+apt install ./vilicus_<version>.deb
+```
+
+It installs chrony, which takes the place of `systemd-timesyncd`, makes the users, the data directory
+`/var/lib/vilicus` and the settings file `/etc/vilicus/vilicus.toml`, and asks for the time zone of the
+household to make its instance: the instance key, the audit key and `core.db`. Then it starts Vilicus. Read what it
+says of the clock and of the users of the host.
+
+Where the system sees no TPM, or one it cannot use, the command first asks whether to go on without it ("The two
+keys" below).
+
+Without a terminal, or when a question is not answered, Vilicus is installed and runs without an instance: it can
+hold no household. The command takes its answers from a terminal alone, never from a file, a pipe or debconf:
+without one it makes nothing and fails, and with one it waits for as long as it takes. So a tool that installs
+packages at a terminal of its own must set `DEBIAN_FRONTEND=noninteractive`: the package then asks nothing. Make the
+instance afterwards, as root at a terminal:
+
+```
+systemctl stop vilicus.target
+vilicus instance create
+systemctl start vilicus.target
+```
+
+The command replaces nothing: beside an instance key or a `core.db` it changes nothing, names what it found and
+says what to do. One that was interrupted is run again: it ends what the first began, or begins again. Beside the
+key and the `wrappers.db` of a household that lost its `core.db`, it makes `core.db` alone, once you confirmed it;
+put a backup of `core.db` back instead if you have one. It makes nothing beside a key that does not open.
+
+There is no repository and no automatic upgrade: `apt install` of a newer file upgrades, and keeps the data, the
+keys and your changes to the settings. Vilicus is stopped meanwhile, so every member unlocks again. As with any
+package of Debian, an upgrade does not start again what you disabled: after `systemctl disable vilicus.target`,
+Vilicus stays stopped until you start it.
+
+## The two keys
+
+`/etc/credstore.encrypted/vilicus.instance-key` opens `core.db`, and `vilicus.audit-key` beside it the audit log.
+Each is sealed by `systemd-creds`, and systemd gives each to its own unit alone.
+
+- **With a TPM** they open on this host only, while Secure Boot is in the state it was in when they were made
+  (PCR 7). An upgrade of the kernel does not matter. The disk alone opens neither. The whole machine does: any
+  system that starts on it in the same state of Secure Boot can open them, a live image signed under the same
+  authorities included, and with Secure Boot off most likely any system.
+- **Without one** they open with `/var/lib/systemd/credential.secret`, on the same disk: file permissions alone
+  protect them, and whoever takes the disk has both. The command says so, and asks. Many machines have a TPM that
+  is switched off in the firmware, and to the system that looks as if there were none: switch it on first. No later
+  command seals the keys to a TPM.
+
+**With a TPM, hold back updates of the lists of Secure Boot** (`db`, the authorities, and `dbx`, the revocations),
+which `fwupd` or a new firmware can bring. PCR 7 measures these lists, so after such an update the keys no longer
+open, and it often cannot be undone: `dbx` is made to grow only. A later version seals the keys again before one.
+Until then, and without a backup, such an update can cost `core.db` for good. `fwupdmgr get-updates` lists what would
+come; update the firmware and these lists by hand, never automatically.
+
+## When a key does not open
+
+The Core, or the audit writer, then does not start, since systemd gives it no key, and systemd tries again after 1
+to 30 seconds. `journalctl -u vilicus-core -u vilicus-audit` has the reason, and `vilicus instance create` tells it
+too. Delete nothing, and move nothing away, before you know it.
+
+- *Secure Boot was turned on or off:* turn it back. The keys open again.
+- *The keys or the lists of Secure Boot changed, or the firmware was reset or updated:* put the former state back if
+  the firmware can. An update of `db` or `dbx` may be impossible to undo: the keys are then lost here.
+- *The TPM is off:* enable it in the firmware.
+- *The disk is in another host, or the TPM or the mainboard was replaced:* the keys are lost here. Take them from a
+  backup.
+- *`/var/lib/systemd/credential.secret` is lost, on a host without a TPM:* the same.
+
+This version makes no backup of its own, and a copy of a key that is sealed to a TPM opens on no other host.
+
+- **The instance key is lost**, without a backup: nobody can open `core.db`. What the members wrote does not depend
+  on this key, and still opens with their own secrets, but **this version has no command that brings the household
+  back** without its instance key. Keep every file: a later version is to have one.
+- **The audit key alone is lost**: the audit log opens no more. The Core still starts, and nothing makes a new audit
+  key for an instance that is there. On a host that is to have a new instance, move the old audit key away, and
+  keep it: the command makes nothing beside one that does not open.
+
+## Removing
+
+- `apt remove vilicus` stops Vilicus and removes the programs. The data, the keys and the settings stay, and
+  an installation takes them up again.
+- `apt purge vilicus` removes the settings too. **It does not touch the data or the keys**, and says where they are.
+- To destroy the household's data, for good, is a step of its own after either, as root. Without a backup nothing
+  brings them back:
+
+```
+rm -r /var/lib/vilicus /etc/credstore.encrypted/vilicus.instance-key /etc/credstore.encrypted/vilicus.audit-key
+```
+
+The users of Vilicus stay, as is the custom of Debian: a later user could get the number of one that is gone, and
+with it the files left behind. chrony stays as well.
 
 ## The profile
 
@@ -26,9 +115,11 @@ polkit rule is shipped.
 
 ## Units without a process
 
-The Gateway and the audit writer are placeholders in this version: their units run, and the process does nothing
-but say so. Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run. Each of these units says it in its
-`Description=`. `vilicus-gateway.socket` must not be enabled before the Gateway exists (Story 7.1).
+The Gateway and the audit writer are placeholders in this version: the process does nothing but say so. The package
+does not enable the Gateway or its socket before it exists (Story 7.1), so that nothing shows as running that
+serves nobody. The audit writer runs, since the Core starts it whether it is enabled or not, and the order in which
+both stop is that of the finished version. Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run. Each of
+these units says it in its `Description=`.
 
 ## Stopping and starting
 
@@ -56,10 +147,10 @@ shows `activating (auto-restart)`, not `failed`.
 
 ## The host's CLI
 
-`vilicus <noun> <verb>`, as root, asks the Core that runs. It needs a terminal when it has a question, and takes
-no secret from an argument, a variable, a file or a pipe. Before it sends anything it checks that the Core's own
-unit listens on the administration socket: when it refuses, look at `journalctl -u vilicus-core` before you try
-again.
+`vilicus <noun> <verb>`, as root, asks the Core that runs; `vilicus instance create` alone works without it, and
+wants it stopped. A command needs a terminal when it has a question, and takes no secret from an argument, a
+variable, a file or a pipe. Before it sends anything it checks that the Core's own unit listens on the
+administration socket: when it refuses, look at `journalctl -u vilicus-core` before you try again.
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
 suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
@@ -97,12 +188,13 @@ Core alone.
 - A host whose only DNS server is at a loopback or a link-local address, and is not `systemd-resolved`, needs
   another one.
 
-## What the installation must make
+## What the installation makes
 
 - `/var/lib/vilicus`, of `vilicus-core`, mode 0711, and `/var/lib/vilicus/audit`, of `vilicus-audit`, mode
   0700. Without them the Core and the audit writer do not start.
 - `/usr/lib/vilicus/vilicus-units`, of root, which nobody else may write.
-- No user of the host named `va-*` or `vp-*`: systemd would run an instance under it.
+- No user of the host may be named `va-*` or `vp-*`: systemd would run an instance under it. The installation
+  names those it finds.
 
 ## chrony is required
 

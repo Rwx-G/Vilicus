@@ -16,9 +16,14 @@ target of a workspace package. The check fails when an artefact
   (vilicus-core's enables vilicus-crypto's, Story 4.2): it reaches an artefact only when one of
   the ways above enables it.
 
-With `--contents FILE`, it also reads a listing of the files a release ships, one path per line,
-and fails on any path that names a never-packaged crate or one of its targets. No package exists
-yet; the Debian package of Epic 5 (Story 5.7) passes its file listing here.
+With `--package FILE`, it also reads the Debian package (Story 5.7, AC4 and AC5), with dpkg-deb, and fails
+when it is for another architecture, or when a file of it
+
+- names a never-packaged crate or one of its targets, in any case of letters;
+- has the content of an executable of the testbed artefact, whatever its name (`--testbed DIR`, where
+  cargo wrote those);
+- does not belong to root, may be written by another user, or gives a caller the rights of its owner;
+- could upgrade the package or run something by itself: a file of apt or cron, or a timer.
 
 Standard library only, Python 3.11 or later. Exits 1 and prints every violation when the check
 fails.
@@ -33,7 +38,12 @@ if sys.version_info < (3, 11):
 
 import argparse
 import fnmatch
+import hashlib
+import io
 import json
+import re
+import subprocess
+import tarfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -45,6 +55,9 @@ CONFIG_KEYS = frozenset({"never_packaged", "artefact"})
 ARTEFACT_KEYS = frozenset({"package", "binary"})
 # The feature of a workspace crate that compiles test code; no release artefact enables it.
 TEST_FEATURE = "testing"
+# The one architecture of the package (PRD section 12).
+ARCHITECTURE = "amd64"
+RUNS_BY_ITSELF = re.compile(r"etc/(apt|cron)|\.timer$")
 
 
 @dataclass(frozen=True)
@@ -191,26 +204,69 @@ def check_contents(paths: list[str], names: set[str]) -> list[str]:
     violations = []
     for path in paths:
         parts = PurePosixPath(path.strip()).parts
-        found = sorted(name for name in names if any(name in part for part in parts))
+        found = sorted(name for name in names if any(name.lower() in part.lower() for part in parts))
         if found:
             violations.append(f"packaging: release file {path.strip()} names never-packaged {', '.join(found)} (D102)")
     return violations
 
 
+def testbed_digests(directory: Path, binaries: list[str]) -> dict[str, str]:
+    """SHA-256 -> name of each executable of the testbed artefact. One that is not there fails."""
+    return {hashlib.sha256((directory / name).read_bytes()).hexdigest(): name for name in binaries}
+
+
+def check_package(architecture: str, tree: tarfile.TarFile, names: set[str], testbed: dict[str, str]) -> list[str]:
+    """What must not be in the package, whose files are `tree`."""
+    violations = []
+    if architecture != ARCHITECTURE:
+        violations.append(f"packaging: the package is for {architecture}, not {ARCHITECTURE}")
+    for member in tree.getmembers():
+        path = str(PurePosixPath(member.name))
+        problems = []
+        if (member.uid, member.gid) != (0, 0):
+            problems.append("does not belong to root")
+        if member.mode & 0o6022:
+            problems.append(f"has mode {member.mode:04o}")
+        if RUNS_BY_ITSELF.search(path):
+            problems.append("could upgrade or run something by itself")
+        if not (member.isfile() or member.isdir()):
+            problems.append("is neither a file nor a directory")
+        if member.isfile():
+            digest = hashlib.sha256(tree.extractfile(member).read()).hexdigest()
+            if digest in testbed:
+                problems.append(f"is the testbed executable {testbed[digest]} (D102)")
+        violations.extend(f"packaging: {path} of the package {problem}" for problem in problems)
+    listing = [str(PurePosixPath(member.name)) for member in tree.getmembers()]
+    return [*violations, *check_contents(listing, names)]
+
+
+def open_package(package: Path) -> tuple[str, tarfile.TarFile]:
+    """The architecture of the package, and its files."""
+    def dpkg_deb(*arguments: str) -> bytes:
+        return subprocess.run(["dpkg-deb", *arguments], check=True, stdout=subprocess.PIPE).stdout
+
+    architecture = dpkg_deb("--field", str(package), "Architecture").decode().strip()
+    return architecture, tarfile.open(fileobj=io.BytesIO(dpkg_deb("--fsys-tarfile", str(package))))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--metadata", type=Path, help="read cargo metadata JSON from this file instead of running cargo")
-    parser.add_argument("--contents", type=Path, help="a listing of the files a release ships, one path per line")
+    parser.add_argument("--package", type=Path, help="the Debian package to check as well")
+    parser.add_argument("--testbed", type=Path, help="where cargo wrote the testbed executables")
     args = parser.parse_args(argv)
+    if (args.package is None) != (args.testbed is None):
+        parser.error("--package and --testbed go together")
 
     metadata = json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata else cw.cargo_metadata(cw.REPO_ROOT)
     graph = cw.Graph.from_config(tomllib.loads(cw.GRAPH_FILE.read_text(encoding="utf-8")))
     config = tomllib.loads(ARTEFACTS_FILE.read_text(encoding="utf-8"))
 
     violations = check_artefacts(metadata, graph, config)
-    if args.contents and not violations:
-        listing = [line for line in args.contents.read_text(encoding="utf-8").splitlines() if line.strip()]
-        violations = check_contents(listing, forbidden_names(metadata, graph, config))
+    if args.package and not violations:
+        architecture, tree = open_package(args.package)
+        digests = testbed_digests(args.testbed, testbed_binaries(metadata, graph, config))
+        violations = check_package(architecture, tree, forbidden_names(metadata, graph, config), digests)
     for violation in violations:
         print(violation)
     if violations:
@@ -219,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"packaging check passed: {len(load_artefacts(config))} release artefacts, none built from or "
         f"linking the {len(never_packaged)} never-packaged crates"
-        + (f"; {len(listing)} release files clean" if args.contents else "")
+        + (f"; {len(tree.getmembers())} entries of the package clean" if args.package else "")
     )
     return 0
 

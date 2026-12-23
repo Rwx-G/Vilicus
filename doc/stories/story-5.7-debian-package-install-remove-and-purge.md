@@ -2,7 +2,7 @@
 title: 'Debian package install, remove and purge'
 epic: 5
 story: 7
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-1, FR-54, AD-22, AD-25, D96, D131]
@@ -78,7 +78,7 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 **And** an upgrade or a reinstallation changes neither, and is no failure when it finds both; when it finds one of them alone it says so (test per case, comparing file hashes before and after)
 
 **Decision tasks:**
-- [ ] The command of AC10 alone works without the Core: a decision says in which process and as which user the key is made.
+- [x] The command of AC10 alone works without the Core: a decision says in which process and as which user the key is made.
 
 **Dependencies:**
 - Story 5.2 (`core.db`, whose creation AC10 gives a command)
@@ -91,3 +91,124 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 - `doc/architecture-spine.md` AD-22, AD-25, AD-34
 - `doc/key-management.md` section 2 (instance key, audit key)
 - `doc/decisions.md` D96, D131
+
+## Implementation Notes
+
+**The pieces.**
+
+| Where | What |
+|---|---|
+| `vilicus-crypto`: `hierarchy.rs`, `memory.rs` | `NewCredentialKey`, a key drawn into the locked pool and handed over once; the instance and audit keys read back from an opened credential; the key memory of a command of root |
+| `vilicus-core`: `instance.rs` | What a host has of an instance, and what is made, in which order |
+| `vilicus-storage`: `ffi.rs` | `rename_to_new_name`, the rename that replaces nothing (`renameat2`): the one new `unsafe` block, in the module D140 names for that crate |
+| `vilicus`: `cli/instance.rs`, `cli/sealer.rs` | The command `vilicus instance create`, and `systemd-creds` and `systemd-analyze` as it runs them |
+| `packaging/debian/`, `packaging/etc/` | The control file, the three scripts dpkg runs, the settings file with every default in a comment |
+| `ci/build_package.py` | The one list of the files of the package, and the build with `dpkg-deb` and `dpkg-shlibdeps` |
+| `ci/vm/gates/{package,tpm,instance}.sh` | The package on a Debian 13 host, with a software TPM and without |
+
+**The package (AC1, AC5).** `ci/build_package.py` takes the shipped executables as `cargo build --release` made them, in the pinned build image, which is a Debian 13. Debian's own `dpkg-shlibdeps` names the libraries the executable links; the libraries systemd loads for a TPM are named by hand, since nothing links them. The time of every file is `SOURCE_DATE_EPOCH`, and root owns all of them, so the same executables give the same package to the byte, which a test asserts. `ci/release_gates.py build` then reads the package back, twice. `build_package.check_built` compares it with the list: each path, its mode and its bytes, the scripts dpkg runs and the other control files included. `ci/check_packaging.py --package` holds what may never be there, whatever the list says: another architecture or owner, a mode that lets others write, a link, a job of `cron` or `apt`, a timer, an executable of the testbed under any name. The compiler is the one of `rust-toolchain.toml`: the pinned image has another, so rustup downloads it in the container.
+
+**The scripts (AC3, AC4, AC7).** `postinst` makes the users with `systemd-sysusers` and the two directories, enables the units, restarts chrony and runs its check, offers the instance, and starts `vilicus.target`. `prerm` stops the target; `postrm` forgets the units' state at a purge. They name no member of the target to start or stop it, and none opens, writes or removes a file of the household. An existing `audit` directory is left as it is, since the Core's user owns the directory it is in and could have put a link there; one that is empty and root's, which an installation leaves that was stopped as it made it, gets its owner, and one of another user is warned of.
+
+**The instance (AC2, AC10).** The command looks at what the host has, under the lock the Core takes on the data directory, and tries each key that is in place: beside one that does not open it makes nothing. It asks, draws the audit key and the instance key, has `systemd-creds` seal each through a pipe, opens the sealed file again, and makes `core.db` under the key it read back, in a directory in memory. Every file is written whole under a name that ends with `.new`; then `core.db` gets its name, then the audit key, and the instance key last.
+
+| An interrupted run left | The next run |
+|---|---|
+| No file in place, whatever is staged | Drops what was staged and begins again |
+| `core.db` in place, with the instance key staged | Checks that one opens the other, then puts the keys in place |
+| All in place | Says that the host has its instance, and changes nothing |
+
+**The key opens at each start (AC2).** The two units import their credential by its name, so systemd gives each unit its own key alone, in a file of its user. `systemd-creds` binds the name into the seal, so the name cannot be changed on the way.
+
+**Three things systemd does that no document of the project had.**
+
+- `PrivateDevices=yes` keeps systemd itself from the TPM when it opens a credential of `ImportCredential=`, so a sealed key never opened: found by the VM's TPM guest. `DeviceAllow=char-tpm rw` gives it back. The process still has no TPM in its `/dev`.
+- A credential that does not open keeps the unit from starting at all (status 243), so the Core cannot say anything. `ExecStopPost=` runs even then, and says what to do, in the unit of each key.
+- A renamed credential, as Story 5.4 had written it, opens in clear only.
+
+**The gates** install the package itself with `apt`, in place of the hand installation of Story 5.4.
+
+## Deviations
+
+- *The Gateway is installed but not enabled* (AC1, AC7). AC1 wants it to run, AC7 wants no placeholder shown active. Story 7.1 enables both of its units. The audit writer is a placeholder too, and is enabled: the Core's unit starts it in any case, and the stop order is tested with it.
+- *The egress proxy is enabled*, since Story 5.5 built it after AC7 was written.
+- *A purge keeps the data and the keys* (AC3). "A separate explicit step that the documentation names" is read as the safest of its readings: `apt purge` removes the settings and says what stays, and the deletion of the household is a command of its own, in the documentation and in what the purge prints. Debian's custom is that a purge deletes the data.
+- *The sealed form is used in both cases* (AC2). "A file credential" without a TPM is a credential sealed by the key of the host, `/var/lib/systemd/credential.secret`, never a key in clear. It protects no better than file permissions when the disk is taken.
+- *A `wrappers.db` without an instance key is refused*, which AC10 does not name. The members' own secrets still open what they wrote, but the way back that `doc/key-management.md` section 11 names, a new `core.db` under a new key, is not built: AC8 of Story 12.4 now asks for it.
+- *The question also shows with `apt install -y` at a terminal*, since the command answers no question by itself, and it does not go through debconf, as Debian's policy would have it. `DEBIAN_FRONTEND=noninteractive` avoids it; `packaging/README.md` says so.
+- *A host without a TPM needs a `yes`* (AC2, AC10), which neither names: a TPM that is off in the firmware looks the same, and no later command seals the keys to it.
+
+## Open points
+
+- **6.1, 6.2:** the audit writer uses its key, and the creation of an instance gets its audit entry.
+- **7.1:** enables the Gateway and its socket in `postinst`.
+- **12.4 (AC8, new):** the way back of a household that lost its instance key without a backup.
+- **13.4 (AC5, new):** the pcrlock hook of D108, which no story had. Until then an update of the lists of Secure Boot can cost both keys, and the documentation says to hold it.
+- **13.6 (AC6, new):** the notices of the third-party code, and what `lintian` reports: executables that are not stripped, no changelog, a maintainer without an address. **The `.deb` is distributed to nobody before.** Stripping waits because the check for testbed executables compares digests, and would no longer know one that was stripped.
+- **13.x:** signature of the package, a repository, the anti-rollback of AD-34 in the scripts, and the version, `0.0.0` until a release.
+- **Backups:** none exists before the epic that builds them, so until then a TPM that is cleared or replaced costs the instance key, and `core.db` with it. The documentation says so.
+- Only a software TPM was tried, with Secure Boot off.
+- **Two Low points of the second review, not fixed.** An interrupted run whose audit key was removed since is ended without one, and says that what it made is whole; the next run reports the missing key. When the state of Secure Boot changes between an interrupted run and the next, each further run fails without saying what to do; no household exists then, so nothing is lost.
+- After a removal, `vilicus-clock-wait.service` may show as active until the next boot. It has no process.
+
+## Decision
+
+**D170** is recorded in `doc/decisions.md` as Proposed, with its risks, its threats and the edits it asks of the other documents. The story stays in `review` until the owner has read it.
+
+## Review
+
+An independent review on 2026-12-23, on bbd2f73a, found nothing Critical or High, 6 Medium and 13 Low. Each finding was checked against the code first, and all hold.
+
+| # | Finding | Fate |
+|---|---|---|
+| M1 | The command that ends an interrupted run leaves its scratch directory, and no test runs that path | **Fixed:** both ways out of the module clean up, and the tests end a run as the command does. The gate builds the two interrupted states on purpose. |
+| M2 | An audit key that does not open is kept, and the instance is said to be made | **Fixed:** each audit key that is there is opened before anything is asked or made, and named when it does not open. The audit unit has an `ExecStopPost=` as the Core's has. The test whose key did not open is replaced. |
+| M3 | A lost instance key has no way out, and the message contradicts `doc/key-management.md` | **Texts corrected**, gap stated in D170, R66 and `doc/key-management.md` section 11, and given to Story 12.4 (AC8). The way back is not built here. |
+| M4 | "Undo it" is false for an update of the Secure Boot lists | **Corrected** in the README, both messages, D170 and R66: such an update may be impossible to undo and is held until the hook exists. Story 13.4 (AC5) owns the hook. The README says what a live image can open. |
+| M5 | A TPM that is switched off is reported as absent | **Fixed:** the command says that the system sees none and that one may be off, and needs a `yes`. Without a terminal it makes nothing and fails; the package does not run it then. |
+| M6 | The instance key before the audit key passes the tests | **Fixed:** a test takes each of the names in turn, and sees what `publish` had put in place. The swap fails it. |
+| L1 | Root follows a link or opens a pipe at `core.db` | **Fixed:** no link followed, no wait, a regular file of at most 16 MiB. |
+| L2 | "Nothing is replaced" rests on a look, then a rename | **Fixed:** `renameat2` with `RENAME_NOREPLACE`, through `libc`, which `vilicus-storage` already used, in its FFI module. A file system without it gives an error, never a plain rename. |
+| L3 | `postinst` does not repair an interrupted `mkdir` and `chown` | **Fixed:** an empty directory of root gets its owner; one of another user is warned of, with the command that repairs it. |
+| L4 | A missing audit key is never reported | **Fixed:** said beside a whole instance and before a lost `core.db` is made again, which no longer ends in "The instance is made". |
+| L5 | Wrong advice for two instance keys, and for a log alone | **Fixed**, and so for a `core.db-wal` whose `core.db` is gone, which was said to be an instance. The test holds that one state gets one advice. |
+| L6 | The content check does not compare with the list | **Fixed:** paths, modes, bytes, scripts and control fields. The three changes of the review are among its tests. |
+| L7 | The build does not use the toolchain of the image | **Corrected** in `ci.yml`, D170 point 5 and these notes. Versions unchanged. |
+| L8 | The time limit of the gates is close | **Raised** to 40 minutes. The job's own limit was below the sum of its steps' and is raised with it; a test holds that. |
+| L9 | No test sees a missing `fsync` or an open scratch directory | **Fixed:** a test holds each file and directory made durable, in order, and that the kernel is asked. One gap came up on the way and is closed: a credential store that was not there before was not made durable itself. |
+| L10 | An upgrade leaves a disabled target stopped | **Documented.** |
+| L11 | The question bypasses debconf | **Documented**, with what a tool that installs packages must set. |
+| L12 | `lintian` errors | **Recorded** in Story 13.6 (AC6), with the reason stripping waits. |
+| L13 | No third-party notices in the package | **Recorded** in Story 13.6 (AC6) as blocking any distribution of the `.deb`, and in D170. |
+
+## Result
+
+All commands ran on 2026-12-23 and 24, after the review, on e7466670, the last commit of code: the workspace, the build of the package and both guests, from one LF export and one build. Commits after it change documents only. They ran in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, with Rust 1.99.0, and in the Debian 13 VM.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 | **Pass** (Deviations) | Gate `package-installs-upgrades-and-goes`: `apt install` on a guest that never had the package; the Core, the audit writer and the egress proxy each run under their own user, without a shell; the directories, their owners and modes. The Gateway is installed, and not started. |
+| AC2 | **Pass** | Gate `package-keys-are-sealed-to-the-tpm`, on a software TPM: the keys open, no longer once PCR 7 is another, both units and the command then say what to do, nothing is made beside the audit key that is left, and a TPM that does not work needs a `yes`, as none does on the guest without one. The gate of AC1, on guests with and without a TPM: each key is in the credential directory of its own unit alone, of the four users only that unit's can read it, and neither key is in clear in any file of the guest that was searched. `ci/key_memory.py`: no copy of a new key stays in the memory of the command. |
+| AC3 | **Pass** (Deviations) | Same gate: after the removal nothing runs, no executable stays, and the data, the keys and the settings are as they were; after the purge the data and the keys are. An installation takes them up again. The deletion the documentation names is run as the documentation has it. |
+| AC4 | **Pass** | Same gate, hash, owner and mode of every file of the household before and after an upgrade, an upgrade that fails, a removal, a purge and two installations over the data. `core.db`, which the Core writes to as it runs, is compared in a second round with the Core masked. `ci/test_build_package.py`: the scripts name no file of the household. No file of `apt` or `cron`, no timer. |
+| AC5 | **Pass** | `ci/check_packaging.py --package`, part of `release_gates.py build`, which also compares the package with its list; each thing they refuse has its test. |
+| AC6 | **Pass** | Same gate: the one process of the Core's user is the Core, and the user has no shell and no home. `ci/check_units.py`: no other unit names that user. |
+| AC7 | **Pass** | `ci/test_build_package.py`: the scripts start and stop `vilicus.target` alone, and enable no unit but those listed. The gate: the Core ends before the audit writer at an upgrade and at a removal. |
+| AC8 | **Pass** | Same gate: a guest with `systemd-timesyncd` gets chrony in its place; with a later line in `conf.d` the warning shows and the installation succeeds. |
+| AC9 | **Pass** | Same gate, with a user `va-gate`. |
+| AC10 | **Pass** | `instance/tests.rs`: each state of a host, compared by the hash of every file, a run stopped at each of its steps, links that were planted, the lock. Same gate: the command at a terminal, killed at 15 moments and run again, and run after each of the two states a kill rarely hits, built on purpose; an audit key that is missing or does not open; each file alone; a lost `core.db`; the prompt during the installation, answered, unanswered and interrupted. |
+
+**Gates**, all exit 0 but where it says otherwise: `cargo fmt`, `clippy -D warnings`, `cargo build` and `cargo test --workspace` (1437 passed, 7 ignored, and the terminal tests, which have no harness to count them), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check` and `build`, `ci/key_memory.py` (156 `PASS`, one `SKIP`, the `coredumpctl` check). Each commit since the review also passes clippy, the tests it touches and the CI unit tests by itself. In the VM, each time freshly booted and in the order of CI, `vm_harness.py smoke`, then `release_gates.py run`:
+
+| Guest | Smoke | Release gates |
+|---|---|---|
+| UEFI, a software TPM (as in CI) | pass | all 20 pass |
+| Neither UEFI nor a TPM | pass | 19 pass; `package-keys-are-sealed-to-the-tpm` fails at its first line, as it should where there is no TPM |
+
+Runs before that failed for faults of the gate script alone, since corrected: a comparison with a `core.db` the Core had opened meanwhile, and the TPM asked of systemd before the package had brought its libraries.
+
+**The package again.** Before the review, two builds from nothing in the same image, with the same `SOURCE_DATE_EPOCH`, gave the same executables and the same package, to the byte.
+
+**Mutations.** 38 for the changes after the review, each refused by a test: the instance key given its name before the audit key, or both before `core.db`; a scratch directory that stays, or that others can read; an audit key that does not open let through, in each of the four places; a link, a pipe or a file without end taken for `core.db`; a rename that replaces; each `fsync` taken out; no question without a TPM; each advice of the command; the audit unit without its line; and each comparison of the package with its list. Before the review 34, of which "another order of the names" had not covered the two keys (M6).
+
+**Not run:** the Argon2id and HPKE oracles again, since `vilicus-crypto` did not change after the review (both passed before it); `cargo deny`, `cargo vet` and `cargo audit`, since no manifest and no lockfile changed; and the jobs on GitHub's runners, whose VM job now builds in the pinned image (nothing was pushed). A hardware TPM, one switched off in a firmware, Secure Boot turned on, a real update of its lists, and another architecture were not tried.

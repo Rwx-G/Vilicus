@@ -29,7 +29,8 @@
 //! reach what (AD-16);
 //! [`settings`] holds the three values the host may tune (AD-22). [`core_db`] is the Core's own
 //! metadata file, with the durable [`deadlines`] (AD-30) and the queue of its typed alerts
-//! ([`alert`], AD-32); [`clock`] is what time is read from.
+//! ([`alert`], AD-32); [`clock`] is what time is read from. [`instance`] makes a new instance, in a command
+//! of root and never in the Core (D170).
 
 // AD-9, D131: a module's panic is caught at the boundary of its call and never unwinds into the
 // Core, which needs unwinding; a build that aborts on panic would take the Core down with any
@@ -49,6 +50,7 @@ pub mod egress;
 pub mod execution;
 pub mod handlers;
 pub mod host_cli;
+pub mod instance;
 pub mod keys;
 mod log;
 pub mod member_keys;

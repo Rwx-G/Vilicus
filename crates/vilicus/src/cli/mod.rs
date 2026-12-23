@@ -10,9 +10,12 @@
 
 mod clock;
 pub(crate) mod host;
+mod instance;
+mod program;
+mod sealer;
 mod systemctl;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -25,10 +28,31 @@ pub(crate) enum Command<'a> {
     Gateway,
     Audit,
     Egress,
+    /// What a unit that takes a key runs once its process ended.
+    Ended(KeyHolder, End),
     Help,
     Version,
     Host(&'a HostCommand),
 }
+
+/// A process whose unit gives it a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyHolder {
+    Core,
+    Audit,
+}
+
+/// How a process ended, as systemd tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    /// It did not start: its key does not open on this host.
+    NoCredentials,
+    /// Any other way, of which the journal has the words already.
+    Otherwise,
+}
+
+/// The status systemd gives a process whose credentials it could not set up (systemd.exec(5)).
+const EXIT_CREDENTIALS: &str = "243";
 
 /// A command of the host's CLI.
 #[derive(Debug)]
@@ -49,7 +73,24 @@ impl PartialEq for HostCommand {
 impl Eq for HostCommand {}
 
 /// The commands of this version.
-pub(crate) const COMMANDS: &[HostCommand] = &[clock::ACKNOWLEDGE];
+pub(crate) const COMMANDS: &[HostCommand] = &[clock::ACKNOWLEDGE, instance::CREATE];
+
+/// What a unit says when systemd could not open its key: the process did not run, and cannot say it.
+pub(crate) fn no_credentials(holder: KeyHolder) -> String {
+    let (role, key) = match holder {
+        KeyHolder::Core => ("core", "instance key"),
+        KeyHolder::Audit => ("audit", "audit key"),
+    };
+    format!(
+        "\
+vilicus {role}: not started: the {key} of this host does not open. The lines before this one say why.
+  A TPM opens it only while Secure Boot is as it was when the key was made: undo what changed if you can, and
+  enable the TPM. An update of the lists of Secure Boot (db, dbx) may be impossible to undo. Without a TPM,
+  /var/lib/systemd/credential.secret opens it. systemd tries again by itself. See \"When a key does not open\"
+  in /usr/share/doc/vilicus/README.md, and delete nothing before.
+"
+    )
+}
 
 /// The status of a command line that is not one of the usage's, as shells use it.
 pub(crate) const USAGE_ERROR: u8 = 2;
@@ -66,7 +107,8 @@ Roles:
   audit     the audit writer (not built in this version)
   egress    the egress proxy
 
-Or, as root, has the Core that runs do something. A command asks for what it needs, a secret included.
+Or, as root, has the Core that runs do something, or makes the instance the Core needs. A command asks for
+what it needs, a secret included.
 
 Commands:
 ";
@@ -106,6 +148,9 @@ pub(crate) fn parse(
         "gateway" => Command::Gateway,
         "audit" => Command::Audit,
         "egress" => Command::Egress,
+        // For the unit files alone, so the usage does not name them.
+        "core-ended" => Command::Ended(KeyHolder::Core, end(&arguments.next()?)),
+        "audit-ended" => Command::Ended(KeyHolder::Audit, end(&arguments.next()?)),
         "--help" => Command::Help,
         "--version" => Command::Version,
         noun => {
@@ -117,6 +162,14 @@ pub(crate) fn parse(
         }
     };
     arguments.next().is_none().then_some(command)
+}
+
+fn end(status: &OsStr) -> End {
+    if status == EXIT_CREDENTIALS {
+        End::NoCredentials
+    } else {
+        End::Otherwise
+    }
 }
 
 /// Runs `command` in this process, which must have one thread. It is protected as the Core is before it
@@ -157,6 +210,43 @@ mod tests {
             assert_eq!(parsed(&[argument]), Some(command));
             assert_eq!(parsed(&[argument, "more"]), None, "{argument} more");
             assert!(USAGE.contains(argument) || USAGE_END.contains(argument));
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_process_is_read_from_the_status_systemd_gives() {
+        for (word, holder) in [
+            ("core-ended", KeyHolder::Core),
+            ("audit-ended", KeyHolder::Audit),
+        ] {
+            let ended = |status| parsed(&[word, status]);
+            assert_eq!(
+                ended("243"),
+                Some(Command::Ended(holder, End::NoCredentials))
+            );
+            for status in ["0", "1", "ABRT", "", "2430"] {
+                assert_eq!(ended(status), Some(Command::Ended(holder, End::Otherwise)));
+            }
+            assert_eq!(parsed(&[word]), None);
+            assert_eq!(parsed(&[word, "243", "more"]), None);
+        }
+    }
+
+    /// Each unit names its own key, and the section the texts send the operator to is there.
+    #[test]
+    fn a_key_that_does_not_open_is_named_with_where_to_read_on() {
+        let (core, audit) = (
+            no_credentials(KeyHolder::Core),
+            no_credentials(KeyHolder::Audit),
+        );
+        assert!(core.starts_with("vilicus core: not started: the instance key"));
+        assert!(audit.starts_with("vilicus audit: not started: the audit key"));
+        let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/README.md");
+        let readme = std::fs::read_to_string(readme).expect("the README of the package");
+        let section = "When a key does not open";
+        assert!(readme.lines().any(|line| line == format!("## {section}")));
+        for text in [&core, &audit, instance::CLOSED] {
+            assert!(text.contains(&format!("\"{section}\"")), "{text}");
         }
     }
 

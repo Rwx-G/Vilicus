@@ -169,3 +169,29 @@ fn a_copy_that_fails_late_leaves_no_partial_file() {
         assert_eq!(names(&target_dir), ["copy.db.epoch.tmp"], "{label}");
     }
 }
+
+/// The rename that gives a file of a new instance its name (D170).
+#[test]
+fn a_new_name_is_new_or_not_given() {
+    let dir = scratch_dir("rename-to-new-name");
+    let from = dir.join("from");
+    fs::write(&from, b"new").expect("write");
+    let (file, directory, link) = (dir.join("file"), dir.join("directory"), dir.join("link"));
+    fs::write(&file, b"there").expect("write");
+    fs::create_dir(&directory).expect("mkdir");
+    std::os::unix::fs::symlink("/nowhere/at/all", &link).expect("symlink");
+    let before = names(&dir);
+    for taken in [&file, &directory, &link] {
+        let refused = crate::rename_to_new_name(&from, taken).expect_err("taken");
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+    }
+    assert_eq!(names(&dir), before);
+    assert_eq!(fs::read(&file).expect("read"), b"there");
+
+    let to = dir.join("to");
+    crate::rename_to_new_name(&from, &to).expect("renamed");
+    assert_eq!(fs::read(&to).expect("read"), b"new");
+    assert!(!from.exists());
+    let missing = crate::rename_to_new_name(&from, &dir.join("other")).expect_err("missing");
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+}

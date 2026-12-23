@@ -226,7 +226,7 @@ pub use derive::{Label, LabelError};
 pub use error::{CryptoError, KeyMemoryError, WrapperError, WrittenSecretError};
 pub use hierarchy::{
     AuditKey, Database, DatabaseKey, FileKey, HomePartitionRoot, HouseholdKey, InstanceKey, Key,
-    MemberDek, PartitionRoot,
+    MemberDek, NewCredentialKey, PartitionRoot,
 };
 pub use household_wrap::{
     AuthenticatedRecipient, MEMBER_PUBLIC_KEY_LEN, MEMBER_PUBLIC_KEY_VERSION, MemberPrivateKey,
@@ -247,7 +247,8 @@ pub use memory::testing;
 pub use memory::{
     KEY_POOL_LEN, PLANNED_SLOTS, PLANNED_TEXT_SLOTS, SQLCIPHER_KEY_TEXT_LEN, STACK_SCRUB_LEN,
     STACK_SCRUB_MARGIN, WIPE_WAIT, WRITTEN_SECRET_LIMIT, harden_process, install_panic_hook,
-    lock_key_memory, os_random, start_key_memory, take_sigterm, wipe_key_memory_before_abort,
+    lock_key_memory, os_random, start_command_key_memory, start_key_memory, take_sigterm,
+    wipe_key_memory_before_abort,
 };
 pub use secret_text::{IncomingSecret, SecretText};
 pub use wrapper::{

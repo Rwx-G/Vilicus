@@ -9,6 +9,8 @@ use vilicus_core::host_cli::{
     Terminal,
 };
 
+use vilicus_core::instance::InstanceError;
+
 use super::systemctl::Systemctl;
 
 /// What the operator types to go on.
@@ -27,6 +29,10 @@ pub(crate) enum Failure {
     OtherAnswer,
     /// There is nothing to do.
     Nothing(&'static str),
+    /// No instance was made.
+    Instance(InstanceError),
+    /// No instance was made, for this reason and with this to do.
+    NoInstance(String),
     /// The result could not be written.
     Output(io::Error),
     /// Nor could it here, after the change that is named was made.
@@ -47,6 +53,8 @@ impl fmt::Display for Failure {
             Self::Core(error) => write!(formatter, "{error}"),
             Self::OtherAnswer => formatter.write_str("the Core gave the answer to another question."),
             Self::Nothing(why) => formatter.write_str(why),
+            Self::Instance(error) => write!(formatter, "{error}. Nothing that was there was changed."),
+            Self::NoInstance(why) => formatter.write_str(why),
             Self::Output(error) => write!(formatter, "the result could not be written: {error}."),
             Self::OutputAfter(done, error) => {
                 write!(formatter, "{done}, but the result could not be written: {error}.")
@@ -68,6 +76,12 @@ impl From<AskError> for Failure {
     }
 }
 
+impl From<InstanceError> for Failure {
+    fn from(error: InstanceError) -> Self {
+        Self::Instance(error)
+    }
+}
+
 impl From<KeyMemoryError> for Failure {
     fn from(error: KeyMemoryError) -> Self {
         Self::Process(error)
@@ -81,6 +95,9 @@ pub(crate) trait Host {
 
     /// Asks the operator to confirm at the terminal, where `question` is shown with all it depends on; [`Failure::Declined`] for any answer but one.
     fn confirm(&mut self, question: &str) -> Result<(), Failure>;
+
+    /// Asks the operator `question` at the terminal, and gives the line, the blanks around it left out.
+    fn answer(&mut self, question: &str) -> Result<String, Failure>;
 
     /// Asks the operator for a secret at the terminal, with the echo off. There is no other way to give
     /// one to a command.
@@ -125,12 +142,15 @@ impl Host for Session {
     }
 
     fn confirm(&mut self, question: &str) -> Result<(), Failure> {
-        let prompt = format!("{question} Type {CONFIRMED} to go on: ");
-        if Terminal::open()?.answer(&prompt)?.trim() == CONFIRMED {
+        if self.answer(&format!("{question} Type {CONFIRMED} to go on: "))? == CONFIRMED {
             Ok(())
         } else {
             Err(Failure::Declined)
         }
+    }
+
+    fn answer(&mut self, question: &str) -> Result<String, Failure> {
+        Ok(Terminal::open()?.answer(question)?.trim().to_owned())
     }
 
     fn secret(&mut self, prompt: &str) -> Result<SecretText, Failure> {

@@ -1,5 +1,5 @@
 # The audit writer. This version has none: the process says so and records nothing. Story 6.1 builds it, and
-# adds its key, its runtime directory and Type=notify.
+# adds its runtime directory and Type=notify.
 [Unit]
 Description=Vilicus audit writer (not built in this version)
 After=vilicus.target
@@ -11,6 +11,11 @@ Type=exec
 User=vilicus-audit
 Group=vilicus-audit
 ExecStart=/usr/bin/vilicus audit
+# The audit key, as the Core has the instance key. No other unit takes either.
+ImportCredential=vilicus.audit-key
+DeviceAllow=char-tpm rw
+# Without its key the process does not start, and cannot say so. This says what to do.
+ExecStopPost=-/usr/bin/vilicus audit-ended ${EXIT_STATUS}
 # It is started again for as long as it fails, each time later, up to half a minute: a full disk or a
 # directory not mounted yet must not leave it down once they are gone. The journal has every failure.
 Restart=on-failure

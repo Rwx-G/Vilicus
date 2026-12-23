@@ -1,0 +1,13 @@
+# The settings of the operator. Each line below has the value that applies without it; remove the `#` to
+# change it, then: systemctl restart vilicus.target
+# Vilicus does not start on a file it cannot accept, and says why in `journalctl -u vilicus-core`. No secret
+# goes here.
+
+# Hours between two unattended backups, 1 to 168.
+#backup_schedule = 24
+
+# Days of warning before the certificate of the instance expires, 1 to 90.
+#certificate_alert_lead_time = 14
+
+# Audit entries kept while the audit writer is down, 1000 to 1000000.
+#audit_spool_size = 10000

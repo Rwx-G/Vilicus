@@ -446,6 +446,43 @@ fn a_credential_holds_exactly_one_key() {
     );
 }
 
+/// D170: a new key goes to what seals it whole, and reads back as each key, from a pipe as from a file.
+#[test]
+fn a_new_credential_key_is_written_once_and_read_back() {
+    let mut written = Vec::new();
+    let key = NewCredentialKey::generate().expect("a key");
+    key.hand_to(&mut written).expect("written");
+    let mut other = Vec::new();
+    let key = NewCredentialKey::generate().expect("a key");
+    key.hand_to(&mut other).expect("written");
+    assert_eq!((written.len(), other.len()), (32, 32));
+    assert_ne!(written, other);
+    let instance = InstanceKey::from_opened_credential(&mut &written[..], 3).expect("instance key");
+    assert_eq!(bytes_of(&instance).as_slice(), written);
+    assert_eq!(instance.version(), 3);
+    let audit = AuditKey::from_opened_credential(&mut &written[..]).expect("audit key");
+    assert_eq!(bytes_of(&audit).as_slice(), written);
+    written.push(0);
+    for refused in [&written[..31], &written, &[]] {
+        assert_eq!(
+            InstanceKey::from_opened_credential(&mut &refused[..], 1).err(),
+            Some(CryptoError::CredentialLength)
+        );
+    }
+}
+
+/// A pipe nobody reads any more is an error, not a key taken for sealed.
+#[test]
+fn a_new_credential_key_nobody_takes_is_an_error() {
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let key = NewCredentialKey::generate().expect("a key");
+    assert!(matches!(
+        key.hand_to(&mut writer),
+        Err(CryptoError::Credential { .. })
+    ));
+}
+
 fn params() -> WrapParams {
     let created_at = UtcMillis::from_millis(1_793_577_600_000).expect("time");
     WrapParams::new(

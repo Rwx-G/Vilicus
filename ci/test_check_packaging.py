@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import copy
 import fnmatch
+import hashlib
+import io
 import shutil
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -261,6 +264,60 @@ class ContentsTest(PackagingTestCase):
                         violations = cp.check_contents([path], self.names_forbidden())
                         self.assertEqual(len(violations), 1, violations)
                         self.assertIn(f"release file {path} names never-packaged", violations[0])
+
+
+class PackageTest(unittest.TestCase):
+    """Story 5.7, AC4 and AC5: what may not be in the Debian package."""
+
+    TESTBED = b"the testbed"
+
+    def violations(self, architecture: str = cp.ARCHITECTURE, **member: object) -> list[str]:
+        """What the check says of a package with one good file, and one more with these properties."""
+        written = io.BytesIO()
+        with tarfile.open(fileobj=written, mode="w") as tree:
+            for properties in ({}, member) if member else ({},):
+                content = properties.pop("content", b"shipped")
+                entry = tarfile.TarInfo("./usr/bin/vilicus")
+                entry.size, entry.mode = len(content), 0o755
+                for name, value in properties.items():
+                    setattr(entry, name, value)
+                tree.addfile(entry, io.BytesIO(content) if entry.isfile() else None)
+        written.seek(0)
+        testbed = {hashlib.sha256(self.TESTBED).hexdigest(): "vilicus-testbed"}
+        return cp.check_package(architecture, tarfile.open(fileobj=written), {"vilicus-testbed"}, testbed)
+
+    def test_what_a_package_may_hold_passes(self) -> None:
+        self.assertEqual(self.violations(), [])
+        self.assertEqual(self.violations(name="./etc/chrony/conf.d/vilicus.conf", mode=0o644), [])
+        self.assertEqual(self.violations(name="./usr/lib/vilicus", type=tarfile.DIRTYPE), [])
+
+    def test_each_thing_it_may_not_hold_fails(self) -> None:
+        cases = {
+            "is the testbed executable vilicus-testbed": {"content": self.TESTBED},
+            "names never-packaged vilicus-testbed": {"name": "./usr/bin/Vilicus-Testbed"},
+            "does not belong to root": {"uid": 1000},
+            "has mode 4755": {"mode": 0o4755},
+            "has mode 0775": {"mode": 0o775},
+            "has mode 0757": {"mode": 0o757},
+            "is neither a file nor a directory": {"type": tarfile.SYMTYPE, "linkname": "/x"},
+        }
+        for expected, member in cases.items():
+            with self.subTest(expected):
+                violations = self.violations(**member)
+                self.assertEqual(len(violations), 1, violations)
+                self.assertIn(expected, violations[0])
+
+    def test_nothing_upgrades_or_runs_by_itself(self) -> None:
+        for name in ("./etc/apt/apt.conf.d/50vilicus", "./etc/cron.d/vilicus", "./usr/lib/systemd/system/vilicus.timer"):
+            with self.subTest(name):
+                self.assertIn("could upgrade or run something by itself", "".join(self.violations(name=name)))
+
+    def test_another_architecture_fails(self) -> None:
+        self.assertEqual(self.violations("arm64"), ["packaging: the package is for arm64, not amd64"])
+
+    def test_a_testbed_that_was_not_built_is_no_pass(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            cp.testbed_digests(Path("/nowhere/at/all"), ["vilicus-testbed"])
 
 
 class SpineAgreementTest(unittest.TestCase):

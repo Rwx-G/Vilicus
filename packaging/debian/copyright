@@ -1,0 +1,13 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Vilicus
+Source: https://github.com/Rwx-G/Vilicus
+
+Files: *
+Copyright: Rwx-G
+License: Apache-2.0
+ The text is in /usr/share/common-licenses/Apache-2.0.
+Comment:
+ The executables contain SQLCipher and SQLite, whose notices are in
+ LICENSE.SQLCipher.md and LICENSE.SQLite.md beside this file, the word lists of
+ zxcvbn, whose notice is in LICENSE.zxcvbn.txt, and Rust crates under licences
+ that Apache-2.0 allows, whose sources and notices are in vendor/ of the source.

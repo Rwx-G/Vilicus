@@ -5,18 +5,16 @@
 
 use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use vilicus_core::host_cli::{ControlGroup, PeerUnit, UnitCgroups};
+
+use super::program::{Program, Words};
 
 const PROGRAM: &str = "/usr/bin/systemctl";
 
 /// How long it may take. The client of the Core waits for longer.
 const BOUND: Duration = Duration::from_secs(4);
-
-/// Time between two looks at whether it ended.
-const LOOK_AGAIN: Duration = Duration::from_millis(5);
 
 /// Longest answer: the kernel's longest path and the end of the line. It fits a pipe, so the program
 /// never waits for a reader.
@@ -34,30 +32,22 @@ impl UnitCgroups for Systemctl {
 
 /// What `program` says the cgroup of `unit` is: a path, or nothing while it has none.
 fn control_group(program: &Path, unit: &str, bound: Duration) -> io::Result<String> {
-    let deadline = Instant::now() + bound;
-    let mut child = Command::new(program)
-        .args(["show", "--property=ControlGroup", "--value", "--", unit])
-        .env_clear()
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        std::thread::sleep(LOOK_AGAIN);
-    };
     let mut said = String::new();
-    if let Some(output) = child.stdout.take() {
-        output.take(MAX_ANSWER_LEN).read_to_string(&mut said)?;
+    let status = Program {
+        path: program,
+        bound,
+        words: Words::Dropped,
     }
+    .run(
+        &["show", "--property=ControlGroup", "--value", "--", unit],
+        &mut |_| Ok(()),
+        &mut |output| {
+            output
+                .take(MAX_ANSWER_LEN)
+                .read_to_string(&mut said)
+                .map(drop)
+        },
+    )?;
     match said.strip_suffix('\n') {
         Some(path) if status.success() && !path.contains(char::is_control) => Ok(path.to_owned()),
         _ => Err(io::ErrorKind::InvalidData.into()),
@@ -66,32 +56,15 @@ fn control_group(program: &Path, unit: &str, bound: Duration) -> io::Result<Stri
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+    use std::time::Instant;
 
+    use super::super::program::tests::with_script;
     use super::*;
 
-    /// A program in the place of systemd's, which runs `script`.
-    fn program(label: &str, script: &str) -> PathBuf {
-        let name = format!("vilicus-systemctl-{label}-{}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("written");
-        let mode = std::fs::Permissions::from_mode(0o700);
-        std::fs::set_permissions(&path, mode).expect("set");
-        path
-    }
-
     fn said(label: &str, script: &str, bound: Duration) -> io::Result<String> {
-        let program = program(label, script);
-        // The kernel refuses to run a file another test's child still has open for writing.
-        let said = loop {
-            match control_group(&program, "vilicus-core.service", bound) {
-                Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {}
-                said => break said,
-            }
-        };
-        std::fs::remove_file(program).expect("removed");
-        said
+        with_script(label, script, |program| {
+            control_group(program, "vilicus-core.service", bound)
+        })
     }
 
     #[test]

@@ -143,6 +143,10 @@ mod tests {
             self.confirms.then_some(()).ok_or(Failure::Declined)
         }
 
+        fn answer(&mut self, _: &str) -> Result<String, Failure> {
+            panic!("this command confirms and asks nothing else")
+        }
+
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
             panic!("this command has no use for a secret")
         }

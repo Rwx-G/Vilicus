@@ -27,6 +27,7 @@ So that a compromised process is confined by systemd and no unit drifts from the
 **When** its profile is read
 **Then** it sets `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `SystemCallFilter=@system-service`, `RestrictAddressFamilies=AF_UNIX` (the egress proxy alone gets the families it needs), `IPAddressDeny=any`, `ProtectProc=invisible`, `MemoryMax`, `TasksMax` and `LimitCORE=0`
 **And** no unit carries an `IPAddressAllow=` entry for loopback
+**And** (Story 5.3) a test in the Core's unit fails to make a socket of any family but `AF_UNIX`: a TCP socket passed to the units helper's socket can make systemd wait (D166). What remains is a socket another process hands to a compromised Core, the Gateway for one, and only while the helper's socket unit stops
 
 **AC3 (Story 5.3) (AD-24, D166)**
 **Given** the units helper `vilicus-units`, which answers `cgroup <unit>` only
@@ -74,7 +75,9 @@ So that a compromised process is confined by systemd and no unit drifts from the
 **AC10 (Story 5.3) (AD-55, D166)**
 **Given** the fixtures `vilicus-units.socket` and `vilicus-units@.service` of `testing/vilicus-testbed/units/`
 **When** the package's units replace them
-**Then** the socket belongs to the Core's static user with mode 0600, in a directory of root, and the profile of the helper is no weaker than the fixture's, checked by AC4 as a profile of its own: it is of uid 0, and it executes only itself, `systemctl` and the system's libraries
+**Then** the socket belongs to the Core's static user with mode 0600, in a directory of root, and the profile of the helper is no weaker than the fixture's, checked by AC4 as a profile of its own: it is of uid 0, so code execution in it is root on the host whatever the profile says, and it may execute itself, `systemctl` and what `/usr/lib` holds, programs included
+**And** `MaxConnections=` of the socket stays above what `PollLimitBurst=` lets in while the longest instance lives, so that systemd never closes a connection itself (gate `testbed-units-helper`), and `AcceptFileDescriptors=no` is set once the supported systemd and kernel have it (258 and 6.16)
+**And** the socket is active again after a package upgrade, during which it may have failed, and the log says that the helper is away when the Core cannot reach it
 **And** the Core's unit has `Wants=` and `After=` on that socket, and sees the socket's directory but cannot write in it
 **And** the gates `testbed-units-helper` and `testbed-socket-peers` run on the shipped units
 **And** a missing runtime directory stops the start of the Core

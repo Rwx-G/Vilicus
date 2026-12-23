@@ -84,6 +84,12 @@ So that no Vilicus process can reach the household network or an unlisted host o
 **When** they read service logs
 **Then** every read goes through one helper that strips the erase-line escape (`ESC [2K`) Debian's Compose 2.26 writes at the start of every `logs` line, because anchored log checks otherwise fail or pass vacuously (gate E14-5).
 
+**AC12 (Story 5.3) (AD-24, AD-55, D166)** *Proposed; the owner has not decided yet.*
+**Given** the egress proxy, which must learn the `ControlGroup` of `vilicus-core.service` to identify the Core by its unit, while the units helper serves the Core's user alone
+**When** it asks
+**Then** it asks the same executable, `vilicus-units`, behind a socket unit of its own (`units/egress.sock`, mode 0600, of its own user), whose list holds `vilicus-core.service` and nothing else, and which knows no `start` and no `stop`
+**And** the profile check of Story 5.4 AC4 covers those two units, and a caller of another user is refused (test in the Debian 13 VM)
+
 **Dependencies:**
 - Story 5.4 (units and profile)
 - Story 5.3 (unit identity of a peer)

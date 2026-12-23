@@ -39,7 +39,14 @@ So that no other component of Vilicus can rewrite what happened without the chan
 **Then** it has the fixed shape of `doc/architecture.md` section 14: time, principal, task, capability token id, action, tier, opaque identifiers, canonical parameter hash, taint and outcome
 **And** the type has no field for a parameter value in clear
 
+**AC5 (Story 5.3) (AD-24, AD-55, D166)** *Proposed; the owner has not decided yet.*
+**Given** the audit writer, which must learn the `ControlGroup` of `vilicus-core.service` to identify the Core by its unit, while the units helper serves the Core's user alone
+**When** it asks
+**Then** it asks the same executable, `vilicus-units`, behind a socket unit of its own (`units/audit.sock`, mode 0600, of its own user), whose list holds `vilicus-core.service` and nothing else, and which knows no `start` and no `stop`
+**And** the profile check of Story 5.4 AC4 covers those two units, and a caller of another user is refused (test in the Debian 13 VM)
+
 **Dependencies:**
+- Story 5.3 (unit identity of a peer, and the units helper)
 - Story 5.7 (audit writer unit, user, data subdirectory and audit key credential)
 - Story 4.3 (audit database key label)
 

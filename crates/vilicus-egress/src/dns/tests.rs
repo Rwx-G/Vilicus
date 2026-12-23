@@ -243,8 +243,15 @@ fn a_family_without_an_answer_delays_the_other_a_little() {
 /// A server that truncates every answer over UDP, and says over TCP what `say` gives: the bytes of the
 /// connection.
 fn truncating(say: impl Fn(&[u8]) -> Vec<u8> + Send + 'static) -> (Server, Arc<AtomicUsize>) {
-    let udp = Server::new(|query| vec![answer(query, TC, &[])]);
-    let tcp = std::net::TcpListener::bind(udp.address).expect("the same port");
+    // Another test may have that port over TCP.
+    let (udp, tcp) = std::iter::repeat_with(|| {
+        let udp = Server::new(|query| vec![answer(query, TC, &[])]);
+        let tcp = std::net::TcpListener::bind(udp.address);
+        tcp.map(|tcp| (udp, tcp))
+    })
+    .take(100)
+    .find_map(Result::ok)
+    .expect("the same port");
     let count = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&count);
     std::thread::spawn(move || {
@@ -317,7 +324,12 @@ fn a_lookup_given_up_closes_its_sockets() {
     let asked = silent.asked();
     assert_eq!(asked.len(), 2);
     for (from, _) in asked {
-        Socket::bind(("0.0.0.0", from.port())).expect("free again");
+        // Another test may have it now, and ends.
+        let start = Instant::now();
+        while let Err(error) = Socket::bind(("0.0.0.0", from.port())) {
+            assert!(start.elapsed() < Duration::from_secs(20), "held: {error}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 

@@ -84,6 +84,7 @@ macro_rules! closed_set {
 mod argon2id;
 mod availability;
 mod call_id;
+mod core_metadata;
 mod data_type;
 mod digest;
 mod effect;
@@ -115,6 +116,10 @@ pub use argon2id::{
 };
 pub use availability::AvailabilityState;
 pub use call_id::{CallId, CallIdError};
+pub use core_metadata::{
+    AlertAudience, AlertDeliveryState, DeadlineKind, RuntimePolicyKey, SuspensionCause,
+    TimeZoneName,
+};
 pub use data_type::DataType;
 pub use digest::{SHA256_LEN, sha256_hex};
 pub use effect::EffectOutcome;
@@ -126,10 +131,12 @@ pub use label::{
     is_vocabulary_label_letter,
 };
 pub use limits::{
-    CAPABILITY_TOKEN_DEFAULT_BUDGET, CAPABILITY_TOKEN_LIFETIME, DEFAULT_AUDIT_SPOOL_ENTRIES,
-    DEFAULT_BACKUP_INTERVAL, DEFAULT_CERTIFICATE_ALERT_LEAD_TIME, EVENT_DELIVERY_ATTEMPTS,
-    HANDLER_TIME_BUDGET, HOME_JOURNAL_RETENTION, OUTBOX_RETENTION, OperatorSetting,
-    UNDO_JOURNAL_RETENTION, UNLOCK_WINDOW_DEFAULT, UNLOCK_WINDOW_MAX,
+    ADULT_VETO_DELAY, CAPABILITY_TOKEN_DEFAULT_BUDGET, CAPABILITY_TOKEN_LIFETIME,
+    CLOCK_JUMP_THRESHOLD, DEFAULT_AUDIT_SPOOL_ENTRIES, DEFAULT_BACKUP_INTERVAL,
+    DEFAULT_CERTIFICATE_ALERT_LEAD_TIME, DELAY_DISAGREEMENT_THRESHOLD, EVENT_DELIVERY_ATTEMPTS,
+    HANDLER_TIME_BUDGET, HOME_JOURNAL_RETENTION, OUTBOX_RETENTION, OperatorSetting, RECOVERY_CAP,
+    RECOVERY_WAIT, REQUEST_LIFETIME, UNDO_JOURNAL_RETENTION, UNLOCK_WINDOW_DEFAULT,
+    UNLOCK_WINDOW_MAX,
 };
 pub use name::NameError;
 pub use partition::Partition;

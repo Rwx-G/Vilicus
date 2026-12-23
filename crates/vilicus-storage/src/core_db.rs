@@ -1,0 +1,883 @@
+//! `core.db` (`doc/architecture.md` section 5.2; spine AD-22, AD-30, AD-32; Story 5.2): the Core's
+//! own metadata, one SQLCipher file keyed from the instance key. It holds the household time zone and
+//! the runtime policy, the accumulated uptime and the durable deadlines, the suspensions of the
+//! security delays, the alert queue, and the copy of the `wrappers.db` counter.
+//!
+//! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
+//! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
+//! and what it was made from are one commit.
+//!
+//! A file that is missing, damaged, under another key, of another version or of another schema is
+//! refused as it is. [`open_core`] never creates one, and [`create_core`] refuses to run beside
+//! anything left of one: replacing a `core.db` drops every pending delay and alert, which is a human's
+//! step. SQLCipher answers a wrong key and a damaged first page alike, so [`Error::WrongKey`] means
+//! either.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use vilicus_types::{
+    AlertAudience, AlertDeliveryState, DeadlineKind, Id, RuntimePolicyKey, SuspensionCause,
+    TimeZoneName, UtcMillis,
+};
+
+use crate::authorizer::{self, Policy};
+use crate::connection;
+use crate::error::{Error, Result};
+use crate::file;
+use crate::handle::{self, FileKeying, RoleKind, Settings, Setup};
+
+/// The file name of `core.db` in the data directory.
+pub const CORE_FILE_NAME: &str = "core.db";
+
+/// The schema version of `core.db` this Core creates and opens.
+pub const CORE_DB_SCHEMA_VERSION: i64 = 1;
+
+const META_SCHEMA_VERSION: &str = "core_db_schema_version";
+
+/// The schema of version 1. The members of the closed sets are not repeated here: a value outside
+/// them is refused as it is read ([`Error::MalformedCoreRow`]).
+///
+/// Ids are never used twice (`AUTOINCREMENT`): a caller that kept the id of a deadline since settled
+/// must not reach a later one.
+const SCHEMA: &str = "
+    CREATE TABLE _meta (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+    INSERT INTO _meta (key, value) VALUES ('core_db_schema_version', 1);
+    CREATE TABLE household (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        time_zone TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE runtime_policy (
+        key TEXT PRIMARY KEY NOT NULL,
+        value INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE clock (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        uptime INTEGER NOT NULL CHECK (uptime >= 0),
+        wall_seen INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE deadlines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        subject BLOB NOT NULL CHECK (length(subject) = 16),
+        duration INTEGER NOT NULL CHECK (duration > 0),
+        wall_deadline INTEGER NOT NULL,
+        uptime_start INTEGER NOT NULL CHECK (uptime_start >= 0),
+        is_over INTEGER NOT NULL DEFAULT 0 CHECK (is_over IN (0, 1)),
+        UNIQUE (kind, subject)
+    ) STRICT;
+    CREATE TABLE suspensions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        cause TEXT NOT NULL,
+        suspended_at INTEGER NOT NULL,
+        acknowledged_at INTEGER,
+        acknowledged_by BLOB CHECK (length(acknowledged_by) = 16),
+        CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL))
+    ) STRICT;
+    CREATE UNIQUE INDEX one_open_suspension ON suspensions (acknowledged_at IS NULL)
+        WHERE acknowledged_at IS NULL;
+    CREATE TABLE alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        audience TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        parameters TEXT NOT NULL,
+        cause TEXT NOT NULL,
+        is_security INTEGER NOT NULL CHECK (is_security IN (0, 1)),
+        raised_at INTEGER NOT NULL,
+        last_raised_at INTEGER NOT NULL,
+        times INTEGER NOT NULL CHECK (times >= 1)
+    ) STRICT;
+    CREATE INDEX alerts_by_cause ON alerts (cause);
+    CREATE TABLE alert_deliveries (
+        alert INTEGER NOT NULL,
+        recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
+        state TEXT NOT NULL,
+        attempts INTEGER NOT NULL CHECK (attempts >= 0),
+        changed_at INTEGER NOT NULL,
+        PRIMARY KEY (alert, recipient)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE wrapper_counter (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        confirmed INTEGER CHECK (confirmed >= 0),
+        intended INTEGER CHECK (intended >= 0)
+    ) STRICT;
+    INSERT INTO wrapper_counter (id, confirmed, intended) VALUES (1, NULL, NULL);
+";
+
+/// Declares the id of a row of `core.db`.
+macro_rules! row_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(i64);
+
+        impl $name {
+            /// The id a client gave back: it names a row, or none.
+            pub const fn from_i64(id: i64) -> Self {
+                Self(id)
+            }
+
+            /// The id, for a client to give back.
+            pub const fn as_i64(self) -> i64 {
+                self.0
+            }
+        }
+    };
+}
+
+row_id! {
+    /// A durable deadline.
+    DeadlineId
+}
+row_id! {
+    /// A suspension of the security delays.
+    SuspensionId
+}
+row_id! {
+    /// An alert of the queue.
+    AlertId
+}
+
+/// What the Core last saved of its clocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockRow {
+    /// How long the Core has run with this file open, over all its processes, in milliseconds.
+    pub uptime: u64,
+    /// The wall clock at that moment.
+    pub wall_seen: UtcMillis,
+}
+
+/// A deadline to store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewDeadline {
+    /// What it is for.
+    pub kind: DeadlineKind,
+    /// The member or the request it is about. There is one deadline of a kind per subject.
+    pub subject: Id,
+    /// How long it lasts, in milliseconds.
+    pub duration: u64,
+    /// When it ends on the wall clock.
+    pub wall_deadline: UtcMillis,
+    /// The uptime of [`ClockRow`] it started at: what has accumulated since is its own.
+    pub uptime_start: u64,
+}
+
+/// A stored deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeadlineRow {
+    /// Its id.
+    pub id: DeadlineId,
+    /// What was stored.
+    pub deadline: NewDeadline,
+    /// True once it was found over, until whoever waits for it settles it.
+    pub is_over: bool,
+}
+
+/// A suspension of the security delays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuspensionRow {
+    /// Its id.
+    pub id: SuspensionId,
+    /// Why.
+    pub cause: SuspensionCause,
+    /// When, on the wall clock that was in doubt.
+    pub suspended_at: UtcMillis,
+    /// When it was acknowledged and by which adult; `None` while it lasts.
+    pub acknowledged: Option<(UtcMillis, Id)>,
+}
+
+/// An alert to store, as the Core writes it from its closed types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewAlert<'a> {
+    /// Whom it is for.
+    pub audience: AlertAudience,
+    /// Its kind.
+    pub kind: &'a str,
+    /// Its parameters.
+    pub parameters: &'a str,
+    /// What makes two alerts the same one raised twice.
+    pub cause: &'a str,
+    /// Whether it is about security: such an alert is never dropped.
+    pub is_security: bool,
+}
+
+/// Who receives an alert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AlertRecipient {
+    /// The instance admin.
+    InstanceAdmin,
+    /// A member.
+    Member(Id),
+}
+
+/// Where the delivery of an alert to one recipient stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlertDeliveryRow {
+    /// The recipient.
+    pub recipient: AlertRecipient,
+    /// The state.
+    pub state: AlertDeliveryState,
+    /// How many times it was begun.
+    pub attempts: u32,
+    /// When the state last changed.
+    pub changed_at: UtcMillis,
+}
+
+/// A stored alert.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertRow {
+    /// Its id.
+    pub id: AlertId,
+    /// Whom it is for.
+    pub audience: AlertAudience,
+    /// Its kind.
+    pub kind: String,
+    /// Its parameters, the last ones raised.
+    pub parameters: String,
+    /// Whether it is about security.
+    pub is_security: bool,
+    /// When it was first raised.
+    pub raised_at: UtcMillis,
+    /// When it was last raised.
+    pub last_raised_at: UtcMillis,
+    /// How many times it was raised.
+    pub times: u32,
+    /// Its deliveries, by recipient; empty until it is addressed.
+    pub deliveries: Vec<AlertDeliveryRow>,
+}
+
+/// The copy of the `wrappers.db` counter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WrapperCounterRow {
+    /// The counter `wrappers.db` was last known to be at; `None` in a new file.
+    pub confirmed: Option<u64>,
+    /// The counter a write in progress takes it to.
+    pub intended: Option<u64>,
+}
+
+/// An open `core.db`.
+pub struct CoreStore {
+    connection: Connection,
+    settings: Settings,
+}
+
+impl core::fmt::Debug for CoreStore {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.debug_struct("CoreStore").finish_non_exhaustive()
+    }
+}
+
+/// One row of `sqlite_master`: type, name, table name, SQL text.
+type SchemaRow = (String, String, String, Option<String>);
+
+fn schema_rows(connection: &Connection) -> Result<Vec<SchemaRow>> {
+    let mut statement =
+        connection.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY 1, 2")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn connect(path: &Path, key: &dyn FileKeying, create: bool) -> Result<(Connection, Settings)> {
+    handle::connect_path(path, key, Setup::Role(RoleKind::Write), create)
+}
+
+/// Creates `core.db` in `directory` under `key`, for a household in `time_zone` at the wall clock
+/// `now`, and opens it. A human's step: refused beside a `core.db`, and beside the write-ahead log of
+/// one, whose pages would be read into the new file.
+///
+/// The file is built under another name, synced, then renamed, so that its own name exists only once
+/// it is complete; what a crash left under the other name is discarded.
+pub fn create_core(
+    directory: &Path,
+    key: &dyn FileKeying,
+    time_zone: &TimeZoneName,
+    now: UtcMillis,
+) -> Result<CoreStore> {
+    let path = directory.join(CORE_FILE_NAME);
+    for existing in [path.clone(), suffixed(&path, "-wal")] {
+        if existing.try_exists()? {
+            return Err(Error::AlreadyExists(existing));
+        }
+    }
+    let staging = suffixed(&path, ".create");
+    for suffix in ["", "-wal", "-shm"] {
+        handle::remove_if_present(&suffixed(&staging, suffix))?;
+    }
+    let (connection, _) = connect(&staging, key, true)?;
+    let built = handle::in_transaction(&connection, || {
+        connection.execute_batch(SCHEMA)?;
+        connection.execute(
+            "INSERT INTO household (id, time_zone) VALUES (1, ?1)",
+            [time_zone.as_str()],
+        )?;
+        connection.execute(
+            "INSERT INTO clock (id, uptime, wall_seen) VALUES (1, 0, ?1)",
+            [now.as_millis()],
+        )?;
+        Ok(())
+    });
+    let closed = handle::checkpoint_and_close(connection);
+    built.and(closed)?;
+    std::fs::File::open(&staging)?.sync_all()?;
+    std::fs::rename(&staging, &path)?;
+    file::sync_parent(&path)?;
+    open_core(directory, key)
+}
+
+/// Opens `core.db` in `directory` under `key`. A file it refuses loses nothing:
+/// [`Error::CoreDbMissing`] when there is none, [`Error::WrongKey`] when the key does not open it or
+/// its start is damaged, [`Error::CoreDbSchemaVersion`] and [`Error::CoreDbSchemaChanged`] when it is
+/// not the file this version makes.
+pub fn open_core(directory: &Path, key: &dyn FileKeying) -> Result<CoreStore> {
+    let path = directory.join(CORE_FILE_NAME);
+    let length = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::CoreDbMissing(path));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if length == 0 {
+        // SQLite would take it for a new database, and write its first page.
+        return Err(Error::CoreDbSchemaVersion { found: None });
+    }
+    let (connection, settings) = connect(&path, key, false)?;
+    let version: Option<i64> = connection
+        .query_row(
+            "SELECT value FROM _meta WHERE key = ?1",
+            [META_SCHEMA_VERSION],
+            |row| row.get(0),
+        )
+        .optional()
+        .or_else(|error| match Error::from(error) {
+            error if error.is_environmental() => Err(error),
+            _ => Ok(None),
+        })?;
+    if version != Some(CORE_DB_SCHEMA_VERSION) {
+        return Err(Error::CoreDbSchemaVersion { found: version });
+    }
+    let expected = connection::open_in_memory()?;
+    expected.execute_batch(SCHEMA)?;
+    if schema_rows(&connection)? != schema_rows(&expected)? {
+        return Err(Error::CoreDbSchemaChanged);
+    }
+    authorizer::install_direct(&connection, Policy::Write)?;
+    Ok(CoreStore {
+        connection,
+        settings,
+    })
+}
+
+impl CoreStore {
+    /// The settings read back at open.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Runs `work` in one `BEGIN IMMEDIATE` transaction, committed when it returns `Ok` and rolled
+    /// back otherwise, so that nothing it wrote stays.
+    pub fn transaction<T, E: From<Error>>(
+        &mut self,
+        work: impl FnOnce(&CoreTables<'_>) -> core::result::Result<T, E>,
+    ) -> core::result::Result<T, E> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Error::from)?;
+        let tables = CoreTables(transaction);
+        let value = work(&tables)?;
+        tables.0.commit().map_err(Error::from)?;
+        Ok(value)
+    }
+
+    /// Closes the file after a TRUNCATE checkpoint.
+    pub fn close(self) -> Result<()> {
+        handle::checkpoint_and_close(self.connection)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn raw(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+const fn malformed(table: &'static str, column: &'static str) -> Error {
+    Error::MalformedCoreRow { table, column }
+}
+
+/// The member of a closed set `text` names.
+fn member_of<T: Copy>(
+    all: &[T],
+    name: impl Fn(T) -> &'static str,
+    text: &str,
+    otherwise: Error,
+) -> Result<T> {
+    all.iter()
+        .copied()
+        .find(|member| name(*member) == text)
+        .ok_or(otherwise)
+}
+
+fn instant(millis: i64, otherwise: Error) -> Result<UtcMillis> {
+    UtcMillis::from_millis(millis).map_err(|_| otherwise)
+}
+
+fn unsigned(value: i64, otherwise: Error) -> Result<u64> {
+    u64::try_from(value).map_err(|_| otherwise)
+}
+
+fn signed(value: u64, otherwise: Error) -> Result<i64> {
+    i64::try_from(value).map_err(|_| otherwise)
+}
+
+fn id_of(bytes: Vec<u8>, otherwise: impl Fn() -> Error) -> Result<Id> {
+    let bytes: [u8; 16] = bytes.try_into().map_err(|_| otherwise())?;
+    Id::from_bytes(bytes).map_err(|_| otherwise())
+}
+
+fn recipient_bytes(recipient: AlertRecipient) -> Vec<u8> {
+    match recipient {
+        AlertRecipient::InstanceAdmin => Vec::new(),
+        AlertRecipient::Member(member) => member.to_bytes().to_vec(),
+    }
+}
+
+fn deadline_of(row: &Row<'_>) -> Result<DeadlineRow> {
+    let column = |column| malformed("deadlines", column);
+    Ok(DeadlineRow {
+        id: DeadlineId(row.get(0)?),
+        deadline: NewDeadline {
+            kind: member_of(
+                DeadlineKind::ALL,
+                DeadlineKind::as_str,
+                &row.get::<_, String>(1)?,
+                column("kind"),
+            )?,
+            subject: id_of(row.get(2)?, || column("subject"))?,
+            duration: unsigned(row.get(3)?, column("duration"))?,
+            wall_deadline: instant(row.get(4)?, column("wall_deadline"))?,
+            uptime_start: unsigned(row.get(5)?, column("uptime_start"))?,
+        },
+        is_over: row.get(6)?,
+    })
+}
+
+fn suspension_of(row: &Row<'_>) -> Result<SuspensionRow> {
+    let column = |column| malformed("suspensions", column);
+    let acknowledged = match (row.get(3)?, row.get(4)?) {
+        (Some(at), Some(by)) => Some((
+            instant(at, column("acknowledged_at"))?,
+            id_of(by, || column("acknowledged_by"))?,
+        )),
+        _ => None,
+    };
+    Ok(SuspensionRow {
+        id: SuspensionId(row.get(0)?),
+        cause: member_of(
+            SuspensionCause::ALL,
+            SuspensionCause::as_str,
+            &row.get::<_, String>(1)?,
+            column("cause"),
+        )?,
+        suspended_at: instant(row.get(2)?, column("suspended_at"))?,
+        acknowledged,
+    })
+}
+
+const ALERT_COLUMNS: &str =
+    "id, audience, kind, parameters, is_security, raised_at, last_raised_at, times";
+
+fn alert_of(row: &Row<'_>) -> Result<AlertRow> {
+    let column = |column| malformed("alerts", column);
+    Ok(AlertRow {
+        id: AlertId(row.get(0)?),
+        audience: member_of(
+            AlertAudience::ALL,
+            AlertAudience::as_str,
+            &row.get::<_, String>(1)?,
+            column("audience"),
+        )?,
+        kind: row.get(2)?,
+        parameters: row.get(3)?,
+        is_security: row.get(4)?,
+        raised_at: instant(row.get(5)?, column("raised_at"))?,
+        last_raised_at: instant(row.get(6)?, column("last_raised_at"))?,
+        times: row.get(7)?,
+        deliveries: Vec::new(),
+    })
+}
+
+fn delivery_of(row: &Row<'_>) -> Result<AlertDeliveryRow> {
+    let column = |column| malformed("alert_deliveries", column);
+    let recipient: Vec<u8> = row.get(0)?;
+    Ok(AlertDeliveryRow {
+        recipient: if recipient.is_empty() {
+            AlertRecipient::InstanceAdmin
+        } else {
+            AlertRecipient::Member(id_of(recipient, || column("recipient"))?)
+        },
+        state: member_of(
+            AlertDeliveryState::ALL,
+            AlertDeliveryState::as_str,
+            &row.get::<_, String>(1)?,
+            column("state"),
+        )?,
+        attempts: row.get(2)?,
+        changed_at: instant(row.get(3)?, column("changed_at"))?,
+    })
+}
+
+/// The tables of `core.db` inside one transaction.
+#[derive(Debug)]
+pub struct CoreTables<'a>(Transaction<'a>);
+
+impl CoreTables<'_> {
+    fn rows<T>(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+        read: impl Fn(&Row<'_>) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let mut statement = self.0.prepare(sql)?;
+        let mut rows = statement.query(parameters)?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            found.push(read(row)?);
+        }
+        Ok(found)
+    }
+
+    /// Runs `sql`; true when it changed a row.
+    fn change(&self, sql: &str, parameters: impl rusqlite::Params) -> Result<bool> {
+        Ok(self.0.execute(sql, parameters)? > 0)
+    }
+
+    /// The household time zone.
+    pub fn time_zone(&self) -> Result<TimeZoneName> {
+        let name: Option<String> = self
+            .0
+            .query_row("SELECT time_zone FROM household WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        name.and_then(|name| TimeZoneName::parse(&name).ok())
+            .ok_or(malformed("household", "time_zone"))
+    }
+
+    /// Stores the household time zone.
+    pub fn set_time_zone(&self, time_zone: &TimeZoneName) -> Result<()> {
+        self.change(
+            "UPDATE household SET time_zone = ?1 WHERE id = 1",
+            [time_zone.as_str()],
+        )
+        .map(drop)
+    }
+
+    /// The value the runtime policy holds for `key`, if one was set.
+    pub fn policy(&self, key: RuntimePolicyKey) -> Result<Option<u64>> {
+        self.0
+            .query_row(
+                "SELECT value FROM runtime_policy WHERE key = ?1",
+                [key.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .map(|value| unsigned(value, malformed("runtime_policy", "value")))
+            .transpose()
+    }
+
+    /// Sets the value of the runtime policy for `key`.
+    pub fn set_policy(&self, key: RuntimePolicyKey, value: u64) -> Result<()> {
+        let value = signed(value, malformed("runtime_policy", "value"))?;
+        self.change(
+            "INSERT OR REPLACE INTO runtime_policy (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key.as_str(), value],
+        )
+        .map(drop)
+    }
+
+    /// What was last saved of the clocks.
+    pub fn clock(&self) -> Result<ClockRow> {
+        let row: Option<(i64, i64)> = self
+            .0
+            .query_row(
+                "SELECT uptime, wall_seen FROM clock WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (uptime, wall_seen) = row.ok_or(malformed("clock", "id"))?;
+        Ok(ClockRow {
+            uptime: unsigned(uptime, malformed("clock", "uptime"))?,
+            wall_seen: instant(wall_seen, malformed("clock", "wall_seen"))?,
+        })
+    }
+
+    /// Saves the clocks.
+    pub fn set_clock(&self, clock: ClockRow) -> Result<()> {
+        self.change(
+            "UPDATE clock SET uptime = ?1, wall_seen = ?2 WHERE id = 1",
+            [
+                signed(clock.uptime, malformed("clock", "uptime"))?,
+                clock.wall_seen.as_millis(),
+            ],
+        )
+        .map(drop)
+    }
+
+    /// Every deadline, by id.
+    pub fn deadlines(&self) -> Result<Vec<DeadlineRow>> {
+        self.rows(
+            "SELECT id, kind, subject, duration, wall_deadline, uptime_start, is_over \
+             FROM deadlines ORDER BY id",
+            [],
+            deadline_of,
+        )
+    }
+
+    /// Stores `deadline`; `None` when one of its kind is stored for its subject.
+    pub fn insert_deadline(&self, deadline: &NewDeadline) -> Result<Option<DeadlineId>> {
+        let inserted = self.change(
+            "INSERT INTO deadlines (kind, subject, duration, wall_deadline, uptime_start) \
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (kind, subject) DO NOTHING",
+            rusqlite::params![
+                deadline.kind.as_str(),
+                deadline.subject.to_bytes(),
+                signed(deadline.duration, malformed("deadlines", "duration"))?,
+                deadline.wall_deadline.as_millis(),
+                signed(
+                    deadline.uptime_start,
+                    malformed("deadlines", "uptime_start")
+                )?,
+            ],
+        )?;
+        Ok(inserted.then(|| DeadlineId(self.0.last_insert_rowid())))
+    }
+
+    /// Marks a deadline over.
+    pub fn end_deadline(&self, id: DeadlineId) -> Result<()> {
+        self.change("UPDATE deadlines SET is_over = 1 WHERE id = ?1", [id.0])
+            .map(drop)
+    }
+
+    /// Moves the end of a deadline on the wall clock.
+    pub fn move_deadline(&self, id: DeadlineId, wall_deadline: UtcMillis) -> Result<()> {
+        self.change(
+            "UPDATE deadlines SET wall_deadline = ?2 WHERE id = ?1",
+            [id.0, wall_deadline.as_millis()],
+        )
+        .map(drop)
+    }
+
+    /// Removes a deadline.
+    pub fn remove_deadline(&self, id: DeadlineId) -> Result<()> {
+        self.change("DELETE FROM deadlines WHERE id = ?1", [id.0])
+            .map(drop)
+    }
+
+    /// Every suspension, by id: at most one of them is not acknowledged.
+    pub fn suspensions(&self) -> Result<Vec<SuspensionRow>> {
+        self.rows(
+            "SELECT id, cause, suspended_at, acknowledged_at, acknowledged_by \
+             FROM suspensions ORDER BY id",
+            [],
+            suspension_of,
+        )
+    }
+
+    /// The suspension that lasts, if one does.
+    pub fn open_suspension(&self) -> Result<Option<SuspensionRow>> {
+        let open = self.rows(
+            "SELECT id, cause, suspended_at, acknowledged_at, acknowledged_by \
+             FROM suspensions WHERE acknowledged_at IS NULL",
+            [],
+            suspension_of,
+        )?;
+        Ok(open.into_iter().next())
+    }
+
+    /// Records a suspension; fails while one lasts.
+    pub fn suspend(&self, cause: SuspensionCause, at: UtcMillis) -> Result<SuspensionId> {
+        self.change(
+            "INSERT INTO suspensions (cause, suspended_at) VALUES (?1, ?2)",
+            rusqlite::params![cause.as_str(), at.as_millis()],
+        )?;
+        Ok(SuspensionId(self.0.last_insert_rowid()))
+    }
+
+    /// Ends a suspension, acknowledged by the adult `by`; false when it does not last.
+    pub fn acknowledge(&self, id: SuspensionId, at: UtcMillis, by: Id) -> Result<bool> {
+        self.change(
+            "UPDATE suspensions SET acknowledged_at = ?2, acknowledged_by = ?3 \
+             WHERE id = ?1 AND acknowledged_at IS NULL",
+            rusqlite::params![id.0, at.as_millis(), by.to_bytes()],
+        )
+    }
+
+    fn with_deliveries(&self, mut alerts: Vec<AlertRow>) -> Result<Vec<AlertRow>> {
+        for alert in &mut alerts {
+            alert.deliveries = self.rows(
+                "SELECT recipient, state, attempts, changed_at FROM alert_deliveries \
+                 WHERE alert = ?1 ORDER BY recipient",
+                [alert.id.0],
+                delivery_of,
+            )?;
+        }
+        Ok(alerts)
+    }
+
+    /// Every alert of the queue, the oldest first.
+    pub fn alerts(&self) -> Result<Vec<AlertRow>> {
+        let alerts = self.rows(
+            &format!("SELECT {ALERT_COLUMNS} FROM alerts ORDER BY id"),
+            [],
+            alert_of,
+        )?;
+        self.with_deliveries(alerts)
+    }
+
+    /// The alert `id`, if the queue holds it.
+    pub fn alert(&self, id: AlertId) -> Result<Option<AlertRow>> {
+        let alerts = self.rows(
+            &format!("SELECT {ALERT_COLUMNS} FROM alerts WHERE id = ?1"),
+            [id.0],
+            alert_of,
+        )?;
+        Ok(self.with_deliveries(alerts)?.pop())
+    }
+
+    /// The alerts of the same audience, kind and cause as `alert`, the oldest first.
+    pub fn alerts_like(&self, alert: &NewAlert<'_>) -> Result<Vec<AlertRow>> {
+        let alerts = self.rows(
+            &format!(
+                "SELECT {ALERT_COLUMNS} FROM alerts \
+                 WHERE cause = ?1 AND kind = ?2 AND audience = ?3 ORDER BY id"
+            ),
+            [alert.cause, alert.kind, alert.audience.as_str()],
+            alert_of,
+        )?;
+        self.with_deliveries(alerts)
+    }
+
+    /// How many alerts the queue holds.
+    pub fn alert_count(&self) -> Result<u64> {
+        let count = self
+            .0
+            .query_row("SELECT count(*) FROM alerts", [], |row| row.get(0))?;
+        unsigned(count, malformed("alerts", "id"))
+    }
+
+    /// Adds `alert` to the queue, raised at `at`.
+    pub fn insert_alert(&self, alert: &NewAlert<'_>, at: UtcMillis) -> Result<AlertId> {
+        self.change(
+            "INSERT INTO alerts \
+             (audience, kind, parameters, cause, is_security, raised_at, last_raised_at, times) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1)",
+            rusqlite::params![
+                alert.audience.as_str(),
+                alert.kind,
+                alert.parameters,
+                alert.cause,
+                alert.is_security,
+                at.as_millis()
+            ],
+        )?;
+        Ok(AlertId(self.0.last_insert_rowid()))
+    }
+
+    /// Counts the alert `id` once more, raised again at `at` with `parameters`.
+    pub fn repeat_alert(&self, id: AlertId, parameters: &str, at: UtcMillis) -> Result<()> {
+        self.change(
+            "UPDATE alerts SET times = times + 1, last_raised_at = ?2, parameters = ?3 \
+             WHERE id = ?1",
+            rusqlite::params![id.0, at.as_millis(), parameters],
+        )
+        .map(drop)
+    }
+
+    /// Removes an alert and its deliveries.
+    pub fn remove_alert(&self, id: AlertId) -> Result<()> {
+        self.change("DELETE FROM alert_deliveries WHERE alert = ?1", [id.0])?;
+        self.change("DELETE FROM alerts WHERE id = ?1", [id.0])
+            .map(drop)
+    }
+
+    /// Writes the delivery of the alert `id` to its recipient, in place of the one stored.
+    pub fn put_delivery(&self, id: AlertId, delivery: &AlertDeliveryRow) -> Result<()> {
+        self.change(
+            "INSERT OR REPLACE INTO alert_deliveries \
+             (alert, recipient, state, attempts, changed_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                id.0,
+                recipient_bytes(delivery.recipient),
+                delivery.state.as_str(),
+                delivery.attempts,
+                delivery.changed_at.as_millis()
+            ],
+        )
+        .map(drop)
+    }
+
+    /// Moves every delivery in the state `from` to `to`; returns how many there were.
+    pub fn move_deliveries(
+        &self,
+        from: AlertDeliveryState,
+        to: AlertDeliveryState,
+        at: UtcMillis,
+    ) -> Result<usize> {
+        Ok(self.0.execute(
+            "UPDATE alert_deliveries SET state = ?2, changed_at = ?3 WHERE state = ?1",
+            rusqlite::params![from.as_str(), to.as_str(), at.as_millis()],
+        )?)
+    }
+
+    /// The copy of the `wrappers.db` counter.
+    pub fn wrapper_counter(&self) -> Result<WrapperCounterRow> {
+        let row: Option<(Option<i64>, Option<i64>)> = self
+            .0
+            .query_row(
+                "SELECT confirmed, intended FROM wrapper_counter WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (confirmed, intended) = row.ok_or(malformed("wrapper_counter", "id"))?;
+        let read = |value: Option<i64>, column| {
+            value
+                .map(|value| unsigned(value, malformed("wrapper_counter", column)))
+                .transpose()
+        };
+        Ok(WrapperCounterRow {
+            confirmed: read(confirmed, "confirmed")?,
+            intended: read(intended, "intended")?,
+        })
+    }
+
+    /// Stores the copy of the `wrappers.db` counter.
+    pub fn set_wrapper_counter(&self, counter: WrapperCounterRow) -> Result<()> {
+        let stored = |value: Option<u64>, column| {
+            value
+                .map(|value| signed(value, malformed("wrapper_counter", column)))
+                .transpose()
+        };
+        self.change(
+            "UPDATE wrapper_counter SET confirmed = ?1, intended = ?2 WHERE id = 1",
+            [
+                stored(counter.confirmed, "confirmed")?,
+                stored(counter.intended, "intended")?,
+            ],
+        )
+        .map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -23,6 +23,31 @@ pub const UNLOCK_WINDOW_MAX: Duration = Duration::from_secs(24 * HOUR);
 /// Unlock window proposed at unlock (PRD FR-12, D113).
 pub const UNLOCK_WINDOW_DEFAULT: Duration = Duration::from_secs(12 * HOUR);
 
+/// How long any adult may veto a change of rights before it takes effect (PRD FR-8).
+pub const ADULT_VETO_DELAY: Duration = Duration::from_secs(24 * HOUR);
+
+/// The wait of a recovery whose member redeemed the token of its alert (PRD FR-14,
+/// `[ASSUMPTION]`).
+pub const RECOVERY_WAIT: Duration = Duration::from_secs(48 * HOUR);
+
+/// The wait of a recovery whose token nobody redeemed (PRD FR-14, `[ASSUMPTION]`).
+pub const RECOVERY_CAP: Duration = Duration::from_secs(7 * DAY);
+
+/// How long a pending request lives (PRD FR-28, `[ASSUMPTION]`).
+pub const REQUEST_LIFETIME: Duration = Duration::from_secs(24 * HOUR);
+
+/// How far the wall clock may move against the monotonic clock, in either direction, before the Core
+/// takes it for a jump (spine AD-30, `[ASSUMPTION]`). The movements since the Core started, or since
+/// the last acknowledgement, add up, so small steps do not hide a large one.
+pub const CLOCK_JUMP_THRESHOLD: Duration = Duration::from_secs(MINUTE);
+
+/// How far the wall clock and the accumulated uptime may disagree on a security delay before it is
+/// suspended (spine AD-30, `[ASSUMPTION]`): the time the host may be off during one, a restart or a
+/// short power cut, without asking a human.
+pub const DELAY_DISAGREEMENT_THRESHOLD: Duration = Duration::from_secs(HOUR);
+
+const _: () = assert!(CLOCK_JUMP_THRESHOLD.as_secs() < DELAY_DISAGREEMENT_THRESHOLD.as_secs());
+
 /// How long undo journal entries are kept, and undo offered, in personal and household
 /// partitions; the audit log is not affected (PRD FR-29, D113).
 pub const UNDO_JOURNAL_RETENTION: Duration = Duration::from_secs(30 * DAY);
@@ -93,6 +118,15 @@ mod tests {
             Duration::from_secs(30 * 24 * 60 * 60)
         );
         assert_eq!(HOME_JOURNAL_RETENTION, Duration::from_secs(24 * 60 * 60));
+    }
+
+    /// PRD FR-8, FR-14 and FR-28.
+    #[test]
+    fn the_durable_delays_of_the_prd() {
+        assert_eq!(ADULT_VETO_DELAY, Duration::from_secs(24 * 60 * 60));
+        assert_eq!(RECOVERY_WAIT, Duration::from_secs(48 * 60 * 60));
+        assert_eq!(RECOVERY_CAP, Duration::from_secs(7 * 24 * 60 * 60));
+        assert_eq!(REQUEST_LIFETIME, Duration::from_secs(24 * 60 * 60));
     }
 
     #[test]

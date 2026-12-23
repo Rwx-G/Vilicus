@@ -200,7 +200,7 @@ For `doc/decisions.md`, number to be given at merge:
 
 - `doc/architecture-spine.md`, AD-30: "it suspends completion of every pending delay and tier 2 until a human acknowledges" becomes "with a security delay pending, it suspends completion of every security delay and tier 2 until an adult, or the instance admin as root on the host, acknowledges; expiries still end".
 - `doc/architecture.md` section 17, "Host clock wrong or jumps": "suspend tier 2 and pending delays until a human acknowledges" becomes "with a security delay pending, suspend tier 2 and the security delays until an adult, or the instance admin as root on the host, acknowledges".
-- `doc/prd.md` FR-50, row "Acknowledge a wall-clock jump that suspended pending delays (D59)": actor "adult" becomes "adult, or operator"; surface "member web" becomes "member web, or root CLI"; confirmation "step-up bound to the acknowledgement, every adult notified" becomes "step-up bound to the acknowledgement in the member web, none at the CLI; every adult notified". FR-3 adds the command to those that need no member passphrase and never unlock anything. Edit the authoring copy, then republish. Only if option (a) is chosen, as for the two edits above.
+- `doc/prd.md` FR-50, row "Acknowledge a wall-clock jump that suspended pending delays (D59)": actor "adult" becomes "adult, or operator"; surface "member web" becomes "member web, or root CLI"; confirmation "step-up bound to the acknowledgement, every adult notified" becomes "step-up bound to the acknowledgement in the member web, none at the CLI; every adult notified". FR-3 adds the command to those that need no member passphrase and never unlock anything. The CLI row of the spine's conventions names it as well: `vilicus clock acknowledge`. Edit the authoring copies, then republish. The instance admin in this edit and the two above stands only if option (a) is chosen.
 - `doc/architecture.md` section 5.2, row `core.db`: after "pending deadlines," add "the suspensions of the security delays, the accumulated uptime, the household time zone, the alert queue, the copy of the `wrappers.db` counter,"; with D162, also "the household key version each member last confirmed,".
 - `doc/stories/sprint-status.yaml`: story 5.2 to `review`.
 
@@ -217,12 +217,12 @@ For `doc/decisions.md`, number to be given at merge:
 
 The clocks of every deadline test are set by the test.
 
-**Gates**, on an LF export of commit `7d20cbee`, the last one that changes a source file:
+**Gates**, on an LF export of commit `de5e9087`, the last one that changes a source file. The last item ran on `7d20cbee`, from which it differs by one test of `vilicus-storage`:
 
-- `cargo fmt`, `clippy -D warnings`, `build`: exit 0. `cargo test --workspace`: 1113 passed, none failed, 6 ignored, which the `argon2id` oracle runs.
+- `cargo fmt`, `clippy -D warnings`, `build`: exit 0. `cargo test --workspace`: 1114 passed, none failed, 6 ignored, which the `argon2id` oracle runs.
 - `ci` unit tests, `check_workspace.py`, `check_supply_chain.py` (also `--vendor`), `check_packaging.py`, `check_sqlcipher_source.py`, `release_gates.py check`, `check_hpke_wording.py`: exit 0.
 - `ci/key_memory.py`: 141 `PASS`, no `FAIL`, one `SKIP` (the `coredumpctl` check). `oracles/argon2id/run.sh`: 6 `PASS`. `oracles/hpke/run.sh`: 9 `PASS`.
 
-**Mutations.** 65 were run before the review and 58 on its fixes. Twelve of the 58 survived at first, among them every table left out of the MAC but the clock's; each got a test (`eb2c5588`), and all are now found. One of the 58, a caller that waits for ever for its turn, is found because the test then hangs.
+**Mutations.** 65 were run before the review and 58 on its fixes. Thirteen of the 58 survived at first, among them every table left out of the MAC but the clock's. Each got a test (`eb2c5588`, `de5e9087`), and all are now found. One of the 58, a caller that waits for ever for its turn, is found because the test then hangs.
 
 **Not run:** `cargo deny`, `cargo vet` and `cargo audit`, since no manifest or lockfile changed; the release gates under systemd and the Debian 13 VM harness.

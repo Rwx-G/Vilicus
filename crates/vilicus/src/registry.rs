@@ -7,9 +7,8 @@
 //! declaration in [`REGISTRY`], which brings its tools and the matrix sections it claims under
 //! the check.
 //!
-//! Until `main` starts the Core with it, this module is compiled with the binary's tests only,
-//! which CI builds and runs on every change: naming the Core in the binary itself links
-//! SQLCipher, and with it the system `libcrypto`, into an executable that does not use them yet.
+//! `main` starts the Core with [`HANDLERS`] (Story 5.1), and nothing else of the binary makes a
+//! registry.
 
 use vilicus_core::handlers::Handlers;
 use vilicus_core::registry::Registry;
@@ -102,37 +101,32 @@ mod tests {
         }
     }
 
-    /// The binary builds its registry here only, and while this module is compiled with the
-    /// tests only, no other source of the binary names the Core: code that starts the Core from
-    /// `main` must bring the registry into the build with it (Story 3.3 review, minor 1).
+    /// The binary builds its registry here only, so the checks of this module are those of the
+    /// registry `main` starts the Core with (Story 3.3 review, minor 1).
     #[test]
-    fn the_registry_is_the_binary_s_only_use_of_the_core_while_it_is_test_only() {
+    fn the_binary_starts_the_core_with_this_registry_only() {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         sources(&directory, &mut files);
-        let main = &files
-            .iter()
-            .find(|(path, _)| path.ends_with("main.rs"))
-            .expect("main.rs")
-            .1;
-        let lines: Vec<&str> = main.lines().map(str::trim).collect();
-        let test_only = lines
-            .windows(2)
-            .any(|pair| pair == ["#[cfg(test)]", "mod registry;"]);
+        let mut starts = 0;
         for (path, text) in &files {
             if path.ends_with("registry.rs") {
                 continue;
             }
             assert!(
-                !text.contains("Registry::new("),
+                !text.contains("Registry::new(") && !text.contains("Handlers::new("),
                 "{} builds a registry outside registry.rs",
                 path.display()
             );
-            assert!(
-                !(test_only && text.contains("vilicus_core")),
-                "{} names the Core while the registry is compiled with the tests only",
-                path.display()
-            );
+            starts += text.matches("vilicus_core::process::run(").count();
         }
+        assert_eq!(starts, 1);
+        let main = files.iter().find(|(path, _)| path.ends_with("main.rs"));
+        let main = &main.expect("main.rs").1;
+        assert!(main.contains("vilicus_core::process::run(registry::HANDLERS)"));
+        assert!(
+            !main.contains("#[cfg(test)]"),
+            "the registry is the binary's"
+        );
     }
 }

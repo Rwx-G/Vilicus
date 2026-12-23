@@ -5,7 +5,42 @@
 //! It links no test crate: the reference module and the test doubles reach `vilicus-testbed`
 //! only (`doc/architecture-spine.md`, AD-2, AD-3 and Consistency Conventions, CLI).
 
-#[cfg(test)]
+mod cli;
 mod registry;
 
-fn main() {}
+use std::io::Write;
+use std::process::ExitCode;
+
+use cli::Command;
+
+/// Runs the role the command line names. The Core sets its key memory up before anything else
+/// ([`vilicus_core::process::run`]), so nothing here starts a thread or reads anything.
+fn main() -> ExitCode {
+    match cli::parse(std::env::args_os().skip(1)) {
+        Some(Command::Core) => match vilicus_core::process::run(registry::HANDLERS) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                // Nobody left to tell when standard error is closed; the status says it.
+                let _ = writeln!(std::io::stderr(), "vilicus core: not started: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        Some(Command::Gateway) => vilicus_gateway::run(),
+        Some(Command::Audit) => vilicus_audit::run(),
+        Some(Command::Egress) => vilicus_egress::run(),
+        Some(Command::Help) => print(cli::USAGE),
+        Some(Command::Version) => print(concat!("vilicus ", env!("CARGO_PKG_VERSION"), "\n")),
+        None => {
+            let _ = std::io::stderr().write_all(cli::USAGE.as_bytes());
+            ExitCode::from(cli::USAGE_ERROR)
+        }
+    }
+}
+
+/// Writes `text` to standard output: a failure is the command's.
+fn print(text: &str) -> ExitCode {
+    match std::io::stdout().write_all(text.as_bytes()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}

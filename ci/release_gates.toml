@@ -16,8 +16,8 @@
 
 [gate.package-executables-start]
 target = "package"
-checks = "every shipped executable starts on Debian 13 and exits 0"
-command = 'for executable in ./*; do "$executable" || exit 1; echo "$executable exited 0"; done'
+checks = "every shipped executable starts on Debian 13 and prints its version"
+command = 'for executable in ./*; do "$executable" --version || exit 1; done'
 
 [gate.package-sees-no-testbed-artefact]
 target = "package"
@@ -28,3 +28,26 @@ command = 'test ! -e ../testbed'
 target = "testbed"
 checks = "vilicus-testbed and every test double start on Debian 13 and exit 0, each as its own executable"
 command = 'for executable in ./*; do "$executable" || exit 1; echo "$executable exited 0"; done'
+
+# Story 5.1, AC1 and AC3: the Core as systemd runs it, under a user of its own without capabilities,
+# since it refuses to start with CAP_IPC_LOCK. systemd-run returns once a `notify` unit is ready.
+# The unit is copied out of the test user's home, which that user cannot enter.
+[gate.package-core-ready-and-stopped]
+target = "package"
+checks = "systemd sees vilicus core ready, keeps it for longer than its watchdog, and stops it in order"
+timeout = 120
+command = '''
+set -eu
+unit=vilicus-gate-core
+sudo install -D -m 0755 ./vilicus /opt/vilicus-gate/vilicus
+sudo systemd-run --unit=$unit --property=Type=notify --property=DynamicUser=yes \
+  --property=WatchdogSec=5 --property=Restart=on-failure /opt/vilicus-gate/vilicus core
+main=$(systemctl show --property=MainPID --value $unit)
+sleep 12
+systemctl is-active $unit
+test "$(systemctl show --property=MainPID --value $unit)" = "$main"
+sudo systemctl stop $unit
+sudo journalctl --no-pager --unit=$unit
+sudo journalctl --no-pager --unit=$unit | grep -F "vilicus core: stopped"
+sudo journalctl --no-pager --unit=$unit | grep -F "$unit.service: Deactivated successfully"
+'''

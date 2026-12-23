@@ -1,0 +1,276 @@
+//! Story 5.1 on the executable itself: one role per process and the refusal of any other command
+//! line (AC1), the readiness, the keep-alives and the orderly end of the Core (AC3), and no secret
+//! taken from the environment or the command line (AC4).
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixDatagram;
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const SECRET: &str = "vs1-7f3a9c40-SECRET-shaped-52d1";
+const LONG: Duration = Duration::from_secs(30);
+
+fn vilicus() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vilicus"));
+    command.stdin(Stdio::null());
+    command
+}
+
+fn output(arguments: &[&OsStr]) -> Output {
+    vilicus().args(arguments).output().expect("started")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).expect("UTF-8")
+}
+
+/// AC1: usage in English on standard error, a non-zero status, and nothing on standard output.
+#[test]
+fn an_unknown_command_line_prints_the_usage_and_fails() {
+    let refused: [&[&OsStr]; 6] = [
+        &[],
+        &[OsStr::new("kernel")],
+        &[OsStr::new("core"), OsStr::new("gateway")],
+        &[OsStr::new("--key"), OsStr::new(SECRET)],
+        &[
+            OsStr::new("core"),
+            OsStr::new("--household-key=vs1-7f3a9c40-SECRET-shaped-52d1"),
+        ],
+        &[OsStr::from_bytes(b"\xff\xfe")],
+    ];
+    for arguments in refused {
+        let output = output(arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        let message = text(&output.stderr);
+        assert!(message.starts_with("Usage: vilicus <role>"), "{message}");
+        assert!(!message.contains(SECRET), "an argument was repeated");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn help_and_version_succeed() {
+    let help = output(&[OsStr::new("--help")]);
+    assert!(help.status.success());
+    assert!(text(&help.stdout).starts_with("Usage: vilicus <role>"));
+    let version = output(&[OsStr::new("--version")]);
+    assert!(version.status.success());
+    assert_eq!(
+        text(&version.stdout),
+        format!("vilicus {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+/// A running role, killed when the test ends.
+struct Role {
+    child: Child,
+}
+
+impl Role {
+    fn start(command: &mut Command) -> Self {
+        let child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("started");
+        Self { child }
+    }
+
+    fn is_running(&mut self) -> bool {
+        self.child.try_wait().expect("status").is_none()
+    }
+
+    fn terminate(&self) {
+        let sent = Command::new("sh")
+            .args(["-c", &format!("kill -TERM {}", self.child.id())])
+            .status()
+            .expect("sh");
+        assert!(sent.success());
+    }
+
+    /// The status and the messages of the process, which ends within [`LONG`].
+    fn ended(mut self) -> (ExitStatus, String) {
+        let deadline = Instant::now() + LONG;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("status") {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "the process ends");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mut messages = String::new();
+        let mut stderr = self.child.stderr.take().expect("piped");
+        stderr.read_to_string(&mut messages).expect("UTF-8");
+        (status, messages)
+    }
+}
+
+impl Drop for Role {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// AC1: a role whose story is not built runs alone, opens no socket, and says it is not built.
+#[test]
+fn a_role_that_is_not_built_says_so_and_opens_no_socket() {
+    for role in ["gateway", "audit", "egress"] {
+        let mut running = Role::start(vilicus().arg(role));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(running.is_running(), "{role}");
+        let descriptors = format!("/proc/{}/fd", running.child.id());
+        for descriptor in std::fs::read_dir(descriptors).expect("descriptors") {
+            let target = std::fs::read_link(descriptor.expect("one").path()).expect("a link");
+            assert!(!target.to_string_lossy().starts_with("socket:"), "{role}");
+        }
+        let threads = format!("/proc/{}/task", running.child.id());
+        assert_eq!(std::fs::read_dir(threads).expect("threads").count(), 1);
+        running.terminate();
+        let (_, messages) = running.ended();
+        assert!(
+            messages.starts_with(&format!("vilicus {role}: ")),
+            "{messages}"
+        );
+        assert!(messages.contains("is not built in this version"));
+        assert_eq!(messages.lines().count(), 1);
+    }
+}
+
+/// What the test plays systemd with.
+struct Systemd {
+    socket: UnixDatagram,
+    path: PathBuf,
+}
+
+impl Systemd {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("vilicus-{label}-{}", std::process::id()));
+        let socket = UnixDatagram::bind(&path).expect("bound");
+        socket.set_read_timeout(Some(LONG)).expect("timeout");
+        Self { socket, path }
+    }
+
+    fn told(&self) -> String {
+        let mut buffer = [0; 256];
+        let length = self
+            .socket
+            .recv(&mut buffer)
+            .expect("told within the bound");
+        text(&buffer[..length])
+    }
+}
+
+impl Drop for Systemd {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// AC3 and AC4: the Core reports readiness, then keep-alives; a secret-shaped variable changes
+/// nothing and is not repeated; SIGTERM ends it in order, with status 0.
+#[test]
+fn the_core_reports_ready_keeps_alive_and_ends_in_order() {
+    let systemd = Systemd::new("notify");
+    let mut core = Role::start(
+        vilicus()
+            .arg("core")
+            .env("NOTIFY_SOCKET", &systemd.path)
+            .env("WATCHDOG_USEC", "2000000")
+            .env("VILICUS_HOUSEHOLD_KEY", SECRET)
+            .env("VILICUS_PASSPHRASE", SECRET),
+    );
+    assert_eq!(systemd.told(), "READY=1\n");
+    for _ in 0..3 {
+        assert_eq!(systemd.told(), "WATCHDOG=1\n");
+    }
+    assert!(core.is_running());
+    core.terminate();
+    loop {
+        match systemd.told().as_str() {
+            "WATCHDOG=1\n" => {}
+            told => {
+                assert_eq!(told, "STOPPING=1\n");
+                break;
+            }
+        }
+    }
+    let (status, messages) = core.ended();
+    assert_eq!(status.code(), Some(0), "{messages}");
+    assert!(messages.contains("this version is not finished"));
+    assert!(messages.contains("vilicus core: stopped"), "{messages}");
+    assert!(!messages.contains(SECRET), "{messages}");
+}
+
+/// The Core has its key pool locked, and is not dumpable, by the time it is ready.
+#[test]
+fn a_ready_core_has_locked_its_key_memory() {
+    let systemd = Systemd::new("locked");
+    let core = Role::start(vilicus().arg("core").env("NOTIFY_SOCKET", &systemd.path));
+    assert_eq!(systemd.told(), "READY=1\n");
+    let process = PathBuf::from(format!("/proc/{}", core.child.id()));
+    let status = std::fs::read_to_string(process.join("status")).expect("status");
+    let locked = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmLck:"))
+        .and_then(|value| value.split_whitespace().next())
+        .and_then(|value| value.parse::<u64>().ok());
+    assert!(locked > Some(0), "{status}");
+    let limits = std::fs::read_to_string(process.join("limits")).expect("limits");
+    let core_size = limits
+        .lines()
+        .find(|line| line.starts_with("Max core file size"))
+        .expect("the limit");
+    assert_eq!(
+        core_size
+            .split_whitespace()
+            .skip(4)
+            .take(2)
+            .collect::<Vec<_>>(),
+        ["0", "0"]
+    );
+    core.terminate();
+    assert_eq!(core.ended().0.code(), Some(0));
+}
+
+/// AC4: no source of a shipped crate reads an environment variable, so that no secret comes from
+/// one; `sd-notify` alone reads systemd's three. No shipped crate starts another process, which
+/// would inherit them, and the panic hook of D131 is set in one place.
+#[test]
+fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
+    fn sources(directory: PathBuf, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).expect("read") {
+            let path = entry.expect("an entry").path();
+            if path.file_stem().is_some_and(|name| name == "tests") {
+                continue;
+            }
+            if path.is_dir() {
+                sources(path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    for member in std::fs::read_dir(crates).expect("crates") {
+        sources(member.expect("one").path().join("src"), &mut found);
+    }
+    let mut hooks = Vec::new();
+    for path in &found {
+        let source = std::fs::read_to_string(path).expect("read");
+        // The unit tests written at the end of a file are not shipped.
+        let shipped = source.split("\nmod tests {").next().unwrap_or(&source);
+        for word in ["env::var", "env::vars", "process::Command", "take_hook"] {
+            assert!(!shipped.contains(word), "{word} in {}", path.display());
+        }
+        if shipped.contains("set_hook(") {
+            hooks.push(path.file_name().expect("a name").to_owned());
+        }
+    }
+    assert!(found.len() > 50, "{} sources", found.len());
+    assert_eq!(hooks, ["memory.rs"]);
+}

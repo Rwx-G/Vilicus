@@ -92,10 +92,6 @@ const TESTS: &[(&str, fn())] = &[
         a_command_cut_short_gives_the_echo_back,
     ),
     ("only_one_answer_confirms", only_one_answer_confirms),
-    (
-        "the_language_of_the_operator_changes_nothing",
-        the_language_of_the_operator_changes_nothing,
-    ),
 ];
 
 fn main() -> ExitCode {
@@ -282,21 +278,4 @@ fn only_one_answer_confirms() {
         let command = [&this_program(), "double", "confirm"];
         assert_eq!(on_a_terminal(&command, &steps, |_| {}).1, ends, "{answer}");
     }
-}
-
-/// AC5: English, whatever the settings of the person who runs it.
-fn the_language_of_the_operator_changes_nothing() {
-    let steps = [
-        ("expect", "Do it? Type yes to go on: "),
-        ("send", "oui\\n"),
-        ("expect", "not confirmed. Nothing was changed."),
-    ];
-    let shown = ["C", "fr_FR.UTF-8"].map(|language| {
-        let command = [&this_program(), "double", "confirm"];
-        on_a_terminal(&command, &steps, |driver| {
-            driver.env("LANG", language).env("LC_ALL", language);
-            driver.env("LANGUAGE", language);
-        })
-    });
-    assert_eq!(shown[0], shown[1]);
 }

@@ -10,7 +10,7 @@ scope: 'V0.1 (the Core)'
 
 Status: draft. This backlog breaks milestone V0.1 of [`prd.md`](prd.md) into epics and stories, following the [architecture spine](architecture-spine.md) and the design documents in this directory. Each story is one file under [`stories/`](stories/), named `story-<epic>.<n>-<slug>.md`, with its acceptance criteria, dependencies and references; its `implements` list names the requirements, decisions, invariants and experiments it delivers or gates. Stories depend only on earlier stories.
 
-Epic 1 holds the experiments that gate V0.1, as spike stories with a pass criterion, a timebox and the documented fallback. The build epics follow the bootstrap order of spine AD-52 and their dependencies. Requirements tagged `[after V0.1]` in the PRD have no story here: FR-9, FR-33 to FR-36, the binding screens of FR-37 with FR-38, FR-39 to FR-49, FR-51, FR-59, FR-62 to FR-64, FR-67 and FR-69 to FR-106.
+Epic 1 holds the experiments that gate V0.1, as spike stories with a pass criterion, a timebox and the documented fallback. The build epics follow the bootstrap order of spine AD-52 and their dependencies. Requirements tagged `[after V0.1]` in the PRD have no story here: FR-9, FR-33 to FR-36, the binding screens of FR-37 with FR-38, FR-39 to FR-49, FR-51, FR-59, FR-62 to FR-64, FR-67, FR-69 to FR-106 and FR-113 to FR-119.
 
 ## Epics
 

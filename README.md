@@ -69,6 +69,7 @@ It is not a collaboration suite and not a product for companies. It is the missi
 - **Meals and groceries**: recipes, meal plan, stock, automatic shopping list, a cart prepared for you to validate, and the recipe delivered at the right moment
 - **Family documentation**: procedures, task distribution, notes that can be promoted from a task into a durable page
 - **Mail**: reading, search and classification of each member's own accounts, important-topic alerts, forgotten replies, and reply drafts; sending to a third party is confirmed on the native app
+- **Health, diet and sport**, for each adult and private to them: measurements, laboratory results and health topics, the variety and balance of meals, training sessions with a simple coach mode. On a local model only, never on a messaging channel, and never medical advice
 - **Children's routines**: routines with reminders and a journal of episodes, kept for a limited period, on a local model only, never on a messaging channel
 - **Activatable modules**, off until a household or a member turns them on: **watch and digests** (feeds turned into daily and weekly digests), **files** on a self-hosted file server, **publishing** drafts on a self-hosted blog, **professional activity** (activity notes, monthly report, job applications). A module that is off exposes no tool and opens no file
 
@@ -132,10 +133,10 @@ The order follows the [product requirements](doc/prd.md), section 6. The split a
 | V0.1 | The Core: Debian package, members and keys, recovery, device pairing, partitions and taint, module platform, action pipeline, audit log, plumbing for plugins, AI processes and channels proven by test doubles | In progress: spikes run in containers and a Debian 13 VM (runs on the reference host and real devices pending); workspace, merge gates, shared types and wire protocol done; encrypted storage and the module platform done; keys and cryptography next |
 | Next | Home automation module, at parity with an existing home automation setup | Planned |
 | Next | Meals and groceries, first model connectors, read-only conversation, scheduled tasks with opt-in delegation | Planned |
-| Next | Store connector (a prepared cart you validate on the store's site) | Planned |
+| Next | Health follow-up by manual entry, then the store connector (a prepared cart you validate on the store's site) | Planned |
 | Next | Full assistant conversation, memory, quarantined reader, researcher, playbooks, tool policy, activatable modules | Planned |
 | Next | Messaging channels | Planned |
-| Next | Personal journal, quick check-ins, real-time voice | Planned |
+| Next | Personal journal with diet follow-up, sport and coach mode, quick check-ins, real-time voice | Planned |
 | Next | Mail without sending to third parties, watch and digests, files, publishing drafts, professional activity, children's routines | Planned |
 | Next | Android app with tier 2 (sending mail, publishing, final forgetting) | Planned |
 | Next | Calendar and tasks | Planned |

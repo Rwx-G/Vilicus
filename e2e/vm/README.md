@@ -31,7 +31,7 @@ a GitHub-hosted runner; a change here changes what CI boots.
 
 ## How it is built
 
-- `Dockerfile`: QEMU, `qemu-utils`, `cloud-image-utils` and the OpenSSH client on
+- `Dockerfile`: QEMU, OVMF, `swtpm`, `qemu-utils`, `cloud-image-utils` and the OpenSSH client on
   `debian:trixie-slim`, pinned by digest.
 - `IMAGE.lock`: the Debian cloud image (genericcloud, amd64, a dated build), its URL and its
   SHA512. `entrypoint.sh` checks that the published `SHA512SUMS` still lists that checksum for
@@ -74,6 +74,7 @@ bash e2e/vm/vm.sh down                   # remove the VM container and its overl
 - `down` keeps the verified base image (`vilicus-vm-images`) for the next run and saves the guest
   console to `e2e/vm/state/console.log`.
 - `VM_SSH_PORT` changes the host port if 2222 is taken.
+- The guest boots with UEFI firmware, Secure Boot off, and a software TPM; `VM_TPM=0` gives it neither.
 - `VM_CPUS`, `VM_MEMORY_MIB` and `VM_DISK_SIZE` resize the guest (defaults in `entrypoint.sh`),
   and `VM_IMAGES_DIR` keeps the verified base image in a host directory instead of the
   `vilicus-vm-images` volume, which is how CI caches it. The SHA512 check runs on every boot

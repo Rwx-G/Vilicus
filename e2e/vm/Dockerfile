@@ -12,7 +12,8 @@ LABEL org.opencontainers.image.title="vilicus-vm-host" \
       org.opencontainers.image.licenses="Apache-2.0"
 RUN apt-get update \
  && apt-get install --yes --no-install-recommends \
-      ca-certificates cloud-image-utils curl openssh-client qemu-system-x86 qemu-utils \
+      ca-certificates cloud-image-utils curl openssh-client ovmf qemu-system-x86 qemu-utils \
+      swtpm \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /vm

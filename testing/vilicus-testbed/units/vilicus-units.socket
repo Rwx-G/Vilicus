@@ -1,0 +1,22 @@
+# The socket the Core asks the units helper on (D166; Story 5.3). A gate fixture: Story 5.4 ships the
+# final file, with the Core's own user.
+[Unit]
+Description=Vilicus units helper socket
+
+[Socket]
+ListenStream=/run/vilicus/units/units.sock
+# systemd makes the directory, for root; the Core checks that nobody else may write in it.
+DirectoryMode=0755
+SocketUser=vilicus-gate-core
+SocketMode=0600
+RemoveOnStop=yes
+# One process for each question, few at once. Above the poll limit systemd waits before it accepts
+# more; the trigger limit, which would stop the socket for good, stays out of a caller's reach. The
+# short queue bounds what a flood leaves to work through.
+Accept=yes
+Backlog=16
+MaxConnections=8
+PollLimitIntervalSec=2s
+PollLimitBurst=20
+TriggerLimitIntervalSec=2s
+TriggerLimitBurst=200

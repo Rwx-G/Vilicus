@@ -1,0 +1,8 @@
+# The Core of the gate on the Core's sockets (Story 5.3).
+[Service]
+Type=notify
+User=vilicus-gate-core
+RuntimeDirectory=vilicus/core
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/vilicus-gate/vilicus-testbed core --peers vilicus-plugin@ref.service vilicus-plugin@reuse.service vilicus-plugin@fork.service

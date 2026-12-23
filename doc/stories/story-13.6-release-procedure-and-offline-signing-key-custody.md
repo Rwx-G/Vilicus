@@ -43,6 +43,13 @@ So that every release is built, signed and published the same way and the signin
 **When** the key is lost or suspected compromised
 **Then** the procedure names the revocation certificate, where it is kept, and how the next release announces the new key
 
+**AC6 (D29, D170; blocks any distribution of the `.deb`)**
+**Given** the `.deb`, before it is given to anybody outside the project in any form
+**When** the packaging check reads it
+**Then** it carries the copyright and licence notices of every third-party crate and library its executables link, derived from the vendored sources, and the check fails when one is missing
+**And** `lintian` reports no error: the executables are stripped, a Debian changelog is there, and the maintainer has an address
+**And** the check for testbed executables, which compares digests, still recognises one that was stripped, and two builds still give the same bytes
+
 **Decision tasks:**
 - [ ] Decide the release location. Recommended: the project's GitHub releases page, as FR-112 states, with the detached signature as the trust anchor rather than the hosting. Gives up: independence from one hosting provider.
 - [ ] Decide the custody procedure. Recommended: primary key generated on an offline machine, stored on two encrypted removable media kept in separate places, a revocation certificate stored with them, signing done offline over the copied artefact hashes, every use logged in the procedure. Gives up: signing speed.
@@ -55,4 +62,4 @@ So that every release is built, signed and published the same way and the signin
 - `doc/prd.md` FR-60, FR-112, section 7 (supply chain)
 - `doc/architecture-spine.md` AD-34, Stack (cargo-cyclonedx)
 - `doc/architecture.md` section 16
-- `doc/decisions.md` D28
+- `doc/decisions.md` D28, D29, D170

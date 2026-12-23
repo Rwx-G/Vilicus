@@ -23,13 +23,16 @@ if sys.version_info < (3, 11):
     sys.exit(f"ci/build_package.py needs Python 3.11 or later (tomllib); this is {sys.version.split()[0]}")
 
 import argparse
+import io
 import os
+import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import check_packaging as cp
 import check_workspace as cw
@@ -171,6 +174,56 @@ def build(executables: Path, out: Path) -> Path:
             check=True,
         )
     return package
+
+
+def check_built(package: Path, executables: Path) -> list[str]:
+    """Where the package is not what the list gives: each path, its mode and its bytes, the scripts dpkg runs as root
+    and the other files it reads included. The libraries in `Depends` are for dpkg-shlibdeps to say."""
+    libraries = "<libraries>"
+
+    def parts(option: str) -> dict[str, tuple[int, bytes | None]]:
+        written = subprocess.run(["dpkg-deb", option, str(package)], check=True, stdout=subprocess.PIPE).stdout
+        with tarfile.open(fileobj=io.BytesIO(written)) as tree:
+            return {
+                str(PurePosixPath(member.name)): (member.mode, tree.extractfile(member).read() if member.isfile() else None)
+                for member in tree.getmembers()
+            }
+
+    def staged(top: Path, paths: list[Path]) -> dict[str, tuple[int, bytes | None]]:
+        return {
+            path.relative_to(top).as_posix(): (path.stat().st_mode & 0o7777, path.read_bytes() if path.is_file() else None)
+            for path in paths
+        }
+
+    violations = []
+
+    def compare(what: str, found: dict, listed: dict) -> None:
+        for path in sorted({*found, *listed}):
+            if path not in listed:
+                violations.append(f"packaging: {what}{path} is not in the list of the package")
+            elif path not in found:
+                violations.append(f"packaging: {what}{path} of the list is not in the package")
+            elif found[path] != listed[path]:
+                violations.append(f"packaging: {what}{path} is not as in the list: another mode or content")
+
+    entries = contents(executables, load(cp.ARTEFACTS_FILE))
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "root"
+        root.mkdir()
+        stage(entries, root)
+        files = staged(root, [root, *root.rglob("*")])
+        stage_control(entries, root, libraries)
+        control = root / "DEBIAN"
+        scripts = staged(control, [control, *control.rglob("*")])
+    compare("", parts("--fsys-tarfile"), files)
+    read = parts("--ctrl-tarfile")
+    mode, fields = scripts.pop("control")
+    wanted = re.escape(fields.decode()).replace(re.escape(libraries), r"[^\n]+")
+    given = read.pop("control", (None, b""))
+    if given[0] != mode or not re.fullmatch(wanted, given[1].decode()):
+        violations.append("packaging: the control file is not that of the list")
+    compare("the control file ", read, scripts)
+    return violations
 
 
 def main(argv: list[str] | None = None) -> int:

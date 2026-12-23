@@ -22,8 +22,14 @@ It installs chrony, which takes the place of `systemd-timesyncd`, makes the user
 household to make its instance: the instance key, the audit key and `core.db`. Then it starts Vilicus. Read what it
 says of the clock and of the users of the host.
 
-Without a terminal, or when the question is not answered, Vilicus is installed and runs without an instance: it can
-hold no household. Make one, as root at a terminal:
+Where the system sees no TPM, or one it cannot use, the command first asks whether to go on without it ("The two
+keys" below).
+
+Without a terminal, or when a question is not answered, Vilicus is installed and runs without an instance: it can
+hold no household. The command takes its answers from a terminal alone, never from a file, a pipe or debconf:
+without one it makes nothing and fails, and with one it waits for as long as it takes. So a tool that installs
+packages at a terminal of its own must set `DEBIAN_FRONTEND=noninteractive`: the package then asks nothing. Make the
+instance afterwards, as root at a terminal:
 
 ```
 systemctl stop vilicus.target
@@ -34,10 +40,12 @@ systemctl start vilicus.target
 The command replaces nothing: beside an instance key or a `core.db` it changes nothing, names what it found and
 says what to do. One that was interrupted is run again: it ends what the first began, or begins again. Beside the
 key and the `wrappers.db` of a household that lost its `core.db`, it makes `core.db` alone, once you confirmed it;
-put a backup of `core.db` back instead if you have one.
+put a backup of `core.db` back instead if you have one. It makes nothing beside a key that does not open.
 
 There is no repository and no automatic upgrade: `apt install` of a newer file upgrades, and keeps the data, the
-keys and your changes to the settings. Vilicus is stopped meanwhile, so every member unlocks again.
+keys and your changes to the settings. Vilicus is stopped meanwhile, so every member unlocks again. As with any
+package of Debian, an upgrade does not start again what you disabled: after `systemctl disable vilicus.target`,
+Vilicus stays stopped until you start it.
 
 ## The two keys
 
@@ -45,26 +53,42 @@ keys and your changes to the settings. Vilicus is stopped meanwhile, so every me
 Each is sealed by `systemd-creds`, and systemd gives each to its own unit alone.
 
 - **With a TPM** they open on this host only, while Secure Boot is in the state it was in when they were made
-  (PCR 7). An upgrade of the kernel does not matter. The disk alone opens neither.
+  (PCR 7). An upgrade of the kernel does not matter. The disk alone opens neither. The whole machine does: any
+  system that starts on it in the same state of Secure Boot can open them, a live image signed under the same
+  authorities included, and with Secure Boot off most likely any system.
 - **Without one** they open with `/var/lib/systemd/credential.secret`, on the same disk: file permissions alone
-  protect them, and whoever takes the disk has both. The command says so.
-- **With a TPM that does not work** the command asks before it does without it.
+  protect them, and whoever takes the disk has both. The command says so, and asks. Many machines have a TPM that
+  is switched off in the firmware, and to the system that looks as if there were none: switch it on first. No later
+  command seals the keys to a TPM.
 
-## When the instance key does not open
+**With a TPM, hold back updates of the lists of Secure Boot** (`db`, the authorities, and `dbx`, the revocations),
+which `fwupd` or a new firmware can bring. PCR 7 measures these lists, so after such an update the keys no longer
+open, and it often cannot be undone: `dbx` is made to grow only. A later version seals the keys again before one.
+Until then, and without a backup, such an update can cost `core.db` for good. `fwupdmgr get-updates` lists what would
+come; update the firmware and these lists by hand, never automatically.
 
-The Core then does not start, since systemd gives it no key, and systemd tries again after 1 to 30 seconds.
-`journalctl -u vilicus-core` has the reason, and `vilicus instance create` tells it too. Delete nothing before you
-know it.
+## When a key does not open
 
-- *Secure Boot was turned on or off, its keys changed, or the firmware was reset:* undo it. The key opens again.
+The Core, or the audit writer, then does not start, since systemd gives it no key, and systemd tries again after 1
+to 30 seconds. `journalctl -u vilicus-core -u vilicus-audit` has the reason, and `vilicus instance create` tells it
+too. Delete nothing, and move nothing away, before you know it.
+
+- *Secure Boot was turned on or off:* turn it back. The keys open again.
+- *The keys or the lists of Secure Boot changed, or the firmware was reset or updated:* put the former state back if
+  the firmware can. An update of `db` or `dbx` may be impossible to undo: the keys are then lost here.
 - *The TPM is off:* enable it in the firmware.
-- *The disk is in another host, or the TPM or the mainboard was replaced:* the key is lost here. Take it from a
+- *The disk is in another host, or the TPM or the mainboard was replaced:* the keys are lost here. Take them from a
   backup.
 - *`/var/lib/systemd/credential.secret` is lost, on a host without a TPM:* the same.
 
 This version makes no backup of its own, and a copy of a key that is sealed to a TPM opens on no other host.
-Without the key and without a backup, nobody can open `core.db`. What the members wrote does not depend on this key:
-their own secrets open it.
+
+- **The instance key is lost**, without a backup: nobody can open `core.db`. What the members wrote does not depend
+  on this key, and still opens with their own secrets, but **this version has no command that brings the household
+  back** without its instance key. Keep every file: a later version is to have one.
+- **The audit key alone is lost**: the audit log opens no more. The Core still starts, and nothing makes a new audit
+  key for an instance that is there. On a host that is to have a new instance, move the old audit key away, and
+  keep it: the command makes nothing beside one that does not open.
 
 ## Removing
 

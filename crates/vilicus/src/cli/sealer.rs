@@ -38,7 +38,7 @@ impl Protection {
 /// What this host has to seal with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tpm {
-    /// None.
+    /// None that this system sees. One that is switched off in the firmware looks the same.
     Absent,
     /// One that the firmware, the kernel and systemd use.
     Usable,

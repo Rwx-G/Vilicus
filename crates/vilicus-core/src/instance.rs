@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use vilicus_crypto::{AuditKey, CryptoError, InstanceKey, NewCredentialKey};
 pub use vilicus_crypto::{KeyMemoryError, start_command_key_memory};
-use vilicus_storage::{CORE_FILE_NAME, WRAPPERS_FILE_NAME};
+use vilicus_storage::{CORE_FILE_NAME, WRAPPERS_FILE_NAME, rename_to_new_name};
 pub use vilicus_types::TimeZoneName;
 
 use crate::clock::HostClocks;
@@ -50,6 +50,9 @@ pub const AUDIT_KEY: &str = "vilicus.audit-key";
 
 /// What the name of a file ends with until it is in place.
 pub const STAGED: &str = ".new";
+
+/// More than a `core.db` just made has.
+const MAX_NEW_CORE_DB_LEN: u64 = 16 << 20;
 
 /// What seals a credential for this host and opens it again.
 pub trait Sealer {
@@ -219,8 +222,14 @@ impl Creation {
         &self.found
     }
 
+    /// The files systemd may take the credential `name` from.
+    pub fn credentials(&self, name: &str) -> Result<Vec<PathBuf>, InstanceError> {
+        credentials(&self.places, name)
+    }
+
     /// Makes what is missing: a new instance, the `core.db` of a household that lost it, or the end of
-    /// what an earlier run began, for which `time_zone` was given then.
+    /// what an earlier run began, for which `time_zone` was given then. An audit key that is there and does
+    /// not open is an error before anything is made: no audit writer would ever start with it.
     ///
     /// The process has its key memory ([`start_command_key_memory`]).
     pub fn create(
@@ -228,8 +237,27 @@ impl Creation {
         time_zone: &TimeZoneName,
         sealer: &dyn Sealer,
     ) -> Result<(), InstanceError> {
-        let made = match &self.found {
+        let made = self.make(time_zone, sealer);
+        self.remove_scratch();
+        made
+    }
+
+    /// Ends what an earlier run began, as [`create`](Self::create) does.
+    pub fn finish(self, sealer: &dyn Sealer) -> Result<(), InstanceError> {
+        let ended = self.end(sealer);
+        self.remove_scratch();
+        ended
+    }
+
+    fn remove_scratch(&self) {
+        // It is in memory: what stays goes with the next boot, or the next run.
+        let _ = fs::remove_dir_all(&self.places.scratch);
+    }
+
+    fn make(&self, time_zone: &TimeZoneName, sealer: &dyn Sealer) -> Result<(), InstanceError> {
+        match &self.found {
             Found::Nothing => {
+                self.open_audit_keys(sealer)?;
                 self.drop_staged()?;
                 let staged = self.stage_instance(time_zone, sealer);
                 if staged.is_err() {
@@ -239,27 +267,29 @@ impl Creation {
                 staged.and_then(|()| self.publish())
             }
             Found::LostCoreDb(key) => {
+                self.open_audit_keys(sealer)?;
                 remove(&self.staged_core_db())?;
                 self.open_instance_key(key, sealer).and_then(|instance| {
                     self.stage_core_db(instance, time_zone, BesideNewCoreDb::ExistingWrappers)?;
                     put_in_place(&self.staged_core_db())
                 })
             }
-            Found::Unfinished => self.finish(sealer),
+            Found::Unfinished => self.end(sealer),
             Found::Files(files) => Err(InstanceError::Found(files.clone())),
-        };
-        let _ = fs::remove_dir_all(&self.places.scratch);
-        made
+        }
     }
 
-    /// Ends what an earlier run began.
-    pub fn finish(&self, sealer: &dyn Sealer) -> Result<(), InstanceError> {
+    fn end(&self, sealer: &dyn Sealer) -> Result<(), InstanceError> {
+        self.open_audit_keys(sealer)?;
+        let audit = staged(&self.new_credential(AUDIT_KEY));
+        if exists(&audit)? {
+            opened_audit_key(sealer, &audit)?;
+        }
         let instance = opened_instance_key(sealer, &staged(&self.new_credential(INSTANCE_KEY)))?;
         // Opened as a copy: root opens no file of SQLite in a directory of the Core's user.
         let core_db = self.places.data.join(CORE_FILE_NAME);
-        let copy = self.scratch()?.join(CORE_FILE_NAME);
-        let content = fs::read(&core_db).map_err(at(&core_db))?;
-        fs::write(&copy, content).map_err(at(&copy))?;
+        let content = read_new_core_db(&core_db).map_err(at(&core_db))?;
+        write_new(&self.scratch()?.join(CORE_FILE_NAME), &content, None)?;
         opens_under(instance, &self.places.scratch).map_err(InstanceError::OtherKey)?;
         self.publish_keys()
     }
@@ -292,11 +322,11 @@ impl Creation {
                 .mode(0o700)
                 .create(store)
                 .map_err(at(store))?;
+            store.parent().map_or(Ok(()), sync_directory)?;
         }
         // An audit key that is there may be the one of an audit log.
-        if credentials(&self.places, AUDIT_KEY)?.is_empty() {
-            let sealed = self.stage_key(AUDIT_KEY, sealer)?;
-            open_key(sealer, AUDIT_KEY, &sealed, AuditKey::from_opened_credential)?;
+        if self.credentials(AUDIT_KEY)?.is_empty() {
+            opened_audit_key(sealer, &self.stage_key(AUDIT_KEY, sealer)?)?;
         }
         let sealed = self.stage_key(INSTANCE_KEY, sealer)?;
         let instance = opened_instance_key(sealer, &sealed)?;
@@ -329,16 +359,30 @@ impl Creation {
         credential: &Path,
         sealer: &dyn Sealer,
     ) -> Result<InstanceKey, InstanceError> {
-        if self
-            .places
-            .clear
-            .iter()
-            .any(|store| credential.starts_with(store))
-        {
+        if self.is_in_clear(credential) {
             return InstanceKey::from_credential(credential, INSTANCE_KEY_VERSION)
                 .map_err(|error| InstanceError::NotOpened(INSTANCE_KEY, io::Error::other(error)));
         }
         opened_instance_key(sealer, credential)
+    }
+
+    fn is_in_clear(&self, credential: &Path) -> bool {
+        let mut stores = self.places.clear.iter();
+        stores.any(|store| credential.starts_with(store))
+    }
+
+    /// Opens each audit key that is in place, sealed or in clear.
+    fn open_audit_keys(&self, sealer: &dyn Sealer) -> Result<(), InstanceError> {
+        for credential in self.credentials(AUDIT_KEY)? {
+            if self.is_in_clear(&credential) {
+                AuditKey::from_credential(&credential).map_err(|error| {
+                    InstanceError::NotOpened(AUDIT_KEY, io::Error::other(error))
+                })?;
+            } else {
+                opened_audit_key(sealer, &credential)?;
+            }
+        }
+        Ok(())
     }
 
     /// The scratch directory, empty.
@@ -470,25 +514,53 @@ fn write_new(path: &Path, content: &[u8], owner: Option<(u32, u32)>) -> Result<(
         if let Some((user, group)) = owner {
             std::os::unix::fs::fchown(&file, Some(user), Some(group))?;
         }
-        file.sync_all()
+        make_durable(&file)
     };
     write().map_err(at(path))
 }
 
+/// What `path`, a `core.db` an earlier run put in the directory of the Core's user, holds: that user may
+/// have put something else there meanwhile, so a link is not followed, a pipe not waited for, and nothing
+/// too long read.
+fn read_new_core_db(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let mut content = Vec::new();
+    if file.metadata()?.is_file() {
+        file.take(MAX_NEW_CORE_DB_LEN + 1)
+            .read_to_end(&mut content)?;
+        if content.len() as u64 <= MAX_NEW_CORE_DB_LEN {
+            return Ok(content);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "it is no core.db of an earlier run",
+    ))
+}
+
+fn make_durable(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    tests::note_durable(file);
+    file.sync_all()
+}
+
 fn sync_directory(path: &Path) -> Result<(), InstanceError> {
     File::open(path)
-        .and_then(|directory| directory.sync_all())
+        .and_then(|directory| make_durable(&directory))
         .map_err(at(path))
 }
 
-/// Gives the staged file its name, which nothing has, and makes that durable.
+/// Gives the staged file its name, and makes that durable. What has the name already stays: the Core's user
+/// owns the data directory, and the lock keeps no other process of it from writing there.
 fn put_in_place(staged: &Path) -> Result<(), InstanceError> {
     let path = staged.with_extension("");
-    // Nobody else writes here meanwhile: the lock is held, and only root could.
-    if exists(&path)? {
-        return Err(InstanceError::Found(vec![path]));
-    }
-    fs::rename(staged, &path).map_err(at(staged))?;
+    rename_to_new_name(staged, &path).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => InstanceError::Found(vec![path.clone()]),
+        _ => at(staged)(error),
+    })?;
     path.parent().map_or(Ok(()), sync_directory)
 }
 
@@ -507,6 +579,10 @@ fn open_key<K>(
         })
         .and_then(|()| key.ok_or(io::ErrorKind::InvalidData.into()))
         .map_err(|error| InstanceError::NotOpened(name, error))
+}
+
+fn opened_audit_key(sealer: &dyn Sealer, sealed: &Path) -> Result<AuditKey, InstanceError> {
+    open_key(sealer, AUDIT_KEY, sealed, AuditKey::from_opened_credential)
 }
 
 fn opened_instance_key(sealer: &dyn Sealer, sealed: &Path) -> Result<InstanceKey, InstanceError> {

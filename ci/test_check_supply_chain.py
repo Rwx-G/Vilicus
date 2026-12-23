@@ -914,6 +914,13 @@ class WorkflowAgreementTest(unittest.TestCase):
                 with self.subTest(step=step.splitlines()[0]):
                     self.assertRegex(step, r"(?m)^\s+timeout-minutes: \d+$")
 
+    def test_vm_job_outlasts_its_steps(self) -> None:
+        """Or the job is cut before the step that is late says so."""
+        job = self.jobs[VM_JOB[0]]
+        steps = [int(limit) for limit in re.findall(r"(?m)^        timeout-minutes: (\d+)$", job)]
+        self.assertGreater(len(steps), 1)
+        self.assertGreater(int(re.search(r"(?m)^    timeout-minutes: (\d+)$", job).group(1)), sum(steps))
+
     def test_vm_job_caches_the_image_by_its_lock(self) -> None:
         job = self.jobs[VM_JOB[0]]
         self.assertIn("key: debian-cloud-image-${{ hashFiles('e2e/vm/IMAGE.lock') }}", job)

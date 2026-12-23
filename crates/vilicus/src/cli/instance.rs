@@ -1,10 +1,11 @@
 //! `vilicus instance create` (PRD FR-1, D170; Story 5.7): makes the keys of a new instance and its `core.db`,
 //! without the Core, which must not run.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use vilicus_core::instance::{
-    CREATE_COMMAND, Creation, Found, INSTANCE_KEY, Places, TimeZoneName, start_command_key_memory,
+    AUDIT_KEY, CREATE_COMMAND, Creation, Found, INSTANCE_KEY, Places, TimeZoneName,
+    start_command_key_memory,
 };
 
 use super::HostCommand;
@@ -27,24 +28,26 @@ const ATTEMPTS: usize = 3;
 fn create(host: &mut dyn Host) -> Result<(), Failure> {
     let creation = Creation::begin(Places::installed())?;
     let creds = SystemdCreds::installed(Protection::HostFile);
+    // Tried before anything is asked: nothing is made beside a key that does not open.
+    let keys = KeysInPlace::of(&creation, &|name, key| creds.opens(name, key))?;
+    let refused = |files: &[PathBuf]| Failure::NoInstance(refusal(files, &keys));
     let (time_zone, protection) = match creation.found() {
-        Found::Files(files) => {
-            let sealed = files.iter().find(|file| is_sealed_instance_key(file));
-            let is_closed = sealed.is_some_and(|key| !creds.opens(INSTANCE_KEY, key));
-            let names = files.iter().map(|file| file.display().to_string());
-            return Err(Failure::NoInstance(refusal(
-                &names.collect::<Vec<_>>(),
-                is_closed,
-            )));
+        Found::Files(files) => return Err(refused(files)),
+        Found::LostCoreDb(key) if !keys.closed.is_empty() => {
+            return Err(refused(std::slice::from_ref(key)));
         }
+        _ if !keys.closed.is_empty() => return Err(refused(&[])),
         Found::Unfinished => {
             start_command_key_memory()?;
             creation.finish(&creds)?;
             return host.say(ENDED);
         }
         Found::LostCoreDb(key) => {
-            host.confirm(&lost(key))?;
-            (time_zone(host, Path::new(ZONES))?, Protection::HostFile)
+            host.confirm(&lost(key, &keys))?;
+            let time_zone = time_zone(host, Path::new(ZONES))?;
+            start_command_key_memory()?;
+            creation.create(&time_zone, &creds)?;
+            return host.say(MADE_CORE_DB);
         }
         Found::Nothing => {
             let protection = protection(host, creds.tpm(), &mut || {
@@ -58,12 +61,41 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
     host.say(MADE)
 }
 
-fn is_sealed_instance_key(file: &Path) -> bool {
-    file.ends_with(Path::new("credstore.encrypted").join(INSTANCE_KEY))
+/// The keys this host has in place.
+#[derive(Default)]
+struct KeysInPlace {
+    /// Those that do not open.
+    closed: Vec<PathBuf>,
+    has_audit_key: bool,
+}
+
+impl KeysInPlace {
+    fn of(creation: &Creation, opens: &dyn Fn(&str, &Path) -> bool) -> Result<Self, Failure> {
+        let mut closed = Vec::new();
+        for name in [INSTANCE_KEY, AUDIT_KEY] {
+            let sealed = creation.credentials(name)?.into_iter();
+            closed.extend(sealed.filter(|key| is_sealed(key) && !opens(name, key)));
+        }
+        Ok(Self {
+            closed,
+            has_audit_key: !creation.credentials(AUDIT_KEY)?.is_empty(),
+        })
+    }
+}
+
+/// Whether systemd opens this credential, which it otherwise takes as it is.
+fn is_sealed(credential: &Path) -> bool {
+    credential
+        .parent()
+        .is_some_and(|store| store.ends_with("credstore.encrypted"))
 }
 
 const MADE: &str = "\
 The instance is made. The Core opens it at its next start: systemctl start vilicus.target
+";
+
+const MADE_CORE_DB: &str = "\
+core.db is made. The Core opens it at its next start: systemctl start vilicus.target
 ";
 
 const ENDED: &str = "\
@@ -71,66 +103,128 @@ An earlier run was interrupted before it ended. What it made is whole, and is no
 zone given then. The Core opens it at its next start: systemctl start vilicus.target
 ";
 
-/// Why nothing is made beside `files`, and what to do.
-fn refusal(files: &[String], is_closed: bool) -> String {
-    let has = |end: &str| files.iter().any(|file| file.ends_with(end));
-    let (key, core_db) = (has(INSTANCE_KEY), has("core.db") || has("core.db-wal"));
-    let advice = if is_closed {
-        "The instance key does not open on this host, for the reason above. A TPM opens it only while the host \
-         boots as it did when the key was sealed: undo a change of the firmware or of Secure Boot."
-    } else if key && core_db {
-        "This host has its instance: start it with systemctl start vilicus.target."
-    } else if key {
-        "There is an instance key, but no household to make a core.db for. If this host never had one, move \
-         the key away and run this again."
+/// Why nothing is made beside `files`, those of an instance, and `keys`, and what to do.
+fn refusal(files: &[PathBuf], keys: &KeysInPlace) -> String {
+    let named = |name: &str| files.iter().filter(|file| file.ends_with(name)).count();
+    let instance_keys = named(INSTANCE_KEY);
+    let (core_db, wrappers) = (named("core.db") > 0, named("wrappers.db") > 0);
+    let mut there = files.to_vec();
+    there.extend(
+        keys.closed
+            .iter()
+            .filter(|key| !files.contains(key))
+            .cloned(),
+    );
+    let mut advice = Vec::new();
+    if !keys.closed.is_empty() {
+        advice.push(format!(
+            "systemd does not open {} on this host, for the reason above. {CLOSED}",
+            listed(&keys.closed)
+        ));
+        if files.is_empty() {
+            advice.push(
+                "If this host is to have a new instance, move that key away, and delete nothing: an audit log \
+                 written under it opens with no other."
+                    .to_owned(),
+            );
+        }
+    } else if instance_keys > 1 {
+        advice.push(
+            "systemd gives the Core one of these instance keys. Find out which one is the household's, move the \
+             others away, and delete none."
+                .to_owned(),
+        );
+    } else if instance_keys == 0 {
+        advice.push(
+            "The instance key is missing. Put it back from a backup if you have one: a new key does not open the \
+             core.db of before. What the members wrote still opens with their own secrets, but this version has no \
+             command that brings the household back without its instance key: keep every file."
+                .to_owned(),
+        );
+    } else if core_db {
+        advice.push(
+            "This host has its instance: start it with systemctl start vilicus.target.".to_owned(),
+        );
+    } else if files.len() == 1 {
+        advice.push(
+            "There is an instance key, but no household to make a core.db for. If this host never had one, move \
+             the key away, delete nothing, and run this again."
+                .to_owned(),
+        );
     } else {
-        "The instance key is missing. Put it back from a backup: a new key would open nothing of what is there."
-    };
+        // A log without its database.
+        let missing = if wrappers { "core.db" } else { "wrappers.db" };
+        advice.push(format!(
+            "There was a household here, and its {missing} is missing. Put it back from a backup, and keep every \
+             file: the log of a database may hold what it had not taken yet."
+        ));
+    }
+    if !keys.has_audit_key {
+        advice.push(NO_AUDIT_KEY.to_owned());
+    }
     format!(
-        "this host has {}. Nothing was changed. {advice}",
-        files.join(", ")
+        "this host has {}. Nothing was changed. {}",
+        listed(&there),
+        advice.join(" ")
     )
 }
 
-fn lost(key: &Path) -> String {
+fn listed(files: &[PathBuf]) -> String {
+    let names = files.iter().map(|file| file.display().to_string());
+    names.collect::<Vec<_>>().join(", ")
+}
+
+pub(super) const CLOSED: &str = "\
+A TPM opens a key only while Secure Boot is as it was when the key was made: undo what changed if you can. An \
+update of the lists of Secure Boot (db, dbx) may be impossible to undo. See \"When a key does not open\" in \
+/usr/share/doc/vilicus/README.md.";
+
+const NO_AUDIT_KEY: &str = "\
+The audit key of this host, vilicus.audit-key, is missing: put it back from a backup if you have one. This \
+version has no command that makes that key alone, and there is no audit log without it.";
+
+fn lost(key: &Path, keys: &KeysInPlace) -> String {
+    let audit = if keys.has_audit_key {
+        String::new()
+    } else {
+        format!("{NO_AUDIT_KEY}\n")
+    };
     format!(
         "\
 This host has an instance key, {}, and the wrappers.db of a household, but no core.db.
-A new core.db knows no pending delay, no veto, no suspension and no alert of before, and every adult is told
+{audit}A new core.db knows no pending delay, no veto, no suspension and no alert of before, and every adult is told
 once a member has unlocked. If you have a backup of core.db, stop here and put that back instead.
 Make a new core.db, for a household that lost its own?",
         key.display()
     )
 }
 
-/// What is to protect the keys of this host: its TPM, or a file where there is none. A TPM that cannot be
-/// used is not passed over in silence: the operator says so.
+/// What is to protect the keys of this host: its TPM, or a file where none can be used, which the operator
+/// says: no command seals a key again later.
 fn protection(
     host: &mut dyn Host,
     tpm: Tpm,
     tpm_works: &mut dyn FnMut() -> bool,
 ) -> Result<Protection, Failure> {
-    match tpm {
-        Tpm::Absent => {
-            host.say(
-                "This host has no TPM. Its keys are protected by the permissions of files alone: whoever \
-                 reads its disk has them.\n",
-            )?;
-            return Ok(Protection::HostFile);
-        }
+    let why = match tpm {
         Tpm::Usable if tpm_works() => {
             host.say("The keys are sealed to the TPM of this host, and open while Secure Boot stays as it is.\n")?;
             return Ok(Protection::Tpm);
         }
-        Tpm::Usable | Tpm::Unusable => {}
-    }
-    host.confirm(
+        Tpm::Usable | Tpm::Unusable => {
+            "This host has a TPM that cannot be used: `systemd-analyze has-tpm2` tells what is missing."
+        }
+        Tpm::Absent => {
+            "This system sees no TPM. The machine may still have one, switched off in its firmware."
+        }
+    };
+    host.confirm(&format!(
         "\
-This host has a TPM that cannot be used: `systemd-analyze has-tpm2` tells what is missing. Without it the keys
-are protected by the permissions of files alone: whoever reads the disk of this host has them. To use the
-TPM, answer no, enable it in the firmware, and run this again.
-Go on without the TPM?",
-    )?;
+{why}
+Without a TPM the keys are protected by the permissions of files alone: whoever reads the disk of this host has
+them. No later command seals them to a TPM. To use one, answer no, enable it in the firmware, and run this again.
+Go on without the TPM?"
+    ))?;
     Ok(Protection::HostFile)
 }
 
@@ -211,24 +305,28 @@ mod tests {
     }
 
     #[test]
-    fn a_tpm_protects_the_keys_and_a_file_does_where_there_is_none() {
+    fn a_tpm_that_works_protects_the_keys() {
         let mut operator = Operator::default();
         let chosen = protection(&mut operator, Tpm::Usable, &mut || true).expect("chosen");
         assert_eq!(chosen, Protection::Tpm);
-        let mut operator = Operator::default();
-        let chosen = protection(&mut operator, Tpm::Absent, &mut || panic!("there is none"));
-        assert_eq!(chosen.expect("chosen"), Protection::HostFile);
-        assert!(operator.shown.contains("whoever reads its disk has them"));
+        assert!(operator.shown.contains("sealed to the TPM"));
     }
 
-    /// A key less protected than the host allows is the operator's choice, never a silent one.
+    /// A key less protected than the machine may allow is the operator's choice, never a silent one: a TPM that
+    /// is switched off looks as one that is not there.
     #[test]
-    fn a_tpm_that_cannot_be_used_is_passed_over_on_a_yes_alone() {
-        for (tpm, works) in [(Tpm::Unusable, true), (Tpm::Usable, false)] {
+    fn a_file_protects_the_keys_on_a_yes_alone() {
+        for (tpm, works, why) in [
+            (Tpm::Unusable, true, "has a TPM that cannot be used"),
+            (Tpm::Usable, false, "has a TPM that cannot be used"),
+            (Tpm::Absent, true, "sees no TPM"),
+        ] {
             let mut operator = Operator::new(&["yes"]);
             let chosen = protection(&mut operator, tpm, &mut || works).expect("chosen");
             assert_eq!(chosen, Protection::HostFile);
-            assert!(operator.shown.contains("has a TPM that cannot be used"));
+            for said in [why, "in the firmware", "whoever reads the disk"] {
+                assert!(operator.shown.contains(said), "{}", operator.shown);
+            }
             let refused = protection(&mut Operator::new(&["no"]), tpm, &mut || works);
             assert!(matches!(refused, Err(Failure::Declined)));
         }
@@ -255,55 +353,102 @@ mod tests {
         std::fs::remove_dir_all(zones).expect("removed");
     }
 
+    const KEY: &str = "/etc/credstore.encrypted/vilicus.instance-key";
+    const AUDIT: &str = "/etc/credstore.encrypted/vilicus.audit-key";
+
+    fn paths(files: &[&str]) -> Vec<PathBuf> {
+        files.iter().map(PathBuf::from).collect()
+    }
+
     /// What is found is named, and each case says what to do.
     #[test]
     fn what_is_found_is_named_with_what_to_do() {
-        let sealed = "/etc/credstore.encrypted/vilicus.instance-key";
-        let (core_db, wrappers) = ("/var/lib/vilicus/core.db", "/var/lib/vilicus/wrappers.db");
-        let cases: [(&[&str], bool, &str); 6] = [
-            (&[sealed, core_db], false, "has its instance"),
-            (&[sealed, core_db], true, "does not open on this host"),
-            (&[sealed], false, "move the key away"),
-            (&[core_db], false, "from a backup"),
-            (&[wrappers], false, "from a backup"),
-            (
-                &["/var/lib/vilicus/core.db-wal", wrappers],
-                false,
-                "from a backup",
-            ),
+        const CLEAR: &str = "/etc/credstore/vilicus.instance-key";
+        const CORE_DB: &str = "/var/lib/vilicus/core.db";
+        const CORE_LOG: &str = "/var/lib/vilicus/core.db-wal";
+        const WRAPPERS: &str = "/var/lib/vilicus/wrappers.db";
+        const WRAPPERS_LOG: &str = "/var/lib/vilicus/wrappers.db-wal";
+        const HAS: &str = "has its instance";
+        const NONE: &str = "move the key away";
+        const NO_KEY: &str = "What the members wrote still opens with their own secrets";
+        const SEVERAL: &str = "one of these instance keys";
+        const CLOSED: &str = "systemd does not open";
+        const NEW: &str = "an audit log written under it";
+        const NO_CORE_DB: &str = "its core.db is missing";
+        const NO_WRAPPERS: &str = "its wrappers.db is missing";
+        let cases: [(&[&str], &[&str], &[&str]); 14] = [
+            (&[KEY, CORE_DB], &[], &[HAS]),
+            (&[KEY, CORE_DB, CORE_LOG, WRAPPERS], &[], &[HAS]),
+            (&[KEY, CORE_DB], &[KEY], &[CLOSED]),
+            (&[KEY, CORE_DB], &[KEY, AUDIT], &[CLOSED]),
+            (&[KEY, CORE_DB], &[AUDIT], &[CLOSED]),
+            // A new instance would be made beside it.
+            (&[], &[AUDIT], &[CLOSED, NEW]),
+            (&[KEY], &[], &[NONE]),
+            (&[CORE_DB], &[], &[NO_KEY]),
+            (&[WRAPPERS], &[], &[NO_KEY]),
+            (&[CORE_LOG, WRAPPERS], &[], &[NO_KEY]),
+            (&[KEY, CLEAR, WRAPPERS], &[], &[SEVERAL]),
+            (&[KEY, CLEAR], &[], &[SEVERAL]),
+            (&[KEY, WRAPPERS_LOG], &[], &[NO_WRAPPERS]),
+            (&[KEY, CORE_LOG, WRAPPERS], &[], &[NO_CORE_DB]),
         ];
-        for (files, is_closed, advice) in cases {
-            let files: Vec<String> = files.iter().map(|&file| file.to_owned()).collect();
-            let said = refusal(&files, is_closed);
-            assert!(
-                said.contains(advice) && said.contains("Nothing was changed."),
-                "{said}"
-            );
-            assert!(files.iter().all(|file| said.contains(file)), "{said}");
+        for (files, closed, advice) in cases {
+            let keys = KeysInPlace {
+                closed: paths(closed),
+                has_audit_key: true,
+            };
+            let said = refusal(&paths(files), &keys);
+            assert!(said.contains("Nothing was changed."), "{said}");
+            for file in files.iter().chain(closed) {
+                assert!(said.contains(file), "{said}");
+            }
+            // The advice of one case, and of no other.
+            for one in [
+                HAS,
+                NONE,
+                NO_KEY,
+                SEVERAL,
+                CLOSED,
+                NEW,
+                NO_CORE_DB,
+                NO_WRAPPERS,
+            ] {
+                assert_eq!(said.contains(one), advice.contains(&one), "{one}: {said}");
+            }
+        }
+    }
+
+    /// Whatever else is there, a host without an audit key is told.
+    #[test]
+    fn a_missing_audit_key_is_said() {
+        let without = KeysInPlace::default();
+        let with = KeysInPlace {
+            has_audit_key: true,
+            ..KeysInPlace::default()
+        };
+        let files = paths(&[KEY, "/var/lib/vilicus/core.db"]);
+        for (keys, is_said) in [(&without, true), (&with, false)] {
+            assert_eq!(refusal(&files, keys).contains(NO_AUDIT_KEY), is_said);
+            assert_eq!(lost(Path::new(KEY), keys).contains(NO_AUDIT_KEY), is_said);
         }
     }
 
     #[test]
-    fn only_a_sealed_instance_key_is_tried() {
-        assert!(is_sealed_instance_key(Path::new(
-            "/run/credstore.encrypted/vilicus.instance-key"
-        )));
-        assert!(!is_sealed_instance_key(Path::new(
-            "/etc/credstore/vilicus.instance-key"
-        )));
-        assert!(!is_sealed_instance_key(Path::new(
-            "/var/lib/vilicus/core.db"
-        )));
+    fn only_a_sealed_key_is_opened_by_systemd() {
+        for (path, sealed) in [
+            (KEY, true),
+            ("/run/credstore.encrypted/vilicus.audit-key", true),
+            ("/etc/credstore/vilicus.instance-key", false),
+        ] {
+            assert_eq!(is_sealed(Path::new(path)), sealed);
+        }
     }
 
     #[test]
     fn a_household_that_lost_its_core_db_is_told_what_it_loses() {
-        let question = lost(Path::new("/etc/credstore.encrypted/vilicus.instance-key"));
-        for word in [
-            "/etc/credstore.encrypted/vilicus.instance-key",
-            "backup",
-            "every adult is told",
-        ] {
+        let question = lost(Path::new(KEY), &KeysInPlace::default());
+        for word in [KEY, "backup", "every adult is told"] {
             assert!(question.contains(word), "{question}");
         }
     }

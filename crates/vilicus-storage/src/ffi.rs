@@ -1,9 +1,10 @@
 //! The SQLite and SQLCipher C calls that `rusqlite` does not wrap safely (D140): the extension
 //! loading switch (D126), keying and re-keying from a key text the caller lends (AD-4), the
 //! TRUNCATE checkpoint that the authorizer does not see (D132) and the swap of the authorizer on
-//! a shared connection (D157); and the one system call of the
-//! maintenance path, the free space of a file system (`statvfs`, AD-23). Every `unsafe` block of
-//! the crate is here, each with the invariant it relies on; the functions are safe to call.
+//! a shared connection (D157); and two system calls: the free space of a file system (`statvfs`,
+//! AD-23), and the rename that replaces nothing, for the files of a new instance (`renameat2`,
+//! D170). Every `unsafe` block of the crate is here, each with the invariant it relies on; the
+//! functions are safe to call.
 
 use std::ffi::c_int;
 
@@ -192,4 +193,34 @@ pub(crate) fn available_bytes(directory: &std::path::Path) -> std::io::Result<u6
     // SAFETY: `statvfs` returned 0, so it wrote the whole structure.
     let stats = unsafe { stats.assume_init() };
     Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
+}
+
+/// Gives the file `from` the name `to`, or fails with
+/// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if anything has that name, a link that
+/// leads nowhere included: the kernel looks and renames in one step, where [`std::fs::rename`]
+/// replaces what is there. A file system that cannot do so gives an error.
+#[allow(unsafe_code)] // One FFI call; the standard library has none that does not replace (D140).
+pub fn rename_to_new_name(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let text = |path: &std::path::Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))
+    };
+    let (from, to) = (text(from)?, text(to)?);
+    // SAFETY: both paths are NUL-terminated strings that outlive the call, which writes no memory
+    // of the process; AT_FDCWD is no descriptor to keep open.
+    let code = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if code != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }

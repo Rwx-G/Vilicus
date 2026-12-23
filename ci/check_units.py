@@ -318,6 +318,7 @@ Group=vilicus-audit
 ExecStart=/usr/bin/vilicus audit
 ImportCredential=vilicus.audit-key
 DeviceAllow=char-tpm rw
+ExecStopPost=-/usr/bin/vilicus audit-ended ${EXIT_STATUS}
 ReadWritePaths=/var/lib/vilicus/audit
 """),
     EGRESS: (SERVICE, MEMBER, RESTARTED, """

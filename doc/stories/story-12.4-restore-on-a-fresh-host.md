@@ -55,6 +55,13 @@ So that the household gets its data back after losing the host, without an old b
 **Then** it is refused before any opened key is used
 **And** the backup and item numbers it opens with come from the manifest, never from the seals, and when no seal opens the message names a wrong secret and a damaged backup as possible causes
 
+**AC8 (D170, R66, `doc/key-management.md` section 11)**
+**Given** a host with the `wrappers.db` of a household, no backup, and an instance key that is lost or does not open
+**When** root runs `vilicus instance create` and confirms what is lost with the instance key
+**Then** a new instance key and a new `core.db` are made beside `wrappers.db`, which does not change, and an old key that does not open is kept under another name
+**And** each member unlocks with their own secrets and finds their data, and every adult is told
+**And** an audit key that is missing is made too, and one that does not open is replaced only once confirmed, since its audit log opens no more
+
 **Dependencies:**
 - Story 12.3 (verified backups)
 - Story 9.12 (re-enrollment after a restore)
@@ -63,4 +70,4 @@ So that the household gets its data back after losing the host, without an old b
 - `doc/prd.md` FR-53, FR-54
 - `doc/architecture-spine.md` AD-31, AD-34
 - `doc/architecture.md` sections 17, 18
-- `doc/decisions.md` D52, D106, D120
+- `doc/decisions.md` D52, D106, D120, D170

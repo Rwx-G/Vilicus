@@ -29,11 +29,18 @@ begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')
 if sudo systemctl start $core; then failed "the Core started without its key"; fi
 wait_for "what to do is said" said $core '^vilicus core: not started: the instance key of this host does not open'
 wait_for "systemd says why" said $core 'status=243/CREDENTIALS'
-echo "ok: the Core does not start, and its unit says what to do"
+wait_for "so does the audit writer's unit" said vilicus-audit.service '^vilicus audit: not started: the audit key'
+echo "ok: neither starts, and both units say what to do"
 sudo systemctl stop vilicus.target
 # shellcheck disable=SC2086
-at_a_terminal "the command says the same and makes nothing" 1 expect "does not open on this host" $create
+at_a_terminal "the command says the same and makes nothing" 1 expect "does not open $sealed, $store/vilicus.audit-key on this host" $create
 unchanged "nothing changed" "$before"
+# Whoever starts over and forgets the audit key would have an audit writer that never starts.
+sudo find $data $store \( -name 'core.db*' -o -name 'vilicus.instance-key' \) -delete
+before=$(household)
+# shellcheck disable=SC2086
+at_a_terminal "no instance is made beside the audit key" 1 expect "does not open $store/vilicus.audit-key on this host" $create
+unchanged "nor anything else" "$before"
 
 # A TPM the kernel does not drive.
 driver=$(readlink -f /sys/class/tpm/tpm0/device/driver)

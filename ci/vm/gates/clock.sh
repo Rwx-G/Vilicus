@@ -3,16 +3,22 @@
 
 conf=/etc/chrony/chrony.conf
 kept=/etc/chrony/chrony.conf.kept
+options=/etc/default/chrony
 drift=/var/lib/chrony/gate.drift
+# Its unit takes a few starts in a row only.
+restart_chrony() { sudo systemctl reset-failed chrony && sudo systemctl restart chrony; }
 restore() {
   reset_units
   sudo test ! -e $kept || sudo mv $kept $conf
+  sudo test ! -e $options.kept || sudo mv $options.kept $options
   sudo systemctl stop vilicus-gate-time 2>/dev/null || true
-  sudo systemctl restart chrony
-  sudo rm -f $drift /etc/chrony/conf.d/zz-gate.conf
+  restart_chrony
+  sudo rm -f $drift /etc/chrony/conf.d/zz-gate.conf /etc/chrony/gate.conf
 }
 trap restore EXIT
-sudo systemctl restart chrony
+sudo cp -a $conf $kept
+sudo cp -a $options $options.kept
+restart_chrony
 
 check=/usr/lib/vilicus/clock-check
 later=/etc/chrony/conf.d/zz-gate.conf
@@ -22,21 +28,40 @@ warns() {
   echo "$said" | grep -q "^vilicus: .*$2" || failed "the check of $name says: $said"
   echo "ok: the check warns of $name"
 }
-sudo $check || failed "the limits are not loaded"
+passes() { sudo env "$@" $check || failed "the check warns of a chrony that has both limits"; }
+passes
+passes PATH=/usr/bin
 echo "ok: chrony loads both limits"
 for limit in maxslewrate maxdrift; do
   echo "$limit 1000" | sudo tee $later >/dev/null
   warns "a later line for $limit" "takes $limit '1000'"
 done
+echo "maxdrift 4e2" | sudo tee $later >/dev/null
+warns "files changed since chrony started" "changed since it started"
+restart_chrony
+passes
 sudo rm $later
+
+# What the options of the daemon change, its files left as they are.
+echo "maxdrift 1000" | sudo tee /etc/chrony/gate.conf >/dev/null
+for option in "-f /etc/chrony/gate.conf" -x "'maxdrift 1000'"; do
+  echo "DAEMON_OPTS=\"-F 1 $option\"" | sudo tee $options >/dev/null
+  restart_chrony
+  first=${option%% *}
+  warns "a chronyd with $option" "chronyd runs with '${first#\'}'"
+done
+sudo cp -a $options.kept $options
+sudo rm /etc/chrony/gate.conf
+restart_chrony
+passes
+echo "ok: the check is silent again"
 
 started_in() { before=$(date +%s); sudo systemctl start "$1"; echo $(($(date +%s) - before)); }
 configure() {
   sudo systemctl stop $core vilicus-clock-wait time-sync.target
   printf '%s\n' "driftfile $drift" "confdir /etc/chrony/conf.d" "$@" | sudo tee $conf >/dev/null
-  sudo systemctl restart chrony
+  restart_chrony
 }
-sudo cp -a $conf $kept
 sudo sed -i '/^confdir/d' $conf
 warns "a configuration without conf.d" "takes maxdrift 'its default'"
 sudo cp -a $kept $conf

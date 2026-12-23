@@ -1,20 +1,36 @@
 #!/bin/sh
 # Says whether the clock of this host is kept as Vilicus needs it (packaging/README.md, "chrony is required"):
-# chrony runs, and the configuration on the disk ends with both limits. An administrator's line read later, or
-# a chrony.conf that no longer reads conf.d, would undo them without a word. It cannot see what chrony read
-# before its files changed: restart chrony first. It changes nothing, and ends with status 1 when it warns.
+# chrony runs, with options that change neither its configuration nor its hold on the clock, and that
+# configuration ends with both limits. It cannot see a file outside /etc/chrony that changed since chrony
+# started. It changes nothing, and ends with status 1 when it warns.
+PATH=/usr/sbin:/usr/bin
+set -f
 status=0
 warn() {
   echo "vilicus: $1" >&2
   status=1
 }
 
-systemctl is-active --quiet chrony || warn "chrony does not run: nothing bounds the rate of the clock"
+if systemctl is-active --quiet chrony; then
+  # The options it was started with, whichever file gave them. Debian gives `-F 1`.
+  options=$(tr '\0' '\n' <"/proc/$(systemctl show --property=MainPID --value chrony)/cmdline" | tail -n +2)
+  for option in ${options:-}; do
+    case $option in
+    -F | -[0-9] | [0-9] | -r | -s) ;;
+    *) warn "chronyd runs with '$option', and this check cannot tell what it does to the limits" ;;
+    esac
+  done
+  since=$(systemctl show --timestamp=us+utc --property=ExecMainStartTimestamp --value chrony)
+  test -z "$(find /etc/chrony -newermt "$since" 2>&1)" ||
+    warn "the configuration of chrony changed since it started: restart chrony, then run this check again"
+else
+  warn "chrony does not run: nothing bounds the rate of the clock"
+fi
 if loaded=$(chronyd -p 2>/dev/null); then
   for limit in maxslewrate maxdrift; do
     # The last line of a kind counts.
     value=$(echo "$loaded" | awk -v key=$limit 'tolower($1) == key { value = $2 } END { print value }')
-    echo "$value" | awk '/^[0-9]+(\.[0-9]*)?$/ && $1 <= 500 { found = 1 } END { exit !found }' ||
+    echo "$value" | awk '/^[0-9]+(\.[0-9]*)?([eE][-+]?[0-9]+)?$/ && $1 + 0 <= 500 { found = 1 } END { exit !found }' ||
       warn "chrony takes $limit '${value:-its default}', and Vilicus needs 500 at most: a security delay can end early"
   done
 else

@@ -40,6 +40,11 @@ unicode-normalization.workspace = true
 # blocking pool, then the unit's readiness and watchdog messages.
 tokio.workspace = true
 sd-notify.workspace = true
+# The settings file of AD-22, read before any key is in memory (Story 5.1, AC4).
+toml.workspace = true
+# The open flags of that file, constants only and no call: a direct edge to a package of the
+# release tree, at the version vilicus-crypto and vilicus-storage already take, not a new package.
+libc.workspace = true
 
 # Test code only: the registry tests change module files outside the authorizer and defensive mode,
 # to plant what no migration can make (forged shadow tables, rewritten versions) and check that the

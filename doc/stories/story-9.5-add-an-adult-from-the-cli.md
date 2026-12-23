@@ -32,7 +32,7 @@ So that the new adult enrolls with a personal partition of their own from the fi
 **When** the new adult opens the enrollment page and enrolls a passkey, a strength-checked passphrase, a re-typed recovery secret and a destination confirmed by the test notification check of Story 8.1 AC4 (D135)
 **Then** the Core generates the new member DEK and key pair, MACs the new public key under the authentication key, and the new personal partition is usable at once
 **And** no browser or Gateway input can replace the public key that the Core generated
-**And** before discarding the enrollment key, the Core derives the confirmation key `K_conf` from it and stores it wrapped under a key derived from the new member's DEK, so the new member can later confirm the household key it first receives (D121, Story 4.7 AC7)
+**And** in the same write the Core stores the new member's commitment to the household key under a key derived from their DEK, made from the pending enrollment it held since `vilicus member add`; the household key version of that commitment is stored in `core.db` as the member's last confirmed one before that write commits, in place of any value there (D121, D162, Story 4.7)
 
 **AC4 (FR-8, FR-56)**
 **Given** a completed enrollment of a new adult
@@ -44,6 +44,17 @@ So that the new adult enrolls with a personal partition of their own from the fi
 **Given** the instance admin credentials alone
 **When** they are used at any step of the flow (command, token, enrollment)
 **Then** no step completes without an adult passphrase or the new member own enrollment
+
+**AC6 (D162)**
+**Given** an enrollment page
+**When** a token is typed
+**Then** the Core checks it first, under a limit on attempts, and derives no key and asks for no passphrase for a token that is wrong or expired; the page shows the time left, since the token must still be valid when the enrollment is written
+
+**AC7 (D162)**
+**Given** a pending enrollment
+**When** its token expires, it is cancelled, the household key is locked or rotated, or the Core restarts
+**Then** the Core no longer holds it, the token enrolls nobody, the row left is removed at the expiry or at the next adult unlock, and the authorizing adult is told to add the member again
+**And** a second `vilicus member add` is refused while one is held
 
 **Dependencies:**
 - Story 9.1 (an existing adult member)

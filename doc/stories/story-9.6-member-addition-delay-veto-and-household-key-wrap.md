@@ -37,6 +37,7 @@ So that nobody, including someone with shell access or a write to the data direc
 **When** an existing adult next unlocks
 **Then** the Core verifies the MAC written over the new public key at enrollment, under the member authentication key created by `vilicus member add`, and only then wraps the household key to it as the last background step of that unlock
 **And** the new member is notified and from then on sees the household partition
+**And** `core.db` says which members are to be admitted; a row in `wrappers.db` for a vetoed, unknown or suspended member admits nobody (D162)
 
 **AC5 (FR-8, AD-36)**
 **Given** a public key in `wrappers.db` was substituted by a write to the data directory
@@ -46,7 +47,7 @@ So that nobody, including someone with shell access or a write to the data direc
 **AC6 (D121, D119)**
 **Given** the wrap of AC4
 **When** the Core writes the household key wrapper
-**Then** it writes next to it, after unwrapping the enrollment key with the household key, the confirmation tag `HMAC(K_conf, "vilicus/v1/hk/confirm/" || member_id || hk_version || C(HK))` that the new member's first unlock verifies (Story 4.7 AC7)
+**Then** it carries the member's commitment over unchanged, and the new member's first unlock verifies the household key against it before use (D162, Story 4.7)
 **And** an enrollment key wrap made under another household key version is refused as stale, not reported as tampering (D119).
 
 **Decision tasks:**

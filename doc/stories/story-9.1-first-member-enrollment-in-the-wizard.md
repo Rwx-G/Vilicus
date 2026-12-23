@@ -38,7 +38,7 @@ So that my personal partition and the household partition exist from day one and
 **Given** the passkey, the confirmed recovery secret and a confirmed test notification
 **When** the enrollment completes
 **Then** the Core has generated the member DEK and key pair (no browser or Gateway supplies them), wrapped the DEK under the passphrase KEK and the recovery KEK, created the household key, wrapped it for this member, and authenticated the member public key by the first-member case of Story 4.7
-**And** the Core has written at once the commitment to the household key and its version under a key derived from the member's DEK, which every later unlock checks (D121, Story 4.7 AC7)
+**And** the Core has written at once the commitment to the household key and its version under a key derived from the member's DEK, which every unlock checks (D121, D162), and `core.db` records household key version 1 as the member's last confirmed one before that write commits
 **And** the member personal partition and the household partition are usable at once
 
 **AC5 (FR-15, UJ-1)**

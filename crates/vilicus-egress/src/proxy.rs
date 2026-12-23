@@ -7,15 +7,14 @@
 //! exactly the checked addresses. The name is not resolved again for that tunnel.
 //!
 //! A tunnel to a public destination begins with a TLS ClientHello for its host (D134), whoever the caller:
-//! nothing reaches the other end before. A named private destination may speak anything.
+//! nothing reaches the other end before, and no other ClientHello after (`handshake`). A named private
+//! destination may speak anything.
 //!
 //! A tunnel ends when both sides are done, when it is idle, at its longest life, when the process that
 //! opened it ends, and when the rules no longer allow it.
 
 use std::collections::hash_map::RandomState;
-use std::fmt;
 use std::hash::BuildHasher;
-use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,15 +29,16 @@ use crate::address::{self, Prefix};
 use crate::budget::Budgets;
 use crate::dial::{self, Dial};
 use crate::dns::Resolve;
+use crate::handshake::Handshake;
 use crate::household::Household;
-use crate::log::CallerLog;
+use crate::log::SocketLog;
 use crate::race::{First, first};
 use crate::refusal::Refusal;
 use crate::request;
 use crate::rules::{Caller, Permission, Rules, in_nameable_private};
 use crate::stream::write_all;
 use crate::target::{HostPort, TargetError, parse_authority};
-use crate::tunnel::{self, End};
+use crate::tunnel::{self, Broken, End};
 
 /// Pause after the kernel refused to accept: the client waits in the queue meanwhile.
 const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
@@ -103,6 +103,16 @@ struct Tunnel {
     permission: Permission,
 }
 
+/// A tunnel whose caller waits to hear of it.
+struct Open {
+    tunnel: Tunnel,
+    target: HostPort,
+    /// What the caller sent after its request.
+    after: Vec<u8>,
+    /// The rules, but for those that allowed it.
+    changes: watch::Receiver<Arc<Rules>>,
+}
+
 impl Proxy {
     /// One that lets nobody out until it has rules.
     pub(crate) fn new(
@@ -135,18 +145,30 @@ impl Proxy {
         listener: UnixListener,
         thread: Arc<SocketThread>,
     ) {
+        let socket = Arc::new(Socket {
+            log: SocketLog::new(expected.unit().as_str()),
+            expected,
+        });
+        let accepting = self.accept(Arc::clone(&socket), listener, thread);
+        first(accepting, socket.log.keep_telling()).await;
+    }
+
+    async fn accept(
+        self: Arc<Self>,
+        socket: Arc<Socket>,
+        listener: UnixListener,
+        thread: Arc<SocketThread>,
+    ) {
         let listener = ClosedThere::new(listener, Arc::clone(&thread));
         let places = Arc::new(Semaphore::new(self.limits.connections));
         let refusals = Arc::new(Semaphore::new(self.limits.refusals));
-        let socket = Arc::new(Socket {
-            expected,
-            log: CallerLog::default(),
-        });
         loop {
             let stream = match listener.get().accept().await {
                 Ok((stream, _)) => stream,
                 Err(error) => {
-                    socket.log(format_args!("event=accept-error error={error:?}"));
+                    socket
+                        .log
+                        .capped(format_args!("event=accept-error error={error:?}"));
                     sleep(ACCEPT_AGAIN).await;
                     continue;
                 }
@@ -186,25 +208,29 @@ impl Proxy {
             Ok(evidence) => evidence,
             Err(unverified) => {
                 let who = vilicus_peer::identity::client(client.get()).ok();
-                socket.log(format_args!(
+                socket.log.capped(format_args!(
                     "event=not-the-caller peer={who:?} {unverified:?}"
                 ));
                 let refused = Refusal::new(403, "caller identity mismatch");
-                return self.refuse(socket, &client, None, &refused).await;
+                self.refuse(socket, &client, None, &refused).await;
+                return;
             }
         };
-        let served = self.request(socket, &client, &evidence.end);
-        if let First::A(()) = first(evidence.end.come(), served).await {
-            socket.log(format_args!("event=process-ended"));
+        let asked = self.request(socket, &client);
+        match first(evidence.end.come(), asked).await {
+            First::A(()) => socket.log.capped(format_args!("event=process-ended")),
+            First::B(None) => {}
+            First::B(Some(open)) => self.carry(socket, &client, &evidence.end, open).await,
         }
     }
 
-    async fn request(&self, socket: &Socket, client: &ClientStream, process: &ProcessEnd) {
+    /// Opens the tunnel `client` asks for, or refuses it.
+    async fn request(&self, socket: &Socket, client: &ClientStream) -> Option<Open> {
         let read = timeout(self.limits.header, request::read(client)).await;
         let read = read.unwrap_or_else(|_| Err(Refusal::new(408, "request header timeout")));
         let request = match read {
             Ok(Some(request)) => request,
-            Ok(None) => return,
+            Ok(None) => return None,
             Err(refused) => return self.refuse(socket, client, None, &refused).await,
         };
         let hidden = self.redacted(&request.target);
@@ -229,31 +255,51 @@ impl Proxy {
             Ok(tunnel) => tunnel,
             Err(refused) => return self.refuse(socket, client, Some(&shown), &refused).await,
         };
-        socket.log(format_args!(
-            "target={shown} decision=allow addr={}",
+        Some(Open {
+            tunnel,
+            target,
+            after: request.after,
+            changes,
+        })
+    }
+
+    /// Carries a tunnel until it ends, and writes that it was there: these lines are never left out.
+    async fn carry(
+        &self,
+        socket: &Socket,
+        client: &ClientStream,
+        process: &ProcessEnd,
+        open: Open,
+    ) {
+        let (target, tunnel) = (&open.target, &open.tunnel);
+        socket.log.line(format_args!(
+            "target={target} decision=allow addr={}",
             tunnel.address
         ));
-        let served = self.tunnel(client, &tunnel, &target, request.after);
+        let served = self.tunnel(client, tunnel, target, open.after);
         let bounded = timeout(self.limits.lifetime, served);
-        let disallowed = disallowed(changes, unit, &target, &tunnel);
-        let end = match first(disallowed, bounded).await {
-            First::A(()) => "no-longer-allowed".to_owned(),
-            First::B(Err(_)) => "lifetime-reached".to_owned(),
-            First::B(Ok(Ok(End::Closed))) => "closed".to_owned(),
-            First::B(Ok(Ok(End::Idle))) => "idle-timeout".to_owned(),
-            First::B(Ok(Err(Broken::Hello(reason)))) => {
-                socket.log(format_args!(
-                    "target={shown} decision=close-tunnel reason={reason:?}"
+        let disallowed = disallowed(open.changes, socket.expected.unit(), target, tunnel);
+        let end = match first(process.come(), first(disallowed, bounded)).await {
+            First::A(()) => "process-ended".to_owned(),
+            First::B(First::A(())) => "no-longer-allowed".to_owned(),
+            First::B(First::B(Err(_))) => "lifetime-reached".to_owned(),
+            First::B(First::B(Ok(Ok(End::Closed)))) => "closed".to_owned(),
+            First::B(First::B(Ok(Ok(End::Idle)))) => "idle-timeout".to_owned(),
+            First::B(First::B(Ok(Err(Broken::Hello(reason))))) => {
+                socket.log.line(format_args!(
+                    "target={target} decision=close-tunnel reason={reason:?}"
                 ));
                 return;
             }
             // Its process may have ended at the same time, which is no error of the network.
-            First::B(Ok(Err(Broken::Io(_)))) if process.has_come().unwrap_or(false) => {
+            First::B(First::B(Ok(Err(Broken::Io(_))))) if process.has_come().unwrap_or(false) => {
                 "process-ended".to_owned()
             }
-            First::B(Ok(Err(Broken::Io(error)))) => format!("io-error error={error:?}"),
+            First::B(First::B(Ok(Err(Broken::Io(error))))) => format!("io-error error={error:?}"),
         };
-        socket.log(format_args!("target={shown} event=tunnel-end end={end}"));
+        socket
+            .log
+            .line(format_args!("target={target} event=tunnel-end end={end}"));
     }
 
     /// Resolves, checks and dials `target`.
@@ -312,18 +358,21 @@ impl Proxy {
         after: Vec<u8>,
     ) -> Result<End, Broken> {
         write_all(client.get(), b"HTTP/1.1 200 Connection established\r\n\r\n").await?;
-        let begin = match tunnel.permission {
+        let (begin, handshake) = match tunnel.permission {
             Permission::Public => {
                 let hello = request::client_hello(client, after, &target.host);
-                timeout(self.limits.header, hello)
+                let begin = timeout(self.limits.header, hello)
                     .await
                     .unwrap_or(Err("no ClientHello before the header timeout"))
-                    .map_err(Broken::Hello)?
+                    .map_err(Broken::Hello)?;
+                let mut handshake = Handshake::new(&target.host);
+                let ready = handshake.caller_sent(&begin).map_err(Broken::Hello)?;
+                (ready.into_owned(), Some(handshake))
             }
-            Permission::Private(_) => after,
+            Permission::Private(_) => (after, None),
         };
         write_all(&tunnel.upstream, &begin).await?;
-        Ok(tunnel::relay(client, &tunnel.upstream, self.limits.idle).await?)
+        tunnel::relay(client, &tunnel.upstream, self.limits.idle, handshake).await
     }
 
     async fn refuse(
@@ -332,10 +381,11 @@ impl Proxy {
         client: &ClientStream,
         shown: Option<&str>,
         refused: &Refusal,
-    ) {
+    ) -> Option<Open> {
         socket.refused(shown, refused);
         // It is refused whether it hears it or not.
         let _ = timeout(self.limits.header, refused.send(client.get())).await;
+        None
     }
 
     /// What the log shows of a target the caller may not reach: its length, and a hash under a key of this
@@ -349,35 +399,17 @@ impl Proxy {
 /// One caller's socket.
 struct Socket {
     expected: ExpectedUnit,
-    log: CallerLog,
+    log: SocketLog,
 }
 
 impl Socket {
-    fn log(&self, message: fmt::Arguments<'_>) {
-        self.log.line(self.expected.unit().as_str(), message);
-    }
-
     fn refused(&self, shown: Option<&str>, refused: &Refusal) {
-        self.log(format_args!(
+        self.log.capped(format_args!(
             "target={} decision=refuse status={} reason={:?}",
             shown.unwrap_or("-"),
             refused.status,
             refused.reason
         ));
-    }
-}
-
-/// Why a tunnel broke.
-#[derive(Debug)]
-enum Broken {
-    /// It did not begin with the ClientHello it must.
-    Hello(&'static str),
-    Io(io::Error),
-}
-
-impl From<io::Error> for Broken {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
     }
 }
 

@@ -8,7 +8,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::UnixListener;
 use tokio::sync::{Mutex, Semaphore};
@@ -24,7 +24,7 @@ use vilicus_proto::{SocketKind, Wire, wire};
 use vilicus_types::{ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass};
 
 use crate::callers::Callers;
-use crate::log;
+use crate::log::{self, SocketLog};
 use crate::race::{First, first};
 use crate::rules::{CORE_UNIT, Rules};
 use crate::stream::write_all;
@@ -41,20 +41,34 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// Pause after the kernel refused to accept.
 const ACCEPT_AGAIN: Duration = Duration::from_millis(200);
 
-/// The rules were not put in force.
-struct RulesRefused;
+/// Why the Core gets another answer than it asked for. The log has the rest.
+enum Refused {
+    /// The rules were not put in force.
+    Rules,
+    /// Nobody is served on the socket of a caller.
+    Stuck,
+}
 
-impl ClientFacingError for RulesRefused {
+impl ClientFacingError for Refused {
     fn code(&self) -> ErrorCode {
-        ErrorCode::from_static("egress.rules_refused")
+        ErrorCode::from_static(match self {
+            Self::Rules => "egress.rules_refused",
+            Self::Stuck => "egress.caller_stuck",
+        })
     }
 
     fn message_key(&self) -> MessageKey {
-        MessageKey::from_static("error.egress.rules_refused")
+        MessageKey::from_static(match self {
+            Self::Rules => "error.egress.rules_refused",
+            Self::Stuck => "error.egress.caller_stuck",
+        })
     }
 
     fn retry_class(&self) -> RetryClass {
-        RetryClass::NotRetryable
+        match self {
+            Self::Rules => RetryClass::NotRetryable,
+            Self::Stuck => RetryClass::Retryable,
+        }
     }
 }
 
@@ -62,6 +76,7 @@ impl ClientFacingError for RulesRefused {
 pub(crate) struct Control {
     core: ExpectedUnit,
     waits: Waits,
+    log: SocketLog,
     /// Held by the one connection that gives the rules.
     callers: Mutex<Callers>,
 }
@@ -78,23 +93,29 @@ impl Control {
         Some(Self {
             core: ExpectedUnit::new(core, helper, cgroup_root),
             waits,
+            log: SocketLog::new("control"),
             callers: Mutex::new(callers),
         })
     }
 
     /// Serves `listener`, for as long as it is awaited.
     pub(crate) async fn serve(self: Arc<Self>, listener: UnixListener, thread: Arc<SocketThread>) {
+        first(self.accept(listener, thread), self.log.keep_telling()).await;
+    }
+
+    async fn accept(self: &Arc<Self>, listener: UnixListener, thread: Arc<SocketThread>) {
         let listener = ClosedThere::new(listener, Arc::clone(&thread));
         let places = Arc::new(Semaphore::new(CONNECTIONS));
         while let Ok(place) = Arc::clone(&places).acquire_owned().await {
             match listener.get().accept().await {
                 Ok((stream, _)) => {
                     let client = ClientStream::new(stream, place, Arc::clone(&thread));
-                    let control = Arc::clone(&self);
+                    let control = Arc::clone(self);
                     tokio::spawn(async move { control.client(client).await });
                 }
                 Err(error) => {
-                    log::line(format_args!("control: event=accept-error error={error:?}"));
+                    self.log
+                        .capped(format_args!("event=accept-error error={error:?}"));
                     sleep(ACCEPT_AGAIN).await;
                 }
             }
@@ -112,8 +133,8 @@ impl Control {
         let evidence = match verified.await {
             Ok(evidence) => evidence,
             Err(unverified) => {
-                log::line(format_args!(
-                    "control: refused, not the Core: {who:?} {unverified:?}"
+                self.log.capped(format_args!(
+                    "refused, not the Core: {who:?} {unverified:?}"
                 ));
                 return;
             }
@@ -125,7 +146,8 @@ impl Control {
             First::B(Ok(())) => "it left".to_owned(),
             First::B(Err(error)) => error.to_string(),
         };
-        log::line(format_args!("control: the Core's connection ended: {why}"));
+        self.log
+            .line(format_args!("the Core's connection ended: {why}"));
     }
 
     async fn converse(&self, conversation: &Conversation) -> io::Result<()> {
@@ -180,7 +202,7 @@ impl Governed<'_> {
                     Ok(rules) => rules,
                     Err(why) => {
                         log::line(format_args!("control: rules refused: {why}"));
-                        return Ok(Err(RulesRefused.to_client_error()));
+                        return Ok(Err(Refused::Rules.to_client_error()));
                     }
                 };
                 let count = rules.callers.len();
@@ -188,8 +210,21 @@ impl Governed<'_> {
                 log::line(format_args!("control: rules in force, callers={count}"));
                 Ok(Ok(EgressReply::Configured))
             }
-            EgressRequest::Health if self.0.are_served() => Ok(Ok(EgressReply::Healthy)),
-            EgressRequest::Health => Err(io::Error::other("the socket of a caller is not served")),
+            EgressRequest::Health if !self.0.are_served() => {
+                Err(io::Error::other("the socket of a caller is not served"))
+            }
+            EgressRequest::Health => {
+                let mut answer = Ok(EgressReply::Healthy);
+                // The rules stay, and with them the other callers: one client must not cut off everybody.
+                for unit in self.0.stuck(Instant::now()) {
+                    log::line(format_args!(
+                        "{unit}: nobody is served: a client keeps its socket waiting. Stop the process \
+                         that connected; if that does not help, restart this proxy"
+                    ));
+                    answer = Err(Refused::Stuck.to_client_error());
+                }
+                Ok(answer)
+            }
         }
     }
 }

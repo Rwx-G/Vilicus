@@ -120,6 +120,42 @@ fn a_name_that_does_not_exist_is_asked_for_once_as_it_is() {
     assert_eq!(resolve(&[&none]), Err(LookupError::NoAddress));
 }
 
+/// For the household's own names: what one family did not say is not taken for none.
+#[test]
+fn a_whole_answer_has_both_families() {
+    let six = |query: &[u8]| answer(query, 0, &[record(&ASKED, AAAA, &[0x20; 16])]);
+    let whole = |server: &Server| runtime().block_on(client(&[server]).resolve_whole(HOST));
+    let of_both: Found = Ok(vec![[9, 9, 9, 9].into(), [0x20; 16].into()]);
+
+    // One datagram is lost, and asked for again.
+    let lost = AtomicUsize::new(0);
+    let server = Server::new(move |query| match is_v6(query) {
+        true => vec![six(query)],
+        false if lost.fetch_add(1, Ordering::SeqCst) == 0 => vec![],
+        false => vec![honest(query)],
+    });
+    assert_eq!(whole(&server), of_both);
+
+    let never = Server::new(move |query| {
+        if is_v6(query) {
+            vec![six(query)]
+        } else {
+            vec![]
+        }
+    });
+    assert_eq!(whole(&never), Err(LookupError::Failed));
+    assert_eq!(resolve(&[&never]), Ok(vec![[0x20; 16].into()]));
+
+    // That there is none is an answer.
+    for code in [0, NXDOMAIN] {
+        let none = Server::new(move |query| match is_v6(query) {
+            true => vec![answer(query, code, &[])],
+            false => vec![honest(query)],
+        });
+        assert_eq!(whole(&none), nine());
+    }
+}
+
 /// Neither the ids nor the ports of many queries can be told from one another.
 #[test]
 fn each_query_has_a_port_and_an_id_of_its_own() {

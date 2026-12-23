@@ -2,7 +2,7 @@
 //! network, by the name each check has there. Those that need one run in the virtual machine
 //! (`ci/vm/gates/egress.sh`).
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -13,16 +13,18 @@ use vilicus_proto::egress::{EgressReply, EgressRequest, EgressRules, HostBudget}
 use vilicus_proto::message::HelloReply;
 
 use crate::address::Prefix;
-use crate::log::captured;
+use crate::log::{LINES, WINDOW, captured};
 use crate::proxy::{Limits, check_private};
 use crate::rules::{CORE_UNIT, Rules};
 use crate::sni::test_support::client_hello;
 
 mod harness;
+mod retry;
+mod stuck;
 
 use harness::{
-    BACKUP, Client, Harness, OTHER_PLUGIN, PLUGIN, STRANGER, budget, caller, hello, push, quick,
-    receive, rules, say_hello,
+    BACKUP, Client, HOST_V6, Harness, OTHER_PLUGIN, PLUGIN, STRANGER, budget, caller, data, hello,
+    push, quick, receive, rules, say_hello,
 };
 
 const PUBLIC: &[&[&str]] = &[&["203.0.113.10"]];
@@ -42,7 +44,7 @@ fn an_allowed_name_is_resolved_once_and_the_checked_address_dialled() {
     let addresses = ["203.0.113.10", "2001:db8:114::10"];
     harness.resolver.script("allowed.test", &[&addresses]);
     let mut client = harness.tunnel(PLUGIN, "ALLOWED.test:443");
-    client.echo(b"through the tunnel");
+    client.echo(&data(b"through the tunnel"));
     // One side is done, and still has what the other says.
     client.0.shutdown(Shutdown::Write).expect("shut down");
     assert_eq!(client.rest().0, b"bye");
@@ -213,6 +215,7 @@ fn a_name_with_an_internal_address_is_refused() {
             assert_eq!(status, 403, "{answer:?}: {head}");
             assert!(head.contains("internal address"), "{answer:?}: {head}");
             assert!(head.contains(reason), "{answer:?}: {head}");
+            assert!(!head.contains(HOST_V6), "the address of the host: {head}");
         }
     }
     assert!(harness.dialled().is_empty());
@@ -257,6 +260,47 @@ fn the_household_s_public_address_is_followed_by_its_name() {
     let asked = harness.resolver.asked();
     let of_home = asked.iter().filter(|name| *name == "home.test");
     assert_eq!(of_home.count(), 1, "kept for a while");
+}
+
+/// One family without an answer may be the one that has the address.
+#[test]
+fn a_household_s_name_that_is_known_in_part_is_not_known() {
+    let mut rules = rules();
+    rules.household_names = vec!["home.test".to_owned()];
+    let (harness, _core) = Harness::ruled_with(quick(), &rules);
+    harness.resolver.script("allowed.test", PUBLIC);
+    let home: &[&[&str]] = &[&["2001:db8:20::1"]];
+    harness.resolver.script("home.test", home);
+    harness.resolver.halve("home.test");
+    let (_, status, head) = harness.connect(PLUGIN, "allowed.test:443");
+    assert_eq!(status, 503, "{head}");
+    // For the target itself, one family is enough.
+    harness.resolver.halve("allowed.test");
+    let (harness, _core) = Harness::ruled();
+    harness.resolver.script("allowed.test", PUBLIC);
+    harness.resolver.halve("allowed.test");
+    harness.tunnel(PLUGIN, "allowed.test:443");
+}
+
+/// The addresses of the host are those of the moment, for each tunnel (AC7).
+#[test]
+fn the_host_s_addresses_are_followed() {
+    let (harness, _core) = Harness::ruled();
+    let is_refused = |address: &str| {
+        harness.resolver.script("allowed.test", &[&[address]]);
+        let (_, status, head) = harness.connect(PLUGIN, "allowed.test:443");
+        assert!(status == 200 || head.contains("blocked"), "{head}");
+        status == 403
+    };
+    let (first, second) = (
+        ["203.0.113.2", "2001:db8:113::77"],
+        ["203.0.113.30", "2001:db8:130::77"],
+    );
+    assert_eq!(first.map(is_refused), [true; 2]);
+    assert_eq!(second.map(is_refused), [false; 2]);
+    harness.host_moves("203.0.113.30", "2001:db8:130:1::2");
+    assert_eq!(first.map(is_refused), [false; 2]);
+    assert_eq!(second.map(is_refused), [true; 2]);
 }
 
 /// `private.*`, D105.
@@ -354,7 +398,7 @@ fn a_tunnel_ends_with_the_process_that_opened_it() {
         .write_all(b"go\n")
         .expect("told");
     assert!(opener.wait().expect("ended").success());
-    let ended = format!("{STRANGER}: event=process-ended");
+    let ended = format!("{STRANGER}: target=allowed.test:443 event=tunnel-end end=process-ended");
     eventually("ended", || !captured::with(&ended).is_empty());
 }
 
@@ -414,7 +458,7 @@ fn fronting_by_the_host_header_is_not_detected() {
     let (harness, _core) = Harness::ruled();
     harness.resolver.script("allowed.test", PUBLIC);
     let mut client = harness.tunnel(PLUGIN, "allowed.test:443");
-    client.echo(b"GET / HTTP/1.1\r\nHost: forbidden.test\r\n\r\n");
+    client.echo(&data(b"GET / HTTP/1.1\r\nHost: forbidden.test\r\n\r\n"));
 }
 
 /// `limit.*`.
@@ -471,7 +515,7 @@ fn a_tunnel_ends_when_it_is_idle_and_at_its_longest_life() {
     harness.resolver.script("allowed.test", PUBLIC);
     let mut client = harness.tunnel(PLUGIN, "allowed.test:443");
     std::thread::sleep(second / 2);
-    client.echo(b"busy");
+    client.echo(&data(b"busy"));
     let (rest, elapsed) = client.rest();
     assert!(rest.is_empty());
     assert!(elapsed > second * 9 / 10, "counted from the last byte");
@@ -484,7 +528,7 @@ fn a_tunnel_ends_when_it_is_idle_and_at_its_longest_life() {
     harness.resolver.script("allowed.test", PUBLIC);
     let start = Instant::now();
     let mut client = harness.tunnel(PLUGIN, "allowed.test:443");
-    while client.0.write_all(b"busy").is_ok() {
+    while client.0.write_all(&data(b"busy")).is_ok() {
         assert!(start.elapsed() < 3 * second, "it outlived its life");
         std::thread::sleep(second / 20);
     }
@@ -528,6 +572,54 @@ fn an_address_that_does_not_answer_delays_the_next_a_little() {
     }
 }
 
+/// A name may have many addresses: each is checked, and few are dialled.
+#[test]
+fn one_tunnel_dials_few_of_many_addresses() {
+    let limits = Limits {
+        dial: Duration::from_secs(3),
+        ..quick()
+    };
+    let (harness, _core) = Harness::ruled_with(limits, &rules());
+    let mut addresses: Vec<_> = (100..130).map(|last| format!("203.0.113.{last}")).collect();
+    for address in &addresses {
+        harness.black_hole(&format!("{address}:443"));
+    }
+    let script = |addresses: &[String]| {
+        let texts: Vec<_> = addresses.iter().map(String::as_str).collect();
+        harness.resolver.script("allowed.test", &[&texts]);
+    };
+    script(&addresses);
+    assert_eq!(harness.connect(PLUGIN, "allowed.test:443").1, 502);
+    assert_eq!(harness.dialled().len(), 8);
+    addresses.push("10.77.0.10".to_owned());
+    script(&addresses);
+    let (_, status, head) = harness.connect(PLUGIN, "allowed.test:443");
+    assert_eq!(status, 403, "{head}");
+}
+
+/// Whoever fills the log of a caller's socket hides none of its tunnels, and what is left out is told.
+#[test]
+fn a_flood_of_refusals_hides_no_tunnel() {
+    let mut rules = rules();
+    rules.callers[1] = caller(OTHER_PLUGIN, &["flooded.test"]);
+    let (harness, _core) = Harness::ruled_with(quick(), &rules);
+    harness.resolver.script("flooded.test", PUBLIC);
+    for _ in 0..=LINES {
+        harness.connect(OTHER_PLUGIN, "forbidden.test:443");
+    }
+    drop(harness.tunnel(OTHER_PLUGIN, "flooded.test:443"));
+    let of_tunnel = |what: &str| format!("{OTHER_PLUGIN}: target=flooded.test:443 {what}");
+    let is_told = |what: &str| !captured::with(what).is_empty();
+    assert!(is_told(&of_tunnel("decision=allow addr=203.0.113.10:443")));
+    eventually("ended", || is_told(&of_tunnel("event=tunnel-end")));
+    // No later line is needed for that.
+    let start = Instant::now();
+    while !is_told(&format!("{OTHER_PLUGIN}: 1 lines left out")) {
+        assert!(start.elapsed() < 2 * WINDOW + harness::PATIENCE);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Before the Core says who may, and after it left, nobody has a socket.
 #[test]
 fn the_rules_last_as_long_as_the_core_s_connection() {
@@ -562,7 +654,7 @@ fn new_rules_end_the_tunnels_they_no_longer_allow() {
     fewer.callers[0].allow.clear();
     core.configure(&fewer).expect("in force");
     assert!(of_a.rest().1 < Duration::from_secs(1));
-    of_b.echo(b"still there");
+    of_b.echo(&data(b"still there"));
     assert_eq!(harness.connect(PLUGIN, "allowed.test:443").1, 403);
     // An address that is blocked meanwhile, and a caller that is none any more.
     fewer.blocked = vec!["203.0.113.10/32".to_owned()];
@@ -581,7 +673,7 @@ fn rules_that_are_refused_leave_the_last_ones() {
     wrong.callers[0].private = push("10.77.0.10/32");
     let refused = core.configure(&wrong).expect_err("D105");
     assert_eq!(refused.code.as_str(), "egress.rules_refused");
-    client.echo(b"still there");
+    client.echo(&data(b"still there"));
     harness.tunnel(PLUGIN, "allowed.test:443");
 }
 
@@ -598,6 +690,37 @@ fn the_control_socket_is_the_core_s() {
     let mut stream = harness.control();
     assert_eq!(say_hello(&mut stream, CORE_UNIT), None, "another unit");
     assert_eq!(receive::<HelloReply>(&mut stream), None);
+}
+
+#[test]
+fn the_control_socket_s_log_is_bounded_and_one_line_each() {
+    let (harness, mut core) = Harness::ruled();
+    let mut wrong = rules();
+    let forged = "vilicus egress: vilicus-plugin@a.service: target=forged.test:443 decision=allow";
+    for prefix in [format!("x\n{forged}"), format!("10.0.0.0/x\n{forged}")] {
+        wrong.blocked = vec![prefix];
+        core.configure(&wrong).expect_err("no prefix");
+    }
+    let lines = captured::with("forged.test");
+    assert_eq!(lines.len(), 2);
+    let is_one =
+        |line: &String| line.starts_with("vilicus egress: control: ") && line.lines().count() == 1;
+    assert!(lines.iter().all(is_one), "{lines:?}");
+
+    let procs = "cgroup/system.slice/vilicus-core.service/cgroup.procs";
+    std::fs::write(harness.directory.join(procs), "1\n").expect("written");
+    let refused = || captured::with("control: refused, not the Core").len();
+    let before = refused();
+    for _ in 0..2 * LINES {
+        let mut end = [0];
+        let _ = harness.control().read(&mut end);
+    }
+    // Another test may add a few of its own.
+    let written = refused() - before;
+    assert!(
+        (LINES as usize..LINES as usize * 3 / 2).contains(&written),
+        "{written}"
+    );
 }
 
 /// The unit names a file under `data/`; one longer than the address of a socket is served as well.
@@ -651,5 +774,7 @@ fn a_host_short_of_descriptors_is_survived() {
         true
     });
     std::thread::sleep(Duration::from_millis(300));
-    harness.tunnel(PLUGIN, "allowed.test:443").echo(b"served");
+    harness
+        .tunnel(PLUGIN, "allowed.test:443")
+        .echo(&data(b"served"));
 }

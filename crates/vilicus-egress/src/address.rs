@@ -32,6 +32,16 @@ impl Prefix {
         }
     }
 
+    /// The IPv6 prefix of this length around `address`, whose other bits it does not keep: a refusal shows
+    /// the prefix to the caller.
+    pub(crate) fn around(address: Ipv6Addr, len: u8) -> Self {
+        let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+        Self {
+            addr: IpAddr::V6(Ipv6Addr::from(u128::from(address) & mask)),
+            len,
+        }
+    }
+
     /// Parses `address/length`; a bare address is a host prefix.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let (addr_text, len_text) = match text.split_once('/') {
@@ -40,14 +50,14 @@ impl Prefix {
         };
         let addr: IpAddr = addr_text
             .parse()
-            .map_err(|_| format!("malformed prefix address: {text}"))?;
+            .map_err(|_| format!("malformed prefix address: {text:?}"))?;
         let max = if addr.is_ipv4() { 32 } else { 128 };
         let len = match len_text {
             Some(len) => len
                 .parse::<u8>()
                 .ok()
                 .filter(|len| *len <= max)
-                .ok_or_else(|| format!("malformed prefix length: {text}"))?,
+                .ok_or_else(|| format!("malformed prefix length: {text:?}"))?,
             None => max,
         };
         Ok(Self { addr, len })
@@ -70,14 +80,11 @@ impl Prefix {
         }
     }
 
-    /// The prefix length in bits.
-    pub(crate) fn prefix_len(&self) -> u8 {
-        self.len
-    }
-
-    /// Whether this is an IPv6 prefix.
-    pub(crate) fn is_ipv6(&self) -> bool {
-        self.addr.is_ipv6()
+    /// Whether this may be the prefix of a NAT64 gateway: an IPv6 /96 in the space for them. In any other,
+    /// unique local space above all, an address of the house would pass for the public IPv4 address in its
+    /// last four bytes.
+    pub(crate) fn is_nat64(&self) -> bool {
+        self.len == 96 && NAT64_SPACE.iter().any(|space| space.covers(self))
     }
 
     /// Whether every address of `other` falls inside this prefix.
@@ -130,18 +137,19 @@ const DOCUMENTATION_V4: &[Prefix] = &[
     Prefix::v4([203, 0, 113, 0], 24),
 ];
 
+/// Where a NAT64 prefix may lie: global unicast space, and what RFC 6052 and RFC 8215 set aside for them.
+const NAT64_SPACE: &[Prefix] = &[GLOBAL_UNICAST_V6, NAT64_WELL_KNOWN, NAT64_LOCAL_USE];
+
 const GLOBAL_UNICAST_V6: Prefix = Prefix::v6([0x2000, 0, 0, 0, 0, 0, 0, 0], 3);
 const NAT64_WELL_KNOWN: Prefix = Prefix::v6([0x64, 0xff9b, 0, 0, 0, 0, 0, 0], 96);
+const NAT64_LOCAL_USE: Prefix = Prefix::v6([0x64, 0xff9b, 1, 0, 0, 0, 0, 0], 48);
 const SIX_TO_FOUR: Prefix = Prefix::v6([0x2002, 0, 0, 0, 0, 0, 0, 0], 16);
 
 /// Outside `2000::/3`, the reason given for a refusal; the first match wins.
 const NON_GLOBAL_V6: &[(Prefix, &str)] = &[
     (Prefix::v6([0, 0, 0, 0, 0, 0, 0, 0], 128), "unspecified"),
     (Prefix::v6([0, 0, 0, 0, 0, 0, 0, 1], 128), "loopback"),
-    (
-        Prefix::v6([0x64, 0xff9b, 1, 0, 0, 0, 0, 0], 48),
-        "local-use NAT64",
-    ),
+    (NAT64_LOCAL_USE, "local-use NAT64"),
     (Prefix::v6([0x100, 0, 0, 0, 0, 0, 0, 0], 64), "discard-only"),
     (Prefix::v6([0xfc00, 0, 0, 0, 0, 0, 0, 0], 7), "unique local"),
     (Prefix::v6([0xfe80, 0, 0, 0, 0, 0, 0, 0], 10), "link-local"),

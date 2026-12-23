@@ -18,6 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
@@ -90,9 +91,15 @@ impl UnitCgroups for Told {
     }
 }
 
+/// How long the thread of a socket may do one thing before nobody counts as served there: longer than any
+/// read or honest close. `[ASSUMPTION]`, the time after which the Core tells the same of its own sockets.
+const STUCK: Duration = Duration::from_secs(5);
+
 /// The socket of a caller, served until this is dropped.
 struct Serving {
     control_group: Option<String>,
+    /// Reads and closes its clients. One of them can make it wait ([`vilicus_peer::thread`]).
+    thread: Arc<SocketThread>,
     accepting: JoinHandle<()>,
 }
 
@@ -161,9 +168,10 @@ impl Callers {
             };
             let expected =
                 ExpectedUnit::new(caller.unit.clone(), cgroups, self.cgroup_root.clone());
-            let serve = Arc::clone(&self.proxy).serve(expected, listener, thread);
+            let serve = Arc::clone(&self.proxy).serve(expected, listener, Arc::clone(&thread));
             let serving = Serving {
                 control_group: caller.control_group,
+                thread,
                 accepting: tokio::spawn(serve),
             };
             self.serving.insert(caller.unit, serving);
@@ -171,16 +179,26 @@ impl Callers {
         Ok(())
     }
 
-    /// Whether every caller's socket is served.
+    /// Whether every caller's socket is accepted on. New rules serve one that is not again.
     pub(crate) fn are_served(&self) -> bool {
         let mut serving = self.serving.values();
         serving.all(|serving| !serving.accepting.is_finished())
+    }
+
+    /// The callers that nobody serves at `now`, because a client keeps the thread of their socket waiting.
+    pub(crate) fn stuck(&self, now: Instant) -> impl Iterator<Item = &PeerUnit> {
+        let is_stuck = move |began: Instant| now.duration_since(began) >= STUCK;
+        self.serving
+            .iter()
+            .filter(move |(_, serving)| serving.thread.job_began().is_some_and(is_stuck))
+            .map(|(unit, _)| unit)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use tokio::runtime::{Builder, Runtime};
+    use vilicus_peer::thread::ClosedThere;
     use vilicus_proto::egress::{EgressCaller, EgressRules};
 
     use super::*;
@@ -283,6 +301,40 @@ mod tests {
         assert_ne!(inode(&socket), first);
         callers.set(rules(None)).expect("set");
         assert!(!socket.exists());
+    }
+
+    /// Closes when it is told to.
+    struct Waits(std::sync::mpsc::Receiver<()>);
+
+    impl Drop for Waits {
+        fn drop(&mut self) {
+            let _ = self.0.recv();
+        }
+    }
+
+    #[test]
+    fn a_socket_whose_thread_waits_is_told_and_only_for_that_time() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let made = Made::new("stuck");
+        let mut callers = callers(&made.0);
+        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        let stuck = |now| callers.stuck(now).map(PeerUnit::as_str).collect::<Vec<_>>();
+        let later = Instant::now() + 2 * STUCK;
+        assert!(stuck(later).is_empty(), "nothing to do is no wait");
+        let thread = &callers.serving.values().next().expect("one").thread;
+        let (go_on, waits) = std::sync::mpsc::channel();
+        drop(ClosedThere::new(Waits(waits), Arc::clone(thread)));
+        while thread.job_began().is_none() {
+            std::thread::yield_now();
+        }
+        assert!(stuck(Instant::now()).is_empty(), "not for long");
+        assert_eq!(stuck(Instant::now() + STUCK), [PLUGIN]);
+        drop(go_on);
+        while thread.job_began().is_some() {
+            std::thread::yield_now();
+        }
+        assert!(stuck(Instant::now() + STUCK).is_empty());
     }
 
     #[test]

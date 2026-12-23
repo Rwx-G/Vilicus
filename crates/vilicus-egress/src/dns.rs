@@ -24,7 +24,7 @@ use std::time::Duration;
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
 
-use crate::race::{First, first};
+use crate::race::{First, both, first};
 use crate::stream::{read_some, write_all};
 
 mod message;
@@ -90,6 +90,10 @@ pub(crate) type Lookup<'a> =
 pub(crate) trait Resolve: Send + Sync + 'static {
     /// Every address of `host`, a host name in lowercase; at least one.
     fn resolve<'a>(&'a self, host: &'a str) -> Lookup<'a>;
+
+    /// The same, but an error unless both families were answered for: for whom an address that is missing
+    /// matters. That a family has none is an answer.
+    fn resolve_whole<'a>(&'a self, host: &'a str) -> Lookup<'a>;
 }
 
 /// The client.
@@ -159,11 +163,29 @@ impl DnsClient {
             _ => Err(LookupError::Failed),
         }
     }
+
+    async fn lookup_whole(&self, host: &str) -> Result<Vec<IpAddr>, LookupError> {
+        let servers = self.servers();
+        if servers.is_empty() {
+            return Err(LookupError::NoServer);
+        }
+        let four = ask(&servers, host, Family::V4);
+        let (four, six) = both(four, ask(&servers, host, Family::V6)).await?;
+        let addresses = [four, six].concat();
+        if addresses.is_empty() {
+            return Err(LookupError::NoAddress);
+        }
+        Ok(addresses)
+    }
 }
 
 impl Resolve for DnsClient {
     fn resolve<'a>(&'a self, host: &'a str) -> Lookup<'a> {
         Box::pin(self.lookup(host))
+    }
+
+    fn resolve_whole<'a>(&'a self, host: &'a str) -> Lookup<'a> {
+        Box::pin(self.lookup_whole(host))
     }
 }
 

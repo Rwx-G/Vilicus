@@ -242,11 +242,10 @@ fn prefixes(texts: &[String]) -> Result<Vec<Prefix>, Refused> {
 
 fn nat64(texts: &[String]) -> Result<Vec<Prefix>, Refused> {
     let found = prefixes(texts)?;
-    if found
-        .iter()
-        .any(|one| !one.is_ipv6() || one.prefix_len() != 96)
-    {
-        return Err(refused("a NAT64 prefix is an IPv6 /96"));
+    if !found.iter().all(Prefix::is_nat64) {
+        return Err(refused(
+            "a NAT64 prefix is an IPv6 /96, global or in the space set aside for NAT64",
+        ));
     }
     Ok(found)
 }
@@ -494,12 +493,24 @@ mod tests {
         ] {
             assert!(why(&wrong).contains("budget"));
         }
-        for prefix in ["2a00:64::/64", "10.0.0.0/8", "x"] {
-            let wrong = EgressRules {
+        // In unique local or link-local space, it would open the addresses of the house (D105).
+        let nat64 = |prefix: &str| {
+            Rules::check(&EgressRules {
                 nat64_prefixes: vec![prefix.to_owned()],
                 ..EgressRules::default()
-            };
-            assert!(Rules::check(&wrong).is_err(), "{prefix}");
+            })
+        };
+        for wrong in [
+            "2a00:64::/64",
+            "10.0.0.0/8",
+            "x",
+            "fd12:3456:789a:1::/96",
+            "fe80::/96",
+        ] {
+            assert!(nat64(wrong).is_err(), "{wrong}");
+        }
+        for right in ["2a00:64::/96", "64:ff9b::/96", "64:ff9b:1:2::/96"] {
+            assert!(nat64(right).is_ok(), "{right}");
         }
         let wrong = EgressRules {
             blocked: vec!["10.0.0.0/33".to_owned()],

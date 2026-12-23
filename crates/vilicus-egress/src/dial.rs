@@ -16,6 +16,10 @@ use crate::race::{First, first};
 /// recommends.
 const STAGGER: Duration = Duration::from_millis(250);
 
+/// Addresses tried for one tunnel, each with a socket of its own until one answers: a name may have many
+/// more. `[ASSUMPTION]`.
+const MAX_DIALS: usize = 8;
+
 /// What [`Dial::dial`] gives, once awaited.
 pub(crate) type Dialled = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
 
@@ -34,8 +38,8 @@ impl Dial for Direct {
     }
 }
 
-/// Connects to the first of `addresses` that answers within `deadline`, the two families in turn. The
-/// others are given up.
+/// Connects to the first of `addresses` that answers within `deadline`, the two families in turn, and no
+/// more than [`MAX_DIALS`] of them. The others are given up.
 pub(crate) async fn any(
     dialer: &Arc<dyn Dial>,
     addresses: Vec<SocketAddr>,
@@ -44,7 +48,7 @@ pub(crate) async fn any(
     let attempt = async {
         let mut errors = Vec::new();
         let mut pending = JoinSet::new();
-        for address in interleaved(addresses) {
+        for address in interleaved(addresses).into_iter().take(MAX_DIALS) {
             let dialled = dialer.dial(address);
             pending.spawn(async move { (address, dialled.await) });
             let next = Instant::now() + STAGGER;

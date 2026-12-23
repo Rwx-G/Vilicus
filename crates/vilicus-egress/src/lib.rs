@@ -11,6 +11,7 @@ mod callers;
 mod control;
 mod dial;
 mod dns;
+mod handshake;
 mod household;
 mod log;
 mod process;

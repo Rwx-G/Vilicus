@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -41,6 +41,9 @@ pub(super) const OTHER_PLUGIN: &str = "vilicus-plugin@b.service";
 pub(super) const STRANGER: &str = "vilicus-plugin@stranger.service";
 pub(super) const BACKUP: &str = "vilicus-backup.service";
 
+/// The host's own IPv6 address.
+pub(super) const HOST_V6: &str = "2001:db8:113:99::2";
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("no test panicked with it")
 }
@@ -51,6 +54,7 @@ pub(super) struct Scripted {
     answers: Mutex<HashMap<String, VecDeque<Vec<IpAddr>>>>,
     asked: Mutex<Vec<String>>,
     silent: Mutex<HashSet<String>>,
+    halved: Mutex<HashSet<String>>,
 }
 
 impl Scripted {
@@ -65,6 +69,11 @@ impl Scripted {
 
     pub(super) fn silence(&self, host: &str) {
         lock(&self.silent).insert(host.to_owned());
+    }
+
+    /// From here on, one family of `host` gets no answer.
+    pub(super) fn halve(&self, host: &str) {
+        lock(&self.halved).insert(host.to_owned());
     }
 
     pub(super) fn asked(&self) -> Vec<String> {
@@ -90,11 +99,18 @@ impl Resolve for Scripted {
             answer.ok_or(LookupError::Failed)
         })
     }
+
+    fn resolve_whole<'a>(&'a self, host: &'a str) -> Lookup<'a> {
+        if lock(&self.halved).contains(host) {
+            return Box::pin(async { Err(LookupError::Failed) });
+        }
+        self.resolve(host)
+    }
 }
 
 /// Reaches the server of the test for any address but the black holes.
 struct Recording {
-    server: SocketAddr,
+    server: Mutex<SocketAddr>,
     dialled: Mutex<Vec<SocketAddr>>,
     black_holes: Mutex<Vec<SocketAddr>>,
 }
@@ -103,7 +119,7 @@ impl Dial for Recording {
     fn dial(&self, address: SocketAddr) -> Dialled {
         lock(&self.dialled).push(address);
         let is_black_hole = lock(&self.black_holes).contains(&address);
-        let server = self.server;
+        let server = *lock(&self.server);
         Box::pin(async move {
             if is_black_hole {
                 std::future::pending::<()>().await;
@@ -149,13 +165,14 @@ impl Drop for Harness {
 }
 
 /// Where the kernel's tables of a host with this public IPv4 and IPv6 address are.
-fn tables(directory: &Path) -> KernelTables {
+fn tables(directory: &Path, ipv4: &str, ipv6: &str) -> KernelTables {
     let tables = KernelTables {
         ipv4: directory.join("fib_trie"),
         ipv6: directory.join("if_inet6"),
     };
-    let ipv4 = "  |-- 127.0.0.1\n     /32 host LOCAL\n  |-- 203.0.113.2\n     /32 host LOCAL\n";
-    let ipv6 = "20010db8011300990000000000000002 02 40 00 80 eth0\n";
+    let ipv4 = format!("  |-- 127.0.0.1\n     /32 host LOCAL\n  |-- {ipv4}\n     /32 host LOCAL\n");
+    let ipv6 = u128::from(ipv6.parse::<Ipv6Addr>().expect("an address"));
+    let ipv6 = format!("{ipv6:032x} 02 40 00 80 eth0\n");
     fs::write(&tables.ipv4, ipv4).expect("written");
     fs::write(&tables.ipv6, ipv6).expect("written");
     tables
@@ -189,7 +206,7 @@ impl Harness {
 
         let received = Arc::default();
         let dialer = Arc::new(Recording {
-            server: echo_server(Arc::clone(&received)),
+            server: Mutex::new(echo_server(Arc::clone(&received))),
             dialled: Mutex::default(),
             black_holes: Mutex::default(),
         });
@@ -200,7 +217,11 @@ impl Harness {
             .build()
             .expect("a runtime");
         let entered = runtime.enter();
-        let household = Household::new(tables(&directory), resolver.clone(), limits.lookup);
+        let household = Household::new(
+            tables(&directory, "203.0.113.2", HOST_V6),
+            resolver.clone(),
+            limits.lookup,
+        );
         let proxy = Proxy::new(resolver.clone(), dialer.clone(), household, limits);
         let sockets = Directory::open(&run).expect("a directory");
         let listener = sockets.control().expect("a socket");
@@ -281,6 +302,16 @@ impl Harness {
             .join("cgroup")
             .join(&cgroup_of(STRANGER)[1..]);
         fs::write(cgroup.join("cgroup.procs"), format!("{pid}\n")).expect("written");
+    }
+
+    /// The host has these addresses from here on, and not its last ones.
+    pub(super) fn host_moves(&self, ipv4: &str, ipv6: &str) {
+        tables(&self.directory, ipv4, ipv6);
+    }
+
+    /// Whatever address is dialled from here on, `server` is there.
+    pub(super) fn is_served_by(&self, server: SocketAddr) {
+        *lock(&self.dialer.server) = server;
     }
 
     pub(super) fn black_hole(&self, address: &str) {
@@ -426,6 +457,11 @@ impl Client {
 /// The ClientHello of a client that wants `host`.
 pub(super) fn hello(host: &str) -> Vec<u8> {
     crate::sni::test_support::client_hello(Some(host), false)
+}
+
+/// A record of application data, as whatever follows the handshake of a tunnel to a public host is.
+pub(super) fn data(bytes: &[u8]) -> Vec<u8> {
+    crate::handshake::test_support::record(23, bytes)
 }
 
 pub(super) fn caller(unit: &str, allow: &[&str]) -> EgressCaller {

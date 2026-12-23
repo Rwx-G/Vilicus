@@ -45,6 +45,20 @@ fn the_sockets_are_made_before_the_loop() {
     assert!(listened);
 }
 
+/// The signal stops the sockets, also when the loop is over.
+#[test]
+fn sigterm_stops_the_sockets_and_the_loop() {
+    let stop = Stop::default();
+    let (sender, main_loop) = mpsc::channel();
+    at_sigterm(stop.clone(), sender.clone())();
+    assert!(stop.has_begun());
+    main_loop.try_recv().expect("told");
+    drop(main_loop);
+    let stop = Stop::default();
+    at_sigterm(stop.clone(), sender)();
+    assert!(stop.has_begun());
+}
+
 /// Without its directory the Core opens no socket and goes on; with one it cannot trust, it does not
 /// start.
 #[test]

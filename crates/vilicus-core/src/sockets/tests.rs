@@ -33,15 +33,16 @@ const NOTHING_COMES: Duration = Duration::from_millis(300);
 
 const GROUP: &str = "/system.slice/system-vilicus\\x2dplugin.slice/vilicus-plugin@tasks.service";
 
-/// The bounds of these tests, short where a test waits for one.
+/// The bounds of these tests: far past [`LONG`], so that a connection a test sees close was closed for
+/// its own reason, and short where a test waits for one.
 const LIMITS: Limits = Limits {
     connections: 3,
     requests: 2,
-    cgroup: Duration::from_secs(10),
-    hello: Duration::from_secs(10),
-    frame: Duration::from_secs(10),
-    reply: Duration::from_secs(10),
-    answer: Duration::from_secs(10),
+    cgroup: Duration::from_secs(60),
+    hello: Duration::from_secs(60),
+    frame: Duration::from_secs(60),
+    reply: Duration::from_secs(60),
+    answer: Duration::from_secs(60),
 };
 
 /// A request of the test service.
@@ -848,6 +849,10 @@ fn a_core_that_stops_accepts_nobody_and_serves_no_request() {
         connections: 2,
         ..LIMITS
     });
+    core.listen(
+        "vilicus-plugin@idle.service",
+        Said::new(|| Ok(GROUP.to_owned())),
+    );
     let mut greeted = core.greeted();
     let mut silent = core.connect();
     let mut queued = core.connect();
@@ -862,6 +867,13 @@ fn a_core_that_stops_accepts_nobody_and_serves_no_request() {
     assert!(queued.is_closed());
     until(|| Socket::connect(core.path(&core.unit)).is_err());
     assert_eq!(core.asked(), 0);
+    // The socket nobody connected to is closed too: the kernel lists none of this directory.
+    drop(greeted);
+    let directory = core.directory.to_str().expect("UTF-8").to_owned();
+    until(|| {
+        let sockets = fs::read_to_string("/proc/net/unix").expect("read");
+        !sockets.contains(&format!("{directory}/"))
+    });
 }
 
 // The directory (AC1, AC3, AC7)
@@ -923,11 +935,12 @@ fn a_new_core_replaces_what_is_at_the_path_of_a_socket() {
 
     let target = core.directory.join("target");
     fs::write(&target, "kept").expect("written");
+    let target_mode = mode(&target);
     fs::remove_file(core.path(&core.unit)).expect("removed");
     symlink(&target, core.path(&core.unit)).expect("linked");
     let _listener = open().directory.peer(&unit).expect("replaced");
     assert_eq!(fs::read_to_string(&target).expect("read"), "kept");
-    assert_eq!(mode(&target), 0o644);
+    assert_eq!(mode(&target), target_mode);
     Socket::connect(core.path(&core.unit)).expect("a socket");
 
     let long = format!("{}.service", "a".repeat(PeerUnit::MAX_LEN - 8));

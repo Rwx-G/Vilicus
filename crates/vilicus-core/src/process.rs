@@ -251,12 +251,7 @@ fn serve(
 ) -> Result<(), StartError> {
     let (sigterm, stop) = mpsc::channel();
     let sockets_stop = Stop::default();
-    let stop_sockets = sockets_stop.clone();
-    let on_sigterm = move || {
-        stop_sockets.begin();
-        // The loop may have ended.
-        let _ = sigterm.send(());
-    };
+    let on_sigterm = at_sigterm(sockets_stop.clone(), sigterm);
     vilicus_crypto::start_key_memory(on_sigterm, in_module_code).map_err(StartError::KeyMemory)?;
     check()?;
     if let Some(warning) = settings::unread_file_warning(Path::new(SETTINGS_FILE)) {
@@ -312,6 +307,16 @@ fn serve(
     }
     log::line(format_args!("stopped"));
     Ok(())
+}
+
+/// What the thread that took SIGTERM does once it wiped the keys: the sockets stop there and then, not
+/// at the next turn of the loop.
+fn at_sigterm(sockets: Stop, main_loop: mpsc::Sender<()>) -> impl FnOnce() + Send + 'static {
+    move || {
+        sockets.begin();
+        // The loop may have ended.
+        let _ = main_loop.send(());
+    }
 }
 
 /// Makes the administration socket in `directory`, and the peer sockets `listen` makes. Without the

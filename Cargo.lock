@@ -865,6 +865,7 @@ dependencies = [
  "vilicus-core",
  "vilicus-mod-reference",
  "vilicus-module-api",
+ "vilicus-proto",
  "vilicus-types",
 ]
 

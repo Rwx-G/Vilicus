@@ -4,9 +4,7 @@
 //! that never ends has the process abort. `tests/stop.rs` sends the
 //! signal and reads what this process prints.
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,6 +19,7 @@ use vilicus_mod_reference::REFERENCE;
 use vilicus_module_api::Value;
 use vilicus_types::{CallId, Id, ModuleName, Principal, Source, Taint, UtcMillis};
 
+use crate::audit::Audit;
 use crate::registry::{HANDLERS, REGISTRY};
 
 /// How long the call runs once it wrote.
@@ -42,14 +41,14 @@ impl CallLength {
 }
 
 /// Runs the Core over new files in `directory`, with one call running, until SIGTERM. The entry of the call
-/// goes to the double of the audit writer that listens on `audit`, if one does.
+/// goes to the audit writer that listens on `audit`, if one does, on a connection made before the call.
 pub(crate) fn run(
     directory: &str,
     length: CallLength,
     audit: Option<&str>,
 ) -> Result<(), StartError> {
     let directory = PathBuf::from(directory);
-    let audit = audit.map(PathBuf::from);
+    let audit = audit.map(str::to_owned);
     run_with(HANDLERS, core_paths(&directory), move |execution| {
         call(execution, directory, length, audit)
     })
@@ -59,8 +58,20 @@ async fn call(
     execution: Arc<Execution>,
     directory: PathBuf,
     length: CallLength,
-    audit: Option<PathBuf>,
+    audit: Option<String>,
 ) {
+    // The writer looks for this process in the cgroup of the Core, which a retry gives time to know.
+    let mut audit = audit.map(|socket| {
+        let mut left = 50;
+        loop {
+            match Audit::connect(&socket) {
+                Ok(audit) => break audit,
+                Err(error) if left == 0 => panic!("the audit writer: {error}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+            left -= 1;
+        }
+    });
     let mut stamps = Stamps(0);
     let member = Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch");
     let files: Vec<_> = REGISTRY
@@ -129,10 +140,10 @@ async fn call(
         );
         let committed = matches!(outcome, Ok(CallResult::Committed(_)));
         println!("committed: {committed}, keys wiped: {keys_wiped}");
-        if let Some(audit) = &audit {
+        if let Some(audit) = &mut audit {
             println!(
                 "entry: {}",
-                recorded(audit).unwrap_or_else(|error| error.to_string())
+                audit.record().unwrap_or_else(|error| error.to_string())
             );
         }
         Ok::<_, (_, StorageError)>(outcome)
@@ -142,15 +153,6 @@ async fn call(
         .await
         .expect("answered");
     answer.expect("committed");
-}
-
-/// What the audit writer's double answers to an entry.
-fn recorded(audit: &Path) -> std::io::Result<String> {
-    let mut stream = UnixStream::connect(audit)?;
-    stream.write_all(b"an entry of the testbed\n")?;
-    let mut answer = String::new();
-    BufReader::new(stream).read_line(&mut answer)?;
-    Ok(answer.trim_end().to_owned())
 }
 
 struct NoLinks;

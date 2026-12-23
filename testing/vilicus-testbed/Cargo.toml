@@ -18,3 +18,5 @@ vilicus-mod-reference.workspace = true
 # in (Story 3.10): edges to crates vilicus-core already reaches (AD-3, D140), not new packages.
 vilicus-module-api.workspace = true
 vilicus-types.workspace = true
+# What a client of the audit writer says, for the gates of Story 6.1: another crate vilicus-core reaches.
+vilicus-proto.workspace = true

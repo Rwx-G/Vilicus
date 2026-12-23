@@ -49,7 +49,7 @@ fn answered(request: &[u8], script: &str, bounds: &Bounds) -> Answer {
     let program = Program::new(script);
     let (caller, connection) = UnixStream::pair().expect("a pair");
     (&caller).write_all(request).expect("sent");
-    serve(&connection, &program.0, bounds).1
+    serve(&connection, FOR_CORE.parse, &program.0, bounds).1
 }
 
 fn asked(script: &str) -> Answer {
@@ -141,7 +141,12 @@ fn an_answer_of_systemd_that_is_not_one_path_is_a_failure() {
     assert!(begun.elapsed() < LONG / 2);
     let (caller, connection) = UnixStream::pair().expect("a pair");
     writeln!(&caller, "cgroup {UNIT}").expect("sent");
-    let absent = serve(&connection, Path::new("/nowhere/systemctl"), &PATIENT);
+    let absent = serve(
+        &connection,
+        FOR_CORE.parse,
+        Path::new("/nowhere/systemctl"),
+        &PATIENT,
+    );
     assert_eq!(absent.1, Answer::Failed);
 }
 
@@ -226,7 +231,7 @@ fn what_is_logged_is_not_the_callers_text() {
     for verb in ["cgroup", "start", "stop"] {
         let (caller, connection) = UnixStream::pair().expect("a pair");
         writeln!(&caller, "{verb} vilicus-plugin@chosen-text.service").expect("sent");
-        let (what, _) = serve(&connection, &program.0, &PATIENT);
+        let (what, _) = serve(&connection, FOR_CORE.parse, &program.0, &PATIENT);
         assert_eq!(what, format!("{verb} vilicus-plugin@"));
     }
 }

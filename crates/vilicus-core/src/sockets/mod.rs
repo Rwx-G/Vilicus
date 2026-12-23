@@ -6,8 +6,8 @@
 //! 1. **Accepted**, when its socket has a place for it: at most [`Limits::connections`] at once, the
 //!    others wait in the kernel's queue. Each socket has its own places and its own task, so no peer
 //!    keeps another, or the administrator, from being served. It has its own thread too, the only one
-//!    that reads or closes its clients: what they pass with their bytes can make that wait (`thread`).
-//! 2. **Verified**, before anything is read from it: a peer by its unit (`identity`), the
+//!    that reads or closes its clients: what they pass with their bytes can make that wait ([`vilicus_peer::thread`]).
+//! 2. **Verified**, before anything is read from it: a peer by its unit ([`vilicus_peer::identity`]), the
 //!    administrator as uid 0. A client refused here is sent nothing.
 //! 3. **Greeted**: its first frame is a `Hello` with the socket's protocol, a version the Core speaks
 //!    and, on a peer socket, the unit already verified.
@@ -45,36 +45,42 @@ pub(crate) mod admin;
 mod client;
 mod connection;
 mod directory;
-mod identity;
-mod race;
+pub(crate) mod race;
 mod refusal;
 mod stuck;
 #[cfg(test)]
 pub(crate) mod tests;
-mod thread;
-mod units;
 
 pub use client::{AdminClient, AskError, explain};
 pub use connection::{Connection, Peer, Service};
 pub use directory::{RUNTIME_DIRECTORY, SocketError};
-pub use identity::{ControlGroup, PeerUnit, UnitCgroups};
 pub use race::Stop;
 pub use refusal::Refusal;
-#[cfg(test)]
-pub(crate) use units::SOCKET as HELPER_SOCKET;
-pub use units::UnitsHelper;
+pub use vilicus_peer::{ControlGroup, PeerUnit, UnitCgroups, UnitsHelper};
+
+use vilicus_peer::identity::{self, CGROUP_ROOT, Evidence, ExpectedUnit, Waits};
+use vilicus_peer::thread::{ClientStream, ClosedThere, SocketThread};
 
 use crate::alert::{Alerts, SocketName};
+use crate::log;
 
 use directory::Directory;
-use identity::{CGROUP_ROOT, Evidence, ExpectedUnit};
 use race::{First, first};
 use refusal::{Refusals, Refused};
 use stuck::StuckWatch;
-use thread::{ClientStream, ClosedThere, SocketThread};
 
-/// The user the administration socket accepts.
+/// The socket of the units helper that answers the Core, in a directory systemd makes for its unit.
+pub(crate) const HELPER_SOCKET: &str = "/run/vilicus/units/units.sock";
+
+/// The user the administration socket accepts, and the one of the units helper.
 const ROOT: u32 = 0;
+
+/// The units helper the package installs.
+pub fn units_helper() -> UnitsHelper {
+    UnitsHelper::at(HELPER_SOCKET.into(), ROOT, |line| {
+        log::line(format_args!("{line}"));
+    })
+}
 
 /// Pause after the kernel refused to accept, when the Core has no descriptor left for example: the
 /// client waits in the queue meanwhile.
@@ -134,6 +140,14 @@ impl Limits {
         stuck: Duration::from_secs(5),
         stuck_alert: Duration::from_secs(60),
     };
+
+    /// Those of the check of a unit.
+    fn waits(&self) -> Waits {
+        Waits {
+            answer: self.cgroup,
+            again: self.cgroup_again,
+        }
+    }
 }
 
 const _: () =
@@ -307,7 +321,7 @@ async fn accept<S: Service>(
         loop {
             sleep(listening.limits.line.min(listening.limits.stuck)).await;
             listening.refusals.tell_due();
-            stuck.look(thread.job_began(), Instant::now());
+            stuck.look(thread.behind_since(), Instant::now());
         }
     };
     let ended = first(listening.stop.begun(), accepting);
@@ -325,14 +339,14 @@ async fn client<S: Service>(stream: ClientStream, listening: Arc<Listening<S>>) 
     };
     let found = identity::client(stream.get()).ok();
     let ended = async {
-        let evidence = evidence?;
+        let evidence = evidence.map_err(Refused::from)?;
         let peer = match (&listening.entry, &evidence) {
             (Entry::Unit(expected), Some(evidence)) => {
-                expected.verify(evidence, &listening.limits).await?;
+                expected.verify(evidence, &listening.limits.waits()).await?;
                 Peer::Unit(expected.unit().clone())
             }
             (Entry::User(user), _) => {
-                let client = identity::client(stream.get())?;
+                let client = identity::client(stream.get()).map_err(Refusal::from)?;
                 if client.uid != *user {
                     return Err(Refusal::NotRoot.into());
                 }

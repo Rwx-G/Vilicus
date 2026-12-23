@@ -1,10 +1,12 @@
-//! What the Core may ask: one line, a verb and a unit of a closed list.
+//! What the Core may ask, and what the egress proxy may: one line, a verb and a unit of a closed list.
 //!
 //! Every line of this grammar is a thing a compromised Core can have root do, so a change to it is a
 //! security change (D166). There are three verbs. `cgroup` reads, for any unit that has a socket of the
 //! Core. `start` and `stop` act, and take the instances of the two templates only: the type of what they
 //! name is another one, [`Instance`], and no other unit can be made into it. An unknown verb is refused, so
 //! an older helper refuses a newer Core.
+//!
+//! The egress proxy has one question, on a socket of its own: the cgroup of the Core ([`parse_of_egress`]).
 
 /// Longest line, its end left out.
 pub(crate) const MAX_LEN: usize = 200;
@@ -12,6 +14,9 @@ pub(crate) const MAX_LEN: usize = 200;
 /// Longest instance name of a template. Each instance runs under a user named after it, and systemd starts
 /// no unit whose user name has more than 31 characters.
 pub(crate) const MAX_INSTANCE_LEN: usize = 28;
+
+/// The unit of the Core, which the egress proxy alone asks about.
+const CORE: &str = "vilicus-core.service";
 
 /// The unit of the Gateway.
 const GATEWAY: &str = "vilicus-gateway.service";
@@ -45,9 +50,10 @@ impl Change {
     }
 }
 
-/// The name of a unit of the closed list: the Gateway, or an instance.
+/// The name of a unit of the closed lists: the Gateway or an instance for the Core, the Core for the proxy.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Unit {
+    Core,
     Gateway,
     Instance(Instance),
 }
@@ -70,6 +76,7 @@ impl Unit {
 
     pub(crate) fn name(&self) -> &str {
         match self {
+            Self::Core => CORE,
             Self::Gateway => GATEWAY,
             Self::Instance(instance) => instance.name(),
         }
@@ -78,6 +85,7 @@ impl Unit {
     /// Which entry of the list it is, for the log.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
+            Self::Core => CORE,
             Self::Gateway => GATEWAY,
             Self::Instance(instance) => instance.template(),
         }
@@ -115,7 +123,13 @@ fn is_instance(name: &str) -> bool {
         && name.bytes().all(|byte| is_plain(byte) || byte == b'-')
 }
 
-/// The question `line` asks; `None` for any other.
+/// The one question of the egress proxy, `cgroup vilicus-core.service`; `None` for any other line.
+pub(crate) fn parse_of_egress(line: &[u8]) -> Option<Question> {
+    let (verb, unit) = str::from_utf8(line).ok()?.split_once(' ')?;
+    (verb == "cgroup" && unit == CORE).then_some(Question::ControlGroup(Unit::Core))
+}
+
+/// The question `line` of the Core asks; `None` for any other.
 pub(crate) fn parse(line: &[u8]) -> Option<Question> {
     let (verb, unit) = str::from_utf8(line).ok()?.split_once(' ')?;
     match verb {
@@ -145,6 +159,33 @@ mod tests {
         let line = format!("cgroup {GATEWAY}");
         let gateway = Some(("cgroup", GATEWAY.to_owned(), GATEWAY));
         assert_eq!(asked(&line), gateway);
+    }
+
+    /// The proxy reaches the network, so it is the likeliest to be taken over: it starts and stops nothing.
+    #[test]
+    fn the_egress_proxy_asks_for_the_cgroup_of_the_core_and_nothing_else() {
+        let question = Some(Question::ControlGroup(Unit::Core));
+        assert_eq!(parse_of_egress(b"cgroup vilicus-core.service"), question);
+        assert_eq!(Unit::Core.name(), CORE);
+        let units = [CORE, GATEWAY, "vilicus-plugin@a.service", "ssh.service", ""];
+        for unit in units {
+            for verb in ["cgroup", "start", "stop", "restart", "Cgroup", ""] {
+                let line = format!("{verb} {unit}");
+                if line != "cgroup vilicus-core.service" {
+                    assert_eq!(parse_of_egress(line.as_bytes()), None, "{line}");
+                }
+            }
+        }
+        for line in [
+            "cgroup vilicus-core.service ",
+            " cgroup vilicus-core.service",
+            "cgroup  vilicus-core.service",
+            "cgroup vilicus-core.service\0",
+            "cgroup vilicus-core.service vilicus-gateway.service",
+            "cgroup",
+        ] {
+            assert_eq!(parse_of_egress(line.as_bytes()), None, "{line}");
+        }
     }
 
     #[test]

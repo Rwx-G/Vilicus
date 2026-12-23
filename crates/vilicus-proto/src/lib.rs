@@ -13,6 +13,7 @@
 //! - [`message`]: `Hello`, version negotiation, requests, responses, `Cancel` and `Ping`.
 //! - [`admin`]: the commands of the host's CLI.
 //! - [`secret`]: the frame that carries a passphrase.
+//! - [`egress`]: what the Core tells the egress proxy.
 //! - [`canonical`]: the bytes that are hashed or signed.
 //!
 //! ```
@@ -34,6 +35,7 @@
 
 pub mod admin;
 pub mod canonical;
+pub mod egress;
 pub mod frame;
 pub mod message;
 pub mod profile;

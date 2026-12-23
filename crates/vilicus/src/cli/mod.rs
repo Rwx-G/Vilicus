@@ -64,7 +64,7 @@ Roles:
   core      the Core: keys, module files and the action pipeline
   gateway   the Gateway: TLS and the web client (not built in this version)
   audit     the audit writer (not built in this version)
-  egress    the egress proxy (not built in this version)
+  egress    the egress proxy
 
 Or, as root, has the Core that runs do something. A command asks for what it needs, a secret included.
 

@@ -64,11 +64,14 @@ sudo install -d -m 1777 /run/vilicus/open
 sudo chmod 1777 /var/lib/vilicus
 sudo chmod 0755 /var/lib/vilicus/audit
 fixed="$common exec:/usr/bin/true write:/run/vilicus/open/gate"
+# Where the egress proxy reads the DNS servers of the host is also the socket of systemd-resolved. It answers
+# whoever connects, so the proxy has that way past its own line on the loopback (D168); nobody else has it.
+resolved=connect:/run/systemd/resolve/io.systemd.Resolve
 data="write:/var/lib/vilicus/gate list:/var/lib/vilicus/audit"
 for name in core gateway audit egress; do
   unit=vilicus-$name.service
-  control vilicus-$name $fixed $data
-  override $unit Type=exec Restart=no WatchdogSec=0 ExecStart= "ExecStart=$opt/python3 $probe $fixed $data families"
+  control vilicus-$name $fixed $data $resolved
+  override $unit Type=exec Restart=no WatchdogSec=0 ExecStart= "ExecStart=$opt/python3 $probe $fixed $data $resolved families"
   unit_holds $unit Type Restart WatchdogSec ExecStart
   sudo systemctl restart $unit
   wait_for "$unit" said $unit '^probed$'
@@ -77,7 +80,12 @@ for name in core gateway audit egress; do
     if test "$name $one" = "egress connect:$abstract"; then allowed $unit "$one"; else denied $unit "$one"; fi
   done
   expected=1
-  test $name != egress || expected="1 2 10"
+  if test $name = egress; then
+    expected="1 2 10"
+    allowed $unit $resolved
+  else
+    denied $unit $resolved
+  fi
   is "$unit: families" "$(answer $unit families)" "$expected"
 done
 allowed vilicus-core.service write:/var/lib/vilicus/gate

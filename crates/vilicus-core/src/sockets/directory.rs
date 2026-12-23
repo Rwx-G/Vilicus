@@ -27,7 +27,8 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt}
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
-use super::identity::PeerUnit;
+use vilicus_peer::PeerUnit;
+
 use crate::log;
 
 /// The Core's runtime directory, `RuntimeDirectory=vilicus/core` of its unit (Story 5.4).
@@ -44,7 +45,7 @@ const ADMIN_SOCKET: u32 = 0o600;
 
 /// The mode bits, of all that a mode holds.
 const MODE_BITS: u32 = 0o7777;
-pub(super) const WRITABLE_BY_OTHERS: u32 = 0o022;
+const WRITABLE_BY_OTHERS: u32 = 0o022;
 
 /// Why a socket was not made.
 #[derive(Debug)]

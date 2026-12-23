@@ -15,6 +15,8 @@ DynamicUser=yes
 # Without a name of its own, systemd would give every instance the one of the template, so one user for them
 # all. A user name has 31 characters at most: an instance whose name is longer does not start.
 User=vp-%i
+# It opens the directory of the callers' sockets of the egress proxy, for the units that see it (D168).
+SupplementaryGroups=vilicus-egress
 ExecStart=/usr/lib/vilicus/plugins/%i
 # None of this name is made by this version, and without it the unit starts all the same.
 LoadCredential=secret:vilicus-plugin.%i

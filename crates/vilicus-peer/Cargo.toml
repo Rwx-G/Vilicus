@@ -1,0 +1,25 @@
+[package]
+name = "vilicus-peer"
+description = "Vilicus peer identity: which systemd unit the client of a Unix socket is a process of"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Not inherited from the workspace: unsafe code is allowed in this crate, denied at crate level
+# and allowed per block with a `// SAFETY:` comment (D140, D168; the crate list is in ci/crate_graph.toml).
+# Every other workspace lint is repeated here at its workspace level; ci/check_workspace.py checks it.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+# Packages of the release tree, at the versions vilicus-core already takes them.
+[dependencies]
+tokio.workspace = true
+# The two calls of src/pidfd.rs and the error numbers of a host short of descriptors.
+libc.workspace = true

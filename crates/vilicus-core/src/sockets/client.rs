@@ -29,6 +29,9 @@ use tokio::net::UnixStream;
 use tokio::runtime::Builder;
 use tokio::time::{sleep, timeout};
 use vilicus_crypto::{CryptoError, SecretText, os_random};
+use vilicus_peer::identity::CGROUP_ROOT;
+use vilicus_peer::thread::is_passing;
+use vilicus_peer::{Evidence, ExpectedUnit, PeerUnit, UnitCgroups, Unverified};
 use vilicus_proto::frame::{self, IncomingFrame};
 use vilicus_proto::message::{
     ADMIN_PROTOCOL, FIRST_VERSION, Hello, HelloReply, Message, Request, RequestBody,
@@ -38,9 +41,7 @@ use vilicus_proto::{SocketKind, Wire, wire};
 use vilicus_types::{ClientError, ErrorCode, Id, RetryClass, UtcMillis};
 
 use super::directory::RUNTIME_DIRECTORY;
-use super::identity::{CGROUP_ROOT, Evidence, ExpectedUnit, PeerUnit, UnitCgroups};
 use super::refusal::Refusal;
-use super::thread::is_passing;
 use super::{Limits, directory};
 use crate::process::UNIT;
 
@@ -333,16 +334,16 @@ impl AdminClient {
     /// Whether the Core listens at the other end of `stream`. The kernel names the process that began to
     /// listen.
     async fn verify(&self, stream: &UnixStream) -> Result<(), AskError> {
-        let evidence =
-            Evidence::of(stream).map_err(|refused| AskError::NotTheCore(refused.refusal))?;
+        let not_the_core = |found: Unverified| AskError::NotTheCore(found.why.into());
+        let evidence = Evidence::of(stream).map_err(not_the_core)?;
         ExpectedUnit::new(
             self.unit.clone(),
             Arc::clone(&self.cgroups),
             self.cgroup_root.clone(),
         )
-        .verify(&evidence, &Limits::CORE)
+        .verify(&evidence, &Limits::CORE.waits())
         .await
-        .map_err(|refused| AskError::NotTheCore(refused.refusal))
+        .map_err(not_the_core)
     }
 }
 

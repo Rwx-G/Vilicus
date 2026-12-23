@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
+use vilicus_proto::egress::{
+    Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
+    PrivateDestination, TunnelBudget,
+};
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
@@ -216,6 +220,15 @@ pub const TARGETS: &[Target] = &[
         kind: SocketKind::Control,
         decoders: CLOSED_TYPES,
         check: closed_types,
+    },
+    // No decoder of vilicus-proto: the other parser of the product that reads bytes a stranger chose, the
+    // egress proxy's reader of DNS answers (Story 5.5, D168). Its input is no longer than a frame.
+    Target {
+        name: "dns_answer",
+        input: Input::Message,
+        kind: SocketKind::Control,
+        decoders: &[],
+        check: vilicus_egress::read_answer,
     },
 ];
 
@@ -802,6 +815,14 @@ closed_types!(
     ClockState,
     Suspension,
     PendingDelay,
+    EgressRequest,
+    EgressReply,
+    EgressRules,
+    EgressCaller,
+    Destination,
+    PrivateDestination,
+    TunnelBudget,
+    HostBudget,
     bool,
     u16,
     u64,

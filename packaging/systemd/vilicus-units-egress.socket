@@ -1,0 +1,24 @@
+# The socket the egress proxy asks the units helper on, one question only: the cgroup of the Core (D168).
+[Unit]
+Description=Vilicus units helper socket of the egress proxy
+After=vilicus.target
+PartOf=vilicus.target
+
+[Socket]
+ListenStream=/run/vilicus/units/egress.sock
+# systemd makes the directory, for root; the proxy checks that nobody else may write in it.
+DirectoryMode=0755
+SocketUser=vilicus-egress
+SocketMode=0600
+RemoveOnStop=yes
+# One process for each question, within the limits vilicus-units.socket explains.
+Accept=yes
+Backlog=16
+MaxConnections=128
+PollLimitIntervalSec=2s
+PollLimitBurst=20
+TriggerLimitIntervalSec=2s
+TriggerLimitBurst=200
+
+[Install]
+WantedBy=vilicus.target

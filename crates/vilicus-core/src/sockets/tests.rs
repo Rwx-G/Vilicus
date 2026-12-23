@@ -32,6 +32,13 @@ const LONG: Duration = Duration::from_secs(20);
 /// Long enough to show that something does not come.
 const NOTHING_COMES: Duration = Duration::from_millis(300);
 
+/// The units helper at `socket`, run by `owner`, with the log of the Core.
+fn helper_at(socket: PathBuf, owner: u32) -> UnitsHelper {
+    UnitsHelper::at(socket, owner, |line| {
+        crate::log::line(format_args!("{line}"))
+    })
+}
+
 const GROUP: &str = "/system.slice/system-vilicus\\x2dplugin.slice/vilicus-plugin@tasks.service";
 
 /// The bounds of these tests: far past [`LONG`], so that a connection a test sees close was closed for
@@ -625,7 +632,7 @@ impl Helper {
     }
 
     fn client(&self) -> Arc<UnitsHelper> {
-        Arc::new(UnitsHelper::at(self.socket.clone(), own_user()))
+        Arc::new(helper_at(self.socket.clone(), own_user()))
     }
 
     fn was_asked(&self) -> bool {
@@ -746,26 +753,26 @@ fn a_helper_that_is_not_roots_is_not_asked() {
     let own = own_user();
     let directory = helper.socket.parent().expect("a parent").to_owned();
     // The directory of another user.
-    refuses(&helper, UnitsHelper::at(helper.socket.clone(), own + 1));
+    refuses(&helper, helper_at(helper.socket.clone(), own + 1));
     // One others may write in.
     for mode in [0o775, 0o757, 0o1777] {
         fs::set_permissions(&directory, Permissions::from_mode(mode)).expect("set");
-        refuses(&helper, UnitsHelper::at(helper.socket.clone(), own));
+        refuses(&helper, helper_at(helper.socket.clone(), own));
     }
     fs::set_permissions(&directory, Permissions::from_mode(0o755)).expect("set");
     // A link in the place of the socket, then of the directory.
     let link = directory.join("link.sock");
     symlink(&helper.socket, &link).expect("linked");
-    refuses(&helper, UnitsHelper::at(link, own));
+    refuses(&helper, helper_at(link, own));
     let linked = scratch().join("units");
     symlink(&directory, &linked).expect("linked");
-    refuses(&helper, UnitsHelper::at(linked.join("units.sock"), own));
+    refuses(&helper, helper_at(linked.join("units.sock"), own));
     // A listener of another user in a directory that is right: only root can set it up.
     if own == 0 {
         std::os::unix::fs::chown(&directory, Some(1), None).expect("given");
-        refuses(&helper, UnitsHelper::at(helper.socket.clone(), 1));
+        refuses(&helper, helper_at(helper.socket.clone(), 1));
         // And a listener of root in the directory of another user.
-        refuses(&helper, UnitsHelper::at(helper.socket.clone(), 0));
+        refuses(&helper, helper_at(helper.socket.clone(), 0));
         std::os::unix::fs::chown(&directory, Some(0), None).expect("taken back");
     }
     let core = Core::new(LIMITS);

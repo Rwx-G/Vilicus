@@ -22,6 +22,11 @@ required = true
 crates = ["vilicus-proto"]
 depends_on = ["types"]
 
+# Story 5.5, D168: the check of a peer's unit, which the Core and the egress proxy share.
+[node.peer]
+required = true
+crates = ["vilicus-peer"]
+
 [node.modapi]
 required = true
 crates = ["vilicus-module-api"]
@@ -46,7 +51,7 @@ private = true
 [node.core]
 required = true
 crates = ["vilicus-core"]
-depends_on = ["proto", "modapi", "crypto", "storage"]
+depends_on = ["proto", "peer", "modapi", "crypto", "storage"]
 
 [node.gw]
 required = true
@@ -61,7 +66,7 @@ depends_on = ["proto"]
 [node.egr]
 required = true
 crates = ["vilicus-egress"]
-depends_on = ["proto"]
+depends_on = ["proto", "peer"]
 
 [node.ai]
 required = true
@@ -106,11 +111,12 @@ depends_on = ["core", "testing"]
 # `exclusive_dependencies` are reached by the table's crates alone: no other workspace crate may
 # depend on one, by any kind of dependency, directly or through registry crates.
 #
-# Story 2.7, AC5: the fuzz targets of vilicus-proto, never a dependency of a shipped crate.
+# Story 2.7, AC5: the fuzz targets of vilicus-proto, never a dependency of a shipped crate, and since Story
+# 5.5 that of the egress proxy's reader of DNS answers (D168).
 [isolated.fuzz]
 crates = ["vilicus-fuzz"]
 paths = ["fuzz"]
-depends_on = ["proto"]
+depends_on = ["proto", "egr"]
 # The fuzzing runtime and its dependency (owner approval, Story 2.7), never in a shipped crate.
 exclusive_dependencies = ["libfuzzer-sys", "arbitrary"]
 
@@ -194,7 +200,7 @@ vilicus-crypto = "the OPAQUE server of pairing codes, whose server setup holds a
 # `forbid_attribute` pattern also carry #![forbid(unsafe_code)] in every crate root. Adding a
 # crate to `allowed` needs a decision record first (D140).
 [unsafe_code]
-allowed = ["vilicus-crypto", "vilicus-storage", "vilicus-core", "vilicus-gateway"]
+allowed = ["vilicus-crypto", "vilicus-storage", "vilicus-peer", "vilicus-gateway"]
 forbid_attribute = ["vilicus-mod-*", "vilicus-plugin-*", "vilicus-double-*"]
 
 # D140 and Story 4.2 AC3: in each crate of `allowed`, unsafe code lives in one module of FFI
@@ -205,4 +211,4 @@ forbid_attribute = ["vilicus-mod-*", "vilicus-plugin-*", "vilicus-double-*"]
 [unsafe_code.modules]
 vilicus-crypto = "src/memory"
 vilicus-storage = "src/ffi"
-vilicus-core = "src/pidfd"
+vilicus-peer = "src/pidfd"

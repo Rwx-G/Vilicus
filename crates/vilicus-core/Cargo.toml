@@ -8,15 +8,8 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# Not inherited from the workspace: unsafe code is allowed in this crate, denied at crate level
-# and allowed per block with a `// SAFETY:` comment (D140; the crate list is in ci/crate_graph.toml).
-# Every other workspace lint is repeated here at its workspace level; ci/check_workspace.py checks it.
-[lints.rust]
-unsafe_code = "deny"
-missing_docs = "deny"
-
-[lints.clippy]
-undocumented_unsafe_blocks = "deny"
+[lints]
+workspace = true
 
 # `testing` compiles the write path fuzz test, `Registry::fuzz_write_paths`, which confirms
 # vocabulary labels in the scratch files it creates (Story 3.4), and `vilicus_core::testing`, the
@@ -30,6 +23,8 @@ testing = ["vilicus-crypto/testing"]
 [dependencies]
 vilicus-types.workspace = true
 vilicus-proto.workspace = true
+# Which unit the client of a socket is a process of, shared with the egress proxy (Story 5.5, D168).
+vilicus-peer.workspace = true
 vilicus-module-api.workspace = true
 vilicus-crypto.workspace = true
 vilicus-storage.workspace = true
@@ -42,8 +37,7 @@ tokio.workspace = true
 sd-notify.workspace = true
 # The settings file of AD-22, read before any key is in memory (Story 5.1, AC4).
 toml.workspace = true
-# The open flags of that file, and the two calls of src/pidfd.rs (Story 5.3, D125, D140): a direct edge to
-# a package of the release tree, at the version vilicus-crypto and vilicus-storage already take, not a
+# The open flags of that file (Story 5.3): a direct edge to a package of the release tree, at the version vilicus-crypto and vilicus-storage already take, not a
 # new package.
 libc.workspace = true
 

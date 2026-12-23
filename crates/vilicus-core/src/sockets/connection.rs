@@ -9,7 +9,9 @@ use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::timeout;
-use vilicus_crypto::{CryptoError, SecretText};
+use vilicus_crypto::{CryptoError, IncomingSecret, SecretText};
+use vilicus_peer::thread::{ClientStream, is_passing};
+use vilicus_peer::{PeerUnit, ProcessEnd};
 use vilicus_proto::frame::{self, IncomingFrame};
 use vilicus_proto::message::{
     HelloReply, Message, ProtocolVersion, Request, RequestBody, Response, first_frame, negotiate,
@@ -19,11 +21,8 @@ use vilicus_proto::{FrameError, SocketKind, Wire, wire};
 use vilicus_types::{ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass};
 
 use super::Limits;
-use super::identity::PeerUnit;
 use super::race::{First, Stop, first};
 use super::refusal::Refusal;
-use super::thread::{ClientStream, Incoming, is_passing};
-use crate::pidfd::ProcessEnd;
 
 /// Who a connection was verified to be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,7 +393,10 @@ impl<S: Service> Conversation<S> {
                 if let Some(len) = head.secret_len() {
                     break usize::from(len);
                 }
-                let (read, count) = self.read_more(head).await?.ok_or(Refusal::Io)?;
+                let (read, count) = self
+                    .read_more(head, IncomingSecretHead::space)
+                    .await?
+                    .ok_or(Refusal::Io)?;
                 head = read;
                 head.advance(count).map_err(|_| Refusal::InvalidMessage)?;
             };
@@ -403,7 +405,10 @@ impl<S: Service> Conversation<S> {
                 _ => Refusal::Io,
             })?;
             while !incoming.space().is_empty() {
-                let (read, count) = self.read_more(incoming).await?.ok_or(Refusal::Io)?;
+                let (read, count) = self
+                    .read_more(incoming, IncomingSecret::space)
+                    .await?
+                    .ok_or(Refusal::Io)?;
                 incoming = read;
                 incoming.advance(count);
             }
@@ -416,7 +421,7 @@ impl<S: Service> Conversation<S> {
 
     /// Reads what is there into `frame`, once something is. `None` at the end of the stream.
     async fn read_some(&self, frame: IncomingFrame) -> Result<Option<IncomingFrame>, Refusal> {
-        let Some((mut frame, count)) = self.read_more(frame).await? else {
+        let Some((mut frame, count)) = self.read_more(frame, IncomingFrame::space).await? else {
             return Ok(None);
         };
         frame.advance(count).map_err(|error| match error {
@@ -426,10 +431,14 @@ impl<S: Service> Conversation<S> {
         Ok(Some(frame))
     }
 
-    /// Reads what is there into `incoming`, once something is, and says how much. `None` at the end of
-    /// the stream.
-    async fn read_more<I: Incoming>(&self, incoming: I) -> Result<Option<(I, usize)>, Refusal> {
-        match self.stream.read(incoming).await {
+    /// Reads what is there into the `space` of `incoming`, once something is, and says how much. `None` at
+    /// the end of the stream.
+    async fn read_more<I: Send + 'static>(
+        &self,
+        incoming: I,
+        space: fn(&mut I) -> &mut [u8],
+    ) -> Result<Option<(I, usize)>, Refusal> {
+        match self.stream.read(incoming, space).await {
             Ok((_, 0)) => Ok(None),
             Ok(read) => Ok(Some(read)),
             // A peer that left with something of the Core's unread.

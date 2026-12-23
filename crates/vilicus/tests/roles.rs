@@ -147,7 +147,7 @@ impl Drop for Role {
 /// AC1: a role whose story is not built runs alone, opens no socket, and says it is not built.
 #[test]
 fn a_role_that_is_not_built_says_so_and_opens_no_socket() {
-    for role in ["gateway", "audit", "egress"] {
+    for role in ["gateway", "audit"] {
         let mut running = Role::start(vilicus().arg(role));
         let message = running.first_message();
         assert!(
@@ -167,6 +167,17 @@ fn a_role_that_is_not_built_says_so_and_opens_no_socket() {
         let (_, more) = running.ended();
         assert!(more.is_empty(), "{more}");
     }
+}
+
+/// Outside its unit the egress proxy has no directory to listen in: it says so and lets nobody out.
+#[test]
+fn the_egress_proxy_does_not_run_without_its_directory() {
+    let mut running = Role::start(vilicus().arg("egress"));
+    let message = running.first_message();
+    assert!(message.starts_with("vilicus egress: "), "{message}");
+    assert!(message.contains("/run/vilicus/egress"), "{message}");
+    let (status, _) = running.ended();
+    assert_eq!(status.code(), Some(1));
 }
 
 /// What the test plays systemd with.

@@ -1,0 +1,708 @@
+//! The audit log (`doc/architecture.md` section 14; Story 6.1): the shape of an entry, and the protocols
+//! of the writer's two sockets, `audit/append.sock` for the Core and `audit/admin/admin.sock` for root
+//! (spine AD-55).
+//!
+//! An entry has no field for a value: what the action was given is there as one hash, and whom or what it
+//! was about as opaque identifiers. The writer stores the canonical encoding of an [`AuditRecord`] and
+//! hashes those bytes into its chain; another kind of record, or another request, is another variant.
+//!
+//! No request changes or removes an entry. An answer [`AuditReply::Recorded`] means that the entry is on
+//! disk; until it comes the entry may or may not be there, and it is sent again **as it was**: the writer
+//! knows it by its id, and answers with the place it has.
+
+use vilicus_types::{
+    ActionName, ClientFacingError, ErrorCode, Id, MessageKey, Principal, RetryClass, SHA256_LEN,
+    Taint, Tier, UtcMillis,
+};
+
+use crate::message::{Message, Request, RequestBody};
+use crate::value::Cbor;
+use crate::wire::{self, DecodeError, Fields, Wire};
+
+/// The protocol a `Hello` on the append socket names.
+pub const AUDIT_PROTOCOL: &str = "vilicus.audit";
+
+/// The protocol a `Hello` on the writer's administration socket names.
+pub const AUDIT_ADMIN_PROTOCOL: &str = "vilicus.audit_admin";
+
+/// Bytes of an [`AuditHash`].
+pub const AUDIT_HASH_LEN: usize = 36;
+
+/// Every message of the append socket after the handshake.
+pub type AuditMessage = Message<AuditRequest, AuditReply>;
+
+/// Every message of the administration socket after the handshake.
+pub type AuditAdminMessage = Message<AuditAdminRequest, AuditAdminReply>;
+
+/// SHA-256 of an action's parameters in their canonical encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParametersHash(pub [u8; SHA256_LEN]);
+
+impl Wire for ParametersHash {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Bytes(self.0.to_vec())
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        wire::fixed_bytes(value, "ParametersHash").map(Self)
+    }
+}
+
+/// The hash of a record of the log, as the writer stores it: format version, algorithm and tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditHash(pub [u8; AUDIT_HASH_LEN]);
+
+impl Wire for AuditHash {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Bytes(self.0.to_vec())
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        wire::fixed_bytes(value, "AuditHash").map(Self)
+    }
+}
+
+/// How an action ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuditOutcome {
+    /// It was carried out.
+    Done,
+    /// It was refused, for this reason, and had no effect.
+    Refused(ErrorCode),
+    /// It failed, for this reason.
+    Failed(ErrorCode),
+    /// Nobody knows whether it had its effect.
+    Unknown,
+}
+
+impl Wire for AuditOutcome {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Done => Cbor::from("done"),
+            Self::Refused(code) => wire::tagged("refused", code.to_cbor()),
+            Self::Failed(code) => wire::tagged("failed", code.to_cbor()),
+            Self::Unknown => Cbor::from("unknown"),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AuditOutcome";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "done" => read.no_payload(TYPE).map(|()| Self::Done),
+            "refused" => ErrorCode::from_cbor(read.payload(TYPE)?).map(Self::Refused),
+            "failed" => ErrorCode::from_cbor(read.payload(TYPE)?).map(Self::Failed),
+            "unknown" => read.no_payload(TYPE).map(|()| Self::Unknown),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// The identifiers of what an action was about, at most [`AuditIdentifiers::MAX`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AuditIdentifiers(Vec<Id>);
+
+impl AuditIdentifiers {
+    /// How many an entry may carry: an action on more is one on their container.
+    pub const MAX: usize = 64;
+
+    /// These identifiers; `None` when there are too many.
+    pub fn new(identifiers: Vec<Id>) -> Option<Self> {
+        (identifiers.len() <= Self::MAX).then_some(Self(identifiers))
+    }
+
+    /// The identifiers, in the order given.
+    pub fn as_slice(&self) -> &[Id] {
+        &self.0
+    }
+}
+
+impl Wire for AuditIdentifiers {
+    fn to_cbor(&self) -> Cbor {
+        self.0.to_cbor()
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        Self::new(Vec::from_cbor(value)?).ok_or(DecodeError::Invalid {
+            type_name: "AuditIdentifiers",
+            reason: "too many",
+        })
+    }
+}
+
+/// One entry of the audit log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditEntry {
+    /// The entry's own id, which makes sending it twice recording it once.
+    pub id: Id,
+    /// When, on the Core's wall clock.
+    pub at: UtcMillis,
+    /// The kind of principal that acted.
+    pub principal: Principal,
+    /// The member who acted, or for whom it was done.
+    pub member: Option<Id>,
+    /// The assistant that acted.
+    pub assistant: Option<Id>,
+    /// The task the action belongs to.
+    pub task: Option<Id>,
+    /// The id of the capability token presented, never the token.
+    pub capability_token: Option<Id>,
+    /// The action.
+    pub action: ActionName,
+    /// Its tier.
+    pub tier: Tier,
+    /// What it was about.
+    pub identifiers: AuditIdentifiers,
+    /// What stands for its parameters.
+    pub parameters: ParametersHash,
+    /// The taint it was decided under.
+    pub taint: Taint,
+    /// How it ended.
+    pub outcome: AuditOutcome,
+}
+
+impl AuditEntry {
+    /// The message that asks for this entry to be recorded. Its call id is the entry's own.
+    pub fn message(self, request_id: Id) -> AuditMessage {
+        Message::Request(Request {
+            request_id,
+            call_id: Some(self.id),
+            body: AuditRequest::Append(Box::new(self)),
+        })
+    }
+}
+
+impl Wire for AuditEntry {
+    fn to_cbor(&self) -> Cbor {
+        let mut fields = vec![
+            ("id", self.id.to_cbor()),
+            ("at", self.at.to_cbor()),
+            ("principal", self.principal.to_cbor()),
+            ("action", self.action.to_cbor()),
+            ("tier", self.tier.to_cbor()),
+            ("identifiers", self.identifiers.to_cbor()),
+            ("parameters", self.parameters.to_cbor()),
+            ("taint", self.taint.to_cbor()),
+            ("outcome", self.outcome.to_cbor()),
+        ];
+        for (name, id) in [
+            ("member", &self.member),
+            ("assistant", &self.assistant),
+            ("task", &self.task),
+            ("capability_token", &self.capability_token),
+        ] {
+            if let Some(id) = id {
+                fields.push((name, id.to_cbor()));
+            }
+        }
+        wire::record(fields)
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AuditEntry")?;
+        let entry = Self {
+            id: fields.required("id")?,
+            at: fields.required("at")?,
+            principal: fields.required("principal")?,
+            member: fields.optional("member")?,
+            assistant: fields.optional("assistant")?,
+            task: fields.optional("task")?,
+            capability_token: fields.optional("capability_token")?,
+            action: fields.required("action")?,
+            tier: fields.required("tier")?,
+            identifiers: fields.required("identifiers")?,
+            parameters: fields.required("parameters")?,
+            taint: fields.required("taint")?,
+            outcome: fields.required("outcome")?,
+        };
+        fields.finish()?;
+        Ok(entry)
+    }
+}
+
+/// The first record of a log, which the writer makes with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditOpening {
+    /// The log's own random id, so that no entry of one log is one of another.
+    pub log: Id,
+    /// When, on the writer's wall clock.
+    pub opened_at: UtcMillis,
+}
+
+impl Wire for AuditOpening {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("log", self.log.to_cbor()),
+            ("opened_at", self.opened_at.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AuditOpening")?;
+        let opening = Self {
+            log: fields.required("log")?,
+            opened_at: fields.required("opened_at")?,
+        };
+        fields.finish()?;
+        Ok(opening)
+    }
+}
+
+/// What one place of the chain holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuditRecord {
+    /// The start of the log, at sequence number 0 and nowhere else.
+    Opening(AuditOpening),
+    /// An entry.
+    Entry(Box<AuditEntry>),
+}
+
+impl Wire for AuditRecord {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Opening(opening) => wire::tagged("opening", opening.to_cbor()),
+            Self::Entry(entry) => wire::tagged("entry", entry.to_cbor()),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AuditRecord";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "opening" => AuditOpening::from_cbor(read.payload(TYPE)?).map(Self::Opening),
+            "entry" => {
+                AuditEntry::from_cbor(read.payload(TYPE)?).map(|entry| Self::Entry(Box::new(entry)))
+            }
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// What the Core asks of the writer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuditRequest {
+    /// Record this entry after the last one.
+    Append(Box<AuditEntry>),
+}
+
+impl RequestBody for AuditRequest {
+    fn writes(&self) -> bool {
+        match self {
+            Self::Append(_) => true,
+        }
+    }
+}
+
+impl Wire for AuditRequest {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Append(entry) => wire::tagged("append", entry.to_cbor()),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AuditRequest";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "append" => AuditEntry::from_cbor(read.payload(TYPE)?)
+                .map(|entry| Self::Append(Box::new(entry))),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// A place of the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditPosition {
+    /// Its sequence number: how many entries the log held with it, the opening not counted.
+    pub sequence: u64,
+    /// Its hash, which covers every record up to it.
+    pub hash: AuditHash,
+}
+
+impl Wire for AuditPosition {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("sequence", self.sequence.to_cbor()),
+            ("hash", self.hash.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AuditPosition")?;
+        let position = Self {
+            sequence: fields.required("sequence")?,
+            hash: fields.required("hash")?,
+        };
+        fields.finish()?;
+        Ok(position)
+    }
+}
+
+/// The writer's answer to the Core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditReply {
+    /// The entry is on disk, at this place: since now, or since the first time it was sent.
+    Recorded(AuditPosition),
+}
+
+impl Wire for AuditReply {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Recorded(position) => wire::tagged("recorded", position.to_cbor()),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AuditReply";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "recorded" => AuditPosition::from_cbor(read.payload(TYPE)?).map(Self::Recorded),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// What root asks of the writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditAdminRequest {
+    /// Say which log is open and where it ends.
+    Status,
+}
+
+impl RequestBody for AuditAdminRequest {
+    fn writes(&self) -> bool {
+        match self {
+            Self::Status => false,
+        }
+    }
+}
+
+impl AuditAdminRequest {
+    /// The message that asks this.
+    pub fn message(self, request_id: Id) -> AuditAdminMessage {
+        Message::Request(Request {
+            request_id,
+            call_id: None,
+            body: self,
+        })
+    }
+}
+
+impl Wire for AuditAdminRequest {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Status => Cbor::from("status"),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AuditAdminRequest";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "status" => read.no_payload(TYPE).map(|()| Self::Status),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// The writer's answer to root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditAdminReply {
+    /// The log is open.
+    Status {
+        /// How it began.
+        opening: AuditOpening,
+        /// Its last place.
+        head: AuditPosition,
+    },
+}
+
+impl Wire for AuditAdminReply {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Status { opening, head } => wire::tagged(
+                "status",
+                wire::record([("opening", opening.to_cbor()), ("head", head.to_cbor())]),
+            ),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AuditAdminReply";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "status" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, "AuditAdminReply.status")?;
+                let status = Self::Status {
+                    opening: fields.required("opening")?,
+                    head: fields.required("head")?,
+                };
+                fields.finish()?;
+                Ok(status)
+            }
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// Why the writer did not answer with what it was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditError {
+    /// It has no audit key.
+    NoKey,
+    /// There is no log, and nobody allowed a new one.
+    NoLog,
+    /// The log does not open under the key, or its chain does not hold. A human looks at it first.
+    Damaged,
+    /// The entry could not be written now, as on a full disk. Sent again as it was, it is recorded once
+    /// even if this attempt reached the disk.
+    NotRecorded,
+    /// Another entry has this id.
+    Conflict,
+    /// The call id of the request is not the entry's id.
+    CallIdMismatch,
+}
+
+impl AuditError {
+    /// Every error, in declaration order.
+    pub const ALL: &'static [Self] = &[
+        Self::NoKey,
+        Self::NoLog,
+        Self::Damaged,
+        Self::NotRecorded,
+        Self::Conflict,
+        Self::CallIdMismatch,
+    ];
+}
+
+impl ClientFacingError for AuditError {
+    fn code(&self) -> ErrorCode {
+        ErrorCode::from_static(match self {
+            Self::NoKey => "audit.no_key",
+            Self::NoLog => "audit.no_log",
+            Self::Damaged => "audit.damaged",
+            Self::NotRecorded => "audit.not_recorded",
+            Self::Conflict => "audit.conflict",
+            Self::CallIdMismatch => "audit.call_id_mismatch",
+        })
+    }
+
+    fn message_key(&self) -> MessageKey {
+        MessageKey::from_static(match self {
+            Self::NoKey => "error.audit.no_key",
+            Self::NoLog => "error.audit.no_log",
+            Self::Damaged => "error.audit.damaged",
+            Self::NotRecorded => "error.audit.not_recorded",
+            Self::Conflict => "error.audit.conflict",
+            Self::CallIdMismatch => "error.audit.call_id_mismatch",
+        })
+    }
+
+    fn retry_class(&self) -> RetryClass {
+        match self {
+            Self::NotRecorded => RetryClass::Retryable,
+            Self::NoKey | Self::NoLog | Self::Damaged | Self::Conflict | Self::CallIdMismatch => {
+                RetryClass::NotRetryable
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canonical::CanonicalBytes;
+    use crate::wire::tests::with_entries;
+    use crate::wire::{decode, encode};
+
+    fn id(last: u8) -> Id {
+        Id::new_v7(UtcMillis::UNIX_EPOCH, [last; 10]).expect("an id")
+    }
+
+    fn entry() -> AuditEntry {
+        AuditEntry {
+            id: id(1),
+            at: UtcMillis::from_millis(1_700_000_000_123).expect("an instant"),
+            principal: Principal::AiTask,
+            member: Some(id(2)),
+            assistant: Some(id(3)),
+            task: Some(id(4)),
+            capability_token: Some(id(5)),
+            action: ActionName::from_static("tasks.create"),
+            tier: Tier::ReversibleWrite,
+            identifiers: AuditIdentifiers::new(vec![id(6), id(7)]).expect("two"),
+            parameters: ParametersHash([0xab; SHA256_LEN]),
+            taint: Taint::External,
+            outcome: AuditOutcome::Refused(ErrorCode::from_static("policy.denied")),
+        }
+    }
+
+    fn position() -> AuditPosition {
+        AuditPosition {
+            sequence: 7,
+            hash: AuditHash([9; AUDIT_HASH_LEN]),
+        }
+    }
+
+    fn opening() -> AuditOpening {
+        AuditOpening {
+            log: id(8),
+            opened_at: UtcMillis::UNIX_EPOCH,
+        }
+    }
+
+    fn round_trips<T: Wire + PartialEq + core::fmt::Debug>(value: &T) {
+        let bytes = encode(value).expect("in the profile");
+        assert_eq!(decode::<T>(&bytes).as_ref(), Ok(value));
+    }
+
+    #[test]
+    fn every_message_and_record_round_trips() {
+        let bare = AuditEntry {
+            member: None,
+            assistant: None,
+            task: None,
+            capability_token: None,
+            identifiers: AuditIdentifiers::default(),
+            ..entry()
+        };
+        for one in [entry(), bare] {
+            round_trips(&one.clone().message(id(9)));
+            round_trips(&AuditRecord::Entry(Box::new(one)));
+        }
+        for outcome in [
+            AuditOutcome::Done,
+            AuditOutcome::Refused(ErrorCode::from_static("a.b")),
+            AuditOutcome::Failed(ErrorCode::from_static("a.b")),
+            AuditOutcome::Unknown,
+        ] {
+            round_trips(&outcome);
+        }
+        round_trips(&AuditRecord::Opening(opening()));
+        round_trips(&AuditReply::Recorded(position()));
+        round_trips(&AuditAdminRequest::Status.message(id(9)));
+        round_trips(&AuditAdminReply::Status {
+            opening: opening(),
+            head: position(),
+        });
+    }
+
+    /// AC4: the fields of architecture section 14 and no other. The values an action was given have no
+    /// place: the one field that stands for them takes a hash.
+    #[test]
+    fn an_entry_has_the_fields_of_the_design_and_refuses_another() {
+        let Cbor::Map(map) = entry().to_cbor() else {
+            panic!("a record is a map");
+        };
+        let fields: Vec<(Cbor, Cbor)> = map
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let mut names: Vec<&str> = fields
+            .iter()
+            .map(|(key, _)| match key {
+                Cbor::Text(name) => name.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        names.sort_unstable();
+        let mut designed = [
+            "id",
+            "at",
+            "principal",
+            "member",
+            "assistant",
+            "task",
+            "capability_token",
+            "action",
+            "tier",
+            "identifiers",
+            "parameters",
+            "taint",
+            "outcome",
+        ];
+        designed.sort_unstable();
+        assert_eq!(names, designed);
+
+        let title = (Cbor::from("title"), Cbor::from("Buy a present"));
+        let with_value = with_entries(fields.iter().cloned().chain([title]));
+        assert!(AuditEntry::from_cbor(&with_value).is_err());
+        for (field, value) in [
+            ("parameters", Cbor::from("Buy a present")),
+            ("parameters", Cbor::Bytes(vec![0; SHA256_LEN - 1])),
+            ("parameters", Cbor::Bytes(vec![0; SHA256_LEN + 1])),
+            ("action", Cbor::from("Buy a present")),
+            ("identifiers", Cbor::Array(vec![Cbor::from("a present")])),
+            ("outcome", wire::tagged("refused", Cbor::from("Not today"))),
+            ("outcome", wire::tagged("done", Cbor::from("a.b"))),
+        ] {
+            let changed = with_entries(fields.iter().cloned().map(|(key, old)| {
+                let is_it = key == Cbor::from(field);
+                (key, if is_it { value.clone() } else { old })
+            }));
+            assert!(AuditEntry::from_cbor(&changed).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn identifiers_are_bounded_on_both_sides() {
+        let most = vec![id(1); AuditIdentifiers::MAX];
+        let bounded = AuditIdentifiers::new(most.clone()).expect("the bound itself");
+        assert_eq!(bounded.as_slice(), most);
+        round_trips(&bounded);
+        let more = vec![id(1); AuditIdentifiers::MAX + 1];
+        assert_eq!(AuditIdentifiers::new(more.clone()), None);
+        assert!(AuditIdentifiers::from_cbor(&more.to_cbor()).is_err());
+    }
+
+    /// AC3: what the append socket understands is one request.
+    #[test]
+    fn no_request_changes_or_removes_an_entry() {
+        for name in ["update", "delete", "truncate", "replace", "flush"] {
+            let asked = wire::tagged(name, entry().to_cbor());
+            assert!(AuditRequest::from_cbor(&asked).is_err(), "{name}");
+            assert!(AuditRequest::from_cbor(&Cbor::from(name)).is_err());
+            assert!(AuditAdminRequest::from_cbor(&asked).is_err(), "{name}");
+            assert!(AuditAdminRequest::from_cbor(&Cbor::from(name)).is_err());
+        }
+    }
+
+    #[test]
+    fn an_append_carries_the_id_of_its_entry_as_its_call_id() {
+        let Message::Request(request) = entry().message(id(9)) else {
+            panic!("a request");
+        };
+        assert_eq!(request.call_id, Some(entry().id));
+        assert_eq!(request.request_id, id(9));
+    }
+
+    /// The bytes the chain covers, against an encoding written out by hand: the keys in dCBOR's order.
+    #[test]
+    fn a_stored_record_is_its_canonical_encoding() {
+        let bytes = CanonicalBytes::encode(&AuditRecord::Opening(opening())).expect("encoded");
+        let mut expected = vec![0xa1, 0x67];
+        expected.extend_from_slice(b"opening");
+        expected.extend_from_slice(&[0xa2, 0x63]);
+        expected.extend_from_slice(b"log");
+        expected.push(0x50);
+        expected.extend_from_slice(&id(8).to_bytes());
+        expected.push(0x69);
+        expected.extend_from_slice(b"opened_at");
+        expected.push(0x00);
+        assert_eq!(bytes.as_bytes(), expected);
+    }
+
+    #[test]
+    fn every_error_has_a_code_of_its_own_and_one_may_be_retried() {
+        let codes: std::collections::HashSet<_> = AuditError::ALL
+            .iter()
+            .map(ClientFacingError::code)
+            .collect();
+        assert_eq!(codes.len(), AuditError::ALL.len());
+        for error in AuditError::ALL {
+            let is_retryable = error.retry_class() == RetryClass::Retryable;
+            assert_eq!(is_retryable, *error == AuditError::NotRecorded);
+        }
+    }
+}

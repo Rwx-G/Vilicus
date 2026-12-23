@@ -383,6 +383,26 @@ impl Wire for String {
     }
 }
 
+/// Reads bytes of a fixed length, such as a hash: a byte string of exactly that length.
+pub(crate) fn fixed_bytes<const N: usize>(
+    value: &Cbor,
+    type_name: &'static str,
+) -> Result<[u8; N], DecodeError> {
+    let Cbor::Bytes(bytes) = value else {
+        return Err(DecodeError::Expected {
+            type_name,
+            expected: "a byte string",
+        });
+    };
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| DecodeError::Invalid {
+            type_name,
+            reason: "not of its length",
+        })
+}
+
 impl<T: Wire> Wire for Vec<T> {
     fn to_cbor(&self) -> Cbor {
         Cbor::Array(self.iter().map(Wire::to_cbor).collect())

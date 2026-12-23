@@ -14,8 +14,9 @@
 //!
 //! - a **security delay** gives somebody the time to object. It is over when *both* clocks say so and
 //!   no suspension lasts;
-//! - an **expiry** takes something away. It is over as soon as *either* clock says so, and a suspension
-//!   does not hold it: that would keep a request or an unlock window alive for whoever moves the clock.
+//! - an **expiry** takes something away. It is over as soon as *either* clock says so, or the clocks come
+//!   in doubt: a clock set back while the host sleeps would leave neither to say how long it lasted. A
+//!   suspension does not hold it, and one started since is not in doubt.
 //!
 //! A security delay is over once that is committed, so a file that cannot be written ends none. An expiry
 //! is over by the clocks of the moment it is read, whether or not that could be written: a full disk
@@ -29,8 +30,13 @@
 //! more than [`DELAY_DISAGREEMENT_THRESHOLD`], which covers what happened while the Core was stopped.
 //! The movements add up, so a clock moved in small steps is found as well.
 //!
+//! What this leaves an expiry to gain is the threshold, and a clock set back while the Core is stopped by
+//! less than it was stopped: it still shows a later time than the last one seen. An unlock window does
+//! not outlive its process, since the keys it holds do not; a pending request may last longer by that
+//! stop.
+//!
 //! No security delay ends from then on. The suspension and its alert are one commit, and it lasts,
-//! over restarts, until an adult acknowledges it. The end of each pending security delay is then set
+//! over restarts, until an adult acknowledges it. A further doubt meanwhile raises the alert again. The end of each pending security delay is then set
 //! to the time its uptime still lacks, counted from the acknowledged clock: an acknowledgement repairs
 //! a clock that was wrong and never shortens a delay.
 //!
@@ -198,8 +204,8 @@ fn is_over(deadline: &NewDeadline, wall: UtcMillis, uptime: u64, suspended: bool
 pub(crate) struct Turn {
     /// A suspension lasts.
     pub(crate) suspended: bool,
-    /// The suspension this turn recorded.
-    pub(crate) began: Option<SuspensionCause>,
+    /// The doubt this turn dealt with.
+    pub(crate) doubt: Option<SuspensionCause>,
     /// The clocks were saved, as read at this moment of the monotonic one.
     saved: Option<Duration>,
 }
@@ -212,12 +218,12 @@ pub(crate) struct Timekeeper {
     resumed_uptime: u64,
     /// The clocks at that moment.
     resumed: ClockReading,
-    /// The clocks when they were last known to agree.
+    /// The clocks from which their next movement is measured.
     trusted: ClockReading,
     /// The monotonic clock at the last save.
     saved: Duration,
-    /// Why the clocks are in doubt, from the reading that showed it until an acknowledgement: a
-    /// failed write does not lose it.
+    /// Why the clocks came in doubt, from the reading that showed it until a turn that dealt with it is
+    /// committed: a failed write does not lose it.
     doubt: Option<SuspensionCause>,
 }
 
@@ -235,17 +241,18 @@ impl Timekeeper {
         }
     }
 
-    /// Compares the clocks at `now` with the last ones that agreed. Called at each reading, before
-    /// anything is decided from it.
+    /// Looks for a movement of the clocks up to `now` that puts them in doubt; the next one is measured
+    /// from there. Called at each reading, before anything is decided from it.
     pub(crate) fn observe(&mut self, now: ClockReading) {
         let elapsed = millis(now.monotonic.saturating_sub(self.trusted.monotonic));
         let drift = drift(now.wall, self.trusted.wall, elapsed);
-        if self.doubt.is_none() && drift > CLOCK_JUMP_THRESHOLD.as_millis() {
-            self.doubt = Some(SuspensionCause::ClockJump);
+        if drift > CLOCK_JUMP_THRESHOLD.as_millis() {
+            self.doubt.get_or_insert(SuspensionCause::ClockJump);
+            self.trusted = now;
         }
     }
 
-    /// True while the clocks are in doubt.
+    /// True while a doubt waits to be written.
     pub(crate) fn is_in_doubt(&self) -> bool {
         self.doubt.is_some()
     }
@@ -267,7 +274,7 @@ impl Timekeeper {
     pub(crate) fn deadline(&self, row: &DeadlineRow, now: ClockReading) -> Deadline {
         let deadline = &row.deadline;
         let has_expired = !deadline.kind.is_security_delay()
-            && is_over(deadline, now.wall, self.uptime(now), false);
+            && (self.is_in_doubt() || is_over(deadline, now.wall, self.uptime(now), false));
         Deadline {
             id: row.id,
             kind: deadline.kind,
@@ -277,7 +284,8 @@ impl Timekeeper {
         }
     }
 
-    /// Suspends the security delays when the clocks are in doubt, ends the deadlines that are over,
+    /// Deals with a doubt: suspends the security delays, and ends every expiry. Ends the deadlines that
+    /// are over,
     /// and saves the uptime when it is due, or anyway when `must_save`.
     pub(crate) fn turn(
         &self,
@@ -301,37 +309,41 @@ impl Timekeeper {
                 })
                 .then_some(SuspensionCause::DelayDisagreement)
         };
-        let began = match lasting {
-            Some(_) => None,
+        let doubt = match lasting {
+            Some(_) => self.doubt,
             None => self.doubt.or_else(disagreement),
         };
-        if let Some(cause) = began {
-            tables.suspend(cause, now.wall)?;
+        if let Some(cause) = doubt {
+            if lasting.is_none() {
+                tables.suspend(cause, now.wall)?;
+            }
             let alert = AdultsAlert::SecurityDelaysSuspended { cause };
             queue::raise(tables, &alert.into(), now.wall)?;
         }
-        let suspended = lasting.is_some() || began.is_some();
+        let suspended = lasting.is_some() || doubt.is_some();
         let mut ended = false;
         for row in &pending {
-            if is_over(&row.deadline, now.wall, uptime, suspended) {
+            let is_doubtful = doubt.is_some() && !row.deadline.kind.is_security_delay();
+            if is_doubtful || is_over(&row.deadline, now.wall, uptime, suspended) {
                 tables.end_deadline(row.id)?;
                 ended = true;
             }
         }
         let is_due = now.monotonic.saturating_sub(self.saved) >= SAVE_INTERVAL;
-        let saves = must_save || is_due || began.is_some() || ended;
+        let saves = must_save || is_due || doubt.is_some() || ended;
         if saves {
             self.save(tables, now)?;
         }
         Ok(Turn {
             suspended,
-            began,
+            doubt,
             saved: saves.then_some(now.monotonic),
         })
     }
 
     /// The turn was committed.
     pub(crate) fn committed(&mut self, turn: Turn) {
+        self.doubt = None;
         if let Some(saved) = turn.saved {
             self.saved = saved;
         }
@@ -393,7 +405,6 @@ impl Timekeeper {
     pub(crate) fn acknowledged(&mut self, now: ClockReading) {
         self.trusted = now;
         self.saved = now.monotonic;
-        self.doubt = None;
     }
 }
 

@@ -348,6 +348,7 @@ impl Keeper {
             store,
             time,
             alerts,
+            suspended,
             ..
         } = self;
         let turn = alerts.drain(|waiting| {
@@ -355,12 +356,17 @@ impl Keeper {
                 for alert in waiting {
                     queue::raise(tables, alert, now.wall)?;
                 }
-                time.turn(tables, now, must_save)
+                let turn = time.turn(tables, now, must_save)?;
+                if turn.suspended {
+                    // Before the commit, which may fail.
+                    suspended.store(true, Ordering::SeqCst);
+                }
+                Ok::<_, vilicus_storage::Error>(turn)
             })
         })?;
         self.time.committed(turn);
         self.suspended.store(turn.suspended, Ordering::SeqCst);
-        if let Some(cause) = turn.began {
+        if let Some(cause) = turn.doubt {
             let alert = Alert::from(AdultsAlert::SecurityDelaysSuspended { cause });
             log::line(format_args!("{alert}"));
         }
@@ -383,6 +389,8 @@ impl Keeper {
     }
 
     fn acknowledge(&mut self, id: SuspensionId, by: Id) -> Result<(), CoreDbError> {
+        // A doubt nobody was told of is written first.
+        self.try_turn(false)?;
         let now = self.clocks.read();
         let Self { store, time, .. } = self;
         if !store.transaction(|tables| time.acknowledge(tables, now, id, by))? {
@@ -397,6 +405,8 @@ impl Keeper {
     }
 
     fn start_deadline(&mut self, start: StartDeadline) -> Result<DeadlineId, CoreDbError> {
+        // A doubt from before it is not the new deadline's.
+        self.try_turn(false)?;
         let now = self.clocks.read();
         let Self { store, time, .. } = self;
         store

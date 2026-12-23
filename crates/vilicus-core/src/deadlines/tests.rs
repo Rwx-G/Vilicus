@@ -316,7 +316,7 @@ fn a_clock_set_forward_suspends_the_security_delays() {
     host.pass(4 * HOUR);
     host.clocks.move_wall(signed(20 * HOUR));
     let turn = host.turn();
-    assert_eq!(turn.began, Some(SuspensionCause::ClockJump));
+    assert_eq!(turn.doubt, Some(SuspensionCause::ClockJump));
     assert!(turn.suspended && !host.is_over(veto));
 
     let alerts = host.within(|_, tables, _| queue::all(tables));
@@ -328,7 +328,7 @@ fn a_clock_set_forward_suspends_the_security_delays() {
     );
 
     let turn = host.pass(30 * HOUR);
-    assert!(turn.suspended && turn.began.is_none(), "one suspension");
+    assert!(turn.suspended && turn.doubt.is_none(), "one suspension");
     assert!(!host.is_over(veto), "both clocks say so, nobody has");
     assert!(host.restart(SECOND).suspended);
     assert!(!host.is_over(veto));
@@ -363,7 +363,7 @@ fn a_clock_set_back_suspends_and_an_acknowledgement_does_not_lengthen() {
     let veto = host.veto();
     host.pass(23 * HOUR);
     host.clocks.move_wall(-signed(300 * HOUR));
-    assert_eq!(host.turn().began, Some(SuspensionCause::ClockJump));
+    assert_eq!(host.turn().doubt, Some(SuspensionCause::ClockJump));
     host.acknowledge();
     host.pass(HOUR - INSTANT);
     assert!(!host.is_over(veto));
@@ -399,7 +399,7 @@ fn a_long_stop_suspends_what_was_pending() {
     let veto = host.veto();
     assert!(!host.restart(DELAY_DISAGREEMENT_THRESHOLD).suspended);
     assert_eq!(
-        host.restart(INSTANT).began,
+        host.restart(INSTANT).doubt,
         Some(SuspensionCause::DelayDisagreement)
     );
     host.pass(ADULT_VETO_DELAY);
@@ -426,13 +426,13 @@ fn a_clock_behind_at_start_suspends_until_acknowledged() {
     host.pass(HOUR);
     let years = signed(20_000 * HOUR);
     assert_eq!(
-        host.crash(MINUTE, -years).began,
+        host.crash(MINUTE, -years).doubt,
         Some(SuspensionCause::ClockBehind)
     );
     host.pass(30 * SECOND);
     host.clocks.move_wall(years);
     let turn = host.turn();
-    assert!(turn.suspended && turn.began.is_none());
+    assert!(turn.suspended && turn.doubt == Some(SuspensionCause::ClockJump));
     assert_eq!(host.suspensions().len(), 1, "one to acknowledge");
     host.acknowledge();
     assert!(!host.turn().suspended);
@@ -465,11 +465,46 @@ fn an_expiry_ends_on_either_clock_even_while_suspended() {
 
     let mut host = Host::new("expiry-uptime");
     let request = host.start(StartDeadline::RequestExpiry { request: ella() });
-    host.clocks.move_wall(-signed(10 * HOUR));
+    host.clocks.move_wall(-signed(CLOCK_JUMP_THRESHOLD));
     host.pass(REQUEST_LIFETIME - INSTANT);
     assert!(!host.is_over(request));
-    assert!(host.pass(INSTANT).suspended);
+    assert!(!host.pass(INSTANT).suspended);
     assert!(host.is_over(request), "the uptime says so");
+}
+
+/// Review L2: a doubt ends every expiry, whichever way the clock went and whether or not it could be
+/// written; one started during the suspension lasts until the next doubt, which is told as well.
+#[test]
+fn a_doubt_ends_every_expiry() {
+    for direction in [1, -1] {
+        let mut host = Host::new("expiry-doubt");
+        host.veto();
+        let window = |length| StartDeadline::UnlockWindow {
+            member: ella(),
+            length: UnlockWindowLength::new(length).expect("in bounds"),
+        };
+        let first = host.start(window(HOUR));
+        host.clocks.move_wall(direction * signed(10 * MINUTE));
+        assert!(host.is_over(first), "read before a turn, {direction}");
+        host.turn();
+        assert!(host.is_over(first));
+
+        let second = host.start(window(HOUR));
+        host.pass(HOUR - INSTANT);
+        assert!(!host.is_over(second), "the suspension alone ends nothing");
+        host.clocks.move_wall(-direction * signed(10 * MINUTE));
+        let turn = host.turn();
+        assert_eq!(turn.doubt, Some(SuspensionCause::ClockJump));
+        assert!(host.is_over(second));
+        assert_eq!(host.suspensions().len(), 1, "one to acknowledge");
+        assert_eq!(host.within(|_, tables, _| queue::all(tables))[0].times, 2);
+    }
+
+    let mut host = Host::new("expiry-behind");
+    let request = host.start(StartDeadline::RequestExpiry { request: ella() });
+    host.pass(MINUTE);
+    host.crash(SECOND, -signed(HOUR));
+    assert!(host.is_over(request), "a start behind the last clock seen");
 }
 
 /// Review M2: with a file that cannot be written an expiry ends all the same, on either clock, and a
@@ -529,7 +564,7 @@ fn a_failed_write_forgets_no_doubt_and_ends_nothing() {
     assert!(host.time.is_in_doubt());
     assert!(host.suspensions().is_empty());
     host.clocks.move_wall(-signed(ADULT_VETO_DELAY));
-    assert_eq!(host.turn().began, Some(SuspensionCause::ClockJump));
+    assert_eq!(host.turn().doubt, Some(SuspensionCause::ClockJump));
     assert!(!host.is_over(veto));
 }
 

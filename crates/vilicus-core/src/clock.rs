@@ -10,6 +10,9 @@
 //! it, so the two agree and nothing is found. A hostile time server that keeps the daemon slewing
 //! forward makes a security delay shorter by the rate the daemon allows. chrony allows 83 333 ppm unless
 //! told otherwise: 24 hours then last 22 h 09, 48 hours 44 h 18, and 7 days end 12 h 55 early.
+//! systemd-timesyncd hands the kernel up to 0.4 seconds at each poll, 32 seconds apart at the least,
+//! which is 1.3 % at most: 24 hours then end 18 minutes early. chrony held to `maxslewrate 500` leaves
+//! 43 seconds.
 //!
 //! `CLOCK_MONOTONIC_RAW` is not slewed, but neither the standard library nor a crate of this workspace
 //! reads it without unsafe code. `CLOCK_BOOTTIME`, which `/proc/uptime` gives, is slewed as well. A

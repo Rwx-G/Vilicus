@@ -79,10 +79,10 @@ fn a_call_running_at_sigterm_commits_after_the_keys_are_wiped() {
     let messages = core.messages();
     assert_eq!(status.code(), Some(0), "{messages}");
     assert!(messages.ends_with("vilicus core: stopped\n"), "{messages}");
-    // The two lines of the start, the slow action and the end. A file that did not close in order
+    // The three lines of the start, the slow action and the end. A file that did not close in order
     // would say so, and leave its log behind.
     assert!(messages.contains("slow action"), "{messages}");
-    assert_eq!(messages.lines().count(), 4, "{messages}");
+    assert_eq!(messages.lines().count(), 5, "{messages}");
     for entry in std::fs::read_dir(&core.directory).expect("read") {
         let entry = entry.expect("an entry");
         let name = entry.file_name().into_string().expect("UTF-8");

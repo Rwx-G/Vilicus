@@ -1,27 +1,32 @@
 //! The operator's settings (spine AD-22, D113; Story 5.1, AC4): the three values
 //! `/etc/vilicus/vilicus.toml` may set, their defaults, and the refusal of anything else.
 //!
-//! Reading the file is not built: no TOML reader is an approved dependency yet. What a reader
-//! hands over is typed here ([`SettingValue`]), so the reader decides nothing: it gives the keys and
-//! the values in the file's order to [`Settings::from_entries`]. Until then the Core runs on
-//! [`Settings::default`], and says so when the file exists.
+//! Without the file the defaults apply. A file that is there and cannot be trusted, read or accepted
+//! as a whole keeps the Core from starting: it never runs on settings the operator did not choose.
 //!
-//! No setting is a secret, and no error repeats a key or a value of the file: a secret pasted there
-//! by mistake stays out of the log. The Core takes no setting from the environment or the command
-//! line.
+//! No setting is a secret, and no error repeats what the file holds: a secret pasted there by
+//! mistake stays out of the log. An error names a setting the Core knows, or a line. The Core takes
+//! no setting from the environment or the command line.
 
 use std::fmt;
+use std::io;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::time::Duration;
 
+use toml::de::{DeTable, DeValue};
 use vilicus_types::{
     DEFAULT_AUDIT_SPOOL_ENTRIES, DEFAULT_BACKUP_INTERVAL, DEFAULT_CERTIFICATE_ALERT_LEAD_TIME,
     OperatorSetting,
 };
 
+mod file;
+
 /// Where the operator's settings are.
 pub const SETTINGS_FILE: &str = "/etc/vilicus/vilicus.toml";
+
+/// Who owns the file and its directory.
+const ROOT: u32 = 0;
 
 const HOUR: u32 = 60 * 60;
 const DAY: u32 = 24 * HOUR;
@@ -36,15 +41,6 @@ const LEAD_TIME_DAYS: RangeInclusive<u32> = 1..=90;
 /// Entries of the audit spool. `[ASSUMPTION]`, bounded below so that the setting cannot switch the
 /// spool off (FR-31).
 const SPOOL_ENTRIES: RangeInclusive<u32> = 1_000..=1_000_000;
-
-/// The value of one entry of the file, as its reader found it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingValue {
-    /// A whole number.
-    Integer(i64),
-    /// Any other value: a text, a table, a list.
-    Other,
-}
 
 /// The operator's settings, each within its bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,33 +61,45 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The settings of `entries`, the top-level keys and values of the file in its order; a setting
-    /// left out has its default. Any other key, a key given twice, and a value of another type or
-    /// outside its bounds refuse the whole file.
+    /// The settings of the host, and whether its file gave them: without a file, the defaults.
+    pub(crate) fn of_host() -> Result<(Self, bool), SettingsError> {
+        Ok(match file::read(Path::new(SETTINGS_FILE), ROOT)? {
+            Some(text) => (Self::from_toml(&text)?, true),
+            None => (Self::default(), false),
+        })
+    }
+
+    /// The settings of `text`, a TOML document; one left out has its default. The first entry that
+    /// is not a setting, or whose value is not a whole number within the setting's bounds, refuses
+    /// the whole document.
     ///
     /// ```
     /// use std::time::Duration;
-    /// use vilicus_core::settings::{SettingValue, Settings};
+    /// use vilicus_core::settings::Settings;
     ///
-    /// let settings = Settings::from_entries([("backup_schedule", SettingValue::Integer(12))])?;
+    /// let settings = Settings::from_toml("backup_schedule = 12 # hours")?;
     /// assert_eq!(settings.backup_interval(), Duration::from_secs(12 * 60 * 60));
     /// # Ok::<(), vilicus_core::settings::SettingsError>(())
     /// ```
-    pub fn from_entries<'a>(
-        entries: impl IntoIterator<Item = (&'a str, SettingValue)>,
-    ) -> Result<Self, SettingsError> {
+    pub fn from_toml(text: &str) -> Result<Self, SettingsError> {
+        let line_of = |start| line_at(text.as_bytes(), start);
+        // The parser's own message may quote the document.
+        let table = DeTable::parse(text).map_err(|error| SettingsError::Syntax {
+            line: error.span().map(|span| line_of(span.start)),
+        })?;
+        // The table is in the order of its keys; the first error reported is the first in the file.
+        let mut entries: Vec<_> = table.get_ref().iter().collect();
+        entries.sort_by_key(|(key, _)| key.span().start);
         let mut settings = Self::default();
-        let mut given = Vec::new();
-        for (index, (key, value)) in entries.into_iter().enumerate() {
+        for (key, value) in entries {
             let setting = OperatorSetting::ALL
                 .iter()
                 .copied()
-                .find(|setting| setting.as_str() == key)
-                .ok_or(SettingsError::UnknownKey { entry: index + 1 })?;
-            if given.contains(&setting) {
-                return Err(SettingsError::GivenTwice(setting));
-            }
-            given.push(setting);
+                .find(|setting| setting.as_str() == key.get_ref())
+                .ok_or(SettingsError::UnknownKey {
+                    line: line_of(key.span().start),
+                })?;
+            let value = value.get_ref();
             match setting {
                 OperatorSetting::BackupSchedule => {
                     settings.backup_interval = units(setting, value, BACKUP_HOURS, HOUR)?;
@@ -125,15 +133,43 @@ impl Settings {
     }
 }
 
+/// The settings as the file would give them, on one line.
+impl fmt::Display for Settings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, setting) in OperatorSetting::ALL.iter().enumerate() {
+            let value = match setting {
+                OperatorSetting::BackupSchedule => self.backup_interval.as_secs() / u64::from(HOUR),
+                OperatorSetting::CertificateAlertLeadTime => {
+                    self.certificate_alert_lead_time.as_secs() / u64::from(DAY)
+                }
+                OperatorSetting::AuditSpoolSize => u64::from(self.audit_spool_entries),
+            };
+            let gap = if index == 0 { "" } else { ", " };
+            write!(formatter, "{gap}{} = {value}", setting.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+/// The line of `text`, from 1, that holds the byte at `offset`.
+fn line_at(text: &[u8], offset: usize) -> usize {
+    1 + text
+        .iter()
+        .take(offset)
+        .filter(|byte| **byte == b'\n')
+        .count()
+}
+
 fn bounded(
     setting: OperatorSetting,
-    value: SettingValue,
+    value: &DeValue<'_>,
     bounds: RangeInclusive<u32>,
 ) -> Result<u32, SettingsError> {
-    let SettingValue::Integer(number) = value else {
+    let DeValue::Integer(number) = value else {
         return Err(SettingsError::NotAWholeNumber(setting));
     };
-    u32::try_from(number)
+    // A number too long for the type, or below zero, is outside every bound.
+    u32::from_str_radix(number.as_str(), number.radix())
         .ok()
         .filter(|number| bounds.contains(number))
         .ok_or(SettingsError::OutOfBounds {
@@ -145,7 +181,7 @@ fn bounded(
 
 fn units(
     setting: OperatorSetting,
-    value: SettingValue,
+    value: &DeValue<'_>,
     bounds: RangeInclusive<u32>,
     unit: u32,
 ) -> Result<Duration, SettingsError> {
@@ -153,17 +189,29 @@ fn units(
     Ok(Duration::from_secs(u64::from(number) * u64::from(unit)))
 }
 
-/// Why the settings were refused. Only keys the Core knows are named, and no value.
+/// Why the settings were refused. Nothing the file holds is repeated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SettingsError {
-    /// An entry is not one of the operator's settings.
-    UnknownKey {
-        /// Which entry of the file, from 1.
-        entry: usize,
+    /// The file's directory cannot be trusted.
+    Directory(Distrust),
+    /// The file cannot be trusted.
+    File(Distrust),
+    /// The file is too long to be read.
+    TooLong {
+        /// The most bytes accepted.
+        most: u64,
     },
-    /// A setting is given twice.
-    GivenTwice(OperatorSetting),
+    /// The file is not a TOML document: a key given twice is one reason.
+    Syntax {
+        /// The line, from 1, when the parser gives one.
+        line: Option<usize>,
+    },
+    /// A key is not one of the operator's settings.
+    UnknownKey {
+        /// The line of the key, from 1.
+        line: usize,
+    },
     /// A setting's value is not a whole number.
     NotAWholeNumber(OperatorSetting),
     /// A setting's value is outside its bounds.
@@ -177,18 +225,52 @@ pub enum SettingsError {
     },
 }
 
+/// Why the settings file or its directory cannot be trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Distrust {
+    /// It is there, or may be, and could not be read.
+    Unreadable(io::ErrorKind),
+    /// It is a link, or not the kind of file it should be.
+    Kind,
+    /// It does not belong to root.
+    Owner,
+    /// Its group or any user may write it.
+    Writable,
+}
+
+impl fmt::Display for Distrust {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable(kind) => write!(formatter, "cannot be read: {kind}"),
+            Self::Kind => formatter.write_str("is a link or of the wrong kind"),
+            Self::Owner => formatter.write_str("does not belong to root"),
+            Self::Writable => formatter.write_str("can be written by its group or by any user"),
+        }
+    }
+}
+
 impl fmt::Display for SettingsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownKey { entry } => {
-                write!(formatter, "entry {entry} is not one of the settings")?;
+            Self::Directory(distrust) => write!(formatter, "its directory {distrust}"),
+            Self::File(distrust) => write!(formatter, "it {distrust}"),
+            Self::TooLong { most } => write!(formatter, "it is longer than {most} bytes"),
+            Self::Syntax { line } => {
+                formatter.write_str("it is not valid TOML, or gives a key twice")?;
+                line.map_or(Ok(()), |line| write!(formatter, ", at line {line}"))
+            }
+            Self::UnknownKey { line } => {
+                write!(
+                    formatter,
+                    "the key at line {line} is not one of the settings"
+                )?;
                 for (index, setting) in OperatorSetting::ALL.iter().enumerate() {
                     let gap = if index == 0 { ": " } else { ", " };
                     write!(formatter, "{gap}{}", setting.as_str())?;
                 }
                 Ok(())
             }
-            Self::GivenTwice(setting) => write!(formatter, "{} is given twice", setting.as_str()),
             Self::NotAWholeNumber(setting) => {
                 write!(formatter, "{} is not a whole number", setting.as_str())
             }
@@ -207,49 +289,39 @@ impl fmt::Display for SettingsError {
 
 impl std::error::Error for SettingsError {}
 
-/// What the operator is told when `file` exists, since the Core does not read it yet.
-pub(crate) fn unread_file_warning(file: &Path) -> Option<String> {
-    // A file that cannot be looked at is there all the same.
-    if matches!(file.try_exists(), Ok(false)) {
-        return None;
-    }
-    Some(format!(
-        "{} is not read by this version: the defaults apply",
-        file.display()
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SECRET: &str = "vs1-7f3a-SECRET-shaped-c09e";
 
-    fn refused(entries: &[(&str, SettingValue)]) -> SettingsError {
-        Settings::from_entries(entries.iter().copied()).expect_err("refused")
+    fn refused(text: &str) -> SettingsError {
+        let error = Settings::from_toml(text).expect_err("refused");
+        assert!(!format!("{error} {error:?}").contains(SECRET), "{error}");
+        error
     }
 
     #[test]
-    fn a_setting_left_out_has_its_default() {
-        let settings = Settings::from_entries([]).expect("an empty file");
-        assert_eq!(settings, Settings::default());
-        assert_eq!(settings.backup_interval(), DEFAULT_BACKUP_INTERVAL);
-        assert_eq!(
-            settings.certificate_alert_lead_time(),
-            DEFAULT_CERTIFICATE_ALERT_LEAD_TIME
-        );
-        assert_eq!(settings.audit_spool_entries(), DEFAULT_AUDIT_SPOOL_ENTRIES);
+    fn an_empty_document_gives_the_defaults() {
+        for text in ["", "\n", "# only a comment\n"] {
+            let settings = Settings::from_toml(text).expect("valid");
+            assert_eq!(settings, Settings::default());
+            assert_eq!(settings.backup_interval(), DEFAULT_BACKUP_INTERVAL);
+            assert_eq!(
+                settings.certificate_alert_lead_time(),
+                DEFAULT_CERTIFICATE_ALERT_LEAD_TIME
+            );
+            assert_eq!(settings.audit_spool_entries(), DEFAULT_AUDIT_SPOOL_ENTRIES);
+        }
     }
 
     #[test]
     fn the_three_settings_are_read_in_their_units() {
-        let settings = Settings::from_entries([
-            ("audit_spool_size", SettingValue::Integer(20_000)),
-            ("backup_schedule", SettingValue::Integer(6)),
-            ("certificate_alert_lead_time", SettingValue::Integer(30)),
-        ])
+        let settings = Settings::from_toml(
+            "audit_spool_size = 20_000\nbackup_schedule = 0x10\ncertificate_alert_lead_time = 30\n",
+        )
         .expect("valid");
-        assert_eq!(settings.backup_interval(), Duration::from_secs(6 * 3600));
+        assert_eq!(settings.backup_interval(), Duration::from_secs(16 * 3600));
         assert_eq!(
             settings.certificate_alert_lead_time(),
             Duration::from_secs(30 * 24 * 3600)
@@ -257,66 +329,136 @@ mod tests {
         assert_eq!(settings.audit_spool_entries(), 20_000);
     }
 
-    /// Every key accepted is one of D113's three; every other is refused, and not repeated.
+    /// What the log shows is what the file would say, the defaults included.
     #[test]
-    fn any_other_key_is_refused_without_being_repeated() {
-        for key in [SECRET, "capability_token_lifetime", "BACKUP_SCHEDULE", ""] {
-            let error = refused(&[
-                ("backup_schedule", SettingValue::Integer(6)),
-                (key, SettingValue::Integer(6)),
-            ]);
-            assert_eq!(error, SettingsError::UnknownKey { entry: 2 });
-            assert!(!format!("{error} {error:?}").contains(SECRET));
+    fn the_settings_shown_are_the_settings_read() {
+        for text in ["", "backup_schedule = 7\naudit_spool_size = 1234"] {
+            let settings = Settings::from_toml(text).expect("valid");
+            let shown = settings.to_string().replace(", ", "\n");
+            assert_eq!(Settings::from_toml(&shown), Ok(settings), "{shown}");
         }
     }
 
+    /// Every key accepted is one of D113's three; every other is refused by its line.
     #[test]
-    fn a_setting_given_twice_is_refused() {
-        let twice = ("audit_spool_size", SettingValue::Integer(20_000));
+    fn any_other_key_is_refused_by_its_line_without_being_repeated() {
+        for entry in [
+            format!("{SECRET} = 6"),
+            format!("\"{SECRET}\" = \"{SECRET}\""),
+            format!("[{SECRET}]\nbackup_schedule = 6"),
+            "capability_token_lifetime = 6".to_owned(),
+            "BACKUP_SCHEDULE = 6".to_owned(),
+            "\"\" = 6".to_owned(),
+        ] {
+            let text = format!("# hours\nbackup_schedule = 6\n{entry}\n");
+            assert_eq!(refused(&text), SettingsError::UnknownKey { line: 3 });
+        }
+    }
+
+    /// The table of the parser is sorted by key; the file is read from its top.
+    #[test]
+    fn the_first_error_of_the_file_is_the_one_reported() {
         assert_eq!(
-            refused(&[twice, twice]),
-            SettingsError::GivenTwice(OperatorSetting::AuditSpoolSize)
+            refused("zzz = 1\naaa = 1\n"),
+            SettingsError::UnknownKey { line: 1 }
         );
+    }
+
+    #[test]
+    fn a_key_given_twice_is_refused_by_its_line() {
+        for setting in OperatorSetting::ALL.iter().copied() {
+            let entry = format!("{} = 1000\n", setting.as_str());
+            assert_eq!(
+                refused(&format!("{entry}\n{entry}")),
+                SettingsError::Syntax { line: Some(3) }
+            );
+        }
+        let entry = format!("{SECRET} = 1\n");
+        assert_eq!(
+            refused(&format!("{entry}{entry}")),
+            SettingsError::Syntax { line: Some(2) }
+        );
+    }
+
+    #[test]
+    fn what_is_not_toml_is_refused_by_its_line_without_being_quoted() {
+        for wrong in [
+            SECRET.to_owned(),
+            format!("backup_schedule = {SECRET}"),
+            format!("backup_schedule = \"{SECRET}"),
+            format!("backup_schedule 6 {SECRET}"),
+            "[".repeat(8 * 1024),
+        ] {
+            let text = format!("\n{wrong}\n");
+            assert_eq!(refused(&text), SettingsError::Syntax { line: Some(2) });
+        }
     }
 
     #[test]
     fn a_value_of_another_type_is_refused() {
         for setting in OperatorSetting::ALL.iter().copied() {
-            assert_eq!(
-                refused(&[(setting.as_str(), SettingValue::Other)]),
-                SettingsError::NotAWholeNumber(setting)
-            );
-        }
-    }
-
-    #[test]
-    fn a_value_outside_its_bounds_is_refused_and_the_bounds_are_accepted() {
-        for (key, bounds) in [
-            ("backup_schedule", BACKUP_HOURS),
-            ("certificate_alert_lead_time", LEAD_TIME_DAYS),
-            ("audit_spool_size", SPOOL_ENTRIES),
-        ] {
-            let (least, most) = (i64::from(*bounds.start()), i64::from(*bounds.end()));
-            for number in [least, most] {
-                assert!(Settings::from_entries([(key, SettingValue::Integer(number))]).is_ok());
-            }
-            for number in [least - 1, most + 1, -1, i64::MIN, i64::MAX, 1 << 32] {
-                assert!(
-                    matches!(
-                        refused(&[(key, SettingValue::Integer(number))]),
-                        SettingsError::OutOfBounds { .. }
-                    ),
-                    "{key} = {number}"
+            for value in [
+                format!("\"{SECRET}\""),
+                "\"6\"".to_owned(),
+                "6.0".to_owned(),
+                "true".to_owned(),
+                "[6]".to_owned(),
+                format!("{{ {SECRET} = 6 }}"),
+                "2026-12-23".to_owned(),
+            ] {
+                assert_eq!(
+                    refused(&format!("{} = {value}", setting.as_str())),
+                    SettingsError::NotAWholeNumber(setting),
+                    "{value}"
                 );
             }
         }
     }
 
     #[test]
-    fn the_operator_is_told_that_an_existing_file_is_not_read() {
-        let directory = std::env::temp_dir();
-        assert!(unread_file_warning(&directory).is_some());
-        let absent = directory.join(format!("vilicus-no-settings-{}", std::process::id()));
-        assert_eq!(unread_file_warning(&absent), None);
+    fn a_value_outside_its_bounds_is_refused_and_the_bounds_are_accepted() {
+        for (setting, bounds) in [
+            (OperatorSetting::BackupSchedule, BACKUP_HOURS),
+            (OperatorSetting::CertificateAlertLeadTime, LEAD_TIME_DAYS),
+            (OperatorSetting::AuditSpoolSize, SPOOL_ENTRIES),
+        ] {
+            let (least, most) = (*bounds.start(), *bounds.end());
+            let entry = |number: &str| format!("{} = {number}", setting.as_str());
+            for number in [least, most] {
+                assert!(Settings::from_toml(&entry(&number.to_string())).is_ok());
+            }
+            for number in [
+                (least - 1).to_string(),
+                (most + 1).to_string(),
+                "-1".to_owned(),
+                i64::MIN.to_string(),
+                (1_u64 << 32 | u64::from(least)).to_string(),
+                "9".repeat(40),
+            ] {
+                assert_eq!(
+                    refused(&entry(&number)),
+                    SettingsError::OutOfBounds {
+                        setting,
+                        least,
+                        most
+                    },
+                    "{number}"
+                );
+            }
+        }
+    }
+
+    /// The message sends the operator to the setting and its bounds, and does not repeat the value.
+    #[test]
+    fn a_refused_value_is_named_and_not_repeated() {
+        let error = refused("audit_spool_size = 7777777").to_string();
+        assert_eq!(
+            error,
+            format!(
+                "audit_spool_size is not between {} and {}",
+                SPOOL_ENTRIES.start(),
+                SPOOL_ENTRIES.end()
+            )
+        );
     }
 }

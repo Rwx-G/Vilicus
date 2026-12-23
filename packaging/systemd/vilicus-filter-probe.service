@@ -6,6 +6,8 @@
 Description=Vilicus check of the address filter
 Requires=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
+# As for the witness.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

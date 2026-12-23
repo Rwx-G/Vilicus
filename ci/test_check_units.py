@@ -353,6 +353,8 @@ class RulesTest(unittest.TestCase):
             (CORE, "Wants", [cu.AUDIT], "Unit"),
             (CORE, "Requires", [], "Unit"),
             (cu.PROBE, "Requires", [], "Unit"),
+            (cu.PROBE, "StartLimitIntervalSec", [], "Unit"),
+            (cu.WITNESS, "StartLimitIntervalSec", [], "Unit"),
             (CLOCK_WAIT, "Before", [], "Unit"),
             (GATEWAY, "StartLimitIntervalSec", [], "Unit"),
             (cu.TARGET, "WantedBy", [], "Install"),

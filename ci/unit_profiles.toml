@@ -344,6 +344,8 @@ SystemCallFilter = "it needs no asynchronous input and output"
 [unit."vilicus-filter-witness.service"]
 profile = "service"
 lines = '''
+[Unit]
+StartLimitIntervalSec=0
 [Service]
 Type=exec
 ExecStart=/usr/lib/vilicus/vilicus-units filter-witness
@@ -370,6 +372,7 @@ lines = '''
 [Unit]
 Requires=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
+StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/vilicus/vilicus-units filter-probe

@@ -367,6 +367,8 @@ ExecStart=/usr/lib/vilicus/vilicus-units answer-egress %i
     # The check of the address filter before the Core (AD-16, D168). The witness has no such filter (WITHOUT),
     # and the probe has nothing else that could refuse its datagram.
     WITNESS: (SERVICE, """
+[Unit]
+StartLimitIntervalSec=0
 [Service]
 Type=exec
 ExecStart=/usr/lib/vilicus/vilicus-units filter-witness
@@ -383,6 +385,7 @@ ExecPaths=/usr/lib
 [Unit]
 Requires=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
+StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/vilicus/vilicus-units filter-probe

@@ -2,6 +2,8 @@
 # a port of the loopback. The probe pulls it in, and the Core the probe. It runs for less than half a minute.
 [Unit]
 Description=Vilicus check of the address filter: the witness
+# The Core comes back however often it fails, so what it waits for has no limit of starts either.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec

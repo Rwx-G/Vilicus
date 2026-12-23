@@ -144,8 +144,12 @@ impl Client {
     }
 }
 
+/// Whether the writer closed the connection before the client's own patience ended.
 fn is_closed(client: &mut Client) -> bool {
-    matches!(client.0.read(&mut [0]), Ok(0) | Err(_))
+    match client.0.read(&mut [0]) {
+        Ok(count) => count == 0,
+        Err(error) => error.kind() != io::ErrorKind::WouldBlock,
+    }
 }
 
 #[test]
@@ -278,16 +282,18 @@ fn an_error_says_whether_to_send_the_entry_again() {
 }
 
 #[test]
-fn a_frame_too_long_or_that_does_not_end_closes_the_connection() {
+fn a_frame_too_long_or_that_does_not_come_closes_the_connection() {
     let running = for_core("frames");
     let mut core = Client::core(&running);
     let too_long = (KIND.max_message_len() + 1).to_be_bytes();
     io::Write::write_all(&mut core.0, &too_long).expect("sent");
     assert!(is_closed(&mut core));
-    let mut core = Client::core(&running);
-    io::Write::write_all(&mut core.0, &[0, 0, 0, 9, 1]).expect("sent");
+    let mut unfinished = Client::core(&running);
+    io::Write::write_all(&mut unfinished.0, &[0, 0, 0, 9, 1]).expect("sent");
+    let mut silent = Client::connect(&running, "append.sock").expect("connected");
     let began = Instant::now();
-    assert!(is_closed(&mut core));
+    assert!(is_closed(&mut unfinished));
+    assert!(is_closed(&mut silent));
     assert!(began.elapsed() >= PATIENCE - Duration::from_secs(1));
 }
 

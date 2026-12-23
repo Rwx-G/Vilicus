@@ -1,19 +1,29 @@
-//! The Vilicus egress proxy: the only component that reaches the network, with an
-//! exact-hostname allowlist per caller and a block on internal addresses.
+//! The Vilicus egress proxy: the only component that reaches the network, with an exact-hostname
+//! allowlist per caller and a block on internal addresses (AD-16, D133, D134, D168).
 //!
 //! An untrusted adapter that holds no key; it sees the Core through `vilicus-proto` only
-//! (`doc/architecture-spine.md`, AD-3 and AD-16).
+//! (`doc/architecture-spine.md`, AD-3). It keeps no TCP listener: its callers and the Core reach it on
+//! Unix sockets, and are known by their systemd unit.
 
-use std::io::Write;
+mod address;
+mod budget;
+mod callers;
+mod control;
+mod dial;
+mod dns;
+mod household;
+mod log;
+mod process;
+mod proxy;
+mod race;
+mod refusal;
+mod request;
+mod rules;
+mod sni;
+mod stream;
+mod target;
+mod tunnel;
 
-/// Runs the egress proxy role: for now it says that the role is not built, and waits to be stopped.
-pub fn run() -> ! {
-    // A closed standard error loses the message and nothing else.
-    let _ = writeln!(
-        std::io::stderr(),
-        "vilicus egress: the egress proxy is not built in this version: it opens no socket and lets nothing out"
-    );
-    loop {
-        std::thread::park();
-    }
-}
+#[cfg(feature = "testing")]
+pub use dns::read_answer;
+pub use process::run;

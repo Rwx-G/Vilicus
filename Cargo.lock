@@ -779,7 +779,11 @@ dependencies = [
 name = "vilicus-egress"
 version = "0.0.0"
 dependencies = [
+ "sd-notify",
+ "tokio",
+ "vilicus-peer",
  "vilicus-proto",
+ "vilicus-types",
 ]
 
 [[package]]
@@ -787,6 +791,7 @@ name = "vilicus-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "vilicus-egress",
  "vilicus-proto",
  "vilicus-types",
 ]

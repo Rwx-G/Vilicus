@@ -1,0 +1,55 @@
+# The Core starts only once this unit ended well: a host whose kernel or container does not enforce
+# IPAddressDeny= would leave every Vilicus process on the network (AD-16, D168). It has that line and may use
+# everything else a datagram to the loopback needs, so nothing but the filter can refuse it. It runs again at
+# each start of the Core.
+[Unit]
+Description=Vilicus check of the address filter
+Requires=vilicus-filter-witness.service
+After=vilicus-filter-witness.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/vilicus/vilicus-units filter-probe
+TimeoutStartSec=30
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/vilicus/filter
+ExecPaths=/usr/lib
+# The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
+UMask=0077
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+NoExecPaths=/
+MemoryMax=32M
+MemorySwapMax=0
+TasksMax=4
+LimitCORE=0

@@ -104,7 +104,8 @@ aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "z
 # Cargo.lock already holds, without its default `std` feature, which the call does not need.
 libc = { version = "=0.2.191", default-features = false }
 # The async runtime of the Core and the readiness and watchdog messages of its unit (Story 5.1,
-# spine AD-9 and Stack), at the Stack's versions, pinned exactly, for vilicus-core only. `tokio`
+# spine AD-9 and Stack), at the Stack's versions, pinned exactly, and since Story 5.5 of the egress
+# proxy and of vilicus-peer, which take the same features (D168). `tokio`
 # takes the multi-thread runtime, its synchronisation types, its timers and, for the Core's Unix
 # sockets (Story 5.3), `net`: no `io-util`, `fs`, `process`, `signal` (SIGTERM is taken by
 # vilicus-crypto, D154) or `macros`. It brings pin-project-lite, and `net` brings mio and socket2,

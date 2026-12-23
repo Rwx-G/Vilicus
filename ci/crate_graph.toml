@@ -111,11 +111,12 @@ depends_on = ["core", "testing"]
 # `exclusive_dependencies` are reached by the table's crates alone: no other workspace crate may
 # depend on one, by any kind of dependency, directly or through registry crates.
 #
-# Story 2.7, AC5: the fuzz targets of vilicus-proto, never a dependency of a shipped crate.
+# Story 2.7, AC5: the fuzz targets of vilicus-proto, never a dependency of a shipped crate, and since Story
+# 5.5 that of the egress proxy's reader of DNS answers (D168).
 [isolated.fuzz]
 crates = ["vilicus-fuzz"]
 paths = ["fuzz"]
-depends_on = ["proto"]
+depends_on = ["proto", "egr"]
 # The fuzzing runtime and its dependency (owner approval, Story 2.7), never in a shipped crate.
 exclusive_dependencies = ["libfuzzer-sys", "arbitrary"]
 

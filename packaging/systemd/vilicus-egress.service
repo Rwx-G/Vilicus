@@ -1,14 +1,15 @@
-# The egress proxy, the one component that will reach the network. This version has none: the process says so
-# and lets nothing out. Story 5.5 builds it, adds its runtime directory and Type=notify, and puts what the
-# proxy may reach in the place of IPAddressDeny=any, which keeps the network closed until then.
+# The egress proxy, the one component that reaches the network (AD-16, D168). It lets nobody out until the Core
+# tells it who may reach what.
 [Unit]
-Description=Vilicus egress proxy (not built in this version)
-After=vilicus.target
+Description=Vilicus egress proxy
+# It asks the helper which cgroup the Core has: without an answer it takes no rules, and asks again.
+Wants=vilicus-units-egress.socket
+After=vilicus.target vilicus-units-egress.socket
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=exec
+Type=notify
 User=vilicus-egress
 Group=vilicus-egress
 ExecStart=/usr/bin/vilicus egress
@@ -18,7 +19,17 @@ Restart=on-failure
 RestartSec=1
 RestartSteps=5
 RestartMaxDelaySec=30
+
+# Kept over a restart: a caller may have the directory of its socket mounted. The sockets are open to every
+# user, and the proxy serves each to the processes of one unit only.
+RuntimeDirectory=vilicus/egress
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+# Of /run it sees Vilicus's own directories, the socket it tells systemd its state on, and the places where a
+# host keeps the addresses of its DNS servers, whichever it has.
 TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/vilicus /run/systemd/notify -/run/systemd/resolve -/run/resolvconf -/run/NetworkManager
+BindPaths=/run/vilicus/egress
 ExecPaths=/usr/bin/vilicus /usr/lib
 # The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
 UMask=0077
@@ -33,7 +44,10 @@ PrivateDevices=yes
 PrivateIPC=yes
 PrivateNetwork=no
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-IPAddressDeny=any
+# The proxy judges each address itself. Whatever it does, it reaches no service of the host's loopback, no
+# metadata service and no multicast. Private ranges stay open: a DNS server of the home and the named private
+# destinations are there (D105), and systemd has no rule for a range less an address.
+IPAddressDeny=localhost link-local multicast
 ProtectProc=invisible
 ProcSubset=pid
 ProtectKernelTunables=yes
@@ -59,6 +73,8 @@ MemoryMax=256M
 MemorySwapMax=0
 TasksMax=128
 LimitCORE=0
+# Three for each connection at the limit of each caller, and as many callers as there may be.
+LimitNOFILE=16384
 
 [Install]
 WantedBy=vilicus.target

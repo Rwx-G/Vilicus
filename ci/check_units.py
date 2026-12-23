@@ -11,7 +11,7 @@ check fails when
 - a declaration is not that of `rule_violations`: for a service, the profile the spike of E10 measured and the
   lines of its own table here; for another unit, its table. A line more, a line less or another value fails, so
   a unit weakened with its declaration does not pass. Two things are left to the review of a change:
-  `Description=`, and how large the numbers written `*` in the tables are, the limits of the helper's socket
+  `Description=`, and how large the numbers written `*` in the tables are, the limits of the helper's sockets
   apart (`flood_violations`). A change of these tables is a change of policy.
 
 With `--security`, `systemd-analyze security` must give each service an exposure of 2.0 at most.
@@ -65,6 +65,10 @@ MAX_EXPOSURE_TENTHS = 20
 CORE = "vilicus-core.service"
 HELPER = "vilicus-units@.service"
 HELPER_SOCKET = "vilicus-units.socket"
+EGRESS_HELPER = "vilicus-units-egress@.service"
+EGRESS_HELPER_SOCKET = "vilicus-units-egress.socket"
+WITNESS = "vilicus-filter-witness.service"
+PROBE = "vilicus-filter-probe.service"
 EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
 TARGET = "vilicus.target"
@@ -215,18 +219,57 @@ ExecPaths=/usr
 BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
 """
 
+# The two sockets of the units helper, and what answers there.
+ASKED = """
+[Unit]
+After=vilicus.target
+[Socket]
+DirectoryMode=0755
+SocketMode=0600
+RemoveOnStop=yes
+Accept=yes
+Backlog=*
+MaxConnections=*
+PollLimitIntervalSec=*
+PollLimitBurst=*
+TriggerLimitIntervalSec=*
+TriggerLimitBurst=*
+"""
+# No User=: systemd obeys root alone on its private socket (D166).
+ANSWERS = """
+[Unit]
+CollectMode=inactive-or-failed
+[Service]
+Type=simple
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=*
+TimeoutStopSec=*
+UMask=0777
+TemporaryFileSystem=/run:ro /var:ro /etc:ro /root:ro
+BindReadOnlyPaths=/run/systemd/private /run/systemd/system /run/vilicus/units
+PrivateMounts=yes
+ExecPaths=/usr/bin/systemctl /usr/lib
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @aio
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+LimitNOFILE=*
+"""
+
 # Each unit: the shared tables it takes, and its own lines, which replace those of the profile.
 UNITS: dict[str, tuple[str, ...]] = {
     TARGET: ("""
 [Install]
 WantedBy=multi-user.target
 """,),
-    # PrivateUsers= is absent: the Core checks who its peers are (D125). The audit writer and the egress proxy
-    # will too.
+    # PrivateUsers= is absent: the Core checks who its peers are (D125), and so does the egress proxy. The audit
+    # writer will too.
     CORE: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
-After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
+Requires=vilicus-filter-probe.service
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service vilicus-filter-probe.service time-sync.target
 [Service]
 Type=notify
 User=vilicus-core
@@ -273,14 +316,22 @@ ReadWritePaths=/var/lib/vilicus/audit
 """),
     EGRESS: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
-After=vilicus.target
+Wants=vilicus-units-egress.socket
+After=vilicus.target vilicus-units-egress.socket
 [Service]
-Type=exec
+Type=notify
 User=vilicus-egress
 Group=vilicus-egress
 ExecStart=/usr/bin/vilicus egress
+RuntimeDirectory=vilicus/egress
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+BindReadOnlyPaths=/run/vilicus /run/systemd/notify -/run/systemd/resolve -/run/resolvconf -/run/NetworkManager
+BindPaths=/run/vilicus/egress
 PrivateNetwork=no
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast
+LimitNOFILE=*
 """),
     "vilicus-ai@.service": (SERVICE, INSTANCE, """
 [Service]
@@ -294,44 +345,52 @@ User=vp-%i
 ExecStart=/usr/lib/vilicus/plugins/%i
 LoadCredential=secret:vilicus-plugin.%i
 """),
-    HELPER_SOCKET: (MEMBER, """
-[Unit]
-After=vilicus.target
+    HELPER_SOCKET: (MEMBER, ASKED, """
 [Socket]
 ListenStream=/run/vilicus/units/units.sock
-DirectoryMode=0755
 SocketUser=vilicus-core
-SocketMode=0600
-RemoveOnStop=yes
-Accept=yes
-Backlog=*
-MaxConnections=*
-PollLimitIntervalSec=*
-PollLimitBurst=*
-TriggerLimitIntervalSec=*
-TriggerLimitBurst=*
 """),
-    # No User=: systemd obeys root alone on its private socket (D166).
-    HELPER: (SERVICE, """
-[Unit]
-CollectMode=inactive-or-failed
+    HELPER: (SERVICE, ANSWERS, """
 [Service]
-Type=simple
 ExecStart=/usr/lib/vilicus/vilicus-units answer %i
-StandardInput=socket
-StandardOutput=null
-StandardError=journal
+"""),
+    # For the user of the proxy alone, and a command that knows one question (D168).
+    EGRESS_HELPER_SOCKET: (MEMBER, ASKED, """
+[Socket]
+ListenStream=/run/vilicus/units/egress.sock
+SocketUser=vilicus-egress
+"""),
+    EGRESS_HELPER: (SERVICE, ANSWERS, """
+[Service]
+ExecStart=/usr/lib/vilicus/vilicus-units answer-egress %i
+"""),
+    # The check of the address filter before the Core (AD-16, D168). The witness has no such filter (WITHOUT),
+    # and the probe has nothing else that could refuse its datagram.
+    WITNESS: (SERVICE, """
+[Service]
+Type=exec
+ExecStart=/usr/lib/vilicus/vilicus-units filter-witness
+TimeoutStartSec=*
 RuntimeMaxSec=*
-TimeoutStopSec=*
-UMask=0777
-TemporaryFileSystem=/run:ro /var:ro /etc:ro /root:ro
-BindReadOnlyPaths=/run/systemd/private /run/systemd/system /run/vilicus/units
-PrivateMounts=yes
-ExecPaths=/usr/bin/systemctl /usr/lib
-SystemCallFilter=@system-service
-SystemCallFilter=~@privileged @resources @aio
-SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
-LimitNOFILE=*
+RuntimeDirectory=vilicus/filter
+RuntimeDirectoryMode=0700
+BindPaths=/run/vilicus/filter
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_INET
+ExecPaths=/usr/lib
+"""),
+    PROBE: (SERVICE, """
+[Unit]
+Requires=vilicus-filter-witness.service
+After=vilicus-filter-witness.service
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/vilicus/vilicus-units filter-probe
+TimeoutStartSec=*
+BindReadOnlyPaths=/run/vilicus/filter
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_INET
+ExecPaths=/usr/lib
 """),
     "vilicus-clock-wait.service": (SERVICE, """
 [Unit]
@@ -352,6 +411,11 @@ ExecPaths=/usr/bin/timeout /usr/bin/chronyc /usr/lib
 }
 
 
+# What the architecture document asks of every service and one has not: at all, or with that value (D168).
+WITHOUT = {(WITNESS, "IPAddressDeny")}
+OTHERWISE = {(EGRESS, "IPAddressDeny")}
+
+
 def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | None]], reference: Lines) -> list[str]:
     """Where `lines`, those of the unit `name`, are not what this check asks of it."""
     if name not in UNITS:
@@ -360,6 +424,7 @@ def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | N
     expected = dict(reference) if service else {}
     for table in UNITS[name]:
         expected |= parse(table)
+    expected = {key: values for key, values in expected.items() if (name, key[1]) not in WITHOUT}
 
     broken = []
     for section, key in sorted(expected.keys() | lines.keys() - FREE_KEYS):
@@ -371,6 +436,8 @@ def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | N
         if not holds:
             broken.append(f"units: {name}: [{section}] {key}= is {found}, and ci/check_units.py asks for {asked}")
     for key, value in documented if service else []:
+        if (name, key) in WITHOUT | OTHERWISE:
+            continue
         found = lines.get(("Service", key), [])
         if not found or (value is not None and value not in found):
             broken.append(f"units: {name}: lacks {key}={value or ''} of doc/architecture.md section 4")
@@ -382,24 +449,24 @@ HELPER_SOCKET_BOUNDS = frozenset(
 )
 
 
-def flood_violations(units: dict[str, Lines]) -> list[str]:
-    """The limits of the helper's socket: systemd must never close a connection itself, nor stop the socket for
+def flood_violations(units: dict[str, Lines], socket_name: str, helper_name: str) -> list[str]:
+    """The limits of a socket of the helper: systemd must never close a connection itself, nor stop the socket for
     good (D166). So more may be open than the poll limit lets in while the longest instance lives."""
-    socket, helper = units.get(HELPER_SOCKET), units.get(HELPER)
+    socket, helper = units.get(socket_name), units.get(helper_name)
     if socket is None or helper is None:
-        return ["units: the helper or its socket is not declared"]
+        return [f"units: {helper_name} or {socket_name} is not declared"]
     try:
         bound = {key: float(socket["Socket", key][0].removesuffix("s")) for key in HELPER_SOCKET_BOUNDS}
         life = sum(float(helper["Service", key][0]) for key in ("RuntimeMaxSec", "TimeoutStopSec"))
         most = bound["PollLimitBurst"] * (2 + life // bound["PollLimitIntervalSec"])
         triggers = bound["PollLimitBurst"] * (2 + bound["TriggerLimitIntervalSec"] // bound["PollLimitIntervalSec"])
     except (KeyError, ValueError, ZeroDivisionError) as error:
-        return [f"units: {HELPER_SOCKET}: no usable limits: {error!r}"]
+        return [f"units: {socket_name}: no usable limits: {error!r}"]
     violations = []
     if bound["MaxConnections"] <= most:
-        violations.append(f"units: {HELPER_SOCKET}: MaxConnections= is not above the {most:.0f} that can be open")
+        violations.append(f"units: {socket_name}: MaxConnections= is not above the {most:.0f} that can be open")
     if bound["TriggerLimitBurst"] <= triggers:
-        violations.append(f"units: {HELPER_SOCKET}: TriggerLimitBurst= is not above the {triggers:.0f} that can come")
+        violations.append(f"units: {socket_name}: TriggerLimitBurst= is not above the {triggers:.0f} that can come")
     return violations
 
 
@@ -468,7 +535,9 @@ def check(directory: Path, config: dict, architecture: str, reference: Lines) ->
     documented = documented_directives(architecture)
     rules = [broken for name, lines in declarations.units.items() for broken in rule_violations(name, lines, documented, reference)]
     missing = [f"units: {name} has a table in ci/check_units.py and is not declared" for name in UNITS if name not in declarations.units]
-    return [*declarations.violations, *missing, *rules, *users_violations(declarations.units), *flood_violations(declarations.units), *check_files(directory, declarations.units)]
+    pairs = [(HELPER_SOCKET, HELPER), (EGRESS_HELPER_SOCKET, EGRESS_HELPER)]
+    floods = [broken for pair in pairs for broken in flood_violations(declarations.units, *pair)]
+    return [*declarations.violations, *missing, *rules, *users_violations(declarations.units), *floods, *check_files(directory, declarations.units)]
 
 
 # --- systemd ---------------------------------------------------------------------------------------
@@ -495,9 +564,18 @@ def check_security(directory: Path, names: list[str], run: Callable = run) -> li
 
 SECONDS = {"us": 1e-6, "ms": 1e-3, "s": 1, "min": 60, "h": 3600}
 # systemd adds dependencies of its own to these.
-GROWING = frozenset({"After", "Before", "Wants"})
+GROWING = frozenset({"After", "Before", "Requires", "Wants"})
 # Sets, which systemd prints in an order of its own.
 UNORDERED = frozenset({"IPAddressDeny", "RestrictAddressFamilies"})
+
+
+# What the names of IPAddressDeny= stand for (systemd.resource-control(5)).
+ADDRESSES = {
+    "any": {"0.0.0.0/0", "::/0"},
+    "localhost": {"127.0.0.0/8", "::1/128"},
+    "link-local": {"169.254.0.0/16", "fe80::/64"},
+    "multicast": {"224.0.0.0/4", "ff00::/8"},
+}
 
 
 def seconds(text: str) -> float:
@@ -519,12 +597,12 @@ def shown(key: str, values: list[str]) -> tuple[str, object]:
     if found := re.fullmatch(r"([0-9]+)([KMG])", value):
         return key, str(int(found.group(1)) << {"K": 10, "M": 20, "G": 30}[found.group(2)])
     match key:
-        case "IPAddressDeny" if value == "any":
-            return key, {"0.0.0.0/0", "::/0"}
+        case "IPAddressDeny":
+            return key, set().union(*(ADDRESSES[name] for name in value.split()))
         case "SystemCallErrorNumber" if value == "EPERM":
             return key, "1"
         case "BindPaths" | "BindReadOnlyPaths":
-            return key, " ".join(f"{path}:rbind" if ":" in path else f"{path}:{path}:rbind" for path in value.split())
+            return key, " ".join(f"{path}:rbind" if ":" in path else f"{path}:{path.removeprefix('-')}:rbind" for path in value.split())
         case "ImportCredential":
             # systemd does not show the name it gives the credential.
             return key, value.partition(":")[0]

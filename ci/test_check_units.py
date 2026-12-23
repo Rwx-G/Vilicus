@@ -178,7 +178,18 @@ class RulesTest(unittest.TestCase):
         for name in SERVICES:
             for key, _ in self.DOCUMENTED:
                 with self.subTest(unit=name, key=key):
-                    self.assertTrue(self.broken(name, key, []))
+                    self.assertEqual(bool(self.broken(name, key, [])), (name, key) not in cu.WITHOUT)
+
+    def test_only_the_witness_and_the_proxy_are_unlike_the_document(self) -> None:
+        """One is not filtered at all, and the other less: no other service, and no other line."""
+        self.assertEqual(cu.WITHOUT, {(cu.WITNESS, "IPAddressDeny")})
+        self.assertEqual(cu.OTHERWISE, {(cu.EGRESS, "IPAddressDeny")})
+        for name in SERVICES:
+            asked = {cu.WITNESS: None, cu.EGRESS: ["localhost link-local multicast"]}.get(name, ["any"])
+            with self.subTest(unit=name):
+                self.assertEqual(DECLARED[name].get(("Service", "IPAddressDeny")), asked)
+                self.assertTrue(self.broken(name, "IPAddressDeny", ["localhost"]))
+                self.assertTrue(self.broken(name, "IPAddressAllow", ["any"]))
 
     def test_the_reference_is_the_measured_profile(self) -> None:
         self.assertGreater(len(REFERENCE), 25)
@@ -228,6 +239,19 @@ class RulesTest(unittest.TestCase):
             (CORE, "RestrictAddressFamilies", ["AF_UNIX AF_INET"]),
             (helper, "RestrictAddressFamilies", ["AF_UNIX AF_NETLINK"]),
             (egress, "RestrictAddressFamilies", ["AF_UNIX AF_INET AF_INET6 AF_PACKET"]),
+            (egress, "IPAddressDeny", ["link-local multicast"]),
+            (egress, "IPAddressDeny", []),
+            (egress, "RuntimeDirectoryMode", ["0777"]),
+            (egress, "BindPaths", ["/run/vilicus"]),
+            (egress, "PrivateUsers", ["yes"]),
+            (cu.PROBE, "IPAddressDeny", []),
+            (cu.PROBE, "PrivateNetwork", ["yes"]),
+            (cu.PROBE, "RestrictAddressFamilies", ["AF_UNIX"]),
+            (cu.PROBE, "ExecStart", ["-/usr/lib/vilicus/vilicus-units filter-probe"]),
+            (cu.PROBE, "SuccessExitStatus", ["1"]),
+            (cu.PROBE, "RemainAfterExit", ["yes"]),
+            (cu.WITNESS, "IPAddressDeny", ["any"]),
+            (cu.EGRESS_HELPER, "ExecStart", ["/usr/lib/vilicus/vilicus-units answer %i"]),
             (CORE, "PrivateNetwork", ["no"]),
             (audit, "PrivateNetwork", ["no"]),
             (CORE, "MemoryMax", ["infinity"]),
@@ -327,6 +351,8 @@ class RulesTest(unittest.TestCase):
             (cu.HELPER, "CollectMode", [], "Unit"),
             (CORE, "Wants", [], "Unit"),
             (CORE, "Wants", [cu.AUDIT], "Unit"),
+            (CORE, "Requires", [], "Unit"),
+            (cu.PROBE, "Requires", [], "Unit"),
             (CLOCK_WAIT, "Before", [], "Unit"),
             (GATEWAY, "StartLimitIntervalSec", [], "Unit"),
             (cu.TARGET, "WantedBy", [], "Install"),
@@ -352,6 +378,9 @@ class RulesTest(unittest.TestCase):
             (cu.HELPER_SOCKET, "ListenFIFO", "/run/x"),
             (cu.HELPER_SOCKET, "ExecStartPre", "/bin/sh -c x"),
             (cu.HELPER_SOCKET, "MaxConnections", "infinity"),
+            (cu.EGRESS_HELPER_SOCKET, "SocketUser", "vilicus-core"),
+            (cu.EGRESS_HELPER_SOCKET, "SocketMode", "0666"),
+            (cu.EGRESS_HELPER_SOCKET, "ListenStream", "/run/vilicus/units/units.sock"),
             (gateway, "ListenStream", "0.0.0.0:443"),
             (gateway, "IPAddressAllow", "localhost"),
             (gateway, "ExecStartPre", "/bin/sh -c x"),
@@ -365,20 +394,29 @@ class RulesTest(unittest.TestCase):
                     self.assertTrue(self.broken(cu.HELPER_SOCKET, key, [*found, ""], section))
 
     def test_the_limits_of_the_helper_outlast_a_flood(self) -> None:
-        self.assertEqual(cu.flood_violations(DECLARED), [])
-        self.assertIn("not declared", cu.flood_violations({})[0])
-        for unit, key, value in (
-            (cu.HELPER_SOCKET, "MaxConnections", "80"),
-            (cu.HELPER_SOCKET, "PollLimitBurst", "60"),
-            (cu.HELPER_SOCKET, "TriggerLimitBurst", "50"),
-            (cu.HELPER, "RuntimeMaxSec", "30"),
-        ):
-            with self.subTest(key=key):
-                units = copy.deepcopy(DECLARED)
-                units[unit]["Service" if unit == cu.HELPER else "Socket", key] = [value]
-                self.assertTrue(cu.flood_violations(units))
-        units[cu.HELPER]["Service", "RuntimeMaxSec"] = ["long"]
-        self.assertIn("no usable limits", cu.flood_violations(units)[0])
+        for socket, helper in ((cu.HELPER_SOCKET, cu.HELPER), (cu.EGRESS_HELPER_SOCKET, cu.EGRESS_HELPER)):
+            self.assertEqual(cu.flood_violations(DECLARED, socket, helper), [])
+            self.assertIn("not declared", cu.flood_violations({}, socket, helper)[0])
+            for unit, section, key, value in (
+                (socket, "Socket", "MaxConnections", "80"),
+                (socket, "Socket", "PollLimitBurst", "60"),
+                (socket, "Socket", "TriggerLimitBurst", "50"),
+                (helper, "Service", "RuntimeMaxSec", "30"),
+            ):
+                with self.subTest(unit=unit, key=key):
+                    units = copy.deepcopy(DECLARED)
+                    units[unit][section, key] = [value]
+                    self.assertTrue(cu.flood_violations(units, socket, helper))
+            units[helper]["Service", "RuntimeMaxSec"] = ["long"]
+            self.assertIn("no usable limits", cu.flood_violations(units, socket, helper)[0])
+
+    def test_the_whole_check_bounds_both_sockets_of_the_helper(self) -> None:
+        for name in (cu.HELPER_SOCKET, cu.EGRESS_HELPER_SOCKET):
+            config = copy.deepcopy(CONFIG)
+            lines = config["unit"][name]["lines"]
+            config["unit"][name]["lines"] = lines.replace("MaxConnections=128", "MaxConnections=80")
+            violations = cu.check(cu.UNITS_DIR, config, ARCHITECTURE, REFERENCE)
+            self.assertTrue(any(f"{name}: MaxConnections=" in violation for violation in violations), name)
 
     def test_two_services_never_share_a_user(self) -> None:
         units = copy.deepcopy(DECLARED)
@@ -447,13 +485,16 @@ class SystemdTest(unittest.TestCase):
             if key == "SystemCallFilter":
                 value = "read pidfd_open write"
             elif key == "IPAddressDeny":
-                value = "::/0 0.0.0.0/0"
+                value = {
+                    "any": "::/0 0.0.0.0/0",
+                    "localhost link-local multicast": "ff00::/8 ::1/128 fe80::/64 127.0.0.0/8 169.254.0.0/16 224.0.0.0/4",
+                }[value]
             elif key == "SystemCallErrorNumber":
                 value = "1"
             elif key == "ImportCredential":
                 value = value.split(":")[0]
             elif key in ("BindPaths", "BindReadOnlyPaths"):
-                value = " ".join(f"{path}:{path}:rbind" for path in value.split())
+                value = " ".join(f"{path}:{path.removeprefix('-')}:rbind" for path in value.split())
             elif key.endswith("Sec"):
                 key, value = f"{key[:-3]}USec", f"{value}s"
             elif found := re.fullmatch(r"([0-9]+)M", value):
@@ -466,12 +507,12 @@ class SystemdTest(unittest.TestCase):
         return show
 
     def test_what_systemd_loaded_is_compared_line_by_line(self) -> None:
-        name = "vilicus-core.service"
-        whole = self.shown(name)
-        self.assertEqual(cu.loaded_violations(name, DECLARED[name], whole), [])
-        for key in whole:
-            with self.subTest(key=key):
-                self.assertTrue(cu.loaded_violations(name, DECLARED[name], {**whole, key: "changed"}))
+        for name in (CORE, cu.EGRESS, cu.PROBE, cu.WITNESS):
+            whole = self.shown(name)
+            self.assertEqual(cu.loaded_violations(name, DECLARED[name], whole), [])
+            for key in whole:
+                with self.subTest(unit=name, key=key):
+                    self.assertTrue(cu.loaded_violations(name, DECLARED[name], {**whole, key: "changed"}))
 
     def test_the_loaded_filter_is_read_call_by_call(self) -> None:
         name = "vilicus-core.service"

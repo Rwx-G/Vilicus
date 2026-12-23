@@ -216,6 +216,15 @@ pub const TARGETS: &[Target] = &[
         decoders: CLOSED_TYPES,
         check: closed_types,
     },
+    // No decoder of vilicus-proto: the other parser of the product that reads bytes a stranger chose, the
+    // egress proxy's reader of DNS answers (Story 5.5, D168). Its input is no longer than a frame.
+    Target {
+        name: "dns_answer",
+        input: Input::Message,
+        kind: SocketKind::Control,
+        decoders: &[],
+        check: vilicus_egress::read_answer,
+    },
 ];
 
 /// The public functions of `vilicus-proto` that take bytes or a reader without decoding them,

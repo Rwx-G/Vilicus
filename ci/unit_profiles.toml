@@ -81,7 +81,8 @@ profile = "service"
 lines = '''
 [Unit]
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
-After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
+Requires=vilicus-filter-probe.service
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service vilicus-filter-probe.service time-sync.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
@@ -174,11 +175,12 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
-After=vilicus.target
+Wants=vilicus-units-egress.socket
+After=vilicus.target vilicus-units-egress.socket
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
-Type=exec
+Type=notify
 User=vilicus-egress
 Group=vilicus-egress
 ExecStart=/usr/bin/vilicus egress
@@ -186,18 +188,26 @@ Restart=on-failure
 RestartSec=1
 RestartSteps=5
 RestartMaxDelaySec=30
+RuntimeDirectory=vilicus/egress
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+BindReadOnlyPaths=/run/vilicus /run/systemd/notify -/run/systemd/resolve -/run/resolvconf -/run/NetworkManager
+BindPaths=/run/vilicus/egress
 PrivateNetwork=no
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast
 ExecPaths=/usr/bin/vilicus /usr/lib
 MemoryMax=256M
 TasksMax=128
+LimitNOFILE=16384
 [Install]
 WantedBy=vilicus.target
 '''
 
 [unit."vilicus-egress.service".replaces]
 PrivateNetwork = "the one component that reaches the network (AD-16)"
-RestrictAddressFamilies = "the same; IPAddressDeny=any stays until Story 5.5 builds the proxy"
+RestrictAddressFamilies = "the same"
+IPAddressDeny = "the same: it judges each address itself, and this line keeps from it what no caller may reach (D168)"
 
 [unit."vilicus-ai@.service"]
 profile = "template"
@@ -277,6 +287,104 @@ LimitNOFILE=64
 UMask = "it writes no file"
 TemporaryFileSystem = "it reads nothing of these directories"
 SystemCallFilter = "it needs no asynchronous input and output"
+
+[unit."vilicus-units-egress.socket"]
+lines = '''
+[Unit]
+After=vilicus.target
+PartOf=vilicus.target
+[Socket]
+ListenStream=/run/vilicus/units/egress.sock
+DirectoryMode=0755
+SocketUser=vilicus-egress
+SocketMode=0600
+RemoveOnStop=yes
+Accept=yes
+Backlog=16
+MaxConnections=128
+PollLimitIntervalSec=2s
+PollLimitBurst=20
+TriggerLimitIntervalSec=2s
+TriggerLimitBurst=200
+[Install]
+WantedBy=vilicus.target
+'''
+
+[unit."vilicus-units-egress@.service"]
+profile = "service"
+lines = '''
+[Unit]
+CollectMode=inactive-or-failed
+[Service]
+Type=simple
+ExecStart=/usr/lib/vilicus/vilicus-units answer-egress %i
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=5
+TimeoutStopSec=1
+UMask=0777
+TemporaryFileSystem=/run:ro /var:ro /etc:ro /root:ro
+BindReadOnlyPaths=/run/systemd/private /run/systemd/system /run/vilicus/units
+PrivateMounts=yes
+ExecPaths=/usr/bin/systemctl /usr/lib
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @aio
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+MemoryMax=64M
+TasksMax=8
+LimitNOFILE=64
+'''
+
+[unit."vilicus-units-egress@.service".replaces]
+UMask = "it writes no file"
+TemporaryFileSystem = "it reads nothing of these directories"
+SystemCallFilter = "it needs no asynchronous input and output"
+
+[unit."vilicus-filter-witness.service"]
+profile = "service"
+lines = '''
+[Service]
+Type=exec
+ExecStart=/usr/lib/vilicus/vilicus-units filter-witness
+TimeoutStartSec=30
+RuntimeMaxSec=30
+RuntimeDirectory=vilicus/filter
+RuntimeDirectoryMode=0700
+BindPaths=/run/vilicus/filter
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_INET
+ExecPaths=/usr/lib
+MemoryMax=32M
+TasksMax=4
+'''
+
+[unit."vilicus-filter-witness.service".replaces]
+PrivateNetwork = "it hears the loopback of the host, where the probe sends"
+RestrictAddressFamilies = "the same"
+IPAddressDeny = "it is the witness of what that line does to the probe: filtered itself, its silence would prove nothing (AD-16)"
+
+[unit."vilicus-filter-probe.service"]
+profile = "service"
+lines = '''
+[Unit]
+Requires=vilicus-filter-witness.service
+After=vilicus-filter-witness.service
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/vilicus/vilicus-units filter-probe
+TimeoutStartSec=30
+BindReadOnlyPaths=/run/vilicus/filter
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_INET
+ExecPaths=/usr/lib
+MemoryMax=32M
+TasksMax=4
+'''
+
+[unit."vilicus-filter-probe.service".replaces]
+PrivateNetwork = "nothing but IPAddressDeny= may refuse its datagram, or the check would prove another line"
+RestrictAddressFamilies = "the same"
 
 [unit."vilicus-clock-wait.service"]
 profile = "service"

@@ -26,10 +26,9 @@ polkit rule is shipped.
 
 ## Units without a process
 
-The Gateway, the audit writer and the egress proxy are placeholders in this version: their units run, and
-the process does nothing but say so. Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run. Each of
-these units says it in its `Description=`. `vilicus-gateway.socket` must not be enabled before the Gateway
-exists (Story 7.1).
+The Gateway and the audit writer are placeholders in this version: their units run, and the process does nothing
+but say so. Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run. Each of these units says it in its
+`Description=`. `vilicus-gateway.socket` must not be enabled before the Gateway exists (Story 7.1).
 
 ## Stopping and starting
 
@@ -39,8 +38,8 @@ member ended; a start returns before they are ready, so ask `systemctl status 'v
 keeps that order too. `systemctl stop` with several names makes a job of each: `systemctl stop vilicus-audit
 vilicus-core` ends the audit writer while the Core still works.
 
-The target holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the units
-helper's socket. The AI processes and the plugins are not in it: the Core has them started, and they stop with
+The target holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the two sockets
+of the units helper. The AI processes and the plugins are not in it: the Core has them started, and they stop with
 the Core. `vilicus-clock-wait.service` runs once for each boot and has nothing to stop. A member that fails, or is
 restarted by name, leaves the others running: the audit writer can restart without locking every member.
 
@@ -54,6 +53,16 @@ shows `activating (auto-restart)`, not `failed`.
   the units helper's socket the Core.
 - An attacker who can make a service fail may try again without end, every 30 seconds.
 - Each such restart of the Core also starts an audit writer that was stopped by name.
+
+## The address filter is required
+
+`IPAddressDeny=` does nothing on a host whose kernel or container cannot attach the filter, and systemd starts
+the units all the same. So each start of the Core first runs `vilicus-filter-probe.service`, which has that line,
+and `vilicus-filter-witness.service`, which has not: the first must be refused by the kernel when it sends a
+datagram to the second, and the second must not hear it. When that fails the Core does not start.
+`systemctl status vilicus-core` then says that a dependency failed, and
+`journalctl -u vilicus-filter-probe -u vilicus-filter-witness` says why. systemd does not start the Core again by
+itself after that: correct the host, then run `systemctl restart vilicus.target`.
 
 ## What the installation must make
 

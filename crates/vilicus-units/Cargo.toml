@@ -1,0 +1,16 @@
+[package]
+name = "vilicus-units"
+description = "Vilicus units helper: a short root process that answers the Core's questions about systemd units"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# None, on purpose: what runs as root for the Core is read in full ([isolated.units] of
+# ci/crate_graph.toml).
+[dependencies]

@@ -114,6 +114,13 @@ depends_on = ["proto"]
 # The fuzzing runtime and its dependency (owner approval, Story 2.7), never in a shipped crate.
 exclusive_dependencies = ["libfuzzer-sys", "arbitrary"]
 
+# D166, Story 5.3: the units helper, which runs as root for the Core. It depends on no crate, so that it
+# is read in full, and no crate depends on it: the Core reaches it over a socket only.
+[isolated.units]
+crates = ["vilicus-units"]
+paths = []
+depends_on = []
+
 # Cross-test oracles, crates outside the workspace with their own `[workspace]` table and
 # Cargo.lock (D153: an oracle stays outside the workspace, as the hpke-rs oracle does). No
 # workspace crate is one or depends on one; `path` is its directory, and its path dependencies are

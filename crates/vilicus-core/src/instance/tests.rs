@@ -12,6 +12,17 @@ use crate::core_db::{CorePaths, store_of};
 use crate::keys::tests::key_memory;
 use crate::record::tests::scratch_dir;
 
+thread_local! {
+    /// What this thread made durable, in order.
+    static DURABLE: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn note_durable(file: &File) {
+    use std::os::fd::AsRawFd as _;
+    let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).expect("its path");
+    DURABLE.with_borrow_mut(|durable| durable.push(path));
+}
+
 /// A sealer that turns the bits of a key, writes the name before it, and fails when it is told to.
 #[derive(Default)]
 struct Turning {
@@ -106,6 +117,20 @@ impl Host {
 
     fn create(&self, sealer: &Turning) -> Result<(), InstanceError> {
         self.begin().create(&utc(), sealer)
+    }
+
+    /// As the command does it: it asks for no time zone when it ends an earlier run.
+    fn finish(&self, sealer: &Turning) -> Result<(), InstanceError> {
+        self.begin().finish(sealer)
+    }
+
+    /// Leaves what a run leaves that ended before its keys were in place.
+    fn leave_unfinished(&self) {
+        let creation = self.begin();
+        let staged = creation.stage_instance(&utc(), &Turning::default());
+        staged.expect("staged");
+        put_in_place(&creation.staged_core_db()).expect("in place");
+        creation.remove_scratch();
     }
 
     fn sealed(&self, name: &str) -> PathBuf {
@@ -303,14 +328,80 @@ fn a_lost_core_db_is_made_under_a_key_in_clear() {
     assert_eq!(host.counter().confirmed, None);
 }
 
+/// The audit key of a log is kept, sealed or in clear.
 #[test]
 fn an_audit_key_that_is_there_is_kept() {
-    let host = Host::new("instance-audit");
-    fs::write(host.sealed(AUDIT_KEY), b"of a log").expect("written");
-    let sealer = Turning::default();
-    host.create(&sealer).expect("made");
-    assert_eq!(*sealer.sealed.borrow(), [INSTANCE_KEY]);
-    assert_eq!(fs::read(host.sealed(AUDIT_KEY)).expect("read"), b"of a log");
+    let key = [0x42; 32];
+    for (label, is_sealed) in [("sealed", true), ("clear", false)] {
+        let host = Host::new(&format!("instance-audit-{label}"));
+        let (path, content) = if is_sealed {
+            (host.sealed(AUDIT_KEY), turned(AUDIT_KEY, &key))
+        } else {
+            (host.places.clear[0].join(AUDIT_KEY), key.to_vec())
+        };
+        fs::write(&path, &content).expect("written");
+        let sealer = Turning::default();
+        host.create(&sealer).expect("made");
+        assert_eq!(*sealer.sealed.borrow(), [INSTANCE_KEY]);
+        assert_eq!(fs::read(&path).expect("read"), content);
+        assert_eq!(
+            host.begin().credentials(AUDIT_KEY).expect("looked"),
+            [path],
+            "{label}"
+        );
+    }
+}
+
+/// The audit writer would never start with it, so nothing is made: not a new instance, not the `core.db` of a
+/// household, not the end of an earlier run.
+#[test]
+fn an_audit_key_that_does_not_open_is_refused_before_anything_is_made() {
+    type Before = fn(&Host);
+    let cases: [(&str, Before); 3] = [
+        ("new", |_| {}),
+        ("lost", |host| {
+            fs::write(host.sealed(INSTANCE_KEY), turned(INSTANCE_KEY, &[0x42; 32]))
+                .expect("written");
+            fs::write(host.data("wrappers.db"), b"a household").expect("written");
+        }),
+        ("unfinished", |host| {
+            host.leave_unfinished();
+            fs::remove_file(staged(&host.sealed(AUDIT_KEY))).expect("removed");
+        }),
+    ];
+    for (label, before) in cases {
+        for in_clear in [false, true] {
+            let host = Host::new(&format!("instance-audit-closed-{label}-{in_clear}"));
+            before(&host);
+            let store = if in_clear {
+                &host.places.clear[0]
+            } else {
+                &host.places.sealed[0]
+            };
+            fs::write(store.join(AUDIT_KEY), b"of another host").expect("written");
+            let before = host.files();
+            let sealer = Turning::default();
+            assert!(
+                matches!(
+                    host.create(&sealer),
+                    Err(InstanceError::NotOpened(AUDIT_KEY, _))
+                ),
+                "{label}"
+            );
+            assert_eq!(host.files(), before, "{label}");
+            assert!(sealer.sealed.borrow().is_empty());
+        }
+    }
+    // Nor does a staged one take its place.
+    let host = Host::new("instance-audit-closed-staged");
+    host.leave_unfinished();
+    fs::write(staged(&host.sealed(AUDIT_KEY)), b"half").expect("written");
+    let before = host.files();
+    assert!(matches!(
+        host.finish(&Turning::default()),
+        Err(InstanceError::NotOpened(AUDIT_KEY, _))
+    ));
+    assert_eq!(host.files(), before);
 }
 
 /// A key that would not open on this host is found out before anything is in place.
@@ -369,8 +460,13 @@ fn a_run_that_did_not_end_is_ended_or_begun_again_by_the_next() {
             Found::Unfinished
         };
         assert_eq!(*host.begin().found(), expected, "{in_place}");
-        host.create(&sealer).expect("made");
+        if in_place == 0 {
+            host.create(&sealer).expect("made");
+        } else {
+            host.finish(&sealer).expect("ended");
+        }
         assert_eq!(names(&host.files()), WHOLE, "{in_place}");
+        assert!(!host.places.scratch.exists());
         assert_eq!(host.counter().confirmed, Some(0));
         let is_kept = fs::read(host.data("core.db")).expect("read") == made;
         assert_eq!(is_kept, in_place > 0);
@@ -391,6 +487,122 @@ fn a_run_that_did_not_end_is_ended_or_begun_again_by_the_next() {
         fs::write(staged(&path), b"half").expect("written");
         host.create(&Turning::default()).expect("made");
         assert_eq!(names(&host.files()), WHOLE, "{left}");
+    }
+}
+
+/// Each name that is taken stops `publish` where it stands: the names are given in this order, the instance
+/// key last, since a host with its instance key and its `core.db` counts as whole.
+#[test]
+fn the_instance_key_is_in_place_after_all_the_rest() {
+    for taken in 0..WHOLE.len() {
+        let host = Host::new(&format!("instance-order-{taken}"));
+        let creation = host.begin();
+        creation
+            .stage_instance(&utc(), &Turning::default())
+            .expect("staged");
+        let order = [
+            host.data("core.db"),
+            host.sealed(AUDIT_KEY),
+            host.sealed(INSTANCE_KEY),
+        ];
+        fs::create_dir(&order[taken]).expect("taken");
+        match creation.publish() {
+            Err(InstanceError::Found(files)) => assert_eq!(files, [order[taken].clone()]),
+            other => panic!("{other:?}"),
+        }
+        for (index, path) in order.iter().enumerate() {
+            assert_eq!(path.is_file(), index < taken, "{}", path.display());
+            assert_eq!(staged(path).is_file(), index >= taken, "{}", path.display());
+        }
+    }
+}
+
+/// A crash of the host loses nothing that a later step relies on: each file is on the disk before its name is,
+/// and each name before the next.
+#[test]
+fn each_step_is_durable_before_the_next() {
+    let host = Host::new("instance-durable");
+    let store = host.places.sealed[0].clone();
+    fs::remove_dir(&store).expect("removed");
+    DURABLE.take();
+    host.create(&Turning::default()).expect("made");
+    let data = host.places.data.clone();
+    assert_eq!(
+        DURABLE.take(),
+        [
+            // The directory of the keys, which the host did not have.
+            store.parent().expect("its parent").to_owned(),
+            staged(&host.sealed(AUDIT_KEY)),
+            staged(&host.sealed(INSTANCE_KEY)),
+            staged(&host.data("core.db")),
+            data.clone(),
+            store.clone(),
+            data,
+            store.clone(),
+            store,
+        ]
+    );
+    // And what is noted there is done: the kernel has no fsync for this directory, and says so.
+    let refused = make_durable(&File::open("/proc/self").expect("open"));
+    assert_eq!(
+        refused.expect_err("no fsync").kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+/// The files made there belong to nobody else, whatever the mode SQLite gives them.
+#[test]
+fn the_scratch_directory_is_for_root_alone() {
+    let host = Host::new("instance-scratch");
+    let creation = host.begin();
+    let mode = || {
+        let scratch = creation.scratch().expect("made");
+        fs::metadata(scratch).expect("metadata").mode() & 0o7777
+    };
+    assert_eq!(mode(), 0o700);
+    // One that was there is made again.
+    fs::set_permissions(
+        &host.places.scratch,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("opened");
+    assert_eq!(mode(), 0o700);
+}
+
+/// The Core's user owns the directory of `core.db`, and may put anything there while a run is unfinished.
+#[test]
+fn only_a_file_is_taken_for_the_core_db_of_an_earlier_run() {
+    type Plant = fn(&Path);
+    let cases: [(&str, Plant); 4] = [
+        ("link", |path| {
+            let kept = path.with_extension("kept");
+            fs::rename(path, &kept).expect("moved");
+            std::os::unix::fs::symlink(kept, path).expect("linked");
+        }),
+        ("pipe", |path| {
+            fs::remove_file(path).expect("removed");
+            let made = std::process::Command::new("mkfifo").arg(path).status();
+            assert!(made.expect("mkfifo").success());
+        }),
+        ("directory", |path| {
+            fs::remove_file(path).expect("removed");
+            fs::create_dir(path).expect("made");
+        }),
+        ("long", |path| {
+            let file = OpenOptions::new().write(true).open(path).expect("open");
+            file.set_len(MAX_NEW_CORE_DB_LEN + 1).expect("made longer");
+        }),
+    ];
+    for (label, plant) in cases {
+        let host = Host::new(&format!("instance-core-db-{label}"));
+        host.leave_unfinished();
+        plant(&host.data("core.db"));
+        match host.finish(&Turning::default()) {
+            Err(InstanceError::File(path, _)) => assert_eq!(path, host.data("core.db"), "{label}"),
+            other => panic!("{label}: {other:?}"),
+        }
+        assert!(!host.sealed(INSTANCE_KEY).exists(), "{label}");
+        assert!(!host.places.scratch.exists(), "{label}");
     }
 }
 

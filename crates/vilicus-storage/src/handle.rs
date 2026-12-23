@@ -27,6 +27,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Params, Row, Statement};
 use vilicus_types::{Id, UtcMillis, is_vocabulary_label};
 
 use crate::authorizer::{self, Policy};
+use crate::connection;
 use crate::core_schema::{CORE_MIGRATIONS, CORE_SCHEMA_VERSION};
 use crate::error::{Error, Result};
 use crate::ffi;
@@ -356,7 +357,7 @@ pub(crate) fn open_path(path: &Path, create: bool) -> Result<Connection> {
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
-    let connection = Connection::open_with_flags(path, flags)?;
+    let connection = connection::open(path, flags)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     ffi::set_extension_loading_api(&connection, false)?;
     Ok(connection)

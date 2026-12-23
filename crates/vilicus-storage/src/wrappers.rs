@@ -31,6 +31,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use vilicus_types::Id;
 
 use crate::authorizer::{self, Policy};
+use crate::connection;
 use crate::error::{Error, Result};
 use crate::file;
 use crate::handle::{self, RoleKind, Settings, Setup};
@@ -428,7 +429,7 @@ fn schema_rows(connection: &Connection) -> Result<Vec<SchemaRow>> {
 /// the one schema a `wrappers.db` of this version holds, so the comparison is derived from the
 /// schema's own text.
 fn expected_schema() -> Result<Vec<SchemaRow>> {
-    let connection = Connection::open_in_memory()?;
+    let connection = connection::open_in_memory()?;
     connection.execute_batch(SCHEMA)?;
     schema_rows(&connection)
 }

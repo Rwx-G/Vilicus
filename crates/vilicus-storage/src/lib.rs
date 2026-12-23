@@ -34,6 +34,7 @@
 //! record set as a whole (gate AD36-1); the caller computes the MAC.
 
 mod authorizer;
+mod connection;
 mod core_schema;
 mod error;
 mod event;

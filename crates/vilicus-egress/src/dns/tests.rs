@@ -277,7 +277,7 @@ fn a_truncated_answer_is_asked_for_over_tcp() {
 
 #[test]
 fn a_hostile_answer_over_tcp_gives_nothing() {
-    let cases: [Say; 5] = [
+    let cases: [Say; 6] = [
         |query| streamed(&answer(query, TC, &[])),
         |query| {
             let mut other = honest(query);
@@ -292,6 +292,12 @@ fn a_hostile_answer_over_tcp_gives_nothing() {
             cut
         },
         |_| vec![],
+        // Right but for its length.
+        |query| {
+            let mut long = honest(query);
+            long.resize(MAX_STREAMED + 1, 0);
+            streamed(&long)
+        },
     ];
     for say in cases {
         let (server, _) = truncating(say);

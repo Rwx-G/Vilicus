@@ -4,22 +4,25 @@
 
 use std::io::Write;
 use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use vilicus_proto::egress::{EgressReply, EgressRequest, EgressRules, HostBudget};
 use vilicus_proto::message::HelloReply;
 
+use crate::address::Prefix;
 use crate::log::captured;
-use crate::proxy::Limits;
-use crate::rules::CORE_UNIT;
+use crate::proxy::{Limits, check_private};
+use crate::rules::{CORE_UNIT, Rules};
 use crate::sni::test_support::client_hello;
 
 mod harness;
 
 use harness::{
-    BACKUP, Harness, OTHER_PLUGIN, PLUGIN, STRANGER, budget, caller, hello, push, quick, receive,
-    rules, say_hello,
+    BACKUP, Client, Harness, OTHER_PLUGIN, PLUGIN, STRANGER, budget, caller, hello, push, quick,
+    receive, rules, say_hello,
 };
 
 const PUBLIC: &[&[&str]] = &[&["203.0.113.10"]];
@@ -291,6 +294,68 @@ fn a_private_destination_that_is_blocked_too_is_refused() {
     let (_, status, head) = harness.connect(CORE_UNIT, "push.lan:8443");
     assert_eq!(status, 403, "{head}");
     assert!(head.contains("blocked"), "{head}");
+}
+
+/// Rules that name a range the check of the rules refuses, had they come by another way.
+#[test]
+fn a_private_range_beyond_private_space_reaches_nothing() {
+    let rules = Rules::default();
+    for (address, range) in [
+        ("127.0.0.1", "127.0.0.0/8"),
+        ("169.254.0.1", "169.254.0.0/16"),
+        ("100.64.0.1", "0.0.0.0/0"),
+        ("::1", "::/0"),
+        ("::ffff:127.0.0.1", "127.0.0.0/8"),
+    ] {
+        let range = Prefix::parse(range).expect("a range");
+        let refused = check_private(address.parse().expect("an address"), range, &rules);
+        let why = refused.expect_err("refused");
+        assert!(why.contains("is not in RFC 1918"), "{address}: {why}");
+    }
+}
+
+/// Another process that holds the socket does not keep the tunnel.
+#[test]
+fn a_tunnel_ends_with_the_process_that_opened_it() {
+    const SOCKET: &str = "VILICUS_EGRESS_SOCKET_OF_A_CALLER";
+    if let Some(socket) = std::env::var_os(SOCKET) {
+        // Its process is among those of the unit from here on.
+        std::io::stdin()
+            .read_line(&mut String::new())
+            .expect("told");
+        let mut client = Client(UnixStream::connect(socket).expect("connected"));
+        let (status, head) = client.send(b"CONNECT allowed.test:443 HTTP/1.1\r\n\r\n");
+        assert_eq!(status, 200, "{head}");
+        client.echo(&hello("allowed.test"));
+        // The shell gives a process it leaves behind another input, so the socket is on a number of its own.
+        let left = std::process::Command::new("sh")
+            .args(["-c", "exec 3<&0; sleep 20 >/dev/null 2>&1 &"])
+            .stdin(OwnedFd::from(client.0))
+            .status();
+        assert!(left.expect("the socket is left").success());
+        return;
+    }
+    let (harness, _core) = Harness::ruled();
+    harness.resolver.script("allowed.test", PUBLIC);
+    let mut opener = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args([
+            "--exact",
+            "proxy::tests::a_tunnel_ends_with_the_process_that_opened_it",
+        ])
+        .env(SOCKET, harness.socket(STRANGER))
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("run");
+    harness.is_of_stranger(opener.id());
+    opener
+        .stdin
+        .take()
+        .expect("a pipe")
+        .write_all(b"go\n")
+        .expect("told");
+    assert!(opener.wait().expect("ended").success());
+    let ended = format!("{STRANGER}: event=process-ended");
+    eventually("ended", || !captured::with(&ended).is_empty());
 }
 
 /// `caller.*`: the unit alone counts. This process has the user every other caller of the test has.

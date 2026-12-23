@@ -137,15 +137,28 @@ pub(crate) mod test_support {
     pub(crate) fn client_hello(sni: Option<&str>, ech: bool) -> Vec<u8> {
         let mut extensions = Vec::new();
         if let Some(name) = sni {
-            let mut entry = vec![NAME_TYPE_HOST];
-            entry.extend(vector16(name.as_bytes()));
-            extensions.extend(EXTENSION_SERVER_NAME.to_be_bytes());
-            extensions.extend(vector16(&vector16(&entry)));
+            extensions.extend(server_names(&[(NAME_TYPE_HOST, name)]));
         }
         if ech {
             extensions.extend(EXTENSION_ENCRYPTED_CLIENT_HELLO.to_be_bytes());
             extensions.extend(vector16(&[0, 1, 2, 3]));
         }
+        with_extensions(extensions)
+    }
+
+    /// A `server_name` extension with these names, each with its type.
+    pub(crate) fn server_names(names: &[(u8, &str)]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for (kind, name) in names {
+            list.push(*kind);
+            list.extend(vector16(name.as_bytes()));
+        }
+        let mut extension = EXTENSION_SERVER_NAME.to_be_bytes().to_vec();
+        extension.extend(vector16(&vector16(&list)));
+        extension
+    }
+
+    pub(crate) fn with_extensions(mut extensions: Vec<u8>) -> Vec<u8> {
         extensions.extend(0x002b_u16.to_be_bytes());
         extensions.extend(vector16(&[2, 3, 4]));
         let mut hello = vec![3, 3];
@@ -165,7 +178,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::client_hello;
+    use super::test_support::{client_hello, server_names, with_extensions};
     use super::*;
 
     #[test]
@@ -206,6 +219,22 @@ mod tests {
         let mut split = full.clone();
         split[4] -= 10;
         assert!(check_client_hello(&split[..split.len() - 10], "allowed.test").is_err());
+    }
+
+    /// Each names the host first: another reader could take the other name.
+    #[test]
+    fn a_hello_with_more_than_one_name_is_refused() {
+        let host = (NAME_TYPE_HOST, "allowed.test");
+        let other = (NAME_TYPE_HOST, "forbidden.test");
+        let twice = [server_names(&[host]), server_names(&[host])].concat();
+        for (extensions, reason) in [
+            (twice, "duplicate server_name"),
+            (server_names(&[host, other]), "several server names"),
+            (server_names(&[(1, "allowed.test")]), "not a host name"),
+        ] {
+            let refused = check_client_hello(&with_extensions(extensions), "allowed.test");
+            assert!(refused.unwrap_err().contains(reason), "{reason}");
+        }
     }
 
     #[test]

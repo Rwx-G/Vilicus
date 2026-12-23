@@ -177,3 +177,128 @@ impl Callers {
         serving.all(|serving| !serving.accepting.is_finished())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::runtime::{Builder, Runtime};
+    use vilicus_proto::egress::{EgressCaller, EgressRules};
+
+    use super::*;
+    use crate::dial::Direct;
+    use crate::dns::DnsClient;
+    use crate::household::{Household, KernelTables};
+    use crate::proxy::Limits;
+
+    const PLUGIN: &str = "vilicus-plugin@a.service";
+
+    /// A directory of its own, removed at the end.
+    struct Made(PathBuf);
+
+    impl Made {
+        fn new(name: &str) -> Self {
+            let name = format!("vilicus-callers-{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            DirBuilder::new().mode(0o755).create(&path).expect("made");
+            Self(path)
+        }
+    }
+
+    impl Drop for Made {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn rules(control_group: Option<&str>) -> Rules {
+        let callers = control_group.map(|path| EgressCaller {
+            unit: PLUGIN.to_owned(),
+            control_group: Some(path.to_owned()),
+            allow: vec![],
+            private: vec![],
+        });
+        let given = EgressRules {
+            callers: callers.into_iter().collect(),
+            ..EgressRules::default()
+        };
+        Rules::check(&given).expect("rules")
+    }
+
+    fn callers(directory: &Path) -> Callers {
+        let limits = Limits::EGRESS;
+        let resolver = Arc::new(DnsClient::of_host());
+        let household = Household::new(KernelTables::of_host(), resolver.clone(), limits.lookup);
+        let proxy = Proxy::new(resolver, Arc::new(Direct), household, limits);
+        let directory = Directory::open(directory).expect("a directory");
+        let helper = Arc::new(Told(String::new()));
+        Callers::new(Arc::new(proxy), directory, helper, "/nowhere".into())
+    }
+
+    fn runtime() -> Runtime {
+        let mut builder = Builder::new_current_thread();
+        builder.enable_all().build().expect("a runtime")
+    }
+
+    fn inode(path: &Path) -> u64 {
+        fs::symlink_metadata(path).expect("a socket").ino()
+    }
+
+    #[test]
+    fn a_directory_others_can_change_is_refused() {
+        let made = Made::new("modes");
+        for (mode, is_taken) in [(0o755, true), (0o775, false), (0o757, false), (0o700, true)] {
+            fs::set_permissions(&made.0, Permissions::from_mode(mode)).expect("a mode");
+            assert_eq!(Directory::open(&made.0).is_ok(), is_taken, "{mode:o}");
+        }
+        let link = made.0.join("link");
+        std::os::unix::fs::symlink(&made.0, &link).expect("a link");
+        assert!(Directory::open(&link).is_err());
+    }
+
+    /// The directory outlives the proxy (`RuntimeDirectoryPreserve=yes`).
+    #[test]
+    fn what_an_earlier_proxy_left_is_removed_and_nobody_lists_the_callers() {
+        let made = Made::new("left");
+        Directory::open(&made.0).expect("a directory");
+        let left = made.0.join("data/vilicus-plugin@gone.sock");
+        drop(StdUnixListener::bind(&left).expect("bound"));
+        Directory::open(&made.0).expect("a directory");
+        assert!(!left.exists());
+        let data = fs::metadata(made.0.join("data")).expect("a directory");
+        assert_eq!(data.mode() & 0o777, DATA);
+    }
+
+    /// The cgroup of an instance says who may connect: another one makes another socket.
+    #[test]
+    fn a_caller_is_served_as_its_last_rules_say_and_not_after() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let made = Made::new("served");
+        let mut callers = callers(&made.0);
+        let socket = made.0.join("data/vilicus-plugin@a.sock");
+        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        let first = inode(&socket);
+        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        assert_eq!(inode(&socket), first, "the same rules leave it");
+        callers.set(rules(Some("/system.slice/two"))).expect("set");
+        assert_ne!(inode(&socket), first);
+        callers.set(rules(None)).expect("set");
+        assert!(!socket.exists());
+    }
+
+    #[test]
+    fn a_socket_served_no_more_is_told_and_served_again_with_the_next_rules() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let made = Made::new("ended");
+        let mut callers = callers(&made.0);
+        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        assert!(callers.are_served());
+        for serving in callers.serving.values_mut() {
+            serving.accepting.abort();
+            let _ = runtime.block_on(&mut serving.accepting);
+        }
+        assert!(!callers.are_served());
+        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        assert!(callers.are_served());
+    }
+}

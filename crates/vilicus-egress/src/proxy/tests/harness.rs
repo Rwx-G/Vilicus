@@ -274,6 +274,15 @@ impl Harness {
         client
     }
 
+    /// Puts process `pid` in the unit [`STRANGER`].
+    pub(super) fn is_of_stranger(&self, pid: u32) {
+        let cgroup = self
+            .directory
+            .join("cgroup")
+            .join(&cgroup_of(STRANGER)[1..]);
+        fs::write(cgroup.join("cgroup.procs"), format!("{pid}\n")).expect("written");
+    }
+
     pub(super) fn black_hole(&self, address: &str) {
         let address = address.parse().expect("an address");
         lock(&self.dialer.black_holes).push(address);

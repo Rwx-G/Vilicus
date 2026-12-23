@@ -36,7 +36,7 @@ const GROUP: &str = "/system.slice/system-vilicus\\x2dplugin.slice/vilicus-plugi
 
 /// The bounds of these tests: far past [`LONG`], so that a connection a test sees close was closed for
 /// its own reason, and short where a test waits for one.
-const LIMITS: Limits = Limits {
+pub(crate) const LIMITS: Limits = Limits {
     connections: 3,
     requests: 2,
     cgroup: Duration::from_secs(60),
@@ -175,13 +175,13 @@ fn runtime_of(workers: usize) -> Runtime {
 }
 
 /// The Core's sockets with one unit, whose processes are those of `procs`.
-struct Core {
+pub(crate) struct Core {
     runtime: Runtime,
-    directory: PathBuf,
-    cgroups: PathBuf,
+    pub(crate) directory: PathBuf,
+    pub(crate) cgroups: PathBuf,
     /// Its unit, whose name no other test has, so that a line of the log is this test's.
     unit: String,
-    sockets: Sockets,
+    pub(crate) sockets: Sockets,
     alerts: Arc<Alerts>,
     stop: Stop,
     service: Arc<Echo>,
@@ -189,7 +189,7 @@ struct Core {
 }
 
 impl Core {
-    fn new(limits: Limits) -> Self {
+    pub(crate) fn new(limits: Limits) -> Self {
         Self::on(runtime(), limits)
     }
 
@@ -236,7 +236,7 @@ impl Core {
     }
 
     /// Writes the processes of `group`.
-    fn list(&self, group: &str, pids: &[u32]) {
+    pub(crate) fn list(&self, group: &str, pids: &[u32]) {
         list(&self.cgroups, group, pids);
     }
 
@@ -284,7 +284,7 @@ impl Drop for Core {
     }
 }
 
-fn list(root: &Path, group: &str, pids: &[u32]) {
+pub(crate) fn list(root: &Path, group: &str, pids: &[u32]) {
     let group = root.join(group.trim_start_matches('/'));
     fs::create_dir_all(&group).expect("made");
     let pids: String = pids.iter().map(|pid| format!("{pid}\n")).collect();
@@ -314,7 +314,7 @@ impl Client {
         frame::write_message(&mut self.0, SocketKind::Control, message).expect("sent");
     }
 
-    fn receive<T: Wire>(&mut self) -> T {
+    pub(crate) fn receive<T: Wire>(&mut self) -> T {
         frame::read_message(&mut self.0, SocketKind::Control).expect("received")
     }
 
@@ -1193,7 +1193,7 @@ fn a_connection_that_cannot_be_closed_keeps_its_place() {
 
 // The administration socket (AC3)
 
-fn own_user() -> u32 {
+pub(crate) fn own_user() -> u32 {
     let own = fs::metadata("/proc/self").expect("own process");
     std::os::unix::fs::MetadataExt::uid(&own)
 }
@@ -1210,7 +1210,7 @@ fn admin_core_with(user: u32, limits: Limits) -> (Core, PathBuf) {
             listener,
             SocketName::Admin,
             Entry::User(user),
-            Arc::new(admin::AdminService),
+            Arc::new(admin::AdminService::new(Arc::default())),
         )
         .expect("served");
     let path = core.directory.join("admin/admin.sock");
@@ -1529,7 +1529,7 @@ fn mode(path: &Path) -> u32 {
 fn the_sockets_are_where_the_inventory_says_with_their_modes() {
     let core = Core::with_this_process(LIMITS);
     core.sockets
-        .listen_admin(Arc::new(admin::AdminService))
+        .listen_admin(Arc::new(admin::AdminService::new(Arc::default())))
         .expect("listening");
     let expected = [
         ("peer", 0o700),

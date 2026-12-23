@@ -378,6 +378,17 @@ fn counter_alert(row: WrapperCounterRow, counter: u64) -> Option<AdultsAlert> {
     (row.intended != Some(counter)).then_some(AdultsAlert::CoreDbBehind)
 }
 
+/// What [`CoreDb::clock_state`] gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClockState {
+    /// The wall clock.
+    pub now: UtcMillis,
+    /// The suspension that lasts, if one does.
+    pub suspension: Option<SuspensionRow>,
+    /// Every deadline that runs, or is over and not settled, the oldest first.
+    pub deadlines: Vec<Deadline>,
+}
+
 /// What the writer thread owns.
 struct Keeper {
     store: CoreStore,
@@ -488,6 +499,16 @@ impl Keeper {
                 self.is_failing = true;
             }
         }
+    }
+
+    /// The clocks as they stand now, once what they show was written.
+    fn clock_state(&mut self) -> Result<ClockState, CoreDbError> {
+        self.try_turn(false)?;
+        Ok(ClockState {
+            now: self.clocks.read().wall,
+            suspension: self.store.transaction(|tables| tables.open_suspension())?,
+            deadlines: self.deadlines()?,
+        })
     }
 
     fn acknowledge(&mut self, id: SuspensionId, by: Acknowledger) -> Result<(), CoreDbError> {
@@ -718,6 +739,11 @@ impl CoreDb {
         self.read(|tables| tables.open_suspension()).await
     }
 
+    /// The wall clock, the suspension that lasts and every deadline, all of one moment.
+    pub async fn clock_state(&self) -> Result<ClockState, CoreDbError> {
+        self.run(Keeper::clock_state).await
+    }
+
     /// Every suspension there was, the oldest first.
     pub async fn suspensions(&self) -> Result<Vec<SuspensionRow>, CoreDbError> {
         self.read(|tables| tables.suspensions()).await
@@ -726,13 +752,18 @@ impl CoreDb {
     /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. The caller has checked who
     /// that is: an adult who confirmed this very acknowledgement with a step-up (Story 11.9), or root on
     /// the administration socket (Story 5.6). No delay ends earlier for it
-    /// ([`deadlines`](crate::deadlines)).
+    /// ([`deadlines`](crate::deadlines)). It gives every deadline as it then stands; `None` when they
+    /// could not be read, which takes nothing back.
     pub async fn acknowledge_suspension(
         &self,
         id: SuspensionId,
         by: Acknowledger,
-    ) -> Result<(), CoreDbError> {
-        self.run(move |keeper| keeper.acknowledge(id, by)).await
+    ) -> Result<Option<Vec<Deadline>>, CoreDbError> {
+        self.run(move |keeper| {
+            keeper.acknowledge(id, by)?;
+            Ok(keeper.deadlines().ok())
+        })
+        .await
     }
 
     /// Starts a durable deadline. It is kept once this returns.

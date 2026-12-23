@@ -121,7 +121,13 @@ pub const MEMORY_BASELINE: u64 = 512 * 1024 * 1024;
 /// ([`vilicus_crypto::KEY_POOL_LEN`]), which takes a small part of it. `[ASSUMPTION]`.
 pub const LOCKED_BASELINE: u64 = 16 * 1024 * 1024;
 
-const _: () = assert!(vilicus_crypto::KEY_POOL_LEN as u64 * 4 <= LOCKED_BASELINE);
+/// Beside the pool, the passphrases the CLI sends (Story 5.6), at most one in a page of its own for each
+/// request in progress on the administration socket.
+const _: () = {
+    let secrets = Limits::CORE.connections * Limits::CORE.requests;
+    let locked = vilicus_crypto::KEY_POOL_LEN + secrets * 4096;
+    assert!(vilicus_crypto::SecretText::MAX_LEN < 4096 && locked as u64 * 4 <= LOCKED_BASELINE);
+};
 
 /// Keep-alives that fit in `WatchdogSec=` at least, whatever its value.
 const TICKS_PER_WATCHDOG: u32 = 10;
@@ -431,10 +437,11 @@ fn prepare(
         execution.alerts(),
     ));
     log::line(format_args!(
-        "this version is not finished: it opens no partition and has no command to serve"
+        "this version is not finished: it opens no partition, and serves the host's CLI alone"
     ));
     if let Some(sockets) = &sockets {
-        listen_on(sockets, listen).map_err(StartError::Sockets)?;
+        let admin = AdminService::new(execution.core_db_opening());
+        listen_on(sockets, admin, listen).map_err(StartError::Sockets)?;
     }
     Ok(sockets)
 }
@@ -467,12 +474,13 @@ fn open_directory(
     }
 }
 
-/// Makes the administration socket, and the peer sockets `listen` makes.
+/// Makes the administration socket, served by `admin`, and the peer sockets `listen` makes.
 fn listen_on(
     sockets: &Sockets,
+    admin: AdminService,
     listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
 ) -> Result<(), SocketError> {
-    sockets.listen_admin(Arc::new(AdminService))?;
+    sockets.listen_admin(Arc::new(admin))?;
     listen(sockets)
 }
 

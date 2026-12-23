@@ -18,7 +18,9 @@ use std::time::Instant;
 
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
+use vilicus_crypto::IncomingSecret;
 use vilicus_proto::frame::IncomingFrame;
+use vilicus_proto::secret::IncomingSecretHead;
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -92,6 +94,30 @@ impl<T: Send + 'static> Drop for ClosedThere<T> {
     }
 }
 
+/// What the bytes of a client go into.
+pub(super) trait Incoming: Send + 'static {
+    /// Where its next bytes go.
+    fn space(&mut self) -> &mut [u8];
+}
+
+impl Incoming for IncomingFrame {
+    fn space(&mut self) -> &mut [u8] {
+        self.space()
+    }
+}
+
+impl Incoming for IncomingSecretHead {
+    fn space(&mut self) -> &mut [u8] {
+        self.space()
+    }
+}
+
+impl Incoming for IncomingSecret {
+    fn space(&mut self) -> &mut [u8] {
+        self.space()
+    }
+}
+
 /// The connection of one client, with its place on the socket, which is free once it is closed.
 pub(super) struct ClientStream(ClosedThere<(Arc<UnixStream>, OwnedSemaphorePermit)>);
 
@@ -109,25 +135,22 @@ impl ClientStream {
         &self.0.get().0
     }
 
-    /// Reads into `frame` what is there, once something is, and gives it back.
-    pub(super) async fn read(
-        &self,
-        mut frame: IncomingFrame,
-    ) -> io::Result<(IncomingFrame, usize)> {
+    /// Reads into `incoming` what is there, once something is, and gives it back.
+    pub(super) async fn read<I: Incoming>(&self, mut incoming: I) -> io::Result<(I, usize)> {
         loop {
             self.get().readable().await?;
             let stream = Arc::clone(&self.0.get().0);
             let (answer, read) = oneshot::channel();
             self.0.thread.run(move || {
-                let count = stream.try_read(frame.space());
+                let count = stream.try_read(incoming.space());
                 drop(stream);
                 // The connection may have ended meanwhile.
-                let _ = answer.send((frame, count));
+                let _ = answer.send((incoming, count));
             });
             let (given_back, count) = read.await.map_err(io::Error::other)?;
-            frame = given_back;
+            incoming = given_back;
             match count {
-                Ok(count) => return Ok((frame, count)),
+                Ok(count) => return Ok((incoming, count)),
                 Err(error) if is_passing(&error) => {}
                 Err(error) => return Err(error),
             }

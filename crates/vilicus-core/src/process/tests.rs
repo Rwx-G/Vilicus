@@ -56,7 +56,9 @@ fn the_sockets_are_made_before_the_loop() {
         Stop::default(),
         &Arc::default(),
     );
-    listen_on(&sockets.expect("open").expect("there"), listen).expect("made");
+    let sockets = sockets.expect("open").expect("there");
+    let admin = AdminService::new(Arc::default());
+    listen_on(&sockets, admin, listen).expect("made");
     assert!(listened);
 }
 

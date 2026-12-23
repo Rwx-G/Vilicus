@@ -193,6 +193,11 @@ impl Execution {
         self.core_db.get()
     }
 
+    /// Where `core.db` is once it is open, for what is made before.
+    pub(crate) fn core_db_opening(&self) -> Arc<Opening> {
+        Arc::clone(&self.core_db)
+    }
+
     /// Whether the clocks of the host are trusted, which nothing says without `core.db`.
     pub fn clock_trust(&self) -> ClockTrust {
         self.core_db()

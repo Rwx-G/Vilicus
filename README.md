@@ -1,4 +1,10 @@
 <p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="doc/assets/logo-dark.svg">
+    <img src="doc/assets/logo.svg" alt="Vilicus logo: a roof over a V, with an arched door" width="140">
+  </picture>
+</p>
+<p align="center">
   <h1 align="center">Vilicus</h1>
   <p align="center"><strong>A self-hosted, encrypted household orchestrator built in Rust, with an AI assistant that acts on your behalf</strong></p>
 </p>

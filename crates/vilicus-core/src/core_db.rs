@@ -29,8 +29,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::SendTimeoutError;
-use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, timeout_at};
+use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
+use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal,
@@ -273,12 +273,15 @@ impl RuntimePolicy {
     }
 }
 
-/// A write to `wrappers.db` that `core.db` expects ([`CoreDb::intend_wrapper_write`]). Dropped, the
-/// intent stays, and the next cross-check settles it.
+/// A write to `wrappers.db` that `core.db` expects ([`CoreDb::intend_wrapper_write`]). While it is held,
+/// no other write is intended and no cross-check runs. It is confirmed, or withdrawn when `wrappers.db`
+/// was not written; dropped, when nobody knows which, the intent stays and the next cross-check settles
+/// it.
 #[derive(Debug)]
-#[must_use = "the write is confirmed once wrappers.db committed it"]
+#[must_use = "the write is confirmed once wrappers.db committed it, or withdrawn"]
 pub struct IntendedWrapperWrite {
     counter: u64,
+    _alone: OwnedMutexGuard<()>,
 }
 
 /// What `row`, the copy, says of `wrappers.db` found at `counter`, no lower than the copy. Every write
@@ -492,6 +495,8 @@ pub struct CoreDb {
     queue: Mutex<Option<mpsc::Sender<Job>>>,
     /// How long an operation waits to be begun.
     begun_within: Duration,
+    /// Held from the intent of a write of `wrappers.db` to its end, and by a cross-check.
+    wrapper_writes: Arc<tokio::sync::Mutex<()>>,
     suspended: Arc<AtomicBool>,
 }
 
@@ -540,6 +545,7 @@ impl CoreDb {
         Ok(Self {
             queue: Mutex::new(Some(queue)),
             begun_within: HANDLER_TIME_BUDGET,
+            wrapper_writes: Arc::default(),
             suspended,
         })
     }
@@ -780,24 +786,40 @@ impl CoreDb {
             .confirmed)
     }
 
+    /// Waits until no write of `wrappers.db` is under way, and keeps others from starting.
+    async fn alone_on_wrappers(&self) -> Result<OwnedMutexGuard<()>, CoreDbError> {
+        timeout(
+            self.begun_within,
+            Arc::clone(&self.wrapper_writes).lock_owned(),
+        )
+        .await
+        .map_err(|_| CoreDbError::Busy)
+    }
+
     /// Records that a write is about to take `wrappers.db`, verified at `counter`, one further. Write
-    /// nothing before this returns, then confirm it.
+    /// nothing before this returns, then confirm it, or withdraw it. One write is intended at a time: this
+    /// waits for the one under way, whose confirmation makes `counter` stale. An intent a crash left is
+    /// settled first ([`settle_wrapper_counter`](Self::settle_wrapper_counter)).
     pub async fn intend_wrapper_write(
         &self,
         counter: u64,
     ) -> Result<IntendedWrapperWrite, CoreDbError> {
+        let alone = self.alone_on_wrappers().await?;
         self.run(move |keeper| {
             keeper.store.transaction(|tables| {
                 let row = tables.wrapper_counter()?;
                 let next = counter
                     .checked_add(1)
-                    .filter(|_| row.confirmed == Some(counter))
+                    .filter(|_| row.confirmed == Some(counter) && row.intended.is_none())
                     .ok_or(CoreDbError::WrapperCounter)?;
                 tables.set_wrapper_counter(WrapperCounterRow {
                     intended: Some(next),
                     ..row
                 })?;
-                Ok(IntendedWrapperWrite { counter: next })
+                Ok(IntendedWrapperWrite {
+                    counter: next,
+                    _alone: alone,
+                })
             })
         })
         .await
@@ -808,10 +830,38 @@ impl CoreDb {
         &self,
         intended: IntendedWrapperWrite,
     ) -> Result<(), CoreDbError> {
-        self.read(move |tables| {
-            tables.set_wrapper_counter(WrapperCounterRow {
-                confirmed: Some(intended.counter),
-                intended: None,
+        self.end_wrapper_write(intended, true).await
+    }
+
+    /// Records that the intended write was refused before it reached `wrappers.db`, such as an enrollment
+    /// whose token was wrong: the next cross-check does not look for it.
+    pub async fn withdraw_wrapper_write(
+        &self,
+        intended: IntendedWrapperWrite,
+    ) -> Result<(), CoreDbError> {
+        self.end_wrapper_write(intended, false).await
+    }
+
+    async fn end_wrapper_write(
+        &self,
+        intended: IntendedWrapperWrite,
+        is_written: bool,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                let row = tables.wrapper_counter()?;
+                if row.intended != Some(intended.counter) {
+                    return Err(CoreDbError::WrapperCounter);
+                }
+                tables.set_wrapper_counter(WrapperCounterRow {
+                    confirmed: if is_written {
+                        row.intended
+                    } else {
+                        row.confirmed
+                    },
+                    intended: None,
+                })?;
+                Ok(())
             })
         })
         .await
@@ -819,12 +869,13 @@ impl CoreDb {
 
     /// Brings the copy to the counter of `verified`, a set whose MAC was checked and whose counter was
     /// compared with this copy, and alerts every adult when the two do not tell of an ordinary past
-    /// ([`counter_alert`]).
+    /// ([`counter_alert`]). It waits for a write under way, whose intent is not a lost write.
     pub async fn settle_wrapper_counter(&self, verified: &Verified) -> Result<(), CoreDbError> {
         self.settle_counter(verified.counter()).await
     }
 
     async fn settle_counter(&self, counter: u64) -> Result<(), CoreDbError> {
+        let _alone = self.alone_on_wrappers().await?;
         self.run(move |keeper| {
             let now = keeper.clocks.read();
             keeper.store.transaction(|tables| {

@@ -244,6 +244,53 @@ pub fn os_random(out: &mut [u8]) -> Result<(), CryptoError> {
     Ok(())
 }
 
+/// The version of the two calls below that takes 64 capabilities, in two halves.
+const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+
+/// The first argument of `capget(2)` and `capset(2)`: this thread's own sets.
+#[repr(C)]
+struct CapabilityHeader {
+    version: u32,
+    pid: i32,
+}
+
+/// One half of the capability sets of a thread.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapabilitySets {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+/// Gives `CAP_IPC_LOCK` up for good, which root has and [`lock_key_memory`] refuses. A program this
+/// process starts may have it again.
+fn give_up_ipc_lock() -> Result<(), KeyMemoryError> {
+    let mut header = CapabilityHeader {
+        version: CAPABILITY_VERSION_3,
+        pid: 0,
+    };
+    let mut sets = [CapabilitySets::default(); 2];
+    #[allow(unsafe_code)] // capget, which neither std nor libc wraps.
+    // SAFETY: both pointers are to initialised values of the kernel's layout, which outlive the call;
+    // the version stated takes two halves.
+    let read = unsafe { libc::syscall(libc::SYS_capget, &mut header, sets.as_mut_ptr()) };
+    if read != 0 {
+        return Err(KeyMemoryError::Harden { errno: errno() });
+    }
+    let kept = !(1 << CAP_IPC_LOCK);
+    sets[0].effective &= kept;
+    sets[0].permitted &= kept;
+    sets[0].inheritable &= kept;
+    #[allow(unsafe_code)] // capset, as capget. The ambient set follows the permitted one.
+    // SAFETY: as above, and the kernel only reads both values.
+    let set = unsafe { libc::syscall(libc::SYS_capset, &mut header, sets.as_ptr()) };
+    if set != 0 {
+        return Err(KeyMemoryError::Harden { errno: errno() });
+    }
+    Ok(())
+}
+
 /// `/proc/self/status`.
 fn process_status() -> Result<String, KeyMemoryError> {
     fs::read_to_string("/proc/self/status").map_err(|error| KeyMemoryError::ProcessStatus {
@@ -323,6 +370,21 @@ pub fn start_key_memory(
     take_sigterm(on_term)?;
     lock_key_memory()?;
     install_panic_hook(in_handler_boundary);
+    Ok(())
+}
+
+/// Sets a command of the host's CLI up to hold a key for a moment (D170): as [`start_key_memory`], but
+/// for SIGTERM, which ends it as it ends any command, and it gives `CAP_IPC_LOCK` up first, which root
+/// has. The process must have one thread, or another would keep the capability.
+pub fn start_command_key_memory() -> Result<(), KeyMemoryError> {
+    let threads = threads()?;
+    if threads != 1 {
+        return Err(KeyMemoryError::ThreadsRunning { threads });
+    }
+    harden_process()?;
+    give_up_ipc_lock()?;
+    lock_key_memory()?;
+    install_panic_hook(|| false);
     Ok(())
 }
 

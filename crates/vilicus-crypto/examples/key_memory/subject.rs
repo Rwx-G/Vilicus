@@ -99,6 +99,7 @@ static KEEPS_ROWS_KEY: AtomicBool = AtomicBool::new(false);
 fn set_up(variant: &str) -> Result<bool> {
     let started = match variant {
         "core" => vilicus_crypto::start_key_memory(on_term, in_handler),
+        "command" => vilicus_crypto::start_command_key_memory(),
         "unhardened" => vilicus_crypto::lock_key_memory(),
         "asis" | "control" => {
             say("POOL 0 0");
@@ -139,6 +140,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "key-text" => key_text(&file, core),
         "file-key" => file_key(&file, core),
         "instance-key" => instance_key(material, core),
+        "new-credential" => new_credential(&file, core),
         "core-rows-mac" => core_rows_mac(material, core),
         "set-mac" => set_mac(&file, core),
         "hpke-wrap" => hpke_wrap(&file, material, core),
@@ -466,6 +468,33 @@ fn instance_key(material_path: &Path, core: bool) -> Result<()> {
         )?;
         pause("LIVE");
         drop((instance, home, core_db));
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
+/// A new key handed to what seals it through a pipe, then read back from one (D170). The default shape
+/// reads it into heap memory.
+fn new_credential(file: &File, core: bool) -> Result<()> {
+    let (mut opened, mut sealer) = io::pipe()?;
+    if core {
+        let key = vilicus_crypto::testing::new_credential_key(material::planted(file, KEY)?);
+        measured("hand-to-sealer", || key.hand_to(&mut sealer))?;
+        drop(sealer);
+        let instance = measured("open-credential", || {
+            InstanceKey::from_opened_credential(&mut opened, 1)
+        })?;
+        pause("LIVE");
+        drop(instance);
+    } else {
+        let key = planted_plain(file, KEY, "key")?;
+        sealer.write_all(&key[32..])?;
+        drop(sealer);
+        // At an offset the allocator does not write over once it is freed.
+        let mut read = vec![0; 32];
+        opened.read_to_end(&mut read)?;
+        pause("LIVE");
+        drop((key, read));
     }
     pause("DROPPED");
     Ok(())

@@ -241,14 +241,18 @@ pub fn run(group: &str, report: &mut Report) -> io::Result<()> {
             &path,
             report,
         ),
-        "ipclock" => refused(
-            "cap-ipc-lock-refused",
-            "core",
-            "CapIpcLock",
-            "CAP_IPC_LOCK held",
-            &path,
-            report,
-        ),
+        "ipclock" => {
+            refused(
+                "cap-ipc-lock-refused",
+                "core",
+                "CapIpcLock",
+                "CAP_IPC_LOCK held",
+                &path,
+                report,
+            )?;
+            // A command of the host's CLI has it from root, and gives it up (D170).
+            hygiene("command-hygiene", "command", &material, &path, report)
+        }
         "swap" => swap_group(&path, report),
         other => Err(io::Error::other(format!("unknown group {other}"))),
     }
@@ -476,6 +480,13 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             held: vec!["key"],
             all: vec![secret_pattern(m, "key", KEY)],
             no_control: NO_CONTROL_COPIES,
+            varying: &[],
+        },
+        // The key a sealer is given, and reads back.
+        "new-credential" => PathPatterns {
+            held: vec!["key"],
+            all: vec![secret_pattern(m, "key", KEY)],
+            no_control: &[],
             varying: &[],
         },
         "derive" => PathPatterns {
@@ -737,7 +748,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
     vilicus_crypto::lock_key_memory().map_err(io::Error::other)?;
     m.write_wrap_files(path)?;
     backup::write_files(m, path)?;
-    hygiene(m, path, report)?;
+    hygiene("process-hygiene", "core", m, path, report)?;
     capacity(path, report)?;
     unhardened(path, report)?;
     for name in [
@@ -749,6 +760,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "key-text",
         "file-key",
         "instance-key",
+        "new-credential",
         "core-rows-mac",
         "set-mac",
         "hpke-wrap",
@@ -771,9 +783,15 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
     fork(path, report)
 }
 
-/// AC1, AC6, AC7: the state a `core` subject starts in and the guard pages around its pool.
-fn hygiene(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
-    let Some(mut subject) = started(report, "process-hygiene", "hold", "core", path)? else {
+/// AC1, AC6, AC7: the state a subject of `variant` starts in and the guard pages around its pool.
+fn hygiene(
+    name: &str,
+    variant: &str,
+    m: &Material,
+    path: &Path,
+    report: &mut Report,
+) -> io::Result<()> {
+    let Some(mut subject) = started(report, name, "hold", variant, path)? else {
         return Ok(());
     };
     let pid = subject.pid();
@@ -820,7 +838,7 @@ fn hygiene(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
         && !cap_ipc_lock
         && ["lo", "dd", "wf"].iter().all(|flag| flags.contains(*flag));
     report.check(
-        "process-hygiene",
+        name,
         ok,
         &format!(
             "PR_GET_DUMPABLE {:?}, RLIMIT_CORE {core_limit}, VmLck {vmlck_kb} kB for a pool of {len} bytes, CAP_IPC_LOCK held {cap_ipc_lock}, pool VmFlags {:?} (expected 0, 0 0, VmLck covering the pool, no CAP_IPC_LOCK, lo dd wf)",

@@ -29,7 +29,7 @@ pub use crate::backup_seal::testing::*;
 pub use crate::derive::derive_key;
 use crate::error::CryptoError;
 use crate::hierarchy::sealed::token;
-use crate::hierarchy::{HouseholdKey, Key, MemberDek};
+use crate::hierarchy::{HouseholdKey, Key, MemberDek, NewCredentialKey};
 use crate::household_wrap::{AuthenticatedRecipient, MemberPrivateKey, PublicKeyWrapper};
 use crate::hpke_profile::{self, FixedSeed, TryCryptoRng, TryRng};
 use crate::key::{KEY_LEN, SymmetricKey};
@@ -239,6 +239,11 @@ pub fn new_recovery_secret(text: &str) -> Result<NewRecoverySecret, CryptoError>
 /// The address and length of the pool's locked pages, once it is locked.
 pub fn key_pool() -> Option<(usize, usize)> {
     POOL.get().map(|pool| (pool.base.as_ptr().addr(), pool.len))
+}
+
+/// `key` as one made for a credential: the harness plants the key whose copies it then looks for.
+pub fn new_credential_key(key: SymmetricKey) -> NewCredentialKey {
+    NewCredentialKey::planted(key)
 }
 
 /// The deepest stack use of the guarded calls of this thread since the last call, if any ran.

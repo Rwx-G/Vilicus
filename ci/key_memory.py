@@ -12,7 +12,8 @@ given only the capabilities and limits the group's checks need:
   noptrace   no added capability, RLIMIT_CORE unlimited for the dumpable control: same-user
              reading and core dumps
   nomemlock  no added capability, RLIMIT_MEMLOCK 0: the refused lock fails closed
-  ipclock    --cap-add IPC_LOCK: a process holding CAP_IPC_LOCK is refused its pool
+  ipclock    --cap-add IPC_LOCK and SYS_PTRACE: a process holding CAP_IPC_LOCK is refused its pool, and
+             a command of the host's CLI gives it up first (D170)
   swap       --memory 256m --memory-swap 1g: the locked pool stays resident under pressure, or
              SKIP with the reason on a host without swap
 
@@ -52,7 +53,7 @@ GROUPS: dict[str, list[str]] = {
     "main": ["--cap-add", "SYS_PTRACE", "--ulimit", f"memlock={MEMLOCK}:{MEMLOCK}"],
     "noptrace": ["--ulimit", f"memlock={MEMLOCK}:{MEMLOCK}", "--ulimit", "core=-1:-1"],
     "nomemlock": ["--ulimit", "memlock=0:0"],
-    "ipclock": ["--cap-add", "IPC_LOCK", "--ulimit", f"memlock={MEMLOCK}:{MEMLOCK}"],
+    "ipclock": ["--cap-add", "IPC_LOCK", "--cap-add", "SYS_PTRACE", "--ulimit", f"memlock={MEMLOCK}:{MEMLOCK}"],
     "swap": ["--ulimit", f"memlock={MEMLOCK}:{MEMLOCK}", "--memory", "256m", "--memory-swap", "1g"],
 }
 HARNESS_EXE_SUFFIX = "/examples/key_memory"

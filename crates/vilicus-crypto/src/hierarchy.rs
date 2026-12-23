@@ -11,7 +11,7 @@
 //! another, and no key the instance key reaches opens a personal or household file (D3, D9).
 
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
 use vilicus_types::{Id, ModuleName, Partition};
@@ -397,18 +397,52 @@ fn key_from_credential(path: &Path) -> Result<SymmetricKey, CryptoError> {
     let errno = |error: std::io::Error| CryptoError::Credential {
         errno: error.raw_os_error().unwrap_or(0),
     };
-    let mut file = File::open(path).map_err(errno)?;
+    key_from(&mut File::open(path).map_err(errno)?)
+}
+
+/// Reads a 256-bit key from `source`, all of which it must be, as [`key_from_credential`] does.
+fn key_from(source: &mut dyn Read) -> Result<SymmetricKey, CryptoError> {
+    let errno = |error: std::io::Error| CryptoError::Credential {
+        errno: error.raw_os_error().unwrap_or(0),
+    };
     let mut slot = Slot::new()?;
-    slot.with_key_mut(|bytes| file.read_exact(bytes))?
+    slot.with_key_mut(|bytes| source.read_exact(bytes))?
         .map_err(|error| match error.kind() {
             ErrorKind::UnexpectedEof => CryptoError::CredentialLength,
             _ => errno(error),
         })?;
     let mut past_the_key = [0_u8; 1];
-    match file.read(&mut past_the_key) {
+    match source.read(&mut past_the_key) {
         Ok(0) => Ok(SymmetricKey::from_slot(slot)),
         Ok(_) => Err(CryptoError::CredentialLength),
         Err(error) => Err(errno(error)),
+    }
+}
+
+/// A key made for the credential of one unit: the instance key or the audit key of a new instance
+/// (D96, D170). Its bytes leave the process once, to what seals them for this host, and the key ends
+/// there: whoever needs it reads the credential back, which so proves that it opens.
+pub struct NewCredentialKey(SymmetricKey);
+
+impl NewCredentialKey {
+    /// A new random key.
+    pub fn generate() -> Result<Self, CryptoError> {
+        SymmetricKey::generate().map(Self)
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn planted(key: SymmetricKey) -> Self {
+        Self(key)
+    }
+
+    /// Writes the 32 bytes into `sealer`, a pipe to the program that seals them, and wipes the key.
+    pub fn hand_to(self, sealer: &mut dyn Write) -> Result<(), CryptoError> {
+        self.0
+            .slot()
+            .with_key(|bytes| sealer.write_all(bytes))?
+            .map_err(|error| CryptoError::Credential {
+                errno: error.raw_os_error().unwrap_or(0),
+            })
     }
 }
 
@@ -437,6 +471,18 @@ impl InstanceKey {
     pub fn from_credential(path: &Path, version: u32) -> Result<Self, CryptoError> {
         Ok(Self {
             key: key_from_credential(path)?,
+            version,
+        })
+    }
+
+    /// The instance key of version `version`, read from what the program that opens its credential
+    /// writes, as [`from_credential`](Self::from_credential) reads it from the file.
+    pub fn from_opened_credential(
+        opened: &mut dyn Read,
+        version: u32,
+    ) -> Result<Self, CryptoError> {
+        Ok(Self {
+            key: key_from(opened)?,
             version,
         })
     }
@@ -504,6 +550,13 @@ impl AuditKey {
     pub fn from_credential(path: &Path) -> Result<Self, CryptoError> {
         Ok(Self {
             key: key_from_credential(path)?,
+        })
+    }
+
+    /// The audit key, as [`InstanceKey::from_opened_credential`] reads the instance key.
+    pub fn from_opened_credential(opened: &mut dyn Read) -> Result<Self, CryptoError> {
+        Ok(Self {
+            key: key_from(opened)?,
         })
     }
 

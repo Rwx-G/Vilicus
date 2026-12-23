@@ -284,6 +284,18 @@ fn a_log_moved_under_its_writer_takes_nothing_more() {
     }
 }
 
+#[test]
+fn a_log_that_lost_its_name_takes_nothing_more() {
+    let (dir, mut log) = created("audit-renamed");
+    let path = dir.join(AUDIT_FILE_NAME);
+    fs::rename(&path, dir.join("moved")).expect("moved");
+    let refused = log.append(id(1), b"one");
+    assert!(matches!(refused, Err(Error::AuditLogMoved)));
+    fs::copy(dir.join("moved"), &path).expect("copied");
+    let refused = log.append(id(1), b"one");
+    assert!(matches!(refused, Err(Error::AuditLogMoved)));
+}
+
 /// What the file alone cannot tell: a log whose end was cut while nobody had it open is one that ends
 /// there. `doc/decisions.md`, D171, states it.
 #[test]

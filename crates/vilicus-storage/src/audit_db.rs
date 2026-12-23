@@ -8,9 +8,10 @@
 //! # What an open log checks, and what it does not
 //!
 //! Opening reads the opening record and the last one, not every one: the whole chain is `vilicus audit
-//! verify`'s (Story 6.4). While the log is open, its end is compared with where this process left it before
-//! each addition, so a file changed or put back under a running writer is found
-//! ([`Error::AuditLogMoved`]). At the next start nothing in the file can tell that its end was cut or that
+//! verify`'s (Story 6.4). While the log is open, each addition first checks that the file still has its name
+//! and ends where this process left it, so a log another process added to, cut or replaced is found
+//! ([`Error::AuditLogMoved`]). One written over in place may be found later only, since SQLite keeps the pages
+//! it read. At the next start nothing in the file can tell that its end was cut or that
 //! it is an older copy of the whole: only a hash kept elsewhere does.
 //!
 //! # Adding a record twice
@@ -23,7 +24,8 @@
 //! as it is. [`open_audit`] never creates one, and [`create_audit`] refuses to run beside anything left of
 //! one. SQLCipher answers a wrong key and a damaged first page alike, so [`Error::WrongKey`] means either.
 
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use vilicus_types::Id;
@@ -37,6 +39,10 @@ use crate::handle::{self, FileKeying, RoleKind, Setup};
 
 /// The file name of `audit.db` in the writer's directory.
 pub const AUDIT_FILE_NAME: &str = "audit.db";
+
+/// The file whose presence beside where `audit.db` goes lets the writer begin a log, once. Root leaves it:
+/// `vilicus instance create` on a new host, and a human who gives up a lost log.
+pub const NEW_LOG_PERMIT: &str = "new-log";
 
 /// The schema version of `audit.db` this writer creates and opens.
 pub const AUDIT_DB_SCHEMA_VERSION: i64 = 1;
@@ -77,6 +83,9 @@ pub struct AuditLog {
     chain: Box<dyn AuditChain>,
     opening: Vec<u8>,
     head: AuditHead,
+    path: PathBuf,
+    /// The device and the inode of the file that was opened.
+    file: (u64, u64),
 }
 
 impl core::fmt::Debug for AuditLog {
@@ -134,14 +143,14 @@ pub fn open_audit(
     chain: Box<dyn AuditChain>,
 ) -> Result<AuditLog> {
     let path = directory.join(AUDIT_FILE_NAME);
-    let length = match std::fs::metadata(&path) {
-        Ok(metadata) => metadata.len(),
+    let found = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(Error::AuditDbMissing(path));
         }
         Err(error) => return Err(error.into()),
     };
-    if length == 0 {
+    if found.len() == 0 {
         // SQLite would take it for a new database, and write its first page.
         return Err(Error::AuditDbSchemaVersion { found: None });
     }
@@ -177,6 +186,8 @@ pub fn open_audit(
         chain,
         opening,
         head,
+        path,
+        file: (found.dev(), found.ino()),
     })
 }
 
@@ -249,6 +260,7 @@ impl AuditLog {
     /// Adds a record of content `entry` and id `id` after the last one, and returns its place once it is on
     /// disk. The same record again keeps its place; a failure leaves the log as it was.
     pub fn append(&mut self, id: Id, entry: &[u8]) -> Result<AuditHead> {
+        self.has_its_name()?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -283,6 +295,15 @@ impl AuditLog {
         transaction.commit()?;
         self.head = AuditHead { sequence, hash };
         Ok(self.head.clone())
+    }
+
+    /// SQLite goes on writing to a file that lost its name, where nobody finds the entries again.
+    fn has_its_name(&self) -> Result<()> {
+        match std::fs::metadata(&self.path) {
+            Ok(found) if (found.dev(), found.ino()) == self.file => Ok(()),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Err(Error::AuditLogMoved),
+        }
     }
 
     /// Closes the file after a TRUNCATE checkpoint. The chain, and with it its key, goes first.

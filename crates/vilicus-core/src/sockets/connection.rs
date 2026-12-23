@@ -404,9 +404,13 @@ fn encoded<S: Service>(message: &Message<S::Request, S::Reply>) -> Result<Vec<u8
     Ok(bytes)
 }
 
-type InProgress = Arc<Mutex<HashMap<Id, AbortHandle>>>;
+/// A request in progress: its number, no other request of the connection having the same, and the task
+/// that answers it, once it is started.
+type Started = (u64, Option<AbortHandle>);
 
-fn lock(in_progress: &InProgress) -> std::sync::MutexGuard<'_, HashMap<Id, AbortHandle>> {
+type InProgress = Arc<Mutex<HashMap<Id, Started>>>;
+
+fn lock(in_progress: &InProgress) -> std::sync::MutexGuard<'_, HashMap<Id, Started>> {
     in_progress.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -416,17 +420,26 @@ fn lock(in_progress: &InProgress) -> std::sync::MutexGuard<'_, HashMap<Id, Abort
 struct Requests {
     in_progress: InProgress,
     tasks: JoinSet<()>,
+    started: u64,
 }
 
 /// Holds the id of a request in use for as long as its task runs.
 struct Running {
     id: Id,
+    number: u64,
     in_progress: InProgress,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        lock(&self.in_progress).remove(&self.id);
+        let mut in_progress = lock(&self.in_progress);
+        // A cancelled request gave its id up at once, and another may have it by now.
+        if in_progress
+            .get(&self.id)
+            .is_some_and(|(number, _)| *number == self.number)
+        {
+            in_progress.remove(&self.id);
+        }
     }
 }
 
@@ -440,21 +453,95 @@ impl Requests {
         F: Future<Output = ()> + Send + 'static,
     {
         while self.tasks.try_join_next().is_some() {}
-        let running = Running {
+        self.started += 1;
+        let number = self.started;
+        lock(&self.in_progress).insert(id, (number, None));
+        let task = task(Running {
             id,
+            number,
             in_progress: Arc::clone(&self.in_progress),
-        };
-        let task = task(running);
-        // Held over the start, so that a task that ends at once finds its id to remove.
-        let mut in_progress = lock(&self.in_progress);
-        in_progress.insert(id, self.tasks.spawn(task));
+        });
+        // Not under the lock: a runtime that shuts down drops the task here, which gives the id up.
+        let handle = self.tasks.spawn(task);
+        if let Some((started, task)) = lock(&self.in_progress).get_mut(&id)
+            && *started == number
+        {
+            *task = Some(handle);
+        }
     }
 
     /// Stops waiting for the request `id`, if it is in progress. An action it began goes on.
     fn cancel(&self, id: Id) {
-        let task = lock(&self.in_progress).remove(&id);
-        if let Some(task) = task {
+        let started = lock(&self.in_progress).remove(&id);
+        if let Some((_, Some(task))) = started {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use vilicus_types::UtcMillis;
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(10);
+
+    fn id() -> Id {
+        let now = UtcMillis::from_millis(1_700_000_000_000).expect("in range");
+        Id::new_v7(now, [7; 10]).expect("after the epoch")
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .expect("runtime")
+    }
+
+    /// The task of a cancelled request may end after another took its id. Here the test holds what the
+    /// first one drops at its end.
+    #[test]
+    fn the_end_of_a_cancelled_request_leaves_the_next_one_with_its_id_alone() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut requests = Requests::default();
+        let mut first = None;
+        requests.start(id(), |running| {
+            first = Some(running);
+            std::future::pending()
+        });
+        requests.cancel(id());
+        let (sender, ended) = mpsc::channel::<()>();
+        requests.start(id(), |running| async move {
+            let _held = (running, sender);
+            std::future::pending::<()>().await;
+        });
+        drop(first);
+        assert!(requests.has(id()), "the next one is still in progress");
+        requests.cancel(id());
+        let disconnected = ended.recv_timeout(LONG).expect_err("nothing is sent");
+        assert_eq!(disconnected, mpsc::RecvTimeoutError::Disconnected);
+    }
+
+    /// The runtime drops a task given to it once it shuts down, in the call that gives it.
+    #[test]
+    fn a_request_started_as_the_runtime_ends_holds_nobody() {
+        let runtime = runtime();
+        let handle = runtime.handle().clone();
+        runtime.shutdown_timeout(LONG);
+        let (sender, started) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _entered = handle.enter();
+            let mut requests = Requests::default();
+            requests.start(id(), |running| async move {
+                let _held = running;
+                std::future::pending::<()>().await;
+            });
+            sender.send(requests.has(id())).expect("the test waits");
+        });
+        assert!(!started.recv_timeout(LONG).expect("it returned"));
     }
 }

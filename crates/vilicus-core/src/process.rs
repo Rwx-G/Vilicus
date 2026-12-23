@@ -282,7 +282,8 @@ fn serve(
     log::line(format_args!(
         "this version is not finished: it opens no partition and has no command to serve"
     ));
-    open_sockets(
+    // Held to the end of the process, and the lock on their directory with them.
+    let _sockets = open_sockets(
         runtime.handle(),
         Path::new(RUNTIME_DIRECTORY),
         sockets_stop,
@@ -326,16 +327,17 @@ fn open_sockets(
     directory: &Path,
     stop: Stop,
     listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
-) -> Result<(), SocketError> {
+) -> Result<Option<Sockets>, SocketError> {
     let sockets = match Sockets::open(runtime.clone(), directory, stop, Limits::CORE) {
         Err(missing @ SocketError::NoDirectory(_)) => {
             log::line(format_args!("no socket is open: {missing}"));
-            return Ok(());
+            return Ok(None);
         }
         sockets => sockets?,
     };
     sockets.listen_admin(Arc::new(AdminService))?;
-    listen(&sockets)
+    listen(&sockets)?;
+    Ok(Some(sockets))
 }
 
 /// Stops the Core within `close`, then waits for the threads left within `pool`. Returns how many

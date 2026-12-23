@@ -505,6 +505,13 @@ fn peer_process() {
         return;
     };
     let path = Path::new(&path);
+    if std::env::var(PEER_ACT_VAR).as_deref() == Ok("hold the directory") {
+        let runtime = runtime();
+        let sockets = Sockets::open(runtime.handle().clone(), path, Stop::default(), LIMITS);
+        let _held = sockets.expect("open");
+        println!("held");
+        std::thread::sleep(LINGER);
+    }
     let mut client = Client::connect(path);
     let unit = path.parent().and_then(Path::file_name).expect("a unit");
     let unit = unit.to_str().expect("UTF-8").to_owned();
@@ -1122,35 +1129,64 @@ fn the_sockets_are_where_the_inventory_says_with_their_modes() {
 #[test]
 fn a_new_core_replaces_what_is_at_the_path_of_a_socket() {
     use std::os::unix::fs::MetadataExt;
-    let core = Core::with_this_process(LIMITS);
-    let peer_directory = core.path(&core.unit).parent().expect("a parent").to_owned();
-    let before = fs::metadata(&peer_directory).expect("there").ino();
+    let (runtime, directory) = (runtime(), scratch());
     let open = || {
-        Sockets::open(
-            core.runtime.handle().clone(),
-            &core.directory,
-            Stop::default(),
-            LIMITS,
-        )
-        .expect("open")
+        let stop = Stop::default();
+        Sockets::open(runtime.handle().clone(), &directory, stop, LIMITS).expect("open")
     };
-    let unit = PeerUnit::parse(&core.unit).expect("a unit");
-    drop(open().directory.peer(&unit).expect("replaced"));
+    let unit = PeerUnit::parse("vilicus-gateway.service").expect("a unit");
+    let peer_directory = directory.join("peer").join(unit.as_str());
+    let socket = peer_directory.join("core.sock");
+    drop(open().directory.peer(&unit).expect("made"));
+    let before = fs::metadata(&peer_directory).expect("there").ino();
+    // Nobody listens any more, once no child another test starts has a copy of the listener.
+    until(|| Socket::connect(&socket).is_err());
+    let listener = open().directory.peer(&unit).expect("replaced");
     assert_eq!(fs::metadata(&peer_directory).expect("there").ino(), before);
+    Socket::connect(&socket).expect("a socket");
+    drop(listener);
 
-    let target = core.directory.join("target");
+    let target = directory.join("target");
     fs::write(&target, "kept").expect("written");
     let target_mode = mode(&target);
-    fs::remove_file(core.path(&core.unit)).expect("removed");
-    symlink(&target, core.path(&core.unit)).expect("linked");
+    fs::remove_file(&socket).expect("removed");
+    symlink(&target, &socket).expect("linked");
     let _listener = open().directory.peer(&unit).expect("replaced");
     assert_eq!(fs::read_to_string(&target).expect("read"), "kept");
     assert_eq!(mode(&target), target_mode);
-    Socket::connect(core.path(&core.unit)).expect("a socket");
+    Socket::connect(&socket).expect("a socket");
 
     let long = format!("{}.service", "a".repeat(PeerUnit::MAX_LEN - 8));
     let long = PeerUnit::parse(&long).expect("a unit");
     open().directory.peer(&long).expect("made");
+}
+
+/// A second Core is refused before it touches a socket of the first, which goes on. Once the first is
+/// gone, killed here, nothing of it is in the way of the next.
+#[test]
+fn a_directory_belongs_to_one_core_at_a_time() {
+    let core = Core::with_this_process(LIMITS);
+    let open = |directory: &Path| {
+        let runtime = core.runtime.handle().clone();
+        Sockets::open(runtime, directory, Stop::default(), LIMITS).map(|_| ())
+    };
+    assert!(matches!(
+        open(&core.directory),
+        Err(SocketError::InUse(path)) if path == core.directory
+    ));
+    core.greeted();
+
+    let directory = scratch();
+    let mut other = peer(&directory, "hold the directory")
+        .spawn()
+        .expect("started");
+    let output = io::BufReader::new(other.stdout.as_mut().expect("piped"));
+    let held = io::BufRead::lines(output).any(|line| line.expect("UTF-8").ends_with("held"));
+    assert!(held);
+    assert!(matches!(open(&directory), Err(SocketError::InUse(_))));
+    other.kill().expect("killed");
+    other.wait().expect("ended");
+    open(&directory).expect("free again");
 }
 
 #[test]

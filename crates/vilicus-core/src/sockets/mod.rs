@@ -119,7 +119,7 @@ struct Listening<S> {
     limits: Limits,
 }
 
-/// The Core's sockets, in its runtime directory.
+/// The Core's sockets, in its runtime directory, which no other Core has while this lives.
 pub struct Sockets {
     runtime: Handle,
     directory: Directory,

@@ -13,11 +13,15 @@
 //! following it, and in one step: at no time does the path lead to a socket with another mode. It also
 //! lets the path be longer than an address of a socket may be.
 //!
+//! One Core at a time has the directory: it holds a lock on `new/`, which the kernel releases as the
+//! process ends, however it ends. A second one would take the paths of the first, whose clients would
+//! no longer reach it.
+//!
 //! Only the Core's user, or root, can change any of this: the runtime directory is refused when
 //! others may write in it, and so is a directory in it that is a link or another user's.
 
 use std::fmt;
-use std::fs::{self, DirBuilder, Metadata, Permissions};
+use std::fs::{self, DirBuilder, File, Metadata, Permissions, TryLockError};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
@@ -48,6 +52,8 @@ pub enum SocketError {
     /// It, or a directory in it, is a link, no directory, another user's, or open to the writes of
     /// others.
     UnsafeDirectory(PathBuf),
+    /// Another Core runs on it.
+    InUse(PathBuf),
     /// The unit has a socket already.
     AlreadyListening(PeerUnit),
     /// The system refused.
@@ -65,9 +71,10 @@ impl fmt::Display for SocketError {
             Self::NoDirectory(path) => write!(formatter, "{} does not exist", path.display()),
             Self::UnsafeDirectory(path) => write!(
                 formatter,
-                "{} is not a directory of the Core's user that it alone may change",
+                "{} is not a directory that its owner alone may change",
                 path.display()
             ),
+            Self::InUse(path) => write!(formatter, "{} is another Core's", path.display()),
             Self::AlreadyListening(unit) => write!(formatter, "{unit} has a socket already"),
             Self::Io { path, error } => write!(formatter, "{}: {error}", path.display()),
         }
@@ -87,6 +94,8 @@ fn at(path: &Path) -> impl FnOnce(io::Error) -> SocketError {
 pub(super) struct Directory {
     path: PathBuf,
     owner: u32,
+    /// `new/`, locked for as long as this lives.
+    _lock: File,
 }
 
 impl Directory {
@@ -100,32 +109,22 @@ impl Directory {
         if !found.is_dir() || found.mode() & WRITABLE_BY_OTHERS != 0 {
             return Err(SocketError::UnsafeDirectory(path.to_owned()));
         }
-        let directory = Self {
+        let owner = found.uid();
+        let new = path.join("new");
+        make(&new, PRIVATE, owner)?;
+        let lock = File::open(&new).map_err(at(&new))?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => SocketError::InUse(path.to_owned()),
+            TryLockError::Error(error) => at(&new)(error),
+        })?;
+        for name in ["peer", "admin"] {
+            make(&path.join(name), PRIVATE, owner)?;
+        }
+        Ok(Self {
             path: path.to_owned(),
-            owner: found.uid(),
-        };
-        for name in ["peer", "admin", "new"] {
-            directory.make(&directory.path.join(name), PRIVATE)?;
-        }
-        Ok(directory)
-    }
-
-    /// Makes `path`, whose parent the Core alone may write in, or takes the one that is there.
-    fn make(&self, path: &Path, mode: u32) -> Result<(), SocketError> {
-        match DirBuilder::new().mode(PRIVATE).create(path) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                return Err(at(path)(error));
-            }
-            _ => {}
-        }
-        let found = fs::symlink_metadata(path).map_err(at(path))?;
-        if !found.is_dir() || found.uid() != self.owner {
-            return Err(SocketError::UnsafeDirectory(path.to_owned()));
-        }
-        if mode_of(&found) != mode {
-            fs::set_permissions(path, Permissions::from_mode(mode)).map_err(at(path))?;
-        }
-        Ok(())
+            owner,
+            _lock: lock,
+        })
     }
 
     /// The administration socket.
@@ -136,7 +135,7 @@ impl Directory {
     /// The socket of `unit`, in the directory `unit` bind-mounts.
     pub(super) fn peer(&self, unit: &PeerUnit) -> Result<UnixListener, SocketError> {
         let directory = self.path.join("peer").join(unit.as_str());
-        self.make(&directory, PEER_DIRECTORY)?;
+        make(&directory, PEER_DIRECTORY, self.owner)?;
         self.listen(&directory.join("core.sock"), PEER_SOCKET)
     }
 
@@ -155,6 +154,22 @@ impl Directory {
         listener.set_nonblocking(true).map_err(at(path))?;
         Ok(listener)
     }
+}
+
+/// Makes `path` for `owner`, in a directory the Core alone may write in, or takes the one that is there.
+fn make(path: &Path, mode: u32, owner: u32) -> Result<(), SocketError> {
+    match DirBuilder::new().mode(PRIVATE).create(path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(at(path)(error)),
+        _ => {}
+    }
+    let found = fs::symlink_metadata(path).map_err(at(path))?;
+    if !found.is_dir() || found.uid() != owner {
+        return Err(SocketError::UnsafeDirectory(path.to_owned()));
+    }
+    if mode_of(&found) != mode {
+        fs::set_permissions(path, Permissions::from_mode(mode)).map_err(at(path))?;
+    }
+    Ok(())
 }
 
 pub(super) fn mode_of(metadata: &Metadata) -> u32 {

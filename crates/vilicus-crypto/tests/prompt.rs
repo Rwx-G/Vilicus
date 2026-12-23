@@ -76,6 +76,14 @@ const TESTS: &[(&str, fn())] = &[
         nothing_typed_after_an_answer_is_left_to_the_shell,
     ),
     (
+        "a_part_of_a_line_after_the_answer_is_not_left_to_the_shell",
+        a_part_of_a_line_after_the_answer_is_not_left_to_the_shell,
+    ),
+    (
+        "a_prompt_continued_in_the_background_leaves_the_terminal_alone",
+        a_prompt_continued_in_the_background_leaves_the_terminal_alone,
+    ),
+    (
         "a_secret_from_a_file_or_a_pipe_is_not_taken",
         a_secret_from_a_file_or_a_pipe_is_not_taken,
     ),
@@ -398,6 +406,14 @@ fn nothing_typed_after_an_answer_is_left_to_the_shell() {
         let steps = [("expect", "Go on? "), ("send", &typed), ("expect", said)];
         assert_eq!(on_a_terminal("answer", &steps).1, ends, "{said}");
     }
+    let paste = format!("45000,{command}");
+    let steps = [
+        ("expect", "Go on? "),
+        ("send", "yes\\n"),
+        ("repeat", &paste),
+        ("expect", "answered"),
+    ];
+    assert_eq!(on_a_terminal("answer", &steps).1, DONE, "a long paste");
     let steps = [
         ("expect", "Go on? "),
         ("send", "ye"),
@@ -406,6 +422,46 @@ fn nothing_typed_after_an_answer_is_left_to_the_shell() {
     ];
     let end = on_a_terminal("answer", &steps).1;
     assert_eq!(end, "killed SIGTERM, echo on");
+}
+
+/// A terminal says nothing of a line before its end, so what comes while the prompt waits for more must be
+/// dropped unseen. It can also come too late, once the command ended, on a busy host: one run in time is
+/// enough.
+fn a_part_of_a_line_after_the_answer_is_not_left_to_the_shell() {
+    for (part, line, said) in [
+        ("answer", "yes\\n", "answered"),
+        ("secret", "correct horse battery\\n", "the secret came"),
+    ] {
+        let steps = [
+            (
+                "expect",
+                if part == "answer" {
+                    "Go on? "
+                } else {
+                    "Passphrase: "
+                },
+            ),
+            ("send", line),
+            ("sleep", "0.02"),
+            ("send", "echo typed for the shell"),
+            ("expect", said),
+        ];
+        let is_dropped = (0..5).any(|_| on_a_terminal(part, &steps).1 == DONE);
+        assert!(is_dropped, "{part}");
+    }
+}
+
+/// After SIGSTOP the shell has the terminal, and edits its own line there.
+fn a_prompt_continued_in_the_background_leaves_the_terminal_alone() {
+    let steps = [
+        ("expect", "Passphrase: "),
+        ("echo", "off"),
+        ("signal", "STOP"),
+        ("stopped", "off"),
+        ("background", "-"),
+        ("expect", "refused: Background"),
+    ];
+    assert_eq!(on_a_terminal("secret", &steps).1, DONE);
 }
 
 /// A file or a pipe does not stand in for the person, with a terminal at hand or without.

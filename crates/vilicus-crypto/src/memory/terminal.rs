@@ -24,7 +24,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{errno, threads};
 use crate::error::CryptoError;
@@ -38,8 +38,8 @@ const HARMLESS: [libc::c_int; 3] = [libc::SIGCHLD, libc::SIGURG, libc::SIGWINCH]
 /// one buffer, and hands the next one on once the first is empty.
 const QUIET: Duration = Duration::from_millis(50);
 
-/// How often what comes is dropped at most.
-const DROPS: u32 = 50;
+/// How long what comes is dropped at most.
+const DROP_BOUND: Duration = Duration::from_secs(2);
 
 /// Why nothing was read from the terminal. None says anything of what was typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,18 +245,21 @@ fn wait<const N: usize>(
 
 /// Drops what was typed on `tty` and not read.
 fn drop_input(tty: &File) -> Result<(), PromptError> {
-    for _ in 0..DROPS {
+    let flush = || {
         #[allow(unsafe_code)] // tcflush, which std does not wrap.
         // SAFETY: integers alone, and the descriptor is this file's, so open.
         let dropped = unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) };
-        if dropped != 0 {
-            return Err(failed());
-        }
-        if wait([(tty.as_fd(), libc::POLLIN)], Some(QUIET))? == [false] {
-            break;
-        }
+        if dropped == 0 { Ok(()) } else { Err(failed()) }
+    };
+    let began = Instant::now();
+    flush()?;
+    while began.elapsed() < DROP_BOUND
+        && wait([(tty.as_fd(), libc::POLLIN)], Some(QUIET))? == [true]
+    {
+        flush()?;
     }
-    Ok(())
+    // The wait says nothing of a line that has no end yet.
+    flush()
 }
 
 /// The settings of the terminal `tty`.
@@ -280,6 +283,12 @@ fn set(tty: &File, wanted: &libc::termios) -> Result<(), PromptError> {
     if set == 0 { Ok(()) } else { Err(failed()) }
 }
 
+/// Whether `one` and `other` are the same settings.
+fn are_same(one: &libc::termios, other: &libc::termios) -> bool {
+    let flags = |of: &libc::termios| (of.c_iflag, of.c_oflag, of.c_cflag, of.c_lflag);
+    flags(one) == flags(other) && one.c_cc == other.c_cc
+}
+
 /// Whether what is typed is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Echo {
@@ -289,20 +298,19 @@ enum Echo {
 }
 
 /// The settings of a terminal while a line is asked for. What was typed before is dropped; so is what was
-/// not read once this is dropped, which gives the settings found back.
+/// not read once this is dropped, which gives the settings found back. A terminal that has other settings by
+/// then is left alone: a shell took it while the process was stopped, and may edit a line of its own.
 struct HeldSettings {
     /// The same open terminal, so that what holds it can still be read and written.
     tty: File,
     found: libc::termios,
+    held: libc::termios,
 }
 
 impl HeldSettings {
     fn with(tty: &File, echo: Echo) -> Result<Self, PromptError> {
-        let held = Self {
-            tty: tty.try_clone()?,
-            found: settings(tty)?,
-        };
-        let mut wanted = held.found;
+        let found = settings(tty)?;
+        let mut wanted = found;
         match echo {
             Echo::On => wanted.c_lflag |= libc::ECHO,
             Echo::Off => {
@@ -314,21 +322,30 @@ impl HeldSettings {
         // without them.
         wanted.c_lflag |= libc::ICANON | libc::ISIG;
         wanted.c_iflag |= libc::ICRNL;
+        let mut this = Self {
+            tty: tty.try_clone()?,
+            found,
+            held: wanted,
+        };
         set(tty, &wanted)?;
         // The call succeeds as soon as one of the changes was made.
+        this.held = settings(tty)?;
         let checked = libc::ECHO | libc::ICANON;
-        if settings(tty)?.c_lflag & checked != wanted.c_lflag & checked {
+        if this.held.c_lflag & checked != wanted.c_lflag & checked {
             return Err(PromptError::System(libc::ENOTTY));
         }
         drop_input(tty)?;
-        Ok(held)
+        Ok(this)
     }
 }
 
 impl Drop for HeldSettings {
     fn drop(&mut self) {
-        // Before the echo is back, which would show what comes meanwhile. A terminal that is gone has
-        // nothing to drop and no settings to give back.
+        // A terminal that is gone has nothing to drop and no settings to give back.
+        if !settings(&self.tty).is_ok_and(|now| are_same(&now, &self.held)) {
+            return;
+        }
+        // Before the echo is back, which would show what comes meanwhile.
         let _ = drop_input(&self.tty);
         let _ = set(&self.tty, &self.found);
     }

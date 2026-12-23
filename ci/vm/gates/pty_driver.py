@@ -9,18 +9,20 @@ and looks at the terminal once the command ended. The steps run in order:
 
   expect TEXT        TEXT comes, after what the step before took
   send TEXT          TEXT is typed; \\n and \\x03 are read as in Python
+  repeat COUNT,TEXT  TEXT is typed that many times at once
   echo on|off        the terminal comes to that state
   signal NAME        the command gets SIG<NAME>
   sleep SECONDS      nothing is typed for that long
   stopped on|off     the command is stopped, with the echo in that state
   resume -           the command is continued in the foreground
-  background -       the command is continued in the background
+  background -       the command is continued in the background, while the shell edits a line of its own
   unread SECONDS     nothing the command shows is read for that long
   ended -            the command ends, while nothing it shows is read
 
 Once the command ended, everything the terminal showed is written to standard output, then one line:
 `-- exited CODE, echo on` or `-- killed SIGNAL, echo on`, with `, input left` behind it when the shell would
-read what was typed for the command. A step that does not come within a bound fails,
+read what was typed for the command, and with `, settings changed` when the command took the terminal from
+a shell that edits a line. A step that does not come within a bound fails,
 with what was shown until then. Standard library only.
 """
 
@@ -73,6 +75,7 @@ def lead(command, orders, reports):
     def report(text):
         os.write(reports, text.encode() + b"\n")
 
+    editing = None
     report(f"job {job}")
     while True:
         _, status = os.waitpid(job, os.WUNTRACED)
@@ -84,9 +87,17 @@ def lead(command, orders, reports):
             termios.tcsetattr(0, termios.TCSANOW, settings)
             if order == b"f":
                 os.tcsetpgrp(0, job)
+            else:
+                editing = termios.tcgetattr(0)
+                editing[3] &= ~termios.ICANON
+                termios.tcsetattr(0, termios.TCSANOW, editing)
             os.killpg(job, signal.SIGCONT)
             continue
-        end = f"echo {echo}, input left" if input_is_left() else f"echo {echo}"
+        end = f"echo {echo}"
+        if editing and termios.tcgetattr(0)[3] != editing[3]:
+            end += ", settings changed"
+        if input_is_left():
+            end += ", input left"
         if os.WIFEXITED(status):
             report(f"exited {os.WEXITSTATUS(status)}, {end}")
         else:
@@ -140,6 +151,10 @@ class Person:
         text = text.encode()
         self.until(repr(text), lambda: self.shown.find(text, self.taken) >= 0)
         self.taken = self.shown.find(text, self.taken) + len(text)
+
+    def repeat(self, argument):
+        count, text = argument.split(",", 1)
+        self.send(text * int(count))
 
     def send(self, text):
         left = text.encode().decode("unicode_escape").encode("latin-1")

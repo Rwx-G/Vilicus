@@ -7,7 +7,8 @@
 #            every other gate (the shipped artefacts of ci/release_artefacts.toml)
 #   checks   what the gate establishes, one sentence
 #   command  one shell string, run by bash in the guest from the directory that holds its
-#            target's artefact; the gate passes on status 0
+#            target's artefact; the gate passes on status 0. A long one is a script of ci/vm/gates/,
+#            which lies in ../files/ci/gates/ of the guest beside packaging/ (ci/vm/README.md)
 #   timeout  optional, whole seconds the command may run (DEFAULT_GATE_TIMEOUT of
 #            ci/release_gates.py otherwise); a gate that runs longer fails, and later gates run
 #
@@ -29,28 +30,33 @@ target = "testbed"
 checks = "vilicus-testbed and every test double start on Debian 13 and exit 0, each as its own executable"
 command = 'for executable in ./*; do "$executable" || exit 1; echo "$executable exited 0"; done'
 
-# Story 5.1, AC1 and AC3: the Core as systemd runs it, under a user of its own without capabilities,
-# since it refuses to start with CAP_IPC_LOCK. systemd-run returns once a `notify` unit is ready.
-# The unit is copied out of the test user's home, which that user cannot enter.
+# Story 5.4, AC1, AC4 and AC6.
+[gate.package-units-hold-their-profile]
+target = "package"
+checks = "systemd loads every line of the shipped units, gives each an exposure of 2.0 at most, and runs each static one under a user of its own"
+timeout = 180
+command = 'bash ../files/ci/gates/units.sh'
+
+# Stories 5.1 (AC1 and AC3) and 5.4 (AC7 and AC10).
 [gate.package-core-ready-and-stopped]
 target = "package"
-checks = "systemd sees vilicus core ready, keeps it for longer than its watchdog, and stops it in order"
-timeout = 120
-command = '''
-set -eu
-unit=vilicus-gate-core
-sudo install -D -m 0755 ./vilicus /opt/vilicus-gate/vilicus
-sudo systemd-run --unit=$unit --property=Type=notify --property=DynamicUser=yes \
-  --property=WatchdogSec=5 --property=Restart=on-failure /opt/vilicus-gate/vilicus core
-main=$(systemctl show --property=MainPID --value $unit)
-sleep 12
-systemctl is-active $unit
-test "$(systemctl show --property=MainPID --value $unit)" = "$main"
-sudo systemctl stop $unit
-sudo journalctl --no-pager --unit=$unit
-sudo journalctl --no-pager --unit=$unit | grep -F "vilicus core: stopped"
-sudo journalctl --no-pager --unit=$unit | grep -F "$unit.service: Deactivated successfully"
-'''
+checks = "systemd sees the Core ready under its shipped unit, keeps it for longer than its watchdog and stops it in order; without its runtime directory it does not start"
+timeout = 180
+command = 'bash ../files/ci/gates/core.sh'
+
+# Story 5.4, AC9. It takes the time sources of the guest away for a while.
+[gate.package-clock-is-bounded-and-waited-for]
+target = "package"
+checks = "chrony loads the limits on the rate of the clock, and the Core waits for the clock, for a minute at most"
+timeout = 300
+command = 'bash ../files/ci/gates/clock.sh'
+
+# Story 5.4, AC2 and AC5.
+[gate.package-units-are-confined]
+target = "package"
+checks = "no shipped sandbox reaches the system bus, the journal, an abstract socket, another unit's socket, a user namespace or a family of addresses it was not given, where a unit without one does"
+timeout = 240
+command = 'bash ../files/ci/gates/sandbox.sh'
 
 # Story 5.1, AC4: the settings file as the Core's user meets it. Each refused file differs from the
 # accepted one in one way; a permission the user lacks and an owner other than root can only be seen
@@ -183,260 +189,26 @@ test "$(systemctl show --property=ActiveState --value $unit)" = failed
 sudo systemctl reset-failed $unit
 '''
 
-# Story 5.3, AC1 to AC4 and AC6 to AC8: who the Core lets in on its sockets, seen by systemd's own
-# cgroups. The checks go in this order, and each prints its name:
-#
-# - the directories and sockets with their owner and modes, there once the unit is ready;
-# - the unit is served;
-# - refused by the Core, each with the pid the intruder printed: another unit, one of the very user the
-#   unit runs as, a delegated cgroup whose last part is the unit's name, a process outside any unit, and
-#   the unit of a user manager that has the system unit's name (AC8);
-# - a process connects and exits, and one of the expected unit has its pid when the Core looks: the
-#   testbed's Core waits while the file `hold` exists, and the unit forks until a child has the pid;
-# - root alone on the administration socket, also where the Core's own user can connect;
-# - the process verified ends, and the child it left sees the connection close;
-# - restart_core_alone_same_plugin_served_again;
-# - a second Core started by hand is refused and takes nothing from the first, and after a SIGKILL the next
-#   one starts;
-# - the peer's unit restarted alone is served again, by its new process.
-#
-# The directory of a peer's socket is closed to everybody else, so the intruders get it by a mount the
-# gate makes as root: what refuses them then is the Core. They come 11 seconds apart, since the Core
-# writes one line in 10 about one refusal on one socket. The Core's directory outlives its unit, so the
-# gate removes it, out of the way of a later gate's Core. The harness cuts a command of more than 8,000
-# characters or so on Windows, which is why these notes are not in it.
+# Story 5.3 on the shipped units (Story 5.4, AC5 and AC10).
 [gate.testbed-socket-peers]
 target = "testbed"
 checks = "the Core, told by the units helper of each unit's cgroup, serves the unit a socket belongs to and root, and refuses every other process, a reused pid and a user manager's cgroup of the same name"
 timeout = 300
-command = '''
-set -eu
-core=vilicus-gate-sockets.service
-ref=vilicus-plugin@ref.service
-reuse=vilicus-plugin@reuse.service
-fork=vilicus-plugin@fork.service
-opt=/opt/vilicus-gate
-run=/run/vilicus/core
-gate=/run/vilicus-gate
-units=/run/systemd/system
-double=$opt/vilicus-double-plugin
-failed() { echo "FAILED: $1"; sudo journalctl --no-pager --since "-10min" -u 'vilicus-*' | tail -80; exit 1; }
-wait_for() { what=$1; shift; for _ in $(seq 100); do "$@" && return 0; sleep 0.1; done; failed "$what"; }
-said() { sudo journalctl --no-pager -o cat -u "$1" | grep -qE -- "$2"; }
-served() { sudo journalctl --no-pager -o cat -u $ref | grep -c '^served$'; }
-again() { test "$(served)" -gt "$before"; }
-main_pid() { systemctl show --property=MainPID --value "$1"; }
-refused() { wait_for "$1" said $core "^vilicus core: $2: refused $3, pid $4,"; echo "ok: $1"; }
-pid_in() { echo "$1" | sed -n 's/^refused, pid \([0-9]*\):.*/\1/p'; }
-intruder_refused() { echo "$2"; pid=$(pid_in "$2"); test -n "$pid" || failed "$1"; refused "$1" "peer/$ref" other-unit "$pid"; sleep 11; }
-cleanup() {
-  sudo umount $gate/ref $gate/reuse 2>/dev/null || true
-  sudo systemctl stop $ref $reuse $fork $core vilicus-units.socket 2>/dev/null || true
-  sudo loginctl disable-linger vilicus-gate-user 2>/dev/null || true
-  sudo rm -rf --one-file-system /run/vilicus $gate
-  sudo rmdir /sys/fs/cgroup/vilicus-gate-outside 2>/dev/null || true
-}
-trap cleanup EXIT
-sudo install -D -m 0755 -t $opt ./vilicus-testbed ./vilicus-double-plugin ../package/vilicus-units
-id vilicus-gate-core >/dev/null 2>&1 || sudo useradd --system vilicus-gate-core
-id vilicus-gate-user >/dev/null 2>&1 || sudo useradd --create-home vilicus-gate-user
-sudo mkdir -p $gate $units
-for file in vilicus-gate-sockets.service vilicus-plugin@.service vilicus-units.socket vilicus-units@.service; do
-  ./vilicus-testbed unit-file $file | sudo tee $units/$file >/dev/null
-done
-sudo mkdir -p $units/$fork.d $units/$reuse.d
-printf '%s\n' '[Service]' 'KillMode=process' 'ExecStart=' \
-  "ExecStart=$double leave-a-child /run/vilicus/peer/core.sock %n" \
-  | sudo tee $units/$fork.d/fork.conf >/dev/null
-printf '%s\n' '#!/bin/bash' "wanted=\$(cat $gate/pid)" 'for _ in $(seq 2000); do' \
-  'echo $((wanted - 1)) > /proc/sys/kernel/ns_last_pid; sleep 300 &' \
-  "if [ \$! = \$wanted ]; then touch $gate/reused; wait; fi" 'kill $!; done' \
-  | sudo tee $opt/reuse >/dev/null
-sudo chmod 0755 $opt/reuse
-printf '%s\n' '[Service]' 'DynamicUser=no' 'User=' 'TemporaryFileSystem=' 'ExecStart=' "ExecStart=$opt/reuse" \
-  | sudo tee $units/$reuse.d/reuse.conf >/dev/null
-sudo systemctl daemon-reload
-sudo systemctl start $core
-modes=$(cd / && sudo stat -c '%a %U %n' /run/vilicus $run/peer $run/peer/$ref $run/peer/$ref/core.sock $run/admin $run/admin/admin.sock)
-echo "$modes"
-test "$modes" = "755 root /run/vilicus
-700 vilicus-gate-core $run/peer
-755 vilicus-gate-core $run/peer/$ref
-666 vilicus-gate-core $run/peer/$ref/core.sock
-700 vilicus-gate-core $run/admin
-600 vilicus-gate-core $run/admin/admin.sock" || failed modes
-sudo systemctl start $ref
-wait_for "no helper" said $core "^vilicus core: peer/$ref: refused cgroup-unknown \\(errno 2\\), pid $(main_pid $ref),"
-echo "ok: without the units helper nobody is let in"
-sudo systemctl start vilicus-units.socket
-wait_for "the unit is served" said $ref '^served$'
-echo "ok: the unit is served"
-for unit in ref reuse; do
-  sudo mkdir -p $gate/$unit
-  sudo mount --bind $run/peer/vilicus-plugin@$unit.service $gate/$unit
-done
-socket=$gate/ref/core.sock
-intrude() { name=$1; shift; sudo systemd-run --quiet --wait --pipe --unit=vilicus-gate-$name "$@"; }
-answer=$(intrude other --property=User=vilicus-gate-user $double once $socket $ref)
-intruder_refused "another unit" "$answer"
-answer=$(intrude same-uid --property=DynamicUser=yes --property=User=vilicus-gate-peer bash -c "id -u; $double once $socket $ref")
-echo "$answer" | grep -qx "$(stat -c %u /proc/$(main_pid $ref))" || failed "not the user of the unit: $answer"
-intruder_refused "another unit of the same user" "$answer"
-answer=$(intrude leaf --property=User=vilicus-gate-user --property=Delegate=yes bash -c "
-  own=/sys/fs/cgroup\$(cut -d: -f3 /proc/self/cgroup); mkdir \$own/$ref; echo 0 > \$own/$ref/cgroup.procs
-  cut -d: -f3 /proc/self/cgroup; $double once $socket $ref")
-echo "$answer" | grep -q "/vilicus-gate-leaf.service/$ref" || failed "no cgroup of the same name: $answer"
-intruder_refused "a cgroup of the same name" "$answer"
-answer=$(sudo bash -c "mkdir -p /sys/fs/cgroup/vilicus-gate-outside; echo 0 > /sys/fs/cgroup/vilicus-gate-outside/cgroup.procs; $double once $socket $ref")
-intruder_refused "a process outside any unit" "$answer"
-sudo loginctl enable-linger vilicus-gate-user
-user=$(id -u vilicus-gate-user)
-wait_for "the user manager" systemctl is-active --quiet user@$user.service
-answer=$(sudo -u vilicus-gate-user env XDG_RUNTIME_DIR=/run/user/$user systemd-run --user --quiet --wait --pipe \
-  --unit=$ref --property=Delegate=yes bash -c "cut -d: -f3 /proc/self/cgroup; $double once $socket $ref")
-echo "$answer" | grep -q "/user@$user.service/.*/$ref" || failed "no unit of the same name: $answer"
-intruder_refused "a user manager's unit of the same name" "$answer"
-sudo touch $gate/hold
-sudo bash -c "$double knock $gate/reuse/core.sock & echo \$! > $gate/pid; wait"
-sudo systemctl start $reuse
-wait_for "the pid is reused" test -e $gate/reused
-grep -qx "$(cat $gate/pid)" /sys/fs/cgroup$(systemctl show --property=ControlGroup --value $reuse)/cgroup.procs || failed "the pid is not the unit's"
-sudo rm $gate/hold
-refused "a pid reused by the expected unit" "peer/$reuse" peer-exited "$(cat $gate/pid)"
-answer=$(sudo $double once $run/admin/admin.sock cli admin)
-test "$answer" = served || failed "root: $answer"
-sudo -u vilicus-gate-user $double once $run/admin/admin.sock cli admin | grep -q "Permission denied" || failed "admin directory"
-answer=$(sudo -u vilicus-gate-core $double once $run/admin/admin.sock cli admin)
-refused "root alone on the administration socket" admin not-root "$(pid_in "$answer")"
-for who in "socket of $ref: .* another unit;" "administration socket: .* not root's;"; do
-  test "$(sudo journalctl -o cat -u $core | grep -c "alert to .* $who")" = 1 || failed "alerts: $who"
-done
-sudo systemctl start $fork
-wait_for "the child sees the end" said $fork '^the child saw the end$'
-echo "ok: the connection ends with the process verified"
-pid=$(main_pid $ref)
-inode=$(sudo stat -c %i $run/peer/$ref)
-before=$(served)
-sudo systemctl restart --job-mode=ignore-dependencies $core
-wait_for "the plugin is served again" again
-test "$(main_pid $ref)" = "$pid" || failed "another process of the plugin"
-test "$(sudo stat -c %i $run/peer/$ref)" = "$inode" || failed "another directory"
-echo "ok: the Core restarted alone, and the same plugin is served again"
-second=$(sudo -u vilicus-gate-core timeout 20 $opt/vilicus-testbed core --peers $ref 2>&1) && failed "a second Core"
-echo "$second" | grep -q "not started: the sockets: $run is another Core" || failed "a second Core: $second"
-test "$(sudo $double once $run/admin/admin.sock cli admin)" = served || failed "the first Core lost its socket"
-sudo systemctl kill --signal=KILL $core
-wait_for "the kill" systemctl is-failed --quiet $core
-before=$(served)
-sudo systemctl start $core $ref
-wait_for "served after a kill" again
-echo "ok: one Core at a time, and the next one after a kill"
-before=$(served)
-sudo systemctl restart $ref
-wait_for "served after its restart" again
-echo "ok: the unit restarted alone is served again"
-sudo systemctl stop $ref $reuse $fork $core
-sudo journalctl --no-pager -o cat -u $core | grep 'vilicus core'
-wait_for "an orderly end" said $core '^vilicus core: stopped$'
-'''
+command = 'bash ../files/ci/gates/socket_peers.sh'
 
-# Story 5.3, D166: the units helper as systemd runs it. The units played here only sleep.
+# Stories 5.3 and 5.4 (AC3 and AC10), D166.
 [gate.testbed-units-helper]
 target = "testbed"
-checks = "the units helper tells the Core's user the cgroup of a unit of its list, answers nothing else to nobody else, outlives a flood and never has systemd itself wait on a caller"
-timeout = 240
-command = '''
-set -eu
-opt=/opt/vilicus-gate
-units=/run/systemd/system
-socket=/run/vilicus/units/units.sock
-unit=vilicus-plugin@told.service
-failed() { echo "FAILED: $1"; sudo journalctl --no-pager --since "-5min" -u 'vilicus-*' | tail -60; exit 1; }
-cleanup() {
-  sudo systemctl stop vilicus-units.socket $unit 2>/dev/null || true
-  sudo rm -rf --one-file-system /run/vilicus $units/vilicus-plugin@.service
-}
-trap cleanup EXIT
-sudo install -D -m 0755 -t $opt ../package/vilicus-units
-for name in core user; do
-  id vilicus-gate-$name >/dev/null 2>&1 || sudo useradd --system vilicus-gate-$name
-done
-sudo mkdir -p $units
-for file in vilicus-units.socket vilicus-units@.service; do
-  ./vilicus-testbed unit-file $file | sudo tee $units/$file >/dev/null
-done
-printf '%s\n' '[Service]' 'ExecStart=/bin/sleep 600' | sudo tee $units/vilicus-plugin@.service >/dev/null
-sudo systemctl daemon-reload
-sudo systemctl start vilicus-units.socket
-begun=$(date '+%Y-%m-%d %H:%M:%S')
-test "$(stat -c '%a %U' /run/vilicus/units $socket)" = "755 root
-600 vilicus-gate-core" || failed modes
-client='use Socket; alarm 20; socket(my $s, AF_UNIX, SOCK_STREAM, 0);
-  connect($s, pack_sockaddr_un($ARGV[0])) or do { print "$!\n"; exit };
-  $SIG{PIPE} = "IGNORE"; syswrite($s, $ARGV[1]); print while <$s>'
-ask_as() { sudo -u "$1" perl -e "$client" $socket "$2"; }
-ask() { ask_as vilicus-gate-core "$1
-"; }
-is() { test "$2" = "$3" || failed "$1: $2"; echo "ok: $1"; }
-is "a unit that does not run" "$(ask "cgroup $unit")" inactive
-sudo systemctl start $unit
-path=$(systemctl show --property=ControlGroup --value $unit)
-test -e "/sys/fs/cgroup$path/cgroup.procs" || failed "no cgroup: $path"
-is "a unit that runs" "$(ask "cgroup $unit")" "active $path"
-sudo systemctl restart $unit
-is "the same after a restart" "$(ask "cgroup $unit")" "active $path"
-for line in "" cgroup "cgroup ssh.service" "cgroup vilicus-core.service" "cgroup vilicus-plugin@*.service" \
-  "cgroup --all" "cgroup $unit ssh.service" "cgroup vilicus-plugin@SECRET.service" "stop $unit" "restart $unit" \
-  "start vilicus-plugin@secret-other.service" "cgroup $unit
-cgroup $unit" "$(head -c 60000 /dev/zero | tr '\0' a)"; do
-  answer=$(ask "$line")
-  test "$answer" = refused || test -z "$answer" -a ${#line} -gt 1000 || failed "not refused: $answer"
-done
-systemctl is-active --quiet $unit || failed "a request stopped a unit"
-! systemctl is-active --quiet vilicus-plugin@secret-other.service || failed "a request started a unit"
-is "a request without an end" "$(ask_as vilicus-gate-core "cgroup $unit")" refused
-is "another user" "$(ask_as vilicus-gate-user "cgroup $unit
-")" "Permission denied"
-sudo chmod 0666 $socket
-is "another user on an open socket" "$(ask_as vilicus-gate-user "cgroup $unit
-")" refused
-sudo chmod 0600 $socket
-sudo -u vilicus-gate-core perl -e 'use Socket; for (1..200) { socket(my $s, AF_UNIX, SOCK_STREAM, 0);
-  connect($s, pack_sockaddr_un($ARGV[0])); push @all, $s; shift @all if @all > 40 } sleep 1' $socket
-answer=
-for _ in $(seq 30); do
-  answer=$(ask "cgroup $unit" || true); test "$answer" = "active $path" && break; sleep 1
-done
-is "it answers after a flood" "$answer" "active $path"
-# Each connection holds the last copy of a TCP socket whose close waits 20 s. The number is that of
-# sendmsg on x86-64.
-sudo -u vilicus-gate-core perl -e 'use Socket; use IO::Handle; socket(my $l, AF_INET, SOCK_STREAM, 0);
-  bind($l, pack_sockaddr_in(0, INADDR_LOOPBACK)) && listen($l, 64) or die "listen: $!"; my (@kept, @sent);
-  sub ask { socket(my $u, AF_UNIX, SOCK_STREAM, 0);
-    connect($u, pack_sockaddr_un($ARGV[0])) or die "connect: $!"; $u }
-  for (1..40) { socket(my $s, AF_INET, SOCK_STREAM, 0); connect($s, getsockname($l)) or die "tcp: $!";
-    accept(my $o, $l); push @kept, $o; setsockopt($s, SOL_SOCKET, SO_LINGER, pack("ii", 1, 20));
-    $s->blocking(0); 1 while syswrite($s, "a" x 65536); push @sent, $s }
-  push @kept, ask() for 1..8;
-  while (my $s = shift @sent) { my $u = ask(); my $byte = "a"; my $right = pack("Qiiix4", 20, 1, 1, fileno $s);
-    my $data = pack("PQ", $byte, 1); my $message = pack("QQPQPQQ", 0, 0, $data, 1, $right, 24, 0);
-    syscall(46, fileno $u, $message, 0) == 1 or die "sendmsg: $!" }
-  $| = 1; print "passed\n"; sleep 20' $socket >/tmp/vilicus-passed & passing=$!
-while kill -0 $passing 2>/dev/null; do
-  timeout 5 systemctl show --property=Version >/dev/null || failed "systemd waits on a caller"
-  sleep 0.2
-done
-wait $passing && grep -qx passed /tmp/vilicus-passed || failed "nothing was passed"
-is "systemd closed no connection itself" "$(systemctl show --property=NRefused --value vilicus-units.socket)" 0
-for _ in $(seq 100); do
-  left=$(systemctl list-units --all --no-legend --plain 'vilicus-units@*'); test -z "$left" && break; sleep 0.1
-done
-is "no process and no failed unit is left" "$left" ""
-log=$(sudo journalctl --no-pager -o cat --since "$begun" -t vilicus-units)
-echo "$log" | sort | uniq -c
-! echo "$log" | grep -qi secret || failed "the log repeats the caller"
-echo "$log" | grep -qx "vilicus-units: vilicus-plugin@: active" || failed "no log line"
-'''
+checks = "the units helper tells the Core's user the cgroup of a unit of its list, starts and stops instances of the two templates and no other unit, serves nobody else, outlives a flood and never has systemd itself wait on a caller"
+timeout = 300
+command = 'bash ../files/ci/gates/units_helper.sh'
+
+# Story 5.4, AC8.
+[gate.testbed-audit-writer-stops-last]
+target = "testbed"
+checks = "when the Core and the audit writer are stopped at once during an action, the entry of that action is recorded"
+timeout = 120
+command = 'bash ../files/ci/gates/audit_order.sh'
 
 # Story 5.2: the keys are wiped at SIGTERM, but for the one the writer of core.db needs to store what is
 # left. The alert is raised after the wipe, and the uptime is saved each minute otherwise. The state

@@ -12,7 +12,7 @@ gate in the Debian 13 VM of ci/vm/README.md against the artefact its tag names:
                        key fails, naming the gate
   build                build each artefact with its own cargo invocation, as a release builds the
                        shipped one, so the testbed crates never share a build with it
-  run --out DIR        validate, then copy each artefact into its own guest directory and run its
+  run --out DIR        validate, copy packaging/ and ci/vm/gates/, then copy each artefact into its own guest directory and run its
                        gates there, package gates first, before the testbed artefact reaches the
                        guest; every gate runs under GNU timeout (its `timeout`, or
                        DEFAULT_GATE_TIMEOUT), between two reads of kernel.core_pattern, as
@@ -57,6 +57,12 @@ TIMED_OUT = 124
 GATE_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # Relative to the guest test user's home; emptied at the start of every run.
 GUEST_GATES_DIR = "release-gates"
+# What the gates need beside the artefacts, by its directory in the guest: the files the package will install,
+# their check and the scripts of the longer gates.
+GUEST_FILES = {
+    "files": [cw.REPO_ROOT / "packaging"],
+    "files/ci": [cw.CI_DIR / "check_units.py", cw.CI_DIR / "unit_profiles.toml", cw.CI_DIR / "vm" / "gates"],
+}
 DEFAULT_ARTEFACT_DIR = cw.REPO_ROOT / "target" / "debug"
 
 
@@ -163,6 +169,11 @@ def run_gates(
 ) -> int:
     checks = vm_harness.Checks(report)
     guest.output(f"rm -rf {GUEST_GATES_DIR}")
+    copied = [guest.copy(paths, f"{GUEST_GATES_DIR}/{directory}") for directory, paths in GUEST_FILES.items()]
+    if not checks.check("gate_files_copied", not any(copied), f"into ~/{GUEST_GATES_DIR}/files, statuses {copied}"):
+        return checks.status
+    # A Windows checkout ends its lines with CR LF, which neither bash nor systemd reads as meant.
+    guest.output(f"find {GUEST_GATES_DIR}/files -type f -exec sed -i 's/\\r$//' {{}} +")
     for target in TARGETS:
         selected = [gate for gate in gates if gate.target == target]
         if not selected:

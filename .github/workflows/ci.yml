@@ -383,7 +383,7 @@ jobs:
       # package gates before the testbed artefact reaches the guest.
       - name: Release gates against the package and testbed artefacts (FR-109)
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: python3 ci/release_gates.py run --out "$VM_RESULTS/release-gates"
       - name: Collect the guest facts and console
         if: always()

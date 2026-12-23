@@ -27,6 +27,14 @@ the process does nothing but say so. Neither `vilicus-ai@` nor `vilicus-plugin@`
 these units says it in its `Description=`. `vilicus-gateway.socket` must not be enabled before the Gateway
 exists (Story 7.1).
 
+## Stopping the audit writer
+
+The Core must end before the audit writer, which records its last actions. systemd sees to it when it stops
+both in one job, as when the host stops. `systemctl stop` with several names makes a job of each, in their
+order: name the Core first, `systemctl stop vilicus-core vilicus-audit`. The other way round the audit writer
+is gone while the Core still ends. No setting of systemd 257 helps: `PartOf=` and `StopPropagatedFrom=` would
+stop the Core, and lock every member, at each restart of the audit writer too, one after a failure included.
+
 ## What the installation must make
 
 - `/var/lib/vilicus`, of `vilicus-core`, mode 0711, and `/var/lib/vilicus/audit`, of `vilicus-audit`, mode

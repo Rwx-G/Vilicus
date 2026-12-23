@@ -9,7 +9,9 @@
 //! restart it (Story 5.1); `core --stop-during-a-call <directory>` and `--stop-during-an-endless-call`
 //! run it for the tests of its end, on the `core.db` that `--create-core-db <directory>` made and
 //! `--read-core-db` reads, if one is there, and `core --without-storage` with a storage library that cannot
-//! be initialised. Later stories add the CI test key of D102 and the start of the doubles
+//! be initialised. `core --peers <unit>...` opens a socket for each unit, for the release gate that has
+//! doubles and intruders connect to them (Story 5.3), and `unit-file <name>` prints a unit file that gate
+//! installs. Later stories add the CI test key of D102 and the start of the doubles
 //! (Story 10.1). Its tests hold the registry of the modules it links, the reference module and a
 //! second module that reads it, and run the gates that need them against the Core's own paths
 //! (Story 3.10): the module contract end to end, and the fault isolation release gate of AD-9.
@@ -18,11 +20,13 @@
 mod contract;
 #[cfg(test)]
 mod gates;
+mod peers;
 mod reader;
 mod registry;
 mod stop;
 #[cfg(test)]
 mod support;
+mod unit_files;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -42,6 +46,8 @@ fn main() -> ExitCode {
         ["core", "--stop-during-an-endless-call", directory] => {
             return ended(stop::run(directory, CallLength::Endless));
         }
+        ["unit-file", name] => return unit_files::print(name),
+        ["core", "--peers", ref units @ ..] => return ended(peers::run(units)),
         ["core", "--create-core-db", directory] => {
             create_core_db(Path::new(directory));
             return ExitCode::SUCCESS;
@@ -62,7 +68,7 @@ fn main() -> ExitCode {
                 "Usage: vilicus-testbed [core --hang main-loop|workers | core --stop-during-a-call \
                  <directory> | core --stop-during-an-endless-call <directory> | core \
                  --create-core-db <directory> | core --read-core-db <directory> | core \
-                 --without-storage]"
+                 --without-storage | core --peers <unit>... | unit-file <name>]"
             );
             return ExitCode::from(2);
         }

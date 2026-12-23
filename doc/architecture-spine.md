@@ -202,7 +202,7 @@ flowchart BT
 
 - **Binds:** FR-1, FR-2, FR-25, FR-33, FR-55, DC-57, DC-65, every process
 - **Prevents:** each epic inventing how processes start, under which identity, and how the Core recognizes them.
-- **Rule:** the package installs static units for the Core, Gateway, audit writer, egress proxy and, from the milestones that introduce them, the WireGuard peer manager (AD-42), the trusted fetcher (AD-46) and the local model runtime (AD-51), each under its own static system user, and template units `vilicus-ai@<instance>.service` and `vilicus-plugin@<name>.service` with `DynamicUser=yes`, plus `vilicus-claude@<member>.service` under a static per-member user (AD-53). AI process instances are named `vilicus-ai@<role>-<member>-<provider>`; researcher instances are `vilicus-ai@researcher-<task>`. The egress allowlist of an instance is derived from its provider alone; an instance bound to the local model runtime has no egress entry. The Core binds each AI connection to (role, member, provider) from the unit name and refuses a token whose member or bound provider differs; an instance with no live token stops after an idle timeout. The Core starts and stops template instances through systemd's D-Bus API, limited by a polkit rule to those templates. Every Vilicus unit sets `ProtectProc=invisible`. Until V1, first-party plugin executables and units ship in the main package (D102); after V1, installing a plugin's executable and unit drop-in is done by the root CLI after the H action is approved. On every accepted connection, the Core identifies the peer by its systemd unit, not by uid alone: it takes the peer's pidfd (`SO_PEERPIDFD`) and pid at accept, checks that the pid is listed in `cgroup.procs` of the cgroup systemd reports for the unit the socket belongs to (`ControlGroup`, pinned once the unit is active), then checks that the pidfd's process has not exited, so a reused pid is refused; it never reads `/proc/<pid>`, which `ProtectProc=invisible` hides from it, and never compares the last component of a cgroup path alone (E10, passed on a Debian 13 VM) [ADOPTED, D125]; a failed `SO_PEERPIDFD`, whatever the errno, refuses the connection with no fallback to the pid alone, and the Core refuses to start on a kernel older than 6.5; `SO_PEERCRED` is never sufficient on its own, whatever another document says about peer credentials, except on the admin socket, whose only identity is uid 0 by `SO_PEERCRED`, in a directory readable by root only. E10 validated this in a container and on a Debian 13 VM; if the cgroup unit cannot be read on a host, each first-party unit runs under its own static user and the Core checks the uid with `SO_PEERCRED`, recorded as weaker. The Core watches the verified process's pidfd for as long as the connection lives; when that process exits, the Core closes the connection and revokes the capability tokens bound to it, even if another process still holds the socket. Template units set `KillMode=control-group`, `NoExecPaths=/` and `ExecPaths=/usr`, and every Vilicus unit, the Core included, denies the `io_uring` system calls explicitly, since `@system-service` includes them [ADOPTED, D125].
+- **Rule:** the package installs static units for the Core, Gateway, audit writer, egress proxy and, from the milestones that introduce them, the WireGuard peer manager (AD-42), the trusted fetcher (AD-46) and the local model runtime (AD-51), each under its own static system user (the units helper of D166 alone runs as root, one short process for each question), and template units `vilicus-ai@<instance>.service` and `vilicus-plugin@<name>.service` with `DynamicUser=yes`, plus `vilicus-claude@<member>.service` under a static per-member user (AD-53). AI process instances are named `vilicus-ai@<role>-<member>-<provider>`; researcher instances are `vilicus-ai@researcher-<task>`. The egress allowlist of an instance is derived from its provider alone; an instance bound to the local model runtime has no egress entry. The Core binds each AI connection to (role, member, provider) from the unit name and refuses a token whose member or bound provider differs; an instance with no live token stops after an idle timeout. The Core asks the units helper (D166) for a unit's `ControlGroup` and to start and stop template instances; the helper accepts a closed list of units, and those templates only to start and stop. Every Vilicus unit sets `ProtectProc=invisible`. Until V1, first-party plugin executables and units ship in the main package (D102); after V1, installing a plugin's executable and unit drop-in is done by the root CLI after the H action is approved. On every accepted connection, the Core identifies the peer by its systemd unit, not by uid alone: it takes the peer's pidfd (`SO_PEERPIDFD`) and pid at accept, checks that the pid is listed in `cgroup.procs` of the cgroup systemd reports for the unit the socket belongs to (`ControlGroup`, pinned once the unit is active), then checks that the pidfd's process has not exited, so a reused pid is refused; it never reads `/proc/<pid>`, which `ProtectProc=invisible` hides from it, and never compares the last component of a cgroup path alone (E10, passed on a Debian 13 VM) [ADOPTED, D125]; a failed `SO_PEERPIDFD`, whatever the errno, refuses the connection with no fallback to the pid alone, and the Core refuses to start on a kernel older than 6.5; `SO_PEERCRED` is never sufficient on its own, whatever another document says about peer credentials, except on the units helper's socket, which only the Core's user can open (D166), and on the admin socket, whose only identity is uid 0 by `SO_PEERCRED`, in a directory of the Core's user, mode 0700. E10 validated this in a container and on a Debian 13 VM; if the cgroup unit cannot be read on a host, each first-party unit runs under its own static user and the Core checks the uid with `SO_PEERCRED`, recorded as weaker. The Core watches the verified process's pidfd for as long as the connection lives; when that process exits, the Core closes the connection and revokes the capability tokens bound to it, even if another process still holds the socket. Template units set `KillMode=control-group`, `NoExecPaths=/` and `ExecPaths=/usr`, and every Vilicus unit, the Core included, denies the `io_uring` system calls explicitly, since `@system-service` includes them [ADOPTED, D125].
 
 ### AD-25: Runtime secrets travel over the peer-verified socket
 
@@ -408,7 +408,8 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | --- | --- | --- | --- | --- | --- |
 | `core/peer/<unit>/core.sock` | Core | One peer instance (Gateway, AI process, plugin, adapter, fetcher, `vilicus wg`) | CBOR (AD-12); MCP for AI processes | Unit name by `SO_PEERPIDFD` (AD-24) | Reachable only by that unit |
 | `core/session/<id>.sock` | Core | `vilicus mcp-bridge` of one connector child (AD-53) | MCP | Connector unit by `SO_PEERPIDFD`, bound to one session token | Reachable only by that connector unit |
-| `core/admin/admin.sock` | Core | Root CLI | CBOR | uid 0 by `SO_PEERCRED` | Directory readable by root only |
+| `core/admin/admin.sock` | Core | Root CLI | CBOR | uid 0 by `SO_PEERCRED` | Directory of the Core's user, mode 0700 |
+| `units/units.sock` | systemd, for the units helper | Core only | One line of text each way (D166) | uid of the Core's user by `SO_PEERCRED` | Socket of the Core's user, mode 0600, in a directory of root |
 | `audit/append.sock` | Audit writer | Core only | CBOR | Unit name by `SO_PEERPIDFD` | Audit writer's directory |
 | `audit/admin/admin.sock` | Audit writer | Root CLI only (flush, sealed audit key for backups) | CBOR | uid 0 by `SO_PEERCRED` | Directory readable by root only |
 | `egress/control.sock` | Egress proxy | Core only (allowlists, modes, budgets) | CBOR | Unit name by `SO_PEERPIDFD` | Egress proxy's directory |
@@ -451,7 +452,7 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | Rust nightly (fuzz job only, D142) | nightly-2026-10-01 |
 | Debian target | 13 (trixie), amd64 for V0.1 |
 | OpenSSL (system, for SQLCipher and webauthn-rs) | Debian 13 libssl3, 3.5 LTS line |
-| tokio | 1.53.3 |
+| tokio | 1.53.3, features `rt-multi-thread`, `net`, `sync`, `time` |
 | axum / hyper | 0.8.9 / 1.12.0 |
 | rustls (aws-lc-rs provider) / tokio-rustls | 0.23.46 / 0.26.6 |
 | rusqlite with `sqlcipher` (links the SQLCipher of `vilicus-storage`, D143, D157) | 0.41.1 |
@@ -520,7 +521,7 @@ flowchart LR
   core -->|"CBOR"| aud
   core -->|"MCP"| ai
   core -->|"CBOR"| pl
-  core -->|"D-Bus, polkit-limited"| systemd["systemd"]
+  core -->|"one line"| units["units helper"] -->|"systemctl"| systemd["systemd"]
   core --> data
   aud --> data
   core -->|"CONNECT"| egr
@@ -577,6 +578,7 @@ crates/
   vilicus-types/           # ids, taint, tier, principal, source vocabulary
   vilicus-proto/           # wire and API types, CBOR framing, canonical encoding
   vilicus-crypto/          # key types, wrappers, KDFs (core-only)
+  vilicus-units/           # units helper of root, no dependency, isolated (D166)
   vilicus-storage/         # SQLCipher handles, authorizer, migrations runner (core-only)
   vilicus-module-api/      # module port: schema, tools, events, undo handlers
   vilicus-core/            # pipeline, policy, tokens, registry, bus, journal, keys, timers
@@ -591,7 +593,7 @@ plugins/                   # vilicus-plugin-<name>, separate executables (after 
 testing/                   # dev only: vilicus-mod-reference, plugin, AI, channel and model doubles, vilicus-testbed binary
 web/                       # Lit + Vite front end, built into the binary
 android/                   # after V0.1, PRD 6.2 step 8
-packaging/                 # cargo-deb metadata, systemd units and templates, polkit rule, maintainer scripts
+packaging/                 # cargo-deb metadata, systemd units and templates, maintainer scripts
 ci/                        # Debian 13 VM harness for systemd-level tests
 ```
 

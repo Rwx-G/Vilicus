@@ -91,40 +91,121 @@ impl From<DecodeError> for FrameError {
     }
 }
 
-/// Reads one frame and returns its message bytes, still undecoded. The length is checked against
-/// the socket kind's maximum before any byte of the message is read. The buffer is never reserved
-/// from the declared length: it holds 64 KiB at first, then doubles only once the bytes it holds
-/// have arrived, and never grows past the declared length, so a frame at the maximum takes one
-/// buffer of exactly its size.
-pub fn read_frame(reader: &mut impl Read, kind: SocketKind) -> Result<Vec<u8>, FrameError> {
-    let mut prefix = [0u8; LENGTH_PREFIX_LEN];
-    reader.read_exact(&mut prefix)?;
-    let len = u32::from_be_bytes(prefix);
-    let max = kind.max_message_len();
-    if len > max {
-        return Err(FrameError::TooLarge {
-            len: u64::from(len),
-            max,
-        });
+/// One frame as it arrives, whatever reads it: a blocking reader ([`read_frame`]) or an async socket.
+///
+/// Its owner reads into [`space`](Self::space), says how many bytes came with
+/// [`advance`](Self::advance), and goes on until [`is_complete`](Self::is_complete). The declared
+/// length is checked against the socket kind's maximum as soon as its four bytes are there, before
+/// any byte of the message has room. The buffer is never reserved from the declared length: it holds
+/// 64 KiB at first, then doubles only once the bytes it holds have arrived, and never grows past the
+/// declared length, so a frame at the maximum takes one buffer of exactly its size.
+///
+/// ```
+/// use vilicus_proto::SocketKind;
+/// use vilicus_proto::frame::IncomingFrame;
+///
+/// let mut frame = IncomingFrame::new(SocketKind::Control);
+/// for byte in [0, 0, 0, 1, 0xf6] {
+///     assert!(!frame.is_complete());
+///     frame.space()[0] = byte;
+///     frame.advance(1).unwrap();
+/// }
+/// assert!(frame.is_complete());
+/// assert_eq!(frame.into_message(), [0xf6]);
+/// ```
+#[derive(Debug)]
+pub struct IncomingFrame {
+    kind: SocketKind,
+    prefix: [u8; LENGTH_PREFIX_LEN],
+    prefix_received: usize,
+    /// The declared length, once it is known and within the maximum.
+    len: Option<usize>,
+    message: Vec<u8>,
+    received: usize,
+}
+
+impl IncomingFrame {
+    /// A frame of a socket of `kind`, of which nothing came yet.
+    pub fn new(kind: SocketKind) -> Self {
+        Self {
+            kind,
+            prefix: [0; LENGTH_PREFIX_LEN],
+            prefix_received: 0,
+            len: None,
+            message: Vec::new(),
+            received: 0,
+        }
     }
-    let len = len as usize;
-    let mut message = Vec::new();
-    while message.len() < len {
-        let received = message.len();
-        let next = received.max(FIRST_READ).min(len - received);
-        message.reserve_exact(next);
-        message.resize(received + next, 0);
-        reader
-            .read_exact(&mut message[received..])
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::UnexpectedEof => FrameError::Io(io::Error::new(
+
+    /// Whether a byte of it came.
+    pub fn is_started(&self) -> bool {
+        self.prefix_received > 0
+    }
+
+    /// Whether all of it came.
+    pub fn is_complete(&self) -> bool {
+        self.len == Some(self.received)
+    }
+
+    /// Where its next bytes go: never empty before the frame is complete, and never past its end.
+    pub fn space(&mut self) -> &mut [u8] {
+        let Some(len) = self.len else {
+            return &mut self.prefix[self.prefix_received..];
+        };
+        if self.received == self.message.len() && self.received < len {
+            let next = self.received.max(FIRST_READ).min(len - self.received);
+            self.message.reserve_exact(next);
+            self.message.resize(self.received + next, 0);
+        }
+        &mut self.message[self.received..]
+    }
+
+    /// Says that `count` bytes were written at the start of [`space`](Self::space). A length above the
+    /// socket kind's maximum is refused here; the frame is then of no more use.
+    pub fn advance(&mut self, count: usize) -> Result<(), FrameError> {
+        if self.len.is_some() {
+            self.received = (self.received + count).min(self.message.len());
+            return Ok(());
+        }
+        self.prefix_received = (self.prefix_received + count).min(LENGTH_PREFIX_LEN);
+        if self.prefix_received == LENGTH_PREFIX_LEN {
+            let len = u32::from_be_bytes(self.prefix);
+            let max = self.kind.max_message_len();
+            if len > max {
+                return Err(FrameError::TooLarge {
+                    len: u64::from(len),
+                    max,
+                });
+            }
+            self.len = Some(len as usize);
+        }
+        Ok(())
+    }
+
+    /// The message bytes, still undecoded: those received so far when the frame is not complete.
+    pub fn into_message(mut self) -> Vec<u8> {
+        self.message.truncate(self.received);
+        self.message
+    }
+}
+
+/// Reads one frame and returns its message bytes, still undecoded, as [`IncomingFrame`] bounds them.
+pub fn read_frame(reader: &mut impl Read, kind: SocketKind) -> Result<Vec<u8>, FrameError> {
+    let mut frame = IncomingFrame::new(kind);
+    while !frame.is_complete() {
+        match reader.read(frame.space()) {
+            Ok(0) => {
+                return Err(FrameError::Io(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "the stream ended inside a frame",
-                )),
-                _ => FrameError::Io(error),
-            })?;
+                )));
+            }
+            Ok(count) => frame.advance(count)?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(FrameError::Io(error)),
+        }
     }
-    Ok(message)
+    Ok(frame.into_message())
 }
 
 /// Reads one frame and decodes its message as `T`, through the canonical profile (head walk

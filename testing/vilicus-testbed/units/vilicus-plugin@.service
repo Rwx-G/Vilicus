@@ -1,0 +1,11 @@
+# A plugin played by the test double, which sees its own socket of the Core and no other (Story 5.3).
+[Unit]
+Requires=vilicus-gate-sockets.service
+After=vilicus-gate-sockets.service
+
+[Service]
+DynamicUser=yes
+User=vilicus-gate-peer
+TemporaryFileSystem=/run
+BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+ExecStart=/opt/vilicus-gate/vilicus-double-plugin stay /run/vilicus/peer/core.sock %n

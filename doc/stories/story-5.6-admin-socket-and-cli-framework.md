@@ -50,6 +50,19 @@ So that host administration never leaks a secret through arguments, environment 
 **And** each delay then ends once its whole duration of uptime has accumulated since it started, no earlier (test), and the command shows the new ends
 **And** with no suspension, or another one than the one shown, the command is refused and changes nothing
 
+**AC7 (AD-24, AD-55) (Story 5.3)**
+**Given** the CLI run by root, and the administration socket in a directory the Core's user can change
+**When** the CLI connects
+**Then** before it sends anything, the `Hello` and any secret included, it verifies who listens: the pidfd of the process at the other end, its pid in `cgroup.procs` of the cgroup systemd reports for the Core's unit, then that this process has not exited
+**And** it follows no symbolic link at the path of the socket
+**And** a test per case: a socket of another process of the Core's user, a link to a socket elsewhere, and a listener that exits during the check are each refused before a byte is sent
+
+**AC8 (Story 5.3)**
+**Given** a command that waits for its operator longer than the Core keeps a silent client of the administration socket (`Limits::CORE.idle`)
+**When** the operator answers
+**Then** the command goes on, because the CLI connects only once it has something to send, or sent `Ping` meanwhile (test)
+**And** when every place of the socket is taken, the CLI says so within a bound instead of waiting without a word
+
 **Dependencies:**
 - Story 5.3 (administration socket)
 - Story 5.2 (suspension of the security delays), for AC6, which the owner settled on 2026-12-23

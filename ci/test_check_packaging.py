@@ -23,6 +23,8 @@ GRAPH = tcw.GRAPH
 # A test double next to the node samples, so that the testbed artefact holds more than one
 # executable, as it does in the repository.
 DOUBLE = "vilicus-double-sample"
+# The one shipped executable outside the graph (D166).
+HELPER = "vilicus-units"
 
 
 class Metadata:
@@ -37,6 +39,7 @@ class Metadata:
             self.add(name, directory, "bin" if node.shipped or node.id == "testbed" else "lib")
         testing = next(node for node in GRAPH.nodes.values() if node.dev_only)
         self.add(DOUBLE, f"{testing.paths[0]}/{DOUBLE}", "bin")
+        self.add(HELPER, f"crates/{HELPER}", "bin")
         names = self.node_names()
         for node in GRAPH.nodes.values():
             for target in node.depends_on:
@@ -100,11 +103,19 @@ class ArtefactTest(PackagingTestCase):
     def test_repository_artefacts_over_the_declared_graph_pass(self) -> None:
         self.assertEqual(self.check(), [])
 
-    def test_repository_artefacts_are_built_by_the_shipped_node(self) -> None:
-        shipped = {self.names[node.id] for node in GRAPH.nodes.values() if node.shipped}
+    def test_repository_artefacts_are_built_by_the_shipped_node_or_the_units_helper(self) -> None:
+        shipped = {self.names[node.id] for node in GRAPH.nodes.values() if node.shipped} | {HELPER}
         for artefact in cp.load_artefacts(CONFIG):
             with self.subTest(artefact=artefact.name):
                 self.assertIn(artefact.package, shipped)
+
+    def test_the_units_helper_is_isolated_and_depends_on_nothing(self) -> None:
+        table = GRAPH.classify_isolated(HELPER, f"crates/{HELPER}")
+        self.assertIsNotNone(table)
+        self.assertEqual(tuple(table.depends_on), ())
+        manifest = tomllib.loads((cp.ARTEFACTS_FILE.parent.parent / "crates" / HELPER / "Cargo.toml").read_text(encoding="utf-8"))
+        kinds = ("dependencies", "dev-dependencies", "build-dependencies", "target")
+        self.assertEqual([manifest[kind] for kind in kinds if manifest.get(kind)], [])
 
     def test_never_packaged_crates_are_those_of_the_listed_nodes(self) -> None:
         found = self.never_packaged()

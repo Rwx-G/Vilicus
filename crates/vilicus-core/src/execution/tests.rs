@@ -23,10 +23,12 @@ use vilicus_module_api::{
     ModuleCode, ModuleDeclaration, Query, Records, Table, Tier, Tool, ToolCall, ToolHandler, Topic,
     Value, WriteError,
 };
+use vilicus_proto::SocketKind;
+use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_storage::{KeyEpoch, ModuleFile, Partition};
 use vilicus_types::{
-    ARGON2ID_QUEUE_WAIT, AvailabilityState, CallId, HANDLER_TIME_BUDGET, Id, ModuleName, Principal,
-    Source, Taint, UtcMillis,
+    ARGON2ID_QUEUE_WAIT, AvailabilityState, CallId, ClientError, ClientFacingError,
+    HANDLER_TIME_BUDGET, Id, ModuleName, Principal, Source, Taint, UtcMillis,
 };
 
 use super::writer::QUEUED_JOBS;
@@ -40,6 +42,10 @@ use crate::record::tests::{KEY, create_sql, noon, scratch_dir};
 use crate::record::tests_call::ella;
 use crate::record::{Authority, Call, CallResult, Consumed, Invocation, RecordError, Stamper};
 use crate::registry::{Registry, frozen};
+use crate::sockets::tests::{Ask, Client, scratch};
+use crate::sockets::{
+    Connection, ControlGroup, Limits, PeerUnit, Service, Sockets, Stop, UnitCgroups,
+};
 use crate::startup::{BringUpReport, FileOutcome, NothingToRekey};
 
 const EPOCH: KeyEpoch = KeyEpoch {
@@ -1570,6 +1576,148 @@ fn an_action_on_a_module_that_cannot_serve_is_refused_at_once() {
         async |()| Ok::<_, ((), ())>(()),
     ));
     assert!(matches!(missing, Err(ActionError::NotOpen)));
+}
+
+// Actions asked over a socket (Story 5.3, AC9)
+
+/// A service as the pipeline will be: a write goes through [`Execution::act`], and what `act` refuses is
+/// answered `module_unavailable`.
+struct Writes {
+    execution: Arc<Execution>,
+    writers: Arc<PartitionWriters>,
+    entries: mpsc::Sender<bool>,
+}
+
+impl Service for Writes {
+    type Request = Ask;
+    type Reply = String;
+    const PROTOCOL: &'static str = PEER_PROTOCOL;
+    const VERSIONS: &'static [ProtocolVersion] = &[FIRST_VERSION];
+    const KIND: SocketKind = SocketKind::Control;
+
+    async fn handle(
+        &self,
+        _: &Arc<Connection>,
+        request: Request<Ask>,
+    ) -> Result<String, ClientError> {
+        let title = request.body.0;
+        let entries = self.entries.clone();
+        let append = async move |outcome: Outcome| {
+            let committed = matches!(outcome, Ok(CallResult::Committed(_)));
+            entries.send(committed).expect("the test waits");
+            Ok::<_, (_, ())>(outcome)
+        };
+        let job = tool_call(self.execution.handlers(), "block", &title);
+        let tasks = name("tasks");
+        let action = self
+            .execution
+            .act(ActionTimer::start(), &self.writers, &tasks, job, append);
+        match action.await {
+            Ok(_) => Ok(title),
+            Err(ActionError::Unavailable(refused)) => Err(refused.to_client_error()),
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+}
+
+/// An instance whose `tasks` one unit writes over its socket, with this process in the unit.
+fn written_over_a_socket(
+    label: &str,
+) -> (
+    Instance,
+    Arc<PartitionWriters>,
+    mpsc::Receiver<bool>,
+    PathBuf,
+) {
+    struct ThisProcess(PathBuf);
+    impl UnitCgroups for ThisProcess {
+        fn control_group<'a>(&'a self, _: &'a PeerUnit) -> ControlGroup<'a> {
+            let group = self.0.to_str().expect("UTF-8").to_owned();
+            Box::pin(async { Ok(group) })
+        }
+    }
+    let instance = Instance::new(label);
+    let (writers, _) = instance.open();
+    let (sender, entries) = mpsc::channel();
+    let service = Writes {
+        execution: Arc::clone(&instance.execution),
+        writers: Arc::clone(&writers),
+        entries: sender,
+    };
+    let directory = scratch();
+    let group = directory.join("group");
+    std::fs::create_dir(&group).expect("made");
+    let own = format!("{}\n", std::process::id());
+    std::fs::write(group.join("cgroup.procs"), own).expect("written");
+    let runtime = instance.runtime.handle().clone();
+    let sockets = Sockets::open(
+        runtime,
+        &directory,
+        Stop::default(),
+        Limits::CORE,
+        Arc::default(),
+    )
+    .expect("open")
+    .with_cgroup_root("/".into());
+    let unit = PeerUnit::parse(SOCKET_UNIT).expect("a unit");
+    sockets
+        .listen_peer(unit, Arc::new(ThisProcess(group)), Arc::new(service))
+        .expect("listening");
+    let path = directory.join("peer").join(SOCKET_UNIT).join("core.sock");
+    (instance, writers, entries, path)
+}
+
+const SOCKET_UNIT: &str = "vilicus-gateway.service";
+
+fn asking(path: &Path, title: &str) -> Client {
+    let mut client = Client::connect(path);
+    client.greet(SOCKET_UNIT);
+    client.ask(1, title);
+    client
+}
+
+/// A client that leaves while the handler of its write runs leaves the write and its audit entry whole.
+#[test]
+fn a_client_that_leaves_during_its_write_leaves_it_written_and_audited() {
+    const TITLE: &str = "left over a socket";
+    let (instance, writers, entries, path) = written_over_a_socket("socket-client-left");
+    let (started, open) = gate(TITLE);
+    let client = asking(&path, TITLE);
+    started.recv_timeout(LONG).expect("the handler runs");
+    drop(client);
+    // The Core saw the end before the handler goes on: the first place is free for as many clients as
+    // there are places.
+    let _all: Vec<Client> = (0..Limits::CORE.connections)
+        .map(|_| {
+            let mut client = Client::connect(&path);
+            client.greet(SOCKET_UNIT);
+            client
+        })
+        .collect();
+    assert!(entries.try_recv().is_err());
+    open.send(()).expect("the handler waits");
+    assert!(entries.recv_timeout(LONG).expect("the entry is appended"));
+    let titles = instance.runtime.block_on(titles(&writers, "tasks"));
+    assert_eq!(titles, [TITLE]);
+}
+
+/// Once a handler that never returns put its module out of service, a client is refused at once.
+#[test]
+fn a_client_of_a_module_that_cannot_serve_is_refused_at_once() {
+    const STUCK: &str = "stuck over a socket";
+    let (instance, _writers, _entries, path) = written_over_a_socket("socket-unavailable");
+    let (started, open) = gate(STUCK);
+    let _stuck = asking(&path, STUCK);
+    started.recv_timeout(LONG).expect("the handler runs");
+    let over = HANDLER_TIME_BUDGET + Duration::from_millis(1);
+    instance.clock.advance(over);
+    instance.execution.expire_overdue();
+    let error = asking(&path, "refused")
+        .answer()
+        .result
+        .expect_err("the module cannot serve");
+    assert_eq!(error.code.as_str(), "module_unavailable");
+    open.send(()).expect("the handler waits");
 }
 
 // Key operations on the threads of the model (D154)

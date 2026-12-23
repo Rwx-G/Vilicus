@@ -94,6 +94,10 @@ pub enum CoreDbUnavailable {
     Refused(vilicus_storage::Error),
     /// Its thread did not start.
     Thread(io::Error),
+    /// Another Core runs on the data directory.
+    DataInUse(PathBuf),
+    /// The data directory could not be locked against another Core.
+    DataNotLocked(io::Error),
     /// It is open.
     AlreadyOpen,
 }
@@ -110,7 +114,7 @@ impl CoreDbUnavailable {
             Self::Refused(error) => {
                 error.is_environmental() && !matches!(error, vilicus_storage::Error::WrongKey)
             }
-            Self::Thread(_) => true,
+            Self::Thread(_) | Self::DataInUse(_) | Self::DataNotLocked(_) => true,
             Self::AlreadyOpen => false,
         }
     }
@@ -124,6 +128,10 @@ impl fmt::Display for CoreDbUnavailable {
                 .write_str("the instance key does not open it, or its first page is damaged"),
             Self::Refused(error) => write!(formatter, "{error}"),
             Self::Thread(error) => write!(formatter, "its thread did not start: {error}"),
+            Self::DataInUse(data) => write!(formatter, "{} is another Core's", data.display()),
+            Self::DataNotLocked(error) => {
+                write!(formatter, "the data directory cannot be locked: {error}")
+            }
             Self::AlreadyOpen => formatter.write_str("it is open already"),
         }
     }

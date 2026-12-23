@@ -21,6 +21,7 @@ use vilicus_storage::{Acknowledger, MigrationTrack, ModuleFile, Partition};
 use vilicus_types::{AvailabilityState, Id, ModuleName, SuspensionCause};
 
 use crate::availability::Fault;
+use crate::sockets::PeerUnit;
 
 mod codec;
 pub(crate) mod queue;
@@ -91,6 +92,55 @@ impl fmt::Display for MemberKeyCheck {
             Self::Commitment => "the member's commitment to the household key",
             Self::HouseholdKeyVersion => "the version of the household key",
         })
+    }
+}
+
+/// Who a socket of the Core refused that had no way to it by accident (AD-24, AD-55; Story 5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Intruder {
+    /// A process outside the unit, on the socket only that unit can reach.
+    OtherUnit,
+    /// A process of the unit, which said it is another one.
+    OtherUnitDeclared,
+    /// A process that is not root's, on the administration socket.
+    NotRoot,
+}
+
+impl fmt::Display for Intruder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::OtherUnit => "a process of another unit",
+            Self::OtherUnitDeclared => "a process of its unit, which gave the name of another",
+            Self::NotRoot => "a process that is not root's",
+        })
+    }
+}
+
+/// A socket of the Core. The name of a unit is one the Core opened a socket for, never one a client gave.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SocketName {
+    /// The administration socket.
+    Admin,
+    /// The socket of a peer unit.
+    Peer(PeerUnit),
+}
+
+impl SocketName {
+    /// Its place under the runtime directory, as the log names it.
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Admin => "admin".to_owned(),
+            Self::Peer(unit) => format!("peer/{unit}"),
+        }
+    }
+}
+
+impl fmt::Display for SocketName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Admin => formatter.write_str("the administration socket"),
+            Self::Peer(unit) => write!(formatter, "the socket of {unit}"),
+        }
     }
 }
 
@@ -321,6 +371,21 @@ pub enum InstanceAdminAlert {
     /// `core.db` could not be opened as the Core started, and is open now: until then no security delay
     /// ended, none was started and no alert was delivered.
     CoreDbOpenedLate,
+    /// A socket of the Core refused somebody only a broken sandbox or a compromised process brings there:
+    /// the log names the process. Raised once in a while for each socket, however often it happens
+    /// (`Limits::alert` of [`crate::sockets`]).
+    IntruderRefused {
+        /// Where.
+        socket: SocketName,
+        /// Who.
+        intruder: Intruder,
+    },
+    /// A client made a socket of the Core wait, for longer than any honest use: nobody is served there
+    /// until it ends or the Core restarts.
+    SocketStuck {
+        /// Where.
+        socket: SocketName,
+    },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -531,6 +596,15 @@ impl fmt::Display for InstanceAdminAlert {
             Self::CoreDbOpenedLate => formatter.write_str(
                 "core.db could not be opened as the Core started, and is open now: no delay ran and no \
                  alert was delivered until then",
+            ),
+            Self::IntruderRefused { socket, intruder } => write!(
+                formatter,
+                "{socket}: the Core refused {intruder}; its log says which"
+            ),
+            Self::SocketStuck { socket } => write!(
+                formatter,
+                "{socket}: a client keeps the Core from serving anybody there; stop its process, and \
+                 restart the Core if that does not help"
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

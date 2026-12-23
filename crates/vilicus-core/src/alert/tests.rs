@@ -10,6 +10,7 @@ use super::*;
 use crate::core_db::tests::seal;
 use crate::record::tests::{KEY, noon, scratch_dir};
 use crate::record::tests_call::{ella, noe};
+use crate::sockets::PeerUnit;
 
 const REACT: &Consumer = &Consumer {
     name: "react",
@@ -126,6 +127,18 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::CoreDbOpenedLate.into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
+    let unit = PeerUnit::parse("vilicus-ai@assistant-1-local.service").expect("a unit");
+    for socket in [SocketName::Admin, SocketName::Peer(unit)] {
+        for intruder in [
+            Intruder::OtherUnit,
+            Intruder::OtherUnitDeclared,
+            Intruder::NotRoot,
+        ] {
+            let socket = socket.clone();
+            samples.push(InstanceAdminAlert::IntruderRefused { socket, intruder }.into());
+        }
+        samples.push(InstanceAdminAlert::SocketStuck { socket }.into());
+    }
     samples.extend([MigrationTrack::Core, MigrationTrack::Module].map(|track| {
         InstanceAdminAlert::MigrationFailed {
             module: module.clone(),
@@ -228,11 +241,18 @@ fn a_stored_alert_that_was_not_written_so_is_refused() {
 }
 
 #[test]
-fn what_every_adult_is_told_is_about_security() {
+fn what_every_adult_is_told_the_sockets_and_a_loss_are_about_security() {
     for alert in samples() {
         let told_to_adults = alert.audience() == AlertAudience::EveryAdult;
         let counts_losses = alert == InstanceAdminAlert::AlertsDropped.into();
-        assert_eq!(alert.is_security(), told_to_adults || counts_losses);
+        let of_a_socket = matches!(
+            alert,
+            Alert::InstanceAdmin(
+                InstanceAdminAlert::IntruderRefused { .. } | InstanceAdminAlert::SocketStuck { .. }
+            )
+        );
+        let is_security = told_to_adults || counts_losses || of_a_socket;
+        assert_eq!(alert.is_security(), is_security);
     }
 }
 

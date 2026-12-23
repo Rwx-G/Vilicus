@@ -246,7 +246,8 @@ fn a_ready_core_has_locked_its_key_memory() {
 
 /// AC4: no source of a shipped crate reads an environment variable, so that no secret comes from
 /// one; `sd-notify` alone reads systemd's three. No shipped crate starts another process, which
-/// would inherit them, and the panic hook of D131 is set in one place.
+/// would inherit them, but the units helper, which holds no secret, runs one program and clears its
+/// environment (D166), and the panic hook of D131 is set in one place.
 #[test]
 fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
     fn sources(directory: PathBuf, found: &mut Vec<PathBuf>) {
@@ -268,12 +269,18 @@ fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
         sources(member.expect("one").path().join("src"), &mut found);
     }
     let mut hooks = Vec::new();
+    let mut starters = Vec::new();
     for path in &found {
         let source = std::fs::read_to_string(path).expect("read");
         // The unit tests written at the end of a file are not shipped.
         let shipped = source.split("\nmod tests {").next().unwrap_or(&source);
-        for word in ["env::var", "env::vars", "process::Command", "take_hook"] {
+        for word in ["env::var", "env::vars", "take_hook"] {
             assert!(!shipped.contains(word), "{word} in {}", path.display());
+        }
+        if shipped.contains("Command::new(") || shipped.contains("process::Command") {
+            starters.push(path.file_name().expect("a name").to_owned());
+            assert_eq!(shipped.matches("Command::new(").count(), 1);
+            assert!(shipped.contains(".env_clear()"));
         }
         if shipped.contains("set_hook(") {
             hooks.push(path.file_name().expect("a name").to_owned());
@@ -281,4 +288,5 @@ fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
     }
     assert!(found.len() > 50, "{} sources", found.len());
     assert_eq!(hooks, ["memory.rs"]);
+    assert_eq!(starters, ["systemctl.rs"]);
 }

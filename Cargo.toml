@@ -104,11 +104,11 @@ aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "z
 libc = { version = "=0.2.191", default-features = false }
 # The async runtime of the Core and the readiness and watchdog messages of its unit (Story 5.1,
 # spine AD-9 and Stack), at the Stack's versions, pinned exactly, for vilicus-core only. `tokio`
-# takes the multi-thread runtime, its synchronisation types and its timers: no `net` (Story 5.3
-# adds it with the first socket), no `io-util`, `fs`, `process`, `signal` (SIGTERM is taken by
-# vilicus-crypto, D154) or `macros`, so it brings one crate, pin-project-lite. `sd-notify` has no
-# feature.
-tokio = { version = "=1.53.3", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
+# takes the multi-thread runtime, its synchronisation types, its timers and, for the Core's Unix
+# sockets (Story 5.3), `net`: no `io-util`, `fs`, `process`, `signal` (SIGTERM is taken by
+# vilicus-crypto, D154) or `macros`. It brings pin-project-lite, and `net` brings mio and socket2,
+# with three crates more in Cargo.lock that no Linux build compiles. `sd-notify` has no feature.
+tokio = { version = "=1.53.3", default-features = false, features = ["rt-multi-thread", "net", "sync", "time"] }
 sd-notify = { version = "=0.5.0", default-features = false }
 # The reader of the operator's settings file (Story 5.1, AC4, spine AD-22; owner approval
 # 2026-12-23), pinned exactly, for vilicus-core only: `parse` reads a document into a borrowed table

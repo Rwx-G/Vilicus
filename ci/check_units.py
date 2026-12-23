@@ -8,11 +8,11 @@ check fails when
   file, a directory of drop-ins included;
 - a unit file lacks a declared line, holds another value for it, or holds a line that is not declared;
 - anything under packaging/ is a drop-in of a unit or a polkit rule, wherever it lies;
-- a declaration breaks a rule (`rule_violations`). A service has each line of the profile the spike of E10
-  measured, but for the departures named here; every other key is refused unless a rule allows its value; and
-  no key is repeated or emptied. So a weaker declaration does not pass by being declared, except in the keys
-  of `UNJUDGED_KEYS`, the numbers of `MemoryMax=` and `TasksMax=`, the command of `ExecStart=` within its two
-  directories, and `Description=`, which only the review of a change judges.
+- a declaration is not that of `rule_violations`: for a service, the profile the spike of E10 measured and the
+  lines of its own table here; for another unit, its table. A line more, a line less or another value fails, so
+  a unit weakened with its declaration does not pass. Two things are left to the review of a change:
+  `Description=`, and how large the numbers written `*` in the tables are, the limits of the helper's socket
+  apart (`flood_violations`). A change of these tables is a change of policy.
 
 With `--security`, `systemd-analyze security` must give each service an exposure of 2.0 at most.
 
@@ -67,9 +67,7 @@ HELPER = "vilicus-units@.service"
 HELPER_SOCKET = "vilicus-units.socket"
 EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
-CLOCK_WAIT = "vilicus-clock-wait.service"
 TARGET = "vilicus.target"
-TEMPLATES = frozenset({"vilicus-ai@.service", "vilicus-plugin@.service"})
 # What the loaded filter must refuse and allow (AC6).
 REFUSED_CALLS = frozenset({"io_uring_setup", "io_uring_enter", "io_uring_register", "mount", "setuid"})
 ALLOWED_CALLS = frozenset({"pidfd_open"})
@@ -171,191 +169,217 @@ def reference_lines(template: str) -> Lines:
     return {key: values for key, values in block.items() if key[1] not in SET_BY_EACH_UNIT}
 
 
-# Lines of the reference that a rule of their own judges.
+# Lines of the reference that the tables below give.
 SET_BY_EACH_UNIT = frozenset({"TemporaryFileSystem", "BindPaths", "PrivateUsers", "MemoryMax", "TasksMax"})
-# The units that depart from the reference, and to what.
-DEPARTURES = {
-    (EGRESS, "PrivateNetwork"): ["no"],
-    (EGRESS, "RestrictAddressFamilies"): ["AF_UNIX AF_INET AF_INET6"],
-    (HELPER, "UMask"): ["0777"],
-    (HELPER, "SystemCallFilter"): [
-        "@system-service",
-        "~@privileged @resources @aio",
-        "~io_uring_setup io_uring_enter io_uring_register",
-    ],
+
+# `*` is one number above zero, with its unit: no list, no percentage, and no `infinity`.
+NUMBER = re.compile(r"[1-9][0-9]*[sM]?")
+
+SERVICE = """
+[Service]
+NoExecPaths=/
+TemporaryFileSystem=/run:ro
+KeyringMode=private
+MemorySwapMax=0
+MemoryMax=*
+TasksMax=*
+"""
+# Stopped and restarted with the target, and never given up (D167).
+MEMBER = """
+[Unit]
+PartOf=vilicus.target
+[Install]
+WantedBy=vilicus.target
+"""
+RESTARTED = """
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Restart=on-failure
+RestartSec=*
+RestartSteps=*
+RestartMaxDelaySec=*
+ExecPaths=/usr/bin/vilicus /usr/lib
+"""
+# The Core must run and is never started (D167).
+INSTANCE = """
+[Unit]
+Requisite=vilicus-core.service
+After=vilicus-core.service
+CollectMode=inactive-or-failed
+[Service]
+Type=exec
+DynamicUser=yes
+PrivateUsers=yes
+ExecPaths=/usr
+BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+"""
+
+# Each unit: the shared tables it takes, and its own lines, which replace those of the profile.
+UNITS: dict[str, tuple[str, ...]] = {
+    TARGET: ("""
+[Install]
+WantedBy=multi-user.target
+""",),
+    # PrivateUsers= is absent: the Core checks who its peers are (D125). The audit writer and the egress proxy
+    # will too.
+    CORE: (SERVICE, MEMBER, RESTARTED, """
+[Unit]
+Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
+[Service]
+Type=notify
+User=vilicus-core
+Group=vilicus-core
+ExecStart=/usr/bin/vilicus core
+ImportCredential=vilicus.instance-key:instance-key
+WatchdogSec=*
+TimeoutStopSec=*
+RuntimeDirectory=vilicus/core
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+BindReadOnlyPaths=/run/vilicus /run/systemd/notify
+BindPaths=/run/vilicus/core
+ReadWritePaths=/var/lib/vilicus
+InaccessiblePaths=/var/lib/vilicus/audit
+LimitMEMLOCK=*
+"""),
+    "vilicus-gateway.service": (SERVICE, MEMBER, RESTARTED, """
+[Unit]
+After=vilicus.target vilicus-core.service
+[Service]
+Type=exec
+User=vilicus-gateway
+Group=vilicus-gateway
+ExecStart=/usr/bin/vilicus gateway
+PrivateUsers=yes
+"""),
+    # The loopback alone until Story 7.1.
+    "vilicus-gateway.socket": (MEMBER, """
+[Unit]
+After=vilicus.target
+[Socket]
+ListenStream=127.0.0.1:443
+"""),
+    AUDIT: (SERVICE, MEMBER, RESTARTED, """
+[Unit]
+After=vilicus.target
+[Service]
+Type=exec
+User=vilicus-audit
+Group=vilicus-audit
+ExecStart=/usr/bin/vilicus audit
+ReadWritePaths=/var/lib/vilicus/audit
+"""),
+    EGRESS: (SERVICE, MEMBER, RESTARTED, """
+[Unit]
+After=vilicus.target
+[Service]
+Type=exec
+User=vilicus-egress
+Group=vilicus-egress
+ExecStart=/usr/bin/vilicus egress
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+"""),
+    "vilicus-ai@.service": (SERVICE, INSTANCE, """
+[Service]
+User=va-%i
+ExecStart=/usr/bin/vilicus ai %i
+LoadCredential=secret:vilicus-ai.%i
+"""),
+    "vilicus-plugin@.service": (SERVICE, INSTANCE, """
+[Service]
+User=vp-%i
+ExecStart=/usr/lib/vilicus/plugins/%i
+LoadCredential=secret:vilicus-plugin.%i
+"""),
+    HELPER_SOCKET: (MEMBER, """
+[Unit]
+After=vilicus.target
+[Socket]
+ListenStream=/run/vilicus/units/units.sock
+DirectoryMode=0755
+SocketUser=vilicus-core
+SocketMode=0600
+RemoveOnStop=yes
+Accept=yes
+Backlog=*
+MaxConnections=*
+PollLimitIntervalSec=*
+PollLimitBurst=*
+TriggerLimitIntervalSec=*
+TriggerLimitBurst=*
+"""),
+    # No User=: systemd obeys root alone on its private socket (D166).
+    HELPER: (SERVICE, """
+[Unit]
+CollectMode=inactive-or-failed
+[Service]
+Type=simple
+ExecStart=/usr/lib/vilicus/vilicus-units answer %i
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=*
+TimeoutStopSec=*
+UMask=0777
+TemporaryFileSystem=/run:ro /var:ro /etc:ro /root:ro
+BindReadOnlyPaths=/run/systemd/private /run/systemd/system /run/vilicus/units
+PrivateMounts=yes
+ExecPaths=/usr/bin/systemctl /usr/lib
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @aio
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+LimitNOFILE=*
+"""),
+    "vilicus-clock-wait.service": (SERVICE, """
+[Unit]
+Wants=time-sync.target
+After=chrony.service
+Before=time-sync.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=_chrony
+Group=_chrony
+ExecStart=-/usr/bin/timeout 60 /usr/bin/chronyc -n -h /run/chrony/chronyd.sock waitsync 0 1 0 1
+TimeoutStartSec=*
+BindPaths=/run/chrony
+PrivateUsers=yes
+ExecPaths=/usr/bin/timeout /usr/bin/chronyc /usr/lib
+"""),
 }
-
-# An empty value empties these on purpose. Everywhere else it takes back what an earlier line gave.
-EMPTY_KEYS = frozenset({"CapabilityBoundingSet", "AmbientCapabilities"})
-# The one key whose lines add up here. Of any other a second line replaces the first or adds to it unseen.
-REPEATED_KEYS = frozenset({"SystemCallFilter"})
-# Keys a rule cannot judge, or that only take something away: a person reads them in the review.
-UNJUDGED_KEYS = frozenset(
-    "Type RemainAfterExit Restart RestartSec RestartSteps RestartMaxDelaySec TimeoutStartSec TimeoutStopSec "
-    "WatchdogSec RuntimeMaxSec InaccessiblePaths LimitNOFILE".split()
-)
-UNIT_NAMES = r"(vilicus(-[a-z-]+@?)?\.(service|socket|target)|chrony\.service|time-sync\.target)"
-HELPER_SOCKET_LINES = {
-    "ListenStream": "/run/vilicus/units/units.sock",
-    "DirectoryMode": "0755",
-    "SocketUser": "vilicus-core",
-    "SocketMode": "0600",
-    "RemoveOnStop": "yes",
-    "Accept": "yes",
-}
-HELPER_SOCKET_BOUNDS = frozenset(
-    "Backlog MaxConnections PollLimitIntervalSec PollLimitBurst TriggerLimitIntervalSec TriggerLimitBurst".split()
-)
-
-
-def may_hold(name: str, key: str, value: str) -> bool:
-    """Whether the service `name` may have `value` for `key`, one the reference does not hold. A key without a
-    rule is refused, so a new one comes with its rule."""
-    each = value.split()
-    template = name in TEMPLATES
-
-    def all_match(pattern: str) -> bool:
-        return bool(each) and all(re.fullmatch(pattern, one) for one in each)
-
-    match key:
-        case "ExecStart":
-            # A `+` or a `!` has systemd run the command outside the sandbox.
-            return re.match(r"-?/usr/(bin|lib/vilicus)/", value) is not None
-        case "User" | "Group":
-            if template:
-                return key == "User" and re.fullmatch(r"v[ap]-%i", value) is not None
-            # systemd obeys root alone on its private socket (D166).
-            return name != HELPER and re.fullmatch(r"vilicus-[a-z]+" if name != CLOCK_WAIT else "_chrony", value) is not None
-        case "DynamicUser":
-            return template and value == "yes"
-        case "PrivateUsers":
-            # The Core and those that will check a peer need the real users (D125).
-            return name not in (CORE, HELPER) and value == "yes"
-        case "MemoryMax":
-            return re.fullmatch(r"[1-9][0-9]*M", value) is not None
-        case "TasksMax":
-            return re.fullmatch(r"[1-9][0-9]*", value) is not None
-        case "MemorySwapMax":
-            return value == "0"
-        case "LimitMEMLOCK":
-            # Its value is computed by crates/vilicus-core/src/process/unit_file.rs.
-            return name == CORE
-        case "KeyringMode":
-            return value == "private"
-        case "NoExecPaths":
-            return value == "/"
-        case "PrivateMounts":
-            return value == "yes"
-        case "ExecPaths":
-            return value == "/usr" if template else all_match(r"/usr/lib|/usr/bin/[a-z]+")
-        case "TemporaryFileSystem":
-            return each[:1] == ["/run:ro"] and all_match(r"/[a-z]+:ro")
-        case "ReadWritePaths":
-            return not template and all_match(r"/var/lib/vilicus(/[a-z]+)?")
-        case "BindPaths":
-            if template:
-                return value == "/run/vilicus/core/peer/%n:/run/vilicus/peer"
-            return value == "/run/chrony" if name == CLOCK_WAIT else all_match(r"/run/vilicus/[a-z]+")
-        case "BindReadOnlyPaths":
-            if name == HELPER:
-                return value == "/run/systemd/private /run/systemd/system /run/vilicus/units"
-            return not template and all_match(r"/run/vilicus|/run/systemd/notify")
-        case "RuntimeDirectory":
-            return not template and all_match(r"vilicus/[a-z]+")
-        case "RuntimeDirectoryMode":
-            return value == "0700"
-        case "RuntimeDirectoryPreserve":
-            return value == "yes"
-        case "ImportCredential":
-            return name == CORE and value == "vilicus.instance-key:instance-key"
-        case "LoadCredential":
-            return template and value == f"secret:{name.removesuffix('@.service')}.%i"
-        case "StandardInput" | "StandardOutput" | "StandardError":
-            return name == HELPER and value == {"StandardInput": "socket", "StandardOutput": "null", "StandardError": "journal"}[key]
-    return key in UNJUDGED_KEYS
-
-
-def unit_section_may_hold(name: str, key: str, value: str) -> bool:
-    """The same for [Unit] and [Install], of every kind of unit."""
-    each = value.split()
-    match key:
-        case "Wants" | "PartOf" | "Requisite" | "After" | "Before":
-            # A template that wants or requires a unit has its start start that unit too.
-            return (key != "Wants" or name not in TEMPLATES) and bool(each) and all(re.fullmatch(UNIT_NAMES, one) for one in each)
-        case "CollectMode":
-            return value == "inactive-or-failed"
-        case "StartLimitIntervalSec":
-            return value == "0"
-        case "WantedBy":
-            return value == ("multi-user.target" if name == TARGET else TARGET)
-    return False
 
 
 def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | None]], reference: Lines) -> list[str]:
-    """The rules `lines`, those of the unit `name`, break."""
-
-    def values(key: str, section: str = "Service") -> list[str]:
-        return lines.get((section, key), [])
+    """Where `lines`, those of the unit `name`, are not what this check asks of it."""
+    if name not in UNITS:
+        return [f"units: {name}: has no table in ci/check_units.py"]
+    service = name.endswith(".service")
+    expected = dict(reference) if service else {}
+    for table in UNITS[name]:
+        expected |= parse(table)
 
     broken = []
-
-    def rule(holds: bool, text: str) -> None:
+    for section, key in sorted(expected.keys() | lines.keys() - FREE_KEYS):
+        asked, found = expected.get((section, key)), lines.get((section, key))
+        if asked == ["*"]:
+            holds = found is not None and len(found) == 1 and NUMBER.fullmatch(found[0]) is not None
+        else:
+            holds = found == asked
         if not holds:
-            broken.append(f"units: {name}: {text}")
-
-    service = name.endswith(".service")
-    expected = {key: DEPARTURES.get((name, key[1]), found) for key, found in reference.items()} if service else {}
-    for key, found in expected.items():
-        rule(lines.get(key) == found, f"{key[1]}= is not that of the measured profile, {found} (D125)")
-    for (section, key), found in lines.items():
-        rule(len(found) == 1 or key in REPEATED_KEYS, f"{key}= has {len(found)} lines, of which systemd may keep the last")
-        rule(all(found) or key in EMPTY_KEYS, f"{key}= is given an empty value, which takes back what is before it")
-        if (section, key) in expected or (section, key) in FREE_KEYS:
-            continue
-        for value in found:
-            if section in ("Unit", "Install"):
-                holds = unit_section_may_hold(name, key, value)
-            elif section == "Service":
-                holds = service and may_hold(name, key, value)
-            elif name == HELPER_SOCKET:
-                holds = section == "Socket" and (HELPER_SOCKET_LINES.get(key) == value or (key in HELPER_SOCKET_BOUNDS and value.removesuffix("s").isdigit()))
-            else:
-                # The loopback alone until Story 7.1.
-                holds = section == "Socket" and (key, value) == ("ListenStream", "127.0.0.1:443")
-            rule(holds, f"no rule allows [{section}] {key}={value}")
-    if name == HELPER_SOCKET:
-        for key in (*HELPER_SOCKET_LINES, *sorted(HELPER_SOCKET_BOUNDS)):
-            rule(values(key, "Socket") != [], f"lacks {key}=")
-    if name not in (*TEMPLATES, TARGET, HELPER, CLOCK_WAIT):
-        rule(
-            values("PartOf", "Unit") == [TARGET]
-            and values("WantedBy", "Install") == [TARGET]
-            and TARGET in " ".join(values("After", "Unit")).split(),
-            f"is not started and stopped with {TARGET}, which waits for its end (AD-17)",
-        )
-    if not service:
-        return broken
-
-    for key, value in documented:
-        rule(values(key) != [] and (value is None or value in values(key)), f"lacks {key}={value or ''} of doc/architecture.md section 4")
-    for key in ("ExecStart", "NoExecPaths", "ExecPaths", "TemporaryFileSystem", "MemoryMax", "TasksMax", "MemorySwapMax", "KeyringMode"):
-        rule(values(key) != [], f"lacks {key}=")
-    if name in TEMPLATES:
-        rule(values("DynamicUser") == ["yes"], "is a template without DynamicUser=yes (AD-24)")
-        rule(values("User") != [], "gives its instances one user")
-        rule(values("PrivateUsers") == ["yes"] and values("BindPaths") != [], "is not under the default template profile (D125)")
-        rule(values("Requisite", "Unit") == [CORE] and CORE in " ".join(values("After", "Unit")).split(), "does not depend on a Core that runs")
-    elif name != HELPER:
-        rule(values("User") != [], "has no static user of its own (AD-24)")
-        rule(values("Group") in ([], values("User")), "has the group of another user")
-    if name == CORE:
-        after = " ".join(values("After", "Unit")).split()
-        rule(AUDIT in after, "does not stop before the audit writer (AD-17)")
-        rule("time-sync.target" in after, "does not wait for the clock (AD-30)")
-        rule(values("LimitMEMLOCK") != [], "lacks LimitMEMLOCK= (D131)")
-    if name in (CORE, AUDIT):
-        rule(values("StartLimitIntervalSec", "Unit") == ["0"] and values("Restart") == ["on-failure"], "stays down after a few failures")
+            broken.append(f"units: {name}: [{section}] {key}= is {found}, and ci/check_units.py asks for {asked}")
+    for key, value in documented if service else []:
+        found = lines.get(("Service", key), [])
+        if not found or (value is not None and value not in found):
+            broken.append(f"units: {name}: lacks {key}={value or ''} of doc/architecture.md section 4")
     return broken
+
+
+HELPER_SOCKET_BOUNDS = frozenset(
+    "MaxConnections PollLimitIntervalSec PollLimitBurst TriggerLimitIntervalSec TriggerLimitBurst".split()
+)
 
 
 def flood_violations(units: dict[str, Lines]) -> list[str]:
@@ -443,7 +467,8 @@ def check(directory: Path, config: dict, architecture: str, reference: Lines) ->
     declarations = load(config)
     documented = documented_directives(architecture)
     rules = [broken for name, lines in declarations.units.items() for broken in rule_violations(name, lines, documented, reference)]
-    return [*declarations.violations, *rules, *users_violations(declarations.units), *flood_violations(declarations.units), *check_files(directory, declarations.units)]
+    missing = [f"units: {name} has a table in ci/check_units.py and is not declared" for name in UNITS if name not in declarations.units]
+    return [*declarations.violations, *missing, *rules, *users_violations(declarations.units), *flood_violations(declarations.units), *check_files(directory, declarations.units)]
 
 
 # --- systemd ---------------------------------------------------------------------------------------

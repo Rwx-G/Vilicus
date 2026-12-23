@@ -26,6 +26,8 @@ SPIKE_TEMPLATE = cu.REFERENCE_FILE
 REFERENCE = cu.reference_lines(SPIKE_TEMPLATE.read_text(encoding="utf-8"))
 PLUGIN = "vilicus-plugin@.service"
 CORE = "vilicus-core.service"
+GATEWAY = "vilicus-gateway.service"
+CLOCK_WAIT = "vilicus-clock-wait.service"
 
 
 class FilesTest(unittest.TestCase):
@@ -183,31 +185,40 @@ class RulesTest(unittest.TestCase):
         for key, value in (("ProtectSystem", "strict"), ("PrivateNetwork", "yes"), ("RestrictNamespaces", "yes")):
             self.assertEqual(REFERENCE["Service", key], [value])
 
-    def test_no_line_of_a_service_can_be_repeated_emptied_or_negated(self) -> None:
-        """A declaration weakened together with its unit, for every key of every service."""
+    def test_no_line_can_be_left_out_repeated_emptied_or_changed(self) -> None:
+        """A declaration weakened together with its unit, for every line of every unit."""
         opposite = {"yes": "no", "no": "yes"}
-        for name in SERVICES:
-            for (section, key), found in DECLARED[name].items():
-                changes = {"emptied after": [*found, ""], "repeated": [*found, found[-1]]}
-                if key not in cu.EMPTY_KEYS:
+        for name, lines in DECLARED.items():
+            for (section, key), found in lines.items():
+                changes = {
+                    "left out": [],
+                    "emptied after": [*found, ""],
+                    "repeated": [*found, found[-1]],
+                    "unlimited": ["infinity"],
+                    "negated": [opposite.get(found[0], "no")],
+                    "longer": [*found[:-1], f"{found[-1]} /"],
+                }
+                if found != [""]:
                     changes["emptied"] = [""]
-                if found[0] in opposite and key not in cu.UNJUDGED_KEYS:
-                    changes["negated"] = [opposite[found[0]]]
-                    changes["negated after"] = [*found, opposite[found[0]]]
                 for change, values in changes.items():
                     with self.subTest(unit=name, key=key, change=change):
                         self.assertTrue(self.broken(name, key, values, section))
 
-    def test_no_line_of_the_sandbox_can_be_left_out(self) -> None:
-        for name in SERVICES:
-            own = "ExecStart NoExecPaths ExecPaths TemporaryFileSystem MemoryMax TasksMax MemorySwapMax KeyringMode".split()
-            for key in (*own, *(key for _, key in REFERENCE)):
-                with self.subTest(unit=name, key=key):
-                    self.assertTrue(self.broken(name, key, []))
-        for key in ("DynamicUser", "User", "PrivateUsers", "BindPaths"):
-            self.assertTrue(self.broken(PLUGIN, key, []), key)
-        for key in ("User", "Restart", "LimitMEMLOCK"):
-            self.assertTrue(self.broken(CORE, key, []), key)
+    def test_a_number_left_to_the_review_is_a_number_above_zero(self) -> None:
+        self.assertEqual(self.broken(CORE, "MemoryMax", ["2048M"]), [])
+        self.assertEqual(self.broken(CORE, "WatchdogSec", ["40s"]), [])
+        for value in ("0", "0M", "100%", "50%", "-1", "1 infinity", "1G", "*"):
+            with self.subTest(value=value):
+                self.assertTrue(self.broken(CORE, "MemoryMax", [value]))
+
+    def test_a_unit_dropped_with_its_declaration_is_found(self) -> None:
+        config = copy.deepcopy(CONFIG)
+        del config["unit"][CLOCK_WAIT]
+        violations = cu.check(cu.UNITS_DIR, config, ARCHITECTURE, REFERENCE)
+        self.assertTrue(any(CLOCK_WAIT in violation and "has a table" in violation for violation in violations))
+
+    def test_a_unit_without_a_table_is_refused(self) -> None:
+        self.assertTrue(cu.rule_violations("vilicus-new.service", DECLARED[CORE], self.DOCUMENTED, REFERENCE))
 
     def test_each_rule_refuses_its_case(self) -> None:
         helper, audit, egress = cu.HELPER, cu.AUDIT, cu.EGRESS
@@ -274,13 +285,24 @@ class RulesTest(unittest.TestCase):
             (PLUGIN, "BindPaths", ["/run/vilicus"]),
             (PLUGIN, "ReadWritePaths", ["/var/lib/vilicus"]),
             (PLUGIN, "LoadCredential", ["secret:vilicus.instance-key"]),
+            (GATEWAY, "BindPaths", ["/run/vilicus/core"]),
+            (GATEWAY, "RuntimeDirectory", ["vilicus/core"]),
+            (GATEWAY, "BindReadOnlyPaths", ["/run/vilicus"]),
+            (GATEWAY, "ReadWritePaths", ["/var/lib/vilicus"]),
+            (GATEWAY, "PrivateUsers", []),
+            (GATEWAY, "ExecStart", ["/usr/bin/../../tmp/x"]),
+            (GATEWAY, "Restart", []),
+            (egress, "Restart", []),
+            (CLOCK_WAIT, "PrivateUsers", []),
+            (CORE, "ExecPaths", ["/usr/bin/vilicus /usr/bin/bash /usr/lib"]),
+            (CORE, "RuntimeDirectory", []),
+            (CORE, "RuntimeDirectoryPreserve", []),
+            (CORE, "ImportCredential", []),
+            (helper, "TemporaryFileSystem", ["/run:ro"]),
+            (helper, "PrivateMounts", []),
         ):
             with self.subTest(unit=name, key=key, values=values):
                 self.assertTrue(self.broken(name, key, values))
-
-    def test_a_static_unit_names_its_user(self) -> None:
-        lines = {key: values for key, values in DECLARED[CORE].items() if key[1] not in ("User", "Group")}
-        self.assertTrue(cu.rule_violations(CORE, lines, self.DOCUMENTED, REFERENCE))
 
     def test_what_the_architecture_lists_is_asked_of_each_service(self) -> None:
         for documented in (("ProtectSystem", "full"), ("SecureBits", None)):
@@ -302,6 +324,12 @@ class RulesTest(unittest.TestCase):
             (CORE, "StartLimitIntervalSec", [], "Unit"),
             (cu.EGRESS, "StartLimitIntervalSec", ["10"], "Unit"),
             (cu.HELPER, "CollectMode", ["inactive"], "Unit"),
+            (cu.HELPER, "CollectMode", [], "Unit"),
+            (CORE, "Wants", [], "Unit"),
+            (CORE, "Wants", [cu.AUDIT], "Unit"),
+            (CLOCK_WAIT, "Before", [], "Unit"),
+            (GATEWAY, "StartLimitIntervalSec", [], "Unit"),
+            (cu.TARGET, "WantedBy", [], "Install"),
             (PLUGIN, "Requisite", [], "Unit"),
             (PLUGIN, "Requires", [CORE], "Unit"),
             (PLUGIN, "Wants", [CORE], "Unit"),
@@ -389,7 +417,7 @@ class RulesTest(unittest.TestCase):
         self.assertGreater(len(measured), 30)
         # The same directory, read-only here.
         self.assertEqual(measured.pop(("Service", "TemporaryFileSystem")), ["/run"])
-        for name in cu.TEMPLATES:
+        for name in ("vilicus-ai@.service", PLUGIN):
             self.assertEqual(DECLARED[name][("Service", "TemporaryFileSystem")], ["/run:ro"])
             for key, values in measured.items():
                 with self.subTest(unit=name, key=key[1]):

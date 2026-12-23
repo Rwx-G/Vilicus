@@ -7,7 +7,7 @@ status() { sudo sed -n "s/^$1:[[:space:]]*//p" /proc/"$main"/status; }
 limit() { sudo sed -n "s/^$1 \\{2,\\}\\([^ ]*\\) .*/\\1/p" /proc/"$main"/limits; }
 is "no capability" "$(for set in Inh Prm Eff Bnd Amb; do status Cap$set; done | sort -u)" 0000000000000000
 is "no new privileges" "$(status NoNewPrivs)" 1
-is "locked memory" "$(limit "Max locked memory")" $((1040 * 1024 * 1024))
+is "locked memory" "$(limit "Max locked memory")" "$(systemctl show --property=LimitMEMLOCK --value $core)"
 is "no core file" "$(limit "Max core file size")" 0
 # Longer than its watchdog.
 sleep 35

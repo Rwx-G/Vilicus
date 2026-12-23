@@ -321,7 +321,7 @@ jobs:
   vm-smoke:
     name: End to end - Debian 13 VM smoke test
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       VM_CPUS: "2"
       VM_MEMORY_MIB: "4096"

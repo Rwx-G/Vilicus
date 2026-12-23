@@ -17,11 +17,10 @@ use vilicus_proto::{FrameError, SocketKind, Wire, wire};
 use vilicus_types::{ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass};
 
 use super::Limits;
-use super::identity::PeerUnit;
 use super::race::{First, Stop, first};
 use super::refusal::Refusal;
-use super::thread::{ClientStream, is_passing};
-use crate::pidfd::ProcessEnd;
+use vilicus_peer::thread::{ClientStream, is_passing};
+use vilicus_peer::{PeerUnit, ProcessEnd};
 
 /// Who a connection was verified to be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -350,7 +349,7 @@ impl<S: Service> Conversation<S> {
 
     /// Reads what is there into `frame`, once something is. `None` at the end of the stream.
     async fn read_some(&self, frame: IncomingFrame) -> Result<Option<IncomingFrame>, Refusal> {
-        match self.stream.read(frame).await {
+        match self.stream.read(frame, IncomingFrame::space).await {
             Ok((_, 0)) => Ok(None),
             Ok((mut frame, count)) => {
                 frame.advance(count).map_err(|error| match error {

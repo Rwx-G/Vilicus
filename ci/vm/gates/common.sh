@@ -3,6 +3,7 @@
 
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/logs.sh"
 files=$(cd "$here/../.." && pwd)
 package=$(cd "$files/../package" && pwd)
 testbed=$files/../testbed
@@ -26,7 +27,7 @@ wait_for() {
 }
 main_pid() { systemctl show --property=MainPID --value "$1"; }
 # Whether `unit` wrote a line that matches, since the gate began.
-said() { sudo journalctl --no-pager -o cat --since "$begun" -u "$1" | grep -qE -- "$2"; }
+said() { journal_of "$1" | grep -E -- "$2" >/dev/null; }
 
 # Adds lines of [Service] to a unit until the gate ends. An executable of the gate takes the place of the
 # shipped one so, and every line of the sandbox stays: `unit_holds` checks it.
@@ -73,7 +74,8 @@ install_shipped() {
   sudo install -m 0755 "$(readlink -f /usr/bin/python3)" "$opt/python3"
   reset_units
   # Not vilicus-gateway.socket, which has no Gateway behind it yet.
-  sudo systemctl enable --quiet vilicus.target vilicus-core vilicus-audit vilicus-gateway vilicus-egress vilicus-units.socket
+  sudo systemctl enable --quiet vilicus.target vilicus-core vilicus-audit vilicus-gateway vilicus-egress \
+    vilicus-units.socket vilicus-units-egress.socket
 }
 
 # What the units helper answers a user of the host who sends it one line.

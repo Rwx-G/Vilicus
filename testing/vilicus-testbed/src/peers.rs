@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vilicus_core::process::{StartError, run_with_peers};
-use vilicus_core::sockets::{ControlGroup, PeerUnit, UnitCgroups, UnitsHelper};
+use vilicus_core::sockets::{ControlGroup, PeerUnit, UnitCgroups, UnitsHelper, units_helper};
 
 use crate::registry::HANDLERS;
 
@@ -20,7 +20,7 @@ pub(crate) fn run(units: &[&str]) -> Result<(), StartError> {
         .iter()
         .map(|unit| PeerUnit::parse(unit).expect("a unit name"))
         .collect();
-    run_with_peers(HANDLERS, units, Arc::new(Held(UnitsHelper::installed())))
+    run_with_peers(HANDLERS, units, Arc::new(Held(units_helper())))
 }
 
 /// The helper, asked once [`HOLD`] is gone.

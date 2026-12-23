@@ -1,6 +1,6 @@
-//! How the Core learns the cgroup of a unit: it asks the units helper, `vilicus-units` (D166).
+//! How the cgroup of a unit is learnt: from the units helper, `vilicus-units` (D166).
 //!
-//! The Core speaks no D-Bus and starts no process. It connects to a socket systemd listens on, and
+//! The caller speaks no D-Bus and starts no process. It connects to a socket systemd listens on, and
 //! systemd starts the helper, as root, for this one question. One line goes out, one comes back:
 //!
 //! ```text
@@ -8,8 +8,8 @@
 //! active /system.slice/system-vilicus\x2dplugin.slice/vilicus-plugin@tasks.service
 //! ```
 //!
-//! or `inactive`, `refused` and `failed`. Whatever is wrong is an error, on which the Core lets nobody
-//! in; it never makes a path up. That the helper cannot be reached is said once in the log, and that it is
+//! or `inactive`, `refused` and `failed`. Whatever is wrong is an error, on which nobody is let
+//! in; no path is made up. That the helper cannot be reached is told once, and that it is
 //! back: it is away while the package is upgraded, and for longer when its socket unit failed.
 //!
 //! An answer decides who is a peer, so who gives it is checked first: the directory of the socket is
@@ -24,50 +24,38 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::net::UnixStream;
 
-use super::directory::WRITABLE_BY_OTHERS;
-use super::identity::{ControlGroup, PeerUnit, UnitCgroups};
-use super::thread::is_passing;
-use crate::log;
+use crate::identity::{ControlGroup, PeerUnit, UnitCgroups};
+use crate::thread::is_passing;
 
-/// The socket of the helper, in a directory systemd makes for its unit.
-pub(crate) const SOCKET: &str = "/run/vilicus/units/units.sock";
-
-const ROOT: u32 = 0;
+const WRITABLE_BY_OTHERS: u32 = 0o022;
 
 /// Longest answer: a word, a path of the kernel's longest and the end of the line.
 const MAX_ANSWER_LEN: usize = 4096 + 64;
 
-/// The units helper of the host.
+/// The units helper, on one of its sockets.
 #[derive(Debug)]
 pub struct UnitsHelper {
     socket: PathBuf,
     owner: u32,
+    tell: fn(&str),
     is_away: AtomicBool,
 }
 
 impl UnitsHelper {
-    /// The one the package installs. Whether it is there shows when a question is asked.
-    pub fn installed() -> Self {
-        Self {
-            socket: SOCKET.into(),
-            owner: ROOT,
-            is_away: AtomicBool::new(false),
-        }
-    }
-
-    /// One at `socket`, run by `owner`.
-    #[cfg(test)]
-    pub(super) fn at(socket: PathBuf, owner: u32) -> Self {
+    /// The one that listens at `socket` as the user `owner`, which is root on a host. Whether it is
+    /// there shows when a question is asked. `tell` takes the lines for the operator.
+    pub fn at(socket: PathBuf, owner: u32, tell: fn(&str)) -> Self {
         Self {
             socket,
             owner,
+            tell,
             is_away: AtomicBool::new(false),
         }
     }
 
     async fn ask(&self, unit: &PeerUnit) -> io::Result<String> {
         let reached = self.reach().await;
-        self.tell(reached.as_ref().err());
+        self.tell_change(reached.as_ref().err());
         let stream = reached?;
         write(&stream, format!("cgroup {unit}\n").as_bytes()).await?;
         parse(&read(&stream).await?)
@@ -84,15 +72,15 @@ impl UnitsHelper {
     }
 
     /// Says in the log when the helper goes away or is back.
-    fn tell(&self, error: Option<&io::Error>) {
+    fn tell_change(&self, error: Option<&io::Error>) {
         let was_away = self.is_away.swap(error.is_some(), Ordering::Relaxed);
         let socket = self.socket.display();
         match error {
-            Some(error) if !was_away => log::line(format_args!(
+            Some(error) if !was_away => (self.tell)(&format!(
                 "the units helper is away: {socket}: {error}. No unit whose cgroup is not known yet is \
-                 served until it is back (vilicus-units.socket)"
+                 served until it is back"
             )),
-            None if was_away => log::line(format_args!("the units helper is back: {socket}")),
+            None if was_away => (self.tell)(&format!("the units helper is back: {socket}")),
             _ => {}
         }
     }

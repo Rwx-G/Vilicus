@@ -11,5 +11,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What no release has: the documentation ranges as public addresses, for a test network, and the reader of
+# DNS answers for the fuzz targets. ci/check_packaging.py refuses a release built with it.
+testing = []
+
 [dependencies]
+vilicus-types.workspace = true
 vilicus-proto.workspace = true
+vilicus-peer.workspace = true
+# Packages of the release tree, at the versions and with the features the Core has (D168).
+tokio.workspace = true
+sd-notify.workspace = true

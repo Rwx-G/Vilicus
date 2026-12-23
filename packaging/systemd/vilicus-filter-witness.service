@@ -1,0 +1,57 @@
+# Half of the check that systemd's address filter works on this host (AD-16, D168): it hears what is sent to
+# a port of the loopback. The probe pulls it in, and the Core the probe. It runs for less than half a minute.
+[Unit]
+Description=Vilicus check of the address filter: the witness
+# The Core comes back however often it fails, so what it waits for has no limit of starts either.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/vilicus/vilicus-units filter-witness
+TimeoutStartSec=30
+RuntimeMaxSec=30
+RuntimeDirectory=vilicus/filter
+RuntimeDirectoryMode=0700
+TemporaryFileSystem=/run:ro
+BindPaths=/run/vilicus/filter
+ExecPaths=/usr/lib
+# The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
+UMask=0077
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_INET
+# No IPAddressDeny=: the witness must hear the loopback, or its silence would prove nothing. It is the one
+# service without it.
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+NoExecPaths=/
+MemoryMax=32M
+MemorySwapMax=0
+TasksMax=4
+LimitCORE=0

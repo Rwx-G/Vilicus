@@ -25,6 +25,9 @@ fn any_other_command_line_is_refused_and_not_repeated() {
         &[][..],
         &["answer"],
         &["answer", "1-2-3", "SECRET"],
+        &["answer-egress"],
+        &["filter-probe", "SECRET"],
+        &["filter-witness", "SECRET"],
         &["SECRET"],
         &["cgroup", "SECRET"],
     ] {
@@ -45,21 +48,21 @@ fn any_other_command_line_is_refused_and_not_repeated() {
 /// the same, or systemd would keep a failed unit for each refusal.
 #[test]
 fn a_caller_that_does_not_own_the_socket_is_refused_before_it_asks() {
-    let (mut caller, connection) = UnixStream::pair().expect("a pair");
-    caller
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .expect("set");
-    let output = helper()
-        .args(["answer", "1-2-0"])
-        .stdin(OwnedFd::from(connection))
-        .output()
-        .expect("started");
-    assert_eq!(output.status.code(), Some(0));
-    let mut answer = String::new();
-    caller.read_to_string(&mut answer).expect("answered");
-    assert_eq!(answer, "refused\n");
-    assert_eq!(
-        text(&output.stderr),
-        "vilicus-units: a caller that is not the Core: refused\n"
-    );
+    for (command, served) in [("answer", "Core"), ("answer-egress", "egress proxy")] {
+        let (mut caller, connection) = UnixStream::pair().expect("a pair");
+        caller
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .expect("set");
+        let output = helper()
+            .args([command, "1-2-0"])
+            .stdin(OwnedFd::from(connection))
+            .output()
+            .expect("started");
+        assert_eq!(output.status.code(), Some(0));
+        let mut answer = String::new();
+        caller.read_to_string(&mut answer).expect("answered");
+        assert_eq!(answer, "refused\n");
+        let said = format!("vilicus-units: a caller that is not the {served}: refused\n");
+        assert_eq!(text(&output.stderr), said);
+    }
 }

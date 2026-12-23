@@ -33,7 +33,7 @@ impl StuckWatch {
         }
     }
 
-    /// Looks at the thread at `now`, whose job began at `begun` if it runs one.
+    /// Looks at the thread at `now`, which has not kept up since `begun`, if it has anything to do.
     pub(super) fn look(&mut self, begun: Option<Instant>, now: Instant) {
         let label = self.socket.label();
         if self.told.is_some() && self.told != begun {

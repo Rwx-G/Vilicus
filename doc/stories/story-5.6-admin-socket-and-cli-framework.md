@@ -86,7 +86,7 @@ So that host administration never leaks a secret through arguments, environment 
 
 **A command** is an entry of `COMMANDS` and a function over a `Host`, which says, confirms, asks for a secret and asks the Core, with a secret or without; it has no other way to the outside. The usage is made from the table. `vilicus` accepts exactly a noun and a verb; anything else prints the usage, with status 2, and repeats no argument. A failure is one line on standard error, with status 1.
 
-**The prompt (AC2).** Standard input must be a terminal and the process in its foreground; the secret is read from `/dev/tty`. The echo is off before the prompt is shown, and comes back on a return, an error, a panic and every signal but `SIGKILL` and `SIGSTOP`: each one waits, blocked, until what was typed is wiped and the terminal is as it was. After a stop and `fg` the prompt starts again, after `SIGSTOP` too, since bash turns the echo on meanwhile. A signal that whoever started the process had blocked stays blocked, and is not waited for. What is typed before a question is dropped, so no `yes` typed too early confirms anything. What was typed after the line is dropped too, on every way out, or root's shell would run it; what reaches the terminal once the command ended is the shell's, such as the tail of a paste on a slow line. A signal can only wait if the process has one thread: a process with another is refused, and the prompt has its own test program without a harness, on a pseudo-terminal that `ci/vm/gates/pty_driver.py` drives. The VM gates use the same driver.
+**The prompt (AC2).** Standard input must be a terminal and the process in its foreground; the secret is read from `/dev/tty`. The echo is off before the prompt is shown, and comes back on a return, an error, a panic and every signal but `SIGKILL` and `SIGSTOP`: each one waits, blocked, until what was typed is wiped and the terminal is as it was. After a stop and `fg` the prompt starts again, after `SIGSTOP` too, since bash turns the echo on meanwhile. A signal that whoever started the process had blocked stays blocked, and is not waited for. What is typed before a question is dropped, so no `yes` typed too early confirms anything. What was typed after the line is dropped too, on every way out, a part of a line included, or root's shell would run it; this takes 50 ms after the last byte, and 2 s at most. What was typed before a `SIGSTOP` stays in the terminal, and the shell reads it. A terminal whose settings are no longer the prompt's, as after `SIGSTOP` and `bg`, is left alone. What reaches the terminal once the command ended is the shell's, such as the tail of a paste on a slow line. A signal can only wait if the process has one thread: a process with another is refused, and the prompt has its own test program without a harness, on a pseudo-terminal that `ci/vm/gates/pty_driver.py` drives. The VM gates use the same driver.
 
 **A secret on the socket (AC3).** It is a frame of its own, right after its request: a CBOR byte string whose head is read first, so its bytes go from the socket into the locked buffer they stay in. The Core takes the frame off the stream whatever becomes of the request. A request says with `carries_secret` whether one follows, and the client refuses to send one without the other. A signal after the line was read, such as Ctrl-C while the CLI waits for the Core, ends the process without a wipe: the kernel then takes back the pages, which were locked and in no dump.
 
@@ -96,7 +96,7 @@ So that host administration never leaks a secret through arguments, environment 
 
 **What is printed (AC5).** Texts of the CLI and values of closed types. An error of the Core is a code, for which the CLI has its own words; an unknown code has one sentence. So a compromised Core can lie, and cannot write to the terminal.
 
-**`clock acknowledge` (AC6).** The question is shown on the terminal with all it depends on, wherever standard output goes. The Core acknowledges the id it is given and no other, and only while the clocks have not come in doubt again since the state that was shown: the state names the last doubt by the monotonic clock at that moment, the request gives it back, and the Core compares it as it writes, with the clocks it read for that turn. The name is in the Core's memory, so `core.db` has no new column; a Core started since gives another one, so its operator looks again. The Core answers with the new ends read after the change; when they cannot be read, or the result cannot be written, the command says that the suspension ended all the same.
+**`clock acknowledge` (AC6).** The question is shown on the terminal with all it depends on, wherever standard output goes. The Core acknowledges the id it is given and no other, and only while the clocks have not come in doubt again since the state that was shown: the state names the last doubt by a number, random as the Core opens `core.db` and one more at each doubt, the request gives it back, and the Core compares it as it writes, with the clocks it read for that turn. The name is in the Core's memory, so `core.db` has no new column; a Core started since gives another one, so the operator looks again. The Core answers with the new ends read after the change; when they cannot be read, or the result cannot be written, the command says that the suspension ended all the same.
 
 ## Deviations
 
@@ -115,13 +115,13 @@ So that host administration never leaks a secret through arguments, environment 
 
 ## Decision
 
-Draft, to be recorded as **D169** in `doc/decisions.md`:
+To be recorded as **D169**, which the owner approved on 2026-12-23, in `doc/decisions.md`:
 
 > ## D169. The host's CLI: its prompt, its check of the Core and the frame of a secret
 >
-> Amends AD-24, AD-55, D125, D140, D154 and D166.
+> Amends AD-24, AD-55, D125, D140, D154, D165 and D166. The owner approved it on 2026-12-23, point 6 included.
 >
-> **1. The prompt.** Decision: a secret is read from the controlling terminal alone, with the echo off. A signal that would end or stop the process waits until the terminal is as it was; `SIGKILL` and `SIGSTOP` cannot, and after a `SIGSTOP` the prompt starts again. A question is answered by typing `yes`. Consequences: a command that asks needs a terminal, so neither cron nor a pipe can answer it, which does not stop a program that plays a terminal; `SIGKILL` may leave the terminal without echo.
+> **1. The prompt.** Decision: a secret is read from the controlling terminal alone, with the echo off. A signal that would end or stop the process waits until the terminal is as it was; `SIGKILL` and `SIGSTOP` cannot, and after a `SIGSTOP` the prompt starts again. A question is answered by typing `yes`. Consequences: a command that asks needs a terminal, so neither cron nor a pipe can answer it, which does not stop a program that plays a terminal; `SIGKILL` may leave the terminal without echo; what was typed before a `SIGSTOP` stays in the terminal, and the shell reads and shows it.
 >
 > **2. A secret on the socket.** Decision: it is a frame of its own after its request, from one locked buffer in the CLI to one in the Core. Consequences: a request type says that it carries one; no log, error or queue of messages can hold it. The kernel's own buffers, of the terminal and of the socket, are outside this claim, and a process that ends before it used the secret leaves its pages to the kernel unwiped.
 >
@@ -131,16 +131,19 @@ Draft, to be recorded as **D169** in `doc/decisions.md`:
 >
 > **5. `unsafe`.** Decision: the module D140 names for `vilicus-crypto` also holds the calls on the terminal and the signals. Consequences: no new crate and no dependency for the prompt.
 >
-> **6. What is acknowledged.** Decision: an acknowledgement names the suspension and the last doubt of the clocks as they were shown, and the Core refuses it when either is another by then. Consequences: a clock that jumps while the question waits has the operator look again; a movement below the threshold of a jump (D165) is not a doubt, and is acknowledged unseen.
+> **6. What is acknowledged.** Decision: an acknowledgement names the suspension and the last doubt of the clocks as they were shown, and the Core refuses it when either is another by then, or when the Core was restarted. Consequences: a clock that jumps while the question waits has the person look again; the page of Story 11.9 carries the same two names; a movement below the threshold of a jump (D165) is not a doubt, and is acknowledged unseen.
 
 ## Edits for the documents this story may not touch
 
-**`doc/decisions.md`:** the row `| D169 | The host's CLI: its prompt, its check of the Core and the frame of a secret | Proposed |`, the text above, and "D169" added to what amends D125, D140, D154 and D166.
+**`doc/decisions.md`:** the row `| D169 | The host's CLI: its prompt, its check of the Core and the frame of a secret | Accepted |`, the text above, and "D169" added to what amends D125, D140, D154, D165 and D166.
 
 **`doc/architecture-spine.md`:**
 
 - AD-55, the row of `core/admin/admin.sock`, at the end of "Identity check": "; the CLI checks that the Core's unit listens before it sends a byte (D169)".
 - Consistency Conventions, CLI, at the end: "A command that has a question asks it on the controlling terminal only; nothing the Core sends is printed but values of closed types (D169)."
+- The same row, in the list of V0.1 commands, before `vilicus instance listen`: "`vilicus instance create` (the instance key and `core.db`, without the Core; Story 5.7),". The name is a proposal: AC10 of Story 5.7 leaves it open.
+
+**`doc/prd.md`, FR-3:** the item of `vilicus instance listen` begins with "`vilicus instance create` (FR-1), the one command that works without the Core,".
 
 **`doc/architecture.md`, section 20:**
 
@@ -173,6 +176,18 @@ An independent review on 2026-12-23, on 0098686c, found nothing High, 4 Medium a
 | Tests | The test of a French locale could not fail | **Removed:** nothing in the CLI reads a locale (AC5). |
 | Tests | One thread was a comment | **Fixed:** a process with another thread is refused. |
 | Texts | D169, R64, T77, the amended decisions, `doc/key-management.md` section 10, the status codes | **Corrected.** |
+
+A second round on the same day, on e28b4fb2, found M1 to M4 and L1 to L6 closed but for what follows. All hold.
+
+| # | Finding | Fate |
+|---|---|---|
+| R2-1 | A part of a line that comes in the last 50 ms is left to the shell | **Fixed:** dropped once more after the wait. |
+| R2-2 | AC10 of Story 5.7 contradicts itself | **Replaced**, with a decision to take there. |
+| R2-3 | The name of the last doubt starts from almost the same value in each Core | **Fixed:** it starts at random. The test's clocks now start again with the Core. |
+| R2-4 | A restart is reported as a clock that moved | **Fixed** in the text. |
+| R2-5 | A very long paste outlives the bound | **Fixed:** the bound is 2 s, not a number of rounds. The test pastes 1.1 MB. |
+| R2-6 | `SIGSTOP` then `bg` spoils the line the shell edits | **Fixed:** a terminal with other settings than the prompt's is left alone. |
+| Texts | D169 header and points 1 and 6, `packaging/README.md`, AC2 of Story 11.9, FR-3 and the CLI row of the spine | **Corrected**, the last two in the edits above. |
 
 ## Result
 

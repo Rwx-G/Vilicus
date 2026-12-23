@@ -385,7 +385,7 @@ ExecPaths=/usr/lib
 """),
     PROBE: (SERVICE, """
 [Unit]
-Requires=vilicus-filter-witness.service
+Wants=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
 PartOf=vilicus.target
 StartLimitIntervalSec=0

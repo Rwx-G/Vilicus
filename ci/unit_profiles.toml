@@ -373,7 +373,7 @@ IPAddressDeny = "it is the witness of what that line does to the probe: filtered
 profile = "service"
 lines = '''
 [Unit]
-Requires=vilicus-filter-witness.service
+Wants=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
 PartOf=vilicus.target
 StartLimitIntervalSec=0

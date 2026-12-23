@@ -281,6 +281,18 @@ mod tests {
         std::fs::remove_file(&socket).expect("removed");
     }
 
+    /// Its unit does not require the witness: one that could not start must not count as an answer.
+    #[test]
+    fn a_probe_without_a_witness_proves_nothing() {
+        let name = format!("vilicus-filter-alone-{}", std::process::id());
+        let socket = std::env::temp_dir().join(name);
+        assert!(probe(&socket, on_loopback, |_, _, _| refused()).is_err());
+        // One an earlier witness left there.
+        drop(UnixListener::bind(&socket).expect("bound"));
+        assert!(probe(&socket, on_loopback, |_, _, _| refused()).is_err());
+        std::fs::remove_file(&socket).expect("removed");
+    }
+
     /// The witness left before its verdict.
     #[test]
     fn a_probe_without_a_verdict_proves_nothing() {

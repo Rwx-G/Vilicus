@@ -79,6 +79,18 @@ override $witness IPAddressDeny=any
 core_refused "a deaf witness" "Operation not permitted" $witness
 sudo rm -rf "$overrides/$witness.d"
 mended "a deaf witness"
+# Nor does one that cannot start, for want of space or during an upgrade: the probe has nobody to ask, and tries
+# again. It says nothing where the directory of the two is not there, so systemd's word counts.
+retries() { lines $filter '^vilicus-filter-probe\.service: Scheduled restart job'; }
+override $witness ExecStart= ExecStart=/usr/lib/none
+before=$(retries)
+sudo systemctl kill --kill-whom=main --signal=KILL $core
+for _ in $(seq 60); do test "$(retries)" -lt $((before + 2)) || break; sleep 1; done
+test "$(retries)" -ge $((before + 2)) || failed "a crash without a witness: no second check"
+echo "ok: a crash without a witness: the check is made again"
+is "a crash without a witness: the Core does not run" "$(main_pid $core)" 0
+sudo rm -rf "$overrides/$witness.d"
+mended "a crash without a witness"
 
 # --- AC1: the rules of the shipped Core. It has its own socket, and may reach nothing yet
 sudo systemctl start $egress

@@ -4,7 +4,9 @@
 # each start of the Core.
 [Unit]
 Description=Vilicus check of the address filter
-Requires=vilicus-filter-witness.service
+# Not Requires=: a witness that cannot start would end this start, and that of the Core, before the check is run
+# and made again. Without a witness it gets no verdict, and fails.
+Wants=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
 # Stopped with the target, or it would try again for a Core that nobody wants any more.
 PartOf=vilicus.target

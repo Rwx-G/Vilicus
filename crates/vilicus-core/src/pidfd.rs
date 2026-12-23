@@ -63,8 +63,8 @@ pub(crate) fn has_exited(pidfd: BorrowedFd<'_>) -> io::Result<bool> {
     Ok(ready > 0)
 }
 
-/// Whether the kernel has `SO_PEERPIDFD` (Linux 6.5), asked of a socket pair of this process. The
-/// call itself is the test: the Core's sandbox hides the version number (`ProcSubset=pid`).
+/// Whether the kernel has `SO_PEERPIDFD` (Linux 6.5), asked of a socket pair of this process: the
+/// call itself is the test, not the version number.
 pub(crate) fn check_kernel() -> io::Result<()> {
     let (one, _other) = UnixStream::pair()?;
     if has_exited(of_peer(&one)?.as_fd())? {

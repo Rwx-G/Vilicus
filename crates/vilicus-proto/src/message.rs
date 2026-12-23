@@ -171,6 +171,12 @@ pub trait RequestBody: Wire {
     /// Whether this request writes. A writing request carries a `call_id` (AD-28), and a request
     /// that does not write carries none.
     fn writes(&self) -> bool;
+
+    /// Whether the frame after that of this request is a secret ([`secret`](crate::secret)), such as the
+    /// passphrase of a member.
+    fn carries_secret(&self) -> bool {
+        false
+    }
 }
 
 /// A request: correlated by `request_id`, deduplicated by `call_id` when it writes.

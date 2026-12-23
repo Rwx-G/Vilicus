@@ -11,6 +11,8 @@
 //! - [`wire`]: the closed-type check, and the [`Wire`] mapping every type implements by hand.
 //! - [`frame`]: length-prefixed frames with a maximum per socket kind.
 //! - [`message`]: `Hello`, version negotiation, requests, responses, `Cancel` and `Ping`.
+//! - [`admin`]: the commands of the host's CLI.
+//! - [`secret`]: the frame that carries a passphrase.
 //! - [`canonical`]: the bytes that are hashed or signed.
 //!
 //! ```
@@ -30,10 +32,12 @@
 //! assert_eq!(negotiate(&hello, "vilicus.peer", &[1]), HelloReply::Accepted(1));
 //! ```
 
+pub mod admin;
 pub mod canonical;
 pub mod frame;
 pub mod message;
 pub mod profile;
+pub mod secret;
 pub mod value;
 mod vocabulary;
 pub mod wire;

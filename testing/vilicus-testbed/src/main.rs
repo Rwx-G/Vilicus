@@ -10,7 +10,8 @@
 //! run it for the tests of its end, on the `core.db` that `--create-core-db <directory>` made and
 //! `--read-core-db` reads, if one is there, and `core --without-storage` with a storage library that cannot
 //! be initialised. `core --peers <unit>...` opens a socket for each unit, for the release gate that has
-//! doubles and intruders connect to them (Story 5.3). Later stories add the CI test key of D102 and the start of the doubles
+//! doubles and intruders connect to them (Story 5.3), and `core --pending-delay` starts a security delay, for
+//! the one that has the host's CLI end its suspension (Story 5.6). Later stories add the CI test key of D102 and the start of the doubles
 //! (Story 10.1). Its tests hold the registry of the modules it links, the reference module and a
 //! second module that reads it, and run the gates that need them against the Core's own paths
 //! (Story 3.10): the module contract end to end, and the fault isolation release gate of AD-9.
@@ -20,6 +21,7 @@ mod contract;
 #[cfg(test)]
 mod gates;
 mod peers;
+mod pending;
 mod reader;
 mod registry;
 mod stop;
@@ -48,6 +50,7 @@ fn main() -> ExitCode {
             return ended(stop::run(directory, CallLength::Endless, None));
         }
         ["core", "--peers", ref units @ ..] => return ended(peers::run(units)),
+        ["core", "--pending-delay"] => return ended(pending::run()),
         ["core", "--create-core-db", directory] => {
             create_core_db(Path::new(directory));
             return ExitCode::SUCCESS;
@@ -68,7 +71,7 @@ fn main() -> ExitCode {
                 "Usage: vilicus-testbed [core --hang main-loop|workers | core --stop-during-a-call \
                  <directory> [<audit socket>] | core --stop-during-an-endless-call <directory> | core \
                  --create-core-db <directory> | core --read-core-db <directory> | core \
-                 --without-storage | core --peers <unit>...]"
+                 --without-storage | core --peers <unit>... | core --pending-delay]"
             );
             return ExitCode::from(2);
         }

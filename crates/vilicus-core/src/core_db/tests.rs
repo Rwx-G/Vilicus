@@ -254,6 +254,24 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
     );
 }
 
+/// Review M2: an expiry is over for whoever asks before any turn wrote it, and is settled as such.
+#[test]
+fn an_expiry_is_over_before_it_is_written() {
+    let core = Core::new("core-expiry", BesideNewCoreDb::NewWrappers);
+    let window = StartDeadline::UnlockWindow {
+        member: ella(),
+        length: UnlockWindowLength::new(HOUR).expect("in bounds"),
+    };
+    let window = core.wait(core.db.start_deadline(window)).expect("started");
+    core.clocks.pass(HOUR);
+    assert!(core.deadlines()[0].is_over);
+    assert!(matches!(
+        core.wait(core.db.cancel_deadline(window)),
+        Err(CoreDbError::DeadlineOver)
+    ));
+    core.wait(core.db.settle_deadline(window)).expect("settled");
+}
+
 /// A doubt that cannot be written suspends all the same; nothing ends meanwhile, and the next turn
 /// that can write records it.
 #[test]

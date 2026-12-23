@@ -404,20 +404,33 @@ impl Keeper {
             .ok_or(CoreDbError::DeadlineExists)
     }
 
+    /// Every deadline as it stands now.
+    fn deadlines(&mut self) -> Result<Vec<Deadline>, CoreDbError> {
+        let now = self.clocks.read();
+        self.time.observe(now);
+        let Self { store, time, .. } = self;
+        let rows = store.transaction(|tables| tables.deadlines())?;
+        Ok(rows.iter().map(|row| time.deadline(row, now)).collect())
+    }
+
     /// Removes the deadline `id`, which must be over, or must not be.
     fn remove_deadline(&mut self, id: DeadlineId, over: bool) -> Result<Deadline, CoreDbError> {
-        self.store.transaction(|tables| {
-            let row = tables
-                .deadlines()?
-                .into_iter()
+        let now = self.clocks.read();
+        self.time.observe(now);
+        let Self { store, time, .. } = self;
+        store.transaction(|tables| {
+            let rows = tables.deadlines()?;
+            let deadline = rows
+                .iter()
                 .find(|row| row.id == id)
+                .map(|row| time.deadline(row, now))
                 .ok_or(CoreDbError::UnknownDeadline)?;
-            match (row.is_over, over) {
+            match (deadline.is_over, over) {
                 (true, false) => return Err(CoreDbError::DeadlineOver),
                 (false, true) => return Err(CoreDbError::DeadlinePending),
                 (true, true) | (false, false) => tables.remove_deadline(id)?,
             }
-            Ok(Deadline::from(row))
+            Ok(deadline)
         })
     }
 
@@ -576,8 +589,7 @@ impl CoreDb {
 
     /// Every deadline that runs, or is over and not settled, the oldest first.
     pub async fn deadlines(&self) -> Result<Vec<Deadline>, CoreDbError> {
-        let rows = self.read(|tables| tables.deadlines()).await?;
-        Ok(rows.into_iter().map(Deadline::from).collect())
+        self.run(Keeper::deadlines).await
     }
 
     /// The deadline `id`, if it is kept: what waits for one asks for the very one it started.

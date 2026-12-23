@@ -17,6 +17,10 @@
 //! - an **expiry** takes something away. It is over as soon as *either* clock says so, and a suspension
 //!   does not hold it: that would keep a request or an unlock window alive for whoever moves the clock.
 //!
+//! A security delay is over once that is committed, so a file that cannot be written ends none. An expiry
+//! is over by the clocks of the moment it is read, whether or not that could be written: a full disk
+//! keeps nothing alive.
+//!
 //! # Suspension
 //!
 //! The clocks are in doubt ([`SuspensionCause`]) when the wall clock moved against the monotonic one
@@ -140,20 +144,10 @@ pub struct Deadline {
     /// When it ends on the wall clock. A security delay may end later, and none ends while a
     /// suspension lasts.
     pub ends_at: UtcMillis,
-    /// True once it is over. Only this says so, never a comparison with [`ends_at`](Self::ends_at).
+    /// True when it was over as it was read. Only this says so, never a comparison with
+    /// [`ends_at`](Self::ends_at). It is read again at each use: an expiry whose reading fails is taken
+    /// for over.
     pub is_over: bool,
-}
-
-impl From<DeadlineRow> for Deadline {
-    fn from(row: DeadlineRow) -> Self {
-        Self {
-            id: row.id,
-            kind: row.deadline.kind,
-            subject: row.deadline.subject,
-            ends_at: row.deadline.wall_deadline,
-            is_over: row.is_over,
-        }
-    }
 }
 
 fn millis(duration: Duration) -> u64 {
@@ -266,6 +260,21 @@ impl Timekeeper {
             uptime: self.uptime(now),
             wall_seen: now.wall,
         })
+    }
+
+    /// The deadline of `row` as it stands at `now`: for an expiry, by the clocks as well as by what was
+    /// written.
+    pub(crate) fn deadline(&self, row: &DeadlineRow, now: ClockReading) -> Deadline {
+        let deadline = &row.deadline;
+        let has_expired = !deadline.kind.is_security_delay()
+            && is_over(deadline, now.wall, self.uptime(now), false);
+        Deadline {
+            id: row.id,
+            kind: deadline.kind,
+            subject: deadline.subject,
+            ends_at: deadline.wall_deadline,
+            is_over: row.is_over || has_expired,
+        }
     }
 
     /// Suspends the security delays when the clocks are in doubt, ends the deadlines that are over,

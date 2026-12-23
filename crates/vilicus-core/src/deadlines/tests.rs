@@ -109,9 +109,11 @@ impl Host {
     }
 
     fn deadlines(&mut self) -> Vec<Deadline> {
-        self.within(|_, tables, _| tables.deadlines())
-            .into_iter()
-            .map(Deadline::from)
+        let now = self.clocks.read();
+        self.time.observe(now);
+        let rows = self.within(|_, tables, _| tables.deadlines());
+        rows.iter()
+            .map(|row| self.time.deadline(row, now))
             .collect()
     }
 
@@ -468,6 +470,33 @@ fn an_expiry_ends_on_either_clock_even_while_suspended() {
     assert!(!host.is_over(request));
     assert!(host.pass(INSTANT).suspended);
     assert!(host.is_over(request), "the uptime says so");
+}
+
+/// Review M2: with a file that cannot be written an expiry ends all the same, on either clock, and a
+/// security delay does not.
+#[test]
+fn an_expiry_ends_on_a_full_disk_and_a_security_delay_does_not() {
+    let mut host = Host::new("expiry-unwritten");
+    let length = UnlockWindowLength::new(HOUR).expect("in bounds");
+    let window = host.start(StartDeadline::UnlockWindow {
+        member: ella(),
+        length,
+    });
+    let request = host.start(StartDeadline::RequestExpiry { request: ella() });
+    let veto = host.veto();
+    // No turn is committed from here.
+    host.clocks.pass(HOUR - INSTANT);
+    assert!(!host.is_over(window));
+    host.clocks.pass(INSTANT);
+    assert!(host.is_over(window));
+    assert!(!host.is_over(request));
+    host.clocks.move_wall(-signed(30 * SECOND));
+    host.clocks.pass(REQUEST_LIFETIME - HOUR);
+    assert!(host.is_over(request), "the uptime says so");
+    host.clocks.pass(2 * ADULT_VETO_DELAY);
+    assert!(!host.is_over(veto));
+    let stored = host.within(|_, tables, _| tables.deadlines());
+    assert!(stored.iter().all(|row| !row.is_over), "nothing was written");
 }
 
 /// The two waits of a recovery run side by side.

@@ -554,6 +554,86 @@ fn the_time_zone_and_the_policy_are_kept() {
     assert_eq!(core.wait(core.db.policy()).expect("read"), policy);
 }
 
+/// What a crash at this moment leaves on the disk, opened by the next process on the clocks of `core`.
+fn after_a_crash_of(core: &Core, step: usize) -> Core {
+    let mut paths = new_paths(&format!("core-crash-{step}"));
+    paths.instance_key.clone_from(&core.paths.instance_key);
+    for name in ["core.db", "core.db-wal"] {
+        fs::copy(core.paths.data.join(name), paths.data.join(name)).expect("copied");
+    }
+    let clocks = Arc::new(SetClocks::at(core.clocks.read().wall));
+    Core::on(paths, clocks, Arc::new(Alerts::default()))
+}
+
+/// A crash between each two writes of the Core leaves a file of one moment, with the deadlines, the
+/// suspension, the alerts and the counter of the last one, and brings no delay closer to its end.
+#[test]
+fn a_crash_between_any_two_writes_leaves_the_last_one() {
+    let core = Core::new("core-crash", BesideNewCoreDb::NewWrappers);
+    let half = ADULT_VETO_DELAY / 2;
+    let intended = Mutex::new(None);
+    let steps: [&dyn Fn(); 11] = [
+        &|| {
+            core.veto();
+        },
+        &|| core.pass(half),
+        &|| {
+            core.wait(core.db.start_recovery(noe())).expect("started");
+        },
+        &|| core.alerts.raise(faulted()),
+        &|| {
+            let next = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+            *intended.lock().expect("held") = Some(next);
+        },
+        &|| {
+            let next = intended.lock().expect("held").take().expect("intended");
+            core.wait(core.db.confirm_wrapper_write(next))
+                .expect("confirmed");
+        },
+        &|| {
+            core.clocks.move_wall(48 * HOUR_MILLIS);
+            core.db.tick();
+        },
+        &|| {
+            let window = StartDeadline::UnlockWindow {
+                member: ella(),
+                length: UnlockWindowLength::new(HOUR).expect("in bounds"),
+            };
+            core.wait(core.db.start_deadline(window)).expect("started");
+        },
+        &|| {
+            let open = core.wait(core.db.suspension()).expect("read");
+            let by = Acknowledger::InstanceAdmin;
+            core.wait(
+                core.db
+                    .acknowledge_suspension(open.expect("it lasts").id, by),
+            )
+            .expect("acknowledged");
+        },
+        &|| core.pass(half - Duration::from_millis(1)),
+        &|| {
+            let veto = core.deadlines()[0].id;
+            core.wait(core.db.cancel_deadline(veto)).expect("cancelled");
+        },
+    ];
+    for (step, write) in steps.iter().enumerate() {
+        write();
+        let counter = |core: &Core| core.wait(core.db.read(|tables| tables.wrapper_counter()));
+        let (deadlines, alerts) = (core.deadlines(), core.queued());
+        let next = after_a_crash_of(&core, step);
+        assert_eq!(next.deadlines(), deadlines, "{step}");
+        assert_eq!(next.queued(), alerts, "{step}");
+        assert_eq!(next.db.clock_trust(), core.db.clock_trust(), "{step}");
+        assert_eq!(
+            counter(&next).expect("read"),
+            counter(&core).expect("read"),
+            "{step}"
+        );
+        let is_over = |deadline: &Deadline| deadline.kind.is_security_delay() && deadline.is_over;
+        assert!(!deadlines.iter().any(is_over), "{step}");
+    }
+}
+
 /// D155: the copy of the counter follows each write of `wrappers.db`, and every way the two can
 /// differ at an opening has its alert, or its refusal.
 #[test]

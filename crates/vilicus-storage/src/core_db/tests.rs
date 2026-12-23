@@ -640,3 +640,51 @@ fn a_file_mixed_while_open_is_not_sealed_again() {
     raw(&store, 0);
     within(&mut store, |tables| tables.clock());
 }
+
+/// A full disk refuses what needs room, as a failure of the host, and changes nothing: what was there
+/// is read and still of one moment, and the same write passes once there is room.
+#[test]
+fn a_full_disk_refuses_a_write_and_keeps_the_rest() {
+    let (dir, mut store) = created("core-full");
+    within(&mut store, |tables| tables.insert_deadline(&veto(1)));
+    let no_policy: Option<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization> =
+        None;
+    store.connection.authorizer(no_policy).expect("lifted");
+    let limit = |store: &CoreStore, pages: i64| -> i64 {
+        store
+            .connection
+            .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |row| {
+                row.get(0)
+            })
+            .expect("set")
+    };
+    // SQLite keeps the limit at the pages there are.
+    let pages = limit(&store, 1);
+    let long = "x".repeat(3 * PAGE);
+    let write = |store: &mut CoreStore| -> Result<()> {
+        store.transaction(|tables| {
+            for row in tables.deadlines()? {
+                tables.remove_deadline(row.id)?;
+            }
+            let alert = NewAlert {
+                audience: AlertAudience::InstanceAdmin,
+                kind: "a_kind",
+                parameters: &long,
+                cause: "a",
+                is_security: false,
+            };
+            tables.insert_alert(&alert, 1, at(5)).map(drop)
+        })
+    };
+    let full = write(&mut store).expect_err("no room");
+    assert!(full.is_environmental(), "{full:?}");
+    let kept = within(&mut store, |tables| {
+        assert_eq!(tables.alert_count()?, 0);
+        tables.deadlines()
+    });
+    assert_eq!(kept.len(), 1, "removed by the same transaction");
+    limit(&store, pages + 100);
+    write(&mut store).expect("room again");
+    drop(store);
+    open_core(&dir, &KEY, seal()).expect("of one moment");
+}

@@ -568,6 +568,28 @@ fn a_clock_behind_at_start_suspends_until_acknowledged() {
     assert!(host.is_over(veto));
 }
 
+/// A clock moved a little at each of many restarts, by less than one start can see: the delay still
+/// takes its whole uptime, and what adds up is found.
+#[test]
+fn small_moves_over_many_restarts_gain_nothing() {
+    for direction in [1, -1] {
+        let mut host = Host::new("restarts-small-moves");
+        let veto = host.veto();
+        let step = signed(CLOCK_JUMP_THRESHOLD) - 1;
+        let mut suspended_at = None;
+        for restart in 0..23 * 6 {
+            host.pass(10 * MINUTE);
+            host.turn_with(true);
+            let turn = host.crash(Duration::ZERO, direction * step);
+            if turn.suspended {
+                suspended_at.get_or_insert(restart);
+            }
+            assert!(!host.is_over(veto), "{direction}, {restart}");
+        }
+        assert_eq!(suspended_at, Some(60), "an hour in all, {direction}");
+    }
+}
+
 /// An NTP correction within the threshold, before the Core starts or after, asks nobody anything.
 #[test]
 fn a_small_correction_at_start_suspends_nothing() {

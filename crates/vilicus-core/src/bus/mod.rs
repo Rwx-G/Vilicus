@@ -58,7 +58,7 @@ use vilicus_types::{
     OUTBOX_RETENTION, Principal, RetryClass, Source, UtcMillis,
 };
 
-use crate::alert::InstanceAdminAlert;
+use crate::alert::{DeclaredName, InstanceAdminAlert};
 use crate::availability::Fault;
 use crate::boundary::{Boundary, HandlerError};
 use crate::record::{
@@ -516,13 +516,15 @@ impl<'a> Pass<'a> {
                 DeliveryOutcome::Waiting
             } else {
                 match self.ready_file(module)? {
-                    Readiness::NotReady(state) => self.not_ready(id, topic, &name, event, state)?,
+                    Readiness::NotReady(state) => {
+                        self.not_ready(id, module, consumer, event, state)?
+                    }
                     Readiness::Ready(handle) => {
                         let attempt = match event {
                             Some(event) => self.consume(handle, module, consumer, event, code),
                             None => Attempt::Failed(FailureCause::Malformed),
                         };
-                        self.settle(id, topic, &name, attempt)?
+                        self.settle(id, module, consumer, attempt)?
                     }
                 }
             };
@@ -551,15 +553,15 @@ impl<'a> Pass<'a> {
         Ok(())
     }
 
-    /// The outcome for `consumer`, whose file is not ready, in `state`, of the event `event` of
-    /// `topic`: it stays in the source outbox, unless it outlived the outbox's retention while the
+    /// The outcome for `consumer` of `module`, whose file is not ready, in `state`, of the event
+    /// `event`: it stays in the source outbox, unless it outlived the outbox's retention while the
     /// consumer's state is lasting, when it is dead-lettered for the consumer without an attempt,
     /// with an alert (D150). An event whose row does not decode has no time to age by, and stays.
     fn not_ready(
         &mut self,
         event: Id,
-        topic: &str,
-        consumer: &str,
+        module: &'static ModuleDeclaration,
+        consumer: &'static Consumer,
         row: Option<&EventRow>,
         state: AvailabilityState,
     ) -> Result<DeliveryOutcome, DeliveryError> {
@@ -570,16 +572,16 @@ impl<'a> Pass<'a> {
         }
         let dead_letter = Id::new_v7(now, self.stamper.id_random())
             .map_err(|_| DeliveryError::ClockBeforeEpoch)?;
+        let name = DeclaredName::consumer(module, consumer);
         self.source
-            .dead_letter_delivery(event, consumer, now, dead_letter)?;
+            .dead_letter_delivery(event, &name.to_string(), now, dead_letter)?;
         self.report.alerts.push(InstanceAdminAlert::EventExpired {
             module: self.source.file().module().clone(),
             partition: self.source.file().partition(),
-            file_name: self.source.file().file_name(),
             dead_letter,
             event,
-            topic: topic.to_owned(),
-            consumer: consumer.to_owned(),
+            topic: DeclaredName::topic(consumer),
+            consumer: name,
             state,
         });
         Ok(DeliveryOutcome::Expired { dead_letter, state })
@@ -666,14 +668,15 @@ impl<'a> Pass<'a> {
     fn settle(
         &mut self,
         event: Id,
-        topic: &str,
-        consumer: &str,
+        module: &'static ModuleDeclaration,
+        consumer: &'static Consumer,
         attempt: Attempt,
     ) -> Result<DeliveryOutcome, DeliveryError> {
         let now = self.stamper.now();
+        let name = format!("{}.{}", module.name, consumer.name);
         let cause = match attempt {
             Attempt::Done(result) => {
-                self.source.record_delivered(event, consumer, now)?;
+                self.source.record_delivered(event, &name, now)?;
                 return Ok(match result {
                     CallResult::Committed(_) => DeliveryOutcome::Delivered,
                     CallResult::Deduplicated(_) | CallResult::AlreadyConsumed => {
@@ -688,7 +691,7 @@ impl<'a> Pass<'a> {
             .map_err(|_| DeliveryError::ClockBeforeEpoch)?;
         let recorded = self.source.record_failed_delivery(
             event,
-            consumer,
+            &name,
             now,
             MAX_DELIVERY_ATTEMPTS,
             dead_letter,
@@ -698,7 +701,7 @@ impl<'a> Pass<'a> {
                 self.source.file(),
                 dead_letter,
                 event,
-                topic,
+                module,
                 consumer,
             ));
             Ok(DeliveryOutcome::DeadLettered { dead_letter, cause })
@@ -761,7 +764,8 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// Closes the link request `id` to `target_module` unregistered, with an alert.
+    /// Closes the link request `id` to `target_module`, as the request names it, unregistered, with
+    /// an alert.
     fn refuse_link(&mut self, id: Id, target_module: &str) -> Result<(), DeliveryError> {
         let now = self.stamper.now();
         self.source
@@ -769,7 +773,9 @@ impl<'a> Pass<'a> {
         self.report.alerts.push(InstanceAdminAlert::link_refused(
             self.source.file(),
             id,
-            target_module,
+            ModuleName::parse(target_module)
+                .ok()
+                .and_then(|name| self.registry.module(&name)),
         ));
         self.report.links.push((id, LinkOutcome::Refused));
         Ok(())

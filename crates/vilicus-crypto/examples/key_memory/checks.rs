@@ -559,6 +559,25 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 varying: &[],
             }
         }
+        "core-rows-mac" => {
+            let rows_key = m.rows_key(path)?;
+            let (ipad, opad) = material::hmac_states(&rows_key);
+            PathPatterns {
+                held: vec!["instance", "rows-key"],
+                all: [
+                    vec![
+                        secret_pattern(m, "instance", INSTANCE),
+                        pattern("rows-key", rows_key),
+                        pattern("rows-key-hmac-ipad", ipad),
+                        pattern("rows-key-hmac-opad", opad),
+                    ],
+                    material::hkdf_intermediates("instance", &m.get(INSTANCE)),
+                ]
+                .concat(),
+                no_control: NO_CONTROL_INSTANCE_KEY,
+                varying: &[],
+            }
+        }
         "set-mac" => {
             let set_key = m.set_key(path)?;
             let (ipad, opad) = material::hmac_states(&set_key);
@@ -730,6 +749,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "key-text",
         "file-key",
         "instance-key",
+        "core-rows-mac",
         "set-mac",
         "hpke-wrap",
         "hpke-open",
@@ -745,6 +765,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
     thread(m, path, report)?;
     panic_hook(m, path, report)?;
     sigterm(m, path, report)?;
+    sigterm_core_rows(m, path, report)?;
     killed(m, path, report)?;
     fork(path, report)
 }
@@ -1113,6 +1134,58 @@ fn sigterm(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
             "live: {}; after SIGTERM, before the exit: {}; {status}",
             live.summary(),
             after.summary()
+        ),
+    );
+    Ok(())
+}
+
+/// Story 5.2, N1: SIGTERM wipes the instance key and the key of `core.db`, and leaves the MAC key of its
+/// rows in its slot, usable, until its holder drops it or the process is about to abort.
+fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
+    let name = "sigterm-keeps-core-rows-key";
+    let (_, file_key) = m.instance_children(path)?;
+    let wiped = [
+        secret_pattern(m, "instance", INSTANCE),
+        pattern("file-key", file_key),
+    ];
+    let kept = [pattern("rows-key", m.rows_key(path)?)];
+    let Some(mut subject) = started(report, name, "sigterm-core-rows", "core", path)? else {
+        return Ok(());
+    };
+    subject.expect("LIVE")?;
+    let live = subject.scan(&wiped)?;
+    subject.signal(libc::SIGTERM)?;
+    subject.expect("TERMWIPED")?;
+    let (after, left) = (subject.scan(&wiped)?, subject.scan(&kept)?);
+    subject.proceed()?;
+    let used = subject.expect("AFTER")?;
+    subject.expect("DROPPED")?;
+    let dropped = subject.scan(&kept)?;
+    subject.proceed()?;
+    subject.expect("ABORTING")?;
+    let aborting = subject.scan(&kept)?;
+    subject.proceed()?;
+    let status = subject.finish()?;
+    let is_live = |name| live.count_in(name, RegionKind::Pool) == 1;
+    report.check(
+        name,
+        is_live("instance")
+            && is_live("file-key")
+            && after.hits.is_empty()
+            && left.outside_pool() == 0
+            && left.count_in("rows-key", RegionKind::Pool) == 2
+            && used == "AFTER seals=true opens=false"
+            && dropped.count("rows-key") == 1
+            && aborting.hits.is_empty()
+            && status.success(),
+        &format!(
+            "live: {}; after SIGTERM: {}; two rows keys: {}; {used}; once one is dropped: {}; before an \
+             abort: {}; {status}",
+            live.summary(),
+            after.summary(),
+            left.summary(),
+            dropped.summary(),
+            aborting.summary()
         ),
     );
     Ok(())

@@ -21,7 +21,7 @@ Status: Revision 2, early development: the V0.1 spikes live in `spikes/`, their 
 | [`key-management.md`](key-management.md) | Keys, unlock, recovery, rotation | Revision 2 |
 | [`ai-safety.md`](ai-safety.md) | Principles P1 to P14, invariants I1 to I43 | Revision 2 |
 | [`capability-matrix.md`](capability-matrix.md) | Action by tier by confirmation | Revision 2 |
-| [`decisions.md`](decisions.md) | Decisions D1 to D164 | Revision 2 |
+| [`decisions.md`](decisions.md) | Decisions D1 to D165 | Revision 2 |
 | [`research-notes.md`](research-notes.md) | Claims and experiments E1 to E32 (E21 unused) | Revision 2 |
 | [`prd.md`](prd.md) | Product requirements FR-1 to FR-112, design changes DC-1 to DC-81 | Final |
 | [`architecture-spine.md`](architecture-spine.md) | Architecture decisions AD-1 to AD-56 | Final |
@@ -91,6 +91,7 @@ Terms are used with one meaning across all documents.
 | **Member context** | Everything a member's personal partition holds (preferences, journal, conversations, assistant memory), private to that member |
 | **Segmented answer** | An output built from the household context plus the requesting member's context, and from nothing in another member's personal partition |
 | **Enrollment token** | A one-time secret printed by the CLI that lets a member complete an enrollment or re-enrollment in a browser; `vilicus member reenroll` issues one for a lost passkey, after a rename or after a restore, with that member's own passphrase (see D77) |
+| **Security delay** | A waiting period that gives people time to object: the adult veto and the recovery wait with its cap. It ends only when the wall clock and the accumulated uptime agree, and a doubt on the clocks suspends it until an acknowledgement; an expiry (a request, an unlock window) is not one (see D165) |
 | **Member suspension** | `vilicus member suspend`: revokes a member's sessions, devices, channel bindings and unlock window and blocks login, keeping keys and data, with no household key rotation (see D77); a member may suspend their own account with their own passphrase (see D101); lifting it follows D87 |
 | **Unlock window** | The period, chosen by a member at unlock, during which their partition stays unlocked: it starts at unlock and ends at the unlock time plus the chosen duration, whatever the web sessions do; extending it needs the passphrase (see D113) |
 | **Model connector** | The component through which an AI process calls a model provider: remote (by API, or through the Claude subscription connector, see D97) or local through the local model runtime |

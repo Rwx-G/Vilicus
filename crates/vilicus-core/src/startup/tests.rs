@@ -449,7 +449,6 @@ fn a_failed_migration_stops_its_file_and_is_held_after_a_restart() {
         [InstanceAdminAlert::MigrationFailed {
             module: ModuleName::from_static("tasks"),
             partition: Partition::Household,
-            file_name: "tasks.household.db".into(),
             track: MigrationTrack::Module,
             version: 2,
         }]
@@ -521,7 +520,6 @@ fn a_failed_re_key_leaves_its_file_locked() {
     assert!(report.alerts.contains(&InstanceAdminAlert::FileNotServed {
         module: ModuleName::from_static("notes"),
         partition: Partition::Household,
-        file_name: "notes.household.db".into(),
     }));
     assert_eq!(state(&states, "tasks"), AvailabilityState::Ready);
     assert!(open.handle(&ModuleName::from_static("notes")).is_none());
@@ -673,7 +671,6 @@ fn a_file_with_a_call_still_running_is_not_migrated() {
         [InstanceAdminAlert::FileNotServed {
             module: tasks.clone(),
             partition: Partition::Household,
-            file_name: "tasks.household.db".into(),
         }]
     );
     assert_eq!(
@@ -919,7 +916,6 @@ fn a_module_without_a_file_is_reported_and_two_files_of_one_module_are_refused()
     assert!(report.alerts.contains(&InstanceAdminAlert::FileNotServed {
         module: ModuleName::from_static("tasks"),
         partition: Partition::Household,
-        file_name: "tasks.household.db".into(),
     }));
     open.close(&states).expect("close");
 

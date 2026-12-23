@@ -43,8 +43,16 @@ So that host administration never leaks a secret through arguments, environment 
 **When** it is shown
 **Then** it is in English only, whatever the member's language setting
 
+**AC6 (AD-30) (Story 5.2)**
+**Given** security delays suspended by a doubt on the clocks, and no adult who can sign in to acknowledge it
+**When** root runs `vilicus clock acknowledge` on the host and confirms at the prompt, after the command has shown the cause and the start of the suspension and the end of each pending security delay
+**Then** the suspension it showed, and no other, is acknowledged by the instance admin; every adult is told that it was the instance admin
+**And** each delay then ends once its whole duration of uptime has accumulated since it started, no earlier (test), and the command shows the new ends
+**And** with no suspension, or another one than the one shown, the command is refused and changes nothing
+
 **Dependencies:**
 - Story 5.3 (administration socket)
+- Story 5.2 (suspension of the security delays), for AC6, which the owner settled on 2026-12-23
 
 **References:**
 - `doc/prd.md` FR-3, FR-110

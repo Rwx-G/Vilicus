@@ -31,6 +31,7 @@ use vilicus_types::{
 
 use super::writer::QUEUED_JOBS;
 use super::*;
+use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
@@ -176,7 +177,9 @@ fn wait_at_gate(title: &str) -> bool {
 
 /// The consumer of `tasks`: waits at the gate of the event's title, if the test made one.
 fn react(event: &Event<'_>, _: &mut dyn Records) -> Result<(), WriteError> {
-    wait_at_gate(std::str::from_utf8(event.payload).expect("a title"));
+    let title = std::str::from_utf8(event.payload).expect("a title");
+    assert_ne!(title, "breaks its consumer");
+    wait_at_gate(title);
     Ok(())
 }
 
@@ -394,6 +397,11 @@ impl Instance {
     fn open(&self) -> (Arc<PartitionWriters>, BringUpReport) {
         let begun = self.begin().expect("begun");
         self.runtime.block_on(begun.finished()).expect("opened")
+    }
+
+    /// The alerts raised so far.
+    fn raised(&self) -> Vec<Alert> {
+        self.execution.alerts().raised()
     }
 
     fn state(&self, module: &str) -> AvailabilityState {
@@ -1293,11 +1301,12 @@ fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
         .block_on(async { timeout_in(LONG, other.finished()).await });
     other.expect("not delayed").expect("opened");
 
-    assert!(instance.execution.expire_overdue().is_empty());
+    instance.execution.expire_overdue();
+    assert!(instance.raised().is_empty());
     instance
         .clock
         .advance(HANDLER_TIME_BUDGET + Duration::from_millis(1));
-    assert_eq!(instance.execution.expire_overdue().len(), 1);
+    instance.execution.expire_overdue();
     let stuck = instance
         .runtime
         .block_on(async { timeout_in(LONG, opening_household.finished()).await })
@@ -1312,6 +1321,23 @@ fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
     };
     assert_eq!(*partition, Partition::Household);
     assert_eq!(consumer, "tasks.react");
+    let registry = instance.execution.handlers().registry();
+    let module = registry.module(&name("tasks")).expect("registered");
+    assert_eq!(
+        instance.raised(),
+        [
+            Alert::from(InstanceAdminAlert::ConsumerStuck {
+                module: ModuleName::from_static(module.name),
+                partition: Partition::Household,
+                consumer: DeclaredName::consumer(module, &CONSUMERS[0]),
+            }),
+            Alert::from(InstanceAdminAlert::ModuleFaulted {
+                module: ModuleName::from_static(module.name),
+                partition: Partition::Household,
+                fault: Fault::TimeBudget,
+            }),
+        ]
+    );
     // The event stays pending, so a restart does not help and the message says so.
     assert!(
         stuck
@@ -1329,6 +1355,22 @@ fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
     gate.send(()).expect("the consumer waits");
     until(|| !matches!(instance.begin(), Err(OpenPartitionError::InUse)));
     until(|| instance.execution.writers(Partition::Household).is_some());
+}
+
+/// The alerts of the events delivered as a partition opens are raised like any other.
+#[test]
+fn a_consumer_that_fails_as_a_partition_opens_raises_its_alert() {
+    let instance = Instance::new("opening-alert");
+    instance.leave_an_event("breaks its consumer");
+    let before = instance.raised().len();
+    let (_, report) = instance.open();
+    let faulted = InstanceAdminAlert::ModuleFaulted {
+        module: name("tasks"),
+        partition: Partition::Household,
+        fault: Fault::Panicked,
+    };
+    assert_eq!(report.alerts, std::slice::from_ref(&faulted));
+    assert_eq!(instance.raised()[before..], [Alert::from(faulted)]);
 }
 
 /// A bring-up the pool refuses, or that is refused before it starts, leaves no life behind.

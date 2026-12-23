@@ -37,7 +37,7 @@ use vilicus_types::{HANDLER_TIME_BUDGET, ModuleName};
 use super::progress::{InProgress, Progress};
 use super::writer::Readers;
 use super::{Execution, FileWriter, PoolError, ScopeFile, THREAD_STACK};
-use crate::alert::InstanceAdminAlert;
+use crate::alert::{Alerts, DeclaredName, InstanceAdminAlert};
 use crate::api::Apis;
 use crate::availability::{Fault, Generation, ModuleStates};
 use crate::boundary::Boundary;
@@ -199,16 +199,18 @@ pub(super) struct Partitions {
     /// Told at each end of a life.
     ended: watch::Sender<()>,
     states: Arc<ModuleStates>,
+    alerts: Arc<Alerts>,
     /// The actions in progress.
     actions: Progress,
 }
 
 impl Partitions {
-    pub(super) fn new(states: Arc<ModuleStates>) -> Self {
+    pub(super) fn new(states: Arc<ModuleStates>, alerts: Arc<Alerts>) -> Self {
         Self {
             table: Mutex::new(Table::default()),
             ended: watch::Sender::new(()),
             states,
+            alerts,
             actions: Progress::new(),
         }
     }
@@ -360,15 +362,20 @@ impl Partitions {
         let Some(life) = table.lives.get_mut(&partition) else {
             return;
         };
-        let Some(consumer) = life.consumer.of(module) else {
+        let Some((module, consumer)) = life.consumer.of(module) else {
             return;
         };
+        let consumer = DeclaredName::consumer(module, consumer);
         self.states.lock_if_current(life.generation);
         let stuck = OpenPartitionError::StuckConsumer {
             partition,
-            consumer,
+            consumer: consumer.to_string(),
         };
-        log::line(format_args!("alert to the instance admin: {stuck}"));
+        self.alerts.raise(InstanceAdminAlert::ConsumerStuck {
+            module: ModuleName::from_static(module.name),
+            partition,
+            consumer,
+        });
         if let Stage::Opening { reply } = std::mem::replace(&mut life.stage, Stage::Closing) {
             let _ = reply.send(Err(stuck));
         }
@@ -408,19 +415,19 @@ impl Drop for Opening {
 
 /// The consumer an opening runs now, which its thread writes and the main loop reads.
 #[derive(Clone, Default)]
-struct RunningConsumer(Arc<Mutex<Option<(&'static str, &'static str)>>>);
+struct RunningConsumer(Arc<Mutex<Option<DeclaredConsumer>>>);
+
+type DeclaredConsumer = (&'static ModuleDeclaration, &'static Consumer);
 
 impl RunningConsumer {
-    fn set(&self, running: Option<(&'static str, &'static str)>) {
+    fn set(&self, running: Option<DeclaredConsumer>) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = running;
     }
 
-    /// The running consumer, `<module>.<consumer>`, when it is one of `module`.
-    fn of(&self, module: &ModuleName) -> Option<String> {
+    /// The running consumer and its module, when that is `module`.
+    fn of(&self, module: &ModuleName) -> Option<DeclaredConsumer> {
         let running = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        running
-            .filter(|(name, _)| *name == module.as_str())
-            .map(|(module, consumer)| format!("{module}.{consumer}"))
+        running.filter(|(running, _)| running.name == module.as_str())
     }
 }
 
@@ -438,7 +445,7 @@ impl ConsumerCode for Watched {
         event: &Event<'_>,
         records: &mut dyn Records,
     ) -> Result<(), WriteError> {
-        self.running.set(Some((module.name, consumer.name)));
+        self.running.set(Some((module, consumer)));
         let consumed = self.code.consume(module, consumer, event, records);
         self.running.set(None);
         consumed
@@ -539,26 +546,25 @@ impl Execution {
     }
 
     /// Faults every module whose code runs past its budget (D151), gives up an opening whose
-    /// consumer is one of them, and returns the alerts. The main loop calls it at each turn.
-    pub fn expire_overdue(&self) -> Vec<InstanceAdminAlert> {
-        let alerts = self.states.expire_overdue();
-        for alert in &alerts {
+    /// consumer is one of them, and raises the alerts. The main loop calls it at each turn.
+    pub fn expire_overdue(&self) {
+        for alert in self.states.expire_overdue() {
             if let InstanceAdminAlert::ModuleFaulted {
                 module,
                 partition,
                 fault: Fault::TimeBudget,
                 ..
-            } = alert
+            } = &alert
             {
                 self.partitions.overdue(module, *partition);
             }
+            self.alerts.raise(alert);
         }
-        alerts
     }
 
     /// The Core stops: no job, opening or action starts any more; every partition is locked at once
     /// and closed, the members' first; then the actions in progress append their audit entries. All
-    /// within `bound`.
+    /// within `bound`. `core.db` is told to close last, so that it takes the alerts of the rest.
     pub(crate) async fn stop(&self, bound: Duration) {
         let deadline = Instant::now() + bound;
         self.pool.stop();
@@ -578,6 +584,7 @@ impl Execution {
                 self.partitions.actions.count()
             ));
         }
+        self.core_db.stop();
     }
 }
 
@@ -715,6 +722,9 @@ fn deliver(delivering: Delivering, handlers: Handlers, threads: &Progress) {
         },
         &mut report,
     );
+    for alert in &report.alerts {
+        life.owner.alerts.raise(alert.clone());
+    }
     if let Err(error) = household_readers.close() {
         log::line(format_args!(
             "a household file read by a bring-up closed with a failure: {error}"

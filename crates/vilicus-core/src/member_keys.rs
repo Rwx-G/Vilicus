@@ -654,7 +654,9 @@ pub fn rewrap_household_key(
 /// household key it was made for, once a rotation has left that key behind.
 ///
 /// It is stored just before the member's enrollment commits ([`HeldEnrollment::household_key_version`],
-/// or [`FIRST_HOUSEHOLD_KEY_VERSION`]) and raised by an unlock to the version of the household key
+/// or [`FIRST_HOUSEHOLD_KEY_VERSION`]), in place of any other
+/// ([`replace_confirmed_version`](crate::core_db::CoreDb::replace_confirmed_version)), and raised
+/// ([`raise_confirmed_version`](crate::core_db::CoreDb::raise_confirmed_version)) by an unlock to the version of the household key
 /// [`receive_household_key`] returned, after it returned and before a household file is opened. Before
 /// the return the version is only what the file states, and storing it could shut the member out. A
 /// crash in between keeps the lower version, below the one the commitment is at: the next unlock is

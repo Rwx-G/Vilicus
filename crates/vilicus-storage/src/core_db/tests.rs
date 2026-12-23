@@ -1,0 +1,849 @@
+//! Story 5.2, AC1: `core.db` is created by an explicit step, opened under its key, and refused as it
+//! is when it is not the file this version makes; then the rows of AC2, AC4 and AC5 as this crate
+//! stores them.
+
+use std::fs;
+
+use super::*;
+use crate::tests::{KEY, TestKey, key_text, raw_connection, scratch_dir};
+
+/// Stands for the Core's MAC: its stored form is what it covers.
+struct PlainSeal;
+
+impl RowSeal for PlainSeal {
+    fn seal(&self, rows: &[&[u8]]) -> Result<Vec<u8>> {
+        let mut rows = rows.to_vec();
+        rows.sort_unstable();
+        Ok([b"sealed", rows.concat().as_slice()].concat())
+    }
+
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> Result<bool> {
+        Ok(self.seal(rows)? == stored)
+    }
+}
+
+fn seal() -> Box<dyn RowSeal> {
+    Box::new(PlainSeal)
+}
+
+const OTHER_KEY: TestKey = TestKey(key_text([0x11; 32]));
+
+fn at(millis: i64) -> UtcMillis {
+    UtcMillis::from_millis(millis).expect("an instant")
+}
+
+fn subject(last: u8) -> Id {
+    Id::new_v7(at(1), [last; 10]).expect("an id")
+}
+
+fn paris() -> TimeZoneName {
+    TimeZoneName::parse("Europe/Paris").expect("a name")
+}
+
+fn created(label: &str) -> (PathBuf, CoreStore) {
+    let dir = scratch_dir(label);
+    let store = create_core(&dir, &KEY, seal(), &paris(), None, at(1_000)).expect("created");
+    (dir, store)
+}
+
+/// One transaction of a test.
+fn within<T>(store: &mut CoreStore, work: impl FnOnce(&CoreTables<'_>) -> Result<T>) -> T {
+    store.transaction(work).expect("committed")
+}
+
+/// The files of `dir` and what they hold.
+fn contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .expect("listed")
+        .map(|entry| entry.expect("an entry").path())
+        .map(|path| (path.clone(), fs::read(path).expect("read")))
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn a_new_file_holds_its_time_zone_and_nothing_else() {
+    let (dir, mut store) = created("core-new");
+    store
+        .settings()
+        .clone()
+        .require(Setup::Role(RoleKind::Write))
+        .expect("set up");
+    within(&mut store, |tables| {
+        assert_eq!(tables.time_zone()?, paris());
+        assert_eq!(
+            tables.clock()?,
+            ClockRow {
+                uptime: 0,
+                wall_seen: at(1_000)
+            }
+        );
+        for key in RuntimePolicyKey::ALL {
+            assert_eq!(tables.policy(*key)?, None);
+        }
+        assert!(tables.deadlines()?.is_empty());
+        assert!(tables.suspensions()?.is_empty());
+        assert!(tables.alerts()?.is_empty());
+        assert_eq!(tables.wrapper_counter()?, WrapperCounterRow::default());
+        Ok(())
+    });
+    store.close().expect("closed");
+    let names: Vec<_> = contents(&dir)
+        .into_iter()
+        .map(|(path, _)| path.file_name().expect("named").to_owned())
+        .collect();
+    assert_eq!(names, [CORE_FILE_NAME]);
+}
+
+#[test]
+fn what_a_transaction_wrote_is_read_after_a_reopening() {
+    let (dir, mut store) = created("core-reopen");
+    let utc = TimeZoneName::parse("UTC").expect("a name");
+    let counter = WrapperCounterRow {
+        confirmed: Some(7),
+        intended: Some(8),
+    };
+    within(&mut store, |tables| {
+        tables.set_time_zone(&utc)?;
+        tables.set_policy(RuntimePolicyKey::ProposedUnlockWindow, 60)?;
+        tables.set_policy(RuntimePolicyKey::ProposedUnlockWindow, 90)?;
+        tables.set_wrapper_counter(counter)
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.time_zone()?, utc);
+        assert_eq!(
+            tables.policy(RuntimePolicyKey::ProposedUnlockWindow)?,
+            Some(90)
+        );
+        assert_eq!(tables.wrapper_counter()?, counter);
+        Ok(())
+    });
+}
+
+/// A failed transaction leaves nothing, whatever it wrote before.
+#[test]
+fn a_failed_transaction_writes_nothing() {
+    let (_, mut store) = created("core-rollback");
+    let failed: Result<()> = store.transaction(|tables| {
+        tables.set_policy(RuntimePolicyKey::ProposedUnlockWindow, 60)?;
+        Err(Error::NoTransaction)
+    });
+    assert!(matches!(failed, Err(Error::NoTransaction)));
+    let policy = within(&mut store, |tables| {
+        tables.policy(RuntimePolicyKey::ProposedUnlockWindow)
+    });
+    assert_eq!(policy, None);
+}
+
+#[test]
+fn a_missing_file_is_refused_and_not_created() {
+    let dir = scratch_dir("core-missing");
+    assert!(matches!(
+        open_core(&dir, &KEY, seal()),
+        Err(Error::CoreDbMissing(path)) if path == dir.join(CORE_FILE_NAME)
+    ));
+    assert!(contents(&dir).is_empty());
+}
+
+/// A wrong key loses nothing. A file closed in order keeps every byte. SQLite folds the write-ahead
+/// log a crash left into its file as the refused connection closes, which moves encrypted pages and
+/// needs no key: the last commit is still there for the right one.
+#[test]
+fn a_file_refused_for_its_key_loses_nothing() {
+    let (dir, mut store) = created("core-refused");
+    within(&mut store, |tables| {
+        tables.set_policy(RuntimePolicyKey::ProposedUnlockWindow, 60)
+    });
+    let crashed = scratch_dir("core-refused-crashed");
+    for (path, bytes) in contents(&dir) {
+        let name = path.file_name().expect("named").to_owned();
+        if name != "core.db-shm" {
+            fs::write(crashed.join(name), bytes).expect("copied");
+        }
+    }
+    let log = fs::metadata(crashed.join("core.db-wal")).expect("a log");
+    assert!(log.len() > 0, "the last commit is in the log");
+    store.close().expect("closed");
+
+    let before = contents(&dir);
+    for directory in [&dir, &crashed] {
+        assert!(matches!(
+            open_core(directory, &OTHER_KEY, seal()),
+            Err(Error::WrongKey)
+        ));
+    }
+    assert!(contents(&dir) == before, "a byte changed");
+    for directory in [&dir, &crashed] {
+        let mut store = open_core(directory, &KEY, seal()).expect("the right key");
+        let policy = within(&mut store, |tables| {
+            tables.policy(RuntimePolicyKey::ProposedUnlockWindow)
+        });
+        assert_eq!(policy, Some(60));
+    }
+}
+
+#[test]
+fn a_damaged_or_empty_file_is_refused_and_kept() {
+    let (dir, store) = created("core-damaged");
+    store.close().expect("closed");
+    let path = dir.join(CORE_FILE_NAME);
+    let good = fs::read(&path).expect("read");
+
+    let mut damaged = good.clone();
+    damaged[100] ^= 1;
+    for bytes in [damaged, b"not a database at all".to_vec()] {
+        fs::write(&path, &bytes).expect("damaged");
+        assert!(open_core(&dir, &KEY, seal()).is_err());
+        assert_eq!(fs::read(&path).expect("read"), bytes);
+    }
+    fs::write(&path, b"").expect("emptied");
+    assert!(matches!(
+        open_core(&dir, &KEY, seal()),
+        Err(Error::CoreDbSchemaVersion { found: None })
+    ));
+    assert_eq!(fs::read(&path).expect("read"), b"");
+}
+
+#[test]
+fn a_file_of_another_version_or_schema_is_refused() {
+    let (dir, store) = created("core-schema");
+    store.close().expect("closed");
+    let path = dir.join(CORE_FILE_NAME);
+    let change = |sql: &str| {
+        let connection = raw_connection(&path);
+        connection.execute_batch(sql).expect("changed");
+        connection.close().expect("closed");
+    };
+    change("UPDATE _meta SET value = 2");
+    assert!(matches!(
+        open_core(&dir, &KEY, seal()),
+        Err(Error::CoreDbSchemaVersion { found: Some(2) })
+    ));
+    change("DELETE FROM _meta");
+    assert!(matches!(
+        open_core(&dir, &KEY, seal()),
+        Err(Error::CoreDbSchemaVersion { found: None })
+    ));
+    change(
+        "INSERT INTO _meta (key, value) VALUES ('core_db_schema_version', 1);
+         CREATE TRIGGER planted AFTER INSERT ON alerts BEGIN DELETE FROM alerts; END;",
+    );
+    assert!(matches!(
+        open_core(&dir, &KEY, seal()),
+        Err(Error::CoreDbSchemaChanged)
+    ));
+    change("DROP TRIGGER planted");
+    open_core(&dir, &KEY, seal()).expect("this version's schema");
+    change("DROP TABLE _meta");
+    assert!(matches!(
+        open_core(&dir, &KEY, seal()),
+        Err(Error::CoreDbSchemaVersion { found: None })
+    ));
+}
+
+/// Creating a file never takes the place of one, nor of what is left of one: the pages of an old
+/// write-ahead log would be read into the new file.
+#[test]
+fn a_file_is_never_created_over_another() {
+    let (dir, store) = created("core-over");
+    store.close().expect("closed");
+    let before = contents(&dir);
+    assert!(matches!(
+        create_core(&dir, &KEY, seal(), &paris(), None, at(2_000)),
+        Err(Error::AlreadyExists(_))
+    ));
+    assert_eq!(contents(&dir), before);
+
+    let left = scratch_dir("core-left-wal");
+    let wal = left.join("core.db-wal");
+    fs::write(&wal, b"pages of the file that was there").expect("left");
+    assert!(matches!(
+        create_core(&left, &KEY, seal(), &paris(), None, at(2_000)),
+        Err(Error::AlreadyExists(path)) if path == wal
+    ));
+    assert_eq!(contents(&left).len(), 1);
+}
+
+#[test]
+fn what_an_interrupted_creation_left_is_discarded() {
+    let dir = scratch_dir("core-interrupted");
+    fs::write(dir.join("core.db.create"), b"half a file").expect("left");
+    fs::write(dir.join("core.db.create-wal"), b"half a log").expect("left");
+    let mut store = create_core(&dir, &KEY, seal(), &paris(), None, at(1_000)).expect("created");
+    assert_eq!(within(&mut store, |tables| tables.time_zone()), paris());
+}
+
+/// The connection runs under the write policy: rows only.
+#[test]
+fn the_connection_changes_no_schema() {
+    let (_, store) = created("core-policy");
+    for sql in [
+        "CREATE TABLE planted (id INTEGER)",
+        "DROP TABLE alerts",
+        "UPDATE _meta SET value = 2",
+        "ATTACH DATABASE ':memory:' AS other",
+    ] {
+        let error = store.raw().execute_batch(sql).expect_err("refused");
+        assert!(crate::is_refusal(&error), "{sql}");
+    }
+}
+
+fn veto(last: u8) -> NewDeadline {
+    NewDeadline {
+        kind: DeadlineKind::AdultVeto,
+        subject: subject(last),
+        duration: 500,
+        wall_deadline: at(1_500),
+        uptime_start: 10,
+    }
+}
+
+#[test]
+fn a_deadline_is_one_per_kind_and_subject_and_its_id_is_never_used_again() {
+    let (_, mut store) = created("core-deadlines");
+    within(&mut store, |tables| {
+        let first = tables.insert_deadline(&veto(1))?.expect("stored");
+        assert_eq!(tables.insert_deadline(&veto(1))?, None);
+        let other_kind = NewDeadline {
+            kind: DeadlineKind::RecoveryWait,
+            ..veto(1)
+        };
+        let second = tables.insert_deadline(&other_kind)?.expect("stored");
+        tables.move_deadline(first, at(9_000))?;
+        tables.end_deadline(second)?;
+        assert_eq!(
+            tables.deadlines()?,
+            [
+                DeadlineRow {
+                    id: first,
+                    deadline: NewDeadline {
+                        wall_deadline: at(9_000),
+                        ..veto(1)
+                    },
+                    is_over: false
+                },
+                DeadlineRow {
+                    id: second,
+                    deadline: other_kind,
+                    is_over: true
+                }
+            ]
+        );
+        tables.remove_deadline(second)?;
+        let third = tables.insert_deadline(&other_kind)?.expect("stored");
+        assert!(third > second, "{third:?}");
+        Ok(())
+    });
+}
+
+/// One step of a transaction.
+type Step<'a> = &'a dyn Fn(&CoreTables<'_>) -> Result<()>;
+
+/// Third check, Info 3: a statement that does not change the one row meant for it is refused, and what the
+/// transaction wrote before is not kept.
+#[test]
+fn a_change_that_misses_its_row_fails() {
+    let (_, mut store) = created("core-missed");
+    let id = within(&mut store, |tables| tables.insert_deadline(&veto(1))).expect("stored");
+    let missing = DeadlineId::from_i64(id.as_i64() + 1);
+    let steps: [Step<'_>; 3] = [
+        &|tables| tables.end_deadline(missing),
+        &|tables| tables.move_deadline(missing, at(9_000)),
+        &|tables| tables.remove_deadline(missing),
+    ];
+    for (step, miss) in steps.iter().enumerate() {
+        let missed: Result<()> = store.transaction(|tables| {
+            tables.remove_deadline(id)?;
+            miss(tables)
+        });
+        assert!(matches!(missed, Err(Error::CoreDbMixed)), "{step}");
+        let kept = within(&mut store, |tables| tables.deadlines());
+        assert_eq!(kept.len(), 1, "{step}");
+    }
+}
+
+#[test]
+fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
+    let (_, mut store) = created("core-suspensions");
+    let by = Acknowledger::Adult(subject(3));
+    let first = within(&mut store, |tables| {
+        let first = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+        assert_eq!(tables.open_suspension()?.map(|open| open.id), Some(first));
+        Ok(first)
+    });
+    let twice: Result<SuspensionId> =
+        store.transaction(|tables| tables.suspend(SuspensionCause::ClockBehind, at(6)));
+    assert!(matches!(twice, Err(Error::AlreadySuspended)));
+    within(&mut store, |tables| {
+        assert!(tables.acknowledge(first, at(7), by)?);
+        assert!(!tables.acknowledge(first, at(8), Acknowledger::InstanceAdmin)?);
+        assert_eq!(tables.open_suspension()?, None);
+        tables.suspend(SuspensionCause::DelayDisagreement, at(9))?;
+        let all = tables.suspensions()?;
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].acknowledged, Some((at(7), by)));
+        assert_eq!(all[1].acknowledged, None);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_alert_keeps_its_count_and_its_deliveries() {
+    let (dir, mut store) = created("core-alerts");
+    let alert = NewAlert {
+        audience: AlertAudience::EveryAdult,
+        kind: "a_kind",
+        parameters: "a=1",
+        cause: "a",
+        is_security: true,
+    };
+    let delivery = |recipient, state, attempts| AlertDeliveryRow {
+        recipient,
+        state,
+        attempts,
+        told: attempts,
+        changed_at: at(30),
+    };
+    let id = within(&mut store, |tables| {
+        let id = tables.insert_alert(&alert, 1, at(10))?;
+        let other = NewAlert {
+            cause: "b",
+            ..alert
+        };
+        let removed = tables.insert_alert(&other, 7, at(11))?;
+        tables.repeat_alert(id, "a=2", 1, at(20))?;
+        for last in [1, 2] {
+            tables.put_delivery(
+                id,
+                &delivery(
+                    AlertRecipient::Member(subject(last)),
+                    AlertDeliveryState::Sending,
+                    1,
+                ),
+            )?;
+        }
+        tables.put_delivery(
+            id,
+            &delivery(
+                AlertRecipient::InstanceAdmin,
+                AlertDeliveryState::Pending,
+                0,
+            ),
+        )?;
+        tables.put_delivery(
+            removed,
+            &delivery(
+                AlertRecipient::InstanceAdmin,
+                AlertDeliveryState::Pending,
+                0,
+            ),
+        )?;
+        tables.put_delivery(
+            id,
+            &delivery(
+                AlertRecipient::Member(subject(1)),
+                AlertDeliveryState::Delivered,
+                1,
+            ),
+        )?;
+        tables.remove_alert(removed)?;
+        assert_eq!(tables.alert(removed)?, None);
+        assert_eq!(tables.alert_count()?, 1);
+        Ok(id)
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        let interrupted = tables.move_deliveries(
+            AlertDeliveryState::Sending,
+            AlertDeliveryState::Interrupted,
+            at(30),
+        )?;
+        assert_eq!(interrupted, 1);
+        let stored = tables.alert(id)?.expect("kept");
+        assert_eq!(tables.alerts()?, std::slice::from_ref(&stored));
+        assert_eq!(tables.alert_like(&alert)?, Some(stored.clone()));
+        assert_eq!(tables.alert_like(&NewAlert { kind: "b", ..alert })?, None);
+        assert!(
+            tables.insert_alert(&alert, 1, at(40)).is_err(),
+            "one row each"
+        );
+        assert_eq!(
+            stored,
+            AlertRow {
+                id,
+                audience: AlertAudience::EveryAdult,
+                kind: "a_kind".to_owned(),
+                parameters: "a=2".to_owned(),
+                is_security: true,
+                raised_at: at(10),
+                last_raised_at: at(20),
+                times: 2,
+                deliveries: vec![
+                    delivery(
+                        AlertRecipient::InstanceAdmin,
+                        AlertDeliveryState::Pending,
+                        0
+                    ),
+                    delivery(
+                        AlertRecipient::Member(subject(1)),
+                        AlertDeliveryState::Delivered,
+                        1
+                    ),
+                    delivery(
+                        AlertRecipient::Member(subject(2)),
+                        AlertDeliveryState::Interrupted,
+                        1
+                    ),
+                ],
+            }
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_household_key_version_is_lowered_only_by_a_replacement() {
+    let (_, mut store) = created("core-versions");
+    within(&mut store, |tables| {
+        assert_eq!(tables.household_key_version(subject(1))?, None);
+        for (stored, kept) in [(2, 2), (1, 2), (u32::MAX, u32::MAX), (3, u32::MAX)] {
+            tables.raise_household_key_version(subject(1), stored)?;
+            assert_eq!(tables.household_key_version(subject(1))?, Some(kept));
+        }
+        assert_eq!(tables.household_key_version(subject(2))?, None);
+        tables.replace_household_key_version(subject(1), 3)?;
+        assert_eq!(tables.household_key_version(subject(1))?, Some(3));
+        Ok(())
+    });
+    store
+        .transaction(|tables| tables.raise_household_key_version(subject(2), 0))
+        .expect_err("no such version");
+}
+
+/// A value outside its closed set is refused as it is read, never repaired.
+#[test]
+fn a_value_outside_its_closed_set_is_refused() {
+    let (dir, mut store) = created("core-malformed");
+    within(&mut store, |tables| {
+        tables.insert_deadline(&veto(1))?;
+        tables.suspend(SuspensionCause::ClockJump, at(5))
+    });
+    store.close().expect("closed");
+    let connection = raw_connection(&dir.join(CORE_FILE_NAME));
+    connection
+        .execute_batch(
+            "UPDATE deadlines SET kind = 'soon'; UPDATE suspensions SET cause = 'why not';
+             UPDATE household SET time_zone = 'nowhere at all';",
+        )
+        .expect("changed");
+    let rows = authenticated_rows(&connection).expect("read");
+    store_mac(&connection, &PlainSeal, &rows).expect("sealed");
+    connection.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let malformed = |result: Result<()>, expected: &str| match result {
+        Err(Error::MalformedCoreRow { table, column }) => {
+            assert_eq!(format!("{table}.{column}"), expected);
+        }
+        other => panic!("{other:?}"),
+    };
+    malformed(
+        store.transaction(|tables| tables.deadlines().map(drop)),
+        "deadlines.kind",
+    );
+    malformed(
+        store.transaction(|tables| tables.open_suspension().map(drop)),
+        "suspensions.cause",
+    );
+    malformed(
+        store.transaction(|tables| tables.time_zone().map(drop)),
+        "household.time_zone",
+    );
+}
+
+/// The pages a table and its indexes are made of, when each is one page.
+fn root_pages(path: &Path, table: &str) -> Vec<usize> {
+    let connection = raw_connection(path);
+    let mut statement = connection
+        .prepare("SELECT rootpage FROM sqlite_master WHERE tbl_name = ?1 AND rootpage > 0")
+        .expect("prepared");
+    let pages = statement
+        .query_map([table], |row| row.get::<_, i64>(0))
+        .expect("read");
+    pages
+        .map(|page| usize::try_from(page.expect("a page")).expect("positive"))
+        .collect()
+}
+
+const PAGE: usize = 4096;
+
+/// `file` with the pages `pages` of `older`.
+fn spliced(file: &[u8], older: &[u8], pages: &[usize]) -> Vec<u8> {
+    let mut spliced = file.to_vec();
+    for page in pages {
+        let bytes = (page - 1) * PAGE..page * PAGE;
+        spliced[bytes.clone()].copy_from_slice(&older[bytes]);
+    }
+    spliced
+}
+
+/// Review M1: the pages of a table of an older copy are valid pages of the file, and are refused beside
+/// today's others, whichever table they are of. The whole older copy is not.
+#[test]
+fn pages_of_an_older_copy_are_refused_beside_today_s() {
+    let (dir, mut store) = created("core-splice");
+    let path = dir.join(CORE_FILE_NAME);
+    let kept = within(&mut store, |tables| {
+        let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+        tables.set_wrapper_counter(WrapperCounterRow {
+            confirmed: Some(1),
+            intended: None,
+        })?;
+        tables.insert_deadline(&veto(1))?;
+        tables.replace_household_key_version(subject(1), 1)?;
+        Ok(id)
+    });
+    store.close().expect("closed");
+    let older = fs::read(&path).expect("read");
+
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        for row in tables.deadlines()? {
+            tables.remove_deadline(row.id)?;
+        }
+        tables.insert_deadline(&veto(1))?;
+        tables.set_clock(ClockRow {
+            uptime: 9_000,
+            wall_seen: at(10_000),
+        })?;
+        tables.set_wrapper_counter(WrapperCounterRow {
+            confirmed: Some(2),
+            intended: None,
+        })?;
+        tables.replace_household_key_version(subject(1), 2)?;
+        assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
+        Ok(())
+    });
+    store.close().expect("closed");
+    let today = fs::read(&path).expect("read");
+    assert_eq!(older.len(), today.len());
+
+    for (table, _) in AUTHENTICATED {
+        let pages = root_pages(&path, table);
+        fs::write(&path, spliced(&today, &older, &pages)).expect("spliced");
+        assert!(
+            matches!(open_core(&dir, &KEY, seal()), Err(Error::CoreDbMixed)),
+            "{table}"
+        );
+        let mac = [pages, root_pages(&path, "rows_mac")].concat();
+        fs::write(&path, spliced(&today, &older, &mac)).expect("spliced");
+        assert!(
+            matches!(open_core(&dir, &KEY, seal()), Err(Error::CoreDbMixed)),
+            "{table} with its MAC"
+        );
+        fs::write(&path, &today).expect("put back");
+    }
+    for whole in [&today, &older] {
+        fs::write(&path, whole).expect("written");
+        open_core(&dir, &KEY, seal()).expect("of one moment");
+    }
+}
+
+/// Who acknowledged a suspension is read back as it was given, for both of those who may.
+#[test]
+fn who_acknowledged_a_suspension_is_kept() {
+    let (_, mut store) = created("core-acknowledger");
+    for by in [Acknowledger::InstanceAdmin, Acknowledger::Adult(subject(1))] {
+        let kept = within(&mut store, |tables| {
+            let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+            assert!(tables.acknowledge(id, at(9), by)?);
+            tables.suspensions()
+        });
+        let last = kept.last().expect("kept");
+        assert_eq!(last.acknowledged, Some((at(9), by)));
+    }
+}
+
+/// Every table is covered by the MAC, but those whose rows decide no deadline and no cross-check.
+#[test]
+fn a_table_the_mac_does_not_cover_is_named_here() {
+    const NOT_COVERED: [&str; 6] = [
+        "_meta",
+        "alert_deliveries",
+        "alerts",
+        "household",
+        "rows_mac",
+        "runtime_policy",
+    ];
+    let (dir, store) = created("core-covered");
+    store.close().expect("closed");
+    let connection = raw_connection(&dir.join(CORE_FILE_NAME));
+    let mut statement = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .expect("prepared");
+    let tables: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .expect("read")
+        .collect::<rusqlite::Result<_>>()
+        .expect("names");
+    let covered = AUTHENTICATED.iter().map(|(table, _)| *table);
+    let mut named: Vec<&str> = NOT_COVERED.into_iter().chain(covered).collect();
+    named.sort_unstable();
+    assert_eq!(tables, named);
+}
+
+/// Second review, N2: a table the MAC covers has no index, whose own pages an older copy could fill, so
+/// that a query on it reads what the MAC read. A table without a rowid is itself the index of its key.
+#[test]
+fn a_table_the_mac_covers_has_no_index() {
+    let (dir, store) = created("core-indexes");
+    store.close().expect("closed");
+    let connection = raw_connection(&dir.join(CORE_FILE_NAME));
+    let mut statement = connection
+        .prepare("SELECT tbl_name FROM sqlite_master WHERE type = 'index'")
+        .expect("prepared");
+    let indexed: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .expect("read")
+        .collect::<rusqlite::Result<_>>()
+        .expect("names");
+    assert!(indexed.contains(&"alerts".to_owned()), "{indexed:?}");
+    for (table, _) in AUTHENTICATED {
+        assert!(!indexed.iter().any(|name| name == table), "{table}");
+    }
+}
+
+/// What the MAC reads of a row: its table, then each column, each with its type and its length.
+#[test]
+fn a_row_under_the_mac_is_encoded_as_documented() {
+    let (dir, mut store) = created("core-encoded");
+    within(&mut store, |tables| {
+        tables.set_clock(ClockRow {
+            uptime: 7,
+            wall_seen: at(5),
+        })
+    });
+    store.close().expect("closed");
+    let connection = raw_connection(&dir.join(CORE_FILE_NAME));
+    let rows = authenticated_rows(&connection).expect("read");
+    let integer = |value: i64| [&[2, 0, 0, 0, 0, 0, 0, 0, 8][..], &value.to_be_bytes()].concat();
+    let clock = [
+        &[0, 0, 0, 0, 0, 0, 0, 0, 5][..],
+        b"clock",
+        &integer(1),
+        &integer(7),
+        &integer(at(5).as_millis()),
+    ]
+    .concat();
+    assert!(rows.contains(&clock), "{rows:?}");
+}
+
+/// A file mixed while it is open is found by the next transaction, which gives it no MAC.
+#[test]
+fn a_file_mixed_while_open_is_not_sealed_again() {
+    let (_, mut store) = created("core-mixed-open");
+    within(&mut store, |tables| tables.insert_deadline(&veto(1)));
+    let raw = |store: &CoreStore, uptime: u64| {
+        let sql = format!("UPDATE clock SET uptime = {uptime}");
+        store.raw().execute_batch(&sql).expect("changed");
+    };
+    raw(&store, 9_000);
+    for _ in 0..2 {
+        let refused: Result<()> =
+            store.transaction(|tables| tables.set_wrapper_counter(WrapperCounterRow::default()));
+        assert!(matches!(refused, Err(Error::CoreDbMixed)));
+    }
+    raw(&store, 0);
+    within(&mut store, |tables| tables.clock());
+}
+
+/// A full disk refuses what needs room, as a failure of the host, and changes nothing: what was there
+/// is read and still of one moment, and the same write passes once there is room.
+#[test]
+fn a_full_disk_refuses_a_write_and_keeps_the_rest() {
+    let (dir, mut store) = created("core-full");
+    within(&mut store, |tables| tables.insert_deadline(&veto(1)));
+    let no_policy: Option<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization> =
+        None;
+    store.connection.authorizer(no_policy).expect("lifted");
+    let limit = |store: &CoreStore, pages: i64| -> i64 {
+        store
+            .connection
+            .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |row| {
+                row.get(0)
+            })
+            .expect("set")
+    };
+    // SQLite keeps the limit at the pages there are.
+    let pages = limit(&store, 1);
+    let long = "x".repeat(3 * PAGE);
+    let write = |store: &mut CoreStore| -> Result<()> {
+        store.transaction(|tables| {
+            for row in tables.deadlines()? {
+                tables.remove_deadline(row.id)?;
+            }
+            let alert = NewAlert {
+                audience: AlertAudience::InstanceAdmin,
+                kind: "a_kind",
+                parameters: &long,
+                cause: "a",
+                is_security: false,
+            };
+            tables.insert_alert(&alert, 1, at(5)).map(drop)
+        })
+    };
+    let full = write(&mut store).expect_err("no room");
+    assert!(full.is_environmental(), "{full:?}");
+    let kept = within(&mut store, |tables| {
+        assert_eq!(tables.alert_count()?, 0);
+        tables.deadlines()
+    });
+    assert_eq!(kept.len(), 1, "removed by the same transaction");
+    limit(&store, pages + 100);
+    write(&mut store).expect("room again");
+    drop(store);
+    open_core(&dir, &KEY, seal()).expect("of one moment");
+}
+
+/// Notes, as it is dropped, whether the write-ahead log still held something.
+struct Noted {
+    log: PathBuf,
+    held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RowSeal for Noted {
+    fn seal(&self, rows: &[&[u8]]) -> Result<Vec<u8>> {
+        PlainSeal.seal(rows)
+    }
+
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> Result<bool> {
+        PlainSeal.verify(stored, rows)
+    }
+}
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        let is_held = fs::metadata(&self.log).is_ok_and(|log| log.len() > 0);
+        self.held
+            .store(is_held, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Second review, N1: the key of the seal goes before the last checkpoint, which may take long.
+#[test]
+fn a_close_drops_the_seal_first() {
+    let (dir, store) = created("core-close-seal");
+    store.close().expect("closed");
+    let held = std::sync::Arc::default();
+    let noted = Noted {
+        log: dir.join("core.db-wal"),
+        held: std::sync::Arc::clone(&held),
+    };
+    let mut store = open_core(&dir, &KEY, Box::new(noted)).expect("opened");
+    within(&mut store, |tables| tables.insert_deadline(&veto(1)));
+    store.close().expect("closed");
+    assert!(held.load(std::sync::atomic::Ordering::SeqCst));
+}

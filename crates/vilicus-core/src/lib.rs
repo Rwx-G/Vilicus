@@ -25,7 +25,9 @@
 //!
 //! [`process`] is the Core as a process: its start order, its main loop and its orderly end;
 //! [`execution`] is the threads it runs on, one writer per open file and a bounded pool (AD-9, D136);
-//! [`settings`] holds the three values the host may tune (AD-22).
+//! [`settings`] holds the three values the host may tune (AD-22). [`core_db`] is the Core's own
+//! metadata file, with the durable [`deadlines`] (AD-30) and the queue of its typed alerts
+//! ([`alert`], AD-32); [`clock`] is what time is read from.
 
 // AD-9, D131: a module's panic is caught at the boundary of its call and never unwinds into the
 // Core, which needs unwinding; a build that aborts on panic would take the Core down with any
@@ -38,6 +40,9 @@ pub mod api;
 pub mod availability;
 pub mod boundary;
 pub mod bus;
+pub mod clock;
+pub mod core_db;
+pub mod deadlines;
 pub mod execution;
 pub mod handlers;
 pub mod keys;

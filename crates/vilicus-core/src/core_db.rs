@@ -1,0 +1,1054 @@
+//! `core.db` in the running Core (spine AD-22, AD-30, AD-32; Story 5.2).
+//!
+//! # Opening
+//!
+//! The Core opens `core.db` as it starts, under a key it derives from the instance key, its unit's
+//! credential. When it cannot, it starts all the same, without it: members unlock from `wrappers.db`
+//! (`doc/architecture.md` sections 5.2 and 17). What the host may stop preventing is tried again
+//! ([`opening`]). It says why in the log, and no durable deadline can be
+//! started or found over, since [`Execution::core_db`](crate::execution::Execution::core_db) gives
+//! nothing to do it with. Nothing here creates the file: a new one would hold no pending veto, no
+//! suspension and no alert, so putting one in the place of the old is a human's step ([`create`]).
+//!
+//! # The writer
+//!
+//! One thread owns the connection, as one owns each module file (AD-9), and runs the jobs it is sent
+//! in order. The main loop sends it a turn at each of its own and never waits for it: the alerts that
+//! wait are stored and the deadlines looked at, in one commit. What cannot be written changes nothing:
+//! no deadline ends, and the next turn tries again. Every other operation waits a bounded time to be
+//! begun, then is refused as [`CoreDbError::Busy`] and never runs; an alert is not one, and waits in
+//! memory instead ([`Alerts`]).
+//!
+//! It is the last to stop, so that the alerts of the end are stored, and then saves the uptime. The key
+//! its transactions need outlives the wipe of SIGTERM until then (`vilicus_crypto::CoreRowsKey`).
+
+use std::fmt;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::mpsc::error::SendTimeoutError;
+use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
+use tokio::time::{Instant, timeout, timeout_at};
+use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey};
+use vilicus_storage::{
+    Acknowledger, AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal,
+    SuspensionId, SuspensionRow, WrapperCounterRow,
+};
+use vilicus_types::{
+    HANDLER_TIME_BUDGET, Id, RuntimePolicyKey, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
+};
+
+use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
+use crate::alert::{AdultsAlert, Alert, Alerts};
+use crate::clock::{ClockReading, Clocks};
+use crate::deadlines::{
+    Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
+};
+use crate::execution::THREAD_STACK;
+use crate::keys::{KeyError, Verified, Wrappers};
+use crate::log;
+use crate::member_keys::LastConfirmedVersion;
+
+mod opening;
+pub(crate) use opening::Opening;
+
+/// Jobs the writer keeps waiting beside the one it runs; a further caller waits for room.
+/// `[ASSUMPTION]`, as for a module file.
+const QUEUED_JOBS: usize = 64;
+
+/// The version of the instance key: the one version there is.
+const INSTANCE_KEY_VERSION: u32 = 1;
+
+/// Where the Core finds its instance key and its data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CorePaths {
+    /// The instance key, as systemd hands it to the Core's unit.
+    pub instance_key: PathBuf,
+    /// The data directory.
+    pub data: PathBuf,
+}
+
+impl CorePaths {
+    /// The paths of the installed package (AD-22). The credential directory is the one systemd makes
+    /// for a unit of this name (Story 5.4), written out because the Core reads nothing from its
+    /// environment.
+    pub fn installed() -> Self {
+        Self {
+            instance_key: "/run/credentials/vilicus-core.service/instance-key".into(),
+            data: "/var/lib/vilicus".into(),
+        }
+    }
+}
+
+/// Why `core.db` is not open.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum CoreDbUnavailable {
+    /// The instance key cannot be read from its credential, or no key be derived from it.
+    NoInstanceKey(CryptoError),
+    /// The file was refused, or cannot be read or written.
+    Refused(vilicus_storage::Error),
+    /// Its thread did not start.
+    Thread(io::Error),
+    /// It is open.
+    AlreadyOpen,
+}
+
+impl CoreDbUnavailable {
+    /// True when the state of the host is what prevented the opening, so that a later one may succeed on
+    /// the same file. A wrong key is not: SQLCipher answers it for a damaged file as well.
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Self::NoInstanceKey(error) => matches!(
+                error,
+                CryptoError::Credential { .. } | CryptoError::KeyMemory(_)
+            ),
+            Self::Refused(error) => {
+                error.is_environmental() && !matches!(error, vilicus_storage::Error::WrongKey)
+            }
+            Self::Thread(_) => true,
+            Self::AlreadyOpen => false,
+        }
+    }
+}
+
+impl fmt::Display for CoreDbUnavailable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoInstanceKey(error) => write!(formatter, "no instance key: {error}"),
+            Self::Refused(vilicus_storage::Error::WrongKey) => formatter
+                .write_str("the instance key does not open it, or its first page is damaged"),
+            Self::Refused(error) => write!(formatter, "{error}"),
+            Self::Thread(error) => write!(formatter, "its thread did not start: {error}"),
+            Self::AlreadyOpen => formatter.write_str("it is open already"),
+        }
+    }
+}
+
+impl std::error::Error for CoreDbUnavailable {}
+
+impl From<vilicus_storage::Error> for CoreDbUnavailable {
+    fn from(error: vilicus_storage::Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
+/// The key of `core.db`, whose text is lent for the call that keys the connection.
+struct CoreKey(DatabaseKey);
+
+/// The key of the MAC over the rows that must agree, held until the file closes, past the wipe of SIGTERM.
+struct CoreRowSeal(CoreRowsKey);
+
+/// Both keys, derived from the instance key of `paths`, which is wiped as this returns.
+fn keys_at(paths: &CorePaths) -> Result<(CoreKey, Box<dyn RowSeal>), CoreDbUnavailable> {
+    let derive = || {
+        let instance = InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)?;
+        Ok((instance.core_metadata_key()?, instance.core_rows_key()?))
+    };
+    let (database, rows) = derive().map_err(CoreDbUnavailable::NoInstanceKey)?;
+    Ok((CoreKey(database), Box::new(CoreRowSeal(rows))))
+}
+
+impl RowSeal for CoreRowSeal {
+    fn seal(&self, rows: &[&[u8]]) -> vilicus_storage::Result<Vec<u8>> {
+        let mac = self.0.seal(rows);
+        mac.map(|mac| mac.to_vec())
+            .map_err(|_| vilicus_storage::Error::KeyUnavailable)
+    }
+
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> vilicus_storage::Result<bool> {
+        match self.0.verify(stored, rows) {
+            Ok(()) => Ok(true),
+            Err(CryptoError::Mac) => Ok(false),
+            Err(_) => Err(vilicus_storage::Error::KeyUnavailable),
+        }
+    }
+}
+
+impl FileKeying for CoreKey {
+    fn lend_key_text(
+        &self,
+        key_with: &mut dyn FnMut(&[u8]) -> vilicus_storage::Result<()>,
+    ) -> vilicus_storage::Result<()> {
+        self.0
+            .with_sqlcipher_key_text(|text| key_with(text))
+            .map_err(|_| vilicus_storage::Error::KeyUnavailable)?
+    }
+}
+
+/// What is beside a `core.db` being created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BesideNewCoreDb {
+    /// A `wrappers.db` made with it, that no write has reached: the household is new.
+    NewWrappers,
+    /// The `wrappers.db` of a household that lost its `core.db`: its counter is not known, and every
+    /// adult is alerted once a member's unlock has verified it.
+    ExistingWrappers,
+}
+
+/// Creates `core.db` at `paths` for a household in `time_zone`: the step of a human, who knows what is
+/// lost with the one it replaces. Refused beside a `core.db` or its write-ahead log, whatever state
+/// they are in: moving those away is a human's step as well.
+pub fn create(
+    paths: &CorePaths,
+    time_zone: &TimeZoneName,
+    beside: BesideNewCoreDb,
+    clocks: &dyn Clocks,
+) -> Result<(), CoreDbUnavailable> {
+    let (key, seal) = keys_at(paths)?;
+    let counter = match beside {
+        BesideNewCoreDb::NewWrappers => Some(0),
+        BesideNewCoreDb::ExistingWrappers => None,
+    };
+    let now = clocks.read().wall;
+    let store = vilicus_storage::create_core(&paths.data, &key, seal, time_zone, counter, now)?;
+    Ok(store.close()?)
+}
+
+/// The file of `paths`, opened outside a Core.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn store_of(paths: &CorePaths) -> CoreStore {
+    let (key, seal) = keys_at(paths).expect("the keys");
+    vilicus_storage::open_core(&paths.data, &key, seal).expect("opened")
+}
+
+/// Why an operation on `core.db` was refused. Nothing changed.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum CoreDbError {
+    /// The storage layer failed.
+    Storage(vilicus_storage::Error),
+    /// The Core is stopping: the job did not run.
+    Closed,
+    /// The jobs before it took all of [`HANDLER_TIME_BUDGET`]: the job did not run, and will not.
+    Busy,
+    /// The job panicked, and what it was writing was rolled back.
+    Panicked,
+    /// A deadline of that kind already runs for that subject, or is over and not settled.
+    DeadlineExists,
+    /// No such deadline.
+    UnknownDeadline,
+    /// The deadline is over: it is too late to cancel it.
+    DeadlineOver,
+    /// The deadline still runs: there is nothing to settle.
+    DeadlinePending,
+    /// That suspension does not last: none does, or another one, or it was acknowledged.
+    NotSuspended,
+    /// A step of an alert's delivery was refused.
+    Delivery(DeliveryRefused),
+    /// `wrappers.db` is behind the counter kept here, or a write of it does not follow the counter.
+    WrapperCounter,
+    /// Another write of `wrappers.db` was made since the copy of the counter was read, so the two cannot
+    /// be compared, and nothing is wrong: read the copy and open `wrappers.db` verified again.
+    VerifyAgain,
+}
+
+impl fmt::Display for CoreDbError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Storage(error) => return write!(formatter, "core.db: {error}"),
+            Self::Closed => "the writer of core.db is closed",
+            Self::Busy => "the writer of core.db has too many jobs waiting",
+            Self::Panicked => "a job of the writer of core.db panicked",
+            Self::DeadlineExists => "such a deadline is already kept for this subject",
+            Self::UnknownDeadline => "no such deadline",
+            Self::DeadlineOver => "the deadline is over",
+            Self::DeadlinePending => "the deadline still runs",
+            Self::NotSuspended => "no such suspension lasts",
+            Self::Delivery(refused) => {
+                return write!(formatter, "the delivery of the alert: {refused:?}");
+            }
+            Self::WrapperCounter => "the counter does not follow the one core.db keeps",
+            Self::VerifyAgain => "wrappers.db was written meanwhile, and is to be verified again",
+        })
+    }
+}
+
+impl std::error::Error for CoreDbError {}
+
+impl From<vilicus_storage::Error> for CoreDbError {
+    fn from(error: vilicus_storage::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+/// Whether the clocks of the host are trusted
+/// ([`Execution::clock_trust`](crate::execution::Execution::clock_trust)). While they are not, no
+/// security delay ends and no tier 2 action may run (AD-30).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum ClockTrust {
+    /// They are, as far as the Core can tell.
+    Trusted,
+    /// A suspension of the security delays lasts, until it is acknowledged.
+    Suspended,
+    /// `core.db` is not open: nobody looks at the clocks, and a suspension may last. It is the strict
+    /// case. A member can still unlock then, and the window of that unlock, which no deadline ends, ends on
+    /// the monotonic clock with the shortest length there is a reason for (Story 9.3).
+    Unknown,
+}
+
+impl ClockTrust {
+    /// True in the one case in which a tier 2 action may run.
+    pub fn is_trusted(self) -> bool {
+        match self {
+            Self::Trusted => true,
+            Self::Suspended | Self::Unknown => false,
+        }
+    }
+}
+
+/// The Core's runtime policy (AD-22, D113).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimePolicy {
+    /// The unlock window proposed at unlock (PRD FR-12).
+    pub proposed_unlock_window: UnlockWindowLength,
+}
+
+impl RuntimePolicy {
+    fn read(tables: &CoreTables<'_>) -> Result<Self, vilicus_storage::Error> {
+        let length = match tables.policy(RuntimePolicyKey::ProposedUnlockWindow)? {
+            Some(seconds) => Duration::from_secs(seconds),
+            None => UNLOCK_WINDOW_DEFAULT,
+        };
+        let proposed_unlock_window =
+            UnlockWindowLength::new(length).ok_or(vilicus_storage::Error::MalformedCoreRow {
+                table: "runtime_policy",
+                column: "value",
+            })?;
+        Ok(Self {
+            proposed_unlock_window,
+        })
+    }
+
+    fn write(self, tables: &CoreTables<'_>) -> Result<(), vilicus_storage::Error> {
+        tables.set_policy(
+            RuntimePolicyKey::ProposedUnlockWindow,
+            self.proposed_unlock_window.as_duration().as_secs(),
+        )
+    }
+}
+
+/// A write to `wrappers.db` that `core.db` expects ([`CoreDb::intend_wrapper_write`]). While it is held,
+/// no other write is intended and no cross-check runs. It is confirmed, or withdrawn when `wrappers.db`
+/// was not written; dropped, when nobody knows which, the intent stays and the next cross-check settles
+/// it.
+#[derive(Debug)]
+#[must_use = "the write is confirmed once wrappers.db committed it, or withdrawn"]
+pub struct IntendedWrapperWrite {
+    counter: u64,
+    /// `None` once it is confirmed or withdrawn.
+    alone: Option<OwnedMutexGuard<()>>,
+}
+
+/// The copy of the `wrappers.db` counter as [`CoreDb::wrapper_counter`] read it, for a verified opening
+/// and its cross-check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrapperCounterCopy(WrapperCounterRow);
+
+impl WrapperCounterCopy {
+    /// The counter, for [`Wrappers::open_verified`]; `None` when a new `core.db` has not seen one yet.
+    pub fn counter(self) -> Option<u64> {
+        self.0.confirmed
+    }
+}
+
+/// What `row`, the copy, says of `wrappers.db` found at `counter`, no lower than the copy. Every write
+/// is intended here first, so the counter is ahead of the copy only by the write a crash kept from
+/// being confirmed.
+fn counter_alert(row: WrapperCounterRow, counter: u64) -> Option<AdultsAlert> {
+    let Some(confirmed) = row.confirmed else {
+        return Some(AdultsAlert::WrappersUnchecked);
+    };
+    if counter == confirmed {
+        return row.intended.map(|_| AdultsAlert::WrapperWriteMissing);
+    }
+    (row.intended != Some(counter)).then_some(AdultsAlert::CoreDbBehind)
+}
+
+/// What the writer thread owns.
+struct Keeper {
+    store: CoreStore,
+    time: Timekeeper,
+    clocks: Arc<dyn Clocks>,
+    alerts: Arc<Alerts>,
+    suspended: Arc<AtomicBool>,
+    /// The last turn failed: said once, not at each turn.
+    is_failing: bool,
+}
+
+impl Keeper {
+    /// Takes `store` over, where the process before this one left it.
+    fn resume(
+        mut store: CoreStore,
+        clocks: Arc<dyn Clocks>,
+        alerts: Arc<Alerts>,
+        suspended: Arc<AtomicBool>,
+    ) -> Result<Self, vilicus_storage::Error> {
+        let now = clocks.read();
+        let (clock, interrupted, unknown) = store.transaction(|tables| {
+            RuntimePolicy::read(tables)?;
+            tables.time_zone()?;
+            tables.wrapper_counter()?;
+            let unknown = tables.alerts()?.len() - queue::all(tables)?.len();
+            let interrupted = queue::interrupt(tables, now.wall)?;
+            Ok::<_, vilicus_storage::Error>((tables.clock()?, interrupted, unknown))
+        })?;
+        if unknown > 0 {
+            log::line(format_args!(
+                "{unknown} alerts of the queue are of no kind this version knows, and are not delivered"
+            ));
+        }
+        if interrupted > 0 {
+            log::line(format_args!(
+                "{interrupted} alert deliveries were interrupted: their recipients may have the \
+                 alert or not"
+            ));
+        }
+        let mut keeper = Self {
+            store,
+            time: Timekeeper::resume(clock, now),
+            clocks,
+            alerts,
+            suspended,
+            is_failing: false,
+        };
+        keeper.try_turn(true)?;
+        Ok(keeper)
+    }
+
+    /// Reads the clocks. A doubt they show counts from now on, before anything is written of it.
+    fn look(&mut self) -> ClockReading {
+        let now = self.clocks.read();
+        self.time.observe(now);
+        if self.time.is_in_doubt() {
+            self.suspended.store(true, Ordering::SeqCst);
+        }
+        now
+    }
+
+    /// Stores the waiting alerts, or the first of many, looks at the clocks and at every deadline, in one
+    /// commit.
+    fn try_turn(&mut self, must_save: bool) -> Result<(), vilicus_storage::Error> {
+        let now = self.look();
+        let Self {
+            store,
+            time,
+            alerts,
+            suspended,
+            ..
+        } = self;
+        let turn = alerts.drain(|waiting| {
+            store.transaction(|tables| {
+                for one in waiting {
+                    queue::raise(tables, &one.alert, one.times, now.wall)?;
+                }
+                let turn = time.turn(tables, now, must_save)?;
+                if turn.suspended {
+                    // Before the commit, which may fail.
+                    suspended.store(true, Ordering::SeqCst);
+                }
+                Ok::<_, vilicus_storage::Error>(turn)
+            })
+        })?;
+        self.time.committed(turn);
+        self.suspended.store(turn.suspended, Ordering::SeqCst);
+        if let Some(alert) = turn.alert() {
+            log::line(format_args!("{alert}"));
+        }
+        Ok(())
+    }
+
+    fn turn(&mut self, must_save: bool) {
+        match self.try_turn(must_save) {
+            Ok(()) => self.is_failing = false,
+            Err(error) => {
+                if !error.is_environmental() {
+                    // Not the host's: what the file says of the clocks is not known any more.
+                    self.suspended.store(true, Ordering::SeqCst);
+                }
+                if !self.is_failing {
+                    log::line(format_args!(
+                        "core.db cannot be written: no deadline ends, and alerts wait in memory, \
+                         until it can: {error}"
+                    ));
+                }
+                self.is_failing = true;
+            }
+        }
+    }
+
+    fn acknowledge(&mut self, id: SuspensionId, by: Acknowledger) -> Result<(), CoreDbError> {
+        // A doubt nobody was told of is written first.
+        self.try_turn(false)?;
+        let now = self.clocks.read();
+        let Self { store, time, .. } = self;
+        if !store.transaction(|tables| time.acknowledge(tables, now, id, by))? {
+            return Err(CoreDbError::NotSuspended);
+        }
+        self.time.acknowledged(now);
+        self.suspended.store(false, Ordering::SeqCst);
+        let alert = Alert::from(AdultsAlert::SuspensionAcknowledged { by });
+        log::line(format_args!("{alert}"));
+        Ok(())
+    }
+
+    fn start_deadline(&mut self, start: StartDeadline) -> Result<DeadlineId, CoreDbError> {
+        // A doubt from before it is not the new deadline's.
+        self.try_turn(false)?;
+        let now = self.clocks.read();
+        let Self { store, time, .. } = self;
+        store
+            .transaction(|tables| time.start(tables, now, start))?
+            .ok_or(CoreDbError::DeadlineExists)
+    }
+
+    fn start_recovery(&mut self, member: Id) -> Result<RecoveryDeadlines, CoreDbError> {
+        self.try_turn(false)?;
+        let now = self.clocks.read();
+        let Self { store, time, .. } = self;
+        store.transaction(|tables| {
+            time.start_recovery(tables, now, member)?
+                .ok_or(CoreDbError::DeadlineExists)
+        })
+    }
+
+    /// Every deadline as it stands now.
+    fn deadlines(&mut self) -> Result<Vec<Deadline>, CoreDbError> {
+        let now = self.look();
+        let Self { store, time, .. } = self;
+        let rows = store.transaction(|tables| tables.deadlines())?;
+        Ok(rows.iter().map(|row| time.deadline(row, now)).collect())
+    }
+
+    /// Removes the deadline `id`, which must be over, or must not be.
+    fn remove_deadline(&mut self, id: DeadlineId, over: bool) -> Result<Deadline, CoreDbError> {
+        let now = self.look();
+        let Self { store, time, .. } = self;
+        store.transaction(|tables| {
+            let rows = tables.deadlines()?;
+            let deadline = rows
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| time.deadline(row, now))
+                .ok_or(CoreDbError::UnknownDeadline)?;
+            match (deadline.is_over, over) {
+                (true, false) => return Err(CoreDbError::DeadlineOver),
+                (false, true) => return Err(CoreDbError::DeadlinePending),
+                (true, true) | (false, false) => tables.remove_deadline(id)?,
+            }
+            Ok(deadline)
+        })
+    }
+
+    fn delivery<T>(
+        &mut self,
+        step: impl FnOnce(
+            &CoreTables<'_>,
+            UtcMillis,
+        ) -> Result<Result<T, DeliveryRefused>, vilicus_storage::Error>,
+    ) -> Result<T, CoreDbError> {
+        let now = self.clocks.read();
+        self.store
+            .transaction(|tables| step(tables, now.wall)?.map_err(CoreDbError::Delivery))
+    }
+}
+
+type Job = Box<dyn FnOnce(&mut Keeper) + Send>;
+
+/// How the job that replies to `result` ended. One that nobody has `taken` at `begin_by` is given up.
+async fn ended<T>(
+    mut result: oneshot::Receiver<Result<T, CoreDbError>>,
+    begin_by: Instant,
+    taken: &AtomicBool,
+) -> Result<T, CoreDbError> {
+    let ended = match timeout_at(begin_by, &mut result).await {
+        Ok(ended) => ended,
+        Err(_) if !taken.swap(true, Ordering::SeqCst) => return Err(CoreDbError::Busy),
+        // Begun: its end is waited for, or the caller would not know whether it was written.
+        Err(_) => result.await,
+    };
+    ended.map_err(|_| CoreDbError::Panicked)?
+}
+
+/// `core.db`, open in the running Core.
+#[derive(Debug)]
+pub struct CoreDb {
+    /// `None` once it closes.
+    queue: Mutex<Option<mpsc::Sender<Job>>>,
+    /// How long an operation waits to be begun.
+    begun_within: Duration,
+    /// Held from the intent of a write of `wrappers.db` to its end, and by a cross-check.
+    wrapper_writes: Arc<tokio::sync::Mutex<()>>,
+    suspended: Arc<AtomicBool>,
+}
+
+impl CoreDb {
+    /// Opens `core.db` at `paths` and starts its writer, which holds `running` until it has closed the
+    /// file.
+    pub(crate) fn open(
+        paths: &CorePaths,
+        clocks: Arc<dyn Clocks>,
+        alerts: Arc<Alerts>,
+        running: impl Send + 'static,
+    ) -> Result<Self, CoreDbUnavailable> {
+        let (key, seal) = keys_at(paths)?;
+        let store = vilicus_storage::open_core(&paths.data, &key, seal)?;
+        let suspended = Arc::new(AtomicBool::new(true));
+        let mut keeper =
+            Keeper::resume(store, clocks, Arc::clone(&alerts), Arc::clone(&suspended))?;
+        let (queue, mut jobs) = mpsc::channel::<Job>(QUEUED_JOBS);
+        std::thread::Builder::new()
+            .name("core-db".to_owned())
+            .stack_size(THREAD_STACK)
+            .spawn(move || {
+                let _running = running;
+                while let Some(job) = jobs.blocking_recv() {
+                    if catch_unwind(AssertUnwindSafe(|| job(&mut keeper))).is_err() {
+                        log::line(format_args!("a job of the writer of core.db panicked"));
+                    }
+                }
+                keeper.turn(true);
+                while !keeper.is_failing && keeper.alerts.is_waiting() {
+                    keeper.turn(false);
+                }
+                if let Err(error) = keeper.store.close() {
+                    log::line(format_args!("core.db closed with a failure: {error}"));
+                }
+            })
+            .map_err(CoreDbUnavailable::Thread)?;
+        // Weak, so that the alerts do not keep the writer running.
+        let woken = queue.downgrade();
+        alerts.written_by(Box::new(move || {
+            if let Some(queue) = woken.upgrade() {
+                // With the queue full, the next turn of the main loop does it.
+                let _ = queue.try_send(Box::new(|keeper| keeper.turn(false)));
+            }
+        }));
+        Ok(Self {
+            queue: Mutex::new(Some(queue)),
+            begun_within: HANDLER_TIME_BUDGET,
+            wrapper_writes: Arc::default(),
+            suspended,
+        })
+    }
+
+    fn queue(&self) -> Option<mpsc::Sender<Job>> {
+        self.queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Asks for a turn, and does not wait for it. With jobs waiting already, the next one is soon.
+    pub(crate) fn tick(&self) {
+        if let Some(queue) = self.queue() {
+            let _ = queue.try_send(Box::new(|keeper| keeper.turn(false)));
+        }
+    }
+
+    /// Takes no further job: the writer ends once it ran those it has.
+    pub(crate) fn stop(&self) {
+        self.queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Keeper) -> Result<T, CoreDbError> + Send + 'static,
+    ) -> Result<T, CoreDbError> {
+        let queue = self.queue().ok_or(CoreDbError::Closed)?;
+        let begin_by = Instant::now() + self.begun_within;
+        let (reply, result) = oneshot::channel();
+        // Taken once: by the writer that begins the job, or by the caller that gives it up.
+        let taken = Arc::new(AtomicBool::new(false));
+        let job: Job = {
+            let taken = Arc::clone(&taken);
+            Box::new(move |keeper| {
+                if !taken.swap(true, Ordering::SeqCst) {
+                    // The caller may be gone.
+                    let _ = reply.send(job(keeper));
+                }
+            })
+        };
+        queue
+            .send_timeout(job, self.begun_within)
+            .await
+            .map_err(|error| match error {
+                SendTimeoutError::Timeout(_) => CoreDbError::Busy,
+                SendTimeoutError::Closed(_) => CoreDbError::Closed,
+            })?;
+        drop(queue);
+        ended(result, begin_by, &taken).await
+    }
+
+    async fn read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
+    ) -> Result<T, CoreDbError> {
+        self.run(|keeper| Ok(keeper.store.transaction(read)?)).await
+    }
+
+    /// Whether a suspension lasts. It is said from the reading that showed the doubt, also when the
+    /// suspension cannot be written.
+    pub(crate) fn clock_trust(&self) -> ClockTrust {
+        if self.suspended.load(Ordering::SeqCst) {
+            ClockTrust::Suspended
+        } else {
+            ClockTrust::Trusted
+        }
+    }
+
+    /// The suspension that lasts, if one does.
+    pub async fn suspension(&self) -> Result<Option<SuspensionRow>, CoreDbError> {
+        self.read(|tables| tables.open_suspension()).await
+    }
+
+    /// Every suspension there was, the oldest first.
+    pub async fn suspensions(&self) -> Result<Vec<SuspensionRow>, CoreDbError> {
+        self.read(|tables| tables.suspensions()).await
+    }
+
+    /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. The caller has checked who
+    /// that is: an adult who confirmed this very acknowledgement with a step-up (Story 11.9), or root on
+    /// the administration socket (Story 5.6). No delay ends earlier for it
+    /// ([`deadlines`](crate::deadlines)).
+    pub async fn acknowledge_suspension(
+        &self,
+        id: SuspensionId,
+        by: Acknowledger,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| keeper.acknowledge(id, by)).await
+    }
+
+    /// Starts a durable deadline. It is kept once this returns.
+    pub async fn start_deadline(&self, start: StartDeadline) -> Result<DeadlineId, CoreDbError> {
+        self.run(move |keeper| keeper.start_deadline(start)).await
+    }
+
+    /// Starts both deadlines of the recovery of `member`, or neither. They are kept once this returns.
+    pub async fn start_recovery(&self, member: Id) -> Result<RecoveryDeadlines, CoreDbError> {
+        self.run(move |keeper| keeper.start_recovery(member)).await
+    }
+
+    /// Forgets both deadlines of a recovery, over or not: it was cancelled, or it is done. Which of them
+    /// let it go on is read before, with [`deadline`](Self::deadline).
+    pub async fn close_recovery(&self, recovery: RecoveryDeadlines) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                let kept = tables.deadlines()?;
+                for id in [recovery.wait, recovery.cap] {
+                    if !kept.iter().any(|row| row.id == id) {
+                        return Err(CoreDbError::UnknownDeadline);
+                    }
+                    tables.remove_deadline(id)?;
+                }
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    /// Every deadline that runs, or is over and not settled, the oldest first.
+    pub async fn deadlines(&self) -> Result<Vec<Deadline>, CoreDbError> {
+        self.run(Keeper::deadlines).await
+    }
+
+    /// The deadline `id`, if it is kept: what waits for one asks for the very one it started.
+    pub async fn deadline(&self, id: DeadlineId) -> Result<Option<Deadline>, CoreDbError> {
+        let deadlines = self.deadlines().await?;
+        Ok(deadlines.into_iter().find(|deadline| deadline.id == id))
+    }
+
+    /// Cancels a deadline that is not over: a veto, a cancelled recovery, an answered request.
+    pub async fn cancel_deadline(&self, id: DeadlineId) -> Result<Deadline, CoreDbError> {
+        self.run(move |keeper| keeper.remove_deadline(id, false))
+            .await
+    }
+
+    /// Forgets a deadline that is over, once what waited for it is done: until then it is found over
+    /// again after a crash.
+    pub async fn settle_deadline(&self, id: DeadlineId) -> Result<Deadline, CoreDbError> {
+        self.run(move |keeper| keeper.remove_deadline(id, true))
+            .await
+    }
+
+    /// The household time zone.
+    pub async fn time_zone(&self) -> Result<TimeZoneName, CoreDbError> {
+        self.read(|tables| tables.time_zone()).await
+    }
+
+    /// Sets the household time zone.
+    pub async fn set_time_zone(&self, time_zone: TimeZoneName) -> Result<(), CoreDbError> {
+        self.read(move |tables| tables.set_time_zone(&time_zone))
+            .await
+    }
+
+    /// The runtime policy.
+    pub async fn policy(&self) -> Result<RuntimePolicy, CoreDbError> {
+        self.read(RuntimePolicy::read).await
+    }
+
+    /// Sets the runtime policy.
+    pub async fn set_policy(&self, policy: RuntimePolicy) -> Result<(), CoreDbError> {
+        self.read(move |tables| policy.write(tables)).await
+    }
+
+    /// The alerts of the queue, the oldest first.
+    pub async fn alerts(&self) -> Result<Vec<QueuedAlert>, CoreDbError> {
+        self.read(queue::all).await
+    }
+
+    /// Settles who receives the alert `id`: the members its audience holds now, or the instance
+    /// admin.
+    pub async fn address_alert(
+        &self,
+        id: AlertId,
+        recipients: Vec<AlertRecipient>,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.delivery(|tables, at| queue::address(tables, id, &recipients, at))
+        })
+        .await
+    }
+
+    /// Records that an attempt to send the alert `id` to `recipient` begins. Send nothing before this
+    /// returns.
+    pub async fn begin_delivery(
+        &self,
+        id: AlertId,
+        recipient: AlertRecipient,
+    ) -> Result<Attempt, CoreDbError> {
+        self.run(move |keeper| {
+            keeper.delivery(|tables, at| queue::begin(tables, id, recipient, at))
+        })
+        .await
+    }
+
+    /// Records how the attempt begun for `recipient` ended.
+    pub async fn finish_delivery(
+        &self,
+        id: AlertId,
+        recipient: AlertRecipient,
+        outcome: AttemptOutcome,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.delivery(|tables, at| queue::finish(tables, id, recipient, outcome, at))
+        })
+        .await
+    }
+
+    /// The household key version `member` last confirmed, below which their unlock accepts none
+    /// (D162). For a member this file holds none of, what it knew is lost with the one it replaces.
+    pub async fn last_confirmed_version(
+        &self,
+        member: Id,
+    ) -> Result<LastConfirmedVersion, CoreDbError> {
+        let stored = self
+            .read(move |tables| tables.household_key_version(member))
+            .await?;
+        Ok(stored.map_or(
+            LastConfirmedVersion::CoreDbLost,
+            LastConfirmedVersion::Known,
+        ))
+    }
+
+    /// Records the household key version `version` a new enrollment is about to commit `member` to, in
+    /// place of any other: before `enroll` or `found_household`, and nowhere else. A higher version, left
+    /// by an enrollment that did not commit, would shut them out.
+    pub async fn replace_confirmed_version(
+        &self,
+        member: Id,
+        version: u32,
+    ) -> Result<(), CoreDbError> {
+        self.read(move |tables| tables.replace_household_key_version(member, version))
+            .await
+    }
+
+    /// Raises the version `member` confirmed to `version`, the one an accepted unlock returned; a later
+    /// one stays.
+    pub async fn raise_confirmed_version(
+        &self,
+        member: Id,
+        version: u32,
+    ) -> Result<(), CoreDbError> {
+        self.read(move |tables| tables.raise_household_key_version(member, version))
+            .await
+    }
+
+    /// The copy of the `wrappers.db` counter, read before a verified opening and given back to its
+    /// cross-check. It waits for a write under way.
+    pub async fn wrapper_counter(&self) -> Result<WrapperCounterCopy, CoreDbError> {
+        let _alone = self.alone_on_wrappers().await?;
+        let row = self.read(|tables| tables.wrapper_counter()).await?;
+        Ok(WrapperCounterCopy(row))
+    }
+
+    /// Waits until no write of `wrappers.db` is under way, and keeps others from starting.
+    async fn alone_on_wrappers(&self) -> Result<OwnedMutexGuard<()>, CoreDbError> {
+        timeout(
+            self.begun_within,
+            Arc::clone(&self.wrapper_writes).lock_owned(),
+        )
+        .await
+        .map_err(|_| CoreDbError::Busy)
+    }
+
+    /// Records that a write is about to take `wrappers.db`, verified at `counter`, one further. Write
+    /// nothing before this returns, then confirm it, or withdraw it. One write is intended at a time: this
+    /// waits for the one under way, whose confirmation makes `counter` stale. An intent a crash left is
+    /// settled first ([`settle_wrapper_counter`](Self::settle_wrapper_counter)).
+    pub async fn intend_wrapper_write(
+        &self,
+        counter: u64,
+    ) -> Result<IntendedWrapperWrite, CoreDbError> {
+        let alone = self.alone_on_wrappers().await?;
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                let row = tables.wrapper_counter()?;
+                let next = counter
+                    .checked_add(1)
+                    .filter(|_| row.confirmed == Some(counter) && row.intended.is_none())
+                    .ok_or(CoreDbError::WrapperCounter)?;
+                tables.set_wrapper_counter(WrapperCounterRow {
+                    intended: Some(next),
+                    ..row
+                })?;
+                Ok(IntendedWrapperWrite {
+                    counter: next,
+                    alone: Some(alone),
+                })
+            })
+        })
+        .await
+    }
+
+    /// Records that `wrappers.db` committed the intended write. After a failure the write is still
+    /// intended, and the caller tries again: dropped then, it is an intent nobody knows the end of.
+    pub async fn confirm_wrapper_write(
+        &self,
+        intended: &mut IntendedWrapperWrite,
+    ) -> Result<(), CoreDbError> {
+        self.end_wrapper_write(intended, true).await
+    }
+
+    /// Records that the intended write was refused before it reached `wrappers.db`, such as an enrollment
+    /// whose token was wrong: the next cross-check does not look for it. After a failure the caller tries
+    /// again, as for [`confirm_wrapper_write`](Self::confirm_wrapper_write).
+    pub async fn withdraw_wrapper_write(
+        &self,
+        intended: &mut IntendedWrapperWrite,
+    ) -> Result<(), CoreDbError> {
+        self.end_wrapper_write(intended, false).await
+    }
+
+    async fn end_wrapper_write(
+        &self,
+        intended: &mut IntendedWrapperWrite,
+        is_written: bool,
+    ) -> Result<(), CoreDbError> {
+        let counter = intended.counter;
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                let row = tables.wrapper_counter()?;
+                if row.intended != Some(counter) {
+                    return Err(CoreDbError::WrapperCounter);
+                }
+                tables.set_wrapper_counter(WrapperCounterRow {
+                    confirmed: if is_written {
+                        row.intended
+                    } else {
+                        row.confirmed
+                    },
+                    intended: None,
+                })?;
+                Ok(())
+            })
+        })
+        .await?;
+        intended.alone = None;
+        Ok(())
+    }
+
+    /// Brings the copy to the counter of `verified`, a set whose MAC was checked and whose counter was
+    /// compared with `copy`, and alerts every adult when the two do not tell of an ordinary past
+    /// ([`counter_alert`]). It waits for a write under way, and answers
+    /// [`VerifyAgain`](CoreDbError::VerifyAgain) after one: what was verified may be from before it.
+    pub async fn settle_wrapper_counter(
+        &self,
+        copy: WrapperCounterCopy,
+        verified: &Verified,
+    ) -> Result<(), CoreDbError> {
+        self.settle_counter(copy, verified.counter()).await
+    }
+
+    async fn settle_counter(
+        &self,
+        copy: WrapperCounterCopy,
+        counter: u64,
+    ) -> Result<(), CoreDbError> {
+        let _alone = self.alone_on_wrappers().await?;
+        self.run(move |keeper| {
+            let now = keeper.clocks.read();
+            keeper.store.transaction(|tables| {
+                let row = tables.wrapper_counter()?;
+                if row != copy.0 {
+                    return Err(CoreDbError::VerifyAgain);
+                }
+                if row.confirmed.is_some_and(|confirmed| counter < confirmed) {
+                    return Err(CoreDbError::WrapperCounter);
+                }
+                if let Some(alert) = counter_alert(row, counter) {
+                    let alert = Alert::from(alert);
+                    log::line(format_args!("{alert}"));
+                    queue::raise(tables, &alert, 1, now.wall)?;
+                }
+                tables.set_wrapper_counter(WrapperCounterRow {
+                    confirmed: Some(counter),
+                    intended: None,
+                })?;
+                Ok(())
+            })
+        })
+        .await
+    }
+}
+
+/// Looks at `wrappers.db` in `data` as the Core starts, before any member unlocks, and alerts every
+/// adult when it is refused, or when it is missing though `core.db` knows that there was one (D162).
+/// Without `core.db`, a missing one says nothing: the household may be new.
+pub(crate) async fn check_wrappers(data: &Path, core_db: Option<&CoreDb>, alerts: &Alerts) {
+    let Err(error) = Wrappers::open(data) else {
+        return;
+    };
+    let is_missing = matches!(&error, KeyError::Storage(vilicus_storage::Error::Io(error))
+        if error.kind() == io::ErrorKind::NotFound);
+    if !is_missing {
+        log::line(format_args!(
+            "wrappers.db is refused, and nobody can unlock: {error}"
+        ));
+        if let Some(alert) = error.alert() {
+            alerts.raise(alert);
+        }
+        return;
+    }
+    let Some(core_db) = core_db else {
+        return;
+    };
+    match core_db.read(|tables| tables.wrapper_counter()).await {
+        Ok(row) if row.confirmed.max(row.intended) > Some(0) => {
+            alerts.raise(AdultsAlert::WrappersMissing);
+        }
+        Ok(_) => {}
+        Err(error) => log::line(format_args!("wrappers.db is missing, and {error}")),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

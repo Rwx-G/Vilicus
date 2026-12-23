@@ -472,7 +472,6 @@ fn a_panicking_tool_handler_is_caught_rolled_back_and_faults_its_module() {
         InstanceAdminAlert::ModuleFaulted {
             module: ModuleName::from_static("tasks"),
             partition: Partition::Household,
-            file_name: "tasks.household.db".to_owned(),
             fault: Fault::Panicked,
         }
     );
@@ -875,7 +874,6 @@ fn a_call_still_running_past_its_deadline_is_expired_by_the_supervisor() {
             [InstanceAdminAlert::ModuleFaulted {
                 module: name.clone(),
                 partition: Partition::Household,
-                file_name: "tasks.household.db".to_owned(),
                 fault: Fault::TimeBudget,
             }]
         );

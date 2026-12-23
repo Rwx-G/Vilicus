@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use vilicus_storage::{ModuleFile, Partition};
+use vilicus_storage::Partition;
 use vilicus_types::{
     AvailabilityState, ClientFacingError, ErrorCode, MessageKey, ModuleName, RetryClass,
 };
@@ -350,11 +350,6 @@ impl Default for ModuleStates {
     }
 }
 
-/// The name of `module`'s file in `partition`, as the alerts carry it.
-fn file_name(module: &ModuleName, partition: Partition) -> String {
-    ModuleFile::new("", module.clone(), partition).file_name()
-}
-
 impl ModuleStates {
     /// No file known: every file is `locked`; the host's monotonic clock.
     pub fn new() -> Self {
@@ -640,7 +635,6 @@ impl ModuleStates {
         Some(InstanceAdminAlert::ModuleFaulted {
             module: module.clone(),
             partition,
-            file_name: file_name(module, partition),
             fault,
         })
     }
@@ -662,7 +656,6 @@ impl ModuleStates {
                 alerts.push(InstanceAdminAlert::ModuleFaulted {
                     module: module.clone(),
                     partition: *partition,
-                    file_name: file_name(module, *partition),
                     fault: Fault::TimeBudget,
                 });
             }
@@ -774,7 +767,6 @@ mod tests {
             Some(InstanceAdminAlert::ModuleFaulted {
                 module: tasks(),
                 partition: Partition::Household,
-                file_name: "tasks.household.db".to_owned(),
                 fault: Fault::TimeBudget,
             })
         );

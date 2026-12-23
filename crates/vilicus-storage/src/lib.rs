@@ -32,9 +32,13 @@
 //! `wrappers.db` ([`WrapperStore`]) holds every member DEK wrapper and member public key, in a
 //! file of its own that no instance key opens, with the counter and the MAC that authenticate its
 //! record set as a whole (gate AD36-1); the caller computes the MAC.
+//!
+//! `core.db` ([`CoreStore`]) holds the Core's own metadata under a key of the instance key: the
+//! durable deadlines, the alert queue and the runtime policy (AD-22, AD-30, AD-32).
 
 mod authorizer;
 mod connection;
+mod core_db;
 mod core_schema;
 mod error;
 mod event;
@@ -53,6 +57,11 @@ mod wrappers;
 
 pub use authorizer::{CORE_PRIVATE_TABLES, CORE_TABLES};
 pub use connection::initialise;
+pub use core_db::{
+    Acknowledger, AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, CORE_DB_SCHEMA_VERSION,
+    CORE_FILE_NAME, ClockRow, CoreStore, CoreTables, DeadlineId, DeadlineRow, NewAlert,
+    NewDeadline, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow, create_core, open_core,
+};
 pub use core_schema::{CORE_SCHEMA_VERSION, core_migrations};
 pub use error::{Error, Result, is_refusal};
 pub use event::{

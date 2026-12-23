@@ -224,6 +224,20 @@ pub enum Error {
     WrapperRecordMissing,
     /// A write to `wrappers.db` replaces a DEK wrapper that is no longer the stored one.
     WrapperSuperseded,
+    /// There is no `core.db` at this path. Nothing creates one in its place but a human's step.
+    CoreDbMissing(PathBuf),
+    /// `core.db` states another schema version than this Core's, or none.
+    CoreDbSchemaVersion {
+        /// The version its `_meta` states, if any.
+        found: Option<i64>,
+    },
+    /// The schema of `core.db` is not exactly the one its version makes.
+    CoreDbSchemaChanged,
+    /// The rows of `core.db` that must agree are not of one moment, or not written by the Core: part of
+    /// an older copy was put back.
+    CoreDbMixed,
+    /// A suspension of the security delays lasts already: there is one at a time.
+    AlreadySuspended,
     /// Any other SQLite failure.
     Sqlite(rusqlite::Error),
     /// A file system failure on the file, its sidecar or its directory.
@@ -455,6 +469,20 @@ impl fmt::Display for Error {
             Self::WrapperSuperseded => {
                 formatter.write_str("the stored wrapper changed since this write was prepared")
             }
+            Self::CoreDbMissing(path) => write!(formatter, "{} is missing", path.display()),
+            Self::CoreDbSchemaVersion { found } => write!(
+                formatter,
+                "core.db schema version {found:?} is not this Core's"
+            ),
+            Self::CoreDbSchemaChanged => {
+                formatter.write_str("the schema of core.db is not the one its version makes")
+            }
+            Self::CoreDbMixed => {
+                formatter.write_str("parts of core.db are of another moment than the rest")
+            }
+            Self::AlreadySuspended => {
+                formatter.write_str("a suspension of the security delays lasts already")
+            }
             Self::Sqlite(error) => write!(formatter, "SQLite: {}", Summary(error)),
             Self::Io(error) => write!(formatter, "file system: {error}"),
         }
@@ -508,6 +536,11 @@ impl fmt::Debug for Error {
             Self::MalformedWrapperRow => "MalformedWrapperRow",
             Self::WrapperRecordMissing => "WrapperRecordMissing",
             Self::WrapperSuperseded => "WrapperSuperseded",
+            Self::CoreDbMissing(_) => "CoreDbMissing",
+            Self::CoreDbSchemaVersion { .. } => "CoreDbSchemaVersion",
+            Self::CoreDbSchemaChanged => "CoreDbSchemaChanged",
+            Self::CoreDbMixed => "CoreDbMixed",
+            Self::AlreadySuspended => "AlreadySuspended",
             Self::Sqlite(_) => "Sqlite",
             Self::Io(_) => "Io",
         };

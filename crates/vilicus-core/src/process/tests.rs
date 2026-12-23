@@ -11,6 +11,12 @@ use tokio::runtime::Runtime;
 use vilicus_types::{ModuleName, Partition};
 
 use super::*;
+use crate::clock::testing::SetClocks;
+use crate::core_db::{self, BesideNewCoreDb};
+use crate::deadlines::StartDeadline;
+use crate::keys::tests::key_memory;
+use crate::record::tests::{noon, scratch_dir};
+use crate::record::tests_call::ella;
 use crate::registry::Registry;
 
 const WATCHDOG_OF_TESTS: Duration = Duration::from_millis(500);
@@ -249,4 +255,206 @@ fn the_loop_expires_calls_past_their_budget() {
             .iter()
             .any(|line| line.contains("alert to the instance admin"))
     );
+}
+
+/// Review M3: an opening the host prevents is tried again, off the loop's thread, after a wait that
+/// doubles; once it succeeds, what waited is stored and the instance admin told. A wrong key is tried
+/// once.
+#[test]
+fn an_opening_the_host_prevents_is_tried_again() {
+    key_memory();
+    let data = scratch_dir("retry-core-db");
+    let instance_key = data.join("instance-key");
+    std::fs::write(&instance_key, [0x42; 32]).expect("written");
+    let paths = CorePaths { instance_key, data };
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let zone = vilicus_types::TimeZoneName::parse("UTC").expect("a name");
+    core_db::create(&paths, &zone, BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+    let second = Duration::from_secs(1);
+    let wall = noon();
+
+    let (runtime, execution) = started();
+    execution
+        .alerts()
+        .raise(crate::alert::AdultsAlert::WrappersRefused);
+    let mut other = core_db::store_of(&paths);
+    other
+        .transaction(|_| {
+            // The write lock is held, so no opening can write.
+            let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+            assert!(refused.expect_err("locked").may_pass());
+            for wait in [1, 2, 4] {
+                clocks.pass(second * wait - Duration::from_millis(1));
+                assert!(execution.turn_core_db().is_none(), "not due, {wait}");
+                clocks.pass(Duration::from_millis(1));
+                let attempt = execution.turn_core_db().expect("due");
+                attempt.join().expect("ended");
+                assert!(execution.core_db().is_none());
+            }
+            Ok::<_, vilicus_storage::Error>(())
+        })
+        .expect("released");
+    drop(other);
+    let lines = crate::log::captured::lines().concat();
+    assert!(lines.contains("core.db is still not open: "), "{lines}");
+    clocks.pass(second * 8);
+    execution
+        .turn_core_db()
+        .expect("due")
+        .join()
+        .expect("ended");
+    let core_db = execution.core_db().expect("open");
+    let queued = runtime.block_on(core_db.alerts()).expect("read");
+    let alerts: Vec<_> = queued.iter().map(|one| one.alert.clone()).collect();
+    assert_eq!(
+        alerts,
+        [
+            crate::alert::Alert::from(crate::alert::AdultsAlert::WrappersRefused),
+            crate::alert::InstanceAdminAlert::CoreDbOpenedLate.into(),
+        ]
+    );
+    assert!(queued[0].raised_at > wall);
+    assert!(
+        execution.turn_core_db().is_none(),
+        "a turn of the open file"
+    );
+    assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
+
+    let (runtime, execution) = started();
+    std::fs::write(&paths.instance_key, [0x43; 32]).expect("another key");
+    let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+    assert!(!refused.expect_err("another key").may_pass());
+    clocks.pass(second * 3600);
+    assert!(execution.turn_core_db().is_none());
+
+    // A credential that cannot be read for now, and then holds another key.
+    std::fs::remove_file(&paths.instance_key).expect("removed");
+    let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+    assert!(refused.expect_err("no key").may_pass());
+    std::fs::write(&paths.instance_key, [0x43; 32]).expect("another key");
+    clocks.pass(second);
+    execution
+        .turn_core_db()
+        .expect("due")
+        .join()
+        .expect("ended");
+    clocks.pass(second * 3600);
+    assert!(execution.turn_core_db().is_none(), "refused for good");
+    assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
+}
+
+/// D162: a `wrappers.db` missing at the start is told once a `core.db` that opened late says there was
+/// one.
+#[test]
+fn a_late_core_db_tells_that_wrappers_is_missing() {
+    let paths = core_db::tests::new_paths("retry-wrappers");
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let zone = vilicus_types::TimeZoneName::parse("UTC").expect("a name");
+    core_db::create(&paths, &zone, BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+    let (runtime, execution) = started();
+    core_db::store_of(&paths)
+        .transaction(|tables| {
+            let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+            assert!(refused.expect_err("locked").may_pass());
+            tables.set_wrapper_counter(vilicus_storage::WrapperCounterRow {
+                confirmed: Some(3),
+                intended: None,
+            })
+        })
+        .expect("written");
+    clocks.pass(Duration::from_secs(1));
+    execution
+        .turn_core_db()
+        .expect("due")
+        .join()
+        .expect("ended");
+    let core_db = execution.core_db().expect("open");
+    let queued = runtime.block_on(core_db.alerts()).expect("read");
+    let missing = crate::alert::Alert::from(crate::alert::AdultsAlert::WrappersMissing);
+    assert!(queued.iter().any(|one| one.alert == missing), "{queued:?}");
+    assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
+}
+
+/// Review M3: the wait between two attempts has a bound, and the end of the Core ends them.
+#[test]
+fn the_wait_is_bounded_and_a_stop_ends_the_attempts() {
+    key_memory();
+    let data = scratch_dir("retry-bounded");
+    let instance_key = data.join("instance-key");
+    let paths = CorePaths { instance_key, data };
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let (runtime, execution) = started();
+    let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+    assert!(refused.expect_err("no key").may_pass());
+    let longest = Duration::from_secs(300);
+    for _ in 0..20 {
+        clocks.pass(longest);
+        execution
+            .turn_core_db()
+            .expect("due")
+            .join()
+            .expect("ended");
+    }
+    clocks.pass(longest);
+    assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
+    assert!(execution.turn_core_db().is_none(), "stopped");
+    assert!(matches!(
+        execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks)),
+        Err(core_db::CoreDbUnavailable::AlreadyOpen)
+    ));
+}
+
+/// AD-30: the loop has the deadlines looked at, and the end of the Core leaves `core.db` closed. It is
+/// opened once.
+#[test]
+fn the_loop_ends_the_deadlines_that_are_over() {
+    key_memory();
+    let data = scratch_dir("loop-core-db");
+    let instance_key = data.join("instance-key");
+    std::fs::write(&instance_key, [0x42; 32]).expect("written");
+    let paths = CorePaths { instance_key, data };
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let zone = vilicus_types::TimeZoneName::parse("UTC").expect("a name");
+    core_db::create(&paths, &zone, BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+
+    let (runtime, execution) = started();
+    assert!(execution.core_db().is_none());
+    assert_eq!(execution.clock_trust(), core_db::ClockTrust::Unknown);
+    assert!(!execution.clock_trust().is_trusted(), "the strict case");
+    let open = || execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
+    open().expect("opened");
+    assert!(matches!(
+        open(),
+        Err(core_db::CoreDbUnavailable::AlreadyOpen)
+    ));
+    let core_db = execution.core_db().expect("open");
+    assert!(execution.clock_trust().is_trusted());
+    let veto = StartDeadline::AdultVeto { change: ella() };
+    runtime
+        .block_on(core_db.start_deadline(veto))
+        .expect("started");
+    clocks.pass(vilicus_types::ADULT_VETO_DELAY);
+
+    let (stopping, stop) = mpsc::channel();
+    main_loop(
+        runtime.handle(),
+        &execution,
+        &stop,
+        Some(WATCHDOG_OF_TESTS),
+        &mut |_| {},
+        |turn| {
+            if turn == 2 {
+                stopping.send(()).expect("the loop turns");
+            }
+        },
+    );
+    let deadlines = runtime.block_on(core_db.deadlines()).expect("read");
+    assert!(deadlines[0].is_over);
+    runtime.block_on(async {
+        execution.stop(CLOSE_BOUND).await;
+        execution
+            .threads_ended(tokio::time::Instant::now() + POOL_BOUND)
+            .await;
+    });
+    assert_eq!(execution.threads_running(), 0);
 }

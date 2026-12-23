@@ -15,6 +15,7 @@ use std::fs::File;
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
@@ -81,9 +82,16 @@ fn in_handler() -> bool {
 }
 
 fn on_term() {
+    if KEEPS_ROWS_KEY.load(Ordering::SeqCst) {
+        // The subject's own thread reads the answers.
+        return say("TERMWIPED");
+    }
     pause("TERMWIPED");
     std::process::exit(0);
 }
+
+/// The scenario goes on after the wipe, as the writer of `core.db` does.
+static KEEPS_ROWS_KEY: AtomicBool = AtomicBool::new(false);
 
 /// Sets the process up for `variant`; `false` when the key memory was refused, which the subject
 /// reports and ends on.
@@ -120,6 +128,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
     let core = variant == "core";
     match scenario {
         "hold" | "sigterm" => hold(&file),
+        "sigterm-core-rows" => sigterm_core_rows(material),
         "capacity" => capacity(),
         "copies" => copies(&file, core),
         "derive" => derive(&file, core),
@@ -129,6 +138,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "key-text" => key_text(&file, core),
         "file-key" => file_key(&file, core),
         "instance-key" => instance_key(material, core),
+        "core-rows-mac" => core_rows_mac(material, core),
         "set-mac" => set_mac(&file, core),
         "hpke-wrap" => hpke_wrap(&file, material, core),
         "hpke-open" => hpke_open(&file, material, core),
@@ -456,6 +466,66 @@ fn instance_key(material_path: &Path, core: bool) -> Result<()> {
         drop((instance, home, core_db));
     }
     pause("DROPPED");
+    Ok(())
+}
+
+/// Story 5.2: the instance key read from its credential derives the MAC key of the `core.db` rows,
+/// which seals rows and verifies them. The default shape derives the same key on aws-lc-rs directly
+/// and keeps its HMAC key object until the drop.
+fn core_rows_mac(material_path: &Path, core: bool) -> Result<()> {
+    let credential = material::credential_path(material_path);
+    if core {
+        let instance = InstanceKey::from_credential(&credential, 1)?;
+        let rows_key = measured("rows-key", || instance.core_rows_key())?;
+        let mac = measured("rows-mac-seal", || rows_key.seal(&SET_RECORDS))?;
+        measured("rows-mac-verify", || rows_key.verify(&mac, &SET_RECORDS))?;
+        pause("LIVE");
+        drop((instance, rows_key));
+    } else {
+        let read = std::fs::read(&credential)?;
+        let mut instance = vec![0_u8; 64];
+        instance[32..].copy_from_slice(&read);
+        drop(read);
+        say(&format!(
+            "PLANTED instance {:x}",
+            instance[32..].as_ptr().addr()
+        ));
+        let (prk, rows_key) = asis_derive(
+            &instance[32..],
+            &material::hkdf_info("vilicus/v1/core/rows-mac", &[]),
+        )?;
+        let mac_key = hmac::Key::new(hmac::HMAC_SHA256, &rows_key);
+        let mut context = hmac::Context::with_key(&mac_key);
+        for record in SET_RECORDS {
+            context.update(record);
+        }
+        let tag = context.sign();
+        std::hint::black_box(&tag);
+        pause("LIVE");
+        drop((instance, prk, rows_key, mac_key, tag));
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
+/// Story 5.2, N1: the instance key, the key of `core.db` and the MAC key of its rows are held as SIGTERM
+/// arrives. The MAC key still seals after the wipe, then is dropped as the writer of the file does; a
+/// second one never is, as when that writer is stuck, and goes with the wipe before an abort.
+fn sigterm_core_rows(material_path: &Path) -> Result<()> {
+    let instance = InstanceKey::from_credential(&material::credential_path(material_path), 1)?;
+    let file_key = instance.core_metadata_key()?;
+    let (rows_key, stuck) = (instance.core_rows_key()?, instance.core_rows_key()?);
+    KEEPS_ROWS_KEY.store(true, Ordering::SeqCst);
+    // The answer comes once the harness saw the wipe.
+    pause("LIVE");
+    let seals = rows_key.seal(&SET_RECORDS).is_ok();
+    let opens = file_key.with_sqlcipher_key_text(|_| ()).is_ok();
+    say(&format!("AFTER seals={seals} opens={opens}"));
+    drop(rows_key);
+    pause("DROPPED");
+    vilicus_crypto::wipe_key_memory_before_abort();
+    pause("ABORTING");
+    drop((instance, file_key, stuck));
     Ok(())
 }
 

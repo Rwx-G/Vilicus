@@ -62,8 +62,11 @@ fn the_directories_the_key_and_the_socket_are_where_the_core_looks() {
     let paths = CorePaths::installed();
     assert_eq!(Path::new(&value(UNIT, "ReadWritePaths")), paths.data);
     let credential = value(UNIT, "ImportCredential");
-    let (_, name) = credential.split_once(':').expect("a name in the unit");
-    assert!(paths.instance_key.ends_with(Path::new(UNIT).join(name)));
+    assert!(
+        paths
+            .instance_key
+            .ends_with(Path::new(UNIT).join(credential))
+    );
     assert_eq!(value(HELPER, "ListenStream"), HELPER_SOCKET);
     assert_eq!(value(HELPER, "SocketUser"), value(UNIT, "User"));
 }

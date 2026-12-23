@@ -277,7 +277,9 @@ User=vilicus-core
 Group=vilicus-core
 SupplementaryGroups=vilicus-egress
 ExecStart=/usr/bin/vilicus core
-ImportCredential=vilicus.instance-key:instance-key
+ImportCredential=vilicus.instance-key
+DeviceAllow=char-tpm rw
+ExecStopPost=-/usr/bin/vilicus core-ended ${EXIT_STATUS}
 WatchdogSec=*
 TimeoutStopSec=*
 RuntimeDirectory=vilicus/core
@@ -314,6 +316,8 @@ Type=exec
 User=vilicus-audit
 Group=vilicus-audit
 ExecStart=/usr/bin/vilicus audit
+ImportCredential=vilicus.audit-key
+DeviceAllow=char-tpm rw
 ReadWritePaths=/var/lib/vilicus/audit
 """),
     EGRESS: (SERVICE, MEMBER, RESTARTED, """
@@ -599,6 +603,10 @@ def seconds(text: str) -> float:
     return sum(float(number) * SECONDS[unit] for number, unit in re.findall(r"([0-9.]+)(us|ms|s|min|h)\b", text))
 
 
+# What systemd adds to DeviceAllow= for ProtectClock=.
+CLOCK_DEVICE = "char-rtc r"
+
+
 def shown(key: str, values: list[str]) -> tuple[str, object]:
     """The property `systemctl show` gives for the declared `key`, and its value in comparable form. That of
     WatchdogSec= is there while the unit runs only."""
@@ -614,21 +622,22 @@ def shown(key: str, values: list[str]) -> tuple[str, object]:
             return key, "1"
         case "BindPaths" | "BindReadOnlyPaths":
             return key, " ".join(f"{path}:rbind" if ":" in path else f"{path}:{path.removeprefix('-')}:rbind" for path in value.split())
-        case "ImportCredential":
-            # systemd does not show the name it gives the credential.
-            return key, value.partition(":")[0]
+        case "DeviceAllow":
+            return key, set(values)
         case "ListenStream":
             return "Listen", f"{value} (Stream)"
-        case "ExecStart":
+        case "ExecStart" | "ExecStopPost":
             command = value.removeprefix("-")
-            return "ExecStartEx", (command, "ignore-failure" if value.startswith("-") else "")
+            return f"{key}Ex", (command, "ignore-failure" if value.startswith("-") else "")
     return key, set(value.split()) if key in UNORDERED or key in GROWING else value
 
 
 def loaded(key: str, text: str) -> object:
     if key.endswith("USec"):
         return seconds(text)
-    if key == "ExecStartEx":
+    if key == "DeviceAllow":
+        return set(text.splitlines()) - {CLOCK_DEVICE}
+    if key in ("ExecStartEx", "ExecStopPostEx"):
         found = re.fullmatch(r"\{ path=(\S+) ; argv\[\]=(.*?) ; flags=(.*?) ; start_time=.*\}", text)
         return (found.group(2), found.group(3)) if found and found.group(2).split()[0] == found.group(1) else text
     return set(text.split()) if key in UNORDERED or key in GROWING else text
@@ -683,7 +692,10 @@ def check_loaded(units: list[str], declared: dict[str, Lines], ignored: frozense
             continue
         # --all, for the properties that are empty.
         text = run(["systemctl", "show", "--all", "--", unit]).stdout
-        show = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+        show: dict[str, str] = {}
+        for name, value in (line.split("=", 1) for line in text.splitlines() if "=" in line):
+            # A property of several values has a line for each.
+            show[name] = f"{show[name]}\n{value}" if name in show else value
         if ("Service", "LoadCredential") in declared[file]:
             show["LoadCredential"] = load_credential(unit, run)
         violations.extend(loaded_violations(unit, declared[file], show, ignored))

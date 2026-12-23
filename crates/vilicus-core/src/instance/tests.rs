@@ -1,0 +1,522 @@
+//! Story 5.7, AC10: what `vilicus instance create` makes, what it refuses, and what a run that did not end
+//! leaves to the next one.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+use vilicus_storage::WrapperCounterRow;
+
+use super::*;
+use crate::core_db::tests::utc;
+use crate::core_db::{CorePaths, store_of};
+use crate::keys::tests::key_memory;
+use crate::record::tests::scratch_dir;
+
+/// A sealer that turns the bits of a key, writes the name before it, and fails when it is told to.
+#[derive(Default)]
+struct Turning {
+    /// The credential it seals into something that opens as another key.
+    spoils: Option<&'static str>,
+    /// The credential it does not open.
+    refuses: Option<&'static str>,
+    sealed: RefCell<Vec<String>>,
+}
+
+fn turned(name: &str, key: &[u8]) -> Vec<u8> {
+    [
+        name.as_bytes(),
+        &key.iter().map(|byte| !byte).collect::<Vec<_>>(),
+    ]
+    .concat()
+}
+
+impl Sealer for Turning {
+    fn seal(
+        &self,
+        name: &str,
+        write: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<Vec<u8>> {
+        let mut key = Vec::new();
+        write(&mut key)?;
+        self.sealed.borrow_mut().push(name.to_owned());
+        if self.spoils == Some(name) {
+            key.pop();
+        }
+        Ok(turned(name, &key))
+    }
+
+    fn open(
+        &self,
+        name: &str,
+        sealed: &Path,
+        read: &mut dyn FnMut(&mut dyn Read) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let sealed = fs::read(sealed)?;
+        let key = sealed
+            .strip_prefix(name.as_bytes())
+            .filter(|_| self.refuses != Some(name));
+        let key: Vec<u8> = key
+            .ok_or(io::ErrorKind::PermissionDenied)?
+            .iter()
+            .map(|byte| !byte)
+            .collect();
+        read(&mut &key[..])
+    }
+}
+
+/// A host of the test's own.
+struct Host {
+    root: PathBuf,
+    places: Places,
+}
+
+impl Host {
+    fn new(label: &str) -> Self {
+        key_memory();
+        let root = scratch_dir(label);
+        let stores = |name: &str| {
+            ["etc", "run"]
+                .map(|parent| root.join(parent).join(name))
+                .to_vec()
+        };
+        let places = Places {
+            sealed: stores("credstore.encrypted"),
+            clear: stores("credstore"),
+            data: root.join("data"),
+            scratch: root.join("scratch"),
+        };
+        for directory in places
+            .sealed
+            .iter()
+            .chain(&places.clear)
+            .chain([&places.data])
+        {
+            fs::create_dir_all(directory).expect("made");
+        }
+        // The user of the Core is not root, whom the tests may run as.
+        if fs::metadata(&places.data).expect("metadata").uid() == 0 {
+            std::os::unix::fs::chown(&places.data, Some(4711), Some(4712)).expect("given");
+        }
+        Self { root, places }
+    }
+
+    fn begin(&self) -> Creation {
+        Creation::begin(self.places.clone()).expect("begun")
+    }
+
+    fn create(&self, sealer: &Turning) -> Result<(), InstanceError> {
+        self.begin().create(&utc(), sealer)
+    }
+
+    fn sealed(&self, name: &str) -> PathBuf {
+        self.places.sealed[0].join(name)
+    }
+
+    fn data(&self, name: &str) -> PathBuf {
+        self.places.data.join(name)
+    }
+
+    /// Every file and what it holds.
+    fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(directory: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(directory).expect("read") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else {
+                    let content = fs::read(&path).unwrap_or_else(|_| b"no file".to_vec());
+                    found.insert(path, content);
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        walk(&self.root, &mut found);
+        found
+    }
+
+    /// Opens `core.db` as the Core does, under the key in place, and gives its copy of the counter.
+    fn counter(&self) -> WrapperCounterRow {
+        let sealed = fs::read(self.sealed(INSTANCE_KEY)).expect("the instance key");
+        let key: Vec<u8> = sealed[INSTANCE_KEY.len()..]
+            .iter()
+            .map(|byte| !byte)
+            .collect();
+        let instance_key = self.root.join("opened");
+        fs::write(&instance_key, key).expect("written");
+        let paths = CorePaths {
+            instance_key: instance_key.clone(),
+            data: self.places.data.clone(),
+        };
+        let counter = store_of(&paths)
+            .transaction(|tables| tables.wrapper_counter())
+            .expect("read");
+        fs::remove_file(instance_key).expect("removed");
+        counter
+    }
+}
+
+fn names(files: &BTreeMap<PathBuf, Vec<u8>>) -> Vec<String> {
+    let name = |path: &PathBuf| {
+        path.file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned()
+    };
+    files.keys().map(name).collect()
+}
+
+const WHOLE: [&str; 3] = ["core.db", AUDIT_KEY, INSTANCE_KEY];
+
+#[test]
+fn a_new_instance_has_its_keys_and_its_core_db() {
+    let host = Host::new("instance-new");
+    assert_eq!(*host.begin().found(), Found::Nothing);
+    host.create(&Turning::default()).expect("made");
+    assert_eq!(names(&host.files()), WHOLE);
+    let data = fs::metadata(&host.places.data).expect("metadata");
+    let core_db = fs::metadata(host.data("core.db")).expect("metadata");
+    assert_eq!(
+        (core_db.uid(), core_db.gid(), core_db.mode() & 0o7777),
+        (data.uid(), data.gid(), 0o600)
+    );
+    for name in [INSTANCE_KEY, AUDIT_KEY] {
+        assert_eq!(
+            fs::metadata(host.sealed(name)).expect("metadata").mode() & 0o7777,
+            0o600
+        );
+    }
+    let sealed = |name| fs::read(host.sealed(name)).expect("read");
+    assert_ne!(
+        sealed(INSTANCE_KEY)[INSTANCE_KEY.len()..],
+        sealed(AUDIT_KEY)[AUDIT_KEY.len()..]
+    );
+    assert_eq!(host.counter().confirmed, Some(0));
+    assert!(!host.places.scratch.exists());
+}
+
+/// Whatever the state of what is there, nothing changes, and it is named.
+#[test]
+fn nothing_that_is_there_is_replaced() {
+    type Plant = fn(&Host) -> Vec<PathBuf>;
+    fn put(path: PathBuf) -> PathBuf {
+        fs::write(&path, b"").expect("written");
+        path
+    }
+    let cases: [(&str, Plant); 10] = [
+        ("key", |host| vec![put(host.sealed(INSTANCE_KEY))]),
+        ("key-in-clear", |host| {
+            vec![put(host.places.clear[0].join(INSTANCE_KEY))]
+        }),
+        ("key-of-run", |host| {
+            vec![put(host.places.sealed[1].join(INSTANCE_KEY))]
+        }),
+        ("core-db", |host| vec![put(host.data("core.db"))]),
+        ("log", |host| vec![put(host.data("core.db-wal"))]),
+        ("link", |host| {
+            let link = host.data("core.db");
+            std::os::unix::fs::symlink("/nowhere/at/all", &link).expect("linked");
+            vec![link]
+        }),
+        ("both", |host| {
+            vec![put(host.sealed(INSTANCE_KEY)), put(host.data("core.db"))]
+        }),
+        // The log of a core.db that is lost may hold what it had not taken yet.
+        ("lost-with-a-log", |host| {
+            let key = put(host.sealed(INSTANCE_KEY));
+            vec![
+                key,
+                put(host.data("core.db-wal")),
+                put(host.data("wrappers.db")),
+            ]
+        }),
+        // A household whose instance key is lost gets it back from a backup.
+        ("wrappers", |host| vec![put(host.data("wrappers.db"))]),
+        ("two-keys", |host| {
+            let sealed = put(host.sealed(INSTANCE_KEY));
+            let clear = put(host.places.clear[0].join(INSTANCE_KEY));
+            vec![sealed, clear, put(host.data("wrappers.db"))]
+        }),
+    ];
+    for (label, plant) in cases {
+        let host = Host::new(&format!("instance-{label}"));
+        let planted = plant(&host);
+        let before = host.files();
+        assert_eq!(
+            *host.begin().found(),
+            Found::Files(planted.clone()),
+            "{label}"
+        );
+        let sealer = Turning::default();
+        match host.create(&sealer) {
+            Err(InstanceError::Found(files)) => assert_eq!(files, planted, "{label}"),
+            other => panic!("{label}: {other:?}"),
+        }
+        assert_eq!(host.files(), before, "{label}");
+        assert!(sealer.sealed.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_lost_core_db_is_made_again_under_the_key_that_is_there() {
+    let host = Host::new("instance-lost");
+    host.create(&Turning::default()).expect("made");
+    fs::remove_file(host.data("core.db")).expect("lost");
+    fs::write(host.data("wrappers.db"), b"a household").expect("written");
+    let mut before = host.files();
+    assert_eq!(
+        *host.begin().found(),
+        Found::LostCoreDb(host.sealed(INSTANCE_KEY))
+    );
+
+    // A key that does not open leaves all as it was.
+    let refuses = Turning {
+        refuses: Some(INSTANCE_KEY),
+        ..Turning::default()
+    };
+    assert!(matches!(
+        host.create(&refuses),
+        Err(InstanceError::NotOpened(INSTANCE_KEY, _))
+    ));
+    assert_eq!(host.files(), before);
+
+    // What a crash staged is no obstacle.
+    fs::write(host.data("core.db.new"), b"half").expect("written");
+    let sealer = Turning::default();
+    host.create(&sealer).expect("made");
+    assert!(sealer.sealed.borrow().is_empty(), "no key was made");
+    // The counter is not known: every adult is told once an unlock verified it.
+    assert_eq!(host.counter().confirmed, None);
+    let mut after = host.files();
+    assert!(after.remove(&host.data("core.db")).is_some());
+    before.remove(&host.data("core.db"));
+    assert_eq!(after, before);
+}
+
+/// The key of a restored host may be in clear.
+#[test]
+fn a_lost_core_db_is_made_under_a_key_in_clear() {
+    let host = Host::new("instance-lost-clear");
+    fs::write(host.places.clear[0].join(INSTANCE_KEY), [0x42; 32]).expect("written");
+    fs::write(host.data("wrappers.db"), b"a household").expect("written");
+    host.create(&Turning::default()).expect("made");
+    fs::write(host.sealed(INSTANCE_KEY), turned(INSTANCE_KEY, &[0x42; 32])).expect("written");
+    assert_eq!(host.counter().confirmed, None);
+}
+
+#[test]
+fn an_audit_key_that_is_there_is_kept() {
+    let host = Host::new("instance-audit");
+    fs::write(host.sealed(AUDIT_KEY), b"of a log").expect("written");
+    let sealer = Turning::default();
+    host.create(&sealer).expect("made");
+    assert_eq!(*sealer.sealed.borrow(), [INSTANCE_KEY]);
+    assert_eq!(fs::read(host.sealed(AUDIT_KEY)).expect("read"), b"of a log");
+}
+
+/// A key that would not open on this host is found out before anything is in place.
+#[test]
+fn a_key_that_does_not_open_leaves_nothing() {
+    for name in [INSTANCE_KEY, AUDIT_KEY] {
+        let host = Host::new(&format!("instance-spoiled-{name}"));
+        for sealer in [
+            Turning {
+                spoils: Some(name),
+                ..Turning::default()
+            },
+            Turning {
+                refuses: Some(name),
+                ..Turning::default()
+            },
+        ] {
+            match host.create(&sealer) {
+                Err(InstanceError::NotOpened(of, _)) => assert_eq!(of, name),
+                other => panic!("{name}: {other:?}"),
+            }
+            assert!(
+                host.files().is_empty(),
+                "{name}: {:?}",
+                names(&host.files())
+            );
+        }
+        host.create(&Turning::default()).expect("made");
+    }
+}
+
+/// Stops a creation at each of its steps: what is left always lets the next run make a whole instance, and
+/// no instance key is in place before all the rest is.
+#[test]
+fn a_run_that_did_not_end_is_ended_or_begun_again_by_the_next() {
+    // Staged, then put in place one after the other.
+    for in_place in 0..=2 {
+        let host = Host::new(&format!("instance-crash-{in_place}"));
+        let creation = host.begin();
+        creation
+            .stage_instance(&utc(), &Turning::default())
+            .expect("staged");
+        let steps = [host.data("core.db"), host.sealed(AUDIT_KEY)];
+        for path in &steps[..in_place] {
+            put_in_place(&staged(path)).expect("in place");
+        }
+        drop(creation);
+        let made = fs::read(staged(&host.data("core.db")))
+            .or_else(|_| fs::read(host.data("core.db")))
+            .expect("read");
+
+        let sealer = Turning::default();
+        let expected = if in_place == 0 {
+            Found::Nothing
+        } else {
+            Found::Unfinished
+        };
+        assert_eq!(*host.begin().found(), expected, "{in_place}");
+        host.create(&sealer).expect("made");
+        assert_eq!(names(&host.files()), WHOLE, "{in_place}");
+        assert_eq!(host.counter().confirmed, Some(0));
+        let is_kept = fs::read(host.data("core.db")).expect("read") == made;
+        assert_eq!(is_kept, in_place > 0);
+        assert_eq!(
+            sealer.sealed.borrow().len(),
+            if in_place == 0 { 2 } else { 0 }
+        );
+        assert!(matches!(host.begin().found(), Found::Files(_)));
+    }
+    // And while it stages, whole or not.
+    for left in [AUDIT_KEY, INSTANCE_KEY, "core.db"] {
+        let host = Host::new(&format!("instance-half-{left}"));
+        let path = if left == "core.db" {
+            host.data(left)
+        } else {
+            host.sealed(left)
+        };
+        fs::write(staged(&path), b"half").expect("written");
+        host.create(&Turning::default()).expect("made");
+        assert_eq!(names(&host.files()), WHOLE, "{left}");
+    }
+}
+
+/// A `core.db` somebody put there after a run that did not end is not given that run's key.
+#[test]
+fn a_core_db_of_another_key_is_not_taken_for_the_unfinished_one() {
+    let (host, other) = (Host::new("instance-foreign"), Host::new("instance-other"));
+    other.create(&Turning::default()).expect("made");
+    host.begin()
+        .stage_instance(&utc(), &Turning::default())
+        .expect("staged");
+    fs::rename(other.data("core.db"), host.data("core.db")).expect("moved");
+    fs::remove_file(host.data("core.db.new")).expect("removed");
+    fs::remove_dir_all(&host.places.scratch).expect("removed");
+    let before = host.files();
+    assert_eq!(*host.begin().found(), Found::Unfinished);
+    assert!(matches!(
+        host.create(&Turning::default()),
+        Err(InstanceError::OtherKey(_))
+    ));
+    assert_eq!(host.files(), before);
+}
+
+/// What takes the name meanwhile stays.
+#[test]
+fn nothing_takes_the_place_of_a_file_that_came_meanwhile() {
+    let host = Host::new("instance-meanwhile");
+    let creation = host.begin();
+    fs::write(host.data("core.db"), b"came").expect("written");
+    let refused = creation.create(&utc(), &Turning::default());
+    assert!(matches!(refused, Err(InstanceError::Found(files)) if files == [host.data("core.db")]));
+    assert_eq!(fs::read(host.data("core.db")).expect("read"), b"came");
+    assert!(!host.sealed(INSTANCE_KEY).exists());
+}
+
+/// A link of the Core's user at a staged name leads root nowhere.
+#[test]
+fn a_planted_link_is_not_followed() {
+    let host = Host::new("instance-planted");
+    let target = host.root.join("target");
+    fs::write(&target, b"of root").expect("written");
+    std::os::unix::fs::symlink(&target, host.data("core.db.new")).expect("linked");
+    host.create(&Turning::default()).expect("made");
+    assert_eq!(fs::read(&target).expect("read"), b"of root");
+    assert!(
+        !fs::symlink_metadata(host.data("core.db"))
+            .expect("made")
+            .is_symlink()
+    );
+}
+
+#[test]
+fn neither_a_core_nor_a_second_command_runs_meanwhile() {
+    let host = Host::new("instance-locked");
+    let first = host.begin();
+    assert!(matches!(
+        Creation::begin(host.places.clone()),
+        Err(InstanceError::Running)
+    ));
+    drop(first);
+    host.begin();
+}
+
+#[test]
+fn a_directory_that_is_not_the_core_s_is_refused() {
+    let mut places = Host::new("instance-directory").places;
+    places.data = "/".into();
+    let refused = |places: &Places| match Creation::begin(places.clone()) {
+        Err(InstanceError::NoDataDirectory(path)) => assert_eq!(path, places.data),
+        other => panic!("{other:?}"),
+    };
+    refused(&places);
+    places.data = "/nowhere/at/all".into();
+    refused(&places);
+}
+
+/// The key is handed over once, whatever the sealer does.
+#[test]
+fn a_key_is_not_written_twice() {
+    struct Twice(Cell<bool>);
+    impl Sealer for Twice {
+        fn seal(
+            &self,
+            _: &str,
+            write: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+        ) -> io::Result<Vec<u8>> {
+            write(&mut io::sink())?;
+            self.0.set(write(&mut io::sink()).is_err());
+            Err(io::ErrorKind::Other.into())
+        }
+        fn open(
+            &self,
+            _: &str,
+            _: &Path,
+            _: &mut dyn FnMut(&mut dyn Read) -> io::Result<()>,
+        ) -> io::Result<()> {
+            unreachable!("nothing was sealed")
+        }
+    }
+    let host = Host::new("instance-twice");
+    let sealer = Twice(Cell::new(false));
+    let refused = host.begin().create(&utc(), &sealer);
+    assert!(matches!(
+        refused,
+        Err(InstanceError::NotSealed(AUDIT_KEY, _))
+    ));
+    assert!(sealer.0.get() && host.files().is_empty());
+}
+
+/// The names the shipped units take their credentials by, and the paths the Core reads its own at.
+#[test]
+fn the_units_take_the_credentials_made_here() {
+    let unit = |name: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packaging/systemd")
+            .join(name);
+        fs::read_to_string(path).expect("the unit")
+    };
+    let imports = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("ImportCredential="))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(imports(&unit("vilicus-core.service")), [INSTANCE_KEY]);
+    assert_eq!(imports(&unit("vilicus-audit.service")), [AUDIT_KEY]);
+    assert!(CorePaths::installed().instance_key.ends_with(INSTANCE_KEY));
+    assert_eq!(CorePaths::installed().data, Places::installed().data);
+}

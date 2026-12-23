@@ -10,6 +10,9 @@
 
 mod clock;
 pub(crate) mod host;
+mod instance;
+mod program;
+mod sealer;
 mod systemctl;
 
 use std::ffi::OsString;
@@ -25,10 +28,24 @@ pub(crate) enum Command<'a> {
     Gateway,
     Audit,
     Egress,
+    /// What the Core's unit runs once the Core ended, with this status.
+    CoreEnded(CoreEnd),
     Help,
     Version,
     Host(&'a HostCommand),
 }
+
+/// How the Core's process ended, as systemd tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoreEnd {
+    /// It did not start: a credential of its unit does not open on this host.
+    NoCredentials,
+    /// Any other way, of which the journal has the words already.
+    Otherwise,
+}
+
+/// The status systemd gives a process whose credentials it could not set up (systemd.exec(5)).
+const EXIT_CREDENTIALS: &str = "243";
 
 /// A command of the host's CLI.
 #[derive(Debug)]
@@ -49,7 +66,17 @@ impl PartialEq for HostCommand {
 impl Eq for HostCommand {}
 
 /// The commands of this version.
-pub(crate) const COMMANDS: &[HostCommand] = &[clock::ACKNOWLEDGE];
+pub(crate) const COMMANDS: &[HostCommand] = &[clock::ACKNOWLEDGE, instance::CREATE];
+
+/// What the Core's unit says when systemd could not open its instance key: the Core did not run, and
+/// cannot say it.
+pub(crate) const NO_CREDENTIALS: &str = "\
+vilicus core: not started: the instance key of this host does not open. The lines before this one say why.
+  A TPM opens it only while the host boots as it did when the key was sealed: undo a change of the firmware
+  or of Secure Boot, and enable the TPM. Without a TPM, /var/lib/systemd/credential.secret opens it.
+  systemd tries again by itself. If the key is lost, see \"When the instance key does not open\" in
+  /usr/share/doc/vilicus/README.md: delete nothing before.
+";
 
 /// The status of a command line that is not one of the usage's, as shells use it.
 pub(crate) const USAGE_ERROR: u8 = 2;
@@ -66,7 +93,8 @@ Roles:
   audit     the audit writer (not built in this version)
   egress    the egress proxy
 
-Or, as root, has the Core that runs do something. A command asks for what it needs, a secret included.
+Or, as root, has the Core that runs do something, or makes the instance the Core needs. A command asks for
+what it needs, a secret included.
 
 Commands:
 ";
@@ -106,6 +134,11 @@ pub(crate) fn parse(
         "gateway" => Command::Gateway,
         "audit" => Command::Audit,
         "egress" => Command::Egress,
+        // For the unit file alone, so the usage does not name it.
+        "core-ended" => match arguments.next()?.to_str()? {
+            EXIT_CREDENTIALS => Command::CoreEnded(CoreEnd::NoCredentials),
+            _ => Command::CoreEnded(CoreEnd::Otherwise),
+        },
         "--help" => Command::Help,
         "--version" => Command::Version,
         noun => {
@@ -158,6 +191,20 @@ mod tests {
             assert_eq!(parsed(&[argument, "more"]), None, "{argument} more");
             assert!(USAGE.contains(argument) || USAGE_END.contains(argument));
         }
+    }
+
+    #[test]
+    fn the_end_of_the_core_is_read_from_the_status_systemd_gives() {
+        let ended = |status| parsed(&["core-ended", status]);
+        assert_eq!(
+            ended("243"),
+            Some(Command::CoreEnded(CoreEnd::NoCredentials))
+        );
+        for status in ["0", "1", "ABRT", "", "2430"] {
+            assert_eq!(ended(status), Some(Command::CoreEnded(CoreEnd::Otherwise)));
+        }
+        assert_eq!(parsed(&["core-ended"]), None);
+        assert_eq!(parsed(&["core-ended", "243", "more"]), None);
     }
 
     #[test]

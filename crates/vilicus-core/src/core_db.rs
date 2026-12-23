@@ -8,7 +8,7 @@
 //! ([`opening`]). It says why in the log, and no durable deadline can be
 //! started or found over, since [`Execution::core_db`](crate::execution::Execution::core_db) gives
 //! nothing to do it with. Nothing here creates the file: a new one would hold no pending veto, no
-//! suspension and no alert, so putting one in the place of the old is a human's step ([`create`]).
+//! suspension and no alert, so putting one in the place of the old is a human's step ([`crate::instance`]).
 //!
 //! # The writer
 //!
@@ -61,7 +61,7 @@ pub(crate) use opening::Opening;
 const QUEUED_JOBS: usize = 64;
 
 /// The version of the instance key: the one version there is.
-const INSTANCE_KEY_VERSION: u32 = 1;
+pub(crate) const INSTANCE_KEY_VERSION: u32 = 1;
 
 /// Where the Core finds its instance key and its data.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +78,7 @@ impl CorePaths {
     /// environment.
     pub fn installed() -> Self {
         Self {
-            instance_key: "/run/credentials/vilicus-core.service/instance-key".into(),
+            instance_key: "/run/credentials/vilicus-core.service/vilicus.instance-key".into(),
             data: "/var/lib/vilicus".into(),
         }
     }
@@ -153,10 +153,14 @@ struct CoreRowSeal(CoreRowsKey);
 
 /// Both keys, derived from the instance key of `paths`, which is wiped as this returns.
 fn keys_at(paths: &CorePaths) -> Result<(CoreKey, Box<dyn RowSeal>), CoreDbUnavailable> {
-    let derive = || {
-        let instance = InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)?;
-        Ok((instance.core_metadata_key()?, instance.core_rows_key()?))
-    };
+    InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)
+        .map_err(CoreDbUnavailable::NoInstanceKey)
+        .and_then(keys_of)
+}
+
+/// Both keys, derived from `instance`, which is wiped as this returns.
+fn keys_of(instance: InstanceKey) -> Result<(CoreKey, Box<dyn RowSeal>), CoreDbUnavailable> {
+    let derive = || Ok((instance.core_metadata_key()?, instance.core_rows_key()?));
     let (database, rows) = derive().map_err(CoreDbUnavailable::NoInstanceKey)?;
     Ok((CoreKey(database), Box::new(CoreRowSeal(rows))))
 }
@@ -198,23 +202,46 @@ pub enum BesideNewCoreDb {
     ExistingWrappers,
 }
 
-/// Creates `core.db` at `paths` for a household in `time_zone`: the step of a human, who knows what is
-/// lost with the one it replaces. Refused beside a `core.db` or its write-ahead log, whatever state
-/// they are in: moving those away is a human's step as well.
-pub fn create(
-    paths: &CorePaths,
+/// Creates `core.db` in `directory`, under `instance`, for a household in `time_zone`: the step of a human,
+/// who knows what is lost with the one it replaces ([`crate::instance`]). Refused beside a `core.db` or its
+/// write-ahead log, whatever state they are in: moving those away is a human's step as well.
+pub(crate) fn create_under(
+    instance: InstanceKey,
+    directory: &Path,
     time_zone: &TimeZoneName,
     beside: BesideNewCoreDb,
     clocks: &dyn Clocks,
 ) -> Result<(), CoreDbUnavailable> {
-    let (key, seal) = keys_at(paths)?;
+    let (key, seal) = keys_of(instance)?;
     let counter = match beside {
         BesideNewCoreDb::NewWrappers => Some(0),
         BesideNewCoreDb::ExistingWrappers => None,
     };
     let now = clocks.read().wall;
-    let store = vilicus_storage::create_core(&paths.data, &key, seal, time_zone, counter, now)?;
+    let store = vilicus_storage::create_core(directory, &key, seal, time_zone, counter, now)?;
     Ok(store.close()?)
+}
+
+/// Whether the `core.db` of `directory` opens under `instance`.
+pub(crate) fn opens_under(
+    instance: InstanceKey,
+    directory: &Path,
+) -> Result<(), CoreDbUnavailable> {
+    let (key, seal) = keys_of(instance)?;
+    Ok(vilicus_storage::open_core(directory, &key, seal)?.close()?)
+}
+
+/// [`create_under`] the instance key of `paths`, in its data directory.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn create(
+    paths: &CorePaths,
+    time_zone: &TimeZoneName,
+    beside: BesideNewCoreDb,
+    clocks: &dyn Clocks,
+) -> Result<(), CoreDbUnavailable> {
+    let instance = InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)
+        .map_err(CoreDbUnavailable::NoInstanceKey)?;
+    create_under(instance, &paths.data, time_zone, beside, clocks)
 }
 
 /// The file of `paths`, opened outside a Core.

@@ -1279,6 +1279,12 @@ fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
     };
     assert_eq!(*partition, Partition::Household);
     assert_eq!(consumer, "tasks.react");
+    // The event stays pending, so a restart does not help and the message says so.
+    assert!(
+        stuck
+            .to_string()
+            .contains("a restart of the Core runs it again")
+    );
     assert!(
         crate::log::captured::lines()
             .iter()

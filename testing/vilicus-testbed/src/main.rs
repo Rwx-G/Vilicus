@@ -3,22 +3,53 @@
 //! it (`doc/prd.md` FR-109, D102; `doc/architecture-spine.md` AD-3). The test doubles are
 //! separate executables that ship beside it in the testbed artefact, not libraries it links.
 //!
-//! It is never packaged: `ci/check_packaging.py` fails when it reaches a release artefact. Until
-//! later stories give it behaviour (the Core roles, the CI test key of D102, starting the doubles
-//! in Story 10.1), it starts and exits with status 0. Its tests hold the registry of the modules
-//! it links, the reference module and a second module that reads it, and run the gates that need
-//! them against the Core's own paths (Story 3.10): the module contract end to end, and the fault
-//! isolation release gate of AD-9.
+//! It is never packaged: `ci/check_packaging.py` fails when it reaches a release artefact. Without
+//! an argument it exits with status 0; `vilicus-testbed core --hang main-loop` and `--hang workers`
+//! run the Core with the testbed's modules until it hangs, for the release gate that sees systemd
+//! restart it (Story 5.1); `core --stop-during-a-call <directory>` runs it for the test of its orderly
+//! end. Later stories add the CI test key of D102 and the start of the doubles
+//! (Story 10.1). Its tests hold the registry of the modules it links, the reference module and a
+//! second module that reads it, and run the gates that need them against the Core's own paths
+//! (Story 3.10): the module contract end to end, and the fault isolation release gate of AD-9.
 
 #[cfg(test)]
 mod contract;
 #[cfg(test)]
 mod gates;
-#[cfg(test)]
 mod reader;
-#[cfg(test)]
 mod registry;
+mod stop;
 #[cfg(test)]
 mod support;
 
-fn main() {}
+use std::process::ExitCode;
+
+use vilicus_core::process::{Hang, StartError, run_until_hang};
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let hang = match arguments[..] {
+        [] => return ExitCode::SUCCESS,
+        ["core", "--stop-during-a-call", directory] => return ended(stop::run(directory)),
+        ["core", "--hang", "main-loop"] => Hang::MainLoop,
+        ["core", "--hang", "workers"] => Hang::Workers,
+        _ => {
+            eprintln!(
+                "Usage: vilicus-testbed [core --hang main-loop|workers | core --stop-during-a-call <directory>]"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    ended(run_until_hang(registry::HANDLERS, hang))
+}
+
+fn ended(core: Result<(), StartError>) -> ExitCode {
+    match core {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("vilicus-testbed core: not started: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

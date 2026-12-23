@@ -149,11 +149,14 @@ gets_like $core tunnel:vilicus-core:outside.test:8443 "403 *is outside the named
 gets_like $core $own_target "403 *is private*"
 modes=$(cd / && sudo find $sockets -printf '%m %u %p\n' | sort -k3)
 is "the directory and the sockets" "$modes" "755 vilicus-egress $sockets
-666 vilicus-egress $sockets/control.sock
-711 vilicus-egress $sockets/data
-666 vilicus-egress $sockets/data/vilicus-core.sock
-666 vilicus-egress $sockets/data/vilicus-plugin@fork.sock
-666 vilicus-egress $sockets/data/vilicus-plugin@gate.sock"
+660 vilicus-egress $sockets/control.sock
+710 vilicus-egress $sockets/data
+660 vilicus-egress $sockets/data/vilicus-core.sock
+660 vilicus-egress $sockets/data/vilicus-plugin@fork.sock
+660 vilicus-egress $sockets/data/vilicus-plugin@gate.sock"
+# The units of the callers have the group of the proxy: it opens nothing else on the host.
+opened=$(cd / && sudo find / \( -path /proc -o -path /sys \) -prune -o -group vilicus-egress -perm /070 -print)
+is "what the group of the proxy opens" "$(echo "$opened" | grep -v "^$sockets" || true)" ""
 is "no socket of the network waits for anybody" "$(sudo ss -Hltunp | grep -c "pid=$(main_pid $egress)," || true)" 0
 
 # --- AC2 and AC6: the callers. This lookup comes first, so the proxy's is the second.
@@ -223,9 +226,16 @@ for one in $unreachable; do
   for unit in vilicus-gate-filtered vilicus-gate-families $plugin $ai; do gets_like $unit "$one" "no (*"; done
 done
 
-# --- AC10: a process of no unit of the rules, on a socket it can reach
-as_unit intruder "$opt/python3" $probe $gate:allowed.test:443
+# --- AC10: a process of no unit of the rules. Its user cannot connect, so it keeps no socket waiting
+as_unit stranger "$opt/python3" $probe $gate:allowed.test:443
+gets vilicus-gate-stranger $gate:allowed.test:443 "no (EACCES)"
+knock() { sudo setpriv --reuid=vilicus-gate-user --regid="$1" --clear-groups perl -e "$client" $sockets/control.sock x; }
+is "a user of the host on the control socket" "$(knock nogroup)" "Permission denied"
+# With the group, it is the unit that counts.
+as_unit intruder --property=SupplementaryGroups=vilicus-egress "$opt/python3" $probe $gate:allowed.test:443
 gets vilicus-gate-intruder $gate:allowed.test:443 "403 caller identity mismatch"
+is "the same on the control socket" "$(knock vilicus-egress)" ""
+wait_for "no refusal on the control socket" said $egress '^vilicus egress: control: refused, not the Core: '
 
 # --- A tunnel ends with the process that opened it, and the sockets of the callers with the Core
 fork=vilicus-plugin@fork.service

@@ -275,7 +275,6 @@ fn a_household_s_name_that_is_known_in_part_is_not_known() {
     let (_, status, head) = harness.connect(PLUGIN, "allowed.test:443");
     assert_eq!(status, 503, "{head}");
     // For the target itself, one family is enough.
-    harness.resolver.halve("allowed.test");
     let (harness, _core) = Harness::ruled();
     harness.resolver.script("allowed.test", PUBLIC);
     harness.resolver.halve("allowed.test");

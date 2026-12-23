@@ -89,6 +89,7 @@ StartLimitIntervalSec=0
 Type=notify
 User=vilicus-core
 Group=vilicus-core
+SupplementaryGroups=vilicus-egress
 ExecStart=/usr/bin/vilicus core
 ImportCredential=vilicus.instance-key:instance-key
 WatchdogSec=30
@@ -176,7 +177,7 @@ profile = "service"
 lines = '''
 [Unit]
 Wants=vilicus-units-egress.socket
-After=vilicus.target vilicus-units-egress.socket
+After=vilicus.target vilicus-units-egress.socket network.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
@@ -218,6 +219,7 @@ After=vilicus-core.service
 CollectMode=inactive-or-failed
 [Service]
 User=va-%i
+SupplementaryGroups=vilicus-egress
 ExecStart=/usr/bin/vilicus ai %i
 LoadCredential=secret:vilicus-ai.%i
 '''
@@ -231,6 +233,7 @@ After=vilicus-core.service
 CollectMode=inactive-or-failed
 [Service]
 User=vp-%i
+SupplementaryGroups=vilicus-egress
 ExecStart=/usr/lib/vilicus/plugins/%i
 LoadCredential=secret:vilicus-plugin.%i
 '''

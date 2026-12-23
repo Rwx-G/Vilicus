@@ -4,7 +4,9 @@
 Description=Vilicus egress proxy
 # It asks the helper which cgroup the Core has: without an answer it takes no rules, and asks again.
 Wants=vilicus-units-egress.socket
-After=vilicus.target vilicus-units-egress.socket
+# What manages the network makes the directories below, if it is there. One made later is not seen until the
+# proxy starts again.
+After=vilicus.target vilicus-units-egress.socket network.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 
@@ -20,13 +22,14 @@ RestartSec=1
 RestartSteps=5
 RestartMaxDelaySec=30
 
-# Kept over a restart: a caller may have the directory of its socket mounted. The sockets are open to every
-# user, and the proxy serves each to the processes of one unit only.
+# Kept over a restart: a caller may have the directory of its socket mounted. The sockets are open to the group
+# of the proxy, which the units of the callers have, and it serves each to the processes of one unit only.
 RuntimeDirectory=vilicus/egress
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 # Of /run it sees Vilicus's own directories, the socket it tells systemd its state on, and the places where a
-# host keeps the addresses of its DNS servers, whichever it has.
+# host keeps the addresses of its DNS servers, whichever it has. The socket of systemd-resolved is in one of
+# them: a compromised proxy can have it resolve a name, past the line on the loopback below (D168).
 TemporaryFileSystem=/run:ro
 BindReadOnlyPaths=/run/vilicus /run/systemd/notify -/run/systemd/resolve -/run/resolvconf -/run/NetworkManager
 BindPaths=/run/vilicus/egress

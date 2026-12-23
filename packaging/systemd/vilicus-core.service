@@ -16,6 +16,8 @@ StartLimitIntervalSec=0
 Type=notify
 User=vilicus-core
 Group=vilicus-core
+# It opens the sockets of the egress proxy, and nothing else (D168).
+SupplementaryGroups=vilicus-egress
 ExecStart=/usr/bin/vilicus core
 # The instance key, from the credential stores of the host, sealed or not (AD-22). Without it the Core
 # starts and says that core.db stays closed.

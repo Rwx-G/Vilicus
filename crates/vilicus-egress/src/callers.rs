@@ -4,9 +4,12 @@
 //! has `data/` mounted finds the sockets of the next proxy there. In it:
 //!
 //! - `control.sock`, for the Core;
-//! - `data/`, mode 0711: a socket for each caller, named after its unit. Whoever may enter `/run/vilicus`
-//!   can connect to any of them, and is refused unless it is a process of that unit;
+//! - `data/`, a socket for each caller, named after its unit;
 //! - `new`, a socket being made.
+//!
+//! All of it is open to the group of the proxy, which the units of the callers have: nobody else can
+//! connect, so nobody else can keep a socket waiting (`vilicus_peer::thread`). Who may use which socket is
+//! not said by a mode: the proxy serves each to the processes of one unit.
 //!
 //! A socket is made under a short name and moved to its own, since the address of a socket is shorter
 //! than a unit's name may be.
@@ -29,9 +32,9 @@ use vilicus_peer::{ExpectedUnit, PeerUnit};
 use crate::proxy::Proxy;
 use crate::rules::{Caller, Rules};
 
-/// The modes of the sockets and of `data/`: a caller runs under another user than the proxy.
-const SOCKET: u32 = 0o666;
-const DATA: u32 = 0o711;
+/// The modes of the sockets and of `data/`, whose group is the proxy's. No caller lists the others.
+const SOCKET: u32 = 0o660;
+const DATA: u32 = 0o710;
 const WRITABLE_BY_OTHERS: u32 = 0o022;
 
 /// The runtime directory.
@@ -293,11 +296,21 @@ mod tests {
         let made = Made::new("served");
         let mut callers = callers(&made.0);
         let socket = made.0.join("data/vilicus-plugin@a.sock");
-        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        callers
+            .set(rules(Some("/system.slice/one/vilicus-plugin@a.service")))
+            .expect("set");
         let first = inode(&socket);
-        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        for path in [&socket, &made.0.join("data")] {
+            let mode = fs::metadata(path).expect("made").mode();
+            assert_eq!(mode & 0o007, 0, "{path:?} is closed to other users");
+        }
+        callers
+            .set(rules(Some("/system.slice/one/vilicus-plugin@a.service")))
+            .expect("set");
         assert_eq!(inode(&socket), first, "the same rules leave it");
-        callers.set(rules(Some("/system.slice/two"))).expect("set");
+        callers
+            .set(rules(Some("/system.slice/two/vilicus-plugin@a.service")))
+            .expect("set");
         assert_ne!(inode(&socket), first);
         callers.set(rules(None)).expect("set");
         assert!(!socket.exists());
@@ -318,7 +331,9 @@ mod tests {
         let _entered = runtime.enter();
         let made = Made::new("stuck");
         let mut callers = callers(&made.0);
-        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        callers
+            .set(rules(Some("/system.slice/one/vilicus-plugin@a.service")))
+            .expect("set");
         let stuck = |now| callers.stuck(now).map(PeerUnit::as_str).collect::<Vec<_>>();
         let later = Instant::now() + 2 * STUCK;
         assert!(stuck(later).is_empty(), "nothing to do is no wait");
@@ -343,14 +358,18 @@ mod tests {
         let _entered = runtime.enter();
         let made = Made::new("ended");
         let mut callers = callers(&made.0);
-        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        callers
+            .set(rules(Some("/system.slice/one/vilicus-plugin@a.service")))
+            .expect("set");
         assert!(callers.are_served());
         for serving in callers.serving.values_mut() {
             serving.accepting.abort();
             let _ = runtime.block_on(&mut serving.accepting);
         }
         assert!(!callers.are_served());
-        callers.set(rules(Some("/system.slice/one"))).expect("set");
+        callers
+            .set(rules(Some("/system.slice/one/vilicus-plugin@a.service")))
+            .expect("set");
         assert!(callers.are_served());
     }
 }

@@ -214,6 +214,7 @@ CollectMode=inactive-or-failed
 [Service]
 Type=exec
 DynamicUser=yes
+SupplementaryGroups=vilicus-egress
 PrivateUsers=yes
 ExecPaths=/usr
 BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
@@ -274,6 +275,7 @@ After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wa
 Type=notify
 User=vilicus-core
 Group=vilicus-core
+SupplementaryGroups=vilicus-egress
 ExecStart=/usr/bin/vilicus core
 ImportCredential=vilicus.instance-key:instance-key
 WatchdogSec=*
@@ -317,7 +319,7 @@ ReadWritePaths=/var/lib/vilicus/audit
     EGRESS: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
 Wants=vilicus-units-egress.socket
-After=vilicus.target vilicus-units-egress.socket
+After=vilicus.target vilicus-units-egress.socket network.target
 [Service]
 Type=notify
 User=vilicus-egress

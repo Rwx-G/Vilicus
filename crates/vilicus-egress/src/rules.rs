@@ -259,6 +259,12 @@ fn caller(given: &EgressCaller) -> Result<Caller, Refused> {
             "{unit}: the cgroup of every caller is given, but that of the Core"
         )));
     }
+    // systemd names the cgroup of a unit after it. Another one would make that unit this caller, with what
+    // is this caller's alone. Who a process is of is still asked of the kernel (D125).
+    let names_another = |path: &String| path.rsplit('/').next() != Some(unit.as_str());
+    if given.control_group.as_ref().is_some_and(names_another) {
+        return Err(refused(format!("{unit}: the cgroup is another unit's")));
+    }
     if !given.private.is_empty() && !kind.is_core_side() {
         return Err(refused(format!(
             "{unit}: a named private destination is for the Core and the backup caller only (D105)"
@@ -444,6 +450,23 @@ mod tests {
         let mut core = given(CORE_UNIT);
         core.control_group = Some("/system.slice/vilicus-plugin@a.service".to_owned());
         assert!(why(&rules(vec![core])).contains("cgroup"));
+    }
+
+    /// The backup caller has private destinations and the reserve: no plugin is made one.
+    #[test]
+    fn the_cgroup_of_a_caller_is_that_of_its_unit() {
+        for path in [
+            "/system.slice/system-vilicus\\x2dplugin.slice/vilicus-plugin@a.service",
+            "/system.slice/vilicus-backup.service/vilicus-plugin@a.service",
+            "/system.slice/xvilicus-backup.service",
+            "/system.slice/vilicus-backup.service/",
+            "",
+        ] {
+            let mut backup = given("vilicus-backup.service");
+            backup.control_group = Some(path.to_owned());
+            let refused = why(&rules(vec![backup]));
+            assert!(refused.contains("another unit's"), "{path}: {refused}");
+        }
     }
 
     #[test]

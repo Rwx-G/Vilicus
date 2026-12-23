@@ -465,6 +465,23 @@ fn a_doubt_that_cannot_be_written_suspends() {
     assert!(!core.deadlines()[0].is_over);
 }
 
+/// Second review: a doubt a reading or a cancellation of a deadline is the first to see counts from that
+/// moment, not from the next turn.
+#[test]
+fn a_doubt_seen_by_any_operation_counts_at_once() {
+    for reads in [true, false] {
+        let core = Core::new("core-doubt-seen", BesideNewCoreDb::NewWrappers);
+        let veto = core.veto();
+        core.clocks.move_wall(48 * HOUR_MILLIS);
+        if reads {
+            core.wait(core.db.deadlines()).expect("read");
+        } else {
+            core.wait(core.db.cancel_deadline(veto)).expect("cancelled");
+        }
+        assert_eq!(core.db.clock_trust(), ClockTrust::Suspended, "{reads}");
+    }
+}
+
 /// The alerts raised before `core.db` was open, while it is, and as the Core stops are all in the
 /// queue at the next start.
 #[test]

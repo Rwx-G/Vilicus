@@ -44,7 +44,7 @@ use vilicus_types::{
 
 use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts};
-use crate::clock::Clocks;
+use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
 };
@@ -421,15 +421,20 @@ impl Keeper {
         Ok(keeper)
     }
 
-    /// Stores the waiting alerts, or the first of many, looks at the clocks and at every deadline, in one
-    /// commit.
-    fn try_turn(&mut self, must_save: bool) -> Result<(), vilicus_storage::Error> {
+    /// Reads the clocks. A doubt they show counts from now on, before anything is written of it.
+    fn look(&mut self) -> ClockReading {
         let now = self.clocks.read();
         self.time.observe(now);
         if self.time.is_in_doubt() {
-            // Before the write, which may fail.
             self.suspended.store(true, Ordering::SeqCst);
         }
+        now
+    }
+
+    /// Stores the waiting alerts, or the first of many, looks at the clocks and at every deadline, in one
+    /// commit.
+    fn try_turn(&mut self, must_save: bool) -> Result<(), vilicus_storage::Error> {
+        let now = self.look();
         let Self {
             store,
             time,
@@ -514,8 +519,7 @@ impl Keeper {
 
     /// Every deadline as it stands now.
     fn deadlines(&mut self) -> Result<Vec<Deadline>, CoreDbError> {
-        let now = self.clocks.read();
-        self.time.observe(now);
+        let now = self.look();
         let Self { store, time, .. } = self;
         let rows = store.transaction(|tables| tables.deadlines())?;
         Ok(rows.iter().map(|row| time.deadline(row, now)).collect())
@@ -523,8 +527,7 @@ impl Keeper {
 
     /// Removes the deadline `id`, which must be over, or must not be.
     fn remove_deadline(&mut self, id: DeadlineId, over: bool) -> Result<Deadline, CoreDbError> {
-        let now = self.clocks.read();
-        self.time.observe(now);
+        let now = self.look();
         let Self { store, time, .. } = self;
         store.transaction(|tables| {
             let rows = tables.deadlines()?;

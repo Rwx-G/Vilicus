@@ -46,12 +46,14 @@ mod refusal;
 #[cfg(test)]
 pub(crate) mod tests;
 mod thread;
+mod units;
 
 pub use connection::{Connection, Peer, Service};
 pub use directory::{RUNTIME_DIRECTORY, SocketError};
 pub use identity::{ControlGroup, PeerUnit, UnitCgroups};
 pub use race::Stop;
 pub use refusal::Refusal;
+pub use units::UnitsHelper;
 
 use directory::Directory;
 use identity::{CGROUP_ROOT, Evidence, ExpectedUnit};
@@ -77,6 +79,8 @@ pub struct Limits {
     pub requests: usize,
     /// Wait for systemd's word on a unit's cgroup.
     pub cgroup: Duration,
+    /// Time after a question about a cgroup that got none, during which it is not asked again.
+    pub cgroup_again: Duration,
     /// Wait for a whole `Hello`, from the moment the client is verified.
     pub hello: Duration,
     /// Wait for the next frame of a client whose process is not watched: that of the administration
@@ -100,6 +104,7 @@ impl Limits {
         connections: 4,
         requests: 8,
         cgroup: Duration::from_secs(5),
+        cgroup_again: Duration::from_secs(1),
         hello: Duration::from_secs(5),
         idle: Duration::from_secs(60),
         frame: Duration::from_secs(10),
@@ -285,7 +290,7 @@ async fn client<S: Service>(stream: ClientStream, listening: Arc<Listening<S>>) 
         let evidence = evidence?;
         let peer = match (&listening.entry, &evidence) {
             (Entry::Unit(expected), Some(evidence)) => {
-                expected.verify(evidence, listening.limits.cgroup).await?;
+                expected.verify(evidence, &listening.limits).await?;
                 Peer::Unit(expected.unit().clone())
             }
             (Entry::User(user), _) => {

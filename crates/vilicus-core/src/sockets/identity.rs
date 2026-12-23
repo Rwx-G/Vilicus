@@ -15,12 +15,14 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use tokio::net::UnixStream;
 use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
+use super::Limits;
 use super::refusal::{Client, Refusal, Refused};
 use crate::pidfd::{self, ProcessEnd};
 
@@ -74,10 +76,8 @@ impl fmt::Display for PeerUnit {
 /// What [`UnitCgroups::control_group`] gives, once awaited.
 pub type ControlGroup<'a> = Pin<Box<dyn Future<Output = io::Result<String>> + Send + 'a>>;
 
-/// Where the Core learns the cgroup of a unit: systemd, and nobody else.
-///
-/// The product has no implementation yet: which way it asks systemd awaits a decision (Story 5.3), and
-/// no peer socket is opened without one.
+/// Where the Core learns the cgroup of a unit: systemd, and nobody else. The product asks through
+/// [`UnitsHelper`](super::UnitsHelper).
 pub trait UnitCgroups: Send + Sync + 'static {
     /// The `ControlGroup` property of `unit` as systemd states it now, such as
     /// `/system.slice/vilicus-gateway.service`, or an empty text while the unit is not active. Never
@@ -86,12 +86,19 @@ pub trait UnitCgroups: Send + Sync + 'static {
 }
 
 /// The unit a socket belongs to, with its cgroup once systemd said it: asked when a first client comes,
-/// since a unit has none before it is active, and kept for the life of the Core.
+/// since a unit has none before it is active, and kept for the life of the Core. A restart of the unit
+/// leaves it as it is.
+///
+/// Until there is an answer, nobody is let in. After a question without one, the next clients are refused
+/// for the same reason and without a question for a while, so that a process that connects again and
+/// again does not keep the helper, which all units share, busy.
 pub(super) struct ExpectedUnit {
     unit: PeerUnit,
     cgroups: std::sync::Arc<dyn UnitCgroups>,
     root: PathBuf,
     procs: OnceCell<PathBuf>,
+    /// The last question without an answer.
+    unanswered: Mutex<Option<(Instant, Refused)>>,
 }
 
 impl ExpectedUnit {
@@ -105,6 +112,7 @@ impl ExpectedUnit {
             cgroups,
             root,
             procs: OnceCell::new(),
+            unanswered: Mutex::new(None),
         }
     }
 
@@ -113,22 +121,45 @@ impl ExpectedUnit {
     }
 
     /// The unit's list of processes, at the path pinned by the first call that got one.
-    async fn procs(&self, bound: Duration) -> Result<&Path, Refusal> {
+    async fn procs(&self, limits: &Limits) -> Result<&Path, Refused> {
+        let unknown = Refused::from(Refusal::CgroupUnknown);
         let ask = async || {
-            let path = self.cgroups.control_group(&self.unit).await;
-            procs_file(&self.root, &path.map_err(|_| Refusal::CgroupUnknown)?)
+            if let Some(refused) = self.recently_unanswered(limits.cgroup_again) {
+                return Err(refused);
+            }
+            let answer = timeout(limits.cgroup, self.cgroups.control_group(&self.unit)).await;
+            let procs = match answer {
+                Ok(Ok(path)) => procs_file(&self.root, &path).map_err(Refused::from),
+                Ok(Err(error)) => Err(Refused::by_kernel(Refusal::CgroupUnknown, &error)),
+                Err(_) => Err(unknown),
+            };
+            if let Err(refused) = procs {
+                *self.unanswered() = Some((Instant::now(), refused));
+            }
+            procs
         };
         // The bound covers the wait for another client's question too.
-        timeout(bound, self.procs.get_or_try_init(ask))
+        timeout(limits.cgroup, self.procs.get_or_try_init(ask))
             .await
-            .map_err(|_| Refusal::CgroupUnknown)?
+            .unwrap_or(Err(unknown))
             .map(PathBuf::as_path)
+    }
+
+    fn unanswered(&self) -> std::sync::MutexGuard<'_, Option<(Instant, Refused)>> {
+        self.unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn recently_unanswered(&self, within: Duration) -> Option<Refused> {
+        let (when, refused) = (*self.unanswered())?;
+        (when.elapsed() < within).then_some(refused)
     }
 
     /// Whether `evidence` is of a process of the unit that still runs: the last two steps of the check,
     /// in their order.
-    pub(super) async fn verify(&self, evidence: &Evidence, bound: Duration) -> Result<(), Refused> {
-        let procs = self.procs(bound).await?;
+    pub(super) async fn verify(&self, evidence: &Evidence, limits: &Limits) -> Result<(), Refused> {
+        let procs = self.procs(limits).await?;
         if !is_listed(procs, evidence.client.pid)
             .map_err(|error| Refused::by_kernel(Refusal::CgroupUnreadable, &error))?
         {

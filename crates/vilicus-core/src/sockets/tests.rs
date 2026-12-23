@@ -39,6 +39,7 @@ const LIMITS: Limits = Limits {
     connections: 3,
     requests: 2,
     cgroup: Duration::from_secs(60),
+    cgroup_again: Duration::ZERO,
     hello: Duration::from_secs(60),
     idle: Duration::from_secs(60),
     frame: Duration::from_secs(60),
@@ -521,6 +522,221 @@ fn the_cgroup_of_a_unit_is_pinned_once_it_is_known() {
     core.greeted();
     core.greeted();
     assert_eq!(said.asked.load(Ordering::SeqCst), 2);
+}
+
+/// A unit that is not active yet refuses its clients, with one question for a burst of them, and is asked
+/// about again after a while. Then it is served, and a restart changes nothing.
+#[test]
+fn a_unit_without_an_answer_is_asked_about_again_and_not_at_once() {
+    const AGAIN: Duration = Duration::from_millis(700);
+    let core = Core::new(Limits {
+        cgroup_again: AGAIN,
+        ..LIMITS
+    });
+    core.list(GROUP, &[std::process::id()]);
+    let is_active = Arc::new(AtomicBool::new(false));
+    let active = Arc::clone(&is_active);
+    let said = Said::new(move || {
+        let is_active = active.load(Ordering::SeqCst);
+        Ok(if is_active { GROUP } else { "" }.to_owned())
+    });
+    core.listen(&core.unit, Arc::clone(&said) as Arc<dyn UnitCgroups>);
+    let begun = Instant::now();
+    assert!((0..5).all(|_| core.connect().is_closed()));
+    if begun.elapsed() < AGAIN {
+        assert_eq!(said.asked.load(Ordering::SeqCst), 1);
+    }
+    core.refused(&core.unit, Refusal::UnitNotActive);
+    is_active.store(true, Ordering::SeqCst);
+    std::thread::sleep(AGAIN);
+    core.greeted();
+    is_active.store(false, Ordering::SeqCst);
+    let asked = said.asked.load(Ordering::SeqCst);
+    core.greeted();
+    assert_eq!(said.asked.load(Ordering::SeqCst), asked, "pinned");
+}
+
+// The units helper (D166)
+
+/// The helper of a test: at each connection it reads one line, keeps it, and gives the connection to
+/// `answer`.
+struct Helper {
+    socket: PathBuf,
+    asked: mpsc::Receiver<String>,
+}
+
+impl Helper {
+    fn new(answer: impl Fn(&mut Socket) + Send + 'static) -> Self {
+        let socket = scratch().join("units.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bound");
+        let (sender, asked) = mpsc::channel();
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                let mut connection = connection.expect("accepted");
+                let mut line = String::new();
+                let mut reader = io::BufReader::new(connection.try_clone().expect("cloned"));
+                io::BufRead::read_line(&mut reader, &mut line).expect("UTF-8");
+                // Without a word: a client that did not like whom it reached.
+                if line.is_empty() {
+                    continue;
+                }
+                if sender.send(line).is_err() {
+                    return;
+                }
+                answer(&mut connection);
+            }
+        });
+        Self { socket, asked }
+    }
+
+    fn saying(answer: &str) -> Self {
+        let answer = answer.to_owned();
+        Self::new(move |connection| {
+            let _ = connection.write_all(answer.as_bytes());
+        })
+    }
+
+    fn client(&self) -> Arc<UnitsHelper> {
+        Arc::new(UnitsHelper::at(self.socket.clone(), own_user()))
+    }
+
+    fn was_asked(&self) -> bool {
+        self.asked.recv_timeout(NOTHING_COMES).is_ok()
+    }
+}
+
+#[test]
+fn the_helper_is_asked_one_line_and_its_answer_lets_the_unit_in() {
+    let core = Core::new(LIMITS);
+    core.list(GROUP, &[std::process::id()]);
+    let helper = Helper::saying(&format!("active {GROUP}\n"));
+    core.listen(&core.unit, helper.client());
+    core.greeted();
+    core.greeted();
+    let line = helper.asked.recv_timeout(LONG).expect("asked");
+    assert_eq!(line, format!("cgroup {}\n", core.unit));
+    assert!(!helper.was_asked(), "asked once");
+}
+
+/// Nobody is let in on an answer that is none, though this process is in every group of the test.
+#[test]
+fn a_helper_that_fails_lets_nobody_in() {
+    let long = format!("active /{}\n", "a".repeat(5000));
+    let endless = |connection: &mut Socket| while connection.write_all(b"/aaaaaaa").is_ok() {};
+    for (helper, refusal) in [
+        (Helper::saying("inactive\n"), Refusal::UnitNotActive),
+        (Helper::saying("refused\n"), Refusal::CgroupUnknown),
+        (Helper::saying("failed\n"), Refusal::CgroupUnknown),
+        (Helper::saying(""), Refusal::CgroupUnknown),
+        (
+            Helper::saying(&format!("active {GROUP}")),
+            Refusal::CgroupUnknown,
+        ),
+        (Helper::saying("active /../..\n"), Refusal::CgroupUnknown),
+        (Helper::saying("active /\n"), Refusal::CgroupUnknown),
+        (Helper::saying(&long), Refusal::CgroupUnknown),
+        (Helper::new(endless), Refusal::CgroupUnknown),
+    ] {
+        let core = Core::new(LIMITS);
+        core.list(GROUP, &[std::process::id()]);
+        core.listen(&core.unit, helper.client());
+        assert!(core.connect().is_closed());
+        core.refused(&core.unit, refusal);
+        assert!(helper.was_asked());
+    }
+}
+
+/// A helper that says nothing, or never says enough, costs its unit the bound and no other unit
+/// anything, on the one worker of this Core.
+#[test]
+fn a_slow_helper_delays_its_own_unit_alone() {
+    let core = Core::on(
+        runtime_of(1),
+        Limits {
+            cgroup: Duration::from_secs(1),
+            ..LIMITS
+        },
+    );
+    core.list(GROUP, &[std::process::id()]);
+    core.listen(&core.unit, Said::new(|| Ok(GROUP.to_owned())));
+    let silent = Helper::new(|_| std::thread::sleep(LINGER));
+    let dripping = Helper::new(|connection| {
+        while connection.write_all(b"a").is_ok() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    for (name, helper) in [("@silent", &silent), ("@drip", &dripping)] {
+        let unit = core.unit.replace("@t", name);
+        core.listen(&unit, helper.client());
+        let mut client = Client::connect(&core.path(&unit));
+        assert!(client.is_kept_waiting());
+        core.greeted();
+        assert!(client.is_kept_waiting(), "it still waits");
+        assert!(client.is_closed());
+        core.refused(&unit, Refusal::CgroupUnknown);
+    }
+}
+
+/// The host has no helper, or systemd listens no more, when the Core asks; later it does.
+#[test]
+fn a_helper_that_comes_back_is_asked_again() {
+    let core = Core::new(LIMITS);
+    core.list(GROUP, &[std::process::id()]);
+    let helper = Helper::saying(&format!("active {GROUP}\n"));
+    let (away, stale) = (helper.socket.with_extension("away"), helper.socket.clone());
+    fs::rename(&helper.socket, &away).expect("moved");
+    core.listen(&core.unit, helper.client());
+    assert!(core.connect().is_closed(), "no socket");
+    drop(std::os::unix::net::UnixListener::bind(&stale).expect("bound"));
+    assert!(core.connect().is_closed(), "nobody listens");
+    core.refused(&core.unit, Refusal::CgroupUnknown);
+    assert!(!helper.was_asked());
+    fs::rename(&away, &stale).expect("moved back");
+    core.greeted();
+}
+
+/// What another user could have put there is not asked: each of these would let this process in.
+#[test]
+fn a_helper_that_is_not_roots_is_not_asked() {
+    let refuses = |helper: &Helper, client: UnitsHelper| {
+        let core = Core::new(LIMITS);
+        core.list(GROUP, &[std::process::id()]);
+        core.listen(&core.unit, Arc::new(client));
+        assert!(core.connect().is_closed());
+        core.refused(&core.unit, Refusal::CgroupUnknown);
+        assert!(!helper.was_asked());
+    };
+    let answer = format!("active {GROUP}\n");
+    let helper = Helper::saying(&answer);
+    let own = own_user();
+    let directory = helper.socket.parent().expect("a parent").to_owned();
+    // The directory of another user.
+    refuses(&helper, UnitsHelper::at(helper.socket.clone(), own + 1));
+    // One others may write in.
+    for mode in [0o775, 0o757, 0o1777] {
+        fs::set_permissions(&directory, Permissions::from_mode(mode)).expect("set");
+        refuses(&helper, UnitsHelper::at(helper.socket.clone(), own));
+    }
+    fs::set_permissions(&directory, Permissions::from_mode(0o755)).expect("set");
+    // A link in the place of the socket, then of the directory.
+    let link = directory.join("link.sock");
+    symlink(&helper.socket, &link).expect("linked");
+    refuses(&helper, UnitsHelper::at(link, own));
+    let linked = scratch().join("units");
+    symlink(&directory, &linked).expect("linked");
+    refuses(&helper, UnitsHelper::at(linked.join("units.sock"), own));
+    // A listener of another user in a directory that is right: only root can set it up.
+    if own == 0 {
+        std::os::unix::fs::chown(&directory, Some(1), None).expect("given");
+        refuses(&helper, UnitsHelper::at(helper.socket.clone(), 1));
+        // And a listener of root in the directory of another user.
+        refuses(&helper, UnitsHelper::at(helper.socket.clone(), 0));
+        std::os::unix::fs::chown(&directory, Some(0), None).expect("taken back");
+    }
+    let core = Core::new(LIMITS);
+    core.list(GROUP, &[std::process::id()]);
+    core.listen(&core.unit, helper.client());
+    core.greeted();
 }
 
 /// The list is read at each connection: a process that left the unit is not in it.

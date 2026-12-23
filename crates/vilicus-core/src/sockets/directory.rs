@@ -41,7 +41,7 @@ const ADMIN_SOCKET: u32 = 0o600;
 
 /// The mode bits, of all that a mode holds.
 const MODE_BITS: u32 = 0o7777;
-const WRITABLE_BY_OTHERS: u32 = 0o022;
+pub(super) const WRITABLE_BY_OTHERS: u32 = 0o022;
 
 /// Why a socket was not made.
 #[derive(Debug)]

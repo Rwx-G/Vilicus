@@ -62,6 +62,7 @@ know it.
   backup.
 - *`/var/lib/systemd/credential.secret` is lost, on a host without a TPM:* the same.
 
+This version makes no backup of its own, and a copy of a key that is sealed to a TPM opens on no other host.
 Without the key and without a backup, nobody can open `core.db`. What the members wrote does not depend on this key:
 their own secrets open it.
 

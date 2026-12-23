@@ -90,7 +90,7 @@ So that host administration never leaks a secret through arguments, environment 
 
 **A secret on the socket (AC3).** It is a frame of its own, right after its request: a CBOR byte string whose head is read first, so its bytes go from the socket into the locked buffer they stay in. The Core takes the frame off the stream whatever becomes of the request. A request says with `carries_secret` whether one follows, and the client refuses to send one without the other. A signal after the line was read, such as Ctrl-C while the CLI waits for the Core, ends the process without a wipe: the kernel then takes back the pages, which were locked and in no dump.
 
-**Who listens (AC7).** The client opens each name of the path without following a link, connects to what it holds open, and gives the connection to `Evidence` and `ExpectedUnit`, the check the Core makes of its peers (D125). Systemd says where the Core's unit is: the CLI, root, asks `systemctl` itself with an empty environment, since the units helper serves the Core's user alone. Nothing is sent before.
+**Who listens (AC7).** The client opens each name of the path without following a link, connects to what it holds open, and gives the connection to `Evidence` and `ExpectedUnit` of `vilicus-peer`, the one check the Core and the egress proxy make of their callers (D125, D168). Systemd says where the Core's unit is: the CLI, root, asks `systemctl` itself with an empty environment, since the units helper serves the Core's user alone. Nothing is sent before.
 
 **Waiting (AC8).** The client connects for each question and keeps no connection while the operator reads. It waits 15 s for a place and a greeting and 45 s for an answer.
 
@@ -125,7 +125,7 @@ To be recorded as **D169**, which the owner approved on 2026-12-23, in `doc/deci
 >
 > **2. A secret on the socket.** Decision: it is a frame of its own after its request, from one locked buffer in the CLI to one in the Core. Consequences: a request type says that it carries one; no log, error or queue of messages can hold it. The kernel's own buffers, of the terminal and of the socket, are outside this claim, and a process that ends before it used the secret leaves its pages to the kernel unwiped.
 >
-> **3. Who listens.** Decision: before the first byte the CLI makes the check of D125 on the Core's unit, follows no link, and asks `systemctl` itself. Consequences: the CLI is a second place that starts a program, with fixed arguments and an empty environment; a Core started by hand outside its unit cannot be administered.
+> **3. Who listens.** Decision: before the first byte the CLI makes the check of D125 on the Core's unit, that of `vilicus-peer` (D168), follows no link, and asks `systemctl` itself. Consequences: the CLI is a second place that starts a program, with fixed arguments and an empty environment; a Core started by hand outside its unit cannot be administered.
 >
 > **4. What is shown.** Decision: the CLI prints its own texts and values of closed types, never a text of the Core. Consequences: a new error of the Core has no words in an older CLI; a Core that lies about a suspension is believed. A command that must show a name brings the rule for printing it with it.
 >
@@ -135,27 +135,220 @@ To be recorded as **D169**, which the owner approved on 2026-12-23, in `doc/deci
 
 ## Edits for the documents this story may not touch
 
-**`doc/decisions.md`:** the row `| D169 | The host's CLI: its prompt, its check of the Core and the frame of a secret | Accepted |`, the text above, and "D169" added to what amends D125, D140, D154, D165 and D166.
+Each old text occurs once in its document at 7c776c70, which has Story 5.5. The name `vilicus instance create` is a proposal: AC10 of Story 5.7 leaves it open.
 
-**`doc/architecture-spine.md`:**
+**`doc/decisions.md`**
 
-- AD-55, the row of `core/admin/admin.sock`, at the end of "Identity check": "; the CLI checks that the Core's unit listens before it sends a byte (D169)".
-- Consistency Conventions, CLI, at the end: "A command that has a question asks it on the controlling terminal only; nothing the Core sends is printed but values of closed types (D169)."
-- The same row, in the list of V0.1 commands, before `vilicus instance listen`: "`vilicus instance create` (the instance key and `core.db`, without the Core; Story 5.7),". The name is a proposal: AC10 of Story 5.7 leaves it open.
+Old:
 
-**`doc/prd.md`, FR-3:** the item of `vilicus instance listen` begins with "`vilicus instance create` (FR-1), the one command that works without the Core,".
+```text
+| Peer identity by cgroup membership and pidfd; default template profile | Accepted, amended by D166, D167 and D168 |
+```
 
-**`doc/architecture.md`, section 20:**
+New:
 
-- `| R64 | What an operator types at the host CLI passes through the terminal emulator, SSH, a recorder of the session and the kernel's buffers. The CLI shows no secret and wipes its own copy, and can do nothing about these | Accepted (D169) |`
-- `| R65 | The CLI proves that the Core's unit listens, not that the Core is sound: a compromised Core gets each passphrase typed at the host CLI, as it does those of the web client, and can show a false state for the operator to confirm | Accepted (D169); the class of R1 |`
+```text
+| Peer identity by cgroup membership and pidfd; default template profile | Accepted, amended by D166, D167, D168 and D169 |
+```
 
-**`doc/threat-model.md`:**
+Old:
 
-- `| T76 | Another process stands in for the Core at the administration socket, by its own socket, a link or a reused pid, to harvest a passphrase or to show a false result to root | A8, A11 | The CLI checks the process at the other end against the cgroup of the Core's unit before the first byte, and follows no link (D125, D169) | Low; what remains is R65 |`
-- `| T77 | A compromised Core attacks root's terminal through what the CLI prints | A8, A11 | The CLI prints its own texts and values of closed types, no text and no control character of the Core (D169) | Low; a false or very long list of delays, of at most one frame, can still be shown |`
+```text
+| Accepted, amended by D143, D149, D154, D155, D166 and D168 |
+```
 
-**`doc/README.md`:** nothing. **`doc/stories/sprint-status.yaml`:** `5-6-admin-socket-and-cli-framework: review`.
+New:
+
+```text
+| Accepted, amended by D143, D149, D154, D155, D166, D168 and D169 |
+```
+
+Old:
+
+```text
+| Accepted, amended by D156, D164 and D165 |
+```
+
+New:
+
+```text
+| Accepted, amended by D156, D164, D165 and D169 |
+```
+
+Old:
+
+```text
+durable deadlines and the alert queue | Accepted, amended by D166 and D167 |
+```
+
+New:
+
+```text
+durable deadlines and the alert queue | Accepted, amended by D166, D167 and D169 |
+```
+
+Old:
+
+```text
+the units helper and the alerts of the sockets | Accepted, amended by D167 and D168 |
+```
+
+New:
+
+```text
+the units helper and the alerts of the sockets | Accepted, amended by D167, D168 and D169 |
+```
+
+Old:
+
+```text
+| D168 | The egress proxy, its DNS client and the check of the address filter | Accepted |
+```
+
+New:
+
+```text
+| D168 | The egress proxy, its DNS client and the check of the address filter | Accepted |
+| D169 | The host's CLI: its prompt, its check of the Core and the frame of a secret | Accepted |
+```
+
+Old:
+
+```text
+nor household addresses that are not known, which the proxy's log shows.
+```
+
+New:
+
+```text
+nor household addresses that are not known, which the proxy's log shows.
+
+(the text of D169 above, without its quote marks)
+```
+
+**`doc/architecture-spine.md`**
+
+Old:
+
+```text
+| `core/admin/admin.sock` | Core | Root CLI | CBOR | uid 0 by `SO_PEERCRED` |
+```
+
+New:
+
+```text
+| `core/admin/admin.sock` | Core | Root CLI | CBOR | uid 0 by `SO_PEERCRED`; the CLI checks that the Core's unit listens before it sends a byte (D169) |
+```
+
+Old:
+
+```text
+`vilicus admin recover`, `vilicus instance listen`, `vilicus killswitch` (no passphrase)
+```
+
+New:
+
+```text
+`vilicus admin recover`, `vilicus instance create` (the instance key and `core.db`, without the Core; Story 5.7), `vilicus instance listen`, `vilicus killswitch` (no passphrase)
+```
+
+Old:
+
+```text
+Host-only actions are those of AD-8 (D101). The admin socket only accepts root. |
+```
+
+New:
+
+```text
+Host-only actions are those of AD-8 (D101). The admin socket only accepts root. A command that has a question asks it on the controlling terminal only; nothing the Core sends is printed but values of closed types (D169). |
+```
+
+**`doc/prd.md`**
+
+Old:
+
+```text
+- `vilicus instance listen` (FR-6) and `vilicus instance rename` (FR-66);
+```
+
+New:
+
+```text
+- `vilicus instance create` (FR-1), which works without the Core, `vilicus instance listen` (FR-6) and `vilicus instance rename` (FR-66);
+```
+
+Old:
+
+```text
+- `status`, `bootstrap token`, `instance listen`, `killswitch`,
+```
+
+New:
+
+```text
+- `status`, `bootstrap token`, `instance create`, `instance listen`, `killswitch`,
+```
+
+**`doc/architecture.md`**
+
+Old:
+
+```text
+the caller's TLS check refuses the wrong host, where the caller uses TLS |
+```
+
+New:
+
+```text
+the caller's TLS check refuses the wrong host, where the caller uses TLS |
+| R64 | What an operator types at the host CLI passes through the terminal emulator, SSH, a recorder of the session and the kernel's buffers. The CLI shows no secret and wipes its own copy, and can do nothing about these | Accepted (D169) |
+| R65 | The CLI proves that the Core's unit listens, not that the Core is sound: a compromised Core gets each passphrase typed at the host CLI, as it does those of the web client, and can show a false state for the operator to confirm | Accepted (D169); the class of R1 |
+```
+
+**`doc/threat-model.md`**
+
+Old:
+
+```text
+an operator who stops that instance and restarts the proxy ends it sooner |
+```
+
+New:
+
+```text
+an operator who stops that instance and restarts the proxy ends it sooner |
+| T76 | Another process stands in for the Core at the administration socket, by its own socket, a link or a reused pid, to harvest a passphrase or to show a false result to root | A8, A11 | The CLI checks the process at the other end against the cgroup of the Core's unit before the first byte, and follows no link (D125, D169) | Low; what remains is R65 |
+| T77 | A compromised Core attacks root's terminal through what the CLI prints | A8, A11 | The CLI prints its own texts and values of closed types, no text and no control character of the Core (D169) | Low; a false or very long list of delays, of at most one frame, can still be shown |
+```
+
+**`doc/README.md`**
+
+Old:
+
+```text
+| Decisions D1 to D168 |
+```
+
+New:
+
+```text
+| Decisions D1 to D169 |
+```
+
+**`doc/stories/sprint-status.yaml`**
+
+Old:
+
+```text
+5-6-admin-socket-and-cli-framework: ready-for-dev
+```
+
+New:
+
+```text
+5-6-admin-socket-and-cli-framework: review
+```
 
 ## Review
 
@@ -191,7 +384,7 @@ A second round on the same day, on e28b4fb2, found M1 to M4 and L1 to L6 closed 
 
 ## Result
 
-All commands ran on 2026-12-23 on an LF export of commit 4ff60414, whose last change of code is 2edf81d7, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, and in the Debian 13 VM.
+All commands ran on 2026-12-23 on an LF export of commit 7c776c70, the merge of Story 5.5, so on both stories together, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, and in the Debian 13 VM.
 
 | Criterion | Status | Evidence |
 |---|---|---|
@@ -204,8 +397,8 @@ All commands ran on 2026-12-23 on an LF export of commit 4ff60414, whose last ch
 | AC7 | **Pass** | `sockets/client/tests.rs`: another process, a link at any name of the path, a listener that exits during the check, and a systemd that does not answer, each refused with no byte received. The gate has an impostor of the Core's user, with the Core running and not, and a link. |
 | AC8 | **Pass** | `an_operator_slower_than_the_core_waits_for_a_client_goes_on`; two tests of a socket without a place; the gate's operator waits 65 s. |
 
-**Gates**, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build` and `cargo test --workspace` (1269 passed, 7 ignored, and the 22 terminal tests, which have no harness to count them), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `ci/key_memory.py` (147 `PASS`, one `SKIP`, the `coredumpctl` check), `oracles/argon2id/run.sh` and `oracles/hpke/run.sh`. In the VM: `release_gates.py run`, its 16 gates. `cargo deny` and `cargo audit` with `check_audit_report.py` passed on e0dec026; no manifest and no lockfile changed since.
+**Gates**, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build` and `cargo test --workspace` (1401 passed, 7 ignored, and the 24 terminal tests, which have no harness to count them), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `ci/key_memory.py` (147 `PASS`, one `SKIP`, the `coredumpctl` check), `oracles/argon2id/run.sh`, `oracles/hpke/run.sh`, `cargo deny`, and `cargo audit` with `check_audit_report.py`. In the VM: `release_gates.py run`, its 18 gates, and `vm_harness.py smoke`, on a build in a directory of its own. A first run had shared its build directory with `cargo test --workspace`, which turns the `testing` feature on, and `package-egress-proxy` failed there: the proxy took the rules of a test network, as a test build does.
 
-**Mutations.** 40, each refused by a test, but for the bound on locked pages, which then does not build: nobody verified, or only after a first frame; a link followed; no bound on the wait for a place or for a secret; a secret sent without its request or left on the stream; the answer to another request taken; any suspension acknowledged, or another than the one shown; delays that are over shown, or deadlines that are no security delay; more arguments, or any answer, accepted; the operator not asked; `systemctl` with an inherited environment, without a bound, or believed when it failed; and in the prompt, the echo left on or not given back, a pipe accepted, signals not held or not noticed, a process of the background, what is typed too early or follows the line kept; then one or more for each finding of the review. Three had survived at first, and each led to a new case.
+**Mutations.** 45, made before the merge, each refused by a test, but for the bound on locked pages, which then does not build: nobody verified, or only after a first frame; a link followed; no bound on the wait for a place or for a secret; a secret sent without its request or left on the stream; the answer to another request taken; any suspension acknowledged, or another than the one shown; delays that are over shown, or deadlines that are no security delay; more arguments, or any answer, accepted; the operator not asked; `systemctl` with an inherited environment, without a bound, or believed when it failed; and in the prompt, the echo left on or not given back, a pipe accepted, signals not held or not noticed, a process of the background, what is typed too early or follows the line kept; then one or more for each finding of both reviews. Three had survived at first, and each led to a new case.
 
-**Not run:** `cargo vet`, which this host does not have (`crates/vilicus/Cargo.toml` and `crates/vilicus-crypto/Cargo.toml` only gained a `[[test]]` entry; no lockfile changed), and the jobs on GitHub's runners (nothing was pushed). SSH, `tmux` and other terminals than a pseudo-terminal were not tried.
+**Not run:** `cargo vet`, which this host does not have (`crates/vilicus/Cargo.toml` and `crates/vilicus-crypto/Cargo.toml` only gained a `[[test]]` entry; the lockfile changed by Story 5.5 alone), and the jobs on GitHub's runners (nothing was pushed). SSH, `tmux` and other terminals than a pseudo-terminal were not tried.

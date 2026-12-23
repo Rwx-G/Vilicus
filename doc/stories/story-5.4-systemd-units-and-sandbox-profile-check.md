@@ -98,10 +98,11 @@ So that a compromised process is confined by systemd and no unit drifts from the
 
 ## Implementation Notes
 
-**The files.** `packaging/systemd/` holds the units, `packaging/sysusers.d/vilicus.conf` the static users and `packaging/chrony/vilicus.conf` the limits of the clock. `packaging/README.md` says where each goes, what the installation must make and why chrony is required.
+**The files.** `packaging/systemd/` holds the units, `packaging/sysusers.d/vilicus.conf` the static users and `packaging/chrony/vilicus.conf` the limits of the clock, `packaging/lib/clock-check` the check that they are in force. `packaging/README.md` says where each goes, what the installation must make and why chrony is required.
 
 | Unit | What it runs today |
 |---|---|
+| `vilicus.target` | The Core, the Gateway and its socket, the audit writer, the egress proxy and the helper's socket, stopped and restarted in one job |
 | `vilicus-core.service` | The Core |
 | `vilicus-units.socket`, `vilicus-units@.service` | The units helper |
 | `vilicus-clock-wait.service` | `chronyc waitsync`, for 60 s at most |
@@ -113,9 +114,9 @@ So that a compromised process is confined by systemd and no unit drifts from the
 
 Each of the last five says it in its `Description=`. `crates/vilicus/tests/units.rs` asks the executable which roles are built, and fails when a description says otherwise.
 
-**The check (AC4).** `ci/unit_profiles.toml` is the one source: every line of every unit file, with the shared profiles and, where a unit replaces a line of its profile, the reason. `ci/check_units.py` compares files and declarations key by key, in order. It refuses an undeclared or missing file, a drop-in or a polkit rule anywhere under `packaging/`, and a line it and systemd could read differently. A declaration can drift too, so rules in the script bind it: the list of `doc/architecture.md` section 4 is read from that document, and the rest are the criteria above. The spike's block is compared with the templates by a test. `--security` bounds the exposure and `--loaded` compares each declared line with what systemd loaded. The `workspace-policy` job runs the first two.
+**The check (AC4).** `ci/unit_profiles.toml` is the one source: every line of every unit file, with the shared profiles and, where a unit replaces a line of its profile, the reason. `ci/check_units.py` compares files and declarations key by key, in order. It refuses an undeclared or missing file, a drop-in or a polkit rule anywhere under `packaging/`, and a line it and systemd could read differently. A declaration can be weakened with its unit, so rules bind it. Each service holds every line of the profile the spike of E10 measured, read from the spike's unit, but for the departures the script names; no key is repeated, `SystemCallFilter=` apart, or emptied; and any other key or value needs a rule that allows it. What the rules cannot judge, the script lists: the timings, the restart settings, two keys that only take away, the numbers of `MemoryMax=` and `TasksMax=`, and which program of the package's directories a unit runs. `--security` bounds the exposure and `--loaded` compares each declared line with what systemd loaded. The `workspace-policy` job runs the first two.
 
-**The helper (AC3).** `start` and `stop` take an `Instance`, a type only the two templates can make; the Gateway, which `cgroup` accepts, is not one. The helper runs `systemctl <verb> --no-block --no-ask-password --quiet -- <unit>` and answers `queued` or `failed`: a stop may last longer than any wait of the helper, and `cgroup` tells the result. The Core has no caller for these verbs before Story 10.1.
+**The helper (AC3).** `start` and `stop` take an `Instance`, a type only the two templates can make; the Gateway, which `cgroup` accepts, is not one. The helper runs `systemctl <verb> --job-mode=<mode> --no-block --no-ask-password --quiet -- <unit>` and answers `queued` or `failed`: a stop may last longer than any wait of the helper, and `cgroup` tells the result. `failed` means that the outcome is not known. A start has the mode `fail`, so it cancels no job, and the templates have `Requisite=` on the Core, so it starts none (finding 4). The Core has no caller for these verbs before Story 10.1.
 
 **The Core.** Under its unit, which it knows by the last part of its cgroup, a missing runtime directory ends the start. It says once in the log that the units helper is away, and that it is back. `process::MEMORY_BASELINE` and `LOCKED_BASELINE` join the Argon2id budget, and `process/unit_file.rs` computes `MemoryMax=`, `LimitMEMLOCK=`, `WatchdogSec=` and the bound on the stop from the constants and compares them with the shipped file.
 
@@ -125,12 +126,13 @@ Each of the last five says it in its `Description=`. `crates/vilicus/tests/units
 
 1. **`maxslewrate` alone does not bound the clock (AC9).** chrony corrects an offset, which `maxslewrate` bounds, and the drift of the clock, which it does not: `maxdrift` does, and its default leaves the 100 000 millionths of the kernel. With a time server 5 % fast and `maxslewrate 500` alone, the guest's clock ran 50 526 millionths fast. With `maxdrift 500` beside it: 1 000. So 24 h end 86 s early at most, not 43 s.
 2. **One user for all plugins.** With `DynamicUser=yes` and no `User=`, systemd names the user after the template, so every instance has the same uid, and no user boundary separates two plugins. Each now has `User=vp-%i` or `va-%i`. A user name has 31 characters at most, so an instance name has 28, which the helper enforces.
-3. **`After=` orders one job (AC8).** `systemctl stop vilicus-audit vilicus-core` makes two, in that order, and the audit writer was gone while the Core still ended. The host's shutdown, and the Core named first, are in order. `StopPropagatedFrom=` was tried: on systemd 257 it also stops the Core at a restart of the audit writer, and leaves it down.
+3. **`After=` orders one job (AC8).** `systemctl stop vilicus-audit vilicus-core` makes two, in that order, and the audit writer was gone while the Core still ended. The host's shutdown, and the Core named first, are in order. `StopPropagatedFrom=` was tried: on systemd 257 it also stops the Core at a restart of the audit writer, and leaves it down. `vilicus.target`, of which both are a part, stops them in one job, and a restart of the audit writer alone leaves the Core. Its members are ordered after it: without that, systemd orders the target after them, and `systemctl stop vilicus.target` returned while the Core still ended.
+4. **A start could bring the Core back.** With `Requires=` on the Core and systemd's default job mode, a start asked for while the Core stopped cancelled that stop, and one served after it started the Core again: a compromised Core could undo the operator's stop. Each needs its own fix: with `Requisite=` alone a start was still taken while the Core stopped, and with the job mode alone one served after the end still brought the Core back.
 
 ## Deviations
 
 - *`maxdrift 500`* is added to the setting AC9 names (finding 1).
-- *AC8 holds for the host's stop and for `systemctl stop vilicus-core vilicus-audit`.* Named the other way round, the order is not kept (finding 3); `packaging/README.md` says so.
+- *AC8 holds for the target, for the host's stop and for `systemctl stop vilicus-core vilicus-audit`.* With the audit writer named first it does not (finding 3); `packaging/README.md` says so, and Story 6.1 has the audit writer wait for the Core.
 - *`LoadCredential=` in the templates* is there because AC5 asks for it. AD-25 sends these secrets over the socket. Nothing makes such a credential, and the unit starts without it.
 - *`LimitMEMLOCK=`* covers the Argon2id budget beside the key pool that AC7 names, since those buffers are locked (D156).
 - *The Gateway's socket* listens on `127.0.0.1:443` and must not be enabled before Story 7.1, which sets the addresses.
@@ -141,11 +143,13 @@ Each of the last five says it in its `Description=`. `crates/vilicus/tests/units
 
 ## Open points
 
-- **5.7:** install the files, make the two directories, enable the units but the Gateway's socket, depend on chrony, stop the Core before the audit writer, and take over what `ci/vm/gates/common.sh` installs.
-- **10.1:** `<role>-<member>-<provider>` (AD-24) must fit 28 characters, so the member cannot be a full id. The path of a plugin's executable, `/usr/lib/vilicus/plugins/`, is provisional. The Core's caller for `start` and `stop` is to write.
+- **5.7:** install the files, make the two directories, enable the units but the Gateway's socket, act on `vilicus.target` only, depend on chrony and run the clock check, and take over what `ci/vm/gates/common.sh` installs.
+- **10.1:** `<role>-<member>-<provider>` (AD-24) must fit 28 characters, so the member cannot be a full id. The path of a plugin's executable, `/usr/lib/vilicus/plugins/`, is provisional. The Core's caller for `start` and `stop` is to write. The peer directory needs a source the Core cannot replace (R57).
 - **5.5, 7.1 and Epic 6:** the runtime directories, credentials and address rules of the egress proxy, the Gateway and the audit writer. Each removes "not built" from its unit's description, which a test asks for.
-- A compromised Core can start any number of instances, each bounded by its own unit, of the executables the package installed. A shared slice would bound the total.
+- A compromised Core can start any number of instances, each bounded by its own unit, of the executables the package installed. A slice that bounds the total is a criterion of Story 10.1.
 - `MEMORY_BASELINE`, 512 MiB, is an `[ASSUMPTION]`: nothing measured the Core with every file open.
+- Nothing repeats the clock check after an installation: a limit undone later is not noticed.
+- Epic 6 settles which key seals an entry spooled after the Core wiped its keys (Story 6.1).
 
 ## Decision
 
@@ -153,51 +157,89 @@ Drafted for `doc/decisions.md`:
 
 > ## D167. The shipped units, their profile and the clock of the host
 >
-> Amends AD-24, D125, D165 and D166.
+> Amends AD-24, D125, D156, D165 and D166. The owner decided on 2026-12-23 that chrony is required (point 4) and that the Core waits 60 seconds for the clock (point 5).
 >
-> **1. One declared profile.** Context: the profile was a list in the architecture document and a block of a spike. Decision: `ci/unit_profiles.toml` declares every line of every shipped unit, and CI fails on any difference, on a drop-in, on a polkit rule and on an exposure above 2.0; rules in the check bind the declarations themselves. Consequences: a change to a unit is made twice, on purpose.
+> **1. One declared profile.** Context: the profile was a list in the architecture document and a block of a spike. Decision: `ci/unit_profiles.toml` declares every line of every shipped unit, and CI fails on any difference, on a drop-in, on a polkit rule and on an exposure above 2.0. Rules in the check bind the declarations: each service holds the profile measured for D125, but for the departures the check names, and a key or value without a rule is refused. Consequences: a change to a unit is made twice, on purpose; timings, restart settings, the numbers of the memory and task limits and the program a unit runs are left to the review of a change.
 >
-> **2. A user for each instance.** Context: `DynamicUser=yes` alone gives all instances of a template one user. Decision: `User=va-%i` and `User=vp-%i`. Consequences: an instance name has 28 characters at most, `<role>-<member>-<provider>` included.
+> **2. A user for each instance.** Context: `DynamicUser=yes` alone gives all instances of a template one user. Decision: `User=va-%i` and `User=vp-%i`. Consequences: an instance name has 28 characters at most, `<role>-<member>-<provider>` included; a host user of such a name would be used.
 >
-> **3. Start and stop.** Decision: the units helper takes `start` and `stop` for instances of the two templates only, queues the job without waiting and answers `queued`. Consequences: the Core learns the outcome by asking for the cgroup; a compromised Core can start and stop those instances, and nothing else.
+> **3. Start and stop.** Decision: the units helper takes `start` and `stop` for instances of the two templates only, and answers `queued` without waiting. A start cancels no job (`--job-mode=fail`), and the templates check for a running Core without starting one (`Requisite=`). Consequences: a start neither cancels a stop of the Core nor brings it back; `failed` means that the outcome is not known, and the Core learns it by asking for the cgroup. A compromised Core can start and stop those instances, and chooses what they find at `/run/vilicus/peer`: with a link in the place of the peer directory, systemd mounts another directory of the host there, which a compromised instance then reaches (R57). Story 10.1 closes this before any instance exists.
 >
-> **4. The clock.** Context: D165 leaves the rate of the clock to the installation, and `maxslewrate` alone does not bound it. Decision: chrony is required, with `maxslewrate 500` and `maxdrift 500`. The Core waits for the first synchronisation of a boot, 60 seconds at most (`[ASSUMPTION]`). Consequences: a delay ends 0.1 % early at most; a host without network starts the Core a minute later at each boot; `systemd-timesyncd` is not supported.
+> **4. The rate of the clock.** Context: D165 leaves it to the installation, and `maxslewrate` alone does not bound it. Decision: chrony is a requirement of the host and a dependency of the package, in the place of `systemd-timesyncd`, with `maxslewrate 500` and `maxdrift 500`. The package ships a check that both are in force and runs it when it is installed or upgraded. Consequences: a delay ends 0.1 % early at most; a limit an administrator undoes later is not noticed; chrony corrects 1.8 seconds in an hour, so the operator sets a clock found far off with `chronyc makestep`, which shortens no delay.
 >
-> **5. The order of a stop.** Decision: `After=` alone orders the Core and the audit writer. Consequences: it holds when the host stops, and when an operator names the Core first; no setting of systemd 257 covers the other order without stopping the Core at each restart of the audit writer.
+> **5. The wait for the clock.** Decision: the Core waits for the first synchronisation of a boot, 60 seconds at most, once for each boot. Consequences: a host without network starts the Core a minute later, and its own timers that follow `time-sync.target` too.
 >
-> **6. The runtime directory.** Decision: under `vilicus-core.service` a missing runtime directory ends the start; elsewhere the Core goes on and serves nobody.
+> **6. One target, and the order of a stop.** Context: `After=` orders the Core and the audit writer within one job only. Decision: `vilicus.target` holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the units helper's socket (`PartOf=`, `WantedBy=` and `After=`); the operator and the package act on it alone. The AI processes and plugins are not in it, since the Core has them started and they stop with it; the wait for the clock is not, since it has nothing to stop. Consequences: a stop or restart of the target, and the host's stop, end the Core before the audit writer, and the command returns once every member ended, while a start returns before they are ready; the audit writer fails or restarts alone without locking a member; an operator who stops the audit writer by name breaks the order, which Story 6.1 bounds.
+>
+> **7. A member that fails.** Decision: systemd starts it again without a limit on the number, from 1 to 30 seconds apart. Consequences: a fault that ends, a full disk for one, leaves nothing down; a lasting one shows as `activating (auto-restart)` and in the journal, not as `failed`.
+>
+> **8. Locked memory.** Context: D156 set `LimitMEMLOCK=1032M`, the Argon2id budget and 8 MiB. Decision: 1040M, the same budget and 16 MiB for the key pool, computed from the Core's constants by a test. Consequences: the pool can grow to four times its size before the limit changes.
+>
+> **9. The credential of an instance.** Decision: the templates name one, `secret`, with `LoadCredential=`. Consequences: nothing makes it, and an instance starts without it; AD-25 still sends the secrets over the socket, and Story 10.1 keeps one of the two.
+>
+> **10. The runtime directory.** Decision: under `vilicus-core.service` a missing runtime directory ends the start; elsewhere the Core goes on and serves nobody.
 
 Edits for the reserved documents:
-- `doc/decisions.md`: the text above, the row `| D167 | The shipped units, their profile and the clock of the host | Accepted |`, and "amended by D167" in the rows of D125, D165 and D166. In D165, Consequences, "story 5.4 requires the setting of chrony" becomes "D167 requires two settings of chrony".
+- `doc/decisions.md`: the text above, the row `| D167 | The shipped units, their profile and the clock of the host | Accepted |`, and "amended by D167" in the rows of D125, D156, D165 and D166. In D156, "(`LimitMEMLOCK=1032M`)" becomes "(`LimitMEMLOCK=1032M`, 1040M since D167)". In D165, Consequences, "story 5.4 requires the setting of chrony" becomes "D167 requires two settings of chrony".
 - `doc/architecture-spine.md`, AD-24, after "with `DynamicUser=yes`": ", each instance under a user of its own named after it, so an instance name has 28 characters at most (D167),".
 - `doc/stories/sprint-status.yaml`: `5-4-systemd-units-and-sandbox-profile-check: review`.
 - `doc/README.md`: nothing.
 
 ## Questions for the owner
 
-1. chrony becomes a requirement of the host, so a dependency of the package (5.7), and `systemd-timesyncd` is not supported. Agreed?
-2. The wait for the clock: 60 seconds, once for each boot. Agreed?
-3. The order of a stop when the operator names the audit writer first: documented only, or should the package ship a target that stops both in one job?
+1. chrony becomes a requirement of the host and a dependency of the package, and replaces `systemd-timesyncd`. **Answered on 2026-12-23: yes.**
+2. The Core waits for the clock 60 seconds at most, once for each boot. **Answered on 2026-12-23: yes.**
+3. The order of a stop when the operator names the audit writer first. **Settled by the review:** the package ships `vilicus.target`.
+
+D167 as a whole is not approved yet.
+
+## Review
+
+An independent review on 2026-12-23 found nothing High, 4 Medium, 8 Low and 7 Info. Each finding was checked first, and all hold.
+
+| # | Finding | Fate |
+|---|---|---|
+| M1 | A start cancels a stop of the Core, or brings it back | **Fixed** (finding 4). Gate `testbed-start-never-brings-the-core-back`. A stop of an instance touches no other unit; `testbed-units-helper` checks it. |
+| M2 | The Core chooses what is mounted in an instance | **Stated** in D167 point 3 and R57. No small change closes it, since the Core must place its socket in that directory: Story 10.1, AC6. |
+| M3 | A declaration weakened with its unit passes | **Fixed.** The rules allow instead of refusing; the text says what they leave to a review. |
+| M4, L8 | The order of a stop; the spool after the wipe; `LoadCredential=` | **Fixed** by `vilicus.target`. Stories 5.7 AC7, 6.1 AC6 and AC7; D167 points 6 and 9. |
+| L1 | 1040M contradicts D156 | **Fixed** in D167 point 8. |
+| L2 | Controls that prove nothing | **Fixed.** They run as the unit's own user, or for a template as another user without rights, outside the sandbox. Probes that modes refuse anyway are gone. |
+| L3 | Limits not in force | **Fixed** as far as a check at installation goes: `clock-check`, Story 5.7 AC8. |
+| L4 | The slow correction | **Documented** in `packaging/README.md`. |
+| L5 | `failed` for a job that was taken | **Documented** in the helper; Story 10.1 AC7. |
+| L6 | Five failures leave the Core down | **Fixed:** no limit, 30 s apart at most. |
+| L7 | Wrong script name | **Fixed.** |
+| I1 | No bound on all instances together | Story 10.1 AC8: no instance exists yet. |
+| I2, I3 | The Gateway's socket has no address rule, and its service runs without it | Story 7.1 AC8: the socket is not enabled before. |
+| I4 | Placeholders show as active | Story 5.7 AC7: the package decides what it enables. |
+| I5 | The wait holds back the host's timers | **Documented** in `packaging/README.md`. |
+| I6 | A host user named `vp-*` or `va-*` | **Documented** in `packaging/README.md`; Story 5.7 AC9. |
+| I7 | Whether a merge requires `vm-smoke` | A setting of GitHub, for the owner. |
 
 ## Result
 
-All commands ran on 2026-12-23, on an LF export of commit 8a2f866f in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, and in a fresh Debian 13 VM (Linux 6.12.111, systemd 257.13, chrony 4.6.1).
+All commands ran on 2026-12-23, on an LF export of commit 7a46e5e9 in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, and in a fresh Debian 13 VM (Linux 6.12.111, systemd 257.13, chrony 4.6.1).
 
 | Criterion | Status | Evidence |
 |---|---|---|
-| AC1 | **Pass** | Gate `package-units-hold-their-profile`: four static units under four system users; a connection starts the Gateway's unit. The Gateway, audit writer and egress proxy are placeholders. `testbed-socket-peers`: two instances, two users. |
-| AC2 | **Pass** | `check_units.py` on each service. Gate `package-units-are-confined`: of every family, the Core, the Gateway, the audit writer and both templates make `AF_UNIX` sockets only, the egress proxy also `AF_INET` and `AF_INET6`; the control, of ten families. |
-| AC3 | **Pass** | `request.rs` and `tests.rs` of `vilicus-units`, each refusal on its own. Gate `testbed-units-helper`: an instance is stopped and started; the Gateway, the Core, the other units and `ssh.service` are neither. `check_units.py` refuses a polkit rule. |
-| AC4 | **Pass** | `ci/test_check_units.py`: each declared line of each unit removed in turn, weakened and added lines, a drop-in, an undeclared unit. Exposure 0.2 to 1.1, on systemd 257 and on the 255 of the CI runner's Ubuntu 24.04. |
+| AC1 | **Pass** | Gate `package-units-hold-their-profile`: `vilicus.target` starts four static units under four system users, and stops them; a connection starts the Gateway's unit. The Gateway, audit writer and egress proxy are placeholders. `testbed-socket-peers`: two instances, two users. |
+| AC2 | **Pass** | `check_units.py` on each service. Gate `package-units-are-confined`: of every family, the Core, the Gateway, the audit writer and both templates make `AF_UNIX` sockets only, the egress proxy also `AF_INET` and `AF_INET6`; each control, run as the unit's own user, makes the others too. |
+| AC3 | **Pass** | `request.rs` and `tests.rs` of `vilicus-units`, each refusal on its own. Gate `testbed-units-helper`: an instance is stopped and started; the Gateway, the Core, the other units and `ssh.service` are neither. Gate `testbed-start-never-brings-the-core-back`: while the Core ends, by its own name or with the target, and after its end. `check_units.py` refuses a polkit rule. |
+| AC4 | **Pass** | `ci/test_check_units.py`: each declared line of each unit removed in turn, repeated, emptied, negated and added, a drop-in, an undeclared unit. Exposure 0.2 to 1.1, on systemd 257; the units before the review also on the 255 of the CI runner's Ubuntu 24.04. |
 | AC5 | **Pass** (Deviations) | Gates `package-units-hold-their-profile` (`--loaded`), `package-units-are-confined`, each probe beside a control that succeeds, and `testbed-socket-peers`, where the plugin double runs under the shipped template. The egress proxy has a profile of its own; the other special units do not exist yet. |
 | AC6 | **Pass** | Rules of `check_units.py`; the loaded filter is read call by call in the first gate. |
 | AC7 | **Pass** | `process/unit_file.rs`; gate `package-core-ready-and-stopped` reads the limits and capabilities of the process. |
-| AC8 | **Pass** (Deviations) | Gate `testbed-audit-writer-stops-last`, with a double for the audit writer: `systemctl stop vilicus-core vilicus-audit`, and one job that stops both as a shutdown does. |
-| AC9 | **Pass** (Deviations) | Gate `package-clock-is-bounded-and-waited-for`: both limits are loaded; with a time server 5 % fast the clock runs 0.1 % fast; without a time source the Core starts after 61 s, and at once when it is restarted. |
+| AC8 | **Pass** (Deviations) | Gate `testbed-audit-writer-stops-last`, with a double for the audit writer: a stop and a restart of the target, `systemctl stop vilicus-core vilicus-audit`, and one job that stops both as a shutdown does. A crash and a restart of the audit writer alone leave the Core. |
+| AC9 | **Pass** (Deviations) | Gate `package-clock-is-bounded-and-waited-for`: both limits are loaded, and `clock-check` warns of a later line for either, of a `chrony.conf` without `conf.d` and of a chrony that does not run; with a time server 5 % fast the clock runs 0.1 % fast; without a time source the Core starts after 61 s, and at once when it is restarted. |
 | AC10 | **Pass** (Deviations) | `testbed-units-helper` and `testbed-socket-peers` on the shipped units, the socket back after it failed, the log of the Core; `package-core-ready-and-stopped` for the missing runtime directory. |
 
-**Gates**, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build` and `cargo test --workspace` (1225 passed, 7 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`. In the VM: `release_gates.py run`, its 14 gates, and `vm_harness.py smoke`. From the export: `ci/key_memory.py` (142 `PASS`, one `SKIP`, the `coredumpctl` check), `oracles/argon2id/run.sh` and `oracles/hpke/run.sh`.
+**Gates**, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build` and `cargo test --workspace` (1225 passed, 7 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`. In the VM: `release_gates.py run`, its 15 gates, and `vm_harness.py smoke`. From the export: `ci/key_memory.py` (142 `PASS`, one `SKIP`, the `coredumpctl` check), `oracles/argon2id/run.sh` and `oracles/hpke/run.sh`.
 
 **Mutations.** Refused, each by a test of the crate or check it touches: in the helper, a longer instance name, `stop` that starts, `restart` accepted, a refused job believed, no `--no-block`, an inherited environment, the instance in the log; in the Core, a missing directory tolerated, a cgroup that only contains the unit's name, the helper's absence said twice or its return never, another baseline; in the files, `LimitMEMLOCK=`, `TimeoutStopSec=`, `WatchdogSec=`, the socket's user, the credential's name, a description; in the check, each of its comparisons switched off. Refused by the gates in the VM, with file and declaration changed together where the check would have spoken first: no `maxdrift` and one of 5000, a wait of 85 s, no `After=` on the audit writer, `AF_INET` for the Core, the `/run` of the host for plugins, `/opt` executable, one user for all plugins, a line lost, the helper's socket not wanted, and the refusal without a runtime directory when the directory is there. One mutation did not compile: twice the Argon2id budget.
 
-**Not run:** the jobs on GitHub's runners (nothing was pushed) and `cargo deny`, `vet` and `audit` (no manifest or lockfile changed). No host with a real power cycle or without a battery-backed clock was tried.
+The one commit of code after it, 9b58a483, changes `ci/test_check_units.py` only; the CI unit tests and the Python checks ran again on it.
+
+**Mutations after the review.** Each rule and each allowance of `check_units.py` switched off in turn: 53, all refused by its tests. In the VM, all refused: `Requires=` in a template, a start that replaces jobs, and both; the Core outside the target, or stopped with the audit writer; the members not ordered after the target; the limit on starts back; a clock check that reads the first line, or that does not look for chrony; for every unit or for the Core alone, the `/run` of the host, a writable system, the host's network, user namespaces, `/opt` executable, `AF_INET`. For the templates, `ProtectSystem=no` is refused by the comparison with what systemd loaded, since `DynamicUser=yes` puts `strict` back.
+
+**Not run:** the jobs on GitHub's runners (nothing was pushed) and `cargo deny`, `vet` and `audit` (no manifest or lockfile changed). A reboot of the VM with the units enabled started them all without an ordering cycle, by hand and not in a gate. No host with a real power cycle or without a battery-backed clock was tried.

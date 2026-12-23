@@ -94,6 +94,7 @@ users:
 package_update: true
 packages:
   - ca-certificates
+  - chrony
   - curl
   - docker-buildx
   - docker-compose

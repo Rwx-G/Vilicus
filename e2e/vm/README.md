@@ -46,8 +46,8 @@ a GitHub-hosted runner; a change here changes what CI boots.
   `127.0.0.1:2222` on the host.
 - Cloud-init (NoCloud seed): a `vilicus` user with passwordless sudo and a key pair generated
   for each run into `e2e/vm/state/` (ignored by git), no password login, no root login;
-  `docker.io`, `docker-compose` (v2), `docker-buildx`, `git`, `rsync`, `curl` and
-  `systemd-coredump` from the Debian archive; swap disabled.
+  `docker.io`, `docker-compose` (v2), `docker-buildx`, `git`, `rsync`, `curl`,
+  `chrony` and `systemd-coredump` from the Debian archive; swap disabled.
 
 ## Commands
 

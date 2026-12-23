@@ -13,7 +13,7 @@ Sections 3 to 8 describe structure and keys. Sections 9 to 11 describe how actio
 ## 2. Design rules
 
 1. **The Core decides.** Models, plugins, the Gateway and clients propose or relay; only the Core authorizes and executes.
-2. **Keys live in one place.** Only the Core holds key material. Modules receive opened database handles scoped to a partition, never keys. Plugins and AI processes receive nothing secret except what a single task needs.
+2. **Keys live in one place.** Only the Core holds key material, but for the audit key, which the audit writer holds, and for the command of root that makes the instance key and the audit key while the Core is stopped (D170). Modules receive opened database handles scoped to a partition, never keys. Plugins and AI processes receive nothing secret except what a single task needs.
 3. **No third-party code in the Core process.** Trusted modules are crates compiled into the binary. Everything else runs as a separate, sandboxed process behind a closed-type protocol.
 4. **Trust labels travel with data.** Every record carries a taint label (section 5.4). Labels only get more restrictive as data is combined.
 5. **Irreversible means a human, on a device that can show what is signed.** No chat reply, web click or message can authorize a tier 2 action.
@@ -721,6 +721,8 @@ Two read-only reviews (one on failures and coherence, one adversarial) were run 
 | R59 | The proxy trusts the household's DNS servers for which address a name has, the household's own names included: a forged answer sends a tunnel to another public host, to the household's public address, or for a named private destination to another host of its range | Accepted (D168): every other internal address is refused whoever answers; the caller's TLS check refuses the wrong host, where the caller uses TLS |
 | R64 | What an operator types at the host CLI passes through the terminal emulator, SSH, a recorder of the session and the kernel's buffers. The CLI shows no secret and wipes its own copy, and can do nothing about these | Accepted (D169) |
 | R65 | The CLI proves that the Core's unit listens, not that the Core is sound: a compromised Core gets each passphrase typed at the host CLI, as it does those of the web client, and can show a false state for the operator to confirm | Accepted (D169); the class of R1 |
+| R66 | Where the instance key does not open (the TPM cleared, disabled or replaced, or another state of Secure Boot), the Core does not start at all, not even its login page, since systemd starts no process without its credential. An update of the lists of Secure Boot (`db`, `dbx`) changes that state too, and may be impossible to undo. While no backup exists, `core.db` is then lost, and no command brings the household back, though the members' own secrets still open what they wrote | Accepted (D170) until Story 12.4 (the way back) and Story 13.4 (the hook of D108); the units write to the journal what to do; the documentation says to hold such updates |
+| R67 | A purge leaves the data and both keys on the host, and the deletion that is documented erases no sector of a disk: on a host without a TPM, whoever gets the disk later may find both | Accepted (D170); the purge says that they stay and how to delete them; an encrypted disk or its secure erasure is the operator's |
 
 ## 21. Out of scope for v1
 

@@ -8,6 +8,7 @@ sudo install -m 0755 -t $opt "$testbed/vilicus-testbed"
 override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --stop-during-a-call /var/lib/vilicus/work"
 override $unit ExecStart= 'ExecStart=/usr/bin/sleep 600'
 state() { systemctl show --property=ActiveState --value "$1"; }
+ending() { test "$(state $core)" = deactivating; }
 ended() { test "$(state $core)" = inactive; }
 
 # Stops the unit $1 during the action; $2 and $3 are the answers to a start and a stop meanwhile.
@@ -23,7 +24,7 @@ round() {
   wait_for "the instance" systemctl is-active --quiet $unit
   sudo systemctl stop --no-block "$stopped"
   wait_for "the instance stops with the Core" said $unit '^Stopped vilicus-plugin@told'
-  is "$stopped: the Core is ending" "$(state $core)" deactivating
+  wait_for "$stopped: the Core is ending" ending
   is "$stopped: a start meanwhile" "$(ask "start $unit")" "$2"
   is "$stopped: a stop meanwhile" "$(ask "stop $unit")" "$3"
   is "$stopped: the Core still ends" "$(state $core)" deactivating

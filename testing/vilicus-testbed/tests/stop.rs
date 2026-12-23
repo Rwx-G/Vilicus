@@ -6,7 +6,7 @@
 use std::io::{BufRead, BufReader, Lines, Read};
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -19,12 +19,32 @@ struct Core {
     directory: PathBuf,
 }
 
+/// What the testbed prints for `option` on `directory`, in a process of its own.
+fn testbed(option: &str, directory: &Path) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
+        .args(["core", option])
+        .arg(directory)
+        .output()
+        .expect("started");
+    assert!(output.status.success(), "{option}: {output:?}");
+    String::from_utf8(output.stdout).expect("UTF-8")
+}
+
+/// The accumulated uptime in what `--read-core-db` printed, in milliseconds.
+fn uptime(stored: &str) -> u64 {
+    let line = stored.lines().next().expect("a line");
+    let value = line.strip_prefix("uptime: ").expect("the uptime");
+    let value = value.strip_suffix(" ms").expect("in milliseconds");
+    value.parse().expect("a number")
+}
+
 impl Core {
     /// Returns once the call runs.
     fn start(option: &str) -> Self {
         let directory =
             std::env::temp_dir().join(format!("testbed{option}-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("scratch directory");
+        testbed("--create-core-db", &directory);
         let mut process = Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
             .args(["core", option])
             .arg(&directory)
@@ -79,10 +99,18 @@ fn a_call_running_at_sigterm_commits_after_the_keys_are_wiped() {
     let messages = core.messages();
     assert_eq!(status.code(), Some(0), "{messages}");
     assert!(messages.ends_with("vilicus core: stopped\n"), "{messages}");
-    // The lines of the start, one of them on the core.db this Core has no key for, the slow action
-    // and the end. A file that did not close in order would say so, and leave its log behind.
+    // The lines of the start, the slow action, the alert and the end. A file that did not close in order,
+    // or that could not be written, would say so, and leave its log behind.
     assert!(messages.contains("slow action"), "{messages}");
     assert_eq!(messages.lines().count(), 5, "{messages}");
+    // Second review of Story 5.2, N1: the alert was raised after the wipe, and the call took 2 seconds
+    // of an uptime that is saved each minute only.
+    let stored = testbed("--read-core-db", &core.directory);
+    assert!(
+        stored.contains("alert: InstanceAdmin(CoreDbOpenedLate)"),
+        "{stored}"
+    );
+    assert!(uptime(&stored) >= 1_900, "{stored}");
     for entry in std::fs::read_dir(&core.directory).expect("read") {
         let entry = entry.expect("an entry");
         let name = entry.file_name().into_string().expect("UTF-8");
@@ -113,6 +141,9 @@ fn a_call_that_never_ends_has_the_core_abort_without_a_core_file() {
     assert!(messages.contains("aborting: 1 threads"), "{messages}");
     assert!(!messages.contains("stopped"), "{messages}");
     assert!(took < Duration::from_secs(20), "{took:?}");
+    // The writer of core.db was not the stuck one: it was told to stop after 10 seconds.
+    let stored = testbed("--read-core-db", &core.directory);
+    assert!(uptime(&stored) >= 9_900, "{stored}");
 }
 
 #[test]

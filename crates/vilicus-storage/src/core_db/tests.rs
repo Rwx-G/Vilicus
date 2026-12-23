@@ -760,3 +760,43 @@ fn a_full_disk_refuses_a_write_and_keeps_the_rest() {
     drop(store);
     open_core(&dir, &KEY, seal()).expect("of one moment");
 }
+
+/// Notes, as it is dropped, whether the write-ahead log still held something.
+struct Noted {
+    log: PathBuf,
+    held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RowSeal for Noted {
+    fn seal(&self, rows: &[&[u8]]) -> Result<Vec<u8>> {
+        PlainSeal.seal(rows)
+    }
+
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> Result<bool> {
+        PlainSeal.verify(stored, rows)
+    }
+}
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        let is_held = fs::metadata(&self.log).is_ok_and(|log| log.len() > 0);
+        self.held
+            .store(is_held, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Second review, N1: the key of the seal goes before the last checkpoint, which may take long.
+#[test]
+fn a_close_drops_the_seal_first() {
+    let (dir, store) = created("core-close-seal");
+    store.close().expect("closed");
+    let held = std::sync::Arc::default();
+    let noted = Noted {
+        log: dir.join("core.db-wal"),
+        held: std::sync::Arc::clone(&held),
+    };
+    let mut store = open_core(&dir, &KEY, Box::new(noted)).expect("opened");
+    within(&mut store, |tables| tables.insert_deadline(&veto(1)));
+    store.close().expect("closed");
+    assert!(held.load(std::sync::atomic::Ordering::SeqCst));
+}

@@ -19,7 +19,8 @@
 //! begun, then is refused as [`CoreDbError::Busy`] and never runs; an alert is not one, and waits in
 //! memory instead ([`Alerts`]).
 //!
-//! It is the last to stop, so that the alerts of the end are stored, and then saves the uptime.
+//! It is the last to stop, so that the alerts of the end are stored, and then saves the uptime. The key
+//! its transactions need outlives the wipe of SIGTERM until then (`vilicus_crypto::CoreRowsKey`).
 
 use std::fmt;
 use std::io;
@@ -139,7 +140,7 @@ impl From<vilicus_storage::Error> for CoreDbUnavailable {
 /// The key of `core.db`, whose text is lent for the call that keys the connection.
 struct CoreKey(DatabaseKey);
 
-/// The key of the MAC over the rows that must agree, held for as long as the file is open.
+/// The key of the MAC over the rows that must agree, held until the file closes, past the wipe of SIGTERM.
 struct CoreRowSeal(CoreRowsKey);
 
 /// Both keys, derived from the instance key of `paths`, which is wiped as this returns.
@@ -206,6 +207,13 @@ pub fn create(
     let now = clocks.read().wall;
     let store = vilicus_storage::create_core(&paths.data, &key, seal, time_zone, counter, now)?;
     Ok(store.close()?)
+}
+
+/// The file of `paths`, opened outside a Core.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn store_of(paths: &CorePaths) -> CoreStore {
+    let (key, seal) = keys_at(paths).expect("the keys");
+    vilicus_storage::open_core(&paths.data, &key, seal).expect("opened")
 }
 
 /// Why an operation on `core.db` was refused. Nothing changed.

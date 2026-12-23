@@ -535,9 +535,14 @@ impl CoreStore {
         Ok(value)
     }
 
-    /// Closes the file after a TRUNCATE checkpoint.
+    /// Closes the file after a TRUNCATE checkpoint. The seal, and with it its key, goes first: there is
+    /// no further transaction.
     pub fn close(self) -> Result<()> {
-        handle::checkpoint_and_close(self.connection)
+        let Self {
+            connection, seal, ..
+        } = self;
+        drop(seal);
+        handle::checkpoint_and_close(connection)
     }
 
     #[cfg(test)]

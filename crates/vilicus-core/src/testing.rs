@@ -10,10 +10,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use vilicus_crypto::{MemberDek, PartitionRoot};
-use vilicus_types::{Id, ModuleName};
+use vilicus_types::{Id, ModuleName, TimeZoneName};
 
+use crate::alert::queue::{self, QueuedAlert};
+use crate::clock::HostClocks;
+use crate::core_db::{self, BesideNewCoreDb, CorePaths};
 use crate::execution::ScopeFile;
 use crate::keys::{HeldFileKey, KeyError, create_file};
 
@@ -46,6 +50,38 @@ pub fn create_keyed_file(
     create_file(&file, &key)?.close()?;
     let key = Arc::new(HeldFileKey::for_file(key, &file)?);
     Ok(ScopeFile { file, key })
+}
+
+/// Where a Core run by a test finds its instance key and its `core.db`: in `directory`.
+pub fn core_paths(directory: &Path) -> CorePaths {
+    CorePaths {
+        instance_key: directory.join("instance-key"),
+        data: directory.to_owned(),
+    }
+}
+
+/// Creates the instance key and the `core.db` of [`core_paths`], in a process of its own.
+pub fn create_core_db(directory: &Path) {
+    vilicus_crypto::harden_process().expect("hardened");
+    vilicus_crypto::lock_key_memory().expect("a pool");
+    let paths = core_paths(directory);
+    std::fs::write(&paths.instance_key, [0x42; 32]).expect("written");
+    let zone = TimeZoneName::parse("UTC").expect("a name");
+    let beside = BesideNewCoreDb::NewWrappers;
+    core_db::create(&paths, &zone, beside, &HostClocks::default()).expect("created");
+}
+
+/// What a Core that ended left in the `core.db` of [`core_paths`], read in a process of its own: the
+/// alerts and the accumulated uptime.
+pub fn read_core_db(directory: &Path) -> (Vec<QueuedAlert>, Duration) {
+    vilicus_crypto::harden_process().expect("hardened");
+    vilicus_crypto::lock_key_memory().expect("a pool");
+    let mut store = core_db::store_of(&core_paths(directory));
+    let left = store.transaction(|tables| {
+        let uptime = Duration::from_millis(tables.clock()?.uptime);
+        Ok::<_, StorageError>((queue::all(tables)?, uptime))
+    });
+    left.expect("read")
 }
 
 /// A fixed SQLCipher key text that keys the test files of the Core and the testbed as the text

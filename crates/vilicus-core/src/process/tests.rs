@@ -277,7 +277,7 @@ fn an_opening_the_host_prevents_is_tried_again() {
     execution
         .alerts()
         .raise(crate::alert::AdultsAlert::WrappersRefused);
-    let mut other = core_db::tests::store_of(&paths);
+    let mut other = core_db::store_of(&paths);
     other
         .transaction(|_| {
             // The write lock is held, so no opening can write.
@@ -350,7 +350,7 @@ fn a_late_core_db_tells_that_wrappers_is_missing() {
     let zone = vilicus_types::TimeZoneName::parse("UTC").expect("a name");
     core_db::create(&paths, &zone, BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
     let (runtime, execution) = started();
-    core_db::tests::store_of(&paths)
+    core_db::store_of(&paths)
         .transaction(|tables| {
             let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
             assert!(refused.expect_err("locked").may_pass());

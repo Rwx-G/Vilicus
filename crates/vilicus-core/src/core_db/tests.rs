@@ -32,12 +32,6 @@ pub(crate) fn new_paths(label: &str) -> CorePaths {
     CorePaths { instance_key, data }
 }
 
-/// The file of `paths`, opened beside the Core.
-pub(crate) fn store_of(paths: &CorePaths) -> CoreStore {
-    let (key, seal) = keys_at(paths).expect("the keys");
-    vilicus_storage::open_core(&paths.data, &key, seal).expect("opened")
-}
-
 /// What seals the rows of a test's `core.db`: the product's, of a fixed instance key.
 pub(crate) fn seal() -> Box<dyn RowSeal> {
     static MADE: AtomicU32 = AtomicU32::new(0);

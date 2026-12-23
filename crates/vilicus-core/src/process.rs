@@ -35,10 +35,11 @@
 //!
 //! # End
 //!
-//! On SIGTERM the key pool is wiped first, by a thread that waits for nobody (D154). The loop then
+//! On SIGTERM the key pool is wiped first, by a thread that waits for nobody (D154), but for the MAC key
+//! of the `core.db` rows, which the writer of that file wipes as it closes it. The loop then
 //! tells systemd, and the Core stops ([`Execution`]): no job, opening or action starts any more,
 //! queued calls of module code are answered `module_unavailable`, the calls that run end their
-//! transactions, whose connections need no key any more, the files close, and the actions in
+//! transactions, whose connections need no key of the pool any more, the files close, and the actions in
 //! progress append their audit entries, all within [`CLOSE_BOUND`]. `core.db` then takes the last
 //! alerts, saves the uptime and closes. The threads left, its own among them, have
 //! [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
@@ -46,7 +47,13 @@
 //! When no thread holds a file or runs a job any more, the process returns from `main`. Otherwise
 //! it aborts: the exit handlers of SQLCipher free the memory such a thread still uses. The abort
 //! runs none; SQLite rolls an open transaction back at the next open. The process is not dumpable,
-//! so no core is written, and systemd reports the unit as failed, killed by SIGABRT.
+//! so no core is written, and systemd reports the unit as failed, killed by SIGABRT. The key left is wiped
+//! before it.
+//!
+//! What an abort loses of `core.db` depends on its writer. When another thread is the one that did not
+//! end, the writer was told to stop and lost nothing. When it is stuck itself, or the runtime could not
+//! run the end and never told it, the uptime since its last save is lost, and the alerts it had not
+//! stored are in the log only. Its last commit stands.
 //!
 //! [`STOP_BOUND`] is the longest all this takes, also when every worker of the runtime is blocked:
 //! the first thread keeps the time.
@@ -133,14 +140,15 @@ impl std::error::Error for StartError {}
 /// Runs the Core with the modules of `handlers` until SIGTERM. The process must have one thread, and
 /// read nothing secret before.
 pub fn run(handlers: Handlers) -> Result<(), StartError> {
-    serve(handlers, vilicus_storage::initialise, |_, _| {})
+    let paths = CorePaths::installed();
+    serve(handlers, paths, vilicus_storage::initialise, |_, _| {})
 }
 
 /// [`run`], with a storage library that cannot be initialised.
 #[cfg(feature = "testing")]
 pub fn run_without_storage(handlers: Handlers) -> Result<(), StartError> {
     let refused = || Err(vilicus_storage::Error::KeyUnavailable);
-    serve(handlers, refused, |_, _| {})
+    serve(handlers, CorePaths::installed(), refused, |_, _| {})
 }
 
 /// What a release gate makes the Core do wrong, to see systemd restart it (Story 5.1, AC3).
@@ -159,6 +167,7 @@ pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> 
     const NEVER: Duration = Duration::from_secs(24 * 60 * 60);
     serve(
         handlers,
+        CorePaths::installed(),
         vilicus_storage::initialise,
         move |turn, execution| {
             if turn != 3 {
@@ -178,16 +187,18 @@ pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> 
     )
 }
 
-/// [`run`], with the task `work` makes run beside the loop once the Core is ready: what a gate makes
-/// it do before it stops it.
+/// [`run`] on the files of `paths`, with the task `work` makes run beside the loop once the Core is
+/// ready: what a gate makes it do before it stops it.
 #[cfg(feature = "testing")]
 pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     handlers: Handlers,
+    paths: CorePaths,
     work: impl FnOnce(Arc<Execution>) -> F,
 ) -> Result<(), StartError> {
     let mut work = Some(work);
     serve(
         handlers,
+        paths,
         vilicus_storage::initialise,
         move |_, execution| {
             if let Some(work) = work.take() {
@@ -197,10 +208,11 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     )
 }
 
-/// [`run`], with `initialise_storage` in the place of the storage layer's, and `at_turn` called at
+/// [`run`] on the files of `paths`, with `initialise_storage` in the place of the storage layer's, and `at_turn` called at
 /// each turn of the loop with its number, from 1.
 fn serve(
     handlers: Handlers,
+    paths: CorePaths,
     initialise_storage: impl FnOnce() -> Result<(), vilicus_storage::Error>,
     mut at_turn: impl FnMut(u64, &Arc<Execution>),
 ) -> Result<(), StartError> {
@@ -224,7 +236,6 @@ fn serve(
         execution.pool().size()
     ));
     let clocks = Arc::new(HostClocks::default());
-    let paths = CorePaths::installed();
     if let Err(reason) = execution.open_core_db(&paths, clocks) {
         let next = if reason.may_pass() {
             "it is tried again"
@@ -318,6 +329,7 @@ fn abort_beside(running: usize) -> ! {
          committed is rolled back at the next open",
         STOP_BOUND.as_secs()
     ));
+    vilicus_crypto::wipe_key_memory_before_abort();
     // Done at the start (D131), and once more so that nothing in between lets a core be written. A
     // failure leaves what the start set.
     let _ = vilicus_crypto::harden_process();

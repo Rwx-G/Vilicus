@@ -97,6 +97,14 @@ impl Service for Echo {
                 });
                 Ok("bound".to_owned())
             }
+            "undo slowly" => {
+                let ended = self.ended.clone();
+                connection.bind(move || {
+                    let _ = ended.send(());
+                    std::thread::sleep(NOTHING_COMES * 5);
+                });
+                Ok("bound".to_owned())
+            }
             _ => Ok(request.body.0),
         }
     }
@@ -1051,6 +1059,29 @@ fn what_is_bound_to_a_connection_is_undone_once_and_at_once_after_its_end() {
     let (sender, undone) = mpsc::channel();
     connection.bind(move || sender.send(()).expect("the test waits"));
     undone.try_recv().expect("at once");
+}
+
+/// A client must not see the end of its connection while what it was granted still holds: when the Core
+/// ends it for a fault, and when the runtime stops under it.
+#[test]
+fn what_is_bound_is_undone_before_the_client_can_see_the_end() {
+    let mut core = Core::with_this_process(LIMITS);
+    let bound = || {
+        let mut client = core.greeted();
+        client.ask(1, "undo slowly");
+        assert!(client.answer().result.is_ok());
+        client
+    };
+    let (mut at_fault, mut cut) = (bound(), bound());
+    at_fault.send(&Message::<Ask, String>::Pong);
+    core.ended.recv_timeout(LONG).expect("undone");
+    assert!(at_fault.is_kept_waiting());
+    assert!(at_fault.is_closed());
+
+    std::mem::replace(&mut core.runtime, runtime()).shutdown_background();
+    core.ended.recv_timeout(LONG).expect("undone");
+    assert!(cut.is_kept_waiting());
+    assert!(cut.is_closed());
 }
 
 /// Once the Core stops: the socket takes nobody, those in its queue and those not greeted are closed,

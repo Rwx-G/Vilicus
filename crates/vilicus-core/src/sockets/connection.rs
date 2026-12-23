@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -167,7 +166,7 @@ pub(super) async fn serve<S: Service>(
     stop: Stop,
     limits: Limits,
 ) -> Result<(), Refusal> {
-    let ends = EndsWith(Arc::clone(&connection));
+    let end = Arc::clone(&connection);
     let exited = async {
         match process {
             Some(process) => process.come().await,
@@ -181,11 +180,10 @@ pub(super) async fn serve<S: Service>(
         stop,
         limits,
     };
-    let mut conversation = pin!(conversation.run());
-    let ended = first(exited, conversation.as_mut()).await;
-    // First what the connection granted, then the conversation, which owns the stream.
-    drop(ends);
-    match ended {
+    // What the connection granted ends first, then the conversation, which owns the stream: declared after
+    // it, this is dropped before it, also when the runtime drops this task.
+    let _ends = EndsWith(end);
+    match first(exited, conversation.run()).await {
         First::A(()) => Ok(()),
         First::B(ended) => ended,
     }
@@ -203,7 +201,7 @@ struct Conversation<S> {
 type Outgoing = (Vec<u8>, Option<OwnedSemaphorePermit>);
 
 impl<S: Service> Conversation<S> {
-    async fn run(self) -> Result<(), Refusal> {
+    async fn run(&self) -> Result<(), Refusal> {
         match first(self.stop.begun(), self.handshake()).await {
             First::A(()) | First::B(Ok(false)) => return Ok(()),
             First::B(Err(refusal)) => return Err(refusal),

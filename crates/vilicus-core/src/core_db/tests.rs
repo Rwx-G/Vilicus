@@ -256,7 +256,7 @@ fn a_recovery_has_both_its_deadlines_or_none() {
 #[test]
 fn a_suspension_lasts_until_it_is_acknowledged() {
     let core = Core::new("core-suspended", BesideNewCoreDb::NewWrappers);
-    assert!(!core.db.is_suspended());
+    assert!(core.db.clock_trust().is_trusted());
     let veto = core.veto();
     core.clocks.move_wall(48 * HOUR_MILLIS);
     core.pass(ADULT_VETO_DELAY);
@@ -265,10 +265,13 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
         .expect("read")
         .expect("it lasts");
     assert_eq!(suspension.cause, SuspensionCause::ClockJump);
-    assert!(core.db.is_suspended());
+    assert!(core.db.clock_trust() == ClockTrust::Suspended);
 
     let core = core.restart();
-    assert!(core.db.is_suspended(), "from the opening");
+    assert!(
+        core.db.clock_trust() == ClockTrust::Suspended,
+        "from the opening"
+    );
     assert!(!core.deadlines()[0].is_over);
     let by = Acknowledger::Adult(noe());
     let another = SuspensionId::from_i64(suspension.id.as_i64() + 1);
@@ -276,10 +279,10 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
         core.wait(core.db.acknowledge_suspension(another, by)),
         Err(CoreDbError::NotSuspended)
     ));
-    assert!(core.db.is_suspended());
+    assert!(core.db.clock_trust() == ClockTrust::Suspended);
     core.wait(core.db.acknowledge_suspension(suspension.id, by))
         .expect("acknowledged");
-    assert!(!core.db.is_suspended());
+    assert!(core.db.clock_trust().is_trusted());
     let kept = core.wait(core.db.suspensions()).expect("read");
     assert_eq!(kept[0].acknowledged.map(|(_, by)| by), Some(by));
     core.pass(Duration::ZERO);
@@ -287,6 +290,38 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
         (core.deadlines()[0].id, core.deadlines()[0].is_over),
         (veto, true)
     );
+}
+
+/// A seal that finds no MAC right once told so.
+struct Doubting(Box<dyn RowSeal>, Arc<AtomicBool>);
+
+impl RowSeal for Doubting {
+    fn seal(&self, rows: &[&[u8]]) -> vilicus_storage::Result<Vec<u8>> {
+        self.0.seal(rows)
+    }
+
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> vilicus_storage::Result<bool> {
+        Ok(!self.1.load(Ordering::SeqCst) && self.0.verify(stored, rows)?)
+    }
+}
+
+/// Review L3: a file found mixed while it is open says nothing of the clocks any more.
+#[test]
+fn a_file_found_mixed_while_open_is_not_trusted() {
+    let paths = new_paths("core-mixed");
+    let clocks = Arc::new(SetClocks::at(noon()));
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+    let (key, seal) = keys_at(&paths).expect("the keys");
+    let is_mixed = Arc::new(AtomicBool::new(false));
+    let seal = Box::new(Doubting(seal, Arc::clone(&is_mixed)));
+    let store = vilicus_storage::open_core(&paths.data, &key, seal).expect("opened");
+    let suspended = Arc::new(AtomicBool::new(true));
+    let mut keeper =
+        Keeper::resume(store, clocks, Arc::default(), Arc::clone(&suspended)).expect("resumed");
+    assert!(!suspended.load(Ordering::SeqCst));
+    is_mixed.store(true, Ordering::SeqCst);
+    keeper.turn(false);
+    assert!(suspended.load(Ordering::SeqCst));
 }
 
 /// Review L5: a doubt older than a delay does not hold it, since starting one looks at the clocks first.
@@ -297,7 +332,7 @@ fn a_delay_is_not_held_by_a_doubt_from_before_it() {
     core.veto();
     core.pass(ADULT_VETO_DELAY - Duration::from_millis(1));
     assert!(!core.deadlines()[0].is_over);
-    assert!(!core.db.is_suspended());
+    assert!(core.db.clock_trust().is_trusted());
     core.pass(Duration::from_millis(1));
     assert!(core.deadlines()[0].is_over);
 }
@@ -334,7 +369,7 @@ fn a_doubt_that_cannot_be_written_suspends() {
             // It waits for the lock this transaction holds, and gives up.
             let refused = core.wait(core.db.run(|keeper| Ok(keeper.try_turn(false))));
             assert!(refused.expect("ran").is_err());
-            assert!(core.db.is_suspended());
+            assert!(core.db.clock_trust() == ClockTrust::Suspended);
             assert_eq!(core.alerts.raised(), [faulted().into()]);
             Ok::<_, Error>(())
         })

@@ -385,6 +385,8 @@ fn the_loop_ends_the_deadlines_that_are_over() {
 
     let (runtime, execution) = started();
     assert!(execution.core_db().is_none());
+    assert_eq!(execution.clock_trust(), core_db::ClockTrust::Unknown);
+    assert!(!execution.clock_trust().is_trusted(), "the strict case");
     let open = || execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
     open().expect("opened");
     assert!(matches!(
@@ -392,6 +394,7 @@ fn the_loop_ends_the_deadlines_that_are_over() {
         Err(core_db::CoreDbUnavailable::AlreadyOpen)
     ));
     let core_db = execution.core_db().expect("open");
+    assert!(execution.clock_trust().is_trusted());
     let veto = StartDeadline::AdultVeto { change: ella() };
     runtime
         .block_on(core_db.start_deadline(veto))

@@ -35,7 +35,7 @@ use tokio::time::Instant;
 use crate::alert::Alerts;
 use crate::availability::ModuleStates;
 use crate::clock::Clocks;
-use crate::core_db::{CoreDb, CoreDbUnavailable, CorePaths, Opening};
+use crate::core_db::{ClockTrust, CoreDb, CoreDbUnavailable, CorePaths, Opening};
 use crate::handlers::Handlers;
 
 mod action;
@@ -190,6 +190,12 @@ impl Execution {
     /// `core.db`, when it is open.
     pub fn core_db(&self) -> Option<&CoreDb> {
         self.core_db.get()
+    }
+
+    /// Whether the clocks of the host are trusted, which nothing says without `core.db`.
+    pub fn clock_trust(&self) -> ClockTrust {
+        self.core_db()
+            .map_or(ClockTrust::Unknown, CoreDb::clock_trust)
     }
 
     /// Opens `core.db` at `paths`, on `clocks`: once in the life of the process. When it is refused,

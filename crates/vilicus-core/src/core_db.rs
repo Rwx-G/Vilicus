@@ -264,6 +264,32 @@ impl From<vilicus_storage::Error> for CoreDbError {
     }
 }
 
+/// Whether the clocks of the host are trusted
+/// ([`Execution::clock_trust`](crate::execution::Execution::clock_trust)). While they are not, no
+/// security delay ends and no tier 2 action may run (AD-30).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum ClockTrust {
+    /// They are, as far as the Core can tell.
+    Trusted,
+    /// A suspension of the security delays lasts, until it is acknowledged.
+    Suspended,
+    /// `core.db` is not open: nobody looks at the clocks, and a suspension may last. It is the strict
+    /// case. A member can still unlock then, and the window of that unlock, which no deadline ends, ends on
+    /// the monotonic clock with the shortest length there is a reason for (Story 9.3).
+    Unknown,
+}
+
+impl ClockTrust {
+    /// True in the one case in which a tier 2 action may run.
+    pub fn is_trusted(self) -> bool {
+        match self {
+            Self::Trusted => true,
+            Self::Suspended | Self::Unknown => false,
+        }
+    }
+}
+
 /// The Core's runtime policy (AD-22, D113).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimePolicy {
@@ -404,6 +430,10 @@ impl Keeper {
         match self.try_turn(must_save) {
             Ok(()) => self.is_failing = false,
             Err(error) => {
+                if !error.is_environmental() {
+                    // Not the host's: what the file says of the clocks is not known any more.
+                    self.suspended.store(true, Ordering::SeqCst);
+                }
                 if !self.is_failing {
                     log::line(format_args!(
                         "core.db cannot be written: no deadline ends, and alerts wait in memory, \
@@ -630,11 +660,14 @@ impl CoreDb {
         self.run(|keeper| Ok(keeper.store.transaction(read)?)).await
     }
 
-    /// True while the clocks of the host are in doubt: no security delay ends, and no tier 2 action
-    /// may run (AD-30). It is true from the reading that showed the doubt, also when the suspension
-    /// cannot be written.
-    pub fn is_suspended(&self) -> bool {
-        self.suspended.load(Ordering::SeqCst)
+    /// Whether a suspension lasts. It is said from the reading that showed the doubt, also when the
+    /// suspension cannot be written.
+    pub(crate) fn clock_trust(&self) -> ClockTrust {
+        if self.suspended.load(Ordering::SeqCst) {
+            ClockTrust::Suspended
+        } else {
+            ClockTrust::Trusted
+        }
     }
 
     /// The suspension that lasts, if one does.

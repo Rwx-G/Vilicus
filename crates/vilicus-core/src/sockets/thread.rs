@@ -9,10 +9,12 @@
 //! So no thread of the runtime reads or closes these. Each socket has a thread of its own for it, and a
 //! client that makes it wait delays the clients of its own socket. A connection keeps its place until it
 //! is closed, so what waits here is bounded by the places of the socket. The end of the process does not
-//! wait for this thread: it holds no module file, and an exit ends such a wait.
+//! wait for this thread: it holds no module file, and an exit ends such a wait. One that lasts is told
+//! (`stuck`).
 
 use std::io;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::time::Instant;
 
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
@@ -24,22 +26,44 @@ type Job = Box<dyn FnOnce() + Send>;
 const STACK: usize = 256 * 1024;
 
 /// Runs what it is given in order, until nobody can give it anything any more.
-pub(super) struct SocketThread(mpsc::Sender<Job>);
+pub(super) struct SocketThread {
+    jobs: mpsc::Sender<Job>,
+    began: Arc<Mutex<Option<Instant>>>,
+}
 
 impl SocketThread {
     pub(super) fn start() -> io::Result<Arc<Self>> {
         let (jobs, given) = mpsc::channel::<Job>();
+        let began = Arc::default();
         std::thread::Builder::new()
             .name("vilicus-socket".to_owned())
             .stack_size(STACK)
-            .spawn(move || given.into_iter().for_each(|job| job()))?;
-        Ok(Arc::new(Self(jobs)))
+            .spawn({
+                let began = Arc::clone(&began);
+                move || {
+                    for job in given {
+                        *lock(&began) = Some(Instant::now());
+                        job();
+                        *lock(&began) = None;
+                    }
+                }
+            })?;
+        Ok(Arc::new(Self { jobs, began }))
+    }
+
+    /// When the job it runs began, if it runs one.
+    pub(super) fn job_began(&self) -> Option<Instant> {
+        *lock(&self.began)
     }
 
     fn run(&self, job: impl FnOnce() + Send + 'static) {
         // The thread lives as long as `self`, so it takes the job.
-        let _ = self.0.send(Box::new(job));
+        let _ = self.jobs.send(Box::new(job));
     }
+}
+
+fn lock(began: &Mutex<Option<Instant>>) -> MutexGuard<'_, Option<Instant>> {
+    began.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What only the thread of its socket may close.

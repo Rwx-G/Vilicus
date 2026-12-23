@@ -136,4 +136,10 @@ impl Alerts {
         let waiting = self.waiting();
         waiting.alerts.iter().map(|one| one.alert.clone()).collect()
     }
+
+    /// How many times the waiting alerts were raised, all together.
+    #[cfg(test)]
+    pub(crate) fn times_raised(&self) -> u32 {
+        self.waiting().alerts.iter().map(|one| one.times).sum()
+    }
 }

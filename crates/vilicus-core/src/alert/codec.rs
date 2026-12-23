@@ -8,8 +8,9 @@ use vilicus_module_api::is_identifier;
 use vilicus_storage::{Acknowledger, MigrationTrack};
 use vilicus_types::{AlertAudience, AvailabilityState, Id, ModuleName, Partition, SuspensionCause};
 
-use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck};
+use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck, SocketName};
 use crate::availability::Fault;
+use crate::sockets::PeerUnit;
 
 /// What an alert may carry.
 trait Parameter: Sized {
@@ -108,6 +109,19 @@ impl Parameter for Acknowledger {
         match text {
             "instance_admin" => Some(Self::InstanceAdmin),
             adult => Id::read(adult).map(Self::Adult),
+        }
+    }
+}
+
+impl Parameter for SocketName {
+    fn write(&self) -> String {
+        self.label()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        match text.strip_prefix("peer/") {
+            Some(unit) => PeerUnit::parse(unit).map(Self::Peer),
+            None => (text == "admin").then_some(Self::Admin),
         }
     }
 }
@@ -216,7 +230,8 @@ stored! {
         ConsumerStuck = "consumer_stuck" { module, partition, consumer },
         ClocksMoved = "clocks_moved" { cause },
         CoreDbOpenedLate = "core_db_opened_late" {},
-        IntruderRefused = "intruder_refused" { intruder },
+        IntruderRefused = "intruder_refused" { socket, intruder },
+        SocketStuck = "socket_stuck" { socket },
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -269,13 +284,15 @@ impl Alert {
     }
 
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
-    /// is, and so are an intruder on a socket of the Core and the loss of other alerts.
+    /// is, and so are the alerts about the sockets of the Core and the loss of other alerts.
     pub fn is_security(&self) -> bool {
         match self {
             Self::EveryAdult(_) => true,
             Self::InstanceAdmin(alert) => matches!(
                 alert,
-                InstanceAdminAlert::AlertsDropped | InstanceAdminAlert::IntruderRefused { .. }
+                InstanceAdminAlert::AlertsDropped
+                    | InstanceAdminAlert::IntruderRefused { .. }
+                    | InstanceAdminAlert::SocketStuck { .. }
             ),
         }
     }

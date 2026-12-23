@@ -31,7 +31,7 @@ use std::collections::HashSet;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::UnixListener;
 use tokio::runtime::Handle;
@@ -44,6 +44,7 @@ mod directory;
 mod identity;
 mod race;
 mod refusal;
+mod stuck;
 #[cfg(test)]
 pub(crate) mod tests;
 mod thread;
@@ -56,12 +57,13 @@ pub use race::Stop;
 pub use refusal::Refusal;
 pub use units::UnitsHelper;
 
-use crate::alert::Alerts;
+use crate::alert::{Alerts, SocketName};
 
 use directory::Directory;
 use identity::{CGROUP_ROOT, Evidence, ExpectedUnit};
 use race::{First, first};
-use refusal::{IntruderAlerts, Refusals, Refused};
+use refusal::{Refusals, Refused};
+use stuck::StuckWatch;
 use thread::{ClientStream, ClosedThere, SocketThread};
 
 /// The user the administration socket accepts.
@@ -99,8 +101,13 @@ pub struct Limits {
     /// Time between two lines of one socket about one refusal: a client that comes back at once and
     /// again must not push everything else out of the journal.
     pub line: Duration,
-    /// Time between two alerts to the instance admin about one kind of intruder, on whichever socket.
+    /// Time between two alerts to the instance admin about one kind of intruder on one socket, or about
+    /// one socket that is stuck.
     pub alert: Duration,
+    /// How long the thread of a socket may do one thing before the log says that it is stuck.
+    pub stuck: Duration,
+    /// How long before the instance admin is told.
+    pub stuck_alert: Duration,
 }
 
 impl Limits {
@@ -117,6 +124,8 @@ impl Limits {
         answer: Duration::from_secs(30),
         line: Duration::from_secs(10),
         alert: Duration::from_secs(60 * 60),
+        stuck: Duration::from_secs(5),
+        stuck_alert: Duration::from_secs(60),
     };
 }
 
@@ -136,7 +145,9 @@ enum Entry {
 
 /// One listening socket: what the task that accepts and the tasks of its connections share.
 struct Listening<S> {
+    name: SocketName,
     entry: Entry,
+    alerts: Arc<Alerts>,
     service: Arc<S>,
     refusals: Refusals,
     stop: Stop,
@@ -149,14 +160,14 @@ pub struct Sockets {
     directory: Directory,
     cgroup_root: PathBuf,
     peers: Mutex<HashSet<PeerUnit>>,
-    intruders: Arc<IntruderAlerts>,
+    alerts: Arc<Alerts>,
     stop: Stop,
     limits: Limits,
 }
 
 impl Sockets {
     /// Checks and prepares `directory`, for sockets served on `runtime` until `stop` begins.
-    /// Intruders are told to `alerts`.
+    /// What people must hear of is raised in `alerts`.
     pub fn open(
         runtime: Handle,
         directory: &Path,
@@ -169,7 +180,7 @@ impl Sockets {
             directory: Directory::open(directory)?,
             cgroup_root: CGROUP_ROOT.into(),
             peers: Mutex::default(),
-            intruders: Arc::new(IntruderAlerts::new(alerts, limits.alert)),
+            alerts,
             stop,
             limits,
         })
@@ -188,7 +199,7 @@ impl Sockets {
     pub fn listen_admin<S: Service>(&self, service: Arc<S>) -> Result<(), SocketError> {
         self.serve(
             self.directory.admin()?,
-            "admin".to_owned(),
+            SocketName::Admin,
             Entry::User(ROOT),
             service,
         )
@@ -210,7 +221,7 @@ impl Sockets {
         let expected = ExpectedUnit::new(unit.clone(), cgroups, self.cgroup_root.clone());
         self.serve(
             listener,
-            format!("peer/{unit}"),
+            SocketName::Peer(unit.clone()),
             Entry::Unit(expected),
             service,
         )?;
@@ -221,12 +232,12 @@ impl Sockets {
     fn serve<S: Service>(
         &self,
         listener: StdUnixListener,
-        name: String,
+        name: SocketName,
         entry: Entry,
         service: Arc<S>,
     ) -> Result<(), SocketError> {
         let failed = |error| SocketError::Io {
-            path: name.clone().into(),
+            path: name.label().into(),
             error,
         };
         let _entered = self.runtime.enter();
@@ -235,7 +246,9 @@ impl Sockets {
         let listening = Arc::new(Listening {
             entry,
             service,
-            refusals: Refusals::new(name, self.limits.line, Arc::clone(&self.intruders)),
+            refusals: Refusals::new(name.clone(), &self.limits, Arc::clone(&self.alerts)),
+            name,
+            alerts: Arc::clone(&self.alerts),
             stop: self.stop.clone(),
             limits: self.limits,
         });
@@ -277,9 +290,17 @@ async fn accept<S: Service>(
         }
     };
     let telling = async {
+        let Listening {
+            name,
+            limits,
+            alerts,
+            ..
+        } = &*listening;
+        let mut stuck = StuckWatch::new(name.clone(), *limits, Arc::clone(alerts));
         loop {
-            sleep(listening.limits.line).await;
+            sleep(listening.limits.line.min(listening.limits.stuck)).await;
             listening.refusals.tell_due();
+            stuck.look(thread.job_began(), Instant::now());
         }
     };
     let ended = first(listening.stop.begun(), accepting);

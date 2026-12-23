@@ -24,7 +24,7 @@ use vilicus_types::{ClientError, Id, RetryClass, UtcMillis};
 
 use super::directory::mode_of;
 use super::*;
-use crate::alert::{InstanceAdminAlert, Intruder};
+use crate::alert::{InstanceAdminAlert, Intruder, SocketName};
 
 /// Far above what any step of these tests takes, so that a hang fails instead of lasting.
 const LONG: Duration = Duration::from_secs(20);
@@ -48,6 +48,8 @@ const LIMITS: Limits = Limits {
     answer: Duration::from_secs(60),
     line: Duration::from_secs(60),
     alert: Duration::from_secs(60),
+    stuck: Duration::from_secs(60),
+    stuck_alert: Duration::from_secs(60),
 };
 
 /// A request of the test service.
@@ -498,7 +500,8 @@ fn refusals_are_told_though_nobody_comes_any_more() {
     core.listen(&core.unit, Said::new(|| Ok(GROUP.to_owned())));
     assert!((0..5).all(|_| core.connect().is_closed()));
     let told = || {
-        let of_unit = |line: &&String| line.contains(&core.unit);
+        let socket = format!("peer/{}", core.unit);
+        let of_unit = |line: &&String| line.contains(&socket);
         let lines = crate::log::captured::lines();
         // One for each line, and those it stands for.
         lines.iter().filter(of_unit).fold(0, |told, line| {
@@ -514,6 +517,20 @@ fn refusals_are_told_though_nobody_comes_any_more() {
         })
     };
     until(|| told() == 5);
+}
+
+/// systemd removes the cgroup a unit left, so a unit that moved has no list at the pinned path. Its
+/// processes are refused, and are no intruders.
+#[test]
+fn a_unit_that_moved_is_refused_without_an_alert() {
+    let core = Core::with_this_process(LIMITS);
+    core.greeted();
+    let left = core.cgroups.join(GROUP.trim_start_matches('/'));
+    fs::remove_dir_all(left).expect("removed");
+    core.list("/elsewhere", &[std::process::id()]);
+    assert!(core.connect().is_closed());
+    core.refused(&core.unit, Refusal::CgroupUnreadable);
+    assert!(core.alerts.raised().is_empty());
 }
 
 /// The path is asked for until a unit that is active has one, then never again: a unit that moved,
@@ -881,8 +898,10 @@ fn a_process_of_the_unit_that_crashed_is_not_alerted_as_an_intruder() {
     assert!(core.alerts.raised().is_empty());
     assert!(core.connect().is_closed());
     until(|| !core.alerts.raised().is_empty());
-    let intruder = Intruder::OtherUnit;
-    let expected = InstanceAdminAlert::IntruderRefused { intruder };
+    let expected = InstanceAdminAlert::IntruderRefused {
+        socket: SocketName::Peer(PeerUnit::parse(&core.unit).expect("a unit")),
+        intruder: Intruder::OtherUnit,
+    };
     assert_eq!(core.alerts.raised(), [expected.into()]);
 }
 
@@ -1092,7 +1111,12 @@ fn a_client_that_passes_what_blocks_delays_its_own_socket_alone() {
     if !is_alone("a_client_that_passes_what_blocks_delays_its_own_socket_alone") {
         return;
     }
-    let core = Core::on(runtime_of(1), LIMITS);
+    let limits = Limits {
+        stuck: Duration::from_millis(500),
+        stuck_alert: Duration::from_secs(1),
+        ..LIMITS
+    };
+    let core = Core::on(runtime_of(1), limits);
     core.list(GROUP, &[std::process::id()]);
     core.list("/passes", &[]);
     core.listen(&core.unit, Said::new(|| Ok(GROUP.to_owned())));
@@ -1121,6 +1145,20 @@ fn a_client_that_passes_what_blocks_delays_its_own_socket_alone() {
         assert!(next.is_kept_waiting(), "{unit}");
     }
     core.greeted();
+    // Both are told, in the log and to the instance admin, and the socket that serves is not.
+    let stuck = |unit: &str| {
+        let socket = SocketName::Peer(PeerUnit::parse(unit).expect("a unit"));
+        InstanceAdminAlert::SocketStuck { socket }.into()
+    };
+    until(|| {
+        let raised = core.alerts.raised();
+        raised.contains(&stuck(&closed)) && raised.contains(&stuck(&read))
+    });
+    assert!(!core.alerts.raised().contains(&stuck(&core.unit)));
+    let told = |unit: &str| format!("peer/{unit}: nobody is served");
+    let lines = crate::log::captured::lines();
+    let is_told = |unit| lines.iter().any(|line| line.contains(&told(unit)));
+    assert!(is_told(&closed) && is_told(&read) && !is_told(&core.unit));
 }
 
 /// A connection keeps its place until it is closed: behind a client that makes the thread wait, the Core
@@ -1160,11 +1198,10 @@ fn admin_core(user: u32) -> (Core, PathBuf) {
 fn admin_core_with(user: u32, limits: Limits) -> (Core, PathBuf) {
     let core = Core::new(limits);
     let listener = core.sockets.directory.admin().expect("made");
-    let name = format!("admin-{user}");
     core.sockets
         .serve(
             listener,
-            name,
+            SocketName::Admin,
             Entry::User(user),
             Arc::new(admin::AdminService),
         )
@@ -1188,10 +1225,10 @@ fn the_administration_socket_is_for_one_user() {
 
     let (_core, path) = admin_core(own + 1);
     assert!(Client::connect(&path).is_closed());
-    let expected = format!("admin-{}: refused not-root", own + 1);
+    let expected = "admin: refused not-root";
     until(|| {
         let lines = crate::log::captured::lines();
-        lines.iter().any(|line| line.contains(&expected))
+        lines.iter().any(|line| line.contains(expected))
     });
 }
 

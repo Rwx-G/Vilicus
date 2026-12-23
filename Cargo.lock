@@ -737,6 +737,7 @@ dependencies = [
  "unicode-normalization",
  "vilicus-crypto",
  "vilicus-module-api",
+ "vilicus-peer",
  "vilicus-proto",
  "vilicus-storage",
  "vilicus-types",
@@ -809,6 +810,14 @@ name = "vilicus-module-api"
 version = "0.0.0"
 dependencies = [
  "vilicus-types",
+]
+
+[[package]]
+name = "vilicus-peer"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "tokio",
 ]
 
 [[package]]

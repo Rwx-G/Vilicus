@@ -44,6 +44,7 @@ missing_docs = "deny"
 [workspace.dependencies]
 vilicus-types = { path = "crates/vilicus-types" }
 vilicus-proto = { path = "crates/vilicus-proto" }
+vilicus-peer = { path = "crates/vilicus-peer" }
 vilicus-crypto = { path = "crates/vilicus-crypto" }
 vilicus-storage = { path = "crates/vilicus-storage" }
 vilicus-module-api = { path = "crates/vilicus-module-api" }

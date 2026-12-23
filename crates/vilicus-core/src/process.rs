@@ -97,7 +97,6 @@ use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
 use crate::execution::Execution;
 use crate::handlers::Handlers;
 use crate::log;
-use crate::pidfd;
 use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 use crate::sockets::admin::AdminService;
 use crate::sockets::{Limits, RUNTIME_DIRECTORY, SocketError, Sockets, Stop};
@@ -303,7 +302,7 @@ fn serve(
     let sockets_stop = Stop::default();
     let on_sigterm = at_sigterm(sockets_stop.clone(), sigterm);
     vilicus_crypto::start_key_memory(on_sigterm, in_module_code).map_err(StartError::KeyMemory)?;
-    pidfd::check_kernel().map_err(StartError::Kernel)?;
+    vilicus_peer::check_kernel().map_err(StartError::Kernel)?;
     let (settings, given) = Settings::of_host().map_err(StartError::Settings)?;
     let origin = if given { "of" } else { "by default, without" };
     log::line(format_args!(

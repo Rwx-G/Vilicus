@@ -5,6 +5,8 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use vilicus_peer::identity::is_shortage;
+use vilicus_peer::{Client, NotVerified, Unverified};
 use vilicus_proto::message::HelloRefusal;
 
 use super::Limits;
@@ -116,15 +118,37 @@ impl Refused {
     /// The refusal for `error` of the kernel: `refusal`, unless the host is short of what any client
     /// needs.
     pub(super) fn by_kernel(refusal: Refusal, error: &io::Error) -> Self {
-        let errno = error.raw_os_error();
-        let is_short = matches!(errno, Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM));
         Self {
-            refusal: if is_short {
+            refusal: if is_shortage(error) {
                 Refusal::HostShortage
             } else {
                 refusal
             },
-            errno,
+            errno: error.raw_os_error(),
+        }
+    }
+}
+
+impl From<NotVerified> for Refusal {
+    fn from(why: NotVerified) -> Self {
+        match why {
+            NotVerified::NoPidfd => Self::NoPidfd,
+            NotVerified::NoCredentials => Self::NoCredentials,
+            NotVerified::CgroupUnknown => Self::CgroupUnknown,
+            NotVerified::UnitNotActive => Self::UnitNotActive,
+            NotVerified::CgroupUnreadable => Self::CgroupUnreadable,
+            NotVerified::OtherUnit => Self::OtherUnit,
+            NotVerified::PeerExited => Self::PeerExited,
+            NotVerified::HostShortage => Self::HostShortage,
+        }
+    }
+}
+
+impl From<Unverified> for Refused {
+    fn from(unverified: Unverified) -> Self {
+        Self {
+            refusal: unverified.why.into(),
+            errno: unverified.errno,
         }
     }
 }
@@ -161,13 +185,6 @@ impl From<HelloRefusal> for Refusal {
             HelloRefusal::NoCommonVersion => Self::NoCommonVersion,
         }
     }
-}
-
-/// The process of a client as the kernel names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Client {
-    pub(super) pid: i32,
-    pub(super) uid: u32,
 }
 
 /// What was refused on one socket and when that was last said.

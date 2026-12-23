@@ -2,8 +2,7 @@
 //!
 //! `SO_PEERPIDFD` gives a descriptor of the process that called `connect`, never of a later one that
 //! took its number. It becomes readable when that process exits. Every `unsafe` block of the crate is
-//! in this module, behind safe functions, and calls what D140 names for the Core: `SO_PEERPIDFD` and
-//! the polling of a pidfd.
+//! in this module, behind safe functions: `SO_PEERPIDFD` and the polling of a pidfd (D140, D168).
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -21,7 +20,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(100);
 /// The pidfd of the process that connected `socket`, a connected Unix stream socket. Every error is
 /// the kernel's; Linux 6.12 gives `EINVAL` for a process already reaped.
 #[allow(unsafe_code)] // Two calls; no approved dependency reads SO_PEERPIDFD safely (D125, D140).
-pub(crate) fn of_peer(socket: &impl AsFd) -> io::Result<OwnedFd> {
+pub fn of_peer(socket: &impl AsFd) -> io::Result<OwnedFd> {
     let mut descriptor: libc::c_int = -1;
     let mut len = DESCRIPTOR_LEN;
     // SAFETY: the socket is borrowed, so open, for the whole call. `descriptor` is a writable int and
@@ -48,7 +47,7 @@ pub(crate) fn of_peer(socket: &impl AsFd) -> io::Result<OwnedFd> {
 
 /// Whether the process of `pidfd` exited: asked without waiting, and without any right over it.
 #[allow(unsafe_code)] // One call; the runtime's readiness comes late, and this check is ordered.
-pub(crate) fn has_exited(pidfd: BorrowedFd<'_>) -> io::Result<bool> {
+pub fn has_exited(pidfd: BorrowedFd<'_>) -> io::Result<bool> {
     let mut entry = libc::pollfd {
         fd: pidfd.as_raw_fd(),
         events: libc::POLLIN,
@@ -65,7 +64,7 @@ pub(crate) fn has_exited(pidfd: BorrowedFd<'_>) -> io::Result<bool> {
 
 /// Whether the kernel has `SO_PEERPIDFD` (Linux 6.5), asked of a socket pair of this process: the
 /// call itself is the test, not the version number.
-pub(crate) fn check_kernel() -> io::Result<()> {
+pub fn check_kernel() -> io::Result<()> {
     let (one, _other) = UnixStream::pair()?;
     if has_exited(of_peer(&one)?.as_fd())? {
         return Err(io::ErrorKind::InvalidData.into());
@@ -79,21 +78,21 @@ pub(crate) fn check_kernel() -> io::Result<()> {
 /// unsound. The receiver of a pipe takes any owned descriptor safely, and is used here for its
 /// readiness alone: nothing is ever read through it.
 #[derive(Debug)]
-pub(crate) struct ProcessEnd(pipe::Receiver);
+pub struct ProcessEnd(pipe::Receiver);
 
 impl ProcessEnd {
     /// Watches the process of `pidfd`. Called on the runtime.
-    pub(crate) fn watch(pidfd: OwnedFd) -> io::Result<Self> {
+    pub fn watch(pidfd: OwnedFd) -> io::Result<Self> {
         pipe::Receiver::from_owned_fd_unchecked(pidfd).map(Self)
     }
 
     /// Whether the process exited, asked of the kernel now.
-    pub(crate) fn has_come(&self) -> io::Result<bool> {
+    pub fn has_come(&self) -> io::Result<bool> {
         has_exited(self.0.as_fd())
     }
 
     /// Returns once the process exited, or once nothing can tell any more whether it did.
-    pub(crate) async fn come(&self) {
+    pub async fn come(&self) {
         while self.0.readable().await.is_ok() {
             if self.has_come().unwrap_or(true) {
                 return;

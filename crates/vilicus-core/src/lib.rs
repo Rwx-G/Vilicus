@@ -49,7 +49,6 @@ pub mod handlers;
 pub mod keys;
 mod log;
 pub mod member_keys;
-mod pidfd;
 pub mod process;
 pub mod record;
 pub mod recovery;

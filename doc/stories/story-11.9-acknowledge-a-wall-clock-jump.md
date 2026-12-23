@@ -5,7 +5,7 @@ story: 9
 status: draft
 author: Rwx-G
 created: 2026-10-16
-implements: [AD-30, D165, FR-50]
+implements: [AD-30, D165, D169, FR-50]
 ---
 
 # Story 11.9: Acknowledge a wall-clock jump
@@ -25,7 +25,7 @@ So that suspended security delays resume only after a human has seen the jump.
 **AC2 (AD-30, FR-50)**
 **Given** a suspended state
 **When** an adult acknowledges in the member web with a step-up bound to that acknowledgement
-**Then** the suspension the page showed, and no other, is acknowledged by that adult, and the security delays resume, each completing only once its whole duration of uptime has accumulated since it started (Story 5.2)
+**Then** the suspension the page showed, and no other, nor once the clocks came in doubt again (D169), is acknowledged by that adult, and the security delays resume, each completing only once its whole duration of uptime has accumulated since it started (Story 5.2)
 **And** every adult is notified and an audit entry records the acknowledgement
 
 **AC3 (AD-30)**

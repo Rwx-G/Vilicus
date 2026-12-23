@@ -2,6 +2,7 @@
 //! stop.
 
 use std::fs;
+use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
 use tokio::runtime::Runtime;
@@ -29,6 +30,15 @@ fn new_paths(label: &str) -> CorePaths {
     let instance_key = data.join("instance-key");
     fs::write(&instance_key, [0x42; 32]).expect("written");
     CorePaths { instance_key, data }
+}
+
+/// What seals the rows of a test's `core.db`: the product's, of a fixed instance key.
+pub(crate) fn seal() -> Box<dyn RowSeal> {
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    let made = MADE.fetch_add(1, Ordering::Relaxed);
+    keys_at(&new_paths(&format!("core-seal-{made}")))
+        .expect("the keys")
+        .1
 }
 
 /// A Core with its `core.db`, on clocks the test sets.
@@ -201,6 +211,11 @@ fn a_deadline_is_cancelled_before_its_end_and_settled_after() {
     ));
     core.wait(core.db.settle_deadline(veto)).expect("settled");
     assert!(core.deadlines().is_empty());
+
+    let next = core.veto();
+    let of = |id| core.wait(core.db.deadline(id)).expect("read");
+    assert_eq!(of(veto), None, "a later one is not taken for it");
+    assert_eq!(of(next).map(|deadline| deadline.id), Some(next));
 }
 
 /// AC4: the suspension is known at once to whoever asks, and ends with its acknowledgement alone.
@@ -245,8 +260,8 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
 fn a_doubt_that_cannot_be_written_suspends() {
     let core = Core::new("core-unwritable", BesideNewCoreDb::NewWrappers);
     core.veto();
-    let key = CoreKey::at(&core.paths).expect("the key");
-    let mut other = vilicus_storage::open_core(&core.paths.data, &key).expect("opened");
+    let (key, seal) = keys_at(&core.paths).expect("the keys");
+    let mut other = vilicus_storage::open_core(&core.paths.data, &key, seal).expect("opened");
     other
         .transaction(|_| {
             core.clocks.move_wall(48 * HOUR_MILLIS);
@@ -313,8 +328,8 @@ fn a_stop_saves_the_uptime() {
         core.wait(core.db.deadlines()),
         Err(CoreDbError::Closed)
     ));
-    let key = CoreKey::at(&core.paths).expect("the key");
-    let mut store = vilicus_storage::open_core(&core.paths.data, &key).expect("opened");
+    let (key, seal) = keys_at(&core.paths).expect("the keys");
+    let mut store = vilicus_storage::open_core(&core.paths.data, &key, seal).expect("opened");
     let clock = store.transaction(|tables| tables.clock()).expect("read");
     let expected = ClockRow {
         uptime: 7_000,

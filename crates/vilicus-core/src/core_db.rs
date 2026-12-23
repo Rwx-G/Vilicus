@@ -30,9 +30,9 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, oneshot};
-use vilicus_crypto::{CryptoError, DatabaseKey, InstanceKey};
+use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey};
 use vilicus_storage::{
-    AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, SuspensionId,
+    AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal, SuspensionId,
     SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
@@ -114,13 +114,32 @@ impl From<vilicus_storage::Error> for CoreDbUnavailable {
 /// The key of `core.db`, whose text is lent for the call that keys the connection.
 struct CoreKey(DatabaseKey);
 
-impl CoreKey {
-    /// Derives it from the instance key of `paths`, which is wiped as this returns.
-    fn at(paths: &CorePaths) -> Result<Self, CoreDbUnavailable> {
-        InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)
-            .and_then(|instance| instance.core_metadata_key())
-            .map(Self)
-            .map_err(CoreDbUnavailable::NoInstanceKey)
+/// The key of the MAC over the rows that must agree, held for as long as the file is open.
+struct CoreRowSeal(CoreRowsKey);
+
+/// Both keys, derived from the instance key of `paths`, which is wiped as this returns.
+fn keys_at(paths: &CorePaths) -> Result<(CoreKey, Box<dyn RowSeal>), CoreDbUnavailable> {
+    let derive = || {
+        let instance = InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)?;
+        Ok((instance.core_metadata_key()?, instance.core_rows_key()?))
+    };
+    let (database, rows) = derive().map_err(CoreDbUnavailable::NoInstanceKey)?;
+    Ok((CoreKey(database), Box::new(CoreRowSeal(rows))))
+}
+
+impl RowSeal for CoreRowSeal {
+    fn seal(&self, rows: &[&[u8]]) -> vilicus_storage::Result<Vec<u8>> {
+        let mac = self.0.seal(rows);
+        mac.map(|mac| mac.to_vec())
+            .map_err(|_| vilicus_storage::Error::KeyUnavailable)
+    }
+
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> vilicus_storage::Result<bool> {
+        match self.0.verify(stored, rows) {
+            Ok(()) => Ok(true),
+            Err(CryptoError::Mac) => Ok(false),
+            Err(_) => Err(vilicus_storage::Error::KeyUnavailable),
+        }
     }
 }
 
@@ -154,13 +173,13 @@ pub fn create(
     beside: BesideNewCoreDb,
     clocks: &dyn Clocks,
 ) -> Result<(), CoreDbUnavailable> {
-    let key = CoreKey::at(paths)?;
+    let (key, seal) = keys_at(paths)?;
     let counter = match beside {
         BesideNewCoreDb::NewWrappers => Some(0),
         BesideNewCoreDb::ExistingWrappers => None,
     };
     let now = clocks.read().wall;
-    let store = vilicus_storage::create_core(&paths.data, &key, time_zone, counter, now)?;
+    let store = vilicus_storage::create_core(&paths.data, &key, seal, time_zone, counter, now)?;
     Ok(store.close()?)
 }
 
@@ -436,7 +455,8 @@ impl CoreDb {
         alerts: Arc<Alerts>,
         running: impl Send + 'static,
     ) -> Result<Self, CoreDbUnavailable> {
-        let store = vilicus_storage::open_core(&paths.data, &CoreKey::at(paths)?)?;
+        let (key, seal) = keys_at(paths)?;
+        let store = vilicus_storage::open_core(&paths.data, &key, seal)?;
         let suspended = Arc::new(AtomicBool::new(true));
         let mut keeper =
             Keeper::resume(store, clocks, Arc::clone(&alerts), Arc::clone(&suspended))?;
@@ -558,6 +578,12 @@ impl CoreDb {
     pub async fn deadlines(&self) -> Result<Vec<Deadline>, CoreDbError> {
         let rows = self.read(|tables| tables.deadlines()).await?;
         Ok(rows.into_iter().map(Deadline::from).collect())
+    }
+
+    /// The deadline `id`, if it is kept: what waits for one asks for the very one it started.
+    pub async fn deadline(&self, id: DeadlineId) -> Result<Option<Deadline>, CoreDbError> {
+        let deadlines = self.deadlines().await?;
+        Ok(deadlines.into_iter().find(|deadline| deadline.id == id))
     }
 
     /// Cancels a deadline that is not over: a veto, a cancelled recovery, an answered request.
@@ -769,4 +795,4 @@ pub(crate) async fn check_wrappers(data: &Path, core_db: Option<&CoreDb>, alerts
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

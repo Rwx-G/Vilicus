@@ -7,6 +7,25 @@ use std::fs;
 use super::*;
 use crate::tests::{KEY, TestKey, key_text, raw_connection, scratch_dir};
 
+/// Stands for the Core's MAC: its stored form is what it covers.
+struct PlainSeal;
+
+impl RowSeal for PlainSeal {
+    fn seal(&self, rows: &[&[u8]]) -> Result<Vec<u8>> {
+        let mut rows = rows.to_vec();
+        rows.sort_unstable();
+        Ok([b"sealed", rows.concat().as_slice()].concat())
+    }
+
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> Result<bool> {
+        Ok(self.seal(rows)? == stored)
+    }
+}
+
+fn seal() -> Box<dyn RowSeal> {
+    Box::new(PlainSeal)
+}
+
 const OTHER_KEY: TestKey = TestKey(key_text([0x11; 32]));
 
 fn at(millis: i64) -> UtcMillis {
@@ -23,7 +42,7 @@ fn paris() -> TimeZoneName {
 
 fn created(label: &str) -> (PathBuf, CoreStore) {
     let dir = scratch_dir(label);
-    let store = create_core(&dir, &KEY, &paris(), None, at(1_000)).expect("created");
+    let store = create_core(&dir, &KEY, seal(), &paris(), None, at(1_000)).expect("created");
     (dir, store)
 }
 
@@ -92,7 +111,7 @@ fn what_a_transaction_wrote_is_read_after_a_reopening() {
         tables.set_wrapper_counter(counter)
     });
     store.close().expect("closed");
-    let mut store = open_core(&dir, &KEY).expect("opened");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
     within(&mut store, |tables| {
         assert_eq!(tables.time_zone()?, utc);
         assert_eq!(
@@ -123,7 +142,7 @@ fn a_failed_transaction_writes_nothing() {
 fn a_missing_file_is_refused_and_not_created() {
     let dir = scratch_dir("core-missing");
     assert!(matches!(
-        open_core(&dir, &KEY),
+        open_core(&dir, &KEY, seal()),
         Err(Error::CoreDbMissing(path)) if path == dir.join(CORE_FILE_NAME)
     ));
     assert!(contents(&dir).is_empty());
@@ -152,13 +171,13 @@ fn a_file_refused_for_its_key_loses_nothing() {
     let before = contents(&dir);
     for directory in [&dir, &crashed] {
         assert!(matches!(
-            open_core(directory, &OTHER_KEY),
+            open_core(directory, &OTHER_KEY, seal()),
             Err(Error::WrongKey)
         ));
     }
     assert!(contents(&dir) == before, "a byte changed");
     for directory in [&dir, &crashed] {
-        let mut store = open_core(directory, &KEY).expect("the right key");
+        let mut store = open_core(directory, &KEY, seal()).expect("the right key");
         let policy = within(&mut store, |tables| {
             tables.policy(RuntimePolicyKey::ProposedUnlockWindow)
         });
@@ -177,12 +196,12 @@ fn a_damaged_or_empty_file_is_refused_and_kept() {
     damaged[100] ^= 1;
     for bytes in [damaged, b"not a database at all".to_vec()] {
         fs::write(&path, &bytes).expect("damaged");
-        assert!(open_core(&dir, &KEY).is_err());
+        assert!(open_core(&dir, &KEY, seal()).is_err());
         assert_eq!(fs::read(&path).expect("read"), bytes);
     }
     fs::write(&path, b"").expect("emptied");
     assert!(matches!(
-        open_core(&dir, &KEY),
+        open_core(&dir, &KEY, seal()),
         Err(Error::CoreDbSchemaVersion { found: None })
     ));
     assert_eq!(fs::read(&path).expect("read"), b"");
@@ -200,12 +219,12 @@ fn a_file_of_another_version_or_schema_is_refused() {
     };
     change("UPDATE _meta SET value = 2");
     assert!(matches!(
-        open_core(&dir, &KEY),
+        open_core(&dir, &KEY, seal()),
         Err(Error::CoreDbSchemaVersion { found: Some(2) })
     ));
     change("DELETE FROM _meta");
     assert!(matches!(
-        open_core(&dir, &KEY),
+        open_core(&dir, &KEY, seal()),
         Err(Error::CoreDbSchemaVersion { found: None })
     ));
     change(
@@ -213,14 +232,14 @@ fn a_file_of_another_version_or_schema_is_refused() {
          CREATE TRIGGER planted AFTER INSERT ON alerts BEGIN DELETE FROM alerts; END;",
     );
     assert!(matches!(
-        open_core(&dir, &KEY),
+        open_core(&dir, &KEY, seal()),
         Err(Error::CoreDbSchemaChanged)
     ));
     change("DROP TRIGGER planted");
-    open_core(&dir, &KEY).expect("this version's schema");
+    open_core(&dir, &KEY, seal()).expect("this version's schema");
     change("DROP TABLE _meta");
     assert!(matches!(
-        open_core(&dir, &KEY),
+        open_core(&dir, &KEY, seal()),
         Err(Error::CoreDbSchemaVersion { found: None })
     ));
 }
@@ -233,7 +252,7 @@ fn a_file_is_never_created_over_another() {
     store.close().expect("closed");
     let before = contents(&dir);
     assert!(matches!(
-        create_core(&dir, &KEY, &paris(), None, at(2_000)),
+        create_core(&dir, &KEY, seal(), &paris(), None, at(2_000)),
         Err(Error::AlreadyExists(_))
     ));
     assert_eq!(contents(&dir), before);
@@ -242,7 +261,7 @@ fn a_file_is_never_created_over_another() {
     let wal = left.join("core.db-wal");
     fs::write(&wal, b"pages of the file that was there").expect("left");
     assert!(matches!(
-        create_core(&left, &KEY, &paris(), None, at(2_000)),
+        create_core(&left, &KEY, seal(), &paris(), None, at(2_000)),
         Err(Error::AlreadyExists(path)) if path == wal
     ));
     assert_eq!(contents(&left).len(), 1);
@@ -253,7 +272,7 @@ fn what_an_interrupted_creation_left_is_discarded() {
     let dir = scratch_dir("core-interrupted");
     fs::write(dir.join("core.db.create"), b"half a file").expect("left");
     fs::write(dir.join("core.db.create-wal"), b"half a log").expect("left");
-    let mut store = create_core(&dir, &KEY, &paris(), None, at(1_000)).expect("created");
+    let mut store = create_core(&dir, &KEY, seal(), &paris(), None, at(1_000)).expect("created");
     assert_eq!(within(&mut store, |tables| tables.time_zone()), paris());
 }
 
@@ -409,7 +428,7 @@ fn an_alert_keeps_its_count_and_its_deliveries() {
         Ok(id)
     });
     store.close().expect("closed");
-    let mut store = open_core(&dir, &KEY).expect("opened");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
     within(&mut store, |tables| {
         let interrupted = tables.move_deliveries(
             AlertDeliveryState::Sending,
@@ -492,8 +511,10 @@ fn a_value_outside_its_closed_set_is_refused() {
              UPDATE household SET time_zone = 'nowhere at all';",
         )
         .expect("changed");
+    let rows = authenticated_rows(&connection).expect("read");
+    store_mac(&connection, &PlainSeal, &rows).expect("sealed");
     connection.close().expect("closed");
-    let mut store = open_core(&dir, &KEY).expect("opened");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
     let malformed = |result: Result<()>, expected: &str| match result {
         Err(Error::MalformedCoreRow { table, column }) => {
             assert_eq!(format!("{table}.{column}"), expected);
@@ -512,4 +533,109 @@ fn a_value_outside_its_closed_set_is_refused() {
         store.transaction(|tables| tables.time_zone().map(drop)),
         "household.time_zone",
     );
+}
+
+/// The pages a table and its indexes are made of, when each is one page.
+fn root_pages(path: &Path, table: &str) -> Vec<usize> {
+    let connection = raw_connection(path);
+    let mut statement = connection
+        .prepare("SELECT rootpage FROM sqlite_master WHERE tbl_name = ?1 AND rootpage > 0")
+        .expect("prepared");
+    let pages = statement
+        .query_map([table], |row| row.get::<_, i64>(0))
+        .expect("read");
+    pages
+        .map(|page| usize::try_from(page.expect("a page")).expect("positive"))
+        .collect()
+}
+
+const PAGE: usize = 4096;
+
+/// `file` with the pages `pages` of `older`.
+fn spliced(file: &[u8], older: &[u8], pages: &[usize]) -> Vec<u8> {
+    let mut spliced = file.to_vec();
+    for page in pages {
+        let bytes = (page - 1) * PAGE..page * PAGE;
+        spliced[bytes.clone()].copy_from_slice(&older[bytes]);
+    }
+    spliced
+}
+
+/// Review M1: the pages of a table of an older copy are valid pages of the file, and are refused beside
+/// today's others, whichever table they are of. The whole older copy is not.
+#[test]
+fn pages_of_an_older_copy_are_refused_beside_today_s() {
+    let (dir, mut store) = created("core-splice");
+    let path = dir.join(CORE_FILE_NAME);
+    let kept = within(&mut store, |tables| {
+        let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+        tables.set_wrapper_counter(WrapperCounterRow {
+            confirmed: Some(1),
+            intended: None,
+        })?;
+        tables.insert_deadline(&veto(1))?;
+        Ok(id)
+    });
+    store.close().expect("closed");
+    let older = fs::read(&path).expect("read");
+
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        for row in tables.deadlines()? {
+            tables.remove_deadline(row.id)?;
+        }
+        tables.insert_deadline(&veto(1))?;
+        tables.set_clock(ClockRow {
+            uptime: 9_000,
+            wall_seen: at(10_000),
+        })?;
+        tables.set_wrapper_counter(WrapperCounterRow {
+            confirmed: Some(2),
+            intended: None,
+        })?;
+        assert!(tables.acknowledge(kept, at(9), subject(3))?);
+        Ok(())
+    });
+    store.close().expect("closed");
+    let today = fs::read(&path).expect("read");
+    assert_eq!(older.len(), today.len());
+
+    for (table, _) in AUTHENTICATED {
+        let pages = root_pages(&path, table);
+        fs::write(&path, spliced(&today, &older, &pages)).expect("spliced");
+        assert!(
+            matches!(open_core(&dir, &KEY, seal()), Err(Error::CoreDbMixed)),
+            "{table}"
+        );
+        let mac = [pages, root_pages(&path, "rows_mac")].concat();
+        fs::write(&path, spliced(&today, &older, &mac)).expect("spliced");
+        assert!(
+            matches!(open_core(&dir, &KEY, seal()), Err(Error::CoreDbMixed)),
+            "{table} with its MAC"
+        );
+        fs::write(&path, &today).expect("put back");
+    }
+    for whole in [&today, &older] {
+        fs::write(&path, whole).expect("written");
+        open_core(&dir, &KEY, seal()).expect("of one moment");
+    }
+}
+
+/// A file mixed while it is open is found by the next transaction, which gives it no MAC.
+#[test]
+fn a_file_mixed_while_open_is_not_sealed_again() {
+    let (_, mut store) = created("core-mixed-open");
+    within(&mut store, |tables| tables.insert_deadline(&veto(1)));
+    let raw = |store: &CoreStore, uptime: u64| {
+        let sql = format!("UPDATE clock SET uptime = {uptime}");
+        store.raw().execute_batch(&sql).expect("changed");
+    };
+    raw(&store, 9_000);
+    for _ in 0..2 {
+        let refused: Result<()> =
+            store.transaction(|tables| tables.set_wrapper_counter(WrapperCounterRow::default()));
+        assert!(matches!(refused, Err(Error::CoreDbMixed)));
+    }
+    raw(&store, 0);
+    within(&mut store, |tables| tables.clock());
 }

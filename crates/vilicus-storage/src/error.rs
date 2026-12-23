@@ -233,6 +233,9 @@ pub enum Error {
     },
     /// The schema of `core.db` is not exactly the one its version makes.
     CoreDbSchemaChanged,
+    /// The rows of `core.db` that must agree are not of one moment, or not written by the Core: part of
+    /// an older copy was put back.
+    CoreDbMixed,
     /// Any other SQLite failure.
     Sqlite(rusqlite::Error),
     /// A file system failure on the file, its sidecar or its directory.
@@ -472,6 +475,9 @@ impl fmt::Display for Error {
             Self::CoreDbSchemaChanged => {
                 formatter.write_str("the schema of core.db is not the one its version makes")
             }
+            Self::CoreDbMixed => {
+                formatter.write_str("parts of core.db are of another moment than the rest")
+            }
             Self::Sqlite(error) => write!(formatter, "SQLite: {}", Summary(error)),
             Self::Io(error) => write!(formatter, "file system: {error}"),
         }
@@ -528,6 +534,7 @@ impl fmt::Debug for Error {
             Self::CoreDbMissing(_) => "CoreDbMissing",
             Self::CoreDbSchemaVersion { .. } => "CoreDbSchemaVersion",
             Self::CoreDbSchemaChanged => "CoreDbSchemaChanged",
+            Self::CoreDbMixed => "CoreDbMixed",
             Self::Sqlite(_) => "Sqlite",
             Self::Io(_) => "Io",
         };

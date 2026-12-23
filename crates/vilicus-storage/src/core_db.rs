@@ -8,6 +8,15 @@
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
 //! and what it was made from are one commit.
 //!
+//! # Rows that must agree
+//!
+//! SQLCipher authenticates each page alone, so a page of an older copy is a valid page of today's file.
+//! The rows of [`AUTHENTICATED`] decide together when a delay is over: beside today's uptime, a
+//! deadline of a month ago would be over at once. One MAC covers them ([`RowSeal`]), checked as each
+//! transaction starts and written again by the one that changes them, and a file whose rows it does
+//! not cover is refused ([`Error::CoreDbMixed`]). An older copy of the whole file passes: nothing in
+//! the file can tell its age.
+//!
 //! A file that is missing, damaged, under another key, of another version or of another schema is
 //! refused as it is. [`open_core`] never creates one, and [`create_core`] refuses to run beside
 //! anything left of one: replacing a `core.db` drops every pending delay and alert, which is a human's
@@ -16,6 +25,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use vilicus_types::{
     AlertAudience, AlertDeliveryState, DeadlineKind, Id, RuntimePolicyKey, SuspensionCause,
@@ -35,6 +45,20 @@ pub const CORE_FILE_NAME: &str = "core.db";
 pub const CORE_DB_SCHEMA_VERSION: i64 = 1;
 
 const META_SCHEMA_VERSION: &str = "core_db_schema_version";
+
+/// The tables whose rows one MAC covers, with what reads them: what is over depends on the first three
+/// together, `sqlite_sequence` keeps the id of a settled deadline from being given again, and the copy
+/// of the counter is what an older `wrappers.db` is found with (D155).
+const AUTHENTICATED: &[(&str, &str)] = &[
+    ("clock", "SELECT * FROM clock"),
+    ("deadlines", "SELECT * FROM deadlines"),
+    ("suspensions", "SELECT * FROM suspensions"),
+    ("wrapper_counter", "SELECT * FROM wrapper_counter"),
+    (
+        "sqlite_sequence",
+        "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
+    ),
+];
 
 /// The schema of version 1. The members of the closed sets are not repeated here: a value outside
 /// them is refused as it is read ([`Error::MalformedCoreRow`]).
@@ -101,6 +125,10 @@ const SCHEMA: &str = "
         id INTEGER PRIMARY KEY CHECK (id = 1),
         confirmed INTEGER CHECK (confirmed >= 0),
         intended INTEGER CHECK (intended >= 0)
+    ) STRICT;
+    CREATE TABLE rows_mac (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        mac BLOB NOT NULL
     ) STRICT;
     CREATE TABLE household_key_versions (
         member BLOB PRIMARY KEY NOT NULL CHECK (length(member) = 16),
@@ -259,9 +287,19 @@ pub struct WrapperCounterRow {
     pub intended: Option<u64>,
 }
 
+/// What computes and checks the MAC of the rows that must agree, under a key this crate never holds.
+pub trait RowSeal: Send {
+    /// The stored form of the MAC of `rows`, whatever their order.
+    fn seal(&self, rows: &[&[u8]]) -> Result<Vec<u8>>;
+
+    /// Whether `stored` is the MAC of `rows`.
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> Result<bool>;
+}
+
 /// An open `core.db`.
 pub struct CoreStore {
     connection: Connection,
+    seal: Box<dyn RowSeal>,
     settings: Settings,
 }
 
@@ -293,7 +331,7 @@ fn connect(path: &Path, key: &dyn FileKeying, create: bool) -> Result<(Connectio
     handle::connect_path(path, key, Setup::Role(RoleKind::Write), create)
 }
 
-/// Creates `core.db` in `directory` under `key`, for a household in `time_zone`, with
+/// Creates `core.db` in `directory` under `key` and `seal`, for a household in `time_zone`, with
 /// `wrapper_counter` as its copy of the `wrappers.db` counter, at the wall clock `now`, and opens it.
 /// A human's step: refused beside a `core.db`, and beside the write-ahead log of one, whose pages
 /// would be read into the new file.
@@ -303,6 +341,7 @@ fn connect(path: &Path, key: &dyn FileKeying, create: bool) -> Result<(Connectio
 pub fn create_core(
     directory: &Path,
     key: &dyn FileKeying,
+    seal: Box<dyn RowSeal>,
     time_zone: &TimeZoneName,
     wrapper_counter: Option<u64>,
     now: UtcMillis,
@@ -335,21 +374,26 @@ pub fn create_core(
             "INSERT INTO wrapper_counter (id, confirmed) VALUES (1, ?1)",
             [wrapper_counter],
         )?;
-        Ok(())
+        store_mac(&connection, &*seal, &authenticated_rows(&connection)?)
     });
     let closed = handle::checkpoint_and_close(connection);
     built.and(closed)?;
     std::fs::File::open(&staging)?.sync_all()?;
     std::fs::rename(&staging, &path)?;
     file::sync_parent(&path)?;
-    open_core(directory, key)
+    open_core(directory, key, seal)
 }
 
-/// Opens `core.db` in `directory` under `key`. A file it refuses loses nothing:
+/// Opens `core.db` in `directory` under `key` and `seal`. A file it refuses loses nothing:
 /// [`Error::CoreDbMissing`] when there is none, [`Error::WrongKey`] when the key does not open it or
-/// its start is damaged, [`Error::CoreDbSchemaVersion`] and [`Error::CoreDbSchemaChanged`] when it is
+/// its start is damaged, [`Error::CoreDbMixed`] when parts of it are of another moment than the rest,
+/// [`Error::CoreDbSchemaVersion`] and [`Error::CoreDbSchemaChanged`] when it is
 /// not the file this version makes.
-pub fn open_core(directory: &Path, key: &dyn FileKeying) -> Result<CoreStore> {
+pub fn open_core(
+    directory: &Path,
+    key: &dyn FileKeying,
+    seal: Box<dyn RowSeal>,
+) -> Result<CoreStore> {
     let path = directory.join(CORE_FILE_NAME);
     let length = match std::fs::metadata(&path) {
         Ok(metadata) => metadata.len(),
@@ -383,10 +427,57 @@ pub fn open_core(directory: &Path, key: &dyn FileKeying) -> Result<CoreStore> {
         return Err(Error::CoreDbSchemaChanged);
     }
     authorizer::install_direct(&connection, Policy::Write)?;
-    Ok(CoreStore {
+    let mut store = CoreStore {
         connection,
+        seal,
         settings,
-    })
+    };
+    store.transaction(|_| Ok::<_, Error>(()))?;
+    Ok(store)
+}
+
+/// Every row the MAC covers, each as its table and its columns, each part with its type and length, so
+/// that no two rows have one encoding.
+fn authenticated_rows(connection: &Connection) -> Result<Vec<Vec<u8>>> {
+    let mut encoded = Vec::new();
+    for (table, sql) in AUTHENTICATED {
+        let mut statement = connection.prepare(sql)?;
+        let columns = statement.column_count();
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let mut bytes = Vec::new();
+            let mut part = |kind: u8, value: &[u8]| {
+                bytes.push(kind);
+                bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
+                bytes.extend_from_slice(value);
+            };
+            part(0, table.as_bytes());
+            for column in 0..columns {
+                match row.get_ref(column)? {
+                    ValueRef::Null => part(1, &[]),
+                    ValueRef::Integer(value) => part(2, &value.to_be_bytes()),
+                    ValueRef::Real(value) => part(3, &value.to_be_bytes()),
+                    ValueRef::Text(value) => part(4, value),
+                    ValueRef::Blob(value) => part(5, value),
+                }
+            }
+            encoded.push(bytes);
+        }
+    }
+    Ok(encoded)
+}
+
+fn slices(rows: &[Vec<u8>]) -> Vec<&[u8]> {
+    rows.iter().map(Vec::as_slice).collect()
+}
+
+fn store_mac(connection: &Connection, seal: &dyn RowSeal, rows: &[Vec<u8>]) -> Result<()> {
+    let mac = seal.seal(&slices(rows))?;
+    connection.execute(
+        "INSERT OR REPLACE INTO rows_mac (id, mac) VALUES (1, ?1)",
+        [mac],
+    )?;
+    Ok(())
 }
 
 impl CoreStore {
@@ -396,7 +487,8 @@ impl CoreStore {
     }
 
     /// Runs `work` in one `BEGIN IMMEDIATE` transaction, committed when it returns `Ok` and rolled
-    /// back otherwise, so that nothing it wrote stays.
+    /// back otherwise, so that nothing it wrote stays. The rows that must agree are checked first, so
+    /// that `work` decides nothing from a mixed file, and none is given a MAC.
     pub fn transaction<T, E: From<Error>>(
         &mut self,
         work: impl FnOnce(&CoreTables<'_>) -> core::result::Result<T, E>,
@@ -405,8 +497,22 @@ impl CoreStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Error::from)?;
+        let rows = authenticated_rows(&transaction)?;
+        let mac: Option<Vec<u8>> = transaction
+            .query_row("SELECT mac FROM rows_mac WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(Error::from)?;
+        if !self.seal.verify(&mac.unwrap_or_default(), &slices(&rows))? {
+            return Err(Error::CoreDbMixed.into());
+        }
         let tables = CoreTables(transaction);
         let value = work(&tables)?;
+        let written = authenticated_rows(&tables.0)?;
+        if written != rows {
+            store_mac(&tables.0, &*self.seal, &written)?;
+        }
         tables.0.commit().map_err(Error::from)?;
         Ok(value)
     }

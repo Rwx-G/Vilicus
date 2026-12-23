@@ -9,6 +9,7 @@ use vilicus_types::{TimeZoneName, UNLOCK_WINDOW_DEFAULT};
 use super::*;
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
+use crate::core_db::tests::seal;
 use crate::record::tests::{KEY, noon, scratch_dir};
 use crate::record::tests_call::{ella, noe};
 
@@ -30,7 +31,7 @@ struct Host {
 }
 
 fn resumed(directory: &Path, clocks: &SetClocks) -> (CoreStore, Timekeeper) {
-    let mut store = open_core(directory, &KEY).expect("opened");
+    let mut store = open_core(directory, &KEY, seal()).expect("opened");
     let row = store
         .transaction(|tables| tables.clock())
         .expect("the clocks");
@@ -42,7 +43,7 @@ impl Host {
         let directory = scratch_dir(label);
         let clocks = SetClocks::at(noon());
         let zone = TimeZoneName::parse("UTC").expect("a name");
-        create_core(&directory, &KEY, &zone, Some(0), noon())
+        create_core(&directory, &KEY, seal(), &zone, Some(0), noon())
             .expect("created")
             .close()
             .expect("closed");
@@ -518,11 +519,13 @@ fn an_acknowledgement_names_its_suspension() {
     assert!(host.turn().suspended);
 }
 
-/// What an older copy of the file brings back (the module documentation): a vetoed change whose
-/// delay then only gets longer.
+/// What an older copy of the file brings back (the module documentation): a vetoed change, whose delay
+/// lacks what it lacked that day, and a deadline that was over that day and is settled since.
 #[test]
 fn an_older_core_db_brings_back_a_cancelled_deadline() {
     let mut host = Host::new("rollback");
+    let over = host.start(StartDeadline::AdultVeto { change: noe() });
+    host.pass(ADULT_VETO_DELAY);
     let veto = host.veto();
     host.pass(HOUR);
     host.turn_with(true);
@@ -537,10 +540,13 @@ fn an_older_core_db_brings_back_a_cancelled_deadline() {
     let name = vilicus_storage::CORE_FILE_NAME;
     std::fs::copy(directory.join(name), older.join(name)).expect("copied");
 
-    let mut store = open_core(&directory, &KEY).expect("opened");
+    let mut store = open_core(&directory, &KEY, seal()).expect("opened");
     store
-        .transaction(|tables| tables.remove_deadline(veto))
-        .expect("vetoed");
+        .transaction(|tables| {
+            tables.remove_deadline(over)?;
+            tables.remove_deadline(veto)
+        })
+        .expect("settled, and vetoed");
     drop(store);
 
     clocks.pass(30 * MINUTE);
@@ -551,6 +557,7 @@ fn an_older_core_db_brings_back_a_cancelled_deadline() {
         store,
         time,
     };
+    assert!(host.is_over(over), "at once");
     assert!(!host.is_over(veto), "it is back");
     host.pass(ADULT_VETO_DELAY - HOUR - INSTANT);
     assert!(!host.is_over(veto));

@@ -7,6 +7,7 @@ use vilicus_types::{AlertAudience, AlertDeliveryState, TimeZoneName, UtcMillis};
 
 use super::queue::{ALERT_QUEUE_MAX, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use super::*;
+use crate::core_db::tests::seal;
 use crate::record::tests::{KEY, noon, scratch_dir};
 use crate::record::tests_call::{ella, noe};
 
@@ -238,7 +239,7 @@ fn the_text_of_an_alert_names_its_file() {
 fn new_store(label: &str) -> (std::path::PathBuf, CoreStore) {
     let directory = scratch_dir(label);
     let zone = TimeZoneName::parse("UTC").expect("a name");
-    let store = create_core(&directory, &KEY, &zone, None, noon()).expect("created");
+    let store = create_core(&directory, &KEY, seal(), &zone, None, noon()).expect("created");
     (directory, store)
 }
 
@@ -369,7 +370,7 @@ fn an_interrupted_delivery_is_never_repeated_silently() {
     assert_eq!(begin(&mut store), Ok(Attempt { may_repeat: false }));
 
     drop(store);
-    let mut store = open_core(&directory, &KEY).expect("opened");
+    let mut store = open_core(&directory, &KEY, seal()).expect("opened");
     assert_eq!(
         within(&mut store, |tables| queue::interrupt(tables, noon())),
         1

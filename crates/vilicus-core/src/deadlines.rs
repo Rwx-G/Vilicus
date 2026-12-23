@@ -32,12 +32,20 @@
 //!
 //! # What the file cannot give
 //!
-//! `core.db` is authenticated page by page, not as a whole over time: an older copy of it is a valid
-//! one. Whoever can put one back, or restores a backup, gets the uptime of that day, so a delay still
-//! running then only gets longer; but also the deadlines of that day, one vetoed since included, a
-//! suspension not yet recorded, and a lower copy of the `wrappers.db` counter. Whoever waits for a
-//! deadline therefore checks what it was for again before acting. Whoever also holds the instance key
-//! writes what they want.
+//! The rows this module reads are authenticated together, so part of an older `core.db` is refused
+//! beside the rest of today's (`vilicus_storage::open_core`). An older copy of the *whole* file is a
+//! valid one, and nothing in it tells its age. Whoever puts one back, or restores a backup, gets that
+//! day again:
+//!
+//! - its uptime with its deadlines, so a delay that was running that day still lacks what it lacked;
+//! - a deadline cancelled since, running; and one that was over and not settled that day, over at once;
+//! - no suspension recorded since, and the copy of the `wrappers.db` counter of that day, by which the
+//!   next unlock finds it out ([`AdultsAlert::CoreDbBehind`]) unless `wrappers.db` goes back as well.
+//!
+//! Whoever waits for a deadline therefore stores its [`DeadlineId`] with what it waits for, and acts on
+//! that very one, never on a deadline of the same kind and subject. An id is never given twice by one
+//! file; since an older copy gives again those given after it, what the deadline was for is checked as
+//! well. Whoever also holds the instance key writes what they want.
 
 use std::time::Duration;
 

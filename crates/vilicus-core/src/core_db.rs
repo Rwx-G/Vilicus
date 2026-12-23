@@ -42,7 +42,9 @@ use vilicus_types::{
 use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts};
 use crate::clock::Clocks;
-use crate::deadlines::{Deadline, StartDeadline, Timekeeper, UnlockWindowLength};
+use crate::deadlines::{
+    Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
+};
 use crate::execution::THREAD_STACK;
 use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
@@ -412,6 +414,16 @@ impl Keeper {
             .ok_or(CoreDbError::DeadlineExists)
     }
 
+    fn start_recovery(&mut self, member: Id) -> Result<RecoveryDeadlines, CoreDbError> {
+        self.try_turn(false)?;
+        let now = self.clocks.read();
+        let Self { store, time, .. } = self;
+        store.transaction(|tables| {
+            time.start_recovery(tables, now, member)?
+                .ok_or(CoreDbError::DeadlineExists)
+        })
+    }
+
     /// Every deadline as it stands now.
     fn deadlines(&mut self) -> Result<Vec<Deadline>, CoreDbError> {
         let now = self.clocks.read();
@@ -595,6 +607,29 @@ impl CoreDb {
     /// Starts a durable deadline. It is kept once this returns.
     pub async fn start_deadline(&self, start: StartDeadline) -> Result<DeadlineId, CoreDbError> {
         self.run(move |keeper| keeper.start_deadline(start)).await
+    }
+
+    /// Starts both deadlines of the recovery of `member`, or neither. They are kept once this returns.
+    pub async fn start_recovery(&self, member: Id) -> Result<RecoveryDeadlines, CoreDbError> {
+        self.run(move |keeper| keeper.start_recovery(member)).await
+    }
+
+    /// Forgets both deadlines of a recovery, over or not: it was cancelled, or it is done. Which of them
+    /// let it go on is read before, with [`deadline`](Self::deadline).
+    pub async fn close_recovery(&self, recovery: RecoveryDeadlines) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                let kept = tables.deadlines()?;
+                for id in [recovery.wait, recovery.cap] {
+                    if !kept.iter().any(|row| row.id == id) {
+                        return Err(CoreDbError::UnknownDeadline);
+                    }
+                    tables.remove_deadline(id)?;
+                }
+                Ok(())
+            })
+        })
+        .await
     }
 
     /// Every deadline that runs, or is over and not settled, the oldest first.

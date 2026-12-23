@@ -218,6 +218,34 @@ fn a_deadline_is_cancelled_before_its_end_and_settled_after() {
     assert_eq!(of(next).map(|deadline| deadline.id), Some(next));
 }
 
+/// Review L7: the two deadlines of a recovery are stored together or not at all, and go together.
+#[test]
+fn a_recovery_has_both_its_deadlines_or_none() {
+    let core = Core::new("core-recovery", BesideNewCoreDb::NewWrappers);
+    let start = |member| core.wait(core.db.start_recovery(member));
+    let first = start(ella()).expect("started");
+    assert_eq!(core.deadlines().len(), 2);
+    assert!(matches!(start(ella()), Err(CoreDbError::DeadlineExists)));
+
+    // Only the cap of another recovery is left: the wait stored before it is not kept.
+    let other = start(noe()).expect("started");
+    core.wait(core.db.cancel_deadline(other.wait))
+        .expect("cancelled");
+    assert!(matches!(start(noe()), Err(CoreDbError::DeadlineExists)));
+    assert_eq!(core.deadlines().len(), 3);
+    assert!(matches!(
+        core.wait(core.db.close_recovery(other)),
+        Err(CoreDbError::UnknownDeadline)
+    ));
+    assert_eq!(core.deadlines().len(), 3);
+
+    core.pass(vilicus_types::RECOVERY_WAIT);
+    core.wait(core.db.close_recovery(first))
+        .expect("one is over, one is not");
+    assert_eq!(core.deadlines().len(), 1);
+    start(ella()).expect("again");
+}
+
 /// AC4: the suspension is known at once to whoever asks, and ends with its acknowledgement alone.
 #[test]
 fn a_suspension_lasts_until_it_is_acknowledged() {

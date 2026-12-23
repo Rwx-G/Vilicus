@@ -108,6 +108,11 @@ impl Host {
         self.start(StartDeadline::AdultVeto { change: ella() })
     }
 
+    fn recovery(&mut self) -> RecoveryDeadlines {
+        self.within(|time, tables, now| time.start_recovery(tables, now, ella()))
+            .expect("no recovery yet")
+    }
+
     fn deadlines(&mut self) -> Vec<Deadline> {
         let now = self.clocks.read();
         self.time.observe(now);
@@ -161,16 +166,6 @@ fn each_deadline_lasts_what_its_kind_says() {
             ADULT_VETO_DELAY,
         ),
         (
-            StartDeadline::RecoveryWait { member },
-            DeadlineKind::RecoveryWait,
-            RECOVERY_WAIT,
-        ),
-        (
-            StartDeadline::RecoveryCap { member },
-            DeadlineKind::RecoveryCap,
-            RECOVERY_CAP,
-        ),
-        (
             StartDeadline::RequestExpiry { request: member },
             DeadlineKind::RequestExpiry,
             REQUEST_LIFETIME,
@@ -190,6 +185,15 @@ fn each_deadline_lasts_what_its_kind_says() {
             "{kind}"
         );
         assert!(!deadline.is_over);
+    }
+    let recovery = host.recovery();
+    for (id, kind, lasts) in [
+        (recovery.wait, DeadlineKind::RecoveryWait, RECOVERY_WAIT),
+        (recovery.cap, DeadlineKind::RecoveryCap, RECOVERY_CAP),
+    ] {
+        let deadline = host.deadline(id);
+        assert_eq!((deadline.kind, deadline.subject), (kind, member));
+        assert_eq!(deadline.ends_at, later(noon(), millis(lasts)));
     }
 }
 
@@ -367,7 +371,7 @@ fn an_acknowledgement_counts_what_a_delay_still_lacks_from_then() {
 #[test]
 fn the_instance_admin_lets_a_held_recovery_go_on() {
     let mut host = Host::new("suspend-admin");
-    let cap = host.start(StartDeadline::RecoveryCap { member: ella() });
+    let cap = host.recovery().cap;
     host.pass(10 * HOUR);
     let off = 30 * HOUR;
     assert!(host.restart(off).suspended);
@@ -380,7 +384,7 @@ fn the_instance_admin_lets_a_held_recovery_go_on() {
     assert!(!host.is_over(cap) && !host.is_over(during), "held");
 
     let mut host = Host::new("suspend-admin-early");
-    let cap = host.start(StartDeadline::RecoveryCap { member: ella() });
+    let cap = host.recovery().cap;
     host.pass(10 * HOUR);
     host.restart(off);
     host.clocks.move_wall(-signed(400 * HOUR));
@@ -662,9 +666,7 @@ fn an_expiry_ends_on_a_full_disk_and_a_security_delay_does_not() {
 #[test]
 fn a_recovery_waits_less_than_its_cap() {
     let mut host = Host::new("recovery");
-    let member = ella();
-    let wait = host.start(StartDeadline::RecoveryWait { member });
-    let cap = host.start(StartDeadline::RecoveryCap { member });
+    let RecoveryDeadlines { wait, cap } = host.recovery();
     host.pass(RECOVERY_WAIT);
     assert!(host.is_over(wait) && !host.is_over(cap));
     host.pass(RECOVERY_CAP - RECOVERY_WAIT);

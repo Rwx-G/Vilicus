@@ -105,23 +105,14 @@ impl UnlockWindowLength {
     }
 }
 
-/// A deadline to start. The security delays have no length to give: it is a constant (D113).
+/// A deadline to start. The security delays have no length to give: it is a constant (D113). Those of a
+/// recovery start together ([`CoreDb::start_recovery`](crate::core_db::CoreDb::start_recovery)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartDeadline {
     /// The delay during which any adult may veto a change.
     AdultVeto {
         /// The pending change.
         change: Id,
-    },
-    /// The wait of a member's recovery once the token of its alert was redeemed.
-    RecoveryWait {
-        /// The member.
-        member: Id,
-    },
-    /// The wait of a member's recovery without that token.
-    RecoveryCap {
-        /// The member.
-        member: Id,
     },
     /// The life of a pending request.
     RequestExpiry {
@@ -141,8 +132,6 @@ impl StartDeadline {
     fn parts(self) -> (DeadlineKind, Id, Duration) {
         match self {
             Self::AdultVeto { change } => (DeadlineKind::AdultVeto, change, ADULT_VETO_DELAY),
-            Self::RecoveryWait { member } => (DeadlineKind::RecoveryWait, member, RECOVERY_WAIT),
-            Self::RecoveryCap { member } => (DeadlineKind::RecoveryCap, member, RECOVERY_CAP),
             Self::RequestExpiry { request } => {
                 (DeadlineKind::RequestExpiry, request, REQUEST_LIFETIME)
             }
@@ -151,6 +140,15 @@ impl StartDeadline {
             }
         }
     }
+}
+
+/// The two deadlines of a member's recovery, which start and go together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoveryDeadlines {
+    /// The wait once the token of the recovery's alert was redeemed.
+    pub wait: DeadlineId,
+    /// The wait without that token.
+    pub cap: DeadlineId,
 }
 
 /// A deadline as it stands.
@@ -398,6 +396,38 @@ impl Timekeeper {
                 }
             }
         }
+        self.insert(tables, now, kind, subject, duration)
+    }
+
+    /// Stores both deadlines of the recovery of `member`, from `now`; `None` when one of them is kept, and
+    /// the caller then commits neither.
+    pub(crate) fn start_recovery(
+        &self,
+        tables: &CoreTables<'_>,
+        now: ClockReading,
+        member: Id,
+    ) -> Result<Option<RecoveryDeadlines>> {
+        let wait = self.insert(
+            tables,
+            now,
+            DeadlineKind::RecoveryWait,
+            member,
+            RECOVERY_WAIT,
+        )?;
+        let cap = self.insert(tables, now, DeadlineKind::RecoveryCap, member, RECOVERY_CAP)?;
+        Ok(wait
+            .zip(cap)
+            .map(|(wait, cap)| RecoveryDeadlines { wait, cap }))
+    }
+
+    fn insert(
+        &self,
+        tables: &CoreTables<'_>,
+        now: ClockReading,
+        kind: DeadlineKind,
+        subject: Id,
+        duration: Duration,
+    ) -> Result<Option<DeadlineId>> {
         let duration = millis(duration);
         tables.insert_deadline(&NewDeadline {
             kind,

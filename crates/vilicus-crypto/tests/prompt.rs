@@ -40,6 +40,22 @@ const TESTS: &[(&str, fn())] = &[
         a_stop_gives_the_echo_back_and_the_prompt_starts_again,
     ),
     (
+        "a_stop_that_cannot_wait_has_the_prompt_start_again",
+        a_stop_that_cannot_wait_has_the_prompt_start_again,
+    ),
+    (
+        "a_signal_blocked_from_the_start_is_left_alone",
+        a_signal_blocked_from_the_start_is_left_alone,
+    ),
+    (
+        "a_prompt_that_cannot_be_shown_can_be_ended",
+        a_prompt_that_cannot_be_shown_can_be_ended,
+    ),
+    (
+        "a_process_with_another_thread_asks_nothing",
+        a_process_with_another_thread_asks_nothing,
+    ),
+    (
         "an_ignored_signal_has_the_prompt_start_again",
         an_ignored_signal_has_the_prompt_start_again,
     ),
@@ -56,6 +72,10 @@ const TESTS: &[(&str, fn())] = &[
         an_answer_is_read_from_what_comes_after_the_question,
     ),
     (
+        "nothing_typed_after_an_answer_is_left_to_the_shell",
+        nothing_typed_after_an_answer_is_left_to_the_shell,
+    ),
+    (
         "a_secret_from_a_file_or_a_pipe_is_not_taken",
         a_secret_from_a_file_or_a_pipe_is_not_taken,
     ),
@@ -63,7 +83,7 @@ const TESTS: &[(&str, fn())] = &[
 
 fn main() {
     if let Some(part) = std::env::var_os(PART) {
-        return on_the_terminal(part == "answer");
+        return on_the_terminal(part.to_str().expect("a part"));
     }
     let filter = std::env::args().skip(1).find(|word| !word.starts_with('-'));
     for (name, test) in TESTS {
@@ -74,19 +94,29 @@ fn main() {
     }
 }
 
-fn on_the_terminal(is_answer: bool) {
+fn on_the_terminal(part: &str) {
     let mut terminal = match Terminal::open() {
         Ok(terminal) => terminal,
         Err(error) => return println!("refused: {error:?}"),
     };
-    if is_answer {
+    if part == "answer" {
         println!("soon");
         // What the person types too early must be there before the question.
         std::thread::sleep(Duration::from_secs(1));
-        let answer = terminal.answer("Go on? ").expect("an answer");
-        return println!("answered {answer:?}");
+        return match terminal.answer("Go on? ") {
+            Ok(answer) => println!("answered {answer:?}"),
+            Err(error) => println!("refused: {error:?}"),
+        };
     }
-    match terminal.secret("Passphrase: ") {
+    if part == "threads" {
+        std::thread::spawn(|| std::thread::sleep(Duration::from_secs(60)));
+    }
+    let prompt = match part {
+        // More than a terminal that nobody reads takes.
+        "flood" => "Passphrase: ".repeat(40_000),
+        _ => "Passphrase: ".to_owned(),
+    };
+    match terminal.secret(&prompt) {
         Ok(secret) if secret.as_ref() == TYPED => println!("the secret came"),
         Ok(secret) => println!("another came, of {} bytes", secret.as_ref().len()),
         Err(error) => println!("refused: {error:?}"),
@@ -96,16 +126,22 @@ fn on_the_terminal(is_answer: bool) {
 /// Runs `part` on a terminal, while the driver plays `steps`; what the terminal showed, then how the
 /// process ended.
 fn on_a_terminal(part: &str, steps: &[(&str, &str)]) -> (String, String) {
+    on_a_terminal_through(&[], part, steps)
+}
+
+/// The same, with the process started by the command `before`.
+fn on_a_terminal_through(before: &[&str], part: &str, steps: &[(&str, &str)]) -> (String, String) {
     let steps = steps.iter().flat_map(|(step, argument)| [*step, *argument]);
     let done = Command::new("python3")
         .arg(DRIVER)
         .args(steps)
         .arg("--")
+        .args(before)
         .arg(std::env::current_exe().expect("this program"))
         .env(PART, part)
         .output()
         .expect("python3");
-    let shown = String::from_utf8(done.stdout).expect("UTF-8");
+    let shown = String::from_utf8_lossy(&done.stdout);
     let said = String::from_utf8_lossy(&done.stderr);
     assert!(done.status.success(), "{shown}{said}");
     let (shown, end) = shown.rsplit_once("\n-- ").expect("an end");
@@ -193,7 +229,7 @@ fn a_stop_gives_the_echo_back_and_the_prompt_starts_again() {
             ("expect", "Passphrase: "),
             ("echo", "off"),
             ("send", "wrong\\x1a"),
-            ("stopped", "-"),
+            ("stopped", "on"),
             ("resume", "-"),
             ("expect", "Passphrase: "),
             ("echo", "off"),
@@ -206,6 +242,66 @@ fn a_stop_gives_the_echo_back_and_the_prompt_starts_again() {
         !shown.contains("horse") && !shown.contains("wrong"),
         "{shown}"
     );
+}
+
+/// SIGSTOP leaves the terminal without echo, and bash then sets it its own way before `fg`: the prompt
+/// must not go on with the echo on.
+fn a_stop_that_cannot_wait_has_the_prompt_start_again() {
+    let (shown, end) = on_a_terminal(
+        "secret",
+        &[
+            ("expect", "Passphrase: "),
+            ("echo", "off"),
+            ("signal", "STOP"),
+            ("stopped", "off"),
+            ("resume", "-"),
+            ("expect", "Passphrase: "),
+            ("echo", "off"),
+            ("send", "correct horse battery\\n"),
+            ("expect", "the secret came"),
+        ],
+    );
+    assert_eq!(end, DONE);
+    assert!(!shown.contains("horse"), "{shown}");
+}
+
+/// Whoever started the process blocked the signal, so it never comes: it must not be waited out for ever.
+fn a_signal_blocked_from_the_start_is_left_alone() {
+    let blocks = "import os, signal, sys
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT])
+os.execv(sys.argv[1], sys.argv[1:])";
+    let steps = [
+        ("expect", "Passphrase: "),
+        ("echo", "off"),
+        ("send", "\\x03"),
+        ("sleep", "0.2"),
+        ("send", "correct horse battery\\n"),
+        ("expect", "the secret came"),
+    ];
+    let (shown, end) = on_a_terminal_through(&["python3", "-c", blocks], "secret", &steps);
+    assert_eq!(end, DONE);
+    assert_eq!(shown.matches("Passphrase: ").count(), 1);
+}
+
+/// A terminal whose output is held, as by Ctrl-S or a stalled connection.
+fn a_prompt_that_cannot_be_shown_can_be_ended() {
+    let steps = [
+        ("expect", "Passphrase: "),
+        ("unread", "0.5"),
+        ("signal", "TERM"),
+        ("ended", "-"),
+    ];
+    let (_, end) = on_a_terminal("flood", &steps);
+    assert_eq!(end, "killed SIGTERM, echo on");
+}
+
+/// The signal would come to the other thread, and end the process with the echo off.
+fn a_process_with_another_thread_asks_nothing() {
+    let steps = [("expect", "refused: ")];
+    let (shown, end) = on_a_terminal("threads", &steps);
+    assert_eq!(end, DONE);
+    assert!(shown.contains("ThreadsRunning { threads: 2 }"), "{shown}");
+    assert!(!shown.contains("Passphrase: "), "{shown}");
 }
 
 /// Rust ignores SIGPIPE, as `nohup` does SIGHUP: the process goes on, and so must the prompt.
@@ -232,7 +328,7 @@ fn a_process_of_the_background_asks_nothing() {
         &[
             ("expect", "Passphrase: "),
             ("send", "\\x1a"),
-            ("stopped", "-"),
+            ("stopped", "on"),
             ("background", "-"),
             ("expect", "refused: Background"),
         ],
@@ -281,6 +377,35 @@ fn an_answer_is_read_from_what_comes_after_the_question() {
     let (shown, end) = on_a_terminal("answer", &steps);
     assert_eq!(end, DONE);
     assert!(shown.contains("Go on? no\r\nanswered \"no\""), "{shown}");
+}
+
+/// Nor what follows a line that is refused, or that a signal cuts short, and however much it is.
+fn nothing_typed_after_an_answer_is_left_to_the_shell() {
+    let command = "echo typed for the shell\\n";
+    let long = "x".repeat(SecretText::MAX_LEN + 1);
+    for (typed, said, ends) in [
+        (format!("yes\\n{command}"), "answered \"yes\"", DONE),
+        (
+            format!("yes\\n{}", command.repeat(600)),
+            "answered \"yes\"",
+            DONE,
+        ),
+        (format!("{long}\\n{command}"), "refused: TooLong", DONE),
+        (format!("\\xff\\n{command}"), "refused: NotText", DONE),
+        (format!("\\x04{command}"), "refused: Closed", DONE),
+        ("ye\\x03".to_owned(), "", "killed SIGINT, echo on"),
+    ] {
+        let steps = [("expect", "Go on? "), ("send", &typed), ("expect", said)];
+        assert_eq!(on_a_terminal("answer", &steps).1, ends, "{said}");
+    }
+    let steps = [
+        ("expect", "Go on? "),
+        ("send", "ye"),
+        ("sleep", "0.2"),
+        ("signal", "TERM"),
+    ];
+    let end = on_a_terminal("answer", &steps).1;
+    assert_eq!(end, "killed SIGTERM, echo on");
 }
 
 /// A file or a pipe does not stand in for the person, with a terminal at hand or without.

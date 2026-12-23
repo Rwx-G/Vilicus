@@ -339,15 +339,20 @@ pub fn wipe_key_memory_before_abort() {
     wipe_key_memory(Stage::Everything, Duration::ZERO);
 }
 
+/// How many threads the process has.
+fn threads() -> Result<usize, KeyMemoryError> {
+    status_field(&process_status()?, "Threads:")?
+        .parse()
+        .map_err(|_| KeyMemoryError::ProcessStatus { errno: 0 })
+}
+
 /// Blocks SIGTERM and takes it on a thread of its own: when it arrives, the thread wipes the pool, but
 /// for a key kept through the stop, and then runs `on_term`, the Core's orderly shutdown. It must be called while the process has
 /// one thread, since a thread spawned before it would still receive SIGTERM: it is refused with
 /// [`KeyMemoryError::ThreadsRunning`] otherwise. Every thread spawned afterwards inherits the
 /// blocked signal, so only that thread takes it.
 pub fn take_sigterm(on_term: impl FnOnce() + Send + 'static) -> Result<(), KeyMemoryError> {
-    let threads: usize = status_field(&process_status()?, "Threads:")?
-        .parse()
-        .map_err(|_| KeyMemoryError::ProcessStatus { errno: 0 })?;
+    let threads = threads()?;
     if threads != 1 {
         return Err(KeyMemoryError::ThreadsRunning { threads });
     }

@@ -3,32 +3,43 @@
 //!
 //! The terminal is the controlling one of the process (`/dev/tty`), and standard input must be a terminal
 //! too, so that neither a file nor a pipe can stand in for the person. The echo is turned off before the
-//! prompt is shown, and the settings found come back on every way out:
+//! prompt for a secret is shown, and the settings found come back on every way out:
 //!
 //! - a return, an error or a panic drops the guard that holds them;
-//! - every signal that would end or stop the process waits, blocked, while the echo is off. When one
+//! - every signal that would end or stop the process waits, blocked, while a line is asked for. When one
 //!   comes, what was typed is wiped, the settings come back, and only then is the signal let through. If
 //!   the process still runs afterwards, as after a stop at the shell and `fg`, the prompt starts again;
-//! - `SIGKILL` and `SIGSTOP` cannot wait. The shell then sets the terminal back, or `stty echo` does.
+//! - `SIGKILL` and `SIGSTOP` cannot wait. The shell then sets the terminal back, or `stty echo` does. As
+//!   the process is continued after `SIGSTOP`, the prompt starts again, since the shell may have turned
+//!   the echo on.
 //!
-//! The kernel's line editing is kept, so Backspace works and the secret comes in one line. What was typed
-//! before a prompt is dropped, and so is what follows the line. The kernel wipes its own copy of a line
-//! typed without echo as it is read.
+//! The kernel's line editing is kept, so Backspace works and a line comes in one piece. What was typed
+//! before a prompt is dropped, and what follows the line is too, or the shell would run it. The kernel
+//! wipes its own copy of a line typed without echo as it is read.
 //!
-//! A signal waits in the calling thread alone: the process must have no other.
+//! A signal waits in the calling thread alone, so a process with another thread is refused.
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::time::Duration;
 
-use super::errno;
+use super::{errno, threads};
 use crate::error::CryptoError;
 use crate::secret_text::{IncomingSecret, SecretText};
 
-/// The signals that end or stop nothing by default, which need not wait.
-const HARMLESS: [libc::c_int; 4] = [libc::SIGCHLD, libc::SIGCONT, libc::SIGURG, libc::SIGWINCH];
+/// The signals that end or stop nothing by default, which need not wait. SIGCONT is not one: it says that
+/// the process had stopped, and that the terminal may have other settings by now.
+const HARMLESS: [libc::c_int; 3] = [libc::SIGCHLD, libc::SIGURG, libc::SIGWINCH];
+
+/// How long nothing more must come before what was typed is taken for dropped: the terminal keeps more than
+/// one buffer, and hands the next one on once the first is empty.
+const QUIET: Duration = Duration::from_millis(50);
+
+/// How often what comes is dropped at most.
+const DROPS: u32 = 50;
 
 /// Why nothing was read from the terminal. None says anything of what was typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +49,11 @@ pub enum PromptError {
     NoTerminal,
     /// The process runs in the background: the terminal is another's.
     Background,
+    /// The process has another thread, to which a signal could come at once.
+    ThreadsRunning {
+        /// The process's thread count.
+        threads: usize,
+    },
     /// The terminal ended, or its user ended the input, before the line did.
     Closed,
     /// The line is longer than what is asked for ever is.
@@ -55,6 +71,10 @@ impl fmt::Display for PromptError {
         match self {
             Self::NoTerminal => formatter.write_str("there is no terminal to ask on"),
             Self::Background => formatter.write_str("the command runs in the background"),
+            Self::ThreadsRunning { threads } => write!(
+                formatter,
+                "a question can only be asked while the process has one thread, not {threads}"
+            ),
             Self::Closed => formatter.write_str("the input ended before the line did"),
             Self::TooLong => formatter.write_str("the line is too long"),
             Self::NotText => formatter.write_str("the line is not UTF-8 text"),
@@ -102,70 +122,61 @@ impl Terminal {
 
     /// Shows `prompt` and reads a line with the echo off.
     pub fn secret(&mut self, prompt: &str) -> Result<SecretText, PromptError> {
+        self.ask(prompt, Echo::Off)
+    }
+
+    /// Shows `prompt` and reads a line that is no secret.
+    pub fn answer(&mut self, prompt: &str) -> Result<String, PromptError> {
+        self.ask(prompt, Echo::On)
+            .map(|line| line.as_ref().to_owned())
+    }
+
+    fn ask(&mut self, prompt: &str, echo: Echo) -> Result<SecretText, PromptError> {
+        let threads =
+            threads().map_err(|error| PromptError::Memory(CryptoError::KeyMemory(error)))?;
+        if threads != 1 {
+            return Err(PromptError::ThreadsRunning { threads });
+        }
         loop {
             // Declared first, so let go last: what waits comes once the terminal is as it was.
             let signals = BlockedSignals::block()?;
             self.check_foreground()?;
-            let echo = EchoOff::on(&self.0)?;
-            self.show(prompt)?;
-            let typed = self.line(Some(&signals))?;
-            drop(echo);
-            if let Some(typed) = typed {
-                return Ok(typed);
+            let _held = HeldSettings::with(&self.0, echo)?;
+            if self.show(prompt, &signals)?
+                && let Some(line) = self.line(&signals)?
+            {
+                return Ok(line);
             }
         }
     }
 
-    /// Shows `prompt` and reads a line that is no secret. A signal ends or stops the process as ever.
-    pub fn answer(&mut self, prompt: &str) -> Result<String, PromptError> {
-        self.check_foreground()?;
-        #[allow(unsafe_code)] // tcflush, which std does not wrap.
-        // SAFETY: integers alone, and the descriptor is this file's, so open.
-        let dropped = unsafe { libc::tcflush(self.0.as_raw_fd(), libc::TCIFLUSH) };
-        if dropped != 0 {
-            return Err(failed());
-        }
-        self.show(prompt)?;
-        let line = self.line(None)?;
-        Ok(line
-            .map(|line| line.as_ref().to_owned())
-            .unwrap_or_default())
-    }
-
-    fn show(&mut self, prompt: &str) -> Result<(), PromptError> {
+    /// Shows all of `prompt`; false when one of `signals` came first.
+    fn show(&mut self, prompt: &str, signals: &BlockedSignals) -> Result<bool, PromptError> {
         let mut left = prompt.as_bytes();
         while !left.is_empty() {
             match self.0.write(left) {
                 Ok(count) => left = &left[count..],
                 Err(error) if is_passing(&error) => {
-                    wait([Some(self.0.as_fd()), None], libc::POLLOUT)?;
+                    if signals.come_before(&self.0, libc::POLLOUT)? {
+                        return Ok(false);
+                    }
                 }
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Reads a line, without its end; `None` when one of `signals` came first, and what was typed is
     /// wiped.
-    fn line(
-        &mut self,
-        signals: Option<&BlockedSignals>,
-    ) -> Result<Option<SecretText>, PromptError> {
+    fn line(&mut self, signals: &BlockedSignals) -> Result<Option<SecretText>, PromptError> {
         let memory = |error| PromptError::Memory(CryptoError::KeyMemory(error));
         let mut line = IncomingSecret::with_room(SecretText::MAX_LEN + 1).map_err(memory)?;
         while !line.take_line_end() {
             if line.space().is_empty() {
                 return Err(PromptError::TooLong);
             }
-            let came = wait(
-                [
-                    Some(self.0.as_fd()),
-                    signals.map(|signals| signals.came.as_fd()),
-                ],
-                libc::POLLIN,
-            )?;
-            if came[1] {
+            if signals.come_before(&self.0, libc::POLLIN)? {
                 return Ok(None);
             }
             match self.0.read(line.space()) {
@@ -202,27 +213,50 @@ fn is_passing(error: &io::Error) -> bool {
     )
 }
 
-/// Waits until `events` come on one of `descriptors`, or it ended; which of them.
-fn wait(descriptors: [Option<BorrowedFd<'_>>; 2], events: i16) -> io::Result<[bool; 2]> {
-    // The kernel leaves a negative descriptor out.
-    let mut entries = descriptors.map(|descriptor| libc::pollfd {
-        fd: descriptor.map_or(-1, |descriptor| descriptor.as_raw_fd()),
+/// Waits, for `limit` at most if there is one, until something comes on one of `entries`, or it ended; which
+/// of them.
+fn wait<const N: usize>(
+    entries: [(BorrowedFd<'_>, i16); N],
+    limit: Option<Duration>,
+) -> io::Result<[bool; N]> {
+    let mut entries = entries.map(|(descriptor, events)| libc::pollfd {
+        fd: descriptor.as_raw_fd(),
         events,
         revents: 0,
+    });
+    let limit = limit.map_or(-1, |limit| {
+        libc::c_int::try_from(limit.as_millis()).unwrap_or(libc::c_int::MAX)
     });
     loop {
         #[allow(unsafe_code)] // poll, which std does not wrap.
         // SAFETY: `entries` holds that many valid, writable entries, whose descriptors are borrowed, so
         // open, for the whole call.
-        let ready = unsafe { libc::poll(entries.as_mut_ptr(), entries.len() as libc::nfds_t, -1) };
-        if ready > 0 {
+        let ready =
+            unsafe { libc::poll(entries.as_mut_ptr(), entries.len() as libc::nfds_t, limit) };
+        if ready >= 0 {
             return Ok(entries.map(|entry| entry.revents != 0));
         }
         let error = io::Error::last_os_error();
-        if ready < 0 && error.kind() != io::ErrorKind::Interrupted {
+        if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
     }
+}
+
+/// Drops what was typed on `tty` and not read.
+fn drop_input(tty: &File) -> Result<(), PromptError> {
+    for _ in 0..DROPS {
+        #[allow(unsafe_code)] // tcflush, which std does not wrap.
+        // SAFETY: integers alone, and the descriptor is this file's, so open.
+        let dropped = unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) };
+        if dropped != 0 {
+            return Err(failed());
+        }
+        if wait([(tty.as_fd(), libc::POLLIN)], Some(QUIET))? == [false] {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// The settings of the terminal `tty`.
@@ -236,46 +270,66 @@ fn settings(tty: &File) -> Result<libc::termios, PromptError> {
     if read == 0 { Ok(found) } else { Err(failed()) }
 }
 
-/// Gives `tty` the settings `wanted`, once what was written is out, and drops what was typed and not read.
+/// Gives `tty` the settings `wanted`, at once: waiting until what was written is out would have no end on a
+/// terminal whose output is held.
 fn set(tty: &File, wanted: &libc::termios) -> Result<(), PromptError> {
     #[allow(unsafe_code)] // tcsetattr, which std does not wrap.
     // SAFETY: `wanted` is an initialised termios that is only read, and the descriptor is this file's, so
     // open.
-    let set = unsafe { libc::tcsetattr(tty.as_raw_fd(), libc::TCSAFLUSH, wanted) };
+    let set = unsafe { libc::tcsetattr(tty.as_raw_fd(), libc::TCSANOW, wanted) };
     if set == 0 { Ok(()) } else { Err(failed()) }
 }
 
-/// The echo of a terminal, off until this is dropped, which gives the settings found back.
-struct EchoOff {
+/// Whether what is typed is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Echo {
+    On,
+    /// The end of the line alone is.
+    Off,
+}
+
+/// The settings of a terminal while a line is asked for. What was typed before is dropped; so is what was
+/// not read once this is dropped, which gives the settings found back.
+struct HeldSettings {
     /// The same open terminal, so that what holds it can still be read and written.
     tty: File,
     found: libc::termios,
 }
 
-impl EchoOff {
-    fn on(tty: &File) -> Result<Self, PromptError> {
-        let echo = Self {
+impl HeldSettings {
+    fn with(tty: &File, echo: Echo) -> Result<Self, PromptError> {
+        let held = Self {
             tty: tty.try_clone()?,
             found: settings(tty)?,
         };
-        let mut wanted = echo.found;
-        // The end of the line alone is shown. Lines and the keys that send signals are kept, or put back
-        // if a program left the terminal without them.
-        wanted.c_lflag &= !libc::ECHO;
-        wanted.c_lflag |= libc::ECHONL | libc::ICANON | libc::ISIG;
+        let mut wanted = held.found;
+        match echo {
+            Echo::On => wanted.c_lflag |= libc::ECHO,
+            Echo::Off => {
+                wanted.c_lflag &= !libc::ECHO;
+                wanted.c_lflag |= libc::ECHONL;
+            }
+        }
+        // Lines and the keys that send signals are kept, or put back if a program left the terminal
+        // without them.
+        wanted.c_lflag |= libc::ICANON | libc::ISIG;
         wanted.c_iflag |= libc::ICRNL;
         set(tty, &wanted)?;
         // The call succeeds as soon as one of the changes was made.
-        if settings(tty)?.c_lflag & (libc::ECHO | libc::ICANON) != libc::ICANON {
+        let checked = libc::ECHO | libc::ICANON;
+        if settings(tty)?.c_lflag & checked != wanted.c_lflag & checked {
             return Err(PromptError::System(libc::ENOTTY));
         }
-        Ok(echo)
+        drop_input(tty)?;
+        Ok(held)
     }
 }
 
-impl Drop for EchoOff {
+impl Drop for HeldSettings {
     fn drop(&mut self) {
-        // A terminal that is gone has no settings to give back.
+        // Before the echo is back, which would show what comes meanwhile. A terminal that is gone has
+        // nothing to drop and no settings to give back.
+        let _ = drop_input(&self.tty);
         let _ = set(&self.tty, &self.found);
     }
 }
@@ -284,7 +338,8 @@ impl Drop for EchoOff {
 /// lets them through.
 struct BlockedSignals {
     before: libc::sigset_t,
-    /// Readable once one waits. Nothing is read of it: the signal goes on waiting.
+    /// Readable once one waits, but for those blocked before. Nothing is read of it: the signal goes on
+    /// waiting.
     came: OwnedFd,
 }
 
@@ -305,6 +360,24 @@ impl BlockedSignals {
         if !built {
             return Err(failed());
         }
+        #[allow(unsafe_code)] // pthread_sigmask, which std does not wrap (D131).
+        // SAFETY: `before` is a writable sigset_t, and without a new mask the call only reads the present
+        // one.
+        let read =
+            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut before) };
+        if read != 0 {
+            return Err(PromptError::System(read));
+        }
+        // One that whoever started the process had blocked is never let through, so none is waited for.
+        for signal in 1..=libc::SIGRTMAX() {
+            #[allow(unsafe_code)] // sigismember and sigdelset, which std does not wrap.
+            // SAFETY: both sets are initialised, and `signal` is the number of one.
+            unsafe {
+                if libc::sigismember(&raw const before, signal) == 1 {
+                    libc::sigdelset(&raw mut all, signal);
+                }
+            }
+        }
         #[allow(unsafe_code)] // signalfd, which std does not wrap (D131).
         // SAFETY: `all` is initialised; -1 asks for a new descriptor.
         let came = unsafe { libc::signalfd(-1, &raw const all, libc::SFD_CLOEXEC) };
@@ -315,13 +388,22 @@ impl BlockedSignals {
         // SAFETY: the kernel just made it for this call, so it is open and nothing else owns it.
         let came = unsafe { OwnedFd::from_raw_fd(came) };
         #[allow(unsafe_code)] // pthread_sigmask, which std does not wrap (D131).
-        // SAFETY: `all` is initialised, and `before` a writable sigset_t.
+        // SAFETY: `all` is initialised, and the present mask is known already.
         let blocked =
-            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const all, &raw mut before) };
+            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const all, std::ptr::null_mut()) };
         if blocked != 0 {
             return Err(PromptError::System(blocked));
         }
         Ok(Self { before, came })
+    }
+
+    /// Waits until one of them comes or `events` do on `tty`; true for a signal, whatever else came.
+    fn come_before(&self, tty: &File, events: i16) -> io::Result<bool> {
+        let [_, signal] = wait(
+            [(tty.as_fd(), events), (self.came.as_fd(), libc::POLLIN)],
+            None,
+        )?;
+        Ok(signal)
     }
 }
 

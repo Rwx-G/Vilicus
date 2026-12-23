@@ -3,21 +3,24 @@
 
 Usage: pty_driver.py [STEP ARGUMENT]... -- COMMAND [ARGUMENT]...
 
-COMMAND runs on a new pseudo-terminal, in the foreground of a session whose leader does what a shell
-does: it notices a stop, continues the command, and looks at the terminal once the command ended. The
-steps run in order:
+COMMAND runs on a new pseudo-terminal, in the foreground of a session whose leader does what bash does:
+it notices a stop, gives the terminal its own settings, with the echo on, before it continues the command,
+and looks at the terminal once the command ended. The steps run in order:
 
   expect TEXT        TEXT comes, after what the step before took
   send TEXT          TEXT is typed; \\n and \\x03 are read as in Python
   echo on|off        the terminal comes to that state
   signal NAME        the command gets SIG<NAME>
   sleep SECONDS      nothing is typed for that long
-  stopped -          the command is stopped, with the echo on
+  stopped on|off     the command is stopped, with the echo in that state
   resume -           the command is continued in the foreground
   background -       the command is continued in the background
+  unread SECONDS     nothing the command shows is read for that long
+  ended -            the command ends, while nothing it shows is read
 
 Once the command ended, everything the terminal showed is written to standard output, then one line:
-`-- exited CODE, echo on` or `-- killed SIGNAL, echo on`. A step that does not come within a bound fails,
+`-- exited CODE, echo on` or `-- killed SIGNAL, echo on`, with `, input left` behind it when the shell would
+read what was typed for the command. A step that does not come within a bound fails,
 with what was shown until then. Standard library only.
 """
 
@@ -36,11 +39,20 @@ def echo_is_on(descriptor):
     return bool(termios.tcgetattr(descriptor)[3] & termios.ECHO)
 
 
+def input_is_left():
+    """Whether the shell would read something, a line without its end included."""
+    settings = termios.tcgetattr(0)
+    settings[3] &= ~termios.ICANON
+    termios.tcsetattr(0, termios.TCSANOW, settings)
+    return bool(select.select([0], [], [], 0.1)[0])
+
+
 def lead(command, orders, reports):
     """The session leader: runs `command` as a job, and follows the orders of the driver."""
     signal.signal(signal.SIGTTOU, signal.SIG_IGN)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     own = os.getpgrp()
+    settings = termios.tcgetattr(0)
     ready, go = os.pipe()
     job = os.fork()
     if job == 0:
@@ -68,14 +80,17 @@ def lead(command, orders, reports):
         os.tcsetpgrp(0, own)
         if os.WIFSTOPPED(status):
             report(f"stopped, echo {echo}")
-            if os.read(orders, 1) == b"f":
+            order = os.read(orders, 1)
+            termios.tcsetattr(0, termios.TCSANOW, settings)
+            if order == b"f":
                 os.tcsetpgrp(0, job)
             os.killpg(job, signal.SIGCONT)
             continue
+        end = f"echo {echo}, input left" if input_is_left() else f"echo {echo}"
         if os.WIFEXITED(status):
-            report(f"exited {os.WEXITSTATUS(status)}, echo {echo}")
+            report(f"exited {os.WEXITSTATUS(status)}, {end}")
         else:
-            report(f"killed {signal.Signals(os.WTERMSIG(status)).name}, echo {echo}")
+            report(f"killed {signal.Signals(os.WTERMSIG(status)).name}, {end}")
         os.read(orders, 1)
         os._exit(0)
 
@@ -91,6 +106,7 @@ class Person:
             lead(command, order_reader, report_writer)
         os.close(order_reader)
         os.close(report_writer)
+        os.set_blocking(self.terminal, False)
         self.shown = b""
         self.taken = 0
         self.told = b""
@@ -100,20 +116,20 @@ class Person:
         sys.stdout.buffer.write(self.shown)
         sys.exit(f"\npty_driver: {why}")
 
-    def look(self, seconds):
+    def look(self, seconds, sources=None):
         """Takes what comes within `seconds`, from the terminal and from the leader."""
-        ready, _, _ = select.select([self.terminal, self.reports], [], [], seconds)
+        ready, _, _ = select.select(sources or [self.terminal, self.reports], [], [], seconds)
         if self.terminal in ready:
             self.shown += os.read(self.terminal, 65536)
         if self.reports in ready:
             self.told += os.read(self.reports, 4096)
 
-    def until(self, what, come):
+    def until(self, what, come, sources=None):
         deadline = time.monotonic() + BOUND
         while not come():
             if time.monotonic() > deadline:
                 self.fail(f"{what} did not come")
-            self.look(0.02)
+            self.look(0.02, sources)
 
     def report(self):
         self.until("a word of the leader", lambda: b"\n" in self.told)
@@ -126,7 +142,17 @@ class Person:
         self.taken = self.shown.find(text, self.taken) + len(text)
 
     def send(self, text):
-        os.write(self.terminal, text.encode().decode("unicode_escape").encode("latin-1"))
+        left = text.encode().decode("unicode_escape").encode("latin-1")
+
+        def typed():
+            nonlocal left
+            try:
+                left = left[os.write(self.terminal, left):]
+            except BlockingIOError:
+                pass
+            return not left
+
+        self.until("room for what is typed", typed)
 
     def echo(self, state):
         self.until(f"echo {state}", lambda: echo_is_on(self.terminal) == (state == "on"))
@@ -139,16 +165,22 @@ class Person:
         while (left := until - time.monotonic()) > 0:
             self.look(left)
 
-    def stopped(self, _):
+    def stopped(self, state):
         report = self.report()
-        if report != "stopped, echo on":
-            self.fail(f"not stopped with the echo on: {report}")
+        if report != f"stopped, echo {state}":
+            self.fail(f"not stopped with the echo {state}: {report}")
 
     def resume(self, _):
         os.write(self.orders, b"f")
 
     def background(self, _):
         os.write(self.orders, b"b")
+
+    def unread(self, seconds):
+        time.sleep(float(seconds))
+
+    def ended(self, _):
+        self.until("the end", lambda: b"\n" in self.told, [self.reports])
 
 
 def main():

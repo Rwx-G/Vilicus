@@ -11,6 +11,7 @@
 //! - [`wire`]: the closed-type check, and the [`Wire`] mapping every type implements by hand.
 //! - [`frame`]: length-prefixed frames with a maximum per socket kind.
 //! - [`message`]: `Hello`, version negotiation, requests, responses, `Cancel` and `Ping`.
+//! - [`egress`]: what the Core tells the egress proxy.
 //! - [`canonical`]: the bytes that are hashed or signed.
 //!
 //! ```
@@ -31,6 +32,7 @@
 //! ```
 
 pub mod canonical;
+pub mod egress;
 pub mod frame;
 pub mod message;
 pub mod profile;

@@ -17,6 +17,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use vilicus_proto::egress::{
+    Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
+    PrivateDestination, TunnelBudget,
+};
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
@@ -771,6 +775,14 @@ closed_types!(
     Id,
     UtcMillis,
     HelloRefusal,
+    EgressRequest,
+    EgressReply,
+    EgressRules,
+    EgressCaller,
+    Destination,
+    PrivateDestination,
+    TunnelBudget,
+    HostBudget,
     bool,
     u16,
     u64,

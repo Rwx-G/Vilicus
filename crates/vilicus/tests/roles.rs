@@ -3,11 +3,11 @@
 //! taken from the environment or the command line (AC4).
 
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const SECRET: &str = "vs1-7f3a9c40-SECRET-shaped-52d1";
@@ -67,16 +67,25 @@ fn help_and_version_succeed() {
 /// A running role, killed when the test ends.
 struct Role {
     child: Child,
+    messages: BufReader<ChildStderr>,
 }
 
 impl Role {
     fn start(command: &mut Command) -> Self {
-        let child = command
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("started");
-        Self { child }
+        let messages = BufReader::new(child.stderr.take().expect("piped"));
+        Self { child, messages }
+    }
+
+    /// The first message, once the role wrote it.
+    fn first_message(&mut self) -> String {
+        let mut line = String::new();
+        self.messages.read_line(&mut line).expect("UTF-8");
+        line
     }
 
     fn is_running(&mut self) -> bool {
@@ -91,7 +100,7 @@ impl Role {
         assert!(sent.success());
     }
 
-    /// The status and the messages of the process, which ends within [`LONG`].
+    /// The status of the process and the messages not read yet; it ends within [`LONG`].
     fn ended(mut self) -> (ExitStatus, String) {
         let deadline = Instant::now() + LONG;
         let status = loop {
@@ -102,8 +111,7 @@ impl Role {
             std::thread::sleep(Duration::from_millis(10));
         };
         let mut messages = String::new();
-        let mut stderr = self.child.stderr.take().expect("piped");
-        stderr.read_to_string(&mut messages).expect("UTF-8");
+        self.messages.read_to_string(&mut messages).expect("UTF-8");
         (status, messages)
     }
 }
@@ -120,7 +128,12 @@ impl Drop for Role {
 fn a_role_that_is_not_built_says_so_and_opens_no_socket() {
     for role in ["gateway", "audit", "egress"] {
         let mut running = Role::start(vilicus().arg(role));
-        std::thread::sleep(Duration::from_millis(300));
+        let message = running.first_message();
+        assert!(
+            message.starts_with(&format!("vilicus {role}: ")),
+            "{message}"
+        );
+        assert!(message.contains("is not built in this version"));
         assert!(running.is_running(), "{role}");
         let descriptors = format!("/proc/{}/fd", running.child.id());
         for descriptor in std::fs::read_dir(descriptors).expect("descriptors") {
@@ -130,13 +143,8 @@ fn a_role_that_is_not_built_says_so_and_opens_no_socket() {
         let threads = format!("/proc/{}/task", running.child.id());
         assert_eq!(std::fs::read_dir(threads).expect("threads").count(), 1);
         running.terminate();
-        let (_, messages) = running.ended();
-        assert!(
-            messages.starts_with(&format!("vilicus {role}: ")),
-            "{messages}"
-        );
-        assert!(messages.contains("is not built in this version"));
-        assert_eq!(messages.lines().count(), 1);
+        let (_, more) = running.ended();
+        assert!(more.is_empty(), "{more}");
     }
 }
 

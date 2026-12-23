@@ -102,7 +102,7 @@ fn a_call_running_at_sigterm_commits_after_the_keys_are_wiped() {
     // The lines of the start, the slow action, the alert and the end. A file that did not close in order,
     // or that could not be written, would say so, and leave its log behind.
     assert!(messages.contains("slow action"), "{messages}");
-    assert_eq!(messages.lines().count(), 5, "{messages}");
+    assert_eq!(messages.lines().count(), 6, "{messages}");
     // Second review of Story 5.2, N1: the alert was raised after the wipe, and the call took 2 seconds
     // of an uptime that is saved each minute only.
     let stored = testbed("--read-core-db", &core.directory);

@@ -12,10 +12,15 @@
 //!   `start_key_memory` refuses to run beside one;
 //! - the panic hook is in place before the first thread that could panic.
 //!
+//! Then the operator's settings are read ([`crate::settings`]), and a file that is refused ends the
+//! start. This is the place where the least is exposed to the file and its parser: the process is
+//! hardened, a panic of the parser meets the hook, there is one thread, and no key is in memory. So
+//! whatever loads a key, the instance key first, comes after.
+//!
 //! Then the storage library is initialised: when SQLCipher cannot be, the Core does not start, and
-//! never reports readiness, since no file could be opened until a restart. Then the settings, the
-//! runtime and the pool ([`Execution`]), `core.db` ([`crate::core_db`]), without which the Core goes
-//! on, a look at `wrappers.db`, and the main loop, which reports readiness.
+//! never reports readiness, since no file could be opened until a restart. Then the runtime and the
+//! pool ([`Execution`]), `core.db` under a key of the instance key ([`crate::core_db`]), without which
+//! the Core goes on, a look at `wrappers.db`, and the main loop, which reports readiness.
 //!
 //! # The main loop and the watchdog
 //!
@@ -60,7 +65,6 @@
 
 use std::fmt;
 use std::io;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::task::{Context, Poll, Wake, Waker};
@@ -79,7 +83,7 @@ use crate::core_db::{CorePaths, check_wrappers};
 use crate::execution::Execution;
 use crate::handlers::Handlers;
 use crate::log;
-use crate::settings::{self, SETTINGS_FILE};
+use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 
 /// Time between two turns of the main loop.
 pub const TICK: Duration = Duration::from_secs(1);
@@ -119,6 +123,8 @@ const _: () = assert!(CLOSE_BOUND.as_secs() > vilicus_types::HANDLER_TIME_BUDGET
 pub enum StartError {
     /// The key memory could not be protected.
     KeyMemory(KeyMemoryError),
+    /// The operator's settings file was refused.
+    Settings(SettingsError),
     /// SQLite or SQLCipher could not be initialised: no file could be opened.
     Storage(vilicus_storage::Error),
     /// The threads of the runtime did not start.
@@ -129,6 +135,9 @@ impl fmt::Display for StartError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::KeyMemory(error) => write!(formatter, "the key memory: {error}"),
+            Self::Settings(error) => {
+                write!(formatter, "the settings file {SETTINGS_FILE}: {error}")
+            }
             Self::Storage(error) => write!(formatter, "the storage library: {error}"),
             Self::Runtime(error) => write!(formatter, "the runtime: {error}"),
         }
@@ -208,8 +217,8 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     )
 }
 
-/// [`run`] on the files of `paths`, with `initialise_storage` in the place of the storage layer's, and `at_turn` called at
-/// each turn of the loop with its number, from 1.
+/// [`run`] on the files of `paths`, with `initialise_storage` in the place of the storage layer's, and
+/// `at_turn` called at each turn of the loop with its number, from 1.
 fn serve(
     handlers: Handlers,
     paths: CorePaths,
@@ -222,10 +231,12 @@ fn serve(
         let _ = sigterm.send(());
     };
     vilicus_crypto::start_key_memory(on_sigterm, in_module_code).map_err(StartError::KeyMemory)?;
+    let (settings, given) = Settings::of_host().map_err(StartError::Settings)?;
+    let origin = if given { "of" } else { "by default, without" };
+    log::line(format_args!(
+        "settings {origin} {SETTINGS_FILE}: {settings}"
+    ));
     initialise_storage().map_err(StartError::Storage)?;
-    if let Some(warning) = settings::unread_file_warning(Path::new(SETTINGS_FILE)) {
-        log::line(format_args!("{warning}"));
-    }
     let states = Arc::new(ModuleStates::new());
     let (runtime, execution) =
         Execution::start_on_host(handlers, states).map_err(StartError::Runtime)?;

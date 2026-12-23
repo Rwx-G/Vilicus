@@ -334,7 +334,6 @@ fn a_failed_migration_keeps_the_previous_file_and_the_others_proceed() {
         InstanceAdminAlert::MigrationFailed {
             module: ModuleName::from_static("shop"),
             partition: Partition::Household,
-            file_name: "shop.household.db".to_owned(),
             track: MigrationTrack::Module,
             version: 2,
         }
@@ -392,7 +391,6 @@ fn a_file_newer_than_the_code_is_refused_with_an_alert() {
     let expected = InstanceAdminAlert::NewerThanCode {
         module: ModuleName::from_static("shop"),
         partition: Partition::Household,
-        file_name: "shop.household.db".to_owned(),
         track: MigrationTrack::Module,
         found: 2,
         latest: 1,

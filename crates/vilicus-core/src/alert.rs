@@ -1,20 +1,51 @@
-//! Typed alerts to every adult (AD-36, D121): what the Core refused because `wrappers.db` was changed
-//! behind its back. They name a member and a check, never a value.
+//! The alerts of the Core (spine AD-32): what it tells every adult and the instance admin, in closed
+//! types.
 //!
-//! Typed alerts to the instance admin (FR-23, FR-24, FR-54, D84, AD-9, AD-54): what the Core
-//! reports when a module file cannot serve, when a module faults, when an event moves to the dead
-//! letters, or when a link request is refused. Each names the file by its module, partition and file name, and carries identifiers,
-//! names from the declarations and versions only, never a value of the file (spine conventions,
-//! Logging).
-//! Delivering them, to the instance admin and, for a partition's file, to its members (AD-23),
-//! is the alert path's.
+//! [`AdultsAlert`] is what threatens the household: what the Core refused because `wrappers.db` was
+//! changed behind its back (AD-36, D121). [`InstanceAdminAlert`] is what the instance admin has to
+//! look at: a module file that cannot serve, a module that faults, an event that moves to the dead
+//! letters, a link request refused (FR-23, FR-24, FR-54, D84, AD-9, AD-54). Telling a partition's
+//! members about their file as well (AD-23) is the delivery's.
+//!
+//! No alert carries text a module, a model or a request chose. A parameter is an id the Core made, a
+//! number, a member of a closed set, or a name written in the code of a registered module, which
+//! [`DeclaredName`] takes from the declaration itself.
 
 use core::fmt;
 
+use vilicus_module_api::{Consumer, ModuleDeclaration};
 use vilicus_storage::{MigrationTrack, ModuleFile, Partition};
 use vilicus_types::{AvailabilityState, Id, ModuleName};
 
 use crate::availability::Fault;
+
+/// A topic or a consumer, named as the declaration of a registered module names it. It is made from
+/// the declaration, which is checked as it is compiled, so it holds no text from anywhere else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredName(String);
+
+impl DeclaredName {
+    /// The topic `consumer` consumes.
+    pub fn topic(consumer: &'static Consumer) -> Self {
+        Self(consumer.topic.to_owned())
+    }
+
+    /// `consumer` of `module`, as `<module>.<consumer>`.
+    pub fn consumer(module: &'static ModuleDeclaration, consumer: &'static Consumer) -> Self {
+        Self(format!("{}.{}", module.name, consumer.name))
+    }
+}
+
+impl fmt::Display for DeclaredName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// The name of `module`'s file in `partition`.
+fn file_name(module: &ModuleName, partition: Partition) -> String {
+    ModuleFile::new("", module.clone(), partition).file_name()
+}
 
 /// A check of the household key's path to a member (`doc/key-management.md` section 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,8 +127,6 @@ pub enum InstanceAdminAlert {
         module: ModuleName,
         /// The partition.
         partition: Partition,
-        /// The file name, `<module>.<partition>.db`.
-        file_name: String,
         /// The track of the migration that failed.
         track: MigrationTrack,
         /// The version that migration would have brought the track to.
@@ -110,8 +139,6 @@ pub enum InstanceAdminAlert {
         module: ModuleName,
         /// The partition.
         partition: Partition,
-        /// The file name, `<module>.<partition>.db`.
-        file_name: String,
         /// The track that is ahead.
         track: MigrationTrack,
         /// The file's version of that track.
@@ -127,16 +154,14 @@ pub enum InstanceAdminAlert {
         module: ModuleName,
         /// The partition.
         partition: Partition,
-        /// The file name, `<module>.<partition>.db`.
-        file_name: String,
         /// The dead letter.
         dead_letter: Id,
         /// The event.
         event: Id,
         /// The event's topic.
-        topic: String,
+        topic: DeclaredName,
         /// The consumer, `<module>.<consumer>`.
-        consumer: String,
+        consumer: DeclaredName,
     },
     /// A handler, undo handler or consumer of the module panicked or exceeded its time budget on
     /// the file: its call was rolled back, and the module is faulted for the partition and
@@ -146,8 +171,6 @@ pub enum InstanceAdminAlert {
         module: ModuleName,
         /// The partition.
         partition: Partition,
-        /// The file name, `<module>.<partition>.db`.
-        file_name: String,
         /// What the module's code did.
         fault: Fault,
     },
@@ -160,16 +183,14 @@ pub enum InstanceAdminAlert {
         module: ModuleName,
         /// The partition.
         partition: Partition,
-        /// The file name, `<module>.<partition>.db`.
-        file_name: String,
         /// The dead letter.
         dead_letter: Id,
         /// The event.
         event: Id,
         /// The event's topic.
-        topic: String,
+        topic: DeclaredName,
         /// The consumer, `<module>.<consumer>`.
-        consumer: String,
+        consumer: DeclaredName,
         /// The state of the consumer's file.
         state: AvailabilityState,
     },
@@ -181,8 +202,6 @@ pub enum InstanceAdminAlert {
         module: ModuleName,
         /// The partition.
         partition: Partition,
-        /// The file name, `<module>.<partition>.db`.
-        file_name: String,
         /// The free space, in bytes.
         available: u64,
         /// Twice the file, in bytes.
@@ -197,8 +216,6 @@ pub enum InstanceAdminAlert {
         module: ModuleName,
         /// The partition.
         partition: Partition,
-        /// The file name, `<module>.<partition>.db`.
-        file_name: String,
     },
     /// A pending row of the file's outbox whose id does not decode: no delivery can be recorded
     /// for it, so it is closed `refused` rather than left to block the rows after it (AD-29).
@@ -207,8 +224,6 @@ pub enum InstanceAdminAlert {
         module: ModuleName,
         /// The partition.
         partition: Partition,
-        /// The file name, `<module>.<partition>.db`.
-        file_name: String,
         /// The row's position in the outbox.
         seq: i64,
     },
@@ -221,12 +236,10 @@ pub enum InstanceAdminAlert {
         module: ModuleName,
         /// The partition.
         partition: Partition,
-        /// The file name, `<module>.<partition>.db`.
-        file_name: String,
         /// The link request.
         link: Id,
-        /// The module the link targets.
-        target_module: String,
+        /// The module the link targets, when it is a registered one: the request may name anything.
+        target_module: Option<ModuleName>,
     },
 }
 
@@ -236,7 +249,6 @@ impl InstanceAdminAlert {
         Self::MigrationFailed {
             module: file.module().clone(),
             partition: file.partition(),
-            file_name: file.file_name(),
             track,
             version,
         }
@@ -252,7 +264,6 @@ impl InstanceAdminAlert {
         Self::NewerThanCode {
             module: file.module().clone(),
             partition: file.partition(),
-            file_name: file.file_name(),
             track,
             found,
             latest,
@@ -266,27 +277,25 @@ impl InstanceAdminAlert {
         Self::FileNotServed {
             module: file.module().clone(),
             partition: file.partition(),
-            file_name: file.file_name(),
         }
     }
 
-    /// The alert of the event `event` of `file`, of topic `topic`, that `consumer` kept failing,
-    /// now the dead letter `dead_letter`.
+    /// The alert of the event `event` of `file` that `consumer` of `module` kept failing, now the dead
+    /// letter `dead_letter`.
     pub fn dead_letter(
         file: &ModuleFile,
         dead_letter: Id,
         event: Id,
-        topic: &str,
-        consumer: &str,
+        module: &'static ModuleDeclaration,
+        consumer: &'static Consumer,
     ) -> Self {
         Self::DeadLetter {
             module: file.module().clone(),
             partition: file.partition(),
-            file_name: file.file_name(),
             dead_letter,
             event,
-            topic: topic.to_owned(),
-            consumer: consumer.to_owned(),
+            topic: DeclaredName::topic(consumer),
+            consumer: DeclaredName::consumer(module, consumer),
         }
     }
 
@@ -295,19 +304,22 @@ impl InstanceAdminAlert {
         Self::MalformedOutboxRow {
             module: file.module().clone(),
             partition: file.partition(),
-            file_name: file.file_name(),
             seq,
         }
     }
 
-    /// The alert of the link request `link` of `file` to `target_module`, refused.
-    pub fn link_refused(file: &ModuleFile, link: Id, target_module: &str) -> Self {
+    /// The alert of the link request `link` of `file`, refused, to `target`, the registered module it
+    /// names, if it names one.
+    pub fn link_refused(
+        file: &ModuleFile,
+        link: Id,
+        target: Option<&'static ModuleDeclaration>,
+    ) -> Self {
         Self::LinkRefused {
             module: file.module().clone(),
             partition: file.partition(),
-            file_name: file.file_name(),
             link,
-            target_module: target_module.to_owned(),
+            target_module: target.map(|target| ModuleName::from_static(target.name)),
         }
     }
 }
@@ -316,88 +328,109 @@ impl fmt::Display for InstanceAdminAlert {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MigrationFailed {
-                file_name,
+                module,
+                partition,
                 track,
                 version,
-                ..
             } => write!(
                 formatter,
-                "{file_name}: {track} migration {version} failed; the previous file is kept and \
-                 the module is stopped for this partition"
+                "{}: {track} migration {version} failed; the previous file is kept and \
+                 the module is stopped for this partition",
+                file_name(module, *partition)
             ),
             Self::NewerThanCode {
-                file_name,
+                module,
+                partition,
                 track,
                 found,
                 latest,
-                ..
             } => write!(
                 formatter,
-                "{file_name}: {track} schema version {found} is newer than this code's {latest}; \
-                 the module is not started for this partition"
+                "{}: {track} schema version {found} is newer than this code's {latest}; \
+                 the module is not started for this partition",
+                file_name(module, *partition)
             ),
             Self::DeadLetter {
-                file_name,
+                module,
+                partition,
                 dead_letter,
                 event,
                 topic,
                 consumer,
-                ..
             } => write!(
                 formatter,
-                "{file_name}: event {event} of {topic} failed every delivery to {consumer}; it is \
-                 dead letter {dead_letter}, and later events proceed"
+                "{}: event {event} of {topic} failed every delivery to {consumer}; it is \
+                 dead letter {dead_letter}, and later events proceed",
+                file_name(module, *partition)
             ),
             Self::ModuleFaulted {
-                file_name, fault, ..
+                module,
+                partition,
+                fault,
             } => write!(
                 formatter,
-                "{file_name}: the module's code {fault}; its call was rolled back, and the module \
-                 is faulted for this partition and receives no further call there"
+                "{}: the module's code {fault}; its call was rolled back, and the module \
+                 is faulted for this partition and receives no further call there",
+                file_name(module, *partition)
             ),
             Self::EventExpired {
-                file_name,
+                module,
+                partition,
                 dead_letter,
                 event,
                 topic,
                 consumer,
                 state,
-                ..
             } => write!(
                 formatter,
-                "{file_name}: event {event} of {topic} outlived the outbox's retention while \
-                 {consumer} is {state}; it is dead letter {dead_letter}"
+                "{}: event {event} of {topic} outlived the outbox's retention while \
+                 {consumer} is {state}; it is dead letter {dead_letter}",
+                file_name(module, *partition)
             ),
             Self::NoSpaceToMigrate {
-                file_name,
+                module,
+                partition,
                 available,
                 required,
-                ..
             } => write!(
                 formatter,
-                "{file_name}: {available} bytes free, {required} needed to migrate; the file is \
-                 kept and its migration waits for the next unlock"
+                "{}: {available} bytes free, {required} needed to migrate; the file is \
+                 kept and its migration waits for the next unlock",
+                file_name(module, *partition)
             ),
-            Self::FileNotServed { file_name, .. } => write!(
+            Self::FileNotServed { module, partition } => write!(
                 formatter,
-                "{file_name}: the file could not be migrated, opened or checked; it is not served \
-                 until the next unlock"
+                "{}: the file could not be migrated, opened or checked; it is not served \
+                 until the next unlock",
+                file_name(module, *partition)
             ),
-            Self::MalformedOutboxRow { file_name, seq, .. } => write!(
+            Self::MalformedOutboxRow {
+                module,
+                partition,
+                seq,
+            } => write!(
                 formatter,
-                "{file_name}: outbox row {seq} has no valid id; it is refused, and the rows after \
-                 it proceed"
+                "{}: outbox row {seq} has no valid id; it is refused, and the rows after \
+                 it proceed",
+                file_name(module, *partition)
             ),
             Self::LinkRefused {
-                file_name,
+                module,
+                partition,
                 link,
                 target_module,
-                ..
-            } => write!(
-                formatter,
-                "{file_name}: link request {link} names no record of {target_module} in this \
-                 partition; it is not registered"
-            ),
+            } => {
+                write!(
+                    formatter,
+                    "{}: link request {link} names no record of ",
+                    file_name(module, *partition)
+                )?;
+                match target_module {
+                    Some(target) => write!(formatter, "{target}")?,
+                    None => formatter.write_str("a registered module")?,
+                }
+                formatter.write_str(" in this partition; it is not registered")
+            }
         }
     }
 }

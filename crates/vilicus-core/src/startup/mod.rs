@@ -488,7 +488,6 @@ impl Mover<'_> {
                         } => InstanceAdminAlert::NoSpaceToMigrate {
                             module: file.module().clone(),
                             partition: file.partition(),
-                            file_name: file.file_name(),
                             available: *available,
                             required: *required,
                         },

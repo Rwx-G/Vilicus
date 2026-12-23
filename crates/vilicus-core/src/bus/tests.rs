@@ -34,7 +34,7 @@ use super::{
     ConsumerCode, ConsumerFiles, DeliveryError, DeliveryOutcome, DeliveryReport, FailureCause,
     Link, LinkOutcome, LinkTable, MAX_DELIVERY_ATTEMPTS, deliver_outbox, purge_expired_outbox,
 };
-use crate::alert::InstanceAdminAlert;
+use crate::alert::{DeclaredName, InstanceAdminAlert};
 use crate::availability::{Fault, ModuleStates, MonotonicClock, Stage};
 use crate::boundary::Boundary;
 use crate::handlers::Handlers;
@@ -969,11 +969,10 @@ fn a_consumer_failing_an_event_five_times_dead_letters_it_and_later_events_proce
         [InstanceAdminAlert::DeadLetter {
             module: ModuleName::from_static("notes"),
             partition: Partition::Household,
-            file_name: "notes.household.db".into(),
             dead_letter: letter.id,
             event: failing,
-            topic: ADDED.into(),
-            consumer: "tasks.react".into(),
+            topic: DeclaredName::topic(&TASK_CONSUMERS[0]),
+            consumer: DeclaredName::consumer(tasks(), &TASK_CONSUMERS[0]),
         }]
     );
     assert_eq!(
@@ -1106,12 +1105,12 @@ fn a_link_is_registered_after_the_commit_in_the_partition_that_owns_the_data() {
     assert_eq!(
         report.alerts,
         [
-            InstanceAdminAlert::link_refused(locked_meals.of("notes").file(), crossing, "tasks"),
             InstanceAdminAlert::link_refused(
                 locked_meals.of("notes").file(),
-                unregistered,
-                "budget"
+                crossing,
+                Some(tasks())
             ),
+            InstanceAdminAlert::link_refused(locked_meals.of("notes").file(), unregistered, None),
         ]
     );
     let states: Vec<(Id, OutboxState)> = locked_meals
@@ -1837,7 +1836,7 @@ fn a_link_from_a_record_deleted_before_the_pass_is_refused() {
         [InstanceAdminAlert::link_refused(
             handle.file(),
             link,
-            "tasks"
+            Some(tasks())
         )]
     );
 }
@@ -2200,11 +2199,10 @@ fn an_event_outliving_the_retention_behind_a_lasting_state_is_dead_lettered() {
                 [InstanceAdminAlert::EventExpired {
                     module: ModuleName::from_static("notes"),
                     partition: Partition::Household,
-                    file_name: "notes.household.db".into(),
                     dead_letter: letters[0].id,
                     event: old,
-                    topic: ADDED.into(),
-                    consumer: "tasks.react".into(),
+                    topic: DeclaredName::topic(&TASK_CONSUMERS[0]),
+                    consumer: DeclaredName::consumer(tasks(), &TASK_CONSUMERS[0]),
                     state,
                 }]
             );
@@ -2264,7 +2262,6 @@ fn a_panicking_consumer_faults_its_module_and_its_events_wait() {
         [InstanceAdminAlert::ModuleFaulted {
             module: ModuleName::from_static("tasks"),
             partition: Partition::Household,
-            file_name: "tasks.household.db".into(),
             fault: Fault::Panicked,
         }]
     );
@@ -2343,7 +2340,6 @@ fn a_consumer_running_past_its_budget_faults_its_module() {
     assert!(report.alerts.contains(&InstanceAdminAlert::ModuleFaulted {
         module: ModuleName::from_static("tasks"),
         partition: Partition::Household,
-        file_name: "tasks.household.db".into(),
         fault: Fault::TimeBudget,
     }));
     assert_eq!(titles(files.of("tasks"), "tasks"), 0, "rolled back");

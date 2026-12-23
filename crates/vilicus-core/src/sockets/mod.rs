@@ -316,7 +316,7 @@ async fn accept<S: Service>(
         loop {
             sleep(listening.limits.line.min(listening.limits.stuck)).await;
             listening.refusals.tell_due();
-            stuck.look(thread.job_began(), Instant::now());
+            stuck.look(thread.behind_since(), Instant::now());
         }
     };
     let ended = first(listening.stop.begun(), accepting);

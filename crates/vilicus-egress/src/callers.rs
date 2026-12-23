@@ -193,7 +193,7 @@ impl Callers {
         let is_stuck = move |began: Instant| now.duration_since(began) >= STUCK;
         self.serving
             .iter()
-            .filter(move |(_, serving)| serving.thread.job_began().is_some_and(is_stuck))
+            .filter(move |(_, serving)| serving.thread.behind_since().is_some_and(is_stuck))
             .map(|(unit, _)| unit)
     }
 }
@@ -340,13 +340,13 @@ mod tests {
         let thread = &callers.serving.values().next().expect("one").thread;
         let (go_on, waits) = std::sync::mpsc::channel();
         drop(ClosedThere::new(Waits(waits), Arc::clone(thread)));
-        while thread.job_began().is_none() {
+        while thread.behind_since().is_none() {
             std::thread::yield_now();
         }
         assert!(stuck(Instant::now()).is_empty(), "not for long");
         assert_eq!(stuck(Instant::now() + STUCK), [PLUGIN]);
         drop(go_on);
-        while thread.job_began().is_some() {
+        while thread.behind_since().is_some() {
             std::thread::yield_now();
         }
         assert!(stuck(Instant::now() + STUCK).is_empty());

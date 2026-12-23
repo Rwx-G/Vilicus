@@ -9,12 +9,12 @@
 //! So no thread of the runtime reads or closes these. Each socket has a thread of its own for it, and a
 //! client that makes it wait delays the clients of its own socket. A connection keeps its place until it
 //! is closed, so what waits here is bounded by the places of the socket. The end of the process does not
-//! wait for this thread: it holds no module file, and an exit ends such a wait. One that lasts is told
-//! (`stuck`).
+//! wait for this thread: it holds no module file, and an exit ends such a wait. Waits that last, one long or
+//! many short ones, are told by who has the socket ([`SocketThread::behind_since`]).
 
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
@@ -24,46 +24,66 @@ type Job = Box<dyn FnOnce() + Send>;
 /// More than a read and a close use.
 const STACK: usize = 256 * 1024;
 
+/// A job that waited no longer than this for its turn found a thread that keeps up. One read or close that
+/// waits for nobody takes microseconds, so those of all the places of a socket take far less. `[ASSUMPTION]`.
+const KEEPS_UP: Duration = Duration::from_secs(1);
+
 /// The thread of one socket. Runs what it is given in order, until nobody can give it anything any more.
 pub struct SocketThread {
-    jobs: mpsc::Sender<Job>,
-    began: Arc<Mutex<Option<Instant>>>,
+    /// Each with when it was given.
+    jobs: mpsc::Sender<(Instant, Job)>,
+    behind: Arc<Mutex<Option<Instant>>>,
 }
 
 impl SocketThread {
     /// Starts the thread.
     pub fn start() -> io::Result<Arc<Self>> {
-        let (jobs, given) = mpsc::channel::<Job>();
-        let began = Arc::default();
+        let (jobs, given) = mpsc::channel::<(Instant, Job)>();
+        let behind = Arc::default();
         std::thread::Builder::new()
             .name("vilicus-socket".to_owned())
             .stack_size(STACK)
             .spawn({
-                let began = Arc::clone(&began);
-                move || {
-                    for job in given {
-                        *lock(&began) = Some(Instant::now());
-                        job();
-                        *lock(&began) = None;
-                    }
-                }
+                let behind = Arc::clone(&behind);
+                move || run_all(&given, &behind)
             })?;
-        Ok(Arc::new(Self { jobs, began }))
+        Ok(Arc::new(Self { jobs, behind }))
     }
 
-    /// When the job it runs began, if it runs one.
-    pub fn job_began(&self) -> Option<Instant> {
-        *lock(&self.began)
+    /// Since when it has not kept up with what it is given: `None` when it has nothing to do. A thread that is
+    /// only busy keeps up. Jobs that each wait a little add up, since those behind them wait for them all.
+    pub fn behind_since(&self) -> Option<Instant> {
+        *lock(&self.behind)
     }
 
     fn run(&self, job: impl FnOnce() + Send + 'static) {
         // The thread lives as long as `self`, so it takes the job.
-        let _ = self.jobs.send(Box::new(job));
+        let _ = self.jobs.send((Instant::now(), Box::new(job)));
     }
 }
 
-fn lock(began: &Mutex<Option<Instant>>) -> MutexGuard<'_, Option<Instant>> {
-    began.lock().unwrap_or_else(PoisonError::into_inner)
+/// Runs what is `given`, and keeps in `behind` what [`SocketThread::behind_since`] tells.
+fn run_all(given: &mpsc::Receiver<(Instant, Job)>, behind: &Mutex<Option<Instant>>) {
+    loop {
+        let next = given.try_recv().or_else(|_| {
+            *lock(behind) = None;
+            given.recv()
+        });
+        let Ok((asked, job)) = next else {
+            return;
+        };
+        let now = Instant::now();
+        let mut since = lock(behind);
+        if since.is_none() || now.duration_since(asked) <= KEEPS_UP {
+            *since = Some(now);
+        }
+        drop(since);
+        job();
+    }
+}
+
+fn lock(behind: &Mutex<Option<Instant>>) -> MutexGuard<'_, Option<Instant>> {
+    behind.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What only the thread of its socket may close.
@@ -142,4 +162,70 @@ pub fn is_passing(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn until(what: impl Fn() -> bool) {
+        while !what() {
+            std::thread::yield_now();
+        }
+    }
+
+    /// Each wait is short, and whoever comes after them waits for them all.
+    #[test]
+    fn waits_that_follow_one_another_are_one() {
+        let thread = SocketThread::start().expect("started");
+        assert_eq!(thread.behind_since(), None);
+        let (running, runs) = mpsc::channel();
+        let waits: Vec<_> = (0..3)
+            .map(|_| {
+                let (go_on, wait) = mpsc::channel::<()>();
+                let running = running.clone();
+                thread.run(move || {
+                    let _ = running.send(());
+                    let _ = wait.recv();
+                });
+                go_on
+            })
+            .collect();
+        runs.recv().expect("the first");
+        let since = thread.behind_since();
+        assert!(since.is_some());
+        std::thread::sleep(KEEPS_UP + Duration::from_millis(100));
+        let mut waits = waits.into_iter();
+        for _ in 0..2 {
+            drop(waits.next());
+            runs.recv().expect("the next");
+            assert_eq!(thread.behind_since(), since);
+        }
+        drop(waits.next());
+        until(|| thread.behind_since().is_none());
+    }
+
+    /// Many clients at once: there is always a next job, and none waits.
+    #[test]
+    fn a_thread_that_is_only_busy_keeps_up() {
+        fn again(thread: &Arc<SocketThread>, end: Instant) {
+            let next = Arc::clone(thread);
+            thread.run(move || {
+                if Instant::now() < end {
+                    again(&next, end);
+                }
+            });
+        }
+        let thread = SocketThread::start().expect("started");
+        let end = Instant::now() + 3 * KEEPS_UP;
+        for _ in 0..64 {
+            again(&thread, end);
+        }
+        while Instant::now() < end {
+            let behind = thread.behind_since().map(|since| since.elapsed());
+            assert!(behind < Some(KEEPS_UP), "{behind:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        until(|| thread.behind_since().is_none());
+    }
 }

@@ -41,10 +41,19 @@
 //! reading. A delay started right after gains nothing by it: it needs its whole duration of uptime,
 //! whatever the wall clock says.
 //!
-//! With one pending, no security delay ends from then on. The suspension and its alert are one commit, and it lasts,
-//! over restarts, until an adult acknowledges it. A further doubt meanwhile raises the alert again. The end of each pending security delay is then set
-//! to the time its uptime still lacks, counted from the acknowledged clock: an acknowledgement repairs
-//! a clock that was wrong and never shortens a delay.
+//! With one pending, no security delay ends from then on. The suspension and its alert are one commit,
+//! and it lasts, over restarts, until it is acknowledged. A further doubt meanwhile raises the alert
+//! again.
+//!
+//! An adult acknowledges it, or the instance admin as root on the host ([`Acknowledger`]): the only adult
+//! of a household in recovery cannot sign in, and would otherwise wait for ever. Every adult is told who
+//! did, in the same commit.
+//!
+//! An acknowledgement repairs a clock that was wrong and never shortens a delay. What counts afterwards is
+//! the accumulated uptime alone, all of it since the delay started, before, during and after the
+//! suspension: the end of each pending security delay is set to the acknowledged clock plus the uptime it
+//! still lacks. So it ends once the Core has run for its whole duration, no earlier; one that already has
+//! ends at the next turn; and the time the Core was stopped or the host asleep never counts.
 //!
 //! # What the file cannot give
 //!
@@ -66,7 +75,7 @@
 use std::time::Duration;
 
 use vilicus_storage::{
-    ClockRow, CoreTables, DeadlineId, DeadlineRow, NewDeadline, Result, SuspensionId,
+    Acknowledger, ClockRow, CoreTables, DeadlineId, DeadlineRow, NewDeadline, Result, SuspensionId,
 };
 use vilicus_types::{
     ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD, DeadlineKind, Id,
@@ -399,18 +408,20 @@ impl Timekeeper {
         })
     }
 
-    /// Ends the suspension `id`, acknowledged at `now` by the adult `by`; false, and nothing changes,
+    /// Ends the suspension `id`, acknowledged at `now` by `by`, and tells every adult; false, and nothing changes,
     /// when it does not last.
     pub(crate) fn acknowledge(
         &self,
         tables: &CoreTables<'_>,
         now: ClockReading,
         id: SuspensionId,
-        by: Id,
+        by: Acknowledger,
     ) -> Result<bool> {
         if !tables.acknowledge(id, now.wall, by)? {
             return Ok(false);
         }
+        let alert = AdultsAlert::SuspensionAcknowledged { by };
+        queue::raise(tables, &alert.into(), now.wall)?;
         let uptime = self.uptime(now);
         for row in tables.deadlines()? {
             if !row.is_over && row.deadline.kind.is_security_delay() {

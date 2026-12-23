@@ -236,17 +236,18 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
     let core = core.restart();
     assert!(core.db.is_suspended(), "from the opening");
     assert!(!core.deadlines()[0].is_over);
+    let by = Acknowledger::Adult(noe());
     let another = SuspensionId::from_i64(suspension.id.as_i64() + 1);
     assert!(matches!(
-        core.wait(core.db.acknowledge_suspension(another, noe())),
+        core.wait(core.db.acknowledge_suspension(another, by)),
         Err(CoreDbError::NotSuspended)
     ));
     assert!(core.db.is_suspended());
-    core.wait(core.db.acknowledge_suspension(suspension.id, noe()))
+    core.wait(core.db.acknowledge_suspension(suspension.id, by))
         .expect("acknowledged");
     assert!(!core.db.is_suspended());
     let kept = core.wait(core.db.suspensions()).expect("read");
-    assert_eq!(kept[0].acknowledged.map(|(_, by)| by), Some(noe()));
+    assert_eq!(kept[0].acknowledged.map(|(_, by)| by), Some(by));
     core.pass(Duration::ZERO);
     assert_eq!(
         (core.deadlines()[0].id, core.deadlines()[0].is_over),

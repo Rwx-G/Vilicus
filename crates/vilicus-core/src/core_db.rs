@@ -32,8 +32,8 @@ use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, oneshot};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey};
 use vilicus_storage::{
-    AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal, SuspensionId,
-    SuspensionRow, WrapperCounterRow,
+    Acknowledger, AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal,
+    SuspensionId, SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     HANDLER_TIME_BUDGET, Id, RuntimePolicyKey, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
@@ -387,7 +387,7 @@ impl Keeper {
         }
     }
 
-    fn acknowledge(&mut self, id: SuspensionId, by: Id) -> Result<(), CoreDbError> {
+    fn acknowledge(&mut self, id: SuspensionId, by: Acknowledger) -> Result<(), CoreDbError> {
         // A doubt nobody was told of is written first.
         self.try_turn(false)?;
         let now = self.clocks.read();
@@ -397,9 +397,8 @@ impl Keeper {
         }
         self.time.acknowledged(now);
         self.suspended.store(false, Ordering::SeqCst);
-        log::line(format_args!(
-            "member {by} acknowledged the suspension of the security delays"
-        ));
+        let alert = Alert::from(AdultsAlert::SuspensionAcknowledged { by });
+        log::line(format_args!("{alert}"));
         Ok(())
     }
 
@@ -581,12 +580,14 @@ impl CoreDb {
         self.read(|tables| tables.suspensions()).await
     }
 
-    /// Ends the suspension `id`, acknowledged by `by`. The caller has checked that `by` is an adult
-    /// who confirmed this very acknowledgement (Story 11.9).
+    /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. The caller has checked who
+    /// that is: an adult who confirmed this very acknowledgement with a step-up (Story 11.9), or root on
+    /// the administration socket (Story 5.6). No delay ends earlier for it
+    /// ([`deadlines`](crate::deadlines)).
     pub async fn acknowledge_suspension(
         &self,
         id: SuspensionId,
-        by: Id,
+        by: Acknowledger,
     ) -> Result<(), CoreDbError> {
         self.run(move |keeper| keeper.acknowledge(id, by)).await
     }

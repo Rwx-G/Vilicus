@@ -63,6 +63,14 @@ fn samples() -> Vec<Alert> {
     let mut samples: Vec<Alert> = vec![
         refused(ella()),
         AdultsAlert::WrappersRefused.into(),
+        AdultsAlert::SuspensionAcknowledged {
+            by: Acknowledger::Adult(ella()),
+        }
+        .into(),
+        AdultsAlert::SuspensionAcknowledged {
+            by: Acknowledger::InstanceAdmin,
+        }
+        .into(),
         AdultsAlert::WrappersMissing.into(),
         AdultsAlert::WrappersUnchecked.into(),
         AdultsAlert::WrapperWriteMissing.into(),

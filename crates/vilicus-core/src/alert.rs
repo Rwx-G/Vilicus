@@ -17,7 +17,7 @@
 use core::fmt;
 
 use vilicus_module_api::{Consumer, ModuleDeclaration};
-use vilicus_storage::{MigrationTrack, ModuleFile, Partition};
+use vilicus_storage::{Acknowledger, MigrationTrack, ModuleFile, Partition};
 use vilicus_types::{AvailabilityState, Id, ModuleName, SuspensionCause};
 
 use crate::availability::Fault;
@@ -116,6 +116,11 @@ pub enum AdultsAlert {
         /// What was found.
         cause: SuspensionCause,
     },
+    /// The suspension of the security delays was ended: they count again, none of them shortened.
+    SuspensionAcknowledged {
+        /// Who ended it.
+        by: Acknowledger,
+    },
     /// There is no `wrappers.db`, and `core.db` knows that there was one: nobody can unlock until it
     /// is put back.
     WrappersMissing,
@@ -145,6 +150,16 @@ impl fmt::Display for AdultsAlert {
                 "the clocks of the host cannot be trusted ({cause}): the security delays are \
                  suspended until an adult acknowledges it"
             ),
+            Self::SuspensionAcknowledged { by } => {
+                match by {
+                    Acknowledger::Adult(adult) => write!(formatter, "member {adult}")?,
+                    Acknowledger::InstanceAdmin => formatter.write_str("the instance admin")?,
+                }
+                formatter.write_str(
+                    " ended the suspension of the security delays: each goes on for the time it \
+                     still lacks",
+                )
+            }
             Self::WrappersMissing => formatter
                 .write_str("wrappers.db is missing: nobody can unlock until it is put back"),
             Self::WrappersUnchecked => formatter.write_str(

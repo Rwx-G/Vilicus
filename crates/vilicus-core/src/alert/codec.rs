@@ -5,7 +5,7 @@
 use core::fmt;
 
 use vilicus_module_api::is_identifier;
-use vilicus_storage::MigrationTrack;
+use vilicus_storage::{Acknowledger, MigrationTrack};
 use vilicus_types::{AlertAudience, AvailabilityState, Id, ModuleName, Partition, SuspensionCause};
 
 use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, MemberKeyCheck};
@@ -91,6 +91,22 @@ named! {
     }
 }
 
+impl Parameter for Acknowledger {
+    fn write(&self) -> String {
+        match self {
+            Self::Adult(adult) => adult.to_string(),
+            Self::InstanceAdmin => "instance_admin".to_owned(),
+        }
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        match text {
+            "instance_admin" => Some(Self::InstanceAdmin),
+            adult => Id::read(adult).map(Self::Adult),
+        }
+    }
+}
+
 impl Parameter for Option<ModuleName> {
     fn write(&self) -> String {
         self.as_ref().map(Parameter::write).unwrap_or_default()
@@ -164,6 +180,7 @@ stored! {
         MemberKeyRefused = "member_key_refused" { member, check },
         WrappersRefused = "wrappers_refused" {},
         SecurityDelaysSuspended = "security_delays_suspended" { cause },
+        SuspensionAcknowledged = "suspension_acknowledged" { by },
         WrappersMissing = "wrappers_missing" {},
         WrappersUnchecked = "wrappers_unchecked" {},
         WrapperWriteMissing = "wrapper_write_missing" {},

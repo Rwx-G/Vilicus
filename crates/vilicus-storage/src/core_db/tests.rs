@@ -342,7 +342,7 @@ fn a_deadline_is_one_per_kind_and_subject_and_its_id_is_never_used_again() {
 #[test]
 fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
     let (_, mut store) = created("core-suspensions");
-    let by = subject(3);
+    let by = Acknowledger::Adult(subject(3));
     let first = within(&mut store, |tables| {
         let first = tables.suspend(SuspensionCause::ClockJump, at(5))?;
         assert_eq!(tables.open_suspension()?.map(|open| open.id), Some(first));
@@ -353,7 +353,7 @@ fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
     assert!(twice.is_err());
     within(&mut store, |tables| {
         assert!(tables.acknowledge(first, at(7), by)?);
-        assert!(!tables.acknowledge(first, at(8), subject(4))?);
+        assert!(!tables.acknowledge(first, at(8), Acknowledger::InstanceAdmin)?);
         assert_eq!(tables.open_suspension()?, None);
         tables.suspend(SuspensionCause::DelayDisagreement, at(9))?;
         let all = tables.suspensions()?;
@@ -593,7 +593,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
             confirmed: Some(2),
             intended: None,
         })?;
-        assert!(tables.acknowledge(kept, at(9), subject(3))?);
+        assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
     store.close().expect("closed");

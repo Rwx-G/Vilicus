@@ -137,10 +137,14 @@ impl Host {
     }
 
     fn acknowledge(&mut self) {
+        self.acknowledge_as(Acknowledger::Adult(noe()));
+    }
+
+    fn acknowledge_as(&mut self, by: Acknowledger) {
         let open = self
             .within(|_, tables, _| tables.open_suspension())
             .expect("a suspension");
-        assert!(self.within(|time, tables, now| time.acknowledge(tables, now, open.id, noe())));
+        assert!(self.within(|time, tables, now| time.acknowledge(tables, now, open.id, by)));
         self.time.acknowledged(self.clocks.read());
     }
 }
@@ -354,7 +358,55 @@ fn an_acknowledgement_counts_what_a_delay_still_lacks_from_then() {
 
     let suspension = host.suspensions()[0];
     let (_, by) = suspension.acknowledged.expect("acknowledged");
-    assert_eq!(by, noe());
+    assert_eq!(by, Acknowledger::Adult(noe()));
+}
+
+/// Review H1: the recovery of the only adult, who can acknowledge nothing, is held by a long stop and
+/// let on by the instance admin, whom every adult is told of. It lasts its whole duration of uptime,
+/// and so does a delay started during the suspension, on the wrong clock.
+#[test]
+fn the_instance_admin_lets_a_held_recovery_go_on() {
+    let mut host = Host::new("suspend-admin");
+    let cap = host.start(StartDeadline::RecoveryCap { member: ella() });
+    host.pass(10 * HOUR);
+    let off = 30 * HOUR;
+    assert!(host.restart(off).suspended);
+    host.pass(5 * HOUR);
+    host.clocks.move_wall(-signed(400 * HOUR));
+    host.turn();
+    let during = host.veto();
+    host.pass(3 * HOUR);
+    host.pass(RECOVERY_CAP);
+    assert!(!host.is_over(cap) && !host.is_over(during), "held");
+
+    let mut host = Host::new("suspend-admin-early");
+    let cap = host.start(StartDeadline::RecoveryCap { member: ella() });
+    host.pass(10 * HOUR);
+    host.restart(off);
+    host.clocks.move_wall(-signed(400 * HOUR));
+    host.turn();
+    let during = host.veto();
+    host.pass(8 * HOUR);
+    host.acknowledge_as(Acknowledger::InstanceAdmin);
+    let (_, by) = host.suspensions()[0].acknowledged.expect("acknowledged");
+    assert_eq!(by, Acknowledger::InstanceAdmin);
+    let alerts = host.within(|_, tables, _| queue::all(tables));
+    let told = Alert::from(AdultsAlert::SuspensionAcknowledged { by });
+    assert_eq!(alerts.last().map(|last| &last.alert), Some(&told));
+
+    let now = host.clocks.read().wall;
+    for (id, lacks) in [
+        (during, ADULT_VETO_DELAY - 8 * HOUR),
+        (cap, RECOVERY_CAP - ADULT_VETO_DELAY + 8 * HOUR - 18 * HOUR),
+    ] {
+        if id == during {
+            assert_eq!(host.deadline(id).ends_at, later(now, millis(lacks)));
+        }
+        assert!(!host.pass(lacks - INSTANT).suspended);
+        assert!(!host.is_over(id), "{id:?}");
+        host.pass(INSTANT);
+        assert!(host.is_over(id), "{id:?}");
+    }
 }
 
 #[test]
@@ -651,7 +703,8 @@ fn an_acknowledgement_names_its_suspension() {
     host.acknowledge();
     host.clocks.move_wall(signed(HOUR));
     host.turn();
-    let refused = host.within(|time, tables, now| time.acknowledge(tables, now, first, noe()));
+    let by = Acknowledger::InstanceAdmin;
+    let refused = host.within(|time, tables, now| time.acknowledge(tables, now, first, by));
     assert!(!refused);
     assert!(host.turn().suspended);
 }

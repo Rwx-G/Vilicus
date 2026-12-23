@@ -96,7 +96,7 @@ const SCHEMA: &str = "
         cause TEXT NOT NULL,
         suspended_at INTEGER NOT NULL,
         acknowledged_at INTEGER,
-        acknowledged_by BLOB CHECK (length(acknowledged_by) = 16),
+        acknowledged_by BLOB CHECK (length(acknowledged_by) IN (0, 16)),
         CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL))
     ) STRICT;
     CREATE UNIQUE INDEX one_open_suspension ON suspensions (acknowledged_at IS NULL)
@@ -214,8 +214,18 @@ pub struct SuspensionRow {
     pub cause: SuspensionCause,
     /// When, on the wall clock that was in doubt.
     pub suspended_at: UtcMillis,
-    /// When it was acknowledged and by which adult; `None` while it lasts.
-    pub acknowledged: Option<(UtcMillis, Id)>,
+    /// When it was acknowledged and by whom; `None` while it lasts.
+    pub acknowledged: Option<(UtcMillis, Acknowledger)>,
+}
+
+/// Who ends a suspension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Acknowledger {
+    /// An adult of the household.
+    Adult(Id),
+    /// The instance admin, as root on the host: the way out when no adult can sign in, such as the only
+    /// one in recovery.
+    InstanceAdmin,
 }
 
 /// An alert to store, as the Core writes it from its closed types.
@@ -594,7 +604,10 @@ fn suspension_of(row: &Row<'_>) -> Result<SuspensionRow> {
     let acknowledged = match (row.get(3)?, row.get(4)?) {
         (Some(at), Some(by)) => Some((
             instant(at, column("acknowledged_at"))?,
-            id_of(by, || column("acknowledged_by"))?,
+            match by {
+                by if Vec::is_empty(&by) => Acknowledger::InstanceAdmin,
+                adult => Acknowledger::Adult(id_of(adult, || column("acknowledged_by"))?),
+            },
         )),
         _ => None,
     };
@@ -832,12 +845,16 @@ impl CoreTables<'_> {
         Ok(SuspensionId(self.0.last_insert_rowid()))
     }
 
-    /// Ends a suspension, acknowledged by the adult `by`; false when it does not last.
-    pub fn acknowledge(&self, id: SuspensionId, at: UtcMillis, by: Id) -> Result<bool> {
+    /// Ends a suspension, acknowledged by `by`; false when it does not last.
+    pub fn acknowledge(&self, id: SuspensionId, at: UtcMillis, by: Acknowledger) -> Result<bool> {
+        let by = match by {
+            Acknowledger::Adult(adult) => adult.to_bytes().to_vec(),
+            Acknowledger::InstanceAdmin => Vec::new(),
+        };
         self.change(
             "UPDATE suspensions SET acknowledged_at = ?2, acknowledged_by = ?3 \
              WHERE id = ?1 AND acknowledged_at IS NULL",
-            rusqlite::params![id.0, at.as_millis(), by.to_bytes()],
+            rusqlite::params![id.0, at.as_millis(), by],
         )
     }
 

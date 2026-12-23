@@ -6,6 +6,9 @@
 //! by a bare [`HelloReply`]. Neither is a [`Message`], so a `Hello` cannot arrive later in the
 //! connection, nor wrapped as one.
 //!
+//! A client keeps both directions of its connection open until it has its answers: the end of what it
+//! sends ends the connection, and nobody waits for the answers any more.
+//!
 //! The bodies of requests and responses are the closed types of each socket's protocol, which
 //! later stories define; the envelope is generic over them.
 

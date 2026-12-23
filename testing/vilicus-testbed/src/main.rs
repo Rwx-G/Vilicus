@@ -8,7 +8,8 @@
 //! run the Core with the testbed's modules until it hangs, for the release gate that sees systemd
 //! restart it (Story 5.1); `core --stop-during-a-call <directory>` and `--stop-during-an-endless-call`
 //! run it for the tests of its end, and `core --without-storage` with a storage library that cannot
-//! be initialised. Later stories add the CI test key of D102 and the start of the doubles
+//! be initialised. `core --peers <unit>...` opens a socket for each unit, for the release gate that has
+//! doubles and intruders connect to them (Story 5.3). Later stories add the CI test key of D102 and the start of the doubles
 //! (Story 10.1). Its tests hold the registry of the modules it links, the reference module and a
 //! second module that reads it, and run the gates that need them against the Core's own paths
 //! (Story 3.10): the module contract end to end, and the fault isolation release gate of AD-9.
@@ -17,6 +18,7 @@
 mod contract;
 #[cfg(test)]
 mod gates;
+mod peers;
 mod reader;
 mod registry;
 mod stop;
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
         ["core", "--stop-during-an-endless-call", directory] => {
             return ended(stop::run(directory, CallLength::Endless));
         }
+        ["core", "--peers", ref units @ ..] => return ended(peers::run(units)),
         ["core", "--without-storage"] => return ended(run_without_storage(registry::HANDLERS)),
         ["core", "--hang", "main-loop"] => Hang::MainLoop,
         ["core", "--hang", "workers"] => Hang::Workers,
@@ -46,7 +49,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "Usage: vilicus-testbed [core --hang main-loop|workers | core --stop-during-a-call \
                  <directory> | core --stop-during-an-endless-call <directory> | core \
-                 --without-storage]"
+                 --without-storage | core --peers <unit>...]"
             );
             return ExitCode::from(2);
         }

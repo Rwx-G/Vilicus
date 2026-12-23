@@ -730,6 +730,9 @@ version = "0.0.0"
 [[package]]
 name = "vilicus-double-plugin"
 version = "0.0.0"
+dependencies = [
+ "vilicus-proto",
+]
 
 [[package]]
 name = "vilicus-egress"

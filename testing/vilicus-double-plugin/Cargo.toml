@@ -10,3 +10,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# The protocol of the Core's peer sockets (Story 5.3), as every peer speaks it.
+vilicus-proto.workspace = true

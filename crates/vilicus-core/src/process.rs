@@ -151,7 +151,7 @@ impl std::error::Error for StartError {}
 /// Runs the Core with the modules of `handlers` until SIGTERM. The process must have one thread, and
 /// read nothing secret before.
 pub fn run(handlers: Handlers) -> Result<(), StartError> {
-    serve(handlers, check_host, |_, _| Ok(()), |_, _| {})
+    serve(handlers, check_host, |_| Ok(()), |_, _| {})
 }
 
 /// What the Core needs of its host before it starts a thread.
@@ -164,7 +164,7 @@ fn check_host() -> Result<(), StartError> {
 #[cfg(feature = "testing")]
 pub fn run_without_storage(handlers: Handlers) -> Result<(), StartError> {
     let refused = || Err(StartError::Storage(vilicus_storage::Error::KeyUnavailable));
-    serve(handlers, refused, |_, _| Ok(()), |_, _| {})
+    serve(handlers, refused, |_| Ok(()), |_, _| {})
 }
 
 /// What a release gate makes the Core do wrong, to see systemd restart it (Story 5.1, AC3).
@@ -184,7 +184,7 @@ pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> 
     serve(
         handlers,
         check_host,
-        |_, _| Ok(()),
+        |_| Ok(()),
         move |turn, execution| {
             if turn != 3 {
                 return;
@@ -214,7 +214,7 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     serve(
         handlers,
         check_host,
-        |_, _| Ok(()),
+        |_| Ok(()),
         move |_, execution| {
             if let Some(work) = work.take() {
                 tokio::spawn(work(Arc::clone(execution)));
@@ -223,13 +223,21 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     )
 }
 
-/// [`run`], with the peer sockets `listen` makes beside the administration socket: the doubles of the
-/// peers whose stories are not built connect to them in the release gates (Story 5.3).
+/// [`run`], with a socket for each of `units`, whose cgroups `cgroups` tells: the doubles of the peers
+/// whose stories are not built connect to them in the release gate of Story 5.3. They serve the
+/// handshake and `Ping`.
 #[cfg(feature = "testing")]
 pub fn run_with_peers(
     handlers: Handlers,
-    listen: impl FnOnce(&Sockets, &Arc<Execution>) -> Result<(), SocketError>,
+    units: Vec<crate::sockets::PeerUnit>,
+    cgroups: Arc<dyn crate::sockets::UnitCgroups>,
 ) -> Result<(), StartError> {
+    let listen = |sockets: &Sockets| {
+        let service = Arc::new(crate::sockets::admin::PeerGreeting);
+        units.into_iter().try_for_each(|unit| {
+            sockets.listen_peer(unit, Arc::clone(&cgroups), Arc::clone(&service))
+        })
+    };
     serve(handlers, check_host, listen, |_, _| {})
 }
 
@@ -238,7 +246,7 @@ pub fn run_with_peers(
 fn serve(
     handlers: Handlers,
     check: impl FnOnce() -> Result<(), StartError>,
-    listen: impl FnOnce(&Sockets, &Arc<Execution>) -> Result<(), SocketError>,
+    listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
     mut at_turn: impl FnMut(u64, &Arc<Execution>),
 ) -> Result<(), StartError> {
     let (sigterm, stop) = mpsc::channel();
@@ -283,7 +291,7 @@ fn serve(
         runtime.handle(),
         Path::new(RUNTIME_DIRECTORY),
         sockets_stop,
-        |sockets| listen(sockets, &execution),
+        listen,
     )
     .map_err(StartError::Sockets)?;
     {

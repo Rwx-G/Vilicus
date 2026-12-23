@@ -27,6 +27,10 @@ pub(crate) const ROWS_MAC_DOMAIN: Label = crate::label!("vilicus/v1/core/rows");
 /// The MAC key of the rows of `core.db` that must agree, derived from the instance key
 /// ([`InstanceKey::core_rows_key`](crate::InstanceKey::core_rows_key)). Not `Clone`, `Debug` or
 /// `Display`; its slot is wiped when it is dropped.
+///
+/// The wipe of SIGTERM leaves it, so that the last alerts and the uptime are stored: the writer of
+/// `core.db` drops it with its last transaction. SQLCipher keeps the key of the file in its own memory
+/// for as long, without which this one opens and forges nothing.
 pub struct CoreRowsKey {
     key: SymmetricKey,
 }

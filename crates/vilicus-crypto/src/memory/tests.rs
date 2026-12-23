@@ -13,6 +13,7 @@ use crate::argon2id::{CheckedCost, admit_derivation, derive_into};
 use crate::backup_key::BackupCost;
 use crate::backup_key::tests::BACKUP_SECRET;
 use crate::derive::derive_key;
+use crate::hierarchy::sealed::{HoldsKey, token};
 use crate::memory::working_memory_wiped;
 use crate::test_support::{key_memory, written_secrets};
 use crate::written_secret::{NewRecoverySecret, RecoverySecret};
@@ -97,7 +98,7 @@ fn a_wiped_pool_is_zeroes_and_hands_out_no_slot() {
     let mut slot = pool.alloc::<KEY_LEN>(KeySlot::CLASS).expect("slot");
     slot.with_key_mut(|bytes| bytes.fill(0x5a))
         .expect("not wiped yet");
-    pool.wipe_all(Duration::ZERO);
+    pool.wipe(Stage::Everything, Duration::ZERO);
     assert_eq!(slot.bytes(), &[0; KEY_LEN]);
     assert!(matches!(
         pool.alloc::<KEY_LEN>(KeySlot::CLASS),
@@ -105,12 +106,65 @@ fn a_wiped_pool_is_zeroes_and_hands_out_no_slot() {
     ));
 }
 
+/// Story 5.2, second review, N1: the wipe of SIGTERM leaves a key kept through the stop, and that key
+/// alone; it can be used until it is dropped, or until everything is wiped.
+#[test]
+fn the_wipe_of_sigterm_leaves_a_kept_key_alone() {
+    let pool = private_pool();
+    let filled = || {
+        let mut slot = pool.alloc::<KEY_LEN>(KeySlot::CLASS).expect("slot");
+        slot.with_key_mut(|bytes| bytes.fill(0x5a)).expect("live");
+        slot
+    };
+    let (before, mut kept, mut dropped, mut late) = (filled(), filled(), filled(), filled());
+    let mut text = pool
+        .alloc::<TEXT_SLOT_LEN>(TextSlot::CLASS)
+        .expect("text slot");
+    text.with_key_mut(|bytes| bytes.fill(0x5a)).expect("live");
+    kept.keep_through_stop().expect("live");
+    dropped.keep_through_stop().expect("live");
+    let place = dropped.index;
+    drop(dropped);
+    let reused = filled();
+    assert_eq!(reused.index, place, "a slot that was kept, taken again");
+
+    pool.wipe(Stage::AllButKept, Duration::ZERO);
+    for slot in [&before, &late, &reused] {
+        assert_eq!(slot.bytes(), &[0; KEY_LEN]);
+        assert_eq!(slot.with_key(|_| ()), Err(KeyMemoryError::Wiped));
+    }
+    assert_eq!(text.bytes(), &[0; TEXT_SLOT_LEN]);
+    assert_eq!(kept.with_key(|bytes| *bytes), Ok([0x5a; KEY_LEN]));
+    assert_eq!(late.keep_through_stop(), Err(KeyMemoryError::Wiped));
+    assert!(matches!(
+        pool.alloc::<KEY_LEN>(KeySlot::CLASS),
+        Err(KeyMemoryError::Wiped)
+    ));
+
+    pool.wipe(Stage::Everything, Duration::ZERO);
+    pool.wipe(Stage::AllButKept, Duration::ZERO);
+    assert_eq!(kept.bytes(), &[0; KEY_LEN]);
+    assert_eq!(kept.with_key(|_| ()), Err(KeyMemoryError::Wiped));
+}
+
+/// N1: the MAC key of the `core.db` rows is the one kept.
+#[test]
+fn only_the_key_of_the_core_rows_is_kept() {
+    let instance = InstanceKey::from_key(SymmetricKey::generate().expect("key"), 1);
+    let is_kept = |key: &SymmetricKey| key.slot().is_kept;
+    let rows = instance.core_rows_key().expect("rows key");
+    assert!(is_kept(rows.symmetric(token())));
+    assert!(!is_kept(instance.symmetric(token())));
+    let file = instance.core_metadata_key().expect("file key");
+    assert!(!is_kept(file.symmetric(token())));
+}
+
 /// Review finding 1: once the pool is wiped, neither accessor lends the bytes.
 #[test]
 fn an_accessor_after_a_wipe_is_refused() {
     let pool = private_pool();
     let mut slot = pool.alloc::<KEY_LEN>(KeySlot::CLASS).expect("slot");
-    pool.wipe_all(Duration::ZERO);
+    pool.wipe(Stage::Everything, Duration::ZERO);
     let mut lent = false;
     assert_eq!(slot.with_key(|_| lent = true), Err(KeyMemoryError::Wiped));
     assert_eq!(
@@ -149,7 +203,7 @@ fn a_wrap_whose_kek_is_wiped_meanwhile_fails() {
     let key = SymmetricKey::generate().expect("generate");
     test_hooks::set(move |during| {
         if during.address() == pool.address() {
-            pool.wipe_all(WIPE_WAIT);
+            pool.wipe(Stage::Everything, WIPE_WAIT);
         }
     });
     let started = Instant::now();
@@ -202,7 +256,7 @@ fn a_wipe_waits_for_a_call_in_progress_and_discards_its_result() {
     let hold = Duration::from_millis(200);
     let (thread, intact) = held_for(pool, hold);
     let started = Instant::now();
-    pool.wipe_all(WIPE_WAIT);
+    pool.wipe(Stage::Everything, WIPE_WAIT);
     let waited = started.elapsed();
     assert_eq!(thread.join().expect("thread"), Err(KeyMemoryError::Wiped));
     assert!(
@@ -220,7 +274,7 @@ fn past_its_bound_a_wipe_proceeds_and_the_call_returns_wiped() {
     let hold = Duration::from_millis(400);
     let (thread, intact) = held_for(pool, hold);
     let started = Instant::now();
-    pool.wipe_all(Duration::from_millis(50));
+    pool.wipe(Stage::Everything, Duration::from_millis(50));
     let waited = started.elapsed();
     assert!(
         waited < hold,
@@ -679,7 +733,7 @@ fn a_derivation_whose_pool_is_wiped_meanwhile_returns_no_kek() {
     let kek = pool.alloc::<KEY_LEN>(KeySlot::CLASS).expect("slot");
     test_hooks::set(move |during| {
         if during.address() == pool.address() {
-            pool.wipe_all(WIPE_WAIT);
+            pool.wipe(Stage::Everything, WIPE_WAIT);
         }
     });
     working_memory_wiped::take();
@@ -728,7 +782,7 @@ fn a_derivation_past_the_wipe_bound_returns_no_kek() {
     });
     start.recv().expect("the derivation started");
     let wiping = Instant::now();
-    pool.wipe_all(Duration::from_millis(20));
+    pool.wipe(Stage::Everything, Duration::from_millis(20));
     let waited = wiping.elapsed();
     let (refused, took, slots, memories) = derivation.join().expect("derivation");
     assert!(refused, "the derivation returned Wiped");

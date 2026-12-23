@@ -465,10 +465,11 @@ impl InstanceKey {
         })
     }
 
-    /// The MAC key of the rows of `core.db` that must agree, `vilicus/v1/core/rows-mac`.
+    /// The MAC key of the rows of `core.db` that must agree, `vilicus/v1/core/rows-mac`. It outlives the
+    /// wipe of SIGTERM ([`CoreRowsKey`]).
     pub fn core_rows_key(&self) -> Result<CoreRowsKey, CryptoError> {
         let key = derive_child!(self, Self, CORE_ROWS_KEY, &[])?;
-        Ok(CoreRowsKey::from_key(key))
+        Ok(CoreRowsKey::from_key(key.keep_through_stop()?))
     }
 
     #[cfg(any(test, feature = "testing"))]

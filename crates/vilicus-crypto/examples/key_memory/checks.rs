@@ -765,6 +765,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
     thread(m, path, report)?;
     panic_hook(m, path, report)?;
     sigterm(m, path, report)?;
+    sigterm_core_rows(m, path, report)?;
     killed(m, path, report)?;
     fork(path, report)
 }
@@ -1133,6 +1134,52 @@ fn sigterm(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
             "live: {}; after SIGTERM, before the exit: {}; {status}",
             live.summary(),
             after.summary()
+        ),
+    );
+    Ok(())
+}
+
+/// Story 5.2, N1: SIGTERM wipes the instance key and the key of `core.db`, and leaves the MAC key of its
+/// rows in its slot, usable, until its holder drops it.
+fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
+    let name = "sigterm-keeps-core-rows-key";
+    let (_, file_key) = m.instance_children(path)?;
+    let wiped = [
+        secret_pattern(m, "instance", INSTANCE),
+        pattern("file-key", file_key),
+    ];
+    let kept = [pattern("rows-key", m.rows_key(path)?)];
+    let Some(mut subject) = started(report, name, "sigterm-core-rows", "core", path)? else {
+        return Ok(());
+    };
+    subject.expect("LIVE")?;
+    let live = subject.scan(&wiped)?;
+    subject.signal(libc::SIGTERM)?;
+    subject.expect("TERMWIPED")?;
+    let (after, left) = (subject.scan(&wiped)?, subject.scan(&kept)?);
+    subject.proceed()?;
+    let used = subject.expect("AFTER")?;
+    subject.expect("DROPPED")?;
+    let dropped = subject.scan(&kept)?;
+    subject.proceed()?;
+    let status = subject.finish()?;
+    let is_live = |name| live.count_in(name, RegionKind::Pool) == 1;
+    report.check(
+        name,
+        is_live("instance")
+            && is_live("file-key")
+            && after.hits.is_empty()
+            && left.hits.len() == 1
+            && left.count_in("rows-key", RegionKind::Pool) == 1
+            && used == "AFTER seals=true opens=false"
+            && dropped.hits.is_empty()
+            && status.success(),
+        &format!(
+            "live: {}; after SIGTERM: {}; the rows key: {}; {used}; once dropped: {}; {status}",
+            live.summary(),
+            after.summary(),
+            left.summary(),
+            dropped.summary()
         ),
     );
     Ok(())

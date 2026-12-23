@@ -366,8 +366,7 @@ impl Keeper {
         })?;
         self.time.committed(turn);
         self.suspended.store(turn.suspended, Ordering::SeqCst);
-        if let Some(cause) = turn.doubt {
-            let alert = Alert::from(AdultsAlert::SecurityDelaysSuspended { cause });
+        if let Some(alert) = turn.alert() {
             log::line(format_args!("{alert}"));
         }
         Ok(())

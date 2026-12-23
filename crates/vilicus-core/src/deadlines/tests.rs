@@ -377,12 +377,14 @@ fn the_wall_clock_may_move_by_the_threshold_in_all() {
     let threshold = signed(CLOCK_JUMP_THRESHOLD);
     for direction in [1, -1] {
         let mut host = Host::new("suspend-threshold");
+        host.veto();
         host.clocks.move_wall(direction * threshold);
         assert!(!host.pass(HOUR).suspended, "{direction}");
         host.clocks.move_wall(direction);
         assert!(host.turn().suspended, "{direction}");
 
         let mut host = Host::new("suspend-steps");
+        host.veto();
         for _ in 0..6 {
             host.clocks.move_wall(direction * threshold / 6);
             assert!(!host.pass(MINUTE).suspended, "{direction}");
@@ -416,6 +418,76 @@ fn a_long_stop_suspends_nothing_by_itself() {
     let request = host.start(StartDeadline::RequestExpiry { request: ella() });
     assert!(!host.restart(1_000 * HOUR).suspended);
     assert!(host.is_over(request));
+}
+
+/// Review L5: with no security delay pending a doubt is told to the instance admin and suspends nothing,
+/// whichever way it was found; the clocks are then taken as they are.
+#[test]
+fn a_doubt_with_nothing_pending_suspends_nothing() {
+    let mut host = Host::new("doubt-nothing-pending");
+    let settled = host.veto();
+    host.pass(ADULT_VETO_DELAY);
+    assert!(host.is_over(settled), "over, so held by nothing");
+    for (moved, cause) in [
+        (signed(HOUR), SuspensionCause::ClockJump),
+        (-signed(2 * HOUR), SuspensionCause::ClockJump),
+    ] {
+        host.clocks.move_wall(moved);
+        let turn = host.turn();
+        assert_eq!((turn.suspended, turn.doubt), (false, Some(cause)));
+        assert_eq!(host.pass(SECOND).doubt, None, "told once");
+    }
+    let turn = host.crash(SECOND, -signed(HOUR));
+    let cause = SuspensionCause::ClockBehind;
+    assert_eq!((turn.suspended, turn.doubt), (false, Some(cause)));
+    assert!(host.suspensions().is_empty());
+    let alerts = host.within(|_, tables, _| queue::all(tables));
+    let told: Vec<_> = alerts
+        .into_iter()
+        .map(|one| (one.alert, one.times))
+        .collect();
+    let moved = |cause| Alert::from(InstanceAdminAlert::ClocksMoved { cause });
+    assert_eq!(
+        told,
+        [
+            (moved(SuspensionCause::ClockJump), 2),
+            (moved(SuspensionCause::ClockBehind), 1)
+        ]
+    );
+}
+
+/// Review L5: a delay started right after a jump, before or after the turn that found it, lasts its
+/// whole duration; and one started beside a wrong clock is not over when that one is put right.
+#[test]
+fn a_delay_started_after_a_jump_never_ends_early() {
+    for moved in [signed(48 * HOUR), -signed(48 * HOUR)] {
+        for turned in [false, true] {
+            let mut host = Host::new("start-after-jump");
+            host.pass(HOUR);
+            host.clocks.move_wall(moved);
+            if turned {
+                assert!(!host.turn().suspended);
+            }
+            let veto = host.veto();
+            let is_held = host.pass(ADULT_VETO_DELAY - INSTANT).suspended;
+            assert_eq!(is_held, !turned, "a doubt older than the turn holds it");
+            assert!(!host.is_over(veto));
+            host.pass(INSTANT);
+            assert_eq!(host.is_over(veto), turned);
+
+            let mut host = Host::new("start-beside-wrong-clock");
+            host.clocks.move_wall(moved);
+            host.turn();
+            let veto = host.veto();
+            host.clocks.move_wall(-moved);
+            assert!(host.turn().suspended);
+            host.acknowledge();
+            host.pass(ADULT_VETO_DELAY - INSTANT);
+            assert!(!host.is_over(veto));
+            host.pass(INSTANT);
+            assert!(host.is_over(veto));
+        }
+    }
 }
 
 /// A host without a battery-backed clock starts in the past, then gets the time from the network.
@@ -572,6 +644,7 @@ fn a_failed_write_forgets_no_doubt_and_ends_nothing() {
 #[test]
 fn an_acknowledgement_names_its_suspension() {
     let mut host = Host::new("acknowledge-which");
+    host.veto();
     host.clocks.move_wall(signed(HOUR));
     host.turn();
     let first = host.suspensions()[0].id;

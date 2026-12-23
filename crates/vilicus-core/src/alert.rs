@@ -297,6 +297,12 @@ pub enum InstanceAdminAlert {
         /// The consumer, `<module>.<consumer>`.
         consumer: DeclaredName,
     },
+    /// The clocks of the host moved against each other while no security delay was pending: nothing is
+    /// suspended (AD-30).
+    ClocksMoved {
+        /// What was found.
+        cause: SuspensionCause,
+    },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -498,6 +504,11 @@ impl fmt::Display for InstanceAdminAlert {
                 formatter,
                 "{partition}: the consumer {consumer} still runs past its time budget; the \
                  partition is locked until it returns, and a restart of the Core runs it again"
+            ),
+            Self::ClocksMoved { cause } => write!(
+                formatter,
+                "the clocks of the host moved ({cause}): no security delay was pending, and nothing is \
+                 suspended"
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

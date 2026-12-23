@@ -185,6 +185,7 @@ stored! {
         MalformedOutboxRow = "malformed_outbox_row" { module, partition, seq },
         LinkRefused = "link_refused" { module, partition, link, target_module },
         ConsumerStuck = "consumer_stuck" { module, partition, consumer },
+        ClocksMoved = "clocks_moved" { cause },
         AlertsDropped = "alerts_dropped" {},
     }
 }

@@ -254,6 +254,19 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
     );
 }
 
+/// Review L5: a doubt older than a delay does not hold it, since starting one looks at the clocks first.
+#[test]
+fn a_delay_is_not_held_by_a_doubt_from_before_it() {
+    let core = Core::new("core-doubt-before", BesideNewCoreDb::NewWrappers);
+    core.clocks.move_wall(48 * HOUR_MILLIS);
+    core.veto();
+    core.pass(ADULT_VETO_DELAY - Duration::from_millis(1));
+    assert!(!core.deadlines()[0].is_over);
+    assert!(!core.db.is_suspended());
+    core.pass(Duration::from_millis(1));
+    assert!(core.deadlines()[0].is_over);
+}
+
 /// Review M2: an expiry is over for whoever asks before any turn wrote it, and is settled as such.
 #[test]
 fn an_expiry_is_over_before_it_is_written() {

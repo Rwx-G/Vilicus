@@ -135,11 +135,12 @@ fn samples() -> Vec<Alert> {
         }
         .into()
     }));
-    samples.extend(
-        SuspensionCause::ALL
-            .iter()
-            .map(|&cause| AdultsAlert::SecurityDelaysSuspended { cause }.into()),
-    );
+    samples.extend(SuspensionCause::ALL.iter().flat_map(|&cause| {
+        [
+            Alert::from(AdultsAlert::SecurityDelaysSuspended { cause }),
+            InstanceAdminAlert::ClocksMoved { cause }.into(),
+        ]
+    }));
     samples.extend(AvailabilityState::ALL.iter().map(|&state| {
         InstanceAdminAlert::EventExpired {
             module: module.clone(),

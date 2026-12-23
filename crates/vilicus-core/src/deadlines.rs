@@ -35,7 +35,13 @@
 //! not outlive its process, since the keys it holds do not; a pending request may last longer by that
 //! stop.
 //!
-//! No security delay ends from then on. The suspension and its alert are one commit, and it lasts,
+//! With no security delay pending there is nothing to protect: the instance admin is alerted, the clocks
+//! are taken as they are, and nobody has to acknowledge anything. A host without a battery-backed clock,
+//! or one that sleeps, would otherwise ask it of an adult each time, who would learn to answer without
+//! reading. A delay started right after gains nothing by it: it needs its whole duration of uptime,
+//! whatever the wall clock says.
+//!
+//! With one pending, no security delay ends from then on. The suspension and its alert are one commit, and it lasts,
 //! over restarts, until an adult acknowledges it. A further doubt meanwhile raises the alert again. The end of each pending security delay is then set
 //! to the time its uptime still lacks, counted from the acknowledged clock: an acknowledgement repairs
 //! a clock that was wrong and never shortens a delay.
@@ -67,7 +73,7 @@ use vilicus_types::{
     RECOVERY_CAP, RECOVERY_WAIT, REQUEST_LIFETIME, SuspensionCause, UNLOCK_WINDOW_MAX, UtcMillis,
 };
 
-use crate::alert::{AdultsAlert, queue};
+use crate::alert::{AdultsAlert, Alert, InstanceAdminAlert, queue};
 use crate::clock::ClockReading;
 
 /// How often the accumulated uptime is saved while nothing else is written.
@@ -227,6 +233,22 @@ pub(crate) struct Timekeeper {
     doubt: Option<SuspensionCause>,
 }
 
+/// What is told of a doubt.
+fn doubt_alert(cause: SuspensionCause, suspended: bool) -> Alert {
+    if suspended {
+        AdultsAlert::SecurityDelaysSuspended { cause }.into()
+    } else {
+        InstanceAdminAlert::ClocksMoved { cause }.into()
+    }
+}
+
+impl Turn {
+    /// The alert this turn raised.
+    pub(crate) fn alert(&self) -> Option<Alert> {
+        self.doubt.map(|cause| doubt_alert(cause, self.suspended))
+    }
+}
+
 impl Timekeeper {
     /// Goes on from `row`, what `core.db` holds, at `now`.
     pub(crate) fn resume(row: ClockRow, now: ClockReading) -> Self {
@@ -284,7 +306,7 @@ impl Timekeeper {
         }
     }
 
-    /// Deals with a doubt: suspends the security delays, and ends every expiry. Ends the deadlines that
+    /// Deals with a doubt: suspends the security delays, if one is pending, and ends every expiry. Ends the deadlines that
     /// are over,
     /// and saves the uptime when it is due, or anyway when `must_save`.
     pub(crate) fn turn(
@@ -313,14 +335,16 @@ impl Timekeeper {
             Some(_) => self.doubt,
             None => self.doubt.or_else(disagreement),
         };
+        let holds = pending
+            .iter()
+            .any(|row| row.deadline.kind.is_security_delay());
+        let suspended = lasting.is_some() || (doubt.is_some() && holds);
         if let Some(cause) = doubt {
-            if lasting.is_none() {
+            if suspended && lasting.is_none() {
                 tables.suspend(cause, now.wall)?;
             }
-            let alert = AdultsAlert::SecurityDelaysSuspended { cause };
-            queue::raise(tables, &alert.into(), now.wall)?;
+            queue::raise(tables, &doubt_alert(cause, suspended), now.wall)?;
         }
-        let suspended = lasting.is_some() || doubt.is_some();
         let mut ended = false;
         for row in &pending {
             let is_doubtful = doubt.is_some() && !row.deadline.kind.is_security_delay();

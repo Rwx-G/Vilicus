@@ -4,6 +4,15 @@ data=/var/lib/vilicus
 store=/etc/credstore.encrypted
 sealed=$store/vilicus.instance-key
 zone='The time zone of the household'
+# What the command shows and asks before the time zone: on a guest without a TPM, whether to go on without one.
+# The device tells, since systemd says that a TPM is missing something until the package brings its libraries.
+if test -e /dev/tpmrm0; then
+  has_tpm=yes
+  to_zone=(expect "sealed to the TPM" expect "$zone")
+else
+  has_tpm=
+  to_zone=(expect "sees no TPM" expect "Go on without the TPM?" send 'yes\n' expect "$zone")
+fi
 
 # Every file of the household and of its keys: what it is, whose, and what it holds. `$1` is left out.
 household() {

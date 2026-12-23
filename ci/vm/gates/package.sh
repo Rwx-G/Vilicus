@@ -91,14 +91,19 @@ shows "there is no terminal to ask on"
 if shown=$(sudo -u nobody /usr/bin/vilicus instance create 2>&1); then failed "as another user: $shown"; fi
 echo "ok: root alone makes one: $shown"
 # shellcheck disable=SC2086
-at_a_terminal "a time zone that does not exist" 1 expect "$zone" send 'Europe/Nowhere\n' expect "no time zone of this host" \
+at_a_terminal "a time zone that does not exist" 1 "${to_zone[@]}" send 'Europe/Nowhere\n' expect "no time zone of this host" \
   expect "$zone" send '../passwd\n' expect "$zone" send '\n' expect "Nothing was changed" $create
+if test -z "$has_tpm"; then
+  # shellcheck disable=SC2086
+  at_a_terminal "nothing without a TPM but on a yes" 1 expect "sees no TPM" expect "switched off in its firmware" \
+    expect "Go on without the TPM?" send 'no\n' $create
+fi
 unchanged "nothing was made by any of them" "$household_before"
 
 # A command killed at any moment leaves what the next one ends or begins again.
 for delay in 0 0.05 0.1 0.15 0.2 0.25 0.3 0.35 0.4 0.5 0.55 0.6 0.65 0.7 1; do
   # shellcheck disable=SC2086
-  sudo python3 "$here/pty_driver.py" expect "$zone" send 'Europe/Paris\n' sleep $delay signal KILL $create >"$work/killed" 2>&1 || true
+  sudo python3 "$here/pty_driver.py" "${to_zone[@]}" send 'Europe/Paris\n' sleep $delay signal KILL $create >"$work/killed" 2>&1 || true
   echo "killed after $delay s: $(tail -1 "$work/killed"); left: $(sudo ls -A $data $store | xargs)"
   sudo test -e $sealed || continue
   opens "the instance of a command that was killed as it ended"
@@ -110,7 +115,7 @@ if sudo test -e $data/core.db; then
   at_a_terminal "what was left is ended" 0 expect "An earlier run was interrupted" $create
 else
   # shellcheck disable=SC2086
-  at_a_terminal "an instance" 0 expect "$zone" send 'Europe/Paris\n' expect "The instance is made" $create
+  at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
 fi
 is "it is whole" "$(sudo ls -A $data $store | xargs)" "$store: vilicus.audit-key vilicus.instance-key $data: audit core.db"
 is "core.db is the Core's" "$(sudo stat -c '%U %G %a' $data/core.db)" "vilicus-core vilicus-core 600"
@@ -157,6 +162,39 @@ whole=$(household)
 # shellcheck disable=SC2086
 at_a_terminal "it replaces nothing" 1 expect "$sealed" expect "$data/core.db" expect "has its instance" $create
 unchanged "beside an instance" "$whole"
+
+# A run that ended between two of its last steps, whatever the kills above hit: the names not given yet.
+audit_key=$store/vilicus.audit-key
+for names in "$audit_key $sealed" "$sealed"; do
+  for file in $names; do sudo mv "$file" "$file.new"; done
+  # shellcheck disable=SC2086
+  at_a_terminal "an interrupted run is ended" 0 expect "An earlier run was interrupted" $create
+  sudo test ! -e /run/vilicus-instance-create || failed "the scratch directory stays"
+  unchanged "what it had made is in place: $names" "$whole"
+done
+opens "the instance of a run that was ended"
+sudo systemctl stop vilicus.target
+whole=$(household)
+
+# An audit key that is missing is said, and one that does not open keeps a new instance from being made beside it.
+sudo mv $audit_key "$work/audit-key"
+# shellcheck disable=SC2086
+at_a_terminal "a missing audit key" 1 expect "has its instance" expect "vilicus.audit-key, is missing" $create
+head -c 32 /dev/urandom | sudo systemd-creds encrypt --with-key=host --name=another - $audit_key
+sudo mv $sealed "$work/instance-key"
+sudo mv $data/core.db "$work/core.db"
+before=$(household)
+# shellcheck disable=SC2086
+at_a_terminal "an audit key of another host" 1 expect "systemd does not open $audit_key" expect "move that key away" $create
+unchanged "nothing is made beside it" "$before"
+begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')
+sudo systemctl start vilicus.target
+wait_for "its unit says what to do" said vilicus-audit.service '^vilicus audit: not started: the audit key of this host does not open'
+sudo systemctl stop vilicus.target
+sudo mv "$work/audit-key" $audit_key
+sudo mv "$work/instance-key" $sealed
+sudo mv "$work/core.db" $data/core.db
+unchanged "all is back" "$whole"
 
 # --- AC4, AC7, AC10: an upgrade, with the settings of the operator and data of members
 echo 'backup_schedule = 12' | sudo tee -a /etc/vilicus/vilicus.toml >/dev/null
@@ -218,6 +256,15 @@ for alone in $sealed $data/core.db; do
 done
 unchanged "all is back" "$whole"
 
+# An audit log that is not the audit writer's is said, and left as it is.
+sudo chown root: $data/audit
+before=$(household $data/core.db)
+operator "a reinstallation beside the audit log of another user" install --reinstall "$deb"
+shows "$data/audit belongs to root: the audit writer cannot write there"
+unchanged "whose it is" "$before" $data/core.db
+sudo chown vilicus-audit: $data/audit
+whole=$(household)
+
 # A household that lost its core.db.
 sudo mv $data/core.db /root/gate-kept
 echo "wrappers" | sudo tee $data/wrappers.db >/dev/null
@@ -227,7 +274,7 @@ at_a_terminal "a lost core.db, declined" 1 expect "for a household that lost its
 unchanged "declined" "$before"
 # shellcheck disable=SC2086
 at_a_terminal "a lost core.db" 0 expect "for a household that lost its own?" send 'yes\n' expect "$zone" \
-  send 'Europe/Paris\n' expect "The instance is made" $create
+  send 'Europe/Paris\n' expect "core.db is made" $create
 unchanged "nothing but core.db is new" "$before" $data/core.db
 sudo test -s $data/core.db || failed "no core.db"
 sudo find $data -name wrappers.db -delete
@@ -279,16 +326,19 @@ is "nothing of the household stays" "$(sudo ls -d $data 2>/dev/null)$(sudo ls -A
 printf '#!/bin/sh\nNEEDRESTART_SUSPEND=1 exec apt-get -y install "$@"\n' >"$work/apt"
 chmod 0755 "$work/apt"
 # apt keeps an interruption for itself until dpkg ends, so nothing but answers ends the prompt there.
-at_a_terminal "a prompt nobody answers ends no installation" 0 expect "$zone" send '\n' expect "$zone" send '\n' \
+at_a_terminal "a prompt nobody answers ends no installation" 0 "${to_zone[@]}" send '\n' expect "$zone" send '\n' \
   expect "$zone" send '\n' expect "the installation goes on" -- "$work/apt" "$deb"
 # The script alone, as dpkg runs it: an interruption also reaches the programs a host gives dpkg to report to.
 sudo systemctl stop vilicus.target
-at_a_terminal "nor does one that is interrupted" 0 expect "$zone" send '\x03' expect "the installation goes on" \
+# As an installation leaves it that was stopped before the directory got its owner.
+sudo chown root: $data/audit
+at_a_terminal "nor does one that is interrupted" 0 "${to_zone[@]}" send '\x03' expect "the installation goes on" \
   -- /usr/bin/env DPKG_MAINTSCRIPT_PACKAGE=vilicus /var/lib/dpkg/info/vilicus.postinst configure
+is "the audit directory has its owner" "$(sudo stat -c '%U %G %a' $data/audit)" "vilicus-audit vilicus-audit 700"
 is "it is installed" "$(dpkg-query --show --showformat='${db:Status-Abbrev}' vilicus)" "ii "
 is "and runs" "$(systemctl is-active vilicus.target)" active
 sudo test ! -e $data/core.db || failed "an instance"
-at_a_terminal "the package makes the instance" 0 expect "$zone" send 'Europe/Paris\n' expect "The instance is made" \
+at_a_terminal "the package makes the instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" \
   -- "$work/apt" --reinstall "$deb"
 opens "the instance the package made"
 

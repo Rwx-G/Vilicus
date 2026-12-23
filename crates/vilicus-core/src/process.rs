@@ -13,21 +13,23 @@
 //! - the panic hook is in place before the first thread that could panic.
 //!
 //! Then the storage library is initialised: when SQLCipher cannot be, the Core does not start, and
-//! never reports readiness, since no file could be opened until a restart.
-//! Then the settings, then the runtime and the pool ([`Execution`]), then the main loop, which
-//! reports readiness.
+//! never reports readiness, since no file could be opened until a restart. Then the settings, the
+//! runtime and the pool ([`Execution`]), and the main loop, which reports readiness.
 //!
 //! # The main loop and the watchdog
 //!
-//! The loop runs on the process's first thread. Every [`TICK`] it stops waiting for the calls of
-//! module code that outlived their budget (D151), and, when systemd set `WatchdogSec=`, sends the
-//! keep-alive. The ticks are timers of the runtime, which only its workers fire, so a blocked loop
-//! and a runtime whose workers are all blocked both stop the keep-alives, and systemd restarts the
-//! Core; one blocked worker, or a handler that blocks its writer, does not.
+//! The loop runs on the process's first thread, on that thread's own clock. Every [`TICK`] it stops
+//! waiting for the calls of module code that outlived their budget (D151), and, when systemd set
+//! `WatchdogSec=`, asks the runtime to run an empty task: the keep-alive leaves at the turn that
+//! finds the task of the turn before done. So a blocked loop stops the keep-alives, and so does a
+//! runtime whose workers are all blocked. One blocked worker does not while another is free, nor
+//! does a handler that blocks its writer: the task comes from outside the runtime, which wakes a
+//! free worker for it, even when the blocked worker is the one that kept the runtime's timers. On a
+//! host with one core the runtime has one worker, and blocking it blocks them all.
 //!
 //! The keep-alives must outpace the watchdog by far, since a restart locks every partition. With
-//! [`WATCHDOG`], the value for the Core's unit, a tick may come 29 seconds late before systemd
-//! acts. A shorter `WatchdogSec=` shortens the tick to a tenth of it.
+//! [`WATCHDOG`], the value for the Core's unit, a turn or its task may come 28 seconds late before
+//! systemd acts. A shorter `WatchdogSec=` shortens the tick to a tenth of it.
 //!
 //! # End
 //!
@@ -49,11 +51,12 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use sd_notify::NotifyState;
-use tokio::sync::Notify;
-use tokio::time::{Instant, timeout};
+use tokio::runtime::Handle;
+use tokio::time::Instant;
 use vilicus_crypto::{KeyMemoryError, WIPE_WAIT};
 
 use crate::availability::ModuleStates;
@@ -193,10 +196,12 @@ fn serve(
     initialise_storage: impl FnOnce() -> Result<(), vilicus_storage::Error>,
     mut at_turn: impl FnMut(u64, &Arc<Execution>),
 ) -> Result<(), StartError> {
-    let stop = Arc::new(Notify::new());
-    let stopping = Arc::clone(&stop);
-    vilicus_crypto::start_key_memory(move || stopping.notify_one(), in_module_code)
-        .map_err(StartError::KeyMemory)?;
+    let (sigterm, stop) = mpsc::channel();
+    let on_sigterm = move || {
+        // The loop may have ended.
+        let _ = sigterm.send(());
+    };
+    vilicus_crypto::start_key_memory(on_sigterm, in_module_code).map_err(StartError::KeyMemory)?;
     initialise_storage().map_err(StartError::Storage)?;
     if let Some(warning) = settings::unread_file_warning(Path::new(SETTINGS_FILE)) {
         log::line(format_args!("{warning}"));
@@ -213,16 +218,18 @@ fn serve(
     log::line(format_args!(
         "this version is not finished: it opens no socket and no partition, and serves nobody"
     ));
-    runtime.block_on(async {
+    {
+        // What a gate makes the loop do starts tasks.
+        let _entered = runtime.enter();
         main_loop(
+            runtime.handle(),
             &execution,
             &stop,
             sd_notify::watchdog_enabled(),
             &mut tell_systemd,
             |turn| at_turn(turn, &execution),
-        )
-        .await;
-    });
+        );
+    }
     let threads_deadline = runtime.block_on(async {
         execution.stop(CLOSE_BOUND).await;
         let deadline = Instant::now() + POOL_BOUND;
@@ -264,27 +271,31 @@ fn tick_under(watchdog: Option<Duration>) -> Duration {
     watchdog.map_or(TICK, |watchdog| TICK.min(watchdog / TICKS_PER_WATCHDOG))
 }
 
-/// Turns until `stop` is notified (the module documentation). It says `Ready` once the runtime ran
-/// a first task, `Watchdog` at each turn when `watchdog` is set, and `Stopping` at its end.
-async fn main_loop(
+/// Turns until `stop` is told, or can no longer be (the module documentation). It says `Ready` once
+/// the runtime ran a first task, `Watchdog` at each turn that finds the task of the turn before done
+/// when `watchdog` is set, and `Stopping` at its end.
+fn main_loop(
+    runtime: &Handle,
     execution: &Execution,
-    stop: &Notify,
+    stop: &Receiver<()>,
     watchdog: Option<Duration>,
     tell: &mut dyn FnMut(NotifyState<'_>),
     mut at_turn: impl FnMut(u64),
 ) {
-    if tokio::spawn(async {}).await.is_ok() {
+    if runtime.block_on(runtime.spawn(async {})).is_ok() {
         tell(NotifyState::Ready);
     }
     let tick = tick_under(watchdog);
     let mut turn = 0;
-    while timeout(tick, stop.notified()).await.is_err() {
+    let mut probe = runtime.spawn(async {});
+    while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(tick) {
         turn += 1;
         for alert in execution.expire_overdue() {
             log::line(format_args!("alert to the instance admin: {alert}"));
         }
-        if watchdog.is_some() {
+        if watchdog.is_some() && probe.is_finished() {
             tell(NotifyState::Watchdog);
+            probe = runtime.spawn(async {});
         }
         at_turn(turn);
     }

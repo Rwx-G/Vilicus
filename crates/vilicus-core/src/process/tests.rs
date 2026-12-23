@@ -32,14 +32,15 @@ fn run_for(
     mut at_turn: impl FnMut(u64, &Execution),
 ) -> Told {
     let (runtime, execution) = started();
-    let stop = Arc::new(Notify::new());
-    let stopping = Arc::clone(&stop);
+    let (stopping, stop) = mpsc::channel();
     let stopper = std::thread::spawn(move || {
         std::thread::sleep(duration);
-        stopping.notify_one();
+        stopping.send(()).expect("the loop turns");
     });
     let told = Mutex::new(Told::new());
-    runtime.block_on(main_loop(
+    let entered = runtime.enter();
+    main_loop(
+        runtime.handle(),
         &execution,
         &stop,
         watchdog,
@@ -53,7 +54,8 @@ fn run_for(
             told.lock().expect("told").push((state, Instant::now()));
         },
         |turn| at_turn(turn, &execution),
-    ));
+    );
+    drop(entered);
     stopper.join().expect("stopped");
     runtime.shutdown_background();
     told.into_inner().expect("told")
@@ -132,16 +134,20 @@ fn blocked_workers_stop_the_keep_alives_and_not_the_end() {
     assert!(count(&told, "watchdog") <= 4, "{told:?}");
 }
 
-/// One blocked worker does not: another one fires the timers.
+/// One blocked worker does not, not even the one that keeps the runtime's timers: a task that blocks
+/// as a timer wakes it runs on that worker, which has no time to hand the timers over.
 #[test]
-fn one_blocked_worker_does_not_stop_the_keep_alives() {
+fn a_blocked_worker_does_not_stop_the_keep_alives() {
     let told = run_for(
         4 * WATCHDOG_OF_TESTS,
         Some(WATCHDOG_OF_TESTS),
         |turn, execution| {
             assert!(execution.workers().get() >= 2);
             if turn == 3 {
-                tokio::spawn(async { std::thread::sleep(8 * WATCHDOG_OF_TESTS) });
+                tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    std::thread::sleep(8 * WATCHDOG_OF_TESTS);
+                });
             }
         },
     );
@@ -181,19 +187,19 @@ fn the_loop_expires_calls_past_their_budget() {
         .begin_call(&module, Partition::Household)
         .expect("ready");
     states.start_budget(&ticket, Duration::from_millis(1));
-    let stop = Arc::new(Notify::new());
-    let stopping = Arc::clone(&stop);
-    runtime.block_on(main_loop(
+    let (stopping, stop) = mpsc::channel();
+    main_loop(
+        runtime.handle(),
         &execution,
         &stop,
         Some(WATCHDOG_OF_TESTS),
         &mut |_| {},
         |turn| {
             if turn == 2 {
-                stopping.notify_one();
+                stopping.send(()).expect("the loop turns");
             }
         },
-    ));
+    );
     assert_eq!(
         states.fault(&module, Partition::Household),
         Some(crate::availability::Fault::TimeBudget)

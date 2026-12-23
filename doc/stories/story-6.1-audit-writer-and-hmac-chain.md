@@ -45,6 +45,17 @@ So that no other component of Vilicus can rewrite what happened without the chan
 **Then** it asks the same executable, `vilicus-units`, behind a socket unit of its own (`units/audit.sock`, mode 0600, of its own user), whose list holds `vilicus-core.service` and nothing else, and which knows no `start` and no `stop`
 **And** the profile check of Story 5.4 AC4 covers those two units, and a caller of another user is refused (test in the Debian 13 VM)
 
+**AC6 (Story 5.4) (AD-17, D154, D167)**
+**Given** the audit writer with the Core's connection open
+**When** it receives SIGTERM
+**Then** it takes no new connection and serves the open one until the Core closes it, within a bound above the 30 seconds the Core's stop may take, and its unit's `TimeoutStopSec=` is above that bound
+**And** a Core that ends after it, because an operator stopped the audit writer by name, still has its last entries recorded or in the spool (test in the Debian 13 VM)
+
+**AC7 (Story 5.4) (AD-17, D167)**
+**Given** an entry the Core must spool after it wiped its keys
+**When** the spool is written
+**Then** the story states which key seals it, one that the wipe does not remove
+
 **Dependencies:**
 - Story 5.3 (unit identity of a peer, and the units helper)
 - Story 5.7 (audit writer unit, user, data subdirectory and audit key credential)

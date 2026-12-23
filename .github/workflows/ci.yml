@@ -53,6 +53,8 @@ jobs:
         run: python3 ci/check_sqlcipher_source.py
       - name: Check that no release artefact carries test code (FR-109, D102)
         run: python3 ci/check_packaging.py
+      - name: Check the unit files against their sandbox profile (FR-2)
+        run: python3 ci/check_units.py --security
       - name: Check that every release gate carries a target tag (FR-109)
         run: python3 ci/release_gates.py check
       - name: Check that nothing calls HPKE audited (NFR-7, D61)
@@ -319,7 +321,7 @@ jobs:
   vm-smoke:
     name: End to end - Debian 13 VM smoke test
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       VM_CPUS: "2"
       VM_MEMORY_MIB: "4096"
@@ -381,7 +383,7 @@ jobs:
       # package gates before the testbed artefact reaches the guest.
       - name: Release gates against the package and testbed artefacts (FR-109)
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: python3 ci/release_gates.py run --out "$VM_RESULTS/release-gates"
       - name: Collect the guest facts and console
         if: always()

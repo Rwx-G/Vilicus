@@ -4,7 +4,9 @@
 //! that never ends has the process abort. `tests/stop.rs` sends the
 //! signal and reads what this process prints.
 
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -39,15 +41,26 @@ impl CallLength {
     }
 }
 
-/// Runs the Core over new files in `directory`, with one call running, until SIGTERM.
-pub(crate) fn run(directory: &str, length: CallLength) -> Result<(), StartError> {
+/// Runs the Core over new files in `directory`, with one call running, until SIGTERM. The entry of the call
+/// goes to the double of the audit writer that listens on `audit`, if one does.
+pub(crate) fn run(
+    directory: &str,
+    length: CallLength,
+    audit: Option<&str>,
+) -> Result<(), StartError> {
     let directory = PathBuf::from(directory);
+    let audit = audit.map(PathBuf::from);
     run_with(HANDLERS, core_paths(&directory), move |execution| {
-        call(execution, directory, length)
+        call(execution, directory, length, audit)
     })
 }
 
-async fn call(execution: Arc<Execution>, directory: PathBuf, length: CallLength) {
+async fn call(
+    execution: Arc<Execution>,
+    directory: PathBuf,
+    length: CallLength,
+    audit: Option<PathBuf>,
+) {
     let mut stamps = Stamps(0);
     let member = Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch");
     let files: Vec<_> = REGISTRY
@@ -116,6 +129,12 @@ async fn call(execution: Arc<Execution>, directory: PathBuf, length: CallLength)
         );
         let committed = matches!(outcome, Ok(CallResult::Committed(_)));
         println!("committed: {committed}, keys wiped: {keys_wiped}");
+        if let Some(audit) = &audit {
+            println!(
+                "entry: {}",
+                recorded(audit).unwrap_or_else(|error| error.to_string())
+            );
+        }
         Ok::<_, (_, StorageError)>(outcome)
     };
     let (answer, _) = execution
@@ -123,6 +142,15 @@ async fn call(execution: Arc<Execution>, directory: PathBuf, length: CallLength)
         .await
         .expect("answered");
     answer.expect("committed");
+}
+
+/// What the audit writer's double answers to an entry.
+fn recorded(audit: &Path) -> std::io::Result<String> {
+    let mut stream = UnixStream::connect(audit)?;
+    stream.write_all(b"an entry of the testbed\n")?;
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer)?;
+    Ok(answer.trim_end().to_owned())
 }
 
 struct NoLinks;

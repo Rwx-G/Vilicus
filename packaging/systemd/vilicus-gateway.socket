@@ -1,0 +1,12 @@
+# Where browsers reach the Gateway. Story 7.1 sets the private addresses of the host, and enables it: until
+# there is a Gateway a client would connect and wait for ever.
+[Unit]
+Description=Vilicus Gateway socket (the Gateway is not built in this version)
+After=vilicus.target
+PartOf=vilicus.target
+
+[Socket]
+ListenStream=127.0.0.1:443
+
+[Install]
+WantedBy=vilicus.target

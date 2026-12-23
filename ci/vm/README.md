@@ -9,7 +9,7 @@ Tests that need systemd as PID 1, its units, sockets and sandboxing run in a Deb
 machine (`doc/architecture-spine.md` AD-33). `ci/vm_harness.py` drives that VM for CI. The VM
 itself is the Epic 1 one, reused as it is: `e2e/vm/vm.sh` boots the Debian cloud image pinned in
 `e2e/vm/IMAGE.lock` with QEMU and KVM inside a Docker container, on a fresh overlay, with
-cloud-init installing Docker Engine and `systemd-coredump` from the Debian archive. See
+cloud-init installing Docker Engine, chrony and `systemd-coredump` from the Debian archive. See
 `e2e/vm/README.md` for how the VM is built and what it does and does not approximate.
 
 ## Files
@@ -24,6 +24,8 @@ cloud-init installing Docker Engine and `systemd-coredump` from the Debian archi
   PID 1 is systemd and that `systemd-sysctl.service` is masked.
 - `ci/release_gates.py` and `ci/release_gates.toml`: the release gates of FR-109 and their
   declarations (Story 2.6), run in this VM; see "Release gates" below.
+- `ci/vm/gates/`: the scripts of the longer gates, those on the shipped units (Story 5.4).
+  `common.sh` installs what the package will, `unit_probe.py` tries what a sandbox must refuse.
 
 ## In CI
 
@@ -78,7 +80,9 @@ a gate is declared. `ci/release_gates.py check`, in the `workspace-policy` job, 
 without a tag, with another tag or with an unknown key, and `run` refuses the same declarations
 before it touches the guest.
 
-`run` empties `~/release-gates/` in the guest, then for each target, package first: it copies the
+`run` empties `~/release-gates/` in the guest and copies into `~/release-gates/files/` what the gates
+need beside the artefacts: `packaging/`, `ci/check_units.py` with `ci/unit_profiles.toml`, and
+`ci/vm/gates/`. Then for each target, package first: it copies the
 target's artefact into `~/release-gates/<target>/` and runs each of its gates from there,
 under GNU `timeout` (the gate's `timeout`, a default otherwise; a timed-out gate fails and the
 next gates still run), between two reads of `kernel.core_pattern`, writing `<gate>.log` under

@@ -55,6 +55,8 @@ pub use directory::{RUNTIME_DIRECTORY, SocketError};
 pub use identity::{ControlGroup, PeerUnit, UnitCgroups};
 pub use race::Stop;
 pub use refusal::Refusal;
+#[cfg(test)]
+pub(crate) use units::SOCKET as HELPER_SOCKET;
 pub use units::UnitsHelper;
 
 use crate::alert::{Alerts, SocketName};

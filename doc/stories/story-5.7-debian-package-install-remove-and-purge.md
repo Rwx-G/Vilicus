@@ -50,6 +50,23 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 **When** the Core's user is created
 **Then** it runs nothing but the Core: no login shell, and no other unit, timer or job of the package runs under it, because a process of the same user that opened the Core's memory before the Core hardened itself keeps access (Story 1.10, `preopened-descriptor-survives-hardening`)
 
+**AC7 (Story 5.4) (D167, AD-17)**
+**Given** the units of `packaging/systemd/`
+**When** the maintainer scripts install, upgrade or remove the package
+**Then** they start, stop and restart `vilicus.target` only, never one of its members by name, so the Core ends before the audit writer
+**And** the units are enabled, but `vilicus-gateway.socket` before Story 7.1; a placeholder that still has no process, the egress proxy first, is better not enabled than shown active
+
+**AC8 (Story 5.4) (D167, AD-30)**
+**Given** a host without chrony, or whose administrator overrides its limits
+**When** the package is installed or upgraded
+**Then** chrony is a dependency of the package and replaces `systemd-timesyncd`, `packaging/chrony/vilicus.conf` is installed, chrony is restarted, and `/usr/lib/vilicus/clock-check` runs after it
+**And** its warning is shown to the operator and does not fail the installation (test in the Debian 13 VM, with a later line in `conf.d`)
+
+**AC9 (Story 5.4) (AD-24)**
+**Given** a host that already has a user named `va-*` or `vp-*`
+**When** the package is installed
+**Then** the installation says that an instance of that name would run under that user
+
 **Dependencies:**
 - Story 5.4 (units)
 - Story 5.5 (egress proxy)

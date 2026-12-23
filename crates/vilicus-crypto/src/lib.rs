@@ -243,9 +243,9 @@ pub use member_auth::{
 #[cfg(feature = "testing")]
 pub use memory::testing;
 pub use memory::{
-    PLANNED_SLOTS, PLANNED_TEXT_SLOTS, SQLCIPHER_KEY_TEXT_LEN, STACK_SCRUB_LEN, STACK_SCRUB_MARGIN,
-    WIPE_WAIT, WRITTEN_SECRET_LIMIT, harden_process, install_panic_hook, lock_key_memory,
-    start_key_memory, take_sigterm, wipe_key_memory_before_abort,
+    KEY_POOL_LEN, PLANNED_SLOTS, PLANNED_TEXT_SLOTS, SQLCIPHER_KEY_TEXT_LEN, STACK_SCRUB_LEN,
+    STACK_SCRUB_MARGIN, WIPE_WAIT, WRITTEN_SECRET_LIMIT, harden_process, install_panic_hook,
+    lock_key_memory, start_key_memory, take_sigterm, wipe_key_memory_before_abort,
 };
 pub use wrapper::{
     ARGON2_VERSION, Aead, Argon2idParams, FORMAT_VERSION, Kdf, KekDerivation,

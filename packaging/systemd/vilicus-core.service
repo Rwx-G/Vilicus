@@ -1,0 +1,91 @@
+# The Core: keys, module files and the action pipeline. It runs under its own user, which runs nothing else.
+[Unit]
+Description=Vilicus Core
+# The audit writer starts before the Core, and so stops after it: it records the last actions (AD-17).
+# None of these keeps the Core from starting when it fails: without them the Core refuses its peers, keeps
+# its emergency entries, or starts on a clock that may be wrong, and says so.
+Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
+# Stopped and restarted with the audit writer in one job, which keeps the order above.
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+User=vilicus-core
+Group=vilicus-core
+ExecStart=/usr/bin/vilicus core
+# The instance key, from the credential stores of the host, sealed or not (AD-22). Without it the Core
+# starts and says that core.db stays closed.
+ImportCredential=vilicus.instance-key:instance-key
+WatchdogSec=30
+# It is started again for as long as it fails, each time later, up to half a minute: a full disk or a
+# directory not mounted yet must not leave it down once they are gone. The journal has every failure.
+Restart=on-failure
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+# Above the 16 seconds an orderly end takes at most.
+TimeoutStopSec=30
+
+# Kept over a restart: the peers that run have a directory of it mounted (D125).
+RuntimeDirectory=vilicus/core
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# Of /run it sees Vilicus's own directories, where it writes in its own only, and the socket it tells
+# systemd its state on. Not the system bus, nor systemd's private socket.
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/vilicus /run/systemd/notify
+BindPaths=/run/vilicus/core
+# The package makes both directories. The Core owns the first, so it could move the audit writer's away:
+# it neither sees nor can rename what is hidden here.
+ReadWritePaths=/var/lib/vilicus
+InaccessiblePaths=/var/lib/vilicus/audit
+ExecPaths=/usr/bin/vilicus /usr/lib
+# The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
+UMask=0077
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+NoExecPaths=/
+# The memory of the Argon2id derivations that run at once (1 GiB) and what the Core needs beside it.
+MemoryMax=1536M
+MemorySwapMax=0
+# The same memory and the key pool, with a margin. The Core refuses to start with CAP_IPC_LOCK, which
+# would make this limit bound nothing (D131).
+LimitMEMLOCK=1040M
+# A thread for each open file of each unlocked member, for each socket, and two for each processor.
+TasksMax=512
+LimitCORE=0
+
+[Install]
+WantedBy=vilicus.target

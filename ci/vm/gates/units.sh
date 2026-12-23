@@ -1,0 +1,50 @@
+# Story 5.4, AC1, AC4 and AC6: the shipped units as systemd loads and runs them. Those of a process that is
+# not built run a placeholder, or cannot start: each says so.
+. "$(dirname "$0")/common.sh"
+
+verified=$(systemd-analyze verify "$files"/packaging/systemd/* 2>&1 || true)
+echo "$verified"
+# Of the instance systemd-analyze makes up: no plugin exists in this version.
+is "systemd finds nothing else to say of the unit files" \
+  "$(echo "$verified" | grep -E 'vilicus' | grep -vc 'Command /usr/lib/vilicus/plugins/.* is not executable' || true)" 0
+static="core gateway audit egress"
+sudo systemctl start vilicus.target
+for name in $static units.socket; do wait_for "vilicus-$name" systemctl is-active --quiet vilicus-$name; done
+# systemd shows the watchdog of a unit that runs only.
+python3 "$files/ci/check_units.py" --loaded --security || failed "the profile"
+users=
+for name in $static; do
+  systemctl is-active --quiet vilicus-$name || failed "$name does not run"
+  user=$(ps -o user:32= -p "$(main_pid vilicus-$name)")
+  is "vilicus-$name runs under its user" "$user" vilicus-$name
+  test "$(id -u "$user")" -lt 1000 || failed "$user is not a system user"
+  users="$users $(id -u "$user")"
+done
+is "each under a user of its own" "$(echo $users | tr ' ' '\n' | sort -u | wc -l)" 4
+for name in gateway audit egress; do
+  wait_for "$name says it is not built" said vilicus-$name "is not built in this version"
+done
+is "the helper's socket runs" "$(systemctl is-active vilicus-units.socket)" active
+is "root's directory, the Core's socket" "$(sudo stat -c '%a %U' /run/vilicus/units /run/vilicus/units/units.sock | xargs)" \
+  "755 root 600 vilicus-core"
+
+sudo systemctl stop vilicus-gateway
+sudo systemctl start vilicus-gateway.socket
+is "the Gateway does not run before somebody connects" "$(systemctl is-active vilicus-gateway || true)" inactive
+python3 -c 'import socket; socket.create_connection(("127.0.0.1", 443)).close()'
+wait_for "a connection starts the Gateway" systemctl is-active --quiet vilicus-gateway
+echo "ok: a connection starts the Gateway"
+
+for template in ai plugin; do
+  unit=vilicus-$template@none.service
+  sudo mkdir -p "$run/peer/$unit"
+  sudo systemctl start "$unit" 2>/dev/null || true
+  sleep 1
+  is "$unit has nothing to run" "$(systemctl is-active "$unit" || true)" inactive
+done
+
+sudo systemctl start vilicus-gateway
+sudo systemctl stop vilicus.target
+for name in $static units.socket; do
+  is "vilicus-$name stopped with the target" "$(systemctl is-active vilicus-$name || true)" inactive
+done

@@ -1,0 +1,495 @@
+"""Tests for ci/check_units.py, over the repository's own unit files and declarations, changed one way at a
+time.
+
+Run from the repository root: python3 -m unittest discover -s ci
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+import re
+import shutil
+import subprocess
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+import check_units as cu
+
+CONFIG = tomllib.loads(cu.PROFILES_FILE.read_text(encoding="utf-8"))
+ARCHITECTURE = cu.ARCHITECTURE.read_text(encoding="utf-8")
+DECLARED = cu.load(CONFIG).units
+SERVICES = [name for name in DECLARED if name.endswith(".service")]
+SPIKE_TEMPLATE = cu.REFERENCE_FILE
+REFERENCE = cu.reference_lines(SPIKE_TEMPLATE.read_text(encoding="utf-8"))
+PLUGIN = "vilicus-plugin@.service"
+CORE = "vilicus-core.service"
+GATEWAY = "vilicus-gateway.service"
+CLOCK_WAIT = "vilicus-clock-wait.service"
+
+
+class FilesTest(unittest.TestCase):
+    """The files against the declarations."""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name) / "systemd"
+        shutil.copytree(cu.UNITS_DIR, self.directory)
+
+    def check(self) -> list[str]:
+        return cu.check(self.directory, CONFIG, ARCHITECTURE, REFERENCE)
+
+    def change(self, name: str, old: str, new: str) -> None:
+        path = self.directory / name
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
+
+    def assert_refused(self, *words: str) -> None:
+        violations = self.check()
+        self.assertTrue(violations)
+        for word in words:
+            self.assertTrue(any(word in violation for violation in violations), f"{word}: {violations}")
+
+    def test_the_shipped_files_pass(self) -> None:
+        self.assertEqual(self.check(), [])
+
+    def test_each_removed_line_of_each_unit_is_found(self) -> None:
+        for name, lines in DECLARED.items():
+            path = self.directory / name
+            text = path.read_text(encoding="utf-8")
+            for (_, key), values in lines.items():
+                for value in values:
+                    with self.subTest(unit=name, line=f"{key}={value}"):
+                        without = text.replace(f"\n{key}={value}\n", "\n", 1)
+                        self.assertNotEqual(without, text)
+                        path.write_text(without, encoding="utf-8", newline="\n")
+                        self.assert_refused(name, f"{key}={value}")
+            path.write_text(text, encoding="utf-8", newline="\n")
+        self.assertEqual(self.check(), [])
+
+    def test_a_weakened_line_is_found(self) -> None:
+        for name, old, new in (
+            ("vilicus-core.service", "\nProtectSystem=strict\n", "\nProtectSystem=full\n"),
+            ("vilicus-core.service", "\nRestrictAddressFamilies=AF_UNIX\n", "\nRestrictAddressFamilies=AF_UNIX AF_INET\n"),
+            ("vilicus-core.service", "\nMemoryMax=1536M\n", "\nMemoryMax=infinity\n"),
+            ("vilicus-core.service", "\nExecStart=/usr", "\nExecStart=+/usr"),
+            (PLUGIN, "\nExecPaths=/usr\n", "\nExecPaths=/\n"),
+            ("vilicus-units.socket", "\nSocketMode=0600\n", "\nSocketMode=0666\n"),
+        ):
+            with self.subTest(unit=name, line=new.strip()):
+                self.change(name, old, new)
+                self.assert_refused(name, f"lacks {old.strip()[:10]}", "is not declared")
+                self.change(name, new, old)
+
+    def test_an_added_line_is_found(self) -> None:
+        for name in DECLARED:
+            section = "Service" if name in SERVICES else "Socket" if name.endswith(".socket") else "Install"
+            for line in ("AmbientCapabilities=CAP_NET_ADMIN", "ExecStartPre=+/bin/true", "IPAddressAllow=localhost", "UnknownKey=1"):
+                with self.subTest(unit=name, line=line):
+                    self.change(name, f"[{section}]\n", f"[{section}]\n{line}\n")
+                    self.assert_refused(f"[{section}] holds {line}")
+                    self.change(name, f"[{section}]\n{line}\n", f"[{section}]\n")
+
+    def test_a_line_that_empties_a_list_is_found(self) -> None:
+        self.change("vilicus-core.service", "SystemCallErrorNumber=", "SystemCallFilter=\nSystemCallErrorNumber=")
+        self.assert_refused("holds SystemCallFilter=,")
+
+    def test_the_order_of_a_list_counts(self) -> None:
+        allow, deny = "SystemCallFilter=@system-service\n", "SystemCallFilter=~@privileged @resources\n"
+        self.change("vilicus-core.service", allow + deny, deny + allow)
+        self.assert_refused("gives SystemCallFilter= in another order")
+
+    def test_a_line_given_twice_is_found(self) -> None:
+        self.change("vilicus-core.service", "NoNewPrivileges=yes\n", "NoNewPrivileges=yes\nNoNewPrivileges=yes\n")
+        self.assert_refused("gives NoNewPrivileges= in another order, or another number of times")
+
+    def test_a_line_moved_to_another_section_is_found(self) -> None:
+        self.change("vilicus-core.service", "NoNewPrivileges=yes\n", "")
+        self.change("vilicus-core.service", "[Install]\n", "[Install]\nNoNewPrivileges=yes\n")
+        self.assert_refused("[Service] lacks NoNewPrivileges=yes", "[Install] holds NoNewPrivileges=yes")
+
+    def test_what_a_reader_and_systemd_could_read_differently_is_refused(self) -> None:
+        for text in ("ProtectHome=yes \\\n", " Delegate=yes\n", "Delegate =yes\n", "Delegate\n", ".include /x\n"):
+            with self.subTest(text=text):
+                self.change("vilicus-core.service", "[Service]\n", f"[Service]\n{text}")
+                self.assert_refused("vilicus-core.service: line ")
+                self.change("vilicus-core.service", f"[Service]\n{text}", "[Service]\n")
+
+    def test_a_drop_in_is_found(self) -> None:
+        drop_ins = self.directory / "vilicus-core.service.d"
+        drop_ins.mkdir()
+        (drop_ins / "local.conf").write_text("[Service]\nProtectHome=no\n", encoding="utf-8")
+        self.assert_refused("vilicus-core.service.d is a directory")
+
+    def test_a_unit_nobody_declared_is_found(self) -> None:
+        for name in ("vilicus-new.service", "vilicus-new.timer", "vilicus-plugin@tasks.service"):
+            with self.subTest(name=name):
+                shutil.copy(self.directory / "vilicus-core.service", self.directory / name)
+                self.assert_refused(f"{name} is a file that")
+                (self.directory / name).unlink()
+
+    def test_a_missing_unit_is_found(self) -> None:
+        (self.directory / "vilicus-audit.service").unlink()
+        self.assert_refused("vilicus-audit.service is declared and is not in")
+
+
+    def test_no_drop_in_and_no_polkit_rule_hides_elsewhere_in_the_package(self) -> None:
+        self.assertEqual(cu.check_packaging(cu.PACKAGING_DIR), [])
+        packaging = self.directory.parent
+        for name in (
+            "debian/vilicus-core.service.d/x.conf",
+            "etc/systemd/system/service.d/x.conf",
+            "systemd/vilicus-units.socket.d/x.conf",
+            "polkit-1/rules.d/x",
+            "debian/50-vilicus.rules",
+        ):
+            with self.subTest(name=name):
+                path = packaging / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("", encoding="utf-8")
+                self.assertTrue(cu.check_packaging(packaging))
+                shutil.rmtree(packaging / Path(name).parts[0], ignore_errors=True)
+                self.directory.mkdir(exist_ok=True)
+
+
+class RulesTest(unittest.TestCase):
+    """A weaker declaration does not pass because file and declaration agree."""
+
+    DOCUMENTED = cu.documented_directives(ARCHITECTURE)
+
+    def broken(self, name: str, key: str, values: list[str], section: str = "Service") -> list[str]:
+        lines = copy.deepcopy(DECLARED[name])
+        lines[(section, key)] = values
+        if not values:
+            del lines[(section, key)]
+        return cu.rule_violations(name, lines, self.DOCUMENTED, REFERENCE)
+
+    def test_the_architecture_document_gives_its_list(self) -> None:
+        self.assertIn(("ProtectSystem", "strict"), self.DOCUMENTED)
+        self.assertIn(("SystemCallFilter", "@system-service"), self.DOCUMENTED)
+        self.assertIn(("MemoryMax", None), self.DOCUMENTED)
+        self.assertGreaterEqual(len(self.DOCUMENTED), 10)
+
+    def test_every_service_holds_what_the_document_lists(self) -> None:
+        for name in SERVICES:
+            for key, _ in self.DOCUMENTED:
+                with self.subTest(unit=name, key=key):
+                    self.assertTrue(self.broken(name, key, []))
+
+    def test_the_reference_is_the_measured_profile(self) -> None:
+        self.assertGreater(len(REFERENCE), 25)
+        for key, value in (("ProtectSystem", "strict"), ("PrivateNetwork", "yes"), ("RestrictNamespaces", "yes")):
+            self.assertEqual(REFERENCE["Service", key], [value])
+
+    def test_no_line_can_be_left_out_repeated_emptied_or_changed(self) -> None:
+        """A declaration weakened together with its unit, for every line of every unit."""
+        opposite = {"yes": "no", "no": "yes"}
+        for name, lines in DECLARED.items():
+            for (section, key), found in lines.items():
+                changes = {
+                    "left out": [],
+                    "emptied after": [*found, ""],
+                    "repeated": [*found, found[-1]],
+                    "unlimited": ["infinity"],
+                    "negated": [opposite.get(found[0], "no")],
+                    "longer": [*found[:-1], f"{found[-1]} /"],
+                }
+                if found != [""]:
+                    changes["emptied"] = [""]
+                for change, values in changes.items():
+                    with self.subTest(unit=name, key=key, change=change):
+                        self.assertTrue(self.broken(name, key, values, section))
+
+    def test_a_number_left_to_the_review_is_a_number_above_zero(self) -> None:
+        self.assertEqual(self.broken(CORE, "MemoryMax", ["2048M"]), [])
+        self.assertEqual(self.broken(CORE, "WatchdogSec", ["40s"]), [])
+        for value in ("0", "0M", "100%", "50%", "-1", "1 infinity", "1G", "*"):
+            with self.subTest(value=value):
+                self.assertTrue(self.broken(CORE, "MemoryMax", [value]))
+
+    def test_a_unit_dropped_with_its_declaration_is_found(self) -> None:
+        config = copy.deepcopy(CONFIG)
+        del config["unit"][CLOCK_WAIT]
+        violations = cu.check(cu.UNITS_DIR, config, ARCHITECTURE, REFERENCE)
+        self.assertTrue(any(CLOCK_WAIT in violation and "has a table" in violation for violation in violations))
+
+    def test_a_unit_without_a_table_is_refused(self) -> None:
+        self.assertTrue(cu.rule_violations("vilicus-new.service", DECLARED[CORE], self.DOCUMENTED, REFERENCE))
+
+    def test_each_rule_refuses_its_case(self) -> None:
+        helper, audit, egress = cu.HELPER, cu.AUDIT, cu.EGRESS
+        calls = DECLARED[CORE]["Service", "SystemCallFilter"]
+        for name, key, values in (
+            (CORE, "IPAddressAllow", ["localhost"]),
+            (CORE, "RestrictAddressFamilies", ["AF_UNIX AF_INET"]),
+            (helper, "RestrictAddressFamilies", ["AF_UNIX AF_NETLINK"]),
+            (egress, "RestrictAddressFamilies", ["AF_UNIX AF_INET AF_INET6 AF_PACKET"]),
+            (CORE, "PrivateNetwork", ["no"]),
+            (audit, "PrivateNetwork", ["no"]),
+            (CORE, "MemoryMax", ["infinity"]),
+            (CORE, "MemoryMax", ["100%"]),
+            (CORE, "TasksMax", ["infinity"]),
+            (CORE, "MemorySwapMax", ["1G"]),
+            (CORE, "LimitCORE", ["infinity"]),
+            (audit, "LimitMEMLOCK", ["infinity"]),
+            (CORE, "SystemCallFilter", ["@system-service", "~io_uring_setup io_uring_enter"]),
+            (CORE, "SystemCallFilter", ["@system-service @mount", *calls[1:]]),
+            (CORE, "SystemCallFilter", [*calls, "@mount"]),
+            (CORE, "Delegate", ["yes"]),
+            (CORE, "CapabilityBoundingSet", ["CAP_IPC_LOCK"]),
+            (CORE, "AmbientCapabilities", ["CAP_IPC_LOCK"]),
+            (CORE, "KillMode", ["process"]),
+            (CORE, "NoExecPaths", ["/usr"]),
+            (CORE, "ExecPaths", ["/"]),
+            (CORE, "ExecPaths", ["/usr"]),
+            (CORE, "ExecPaths", ["/usr/bin/vilicus /usr/lib /var"]),
+            (CORE, "ReadWritePaths", ["/"]),
+            (CORE, "ReadWritePaths", ["/var/lib"]),
+            (CORE, "ReadWritePaths", ["/var/lib/vilicus/../.."]),
+            (CORE, "BindPaths", ["/run"]),
+            (CORE, "BindPaths", ["/run/vilicus/core:/opt"]),
+            (CORE, "BindReadOnlyPaths", ["/run/vilicus /run/systemd/private"]),
+            (CORE, "TemporaryFileSystem", ["/run"]),
+            (CORE, "TemporaryFileSystem", ["/opt:ro"]),
+            (CORE, "ExecStartPre", ["/usr/bin/true"]),
+            (CORE, "ExecStopPost", ["+/usr/bin/true"]),
+            (CORE, "ExecStart", ["+/usr/bin/vilicus core"]),
+            (CORE, "ExecStart", ["!/usr/bin/vilicus core"]),
+            (CORE, "ExecStart", ["/tmp/vilicus core"]),
+            (CORE, "PermissionsStartOnly", ["yes"]),
+            (CORE, "SupplementaryGroups", ["adm"]),
+            (CORE, "EnvironmentFile", ["/opt/x"]),
+            (CORE, "ImportCredential", ["*"]),
+            (CORE, "LoadCredential", ["x:/var/lib/other/key"]),
+            (CORE, "RuntimeDirectoryMode", ["0777"]),
+            (CORE, "RuntimeDirectory", ["systemd"]),
+            (CORE, "KeyringMode", ["shared"]),
+            (CORE, "StandardOutput", ["file:/var/lib/vilicus/log"]),
+            (helper, "StandardError", ["socket"]),
+            (CORE, "PrivateUsers", ["yes"]),
+            (CORE, "User", ["root"]),
+            (CORE, "User", ["0"]),
+            (CORE, "Group", ["root"]),
+            (CORE, "Group", ["vilicus-audit"]),
+            (CORE, "DynamicUser", ["yes"]),
+            (CORE, "Restart", ["no"]),
+            (helper, "User", ["vilicus-core"]),
+            (helper, "BindReadOnlyPaths", ["/run"]),
+            (PLUGIN, "User", ["vilicus-plugin"]),
+            (PLUGIN, "User", ["root"]),
+            (PLUGIN, "ExecPaths", ["/usr /opt"]),
+            (PLUGIN, "BindPaths", ["/run/vilicus"]),
+            (PLUGIN, "ReadWritePaths", ["/var/lib/vilicus"]),
+            (PLUGIN, "LoadCredential", ["secret:vilicus.instance-key"]),
+            (GATEWAY, "BindPaths", ["/run/vilicus/core"]),
+            (GATEWAY, "RuntimeDirectory", ["vilicus/core"]),
+            (GATEWAY, "BindReadOnlyPaths", ["/run/vilicus"]),
+            (GATEWAY, "ReadWritePaths", ["/var/lib/vilicus"]),
+            (GATEWAY, "PrivateUsers", []),
+            (GATEWAY, "ExecStart", ["/usr/bin/../../tmp/x"]),
+            (GATEWAY, "Restart", []),
+            (egress, "Restart", []),
+            (CLOCK_WAIT, "PrivateUsers", []),
+            (CORE, "ExecPaths", ["/usr/bin/vilicus /usr/bin/bash /usr/lib"]),
+            (CORE, "RuntimeDirectory", []),
+            (CORE, "RuntimeDirectoryPreserve", []),
+            (CORE, "ImportCredential", []),
+            (helper, "TemporaryFileSystem", ["/run:ro"]),
+            (helper, "PrivateMounts", []),
+        ):
+            with self.subTest(unit=name, key=key, values=values):
+                self.assertTrue(self.broken(name, key, values))
+
+    def test_what_the_architecture_lists_is_asked_of_each_service(self) -> None:
+        for documented in (("ProtectSystem", "full"), ("SecureBits", None)):
+            self.assertTrue(cu.rule_violations(CORE, DECLARED[CORE], [documented], REFERENCE), documented)
+
+    def test_the_dependencies_between_units_are_bound(self) -> None:
+        for name, key, values, section in (
+            (CORE, "After", [f"{cu.TARGET} time-sync.target"], "Unit"),
+            (CORE, "After", [f"{cu.TARGET} {cu.AUDIT}"], "Unit"),
+            (CORE, "After", [f"{cu.AUDIT} time-sync.target"], "Unit"),
+            (cu.HELPER_SOCKET, "After", [], "Unit"),
+            ("vilicus-gateway.socket", "PartOf", [], "Unit"),
+            (CORE, "PartOf", [], "Unit"),
+            (cu.AUDIT, "PartOf", [], "Unit"),
+            (CORE, "WantedBy", ["multi-user.target"], "Install"),
+            (cu.AUDIT, "WantedBy", [], "Install"),
+            (CORE, "PropagatesStopTo", [cu.AUDIT], "Unit"),
+            (CORE, "OnFailure", ["reboot.target"], "Unit"),
+            (CORE, "StartLimitIntervalSec", [], "Unit"),
+            (cu.EGRESS, "StartLimitIntervalSec", ["10"], "Unit"),
+            (cu.HELPER, "CollectMode", ["inactive"], "Unit"),
+            (cu.HELPER, "CollectMode", [], "Unit"),
+            (CORE, "Wants", [], "Unit"),
+            (CORE, "Wants", [cu.AUDIT], "Unit"),
+            (CLOCK_WAIT, "Before", [], "Unit"),
+            (GATEWAY, "StartLimitIntervalSec", [], "Unit"),
+            (cu.TARGET, "WantedBy", [], "Install"),
+            (PLUGIN, "Requisite", [], "Unit"),
+            (PLUGIN, "Requires", [CORE], "Unit"),
+            (PLUGIN, "Wants", [CORE], "Unit"),
+            (PLUGIN, "After", ["time-sync.target"], "Unit"),
+            (cu.TARGET, "WantedBy", ["graphical.target"], "Install"),
+            (cu.TARGET, "ExecStart", ["/usr/bin/true"], "Service"),
+        ):
+            with self.subTest(unit=name, key=key, values=values):
+                self.assertTrue(self.broken(name, key, values, section))
+
+    def test_a_socket_holds_what_its_rules_allow(self) -> None:
+        gateway = "vilicus-gateway.socket"
+        for name, key, value in (
+            (cu.HELPER_SOCKET, "SocketMode", "0666"),
+            (cu.HELPER_SOCKET, "SocketUser", "vilicus-gateway"),
+            (cu.HELPER_SOCKET, "SocketGroup", "adm"),
+            (cu.HELPER_SOCKET, "DirectoryMode", "0777"),
+            (cu.HELPER_SOCKET, "Accept", "no"),
+            (cu.HELPER_SOCKET, "ListenStream", "0.0.0.0:1"),
+            (cu.HELPER_SOCKET, "ListenFIFO", "/run/x"),
+            (cu.HELPER_SOCKET, "ExecStartPre", "/bin/sh -c x"),
+            (cu.HELPER_SOCKET, "MaxConnections", "infinity"),
+            (gateway, "ListenStream", "0.0.0.0:443"),
+            (gateway, "IPAddressAllow", "localhost"),
+            (gateway, "ExecStartPre", "/bin/sh -c x"),
+        ):
+            with self.subTest(unit=name, key=key, value=value):
+                self.assertTrue(self.broken(name, key, [value], "Socket"))
+        for (section, key), found in DECLARED[cu.HELPER_SOCKET].items():
+            if section == "Socket":
+                with self.subTest(key=key):
+                    self.assertTrue(self.broken(cu.HELPER_SOCKET, key, [], section))
+                    self.assertTrue(self.broken(cu.HELPER_SOCKET, key, [*found, ""], section))
+
+    def test_the_limits_of_the_helper_outlast_a_flood(self) -> None:
+        self.assertEqual(cu.flood_violations(DECLARED), [])
+        self.assertIn("not declared", cu.flood_violations({})[0])
+        for unit, key, value in (
+            (cu.HELPER_SOCKET, "MaxConnections", "80"),
+            (cu.HELPER_SOCKET, "PollLimitBurst", "60"),
+            (cu.HELPER_SOCKET, "TriggerLimitBurst", "50"),
+            (cu.HELPER, "RuntimeMaxSec", "30"),
+        ):
+            with self.subTest(key=key):
+                units = copy.deepcopy(DECLARED)
+                units[unit]["Service" if unit == cu.HELPER else "Socket", key] = [value]
+                self.assertTrue(cu.flood_violations(units))
+        units[cu.HELPER]["Service", "RuntimeMaxSec"] = ["long"]
+        self.assertIn("no usable limits", cu.flood_violations(units)[0])
+
+    def test_two_services_never_share_a_user(self) -> None:
+        units = copy.deepcopy(DECLARED)
+        self.assertEqual(cu.users_violations(units), [])
+        units["vilicus-audit.service"][("Service", "User")] = ["vilicus-core"]
+        self.assertEqual(len(cu.users_violations(units)), 1)
+
+    def test_a_declaration_in_another_shape_is_refused(self) -> None:
+        def refused(change) -> list[str]:
+            config = copy.deepcopy(CONFIG)
+            change(config)
+            return cu.load(config).violations
+
+        self.assertEqual(refused(lambda config: None), [])
+        core = "vilicus-core.service"
+        for change in (
+            lambda config: config.update(extra={}),
+            lambda config: config["unit"][core].update(extra=1),
+            lambda config: config["unit"][core].pop("profile"),
+            lambda config: config["unit"][core].update(profile="none"),
+            lambda config: config["profile"]["service"].update(extends="service"),
+            lambda config: config["profile"]["service"].update(extra=1),
+            lambda config: config["profile"]["template"].update(lines="ProtectHome=no"),
+            lambda config: config["unit"][core].update(replaces={"Unknown": "a reason"}),
+            lambda config: config["unit"]["vilicus-egress.service"]["replaces"].update(PrivateNetwork=" "),
+            lambda config: config["unit"][core].update(lines="[Service]\nProtectHome=no"),
+            lambda config: config["unit"].update({"ssh.service": {"profile": "service"}}),
+            lambda config: config.update(unit={}),
+        ):
+            self.assertTrue(refused(change))
+
+    def test_the_template_profile_holds_the_block_the_spike_measured(self) -> None:
+        """Until now that block was the reference (D125): the shipped templates are no weaker."""
+        block = SPIKE_TEMPLATE.read_text(encoding="utf-8").partition("# Fixed profile")[2].partition("\n")[2]
+        measured = cu.parse(block, "Service")
+        self.assertGreater(len(measured), 30)
+        # The same directory, read-only here.
+        self.assertEqual(measured.pop(("Service", "TemporaryFileSystem")), ["/run"])
+        for name in ("vilicus-ai@.service", PLUGIN):
+            self.assertEqual(DECLARED[name][("Service", "TemporaryFileSystem")], ["/run:ro"])
+            for key, values in measured.items():
+                with self.subTest(unit=name, key=key[1]):
+                    self.assertEqual(DECLARED[name].get(key), values)
+
+
+class SystemdTest(unittest.TestCase):
+    """What is read from systemd, played here; the release gates read a real one."""
+
+    def test_an_exposure_above_the_limit_is_refused(self) -> None:
+        def answers(level: str, status: int):
+            return lambda command: subprocess.CompletedProcess(command, status, f"→ Overall exposure level for x: {level} OK\n", "")
+
+        self.assertEqual(cu.check_security(Path(), ["x.service"], answers("2.0", 0)), [])
+        self.assertTrue(cu.check_security(Path(), ["x.service"], answers("2.1", 0)))
+        self.assertTrue(cu.check_security(Path(), ["x.service"], answers("1.0", 1)))
+        silent = lambda command: subprocess.CompletedProcess(command, 1, "", "no such option")
+        self.assertIn("no such option", cu.check_security(Path(), ["x.service"], silent)[0])
+
+    def shown(self, name: str) -> dict[str, str]:
+        """What systemd shows of a unit that holds what is declared."""
+        show = {"LoadState": "loaded", "NeedDaemonReload": "no", "Delegate": "no", "DropInPaths": ""}
+        for (section, key), values in DECLARED[name].items():
+            value = " ".join(values)
+            if section == "Install":
+                continue
+            if key == "SystemCallFilter":
+                value = "read pidfd_open write"
+            elif key == "IPAddressDeny":
+                value = "::/0 0.0.0.0/0"
+            elif key == "SystemCallErrorNumber":
+                value = "1"
+            elif key == "ImportCredential":
+                value = value.split(":")[0]
+            elif key in ("BindPaths", "BindReadOnlyPaths"):
+                value = " ".join(f"{path}:{path}:rbind" for path in value.split())
+            elif key.endswith("Sec"):
+                key, value = f"{key[:-3]}USec", f"{value}s"
+            elif found := re.fullmatch(r"([0-9]+)M", value):
+                value = str(int(found.group(1)) * 1024 * 1024)
+            elif key == "ExecStart":
+                key, value = "ExecStartEx", f"{{ path={value.split()[0]} ; argv[]={value} ; flags= ; start_time=[n/a] ; pid=0 }}"
+            elif key in cu.GROWING:
+                value += " sysinit.target"
+            show[key] = value
+        return show
+
+    def test_what_systemd_loaded_is_compared_line_by_line(self) -> None:
+        name = "vilicus-core.service"
+        whole = self.shown(name)
+        self.assertEqual(cu.loaded_violations(name, DECLARED[name], whole), [])
+        for key in whole:
+            with self.subTest(key=key):
+                self.assertTrue(cu.loaded_violations(name, DECLARED[name], {**whole, key: "changed"}))
+
+    def test_the_loaded_filter_is_read_call_by_call(self) -> None:
+        name = "vilicus-core.service"
+        whole = self.shown(name)
+        for calls in ("read", *(f"pidfd_open {call}" for call in cu.REFUSED_CALLS)):
+            with self.subTest(calls=calls):
+                self.assertTrue(cu.loaded_violations(name, DECLARED[name], {**whole, "SystemCallFilter": calls}))
+
+    def test_a_flag_of_the_command_is_seen(self) -> None:
+        name = "vilicus-core.service"
+        show = self.shown(name)
+        show["ExecStartEx"] = show["ExecStartEx"].replace("flags=", "flags=privileged")
+        self.assertTrue(cu.loaded_violations(name, DECLARED[name], show))
+
+    def test_times_are_read_as_systemd_prints_them(self) -> None:
+        for text, value in (("1min 30s", 90), ("5s", 5), ("100ms", 0.1), ("0", 0), ("infinity", math.inf)):
+            self.assertAlmostEqual(cu.seconds(text), value)
+
+
+if __name__ == "__main__":
+    unittest.main()

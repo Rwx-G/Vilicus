@@ -1,0 +1,66 @@
+# One AI process, vilicus-ai@<role>-<member>-<provider>. This version has none: `vilicus` knows no such role,
+# so an instance ends at once with a usage error. Story 10.1 builds the first one.
+[Unit]
+Description=Vilicus AI process %i (not built in this version)
+# A Core that runs is checked for and never started: the Core has root start instances, and must not come
+# back that way once it was stopped. An instance stops and restarts with it.
+Requisite=vilicus-core.service
+After=vilicus-core.service
+# The Core has the units helper start instances by name: systemd must not keep one that failed for each.
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+DynamicUser=yes
+# Without a name of its own, systemd would give every instance the one of the template, so one user for them
+# all. A user name has 31 characters at most: an instance whose name is longer does not start.
+User=va-%i
+ExecStart=/usr/bin/vilicus ai %i
+# None of this name is made by this version, and without it the unit starts all the same.
+LoadCredential=secret:vilicus-ai.%i
+# An empty /run with this unit's own directory of the Core in it: the system bus, systemd's private socket,
+# the journal's sockets and the socket of every other unit are not there to connect to.
+TemporaryFileSystem=/run:ro
+BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+ExecPaths=/usr
+# The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
+UMask=0077
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateUsers=yes
+# Also separates the abstract Unix sockets, which no file permission protects.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+NoExecPaths=/
+MemoryMax=64M
+MemorySwapMax=0
+TasksMax=16
+LimitCORE=0

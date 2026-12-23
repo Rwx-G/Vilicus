@@ -1,5 +1,6 @@
-//! The units helper: a process of root that answers one question of the Core about a systemd unit, and
-//! ends (AD-24, D125, D166; Story 5.3).
+//! The units helper: a process of root that answers one question of the Core about a systemd unit, or
+//! starts or stops an instance of an AI process or a plugin for it, and ends (AD-24, D125, D166; Stories
+//! 5.3 and 5.4).
 //!
 //! The Core holds the keys, so it speaks no D-Bus and starts no process (D131). It connects to a socket
 //! of systemd's instead (`Accept=yes`), and systemd starts this executable for that connection alone.
@@ -7,8 +8,10 @@
 //! The caller may be compromised, and this runs as root. So the whole input is one line of a closed
 //! grammar ([`request`]); it reaches no shell and only one program, by its absolute path, with fixed
 //! arguments and an empty environment ([`systemctl`]); every wait has an end; no file is written; and
-//! the log says what was asked by its kind, never in the caller's words. A caller gains nothing from the
-//! answer: the cgroup of a unit is in `/sys/fs/cgroup`, which every process of the host can read.
+//! the log says what was asked by its kind, never in the caller's words. A compromised Core gains nothing from
+//! an answer: the cgroup of a unit is in `/sys/fs/cgroup`, which every process of the host can read. It can
+//! start and stop those instances. A start has systemd act on no other unit; a compromised Core still chooses
+//! what the instance finds in its directory of the Core (R57).
 //!
 //! The executable takes one command line, `answer <instance>`, which the unit file gives. It is no role
 //! of `vilicus`: that one links SQLCipher, the cryptographic library and an async runtime, none of which
@@ -25,7 +28,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use request::{Question, Unit};
+use request::Question;
 
 /// The socket the Core asks on, as systemd makes it: its owner is the only user served.
 const SOCKET: &str = "/run/vilicus/units/units.sock";
@@ -51,9 +54,12 @@ enum Answer {
     Active(String),
     /// The unit has no cgroup: it does not run, or does not exist.
     Inactive,
+    /// systemd took the start or the stop, and does it. Whether the unit then runs is another question.
+    Queued,
     /// The question is none this process answers, or the caller is not the Core.
     Refused,
-    /// systemd did not answer as it should.
+    /// `systemctl` did not answer as it should in time. Of a start or a stop this says that the outcome is not
+    /// known, not that systemd did nothing: the cgroup of the unit tells.
     Failed,
 }
 
@@ -62,6 +68,7 @@ impl Answer {
         match self {
             Self::Active(path) => format!("active {path}\n"),
             Self::Inactive => "inactive\n".to_owned(),
+            Self::Queued => "queued\n".to_owned(),
             Self::Refused => "refused\n".to_owned(),
             Self::Failed => "failed\n".to_owned(),
         }
@@ -71,6 +78,7 @@ impl Answer {
         match self {
             Self::Active(_) => "active",
             Self::Inactive => "inactive",
+            Self::Queued => "queued",
             Self::Refused => "refused",
             Self::Failed => "failed",
         }
@@ -112,7 +120,7 @@ fn answer(instance: &str) {
     let (what, answer) = if is_core {
         serve(&connection, Path::new(SYSTEMCTL), &BOUNDS)
     } else {
-        ("a caller that is not the Core", Answer::Refused)
+        ("a caller that is not the Core".to_owned(), Answer::Refused)
     };
     log(&format!("{what}: {}", answer.name()));
     let _ = connection.set_write_timeout(Some(BOUNDS.answer));
@@ -122,7 +130,7 @@ fn answer(instance: &str) {
 
 /// Reads the one question of `connection` and has `systemctl` answer it. Returns what was asked, in
 /// words of this program.
-fn serve(connection: &UnixStream, systemctl: &Path, bounds: &Bounds) -> (&'static str, Answer) {
+fn serve(connection: &UnixStream, systemctl: &Path, bounds: &Bounds) -> (String, Answer) {
     let line = read_line(connection, bounds.request);
     match line.as_deref().and_then(request::parse) {
         Some(Question::ControlGroup(unit)) => {
@@ -131,9 +139,18 @@ fn serve(connection: &UnixStream, systemctl: &Path, bounds: &Bounds) -> (&'stati
                 Some(path) => Answer::Active(path),
                 None => Answer::Failed,
             };
-            (Unit::kind(&unit), answer)
+            (format!("cgroup {}", unit.kind()), answer)
         }
-        None => ("no question it answers", Answer::Refused),
+        Some(Question::Change(change, instance)) => {
+            let is_queued = systemctl::queue(systemctl, change, &instance, bounds.systemd);
+            let answer = if is_queued {
+                Answer::Queued
+            } else {
+                Answer::Failed
+            };
+            (format!("{} {}", change.verb(), instance.template()), answer)
+        }
+        None => ("no question it answers".to_owned(), Answer::Refused),
     }
 }
 

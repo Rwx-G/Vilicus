@@ -58,6 +58,11 @@ So that members reach the Core over HTTPS without the Gateway ever deciding anyt
 **Then** it is never private by default, since that range is shared address space for carrier-grade NAT (RFC 6598) and other customers of the same provider may reach it
 **And** when the operator has named one overlay interface (Story 11.2 AC5), an address of that interface in 100.64.0.0/10 is private for FR-6 and FR-4, the Gateway's socket for it is bound to that interface (`BindToDevice=`), and a peer on that address is accepted only on that socket; the overlay's IPv6 unique local addresses are already private under AC3.
 
+**AC8 (Story 5.4) (AD-16, D167)**
+**Given** `vilicus-gateway.socket` and its service
+**When** the addresses of the Gateway are set
+**Then** the address rules (`IPAddressDeny=`, `IPAddressAllow=`) are on the socket unit too, since those of the service do not cover a socket systemd made, and the service does not run without its socket
+
 **Dependencies:**
 - Story 5.7 (package installs the Gateway unit, users and credentials)
 - Story 6.2 (Gateway-originated authentication events are audited)

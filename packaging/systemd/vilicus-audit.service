@@ -1,0 +1,65 @@
+# The audit writer. This version has none: the process says so and records nothing. Story 6.1 builds it, and
+# adds its key, its runtime directory and Type=notify.
+[Unit]
+Description=Vilicus audit writer (not built in this version)
+After=vilicus.target
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=vilicus-audit
+Group=vilicus-audit
+ExecStart=/usr/bin/vilicus audit
+# It is started again for as long as it fails, each time later, up to half a minute: a full disk or a
+# directory not mounted yet must not leave it down once they are gone. The journal has every failure.
+Restart=on-failure
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+TemporaryFileSystem=/run:ro
+# The package makes the directory.
+ReadWritePaths=/var/lib/vilicus/audit
+ExecPaths=/usr/bin/vilicus /usr/lib
+# The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
+UMask=0077
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+NoExecPaths=/
+MemoryMax=128M
+MemorySwapMax=0
+TasksMax=32
+LimitCORE=0
+
+[Install]
+WantedBy=vilicus.target

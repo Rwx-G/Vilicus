@@ -76,12 +76,46 @@ fn the_program_is_run_with_fixed_arguments_and_an_empty_environment() {
         seen(r#"echo "/$#$(printf ' %s' "$@")""#),
         format!("/5 show --property=ControlGroup --value -- {UNIT}")
     );
+    for (verb, mode) in [("start", "fail"), ("stop", "replace")] {
+        let request = format!("{verb} {UNIT}\n");
+        let expected =
+            format!("{verb} --job-mode={mode} --no-block --no-ask-password --quiet -- {UNIT}");
+        let script = format!("test \"$*\" = '{expected}'");
+        let answer = answered(request.as_bytes(), &script, &PATIENT);
+        assert_eq!(answer, Answer::Queued, "{verb}");
+    }
     // A shell sets three of its own.
     let own = "PWD=|SHLVL=|_=";
     let variables = format!("echo \"/$(/usr/bin/env | /usr/bin/grep -vcE '^({own})')\"");
     assert_eq!(seen(&variables), "/0");
     assert_eq!(seen("echo \"/$(pwd)\""), "//");
     assert_eq!(seen("read -r line; echo \"/$?\""), "/1");
+}
+
+/// Queued is what `systemctl` said, never what the helper hoped. A failure leaves the outcome unknown: one
+/// killed at the bound may have had systemd take the job.
+#[test]
+fn a_change_not_known_to_be_taken_is_a_failure() {
+    let bounds = Bounds {
+        systemd: Duration::from_millis(300),
+        ..PATIENT
+    };
+    for verb in ["start", "stop"] {
+        let request = format!("{verb} {UNIT}\n");
+        for script in [
+            "exit 5",
+            "echo queued; exit 1",
+            "kill -9 $$",
+            "exec sleep 60",
+        ] {
+            let answer = answered(request.as_bytes(), script, &bounds);
+            assert_eq!(answer, Answer::Failed, "{verb}: {script}");
+        }
+        assert_eq!(
+            answered(request.as_bytes(), "true", &PATIENT).line(),
+            "queued\n"
+        );
+    }
 }
 
 #[test]
@@ -144,7 +178,9 @@ fn a_request_that_is_not_one_whole_line_is_refused() {
         b"\n\n",
         b"\0\n",
         b"cgroup ssh.service\n",
-        b"start vilicus-plugin@tasks.service\n",
+        b"start vilicus-gateway.service\n",
+        b"stop vilicus-core.service\n",
+        b"restart vilicus-plugin@tasks.service\n",
         &long,
         two.as_bytes(),
         unfinished.as_bytes(),
@@ -183,12 +219,14 @@ fn a_caller_that_left_is_refused() {
     assert_eq!(read_line(&connection, LONG), None);
 }
 
-/// The log names the kind of the unit, never the instance the caller chose.
+/// The log names the verb and the kind of the unit, never the instance the caller chose.
 #[test]
 fn what_is_logged_is_not_the_callers_text() {
     let program = Program::new("echo /x");
-    let (caller, connection) = UnixStream::pair().expect("a pair");
-    writeln!(&caller, "cgroup vilicus-plugin@chosen-text.service").expect("sent");
-    let (what, _) = serve(&connection, &program.0, &PATIENT);
-    assert_eq!(what, "vilicus-plugin@");
+    for verb in ["cgroup", "start", "stop"] {
+        let (caller, connection) = UnixStream::pair().expect("a pair");
+        writeln!(&caller, "{verb} vilicus-plugin@chosen-text.service").expect("sent");
+        let (what, _) = serve(&connection, &program.0, &PATIENT);
+        assert_eq!(what, format!("{verb} vilicus-plugin@"));
+    }
 }

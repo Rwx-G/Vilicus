@@ -13,6 +13,9 @@ ExecStart=/usr/local/bin/e10-spike plugin --socket /run/vilicus/peer/core.sock
 # A test value written by checks.sh, not a secret.
 LoadCredential=token:/etc/vilicus-spike/load/%i.value
 
+# The block below is read by ci/check_units.py, which asks each shipped service for these lines: a change here
+# is a change of the profile Vilicus ships (D125, D167).
+#
 # Fixed profile: the canonical list of the story's settled task 3. checks.sh asserts every line
 # below against `systemctl show`, so this block is the list, not a copy of it.
 # An empty /run with only this unit's Core socket directory in it: the system bus, systemd's

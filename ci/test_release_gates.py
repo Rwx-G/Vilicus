@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import io
+import re
 import tempfile
 import tomllib
 import unittest
@@ -34,11 +35,12 @@ def gate(target: str | None, **extra: str) -> dict:
 class FakeGuest:
     """Records what the runner does in the guest; a gate's command exits with `statuses`."""
 
-    def __init__(self, statuses: dict[str, int] | None = None, pattern_after: str | None = None) -> None:
+    def __init__(self, statuses: dict[str, int] | None = None, pattern_after: str | None = None, copied: int = 0) -> None:
         self.events: list[tuple] = []
         self.statuses = statuses or {}
         self.pattern_after = pattern_after
         self.pattern_reads = 0
+        self.copied = copied
 
     def output(self, command: str) -> str:
         self.events.append(("output", command))
@@ -46,7 +48,7 @@ class FakeGuest:
 
     def copy(self, paths: list[Path], destination: str) -> int:
         self.events.append(("copy", destination, [path.name for path in paths]))
-        return 0
+        return self.copied
 
     def stream(self, command: str, log: Path | None) -> int:
         self.events.append(("stream", command))
@@ -199,7 +201,22 @@ class RunnerTest(unittest.TestCase):
     def test_target_without_gates_is_not_copied(self) -> None:
         guest = FakeGuest()
         self.run_gates(self.gates("package"), guest)
-        self.assertEqual([event[1] for event in guest.events if event[0] == "copy"], [f"{rg.GUEST_GATES_DIR}/package"])
+        copies = [event[1] for event in guest.events if event[0] == "copy"]
+        files = [f"{rg.GUEST_GATES_DIR}/{directory}" for directory in rg.GUEST_FILES]
+        self.assertEqual(copies, [*files, f"{rg.GUEST_GATES_DIR}/package"])
+
+    def test_no_gate_runs_without_the_files_it_needs(self) -> None:
+        guest = FakeGuest(copied=2)
+        self.assertEqual(self.run_gates(self.gates("package"), guest), 1)
+        self.assertFalse(any(event[0] == "stream" for event in guest.events))
+        self.assertTrue(any(line.startswith("FAIL gate_files_copied") for line in self.lines))
+
+    def test_a_gate_script_exists_where_the_guest_gets_it(self) -> None:
+        self.assertTrue(all(path.exists() for paths in rg.GUEST_FILES.values() for path in paths))
+        scripts = {path.stem for path in (rg.cw.CI_DIR / "vm" / "gates").glob("*.sh")} - {"common"}
+        commands = [table["command"] for table in GATES["gate"].values()]
+        started = {found for command in commands for found in re.findall(r"\.\./files/ci/gates/([a-z_]+)\.sh", command)}
+        self.assertEqual(started, scripts)
 
     def test_failing_gate_fails_the_run_and_the_others_still_run(self) -> None:
         guest = FakeGuest(statuses={"gate-package-0": 3})

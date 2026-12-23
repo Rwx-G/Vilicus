@@ -459,6 +459,23 @@ fn an_alert_keeps_its_count_and_its_deliveries() {
     });
 }
 
+#[test]
+fn a_confirmed_household_key_version_is_never_lowered() {
+    let (_, mut store) = created("core-versions");
+    within(&mut store, |tables| {
+        assert_eq!(tables.household_key_version(subject(1))?, None);
+        for (stored, kept) in [(2, 2), (1, 2), (u32::MAX, u32::MAX), (3, u32::MAX)] {
+            tables.raise_household_key_version(subject(1), stored)?;
+            assert_eq!(tables.household_key_version(subject(1))?, Some(kept));
+        }
+        assert_eq!(tables.household_key_version(subject(2))?, None);
+        Ok(())
+    });
+    store
+        .transaction(|tables| tables.raise_household_key_version(subject(2), 0))
+        .expect_err("no such version");
+}
+
 /// A value outside its closed set is refused as it is read, never repaired.
 #[test]
 fn a_value_outside_its_closed_set_is_refused() {

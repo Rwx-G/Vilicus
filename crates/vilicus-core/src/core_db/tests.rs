@@ -442,3 +442,52 @@ fn a_new_core_db_beside_old_wrappers_says_they_were_not_checked() {
         Some(12)
     );
 }
+
+/// D162: the version is kept over a restart and never lowered; a member it holds none of is told as a
+/// `core.db` that was lost.
+#[test]
+fn the_household_key_version_a_member_confirmed_is_kept() {
+    let core = Core::new("core-versions", BesideNewCoreDb::NewWrappers);
+    let last = |core: &Core, member| {
+        core.wait(core.db.last_confirmed_version(member))
+            .expect("read")
+    };
+    assert_eq!(last(&core, ella()), LastConfirmedVersion::CoreDbLost);
+    for version in [3, 2] {
+        core.wait(core.db.confirm_version(ella(), version))
+            .expect("written");
+    }
+    let core = core.restart();
+    assert_eq!(last(&core, ella()), LastConfirmedVersion::Known(3));
+    assert_eq!(last(&core, noe()), LastConfirmedVersion::CoreDbLost);
+}
+
+/// D162: what is said of `wrappers.db` at the start.
+#[test]
+fn wrappers_refused_or_missing_at_the_start_are_told() {
+    let core = Core::new("core-wrappers", BesideNewCoreDb::NewWrappers);
+    let file = core.paths.data.join("wrappers.db");
+    let told = |core_db: Option<&CoreDb>| {
+        let alerts = Alerts::default();
+        core.wait(check_wrappers(&core.paths.data, core_db, &alerts));
+        alerts.raised()
+    };
+    let missing = [Alert::from(AdultsAlert::WrappersMissing)];
+    let refused = [Alert::from(AdultsAlert::WrappersRefused)];
+    assert!(told(Some(&core.db)).is_empty(), "a new household");
+
+    drop(Wrappers::create(&core.paths.data).expect("created"));
+    assert!(told(Some(&core.db)).is_empty());
+    let intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    fs::remove_file(&file).expect("removed");
+    assert_eq!(told(Some(&core.db)), missing, "a write was intended");
+    core.wait(core.db.confirm_wrapper_write(intended))
+        .expect("confirmed");
+    assert_eq!(told(Some(&core.db)), missing);
+    assert!(told(None).is_empty(), "nothing is known without core.db");
+
+    fs::write(&file, [0x5a; 4096]).expect("written");
+    for core_db in [Some(&core.db), None] {
+        assert_eq!(told(core_db), refused);
+    }
+}

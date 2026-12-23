@@ -164,6 +164,7 @@ stored! {
         MemberKeyRefused = "member_key_refused" { member, check },
         WrappersRefused = "wrappers_refused" {},
         SecurityDelaysSuspended = "security_delays_suspended" { cause },
+        WrappersMissing = "wrappers_missing" {},
         WrappersUnchecked = "wrappers_unchecked" {},
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},

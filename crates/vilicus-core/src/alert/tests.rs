@@ -62,6 +62,7 @@ fn samples() -> Vec<Alert> {
     let mut samples: Vec<Alert> = vec![
         refused(ella()),
         AdultsAlert::WrappersRefused.into(),
+        AdultsAlert::WrappersMissing.into(),
         AdultsAlert::WrappersUnchecked.into(),
         AdultsAlert::WrapperWriteMissing.into(),
         AdultsAlert::CoreDbBehind.into(),

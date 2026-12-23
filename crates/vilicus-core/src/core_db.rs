@@ -23,7 +23,7 @@
 use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -44,8 +44,9 @@ use crate::alert::{AdultsAlert, Alert, Alerts};
 use crate::clock::Clocks;
 use crate::deadlines::{Deadline, StartDeadline, Timekeeper, UnlockWindowLength};
 use crate::execution::THREAD_STACK;
-use crate::keys::Verified;
+use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
+use crate::member_keys::LastConfirmedVersion;
 
 /// Jobs the writer keeps waiting beside the one it runs; a further caller waits for room.
 /// `[ASSUMPTION]`, as for a module file.
@@ -637,6 +638,29 @@ impl CoreDb {
         .await
     }
 
+    /// The household key version `member` last confirmed, below which their unlock accepts none
+    /// (D162). For a member this file holds none of, what it knew is lost with the one it replaces.
+    pub async fn last_confirmed_version(
+        &self,
+        member: Id,
+    ) -> Result<LastConfirmedVersion, CoreDbError> {
+        let stored = self
+            .read(move |tables| tables.household_key_version(member))
+            .await?;
+        Ok(stored.map_or(
+            LastConfirmedVersion::CoreDbLost,
+            LastConfirmedVersion::Known,
+        ))
+    }
+
+    /// Records that `member` confirmed the household key version `version`; a later one stays. When
+    /// it is called is [`LastConfirmedVersion`]'s to say: before an enrollment commits, and after an
+    /// unlock was accepted.
+    pub async fn confirm_version(&self, member: Id, version: u32) -> Result<(), CoreDbError> {
+        self.read(move |tables| tables.raise_household_key_version(member, version))
+            .await
+    }
+
     /// The copy of the `wrappers.db` counter, for [`Wrappers::open_verified`](crate::keys::Wrappers).
     /// `None` when a new `core.db` has not seen one yet.
     pub async fn wrapper_counter(&self) -> Result<Option<u64>, CoreDbError> {
@@ -711,6 +735,36 @@ impl CoreDb {
             })
         })
         .await
+    }
+}
+
+/// Looks at `wrappers.db` in `data` as the Core starts, before any member unlocks, and alerts every
+/// adult when it is refused, or when it is missing though `core.db` knows that there was one (D162).
+/// Without `core.db`, a missing one says nothing: the household may be new.
+pub(crate) async fn check_wrappers(data: &Path, core_db: Option<&CoreDb>, alerts: &Alerts) {
+    let Err(error) = Wrappers::open(data) else {
+        return;
+    };
+    let is_missing = matches!(&error, KeyError::Storage(vilicus_storage::Error::Io(error))
+        if error.kind() == io::ErrorKind::NotFound);
+    if !is_missing {
+        log::line(format_args!(
+            "wrappers.db is refused, and nobody can unlock: {error}"
+        ));
+        if let Some(alert) = error.alert() {
+            alerts.raise(alert);
+        }
+        return;
+    }
+    let Some(core_db) = core_db else {
+        return;
+    };
+    match core_db.read(|tables| tables.wrapper_counter()).await {
+        Ok(row) if row.confirmed.max(row.intended) > Some(0) => {
+            alerts.raise(AdultsAlert::WrappersMissing);
+        }
+        Ok(_) => {}
+        Err(error) => log::line(format_args!("wrappers.db is missing, and {error}")),
     }
 }
 

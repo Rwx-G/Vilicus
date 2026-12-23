@@ -116,6 +116,9 @@ pub enum AdultsAlert {
         /// What was found.
         cause: SuspensionCause,
     },
+    /// There is no `wrappers.db`, and `core.db` knows that there was one: nobody can unlock until it
+    /// is put back.
+    WrappersMissing,
     /// `core.db` knew no counter for `wrappers.db`, being new: an older `wrappers.db` put in its place
     /// before now would not have been found (D155).
     WrappersUnchecked,
@@ -142,6 +145,8 @@ impl fmt::Display for AdultsAlert {
                 "the clocks of the host cannot be trusted ({cause}): the security delays are \
                  suspended until an adult acknowledges it"
             ),
+            Self::WrappersMissing => formatter
+                .write_str("wrappers.db is missing: nobody can unlock until it is put back"),
             Self::WrappersUnchecked => formatter.write_str(
                 "core.db is new: an older wrappers.db would not have been found until now",
             ),

@@ -1,7 +1,8 @@
 //! `core.db` (`doc/architecture.md` section 5.2; spine AD-22, AD-30, AD-32; Story 5.2): the Core's
 //! own metadata, one SQLCipher file keyed from the instance key. It holds the household time zone and
 //! the runtime policy, the accumulated uptime and the durable deadlines, the suspensions of the
-//! security delays, the alert queue, and the copy of the `wrappers.db` counter.
+//! security delays, the alert queue, the copy of the `wrappers.db` counter, and the household key
+//! version each member last confirmed.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -101,6 +102,10 @@ const SCHEMA: &str = "
         confirmed INTEGER CHECK (confirmed >= 0),
         intended INTEGER CHECK (intended >= 0)
     ) STRICT;
+    CREATE TABLE household_key_versions (
+        member BLOB PRIMARY KEY NOT NULL CHECK (length(member) = 16),
+        confirmed INTEGER NOT NULL CHECK (confirmed >= 1)
+    ) STRICT, WITHOUT ROWID;
 ";
 
 /// Declares the id of a row of `core.db`.
@@ -882,6 +887,34 @@ impl CoreTables<'_> {
                 stored(counter.confirmed, "confirmed")?,
                 stored(counter.intended, "intended")?,
             ],
+        )
+        .map(drop)
+    }
+
+    /// The household key version `member` last confirmed; `None` when none was stored.
+    pub fn household_key_version(&self, member: Id) -> Result<Option<u32>> {
+        let version: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT confirmed FROM household_key_versions WHERE member = ?1",
+                [member.to_bytes()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        version
+            .map(|version| {
+                u32::try_from(version).map_err(|_| malformed("household_key_versions", "confirmed"))
+            })
+            .transpose()
+    }
+
+    /// Stores that `member` confirmed the household key version `version`, unless a later one is
+    /// stored: it is never lowered.
+    pub fn raise_household_key_version(&self, member: Id, version: u32) -> Result<()> {
+        self.change(
+            "INSERT INTO household_key_versions (member, confirmed) VALUES (?1, ?2)
+             ON CONFLICT (member) DO UPDATE SET confirmed = max(confirmed, excluded.confirmed)",
+            rusqlite::params![member.to_bytes(), version],
         )
         .map(drop)
     }

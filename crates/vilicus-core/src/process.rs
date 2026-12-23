@@ -15,7 +15,7 @@
 //! Then the storage library is initialised: when SQLCipher cannot be, the Core does not start, and
 //! never reports readiness, since no file could be opened until a restart. Then the settings, the
 //! runtime and the pool ([`Execution`]), `core.db` ([`crate::core_db`]), without which the Core goes
-//! on, and the main loop, which reports readiness.
+//! on, a look at `wrappers.db`, and the main loop, which reports readiness.
 //!
 //! # The main loop and the watchdog
 //!
@@ -68,7 +68,7 @@ use vilicus_crypto::{KeyMemoryError, WIPE_WAIT};
 use crate::availability::ModuleStates;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
-use crate::core_db::CorePaths;
+use crate::core_db::{CorePaths, check_wrappers};
 use crate::execution::Execution;
 use crate::handlers::Handlers;
 use crate::log;
@@ -224,12 +224,18 @@ fn serve(
         execution.pool().size()
     ));
     let clocks = Arc::new(HostClocks::default());
-    if let Err(reason) = execution.open_core_db(&CorePaths::installed(), clocks) {
+    let paths = CorePaths::installed();
+    if let Err(reason) = execution.open_core_db(&paths, clocks) {
         log::line(format_args!(
             "core.db is not open: {reason}. No waiting delay ends and no alert is kept until it is; \
              nothing replaces it by itself"
         ));
     }
+    runtime.block_on(check_wrappers(
+        &paths.data,
+        execution.core_db(),
+        execution.alerts(),
+    ));
     log::line(format_args!(
         "this version is not finished: it opens no socket and no partition, and serves nobody"
     ));

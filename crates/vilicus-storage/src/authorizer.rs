@@ -46,7 +46,13 @@ pub(crate) enum Policy {
     /// [`CORE_TABLES`] only, and the rows of the Core tables and of SQLite's internal tables those
     /// changes write.
     CoreMigration,
+    /// The writer of the audit log: reads, and rows added to [`AUDIT_ENTRIES`], in a transaction. No
+    /// statement changes a row or removes one.
+    Append,
 }
+
+/// The table of `audit.db` that [`Policy::Append`] adds rows to.
+pub(crate) const AUDIT_ENTRIES: &str = "entries";
 
 /// Tables the Core creates in every module file (AD-26) and that module SQL never changes:
 /// `_meta`, which `create` writes, and the tables of the Core migration track (`core_schema`). A
@@ -338,7 +344,8 @@ fn row_write_allowed(policy: Policy, table_name: &str) -> bool {
         Policy::Write => !core && !internal,
         Policy::Core => core,
         Policy::CoreMigration => core || migration_internal,
-        Policy::Read | Policy::Closed => false,
+        // `authorize` decides an insertion; there is no other write.
+        Policy::Append | Policy::Read | Policy::Closed => false,
     }
 }
 
@@ -353,7 +360,7 @@ fn schema_change_allowed(policy: Policy, table_name: Option<&str>) -> bool {
     match policy {
         Policy::Migration => !core && !statistics,
         Policy::CoreMigration => core,
-        Policy::Write | Policy::Read | Policy::Core | Policy::Closed => false,
+        Policy::Write | Policy::Append | Policy::Read | Policy::Core | Policy::Closed => false,
     }
 }
 
@@ -406,13 +413,19 @@ pub(crate) fn authorize(policy: Policy, context: &AuthContext<'_>) -> Authorizat
                 table_name,
                 module_name,
             } => virtual_table_allowed(policy, context.database_name, table_name, module_name),
+            AuthAction::Insert { table_name } if policy == Policy::Append => {
+                table_name.eq_ignore_ascii_case(AUDIT_ENTRIES)
+            }
             AuthAction::Insert { table_name }
             | AuthAction::Update { table_name, .. }
             | AuthAction::Delete { table_name } => row_write_allowed(policy, table_name),
             // The migration runner owns the transaction; migration SQL that commits, rolls back
             // or opens a savepoint would split the migration into parts that apply on their own.
             AuthAction::Transaction { .. } => {
-                matches!(policy, Policy::Write | Policy::Read | Policy::Core)
+                matches!(
+                    policy,
+                    Policy::Write | Policy::Append | Policy::Read | Policy::Core
+                )
             }
             AuthAction::Savepoint { .. } => matches!(policy, Policy::Write | Policy::Read),
             AuthAction::CreateTable { table_name }
@@ -485,13 +498,14 @@ pub(crate) fn remove(connection: &Connection) -> rusqlite::Result<()> {
 mod tests {
     use super::*;
 
-    const ALL_POLICIES: [Policy; 6] = [
+    const ALL_POLICIES: [Policy; 7] = [
         Policy::Closed,
         Policy::Migration,
         Policy::Write,
         Policy::Read,
         Policy::Core,
         Policy::CoreMigration,
+        Policy::Append,
     ];
 
     fn decide(policy: Policy, action: AuthAction<'_>) -> Authorization {
@@ -548,6 +562,31 @@ mod tests {
                     Authorization::Deny,
                     "{policy:?} {label}"
                 );
+            }
+        }
+    }
+
+    /// Story 6.1, AC3: the connection of the audit log adds entries and does nothing else to any table.
+    #[test]
+    fn the_append_policy_only_adds_entries() {
+        let entries = AUDIT_ENTRIES;
+        for table_name in [entries, "ENTRIES", "_meta", "sqlite_master", "other"] {
+            let adds = table_name.eq_ignore_ascii_case(entries);
+            let inserted = decide(Policy::Append, AuthAction::Insert { table_name });
+            assert_eq!(inserted == Authorization::Allow, adds, "{table_name}");
+            let column_name = "entry";
+            for action in [
+                AuthAction::Delete { table_name },
+                AuthAction::Update {
+                    table_name,
+                    column_name,
+                },
+                AuthAction::CreateTable { table_name },
+                AuthAction::DropTable { table_name },
+            ] {
+                let label = format!("{action:?}");
+                let decided = decide(Policy::Append, action);
+                assert_eq!(decided, Authorization::Deny, "{label}");
             }
         }
     }

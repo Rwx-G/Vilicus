@@ -1,6 +1,6 @@
 //! SQLCipher handles, the SQLite authorizer and the migrations runner of Vilicus.
 //!
-//! A dependency of `vilicus-core` only: modules reach their file through the typed record API
+//! A dependency of `vilicus-core` and, for the audit log alone, of `vilicus-audit` (D171): modules reach their file through the typed record API
 //! and read handles the Core gives them, never through this crate (`doc/architecture-spine.md`,
 //! AD-3, AD-5, AD-9 and AD-23). Unsafe code is allowed here for the SQLite calls D140 names,
 //! per block and with a `// SAFETY:` comment, all in one private module.
@@ -35,7 +35,11 @@
 //!
 //! `core.db` ([`CoreStore`]) holds the Core's own metadata under a key of the instance key: the
 //! durable deadlines, the alert queue and the runtime policy (AD-22, AD-30, AD-32).
+//!
+//! `audit.db` ([`AuditLog`]) holds the audit log under a key of the audit key: records that are added and
+//! never changed, each with the hash the caller computes (AD-17, D22).
 
+mod audit_db;
 mod authorizer;
 mod connection;
 mod core_db;
@@ -55,6 +59,10 @@ mod record_key;
 mod schema;
 mod wrappers;
 
+pub use audit_db::{
+    AUDIT_DB_SCHEMA_VERSION, AUDIT_FILE_NAME, AuditChain, AuditHead, AuditLog, create_audit,
+    open_audit,
+};
 pub use authorizer::{CORE_PRIVATE_TABLES, CORE_TABLES};
 pub use connection::initialise;
 pub use core_db::{

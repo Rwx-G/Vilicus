@@ -5,7 +5,7 @@ story: 4
 status: draft
 author: Rwx-G
 created: 2026-10-16
-implements: [FR-2, AD-24, AD-16, D115, D18, D125, D128, D131]
+implements: [FR-2, AD-24, AD-16, D115, D18, D125, D128, D131, D165]
 ---
 
 # Story 5.4: Systemd units and sandbox profile check
@@ -64,7 +64,14 @@ So that a compromised process is confined by systemd and no unit drifts from the
 **Then** systemd stops the Core first and the audit writer only once the Core ended (`After=` the audit writer's unit in the Core's, which orders the stops in reverse), so the entries of the last actions are acknowledged (test in the Debian 13 VM: stop both during an action, then read its entry)
 **And** the Core's `TimeoutStopSec=` is above `process::STOP_BOUND`
 
+**AC9 (Story 5.2) (AD-30, D165)**
+**Given** a host whose clock is kept by a time daemon that slews it, which shortens a security delay by the rate it slews at
+**When** Vilicus is installed
+**Then** chrony runs with `maxslewrate 500` or less, and the installation says that this is required, why, and that `systemd-timesyncd` has no such setting and how much it can shorten a delay (test in the Debian 13 VM: the configuration chrony loads holds the limit)
+**And** the Core's unit is ordered after `time-sync.target`, with a bound on the wait for a host without network, so that a host without a battery-backed clock does not start each time in the past
+
 **Dependencies:**
+- Story 5.2 (`core.db`, its paths and the limit of AC9)
 - Story 5.3 (sockets and peer identity)
 - Story 2.3 (Debian 13 VM harness)
 - Story 1.6 (the E10 template profile and `checks.sh`)
@@ -74,5 +81,5 @@ So that a compromised process is confined by systemd and no unit drifts from the
 - `doc/prd.md` FR-2
 - `doc/architecture.md` section 4
 - `doc/architecture-spine.md` AD-16, AD-24
-- `doc/decisions.md` D18, D115, D125, D128, D131
+- `doc/decisions.md` D18, D115, D125, D128, D131, D165
 - `doc/stories/story-1.6-e10-sandbox-profile-and-peer-identity.md` (settled tasks 3 and 4; `systemd-analyze security` measured 0.4 for the Core and 0.2 for the plugin)

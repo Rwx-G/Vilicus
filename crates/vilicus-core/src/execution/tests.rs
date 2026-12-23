@@ -1338,7 +1338,7 @@ fn an_action_whose_caller_left_is_audited() {
         async move {
             let append = move |outcome| async move {
                 appended.send(()).expect("the test waits");
-                Ok::<_, ()>(outcome)
+                Ok::<_, (_, ())>(outcome)
             };
             let job = tool_call(handlers, "block", "caller left the action");
             let timer = ActionTimer::start();
@@ -1376,7 +1376,7 @@ fn the_end_waits_for_the_audit_entry_of_an_action() {
             asked.send(()).expect("the test waits");
             acknowledged.await.expect("acknowledged");
             audited.store(true, Ordering::SeqCst);
-            Ok::<_, ()>(outcome)
+            Ok::<_, (_, ())>(outcome)
         }
     };
     let action = begun(
@@ -1402,7 +1402,7 @@ fn the_end_waits_for_the_audit_entry_of_an_action() {
         &writers,
         &tasks,
         |_| (),
-        async |()| Ok::<_, ()>(()),
+        async |()| Ok::<_, ((), ())>(()),
     ));
     assert!(matches!(late, Err(ActionError::Stopping)));
     acknowledge.send(()).expect("the append waits");
@@ -1412,22 +1412,37 @@ fn the_end_waits_for_the_audit_entry_of_an_action() {
     assert!(matches!(answer, Ok(CallResult::Committed(_))));
 }
 
-/// A refused audit entry is told from a write that did not happen.
+/// A refused audit entry comes with the outcome of its call, which says whether a write is
+/// committed: the error itself does not claim it.
 #[test]
-fn an_action_says_whether_its_write_is_committed() {
+fn an_unaudited_action_gives_its_outcome() {
     let instance = Instance::new("action-refused");
     let (writers, _) = instance.open();
     let handlers = instance.execution.handlers();
-    let refused = instance.runtime.block_on(instance.execution.act(
-        ActionTimer::start(),
-        &writers,
-        &name("tasks"),
-        tool_call(handlers, "add", "committed"),
-        async |_| Err::<Outcome, _>("the audit writer is down"),
+    let unaudited = |title: &str| {
+        let error = instance
+            .runtime
+            .block_on(instance.execution.act(
+                ActionTimer::start(),
+                &writers,
+                &name("tasks"),
+                tool_call(handlers, "add", title),
+                async |outcome| Err::<Outcome, _>((outcome, "the audit writer is down")),
+            ))
+            .expect_err("not audited");
+        assert!(!error.to_string().contains("committed"), "{error}");
+        match error {
+            ActionError::Unaudited { outcome, .. } => outcome,
+            other => panic!("{other:?}"),
+        }
+    };
+    let committed = unaudited("committed");
+    assert!(matches!(committed, Ok(CallResult::Committed(_))));
+    let refused = unaudited(&"long".repeat(100));
+    assert!(matches!(
+        refused,
+        Err(HandlerError::Refused(RecordError::Invalid { .. }))
     ));
-    let error = refused.expect_err("not audited");
-    assert!(matches!(error, ActionError::Unaudited(_)));
-    assert!(error.to_string().contains("the write is committed"));
     assert_eq!(
         instance.runtime.block_on(titles(&writers, "tasks")),
         ["committed"]
@@ -1437,7 +1452,7 @@ fn an_action_says_whether_its_write_is_committed() {
         &writers,
         &ModuleName::from_static("absent"),
         |_| (),
-        async |()| Ok::<_, ()>(()),
+        async |()| Ok::<_, ((), ())>(()),
     ));
     assert!(matches!(missing, Err(ActionError::NotOpen)));
 }

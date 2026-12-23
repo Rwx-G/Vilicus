@@ -112,7 +112,7 @@ async fn call(execution: Arc<Execution>, directory: PathBuf, length: CallLength)
         );
         let committed = matches!(outcome, Ok(CallResult::Committed(_)));
         println!("committed: {committed}, keys wiped: {keys_wiped}");
-        Ok::<_, StorageError>(outcome)
+        Ok::<_, (_, StorageError)>(outcome)
     };
     let (answer, _) = execution
         .act(ActionTimer::start(), &writers, &module, job, append)

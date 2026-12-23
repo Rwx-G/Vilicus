@@ -4,8 +4,6 @@
 use std::fs;
 use std::path::Path;
 
-use rusqlite::Connection;
-
 use super::{
     EPOCH, KEY, KEY_BYTES, KEY_TEXT, create_module_file, key_text, module_file, raw_connection,
     scratch_dir,
@@ -69,7 +67,7 @@ fn the_file_is_keyed_with_the_raw_key_not_a_passphrase_kdf() {
     let dir = scratch_dir("ac1-raw");
     let file = create_module_file(&dir);
     let hex: String = KEY_BYTES.iter().map(|byte| format!("{byte:02x}")).collect();
-    let as_passphrase = Connection::open(file.path()).expect("open");
+    let as_passphrase = crate::connection::open_bare(file.path());
     as_passphrase
         .execute_batch(&format!("PRAGMA key = '{hex}';"))
         .expect("key as passphrase");
@@ -223,7 +221,7 @@ fn an_open_whose_setting_reads_back_wrong_fails() {
 fn the_setup_pragmas_are_refused_once_the_authorizer_is_on() {
     let dir = scratch_dir("ac6-order");
     let file = create_module_file(&dir);
-    let connection = Connection::open(file.path()).expect("open");
+    let connection = crate::connection::open_bare(file.path());
     authorizer::install(&connection, Policy::Write).expect("install");
     for sql in [
         super::raw_key_pragma(&KEY_TEXT),

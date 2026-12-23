@@ -221,7 +221,7 @@ mod with_the_household_key {
     }
 
     fn raw(dir: &Path) -> Connection {
-        Connection::open(dir.join(WRAPPERS_FILE_NAME)).expect("open with no key")
+        crate::record::tests::open_bare(dir.join(WRAPPERS_FILE_NAME))
     }
 
     /// Writes `changes`, verified and sealed under the one `set_key`, and returns the counter.

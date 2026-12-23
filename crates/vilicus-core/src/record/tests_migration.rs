@@ -181,7 +181,7 @@ fn versions(file: &ModuleFile) -> SchemaVersions {
 }
 
 fn labels_at(path: &Path) -> Vec<String> {
-    let connection = rusqlite::Connection::open(path).expect("open");
+    let connection = crate::record::tests::open_bare(path);
     let text = std::str::from_utf8(&KEY.0).expect("a key text is ASCII");
     connection
         .execute_batch(&format!("PRAGMA key = \"{text}\";"))

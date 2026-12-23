@@ -284,7 +284,7 @@ pub trait FileKeying {
 /// Refuses a key text that is not `x'`, 64 lowercase hex digits, then `'`, which SQLCipher would
 /// otherwise take for a passphrase and stretch into another key ([`Error::MalformedKeyText`]).
 /// The digits are checked without a branch on any of them, since they are the key.
-fn check_key_text(text: &[u8]) -> Result<()> {
+pub(crate) fn check_key_text(text: &[u8]) -> Result<()> {
     let [b'x', b'\'', digits @ .., b'\''] = text else {
         return Err(Error::MalformedKeyText);
     };

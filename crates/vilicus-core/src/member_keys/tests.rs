@@ -7,7 +7,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use rusqlite::Connection;
 use vilicus_crypto::{Kdf, KekDerivation, SymmetricKey, testing};
 use vilicus_storage::{KekKind, WRAPPERS_FILE_NAME};
 
@@ -233,8 +232,7 @@ impl House {
                     .collect();
                 sql.replace(&format!("X{last}"), &format!("x'{id}'"))
             });
-        Connection::open(self.dir.join(WRAPPERS_FILE_NAME))
-            .expect("open with no key")
+        crate::record::tests::open_bare(self.dir.join(WRAPPERS_FILE_NAME))
             .execute_batch(&sql)
             .expect("tamper");
     }
@@ -248,8 +246,7 @@ impl House {
             .and_then(|key| key.seal(set.counter, &set.record_slices()))
             .expect("seal");
         drop(store);
-        Connection::open(self.dir.join(WRAPPERS_FILE_NAME))
-            .expect("open with no key")
+        crate::record::tests::open_bare(self.dir.join(WRAPPERS_FILE_NAME))
             .execute("UPDATE wrapper_set SET mac = ?1", [mac.to_bytes().to_vec()])
             .expect("store the MAC");
     }
@@ -866,7 +863,7 @@ fn substitute_household_key(house: &House, last: u8, version: u32) -> HouseholdK
     let chosen = testing::household_key(version).expect("the attacker's key");
     let (permanent_mac, wrapper) =
         testing::wrapped_by_the_holder_of(&chosen, &house.public_keys(last), at()).expect("wrap");
-    let connection = Connection::open(house.dir.join(WRAPPERS_FILE_NAME)).expect("open");
+    let connection = crate::record::tests::open_bare(house.dir.join(WRAPPERS_FILE_NAME));
     connection
         .execute(
             "UPDATE member_household_access SET permanent_mac = ?1, household_key = ?2 \
@@ -953,8 +950,7 @@ fn a_known_token_and_the_older_files_hand_over_no_household_key() {
         .redeem(typed(), &own_keys, &own_dek)
         .expect("redeemed");
     let raw = |house: &House, sql: &str, value: Option<&[u8]>| {
-        Connection::open(house.dir.join(WRAPPERS_FILE_NAME))
-            .expect("open")
+        crate::record::tests::open_bare(house.dir.join(WRAPPERS_FILE_NAME))
             .execute(sql, rusqlite::params![value, member(SECOND).to_bytes()])
             .expect("attack");
     };
@@ -976,8 +972,7 @@ fn a_known_token_and_the_older_files_hand_over_no_household_key() {
                 "DELETE FROM member_household_access WHERE ?1 IS NULL AND member_id = ?2",
                 None,
             );
-            Connection::open(house.dir.join(WRAPPERS_FILE_NAME))
-                .expect("open")
+            crate::record::tests::open_bare(house.dir.join(WRAPPERS_FILE_NAME))
                 .execute(
                     "INSERT INTO member_household_access \
                      (member_id, stage, permanent_mac, household_key, commitment) \
@@ -1067,8 +1062,7 @@ fn no_household_key_is_accepted_without_a_matching_commitment() {
         panic!("not enrolled")
     };
     house.tamper("DELETE FROM member_household_access WHERE member_id = X2;");
-    Connection::open(house.dir.join(WRAPPERS_FILE_NAME))
-        .expect("open")
+    crate::record::tests::open_bare(house.dir.join(WRAPPERS_FILE_NAME))
         .execute(
             "INSERT INTO member_household_access (member_id, stage, token_check, enrollment_key) \
              VALUES (?1, 1, ?2, ?3)",
@@ -1417,8 +1411,7 @@ fn a_broken_file_is_an_alert() {
         let path = other.join(WRAPPERS_FILE_NAME);
         fs::write(&path, bytes).expect("file");
         if what == "another schema" {
-            Connection::open(&path)
-                .expect("open")
+            crate::record::tests::open_bare(&path)
                 .execute_batch("CREATE TABLE planted (id INTEGER);")
                 .expect("plant");
         }
@@ -1447,8 +1440,7 @@ fn a_members_unlock_checks_their_own_permanent_mac() {
     };
     let (mac, wrapper) =
         testing::wrapped_by_the_holder_of(&house.household_key, &other_keys, at()).expect("wrap");
-    Connection::open(house.dir.join(WRAPPERS_FILE_NAME))
-        .expect("open")
+    crate::record::tests::open_bare(house.dir.join(WRAPPERS_FILE_NAME))
         .execute(
             "UPDATE member_household_access SET permanent_mac = ?1, household_key = ?2 \
              WHERE member_id = ?3",

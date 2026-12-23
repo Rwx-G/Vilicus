@@ -105,7 +105,7 @@ pub(crate) fn raw_connection(path: &Path) -> Connection {
 
 /// A connection keyed with the key text `text` and nothing else: no setup, no authorizer.
 pub(crate) fn raw_connection_keyed(path: &Path, text: &[u8]) -> Connection {
-    let connection = Connection::open(path).expect("open without the storage layer");
+    let connection = crate::connection::open_bare(path);
     connection
         .execute_batch(&raw_key_pragma(text))
         .expect("key");

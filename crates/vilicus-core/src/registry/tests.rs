@@ -1047,8 +1047,7 @@ fn sample_declaring(fts5: Fts5Table) -> ModuleDeclaration {
 
 /// A connection to `file` keyed and nothing else: no setup, no authorizer. Test code only.
 fn raw_connection(file: &ModuleFile) -> rusqlite::Connection {
-    let connection =
-        rusqlite::Connection::open(file.path()).expect("open without the storage layer");
+    let connection = crate::record::tests::open_bare(file.path());
     let text = std::str::from_utf8(&KEY.0).expect("a key text is ASCII");
     connection
         .execute_batch(&format!("PRAGMA key = \"{text}\";"))

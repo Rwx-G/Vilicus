@@ -3,8 +3,6 @@
 
 use std::fs;
 
-use rusqlite::Connection;
-
 use super::*;
 use crate::tests::scratch_dir;
 
@@ -47,7 +45,7 @@ fn accept(_: &WrapperSet) -> Result<()> {
 }
 
 fn tables(path: &Path) -> Vec<String> {
-    let connection = Connection::open(path).expect("open");
+    let connection = crate::connection::open_bare(path);
     let mut statement = connection
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .expect("prepare");
@@ -75,7 +73,7 @@ fn every_table_is_a_record_table_or_the_set_state() {
     expected.sort();
     let path = dir.join(WRAPPERS_FILE_NAME);
     assert_eq!(tables(&path), expected);
-    let connection = Connection::open(&path).expect("open");
+    let connection = crate::connection::open_bare(&path);
     for table in RECORD_TABLES {
         let mut statement = connection
             .prepare(&format!(
@@ -121,7 +119,7 @@ fn wrappers_db_needs_no_key_and_holds_wrappers_and_public_keys() {
         create_wrappers(&dir),
         Err(Error::AlreadyExists(_))
     ));
-    let plain = Connection::open(dir.join(WRAPPERS_FILE_NAME)).expect("open with no key");
+    let plain = crate::connection::open_bare(dir.join(WRAPPERS_FILE_NAME));
     let count: i64 = plain
         .query_row("SELECT count(*) FROM member_dek_wrappers", [], |row| {
             row.get(0)
@@ -259,16 +257,14 @@ fn another_file_or_schema_is_refused() {
         .expect("create")
         .close()
         .expect("close");
-    Connection::open(dir.join(WRAPPERS_FILE_NAME))
-        .expect("open")
+    crate::connection::open_bare(dir.join(WRAPPERS_FILE_NAME))
         .execute_batch("UPDATE _meta SET value = 2 WHERE key = 'wrappers_schema_version'")
         .expect("edit");
     assert!(matches!(
         open_wrappers(&dir),
         Err(Error::WrappersSchemaVersion { found: Some(2) })
     ));
-    Connection::open(dir.join(WRAPPERS_FILE_NAME))
-        .expect("open")
+    crate::connection::open_bare(dir.join(WRAPPERS_FILE_NAME))
         .execute_batch("UPDATE _meta SET value = 1 WHERE key = 'wrappers_schema_version'")
         .expect("edit back");
     let store = open_wrappers(&dir).expect("open");
@@ -288,8 +284,7 @@ fn another_file_or_schema_is_refused() {
 
 /// Plants `sql` in the file of `dir` outside the storage layer, as a writer of the disk would.
 fn plant(dir: &Path, sql: &str) {
-    Connection::open(dir.join(WRAPPERS_FILE_NAME))
-        .expect("open with no key")
+    crate::connection::open_bare(dir.join(WRAPPERS_FILE_NAME))
         .execute_batch(sql)
         .expect("plant");
 }
@@ -353,8 +348,7 @@ fn a_planted_trigger_view_or_rebuilt_table_is_refused() {
             matches!(open_wrappers(&dir), Err(Error::WrappersSchemaChanged)),
             "open, {index}"
         );
-        let counter: i64 = Connection::open(dir.join(WRAPPERS_FILE_NAME))
-            .expect("open")
+        let counter: i64 = crate::connection::open_bare(dir.join(WRAPPERS_FILE_NAME))
             .query_row("SELECT counter FROM wrapper_set", [], |row| row.get(0))
             .expect("counter");
         assert_eq!(counter, 1, "nothing was written, {index}");
@@ -417,7 +411,7 @@ fn records_name_their_columns() {
     };
     let before = data(read_records(store.raw()).expect("records"));
     drop(store);
-    let reordered = Connection::open(dir.join(WRAPPERS_FILE_NAME)).expect("open");
+    let reordered = crate::connection::open_bare(dir.join(WRAPPERS_FILE_NAME));
     reordered
         .execute_batch(
             "CREATE TABLE rebuilt (wrapper BLOB, dek_version INTEGER, kek_kind INTEGER, member_id BLOB);
@@ -451,7 +445,7 @@ fn the_schema_is_a_record_of_the_set() {
 fn a_failed_checkpoint_after_the_commit_keeps_the_counter() {
     let dir = scratch_dir("l5-checkpoint");
     let mut store = create_wrappers(&dir).expect("create");
-    let reader = Connection::open(dir.join(WRAPPERS_FILE_NAME)).expect("reader");
+    let reader = crate::connection::open_bare(dir.join(WRAPPERS_FILE_NAME));
     reader
         .execute_batch("BEGIN; SELECT count(*) FROM wrapper_set;")
         .expect("hold a snapshot");
@@ -708,7 +702,7 @@ fn a_step_of_an_access_applies_over_the_row_it_was_prepared_from_only() {
 /// holds, and the reader refuses every other, so no row is of two stages.
 #[test]
 fn a_stage_holds_its_own_values_and_no_other() {
-    let connection = Connection::open_in_memory().expect("memory");
+    let connection = crate::connection::open_in_memory().expect("memory");
     connection.execute_batch(SCHEMA).expect("schema");
     let names = RECORD_TABLES
         .iter()
@@ -806,8 +800,7 @@ fn a_member_key_is_never_replaced_unseen() {
 fn a_file_without_its_set_row_is_malformed() {
     let dir = scratch_dir("story47-no-set-row");
     let mut store = create_wrappers(&dir).expect("create");
-    Connection::open(dir.join(WRAPPERS_FILE_NAME))
-        .expect("open")
+    crate::connection::open_bare(dir.join(WRAPPERS_FILE_NAME))
         .execute("DELETE FROM wrapper_set", [])
         .expect("delete");
     assert!(matches!(store.snapshot(), Err(Error::MalformedWrapperRow)));

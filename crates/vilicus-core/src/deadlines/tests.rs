@@ -236,6 +236,19 @@ fn a_security_delay_ends_when_both_clocks_say_so() {
     assert!(host.is_over(veto));
 }
 
+/// The uptime alone ends nothing: a clock put back within the threshold is waited for.
+#[test]
+fn a_security_delay_waits_for_a_wall_clock_a_little_behind() {
+    let mut host = Host::new("deadline-wall-behind");
+    let veto = host.veto();
+    let behind = 30 * SECOND;
+    host.clocks.move_wall(-signed(behind));
+    assert!(!host.pass(ADULT_VETO_DELAY).suspended);
+    assert!(!host.is_over(veto));
+    host.pass(behind);
+    assert!(host.is_over(veto));
+}
+
 /// Time while the Core is stopped is on the wall clock only.
 #[test]
 fn a_restart_in_the_middle_keeps_what_passed_and_adds_nothing() {

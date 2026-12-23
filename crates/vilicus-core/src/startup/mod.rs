@@ -188,7 +188,8 @@ pub struct BringUpReport {
     /// The delivery pass of each ready file's outbox, in the order given.
     pub deliveries: Vec<(ModuleName, Result<DeliveryReport, DeliveryError>)>,
     /// The alerts to the instance admin: failed migrations, files newer than the code or not
-    /// served, and those of the delivery passes.
+    /// served, and those of the delivery passes. The [`Execution`](crate::execution::Execution) that
+    /// opened the partition has raised them.
     pub alerts: Vec<InstanceAdminAlert>,
 }
 

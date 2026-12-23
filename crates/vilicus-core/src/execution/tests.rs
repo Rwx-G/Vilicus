@@ -177,7 +177,9 @@ fn wait_at_gate(title: &str) -> bool {
 
 /// The consumer of `tasks`: waits at the gate of the event's title, if the test made one.
 fn react(event: &Event<'_>, _: &mut dyn Records) -> Result<(), WriteError> {
-    wait_at_gate(std::str::from_utf8(event.payload).expect("a title"));
+    let title = std::str::from_utf8(event.payload).expect("a title");
+    assert_ne!(title, "breaks its consumer");
+    wait_at_gate(title);
     Ok(())
 }
 
@@ -1353,6 +1355,22 @@ fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
     gate.send(()).expect("the consumer waits");
     until(|| !matches!(instance.begin(), Err(OpenPartitionError::InUse)));
     until(|| instance.execution.writers(Partition::Household).is_some());
+}
+
+/// The alerts of the events delivered as a partition opens are raised like any other.
+#[test]
+fn a_consumer_that_fails_as_a_partition_opens_raises_its_alert() {
+    let instance = Instance::new("opening-alert");
+    instance.leave_an_event("breaks its consumer");
+    let before = instance.raised().len();
+    let (_, report) = instance.open();
+    let faulted = InstanceAdminAlert::ModuleFaulted {
+        module: name("tasks"),
+        partition: Partition::Household,
+        fault: Fault::Panicked,
+    };
+    assert_eq!(report.alerts, std::slice::from_ref(&faulted));
+    assert_eq!(instance.raised()[before..], [Alert::from(faulted)]);
 }
 
 /// A bring-up the pool refuses, or that is refused before it starts, leaves no life behind.

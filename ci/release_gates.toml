@@ -119,7 +119,10 @@ sudo systemctl reset-failed $unit
 #   testbed's Core waits while the file `hold` exists, and the unit forks until a child has the pid;
 # - root alone on the administration socket, also where the Core's own user can connect;
 # - the process verified ends, and the child it left sees the connection close;
-# - restart_core_alone_same_plugin_served_again.
+# - restart_core_alone_same_plugin_served_again;
+# - a second Core started by hand is refused and takes nothing from the first, and after a SIGKILL the next
+#   one starts;
+# - the peer's unit restarted alone is served again, by its new process.
 #
 # The directory of a peer's socket is closed to everybody else, so the intruders get it by a mount the
 # gate makes as root: what refuses them then is the Core. They come 11 seconds apart, since the Core
@@ -143,12 +146,13 @@ double=$opt/vilicus-double-plugin
 failed() { echo "FAILED: $1"; sudo journalctl --no-pager --since "-10min" -u 'vilicus-gate*' | tail -80; exit 1; }
 wait_for() { what=$1; shift; for _ in $(seq 100); do "$@" && return 0; sleep 0.1; done; failed "$what"; }
 said() { sudo journalctl --no-pager -o cat -u "$1" | grep -qE -- "$2"; }
+served() { sudo journalctl --no-pager -o cat -u $ref | grep -c '^served$'; }
+again() { test "$(served)" -gt "$before"; }
 main_pid() { systemctl show --property=MainPID --value "$1"; }
 refused() { wait_for "$1" said $core "^vilicus core: $2: refused $3, pid $4,"; echo "ok: $1"; }
 pid_in() { echo "$1" | sed -n 's/^refused, pid \([0-9]*\):.*/\1/p'; }
 intruder_refused() { echo "$2"; pid=$(pid_in "$2"); test -n "$pid" || failed "$1"; refused "$1" "peer/$ref" other-unit "$pid"; sleep 11; }
 cleanup() {
-  sudo rm -f $gate/hold
   sudo umount $gate/ref $gate/reuse 2>/dev/null || true
   sudo systemctl stop $ref $reuse $fork $core 2>/dev/null || true
   sudo loginctl disable-linger vilicus-gate-user 2>/dev/null || true
@@ -233,13 +237,25 @@ wait_for "the child sees the end" said $fork '^the child saw the end$'
 echo "ok: the connection ends with the process verified"
 pid=$(main_pid $ref)
 inode=$(sudo stat -c %i $run/peer/$ref)
-served=$(sudo journalctl --no-pager -o cat -u $ref | grep -c '^served$')
+before=$(served)
 sudo systemctl restart --job-mode=ignore-dependencies $core
-again() { test "$(sudo journalctl --no-pager -o cat -u $ref | grep -c '^served$')" -gt "$served"; }
 wait_for "the plugin is served again" again
 test "$(main_pid $ref)" = "$pid" || failed "another process of the plugin"
 test "$(sudo stat -c %i $run/peer/$ref)" = "$inode" || failed "another directory"
 echo "ok: the Core restarted alone, and the same plugin is served again"
+second=$(sudo -u vilicus-gate-core timeout 20 $opt/vilicus-testbed core --peers $ref 2>&1) && failed "a second Core"
+echo "$second" | grep -q "not started: the sockets: $run is another Core" || failed "a second Core: $second"
+test "$(sudo $double once $run/admin/admin.sock cli admin)" = served || failed "the first Core lost its socket"
+sudo systemctl kill --signal=KILL $core
+wait_for "the kill" systemctl is-failed --quiet $core
+before=$(served)
+sudo systemctl start $core $ref
+wait_for "served after a kill" again
+echo "ok: one Core at a time, and the next one after a kill"
+before=$(served)
+sudo systemctl restart $ref
+wait_for "served after its restart" again
+echo "ok: the unit restarted alone is served again"
 sudo systemctl stop $ref $reuse $fork $core
 sudo journalctl --no-pager -o cat -u $core | grep 'vilicus core'
 wait_for "an orderly end" said $core '^vilicus core: stopped$'

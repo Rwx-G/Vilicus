@@ -110,3 +110,8 @@ libc = { version = "=0.2.191", default-features = false }
 # with three crates more in Cargo.lock that no Linux build compiles. `sd-notify` has no feature.
 tokio = { version = "=1.53.3", default-features = false, features = ["rt-multi-thread", "net", "sync", "time"] }
 sd-notify = { version = "=0.5.0", default-features = false }
+# The reader of the operator's settings file (Story 5.1, AC4, spine AD-22; owner approval
+# 2026-12-23), pinned exactly, for vilicus-core only: `parse` reads a document into a borrowed table
+# with the place of each key. It brings serde_spanned, toml_datetime, toml_parser and winnow. `std`
+# stays off: it would lock and vendor four more crates that nothing compiles.
+toml = { version = "=1.2.3", default-features = false, features = ["parse"] }

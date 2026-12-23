@@ -49,20 +49,21 @@ pub struct WrapperSetMac {
     tag: [u8; HMAC_SHA256_LEN],
 }
 
-/// The MAC input of a record set: the domain label and its end byte, the format version, the
-/// algorithm, the household key version and the counter, the record count, then each record
-/// preceded by its length, in ascending byte order, so the same set gives the same input whatever
-/// order it is read in.
-struct MacInput<'a> {
-    header: [u8; 2 + 2 + 4 + 8 + 4],
+/// The MAC input of a set of records: the domain label and its end byte, a header of a length fixed
+/// for the domain, the record count, then each record preceded by its length, in ascending byte order,
+/// so the same set gives the same input whatever order it is read in.
+pub(crate) struct MacInput<'a> {
+    domain: Label,
+    header: &'a [u8],
+    count: [u8; 4],
     lengths: Vec<[u8; 4]>,
     records: Vec<&'a [u8]>,
 }
 
 impl<'a> MacInput<'a> {
-    fn new(
-        household_key_version: u32,
-        counter: u64,
+    pub(crate) fn new(
+        domain: Label,
+        header: &'a [u8],
         records: &[&'a [u8]],
     ) -> Result<Self, CryptoError> {
         let mut sorted = records.to_vec();
@@ -77,23 +78,20 @@ impl<'a> MacInput<'a> {
                     .map_err(|_| CryptoError::MacInputTooLong { len: record.len() })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut header = [0_u8; 20];
-        header[..2].copy_from_slice(&WRAPPER_SET_MAC_VERSION.to_be_bytes());
-        header[2..4].copy_from_slice(&MAC_HMAC_SHA256.to_be_bytes());
-        header[4..8].copy_from_slice(&household_key_version.to_be_bytes());
-        header[8..16].copy_from_slice(&counter.to_be_bytes());
-        header[16..].copy_from_slice(&count.to_be_bytes());
         Ok(Self {
+            domain,
             header,
+            count: count.to_be_bytes(),
             lengths,
             records: sorted,
         })
     }
 
-    fn parts(&self) -> Vec<&[u8]> {
-        let mut parts: Vec<&[u8]> = Vec::with_capacity(3 + 2 * self.records.len());
-        parts.extend(SET_MAC_DOMAIN.encoded());
-        parts.push(&self.header);
+    pub(crate) fn parts(&self) -> Vec<&[u8]> {
+        let mut parts: Vec<&[u8]> = Vec::with_capacity(4 + 2 * self.records.len());
+        parts.extend(self.domain.encoded());
+        parts.push(self.header);
+        parts.push(&self.count);
         for (len, record) in self.lengths.iter().zip(&self.records) {
             parts.push(len);
             parts.push(record);
@@ -110,6 +108,17 @@ impl WrapperSetKey {
         }
     }
 
+    /// The header of the MAC input: the format version, the algorithm, the household key version and
+    /// `counter`.
+    fn header(&self, counter: u64) -> [u8; 2 + 2 + 4 + 8] {
+        let mut header = [0_u8; 16];
+        header[..2].copy_from_slice(&WRAPPER_SET_MAC_VERSION.to_be_bytes());
+        header[2..4].copy_from_slice(&MAC_HMAC_SHA256.to_be_bytes());
+        header[4..8].copy_from_slice(&self.household_key_version.to_be_bytes());
+        header[8..].copy_from_slice(&counter.to_be_bytes());
+        header
+    }
+
     /// The version of the household key this set key derives from.
     pub fn household_key_version(&self) -> u32 {
         self.household_key_version
@@ -119,7 +128,8 @@ impl WrapperSetKey {
     /// gives it; the order of `records` does not matter, and a record longer than `u32::MAX`
     /// bytes, or more than `u32::MAX` records, are refused ([`CryptoError::MacInputTooLong`]).
     pub fn seal(&self, counter: u64, records: &[&[u8]]) -> Result<WrapperSetMac, CryptoError> {
-        let input = MacInput::new(self.household_key_version, counter, records)?;
+        let header = self.header(counter);
+        let input = MacInput::new(SET_MAC_DOMAIN, &header, records)?;
         let tag = self
             .key
             .slot()
@@ -146,7 +156,8 @@ impl WrapperSetKey {
                 held: self.household_key_version,
             });
         }
-        let input = MacInput::new(self.household_key_version, counter, records)?;
+        let header = self.header(counter);
+        let input = MacInput::new(SET_MAC_DOMAIN, &header, records)?;
         self.key
             .slot()
             .with_key(|key| aws_lc::verify_hmac_sha256(key, &input.parts(), &mac.tag))?

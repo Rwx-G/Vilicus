@@ -77,11 +77,21 @@ So that the services start the same way everywhere and module work never stalls 
 - `vilicus core`, `gateway`, `audit`, `egress`, `--help`, `--version` (`crates/vilicus/src/cli.rs`, parsed by hand). Any other command line, an empty one included, prints the usage on standard error with status 2 and repeats no argument.
 - `vilicus_core::process`: `run(handlers)`, the start order, the main loop, the orderly end.
 - `vilicus_core::execution`: the runtime, the blocking pool, one writer thread per open file, and the latency of an action.
-- `vilicus_core::settings`: the three operator settings, their defaults and bounds, typed. No file is read.
+- `vilicus_core::settings`: the three operator settings, their defaults and bounds, and the reader of `/etc/vilicus/vilicus.toml`.
 - `vilicus_core::log`: one function that writes a line to standard error.
 - The Gateway, the audit writer and the egress proxy are stubs: they say in one line that they are not built, open no socket and wait for SIGTERM. The Core says it opens no socket and no partition.
 
-**Start order.** `start_key_memory` runs first, before any thread, file or secret (D154). The order matters: before `PR_SET_DUMPABLE` 0 a crash could write a core dump; SIGTERM is blocked in the only thread, and later threads inherit the mask, so `start_key_memory` refuses to run beside another thread; the panic hook is in place before the first thread that could panic. The storage library is initialised next: without it no file opens until a restart, so the Core ends with an error and never sends `READY=1`. Then come the settings, the runtime, and the main loop, which sends `READY=1`.
+**Start order.** `start_key_memory` runs first, before any thread, file or secret (D154). The order matters: before `PR_SET_DUMPABLE` 0 a crash could write a core dump; SIGTERM is blocked in the only thread, and later threads inherit the mask, so `start_key_memory` refuses to run beside another thread; the panic hook is in place before the first thread that could panic. The settings file is read next, then the storage library is initialised: without it no file opens until a restart, so the Core ends with an error and never sends `READY=1`. Then come the runtime and the main loop, which sends `READY=1`.
+
+**Settings file.** It is read at the point where the file and its parser meet the least: the process is hardened, a panic of the parser reaches the hook of D131, there is one thread, and no key is in memory. Whatever loads a key comes after.
+- *No file, or no `/etc/vilicus`*: the defaults apply. Only the answer "not found" counts as that.
+- *Any other obstacle, or a file that is refused*: the Core does not start, says why in one line, and never sends `READY=1`.
+- *Trust*: the file is opened once, with `O_NOFOLLOW` and with `O_NONBLOCK`, so that a pipe does not hold the start. Its kind, owner, mode and content are read from that descriptor. It must be a regular file of root that neither its group nor others can write, of 16 KiB at most.
+- *Directory*: it must be a directory, not a link, of root and written by nobody else. The check matters: who can write it can remove the file, and so choose the defaults, or put another file of root in its place. It is made by path before the open; only a user who can write `/etc` could swap the directory in between, and that is root. `/etc` itself is not checked, for the same reason.
+- *Content*: whole numbers for the three keys, within their bounds. An unknown key, a key given twice, another type and invalid TOML are refused. An empty file gives the defaults.
+- *Messages*: a refused value is reported by its setting and bounds, an unknown key and a syntax error by their line. Nothing of the file is repeated, not even the unknown key, which may be a pasted secret. The parser's own message is dropped. The first error of the file is the one reported.
+- *Log*: one line at each start gives the three values and whether the file gave them.
+- *Tests*: the path and the owner are constants, and no option, variable or test feature changes them in the Core. The tests call the reader's private function on scratch files; the package gate `package-core-checks-its-settings-file` writes the real path in the guest.
 
 **Execution model.** The pool has the cores minus one permits, at least one. The cores are those the process may use (`available_parallelism`: CPU affinity and cgroup quota included).
 - *What runs on it*: the Core's own synchronous code. Module code never does, since it may never return and would keep the permit.
@@ -111,24 +121,34 @@ So that the services start the same way everywhere and module work never stalls 
 | tokio | 1.53.3 | `rt-multi-thread`, `sync`, `time`; no default features | this story |
 | sd-notify | 0.5.0 | none | this story |
 | pin-project-lite | 0.2.19 | default | tokio |
+| toml | 1.2.3 | `parse`; no default features | this story |
+| serde_spanned | 1.1.3 | none | toml |
+| toml_datetime | 1.1.3 | none | toml |
+| toml_parser | 1.1.7 | none | toml |
+| winnow | 1.0.5 | none | toml, toml_parser |
 
-**tokio is 1.53.3, not the 1.53.2 of the spine's Stack table.** `cargo deny` and `cargo audit` report RUSTSEC-2026-0386 on 1.53.2: the safe constructors of `AsyncFd` violate I/O safety. The Core does not compile that code, which needs the `net` feature, but story 5.3 will. The version was chosen during the story in place of an advisory exception; the owner approved the crate and has not yet seen this version. Checked before the change:
+**Owner approvals of 2026-12-23**: tokio 1.53.3, mio 1.2.6 and socket2 0.6.7 (the last two for the `net` feature of Story 5.3, not taken here), and toml 1.2.3 with serde_spanned, toml_datetime, toml_parser and winnow, on the condition that `cargo deny`, `cargo audit` and `cargo vet` pass without an advisory exception.
+
+**toml is taken with `parse` alone.** Its `std` feature compiles the same five crates, but also locks and vendors indexmap, hashbrown, equivalent and toml_writer, which nothing compiles and which were not approved.
+
+`vilicus-core` also names `libc` directly, for the constants `O_NOFOLLOW`, `O_NONBLOCK` and `ELOOP`: the version already in the release tree, no new package, no `unsafe`.
+
+**tokio is 1.53.3, not the 1.53.2 of the spine's Stack table.** `cargo deny` and `cargo audit` report RUSTSEC-2026-0386 on 1.53.2: the safe constructors of `AsyncFd` violate I/O safety. The Core does not compile that code, which needs the `net` feature, but story 5.3 will. The version was chosen during the story in place of an advisory exception. Checked before the change:
 
 - The advisory lists `>= 1.51.6, < 1.52.0` and `>= 1.53.3` as patched.
 - The published manifests of 1.53.2 and 1.53.3 differ in the version alone, so features and dependencies are the same; `Cargo.lock` changes by tokio's version and checksum.
 - The changelog of 1.53.3 has no entry for `rt-multi-thread`. It has one for `sync`: closing a semaphore wakes its waiters after releasing the lock instead of under it (tokio pull request 8529). The blocking pool closes its semaphore when the Core stops, and gets the fix. The entry on paused time concerns `current_thread`, which the Core does not use.
 - The spike of Story 1.15 measured E32 on 1.53.3.
 
-`supply-chain/config.toml` gains three exemptions at these exact versions, `safe-to-deploy`, each noted as not reviewed in this project: `tokio`, `sd-notify`, `pin-project-lite`. No imported audit covers them, and nothing was added to `audits.toml`.
+`supply-chain/config.toml` gains an exemption for each crate of the table, at that exact version, `safe-to-deploy`, noted as not reviewed in this project. No imported audit covers them, and nothing was added to `audits.toml`.
 
 ## Deviations
 
-1. **AC4, the settings file is not read.** No approved crate reads TOML. The typed settings, their defaults and refusals are built and tested; when the file exists the Core logs that it does not read it.
-2. **AC6, "fsync time"** is the duration of the `COMMIT` statement, and is named so. It includes the write-ahead log's writes and any automatic checkpoint as well as the fsync. The fsync alone would need a VFS shim, so new `unsafe` code.
-3. **AD-9 says the keep-alive comes from the home rule loop.** AC3 says the main loop, which is what is built: the rule engine does not exist yet, and a hung rule engine is not a hung Core.
-4. **tokio 1.53.3** instead of 1.53.2 (Dependencies). Not yet seen by the owner.
-5. **Plain lines on standard error instead of `tracing`**, which D154 expected here and which is not approved. AC4 of Story 4.2 is tested against these lines for a file key, a DEK, a passphrase and a recovery secret. The capability token is left out: it has no type before Story 10.2.
-6. **The key memory harness is not extended**: this story adds no key operation. A test measures the stack depth of the existing ones on pool and writer threads instead.
+1. **AC6, "fsync time"** is the duration of the `COMMIT` statement, and is named so. It includes the write-ahead log's writes and any automatic checkpoint as well as the fsync. The fsync alone would need a VFS shim, so new `unsafe` code.
+2. **AD-9 says the keep-alive comes from the home rule loop.** AC3 says the main loop, which is what is built: the rule engine does not exist yet, and a hung rule engine is not a hung Core.
+3. **tokio 1.53.3** instead of 1.53.2 (Dependencies), approved by the owner on 2026-12-23.
+4. **Plain lines on standard error instead of `tracing`**, which D154 expected here and which is not approved. AC4 of Story 4.2 is tested against these lines for a file key, a DEK, a passphrase and a recovery secret. The capability token is left out: it has no type before Story 10.2.
+5. **The key memory harness is not extended**: this story adds no key operation. A test measures the stack depth of the existing ones on pool and writer threads instead.
 
 ## Open points
 
@@ -140,8 +160,11 @@ So that the services start the same way everywhere and module work never stalls 
 
   Other members' partitions open. A restart does not help: the attempt is recorded only after the consumer returns, so it is never counted, and the event runs again at each unlock. Recording the attempt first was considered here and left to Story 10.3. It is not a small change: it adds a state of a delivery and a synced write per event in the storage layer, must give the attempt back for a file that is not ready, and gives a crash a meaning it does not have today.
 - **Story 5.2** opens `core.db`, which needs a writer of its own, and gives the partitions a link table; it also takes over the alerts, which are only logged today.
-- **Story 5.3** needs tokio's `net` feature, which is not enabled. Its AC9 holds what this story leaves to it.
+- **Story 5.2** also loads the instance key: after the settings are read, in `process::serve`.
+- **Story 5.3** needs tokio's `net` feature, which is not enabled; mio 1.2.6 and socket2 0.6.7, which it brings, are approved. Its AC9 holds what this story leaves to it.
 - **Story 5.4** sets `Type=notify`, `WatchdogSec=30` (`process::WATCHDOG`), `TimeoutStopSec=30`, above the 16 s of `process::STOP_BOUND`, `LimitMEMLOCK=` and `LimitCORE=0`, and stops the Core before the audit writer (its AC8). A watchdog kill is a SIGABRT, which ends the process without the wipe; no core dump is written, since the process is not dumpable. A stop that ends in the Core's own abort leaves the unit `failed` (End).
+- **Stories 5.4 and 5.7**: the Core's user must be able to enter `/etc/vilicus` and read `vilicus.toml`, both of root and written by nobody else (0755 and 0644), or the Core does not start.
+- **Stories 6.3, 8.3 and 12.2** use the values, which nothing does yet: the Core reads, checks and logs them.
 - **Stories 5.5, 6.1 and 7.1** replace the `run` of the egress proxy, the audit writer and the Gateway.
 - **Story 6.2** gives `Execution::act` the real audit append (its AC5), and finds the writes a crash left without an entry (its AC6), which this story cannot.
 - **Story 6.3** holds an open question: the key that seals the spool is wiped at SIGTERM.
@@ -190,13 +213,15 @@ R2-I3 is not changed: `ModuleStates::lock_partition` and `unlock_partition` stay
 
 ## Drafted decision text
 
-For `doc/decisions.md`, number to be given at merge:
+For `doc/decisions.md`, title "Core process, its settings file and its execution model", status Accepted once the owner agrees:
 
-> **Core process and execution model.** Amends AD-9, D151 and D154. Context: story 5.1 builds the Core process on the values of D136; AD-9 takes the watchdog's keep-alive from the home rule loop, and D154 expects `tracing`. Decision: the Core sets its key memory up as its first action, then its runtime. The blocking pool has the cores minus one permits, at least one; it runs the Core's own code only, never a module's. An Argon2id derivation takes its admission before its permit, has the 4 seconds of D128 for both, and allocates its memory once it holds both. One owner holds each partition's life, from unlock to the close of its files; the event consumers due at an unlock run on a thread of that opening, and one past its budget has the whole partition locked and reported, where D151 lets the other files proceed. An action runs from its write to its audit entry whether or not its caller stays; one on a module that cannot serve is refused at once, and one whose entry is refused is answered with the outcome of its call. The keep-alive comes from the main loop, which keeps its own time, every second against a `WatchdogSec=` of 30 seconds, and only while the runtime runs tasks. The Core reports no readiness when SQLCipher could not be initialised. Every thread that may run a key operation has a 2 MiB stack. The time of a write is recorded as that of its `COMMIT`. On SIGTERM the keys are wiped first, then the running calls commit, the files close and the actions in progress are audited, within 16 seconds that the first thread counts; when a thread still runs then, the process aborts, without a core dump, rather than run exit handlers that free what the thread uses. The Core logs plain lines on standard error, which journald keeps. Consequences: a hung rule engine does not restart the Core, so the story that builds it supervises it; on one or two cores a derivation delays all other pool work; a stop during a call that never ends leaves the unit failed; until story 10.3 splits outbox delivery between the writers, events committed after an unlock wait for the next one, and a consumer that never returns keeps its partition closed at each unlock, for every member when it is the household's, and may keep a household file it read from being served again.
+**D164** is recorded in `doc/decisions.md`, approved by the owner on 2026-12-23, who also kept the bounds of the three settings.
 
 ## Exact edits for documents this story does not touch
 
-- `doc/architecture-spine.md`, Stack table: `| tokio | 1.53.2 |` becomes `| tokio | 1.53.3 |`.
+- `doc/architecture-spine.md`, Stack table: `| tokio | 1.53.2 |` becomes `| tokio | 1.53.3 |`, and after the `sd-notify` row: `| toml (settings file of the Core) | 1.2.3, pinned exactly, with the `parse` feature only |`.
+- `doc/architecture-spine.md`, AD-22: after "non-secret configuration in `/etc/vilicus/vilicus.toml`", add ", which with its directory belongs to root and is writable by nobody else: a missing file gives the defaults, and one that is refused keeps the Core from starting (D164)".
+- `doc/decisions.md`: the D164 record above, its row in the table, and "amended by D164" on D151 and D154.
 - `doc/architecture-spine.md`, AD-9: "The Core unit uses `WatchdogSec=` with a keep-alive from the home rule loop." becomes "The Core unit uses `WatchdogSec=` with a keep-alive from the Core's main loop, sent only while the runtime still runs tasks."
 - `doc/stories/sprint-status.yaml`: story 5.1 to `review`.
 
@@ -206,23 +231,23 @@ For `doc/decisions.md`, number to be given at merge:
 | --- | --- | --- |
 | AC1 (AD-2, D1) | **Pass** | `crates/vilicus/tests/roles.rs`: each role in its own process; six wrong command lines print the usage, exit 2 and repeat nothing. |
 | AC2 (AD-9, E32) | **Pass** | `a_blocked_handler_delays_only_its_own_file`, `each_open_file_has_a_writer_thread_of_its_own`, `no_more_jobs_run_at_once_than_the_pool_has_permits`. The values wait for AC7. |
-| AC3 (AD-9) | **Pass**, not run in the VM | `the_core_reports_ready_keeps_alive_and_ends_in_order`, `testing/vilicus-testbed/tests/watchdog.rs`, and the gates `package-core-ready-and-stopped`, `testbed-hung-core-is-restarted` and `testbed-endless-call-ends-in-an-abort` under a real systemd 257 in a container. |
-| AC4 (AD-22) | **Partly met** | The typed settings and the refusals pass (`settings.rs`), as do the ignored variables and the refused key option (`roles.rs`). Reading `/etc/vilicus/vilicus.toml` waits for a TOML crate. |
+| AC3 (AD-9) | **Pass** | `the_core_reports_ready_keeps_alive_and_ends_in_order`, `testing/vilicus-testbed/tests/watchdog.rs`, and the gates `package-core-ready-and-stopped`, `testbed-hung-core-is-restarted` and `testbed-endless-call-ends-in-an-abort` under systemd in the Debian 13 VM. |
+| AC4 (AD-22) | **Pass** | `settings.rs`, one test per refusal of the content; `settings/file.rs`, one per refusal of the file or its directory; the gate `package-core-checks-its-settings-file` for a user without the permission and a file of another owner; the ignored variables and the refused key option in `roles.rs`. |
 | AC5 (D136, D128) | **Pass** | `the_pool_has_a_permit_fewer_than_the_cores_and_at_least_one`, `two_admitted_derivations_run_one_after_the_other_on_a_single_permit`, `a_derivation_waiting_for_a_permit_holds_no_working_memory`. |
 | AC6 (D136) | **Pass**, with deviation 2 | `an_action_is_answered_and_counted_after_the_audit_acknowledgement`, `an_action_whose_audit_entry_is_refused_is_not_answered`, `a_storage_stall_is_told_from_queueing`, `the_end_waits_for_the_audit_entry_of_an_action`. The audit append is a stand-in until Story 6.2. |
 | AC7 (D116) | **Not run** | It needs the reference host. In one session there: `bash spikes/core-execution/run.sh`, then `E12_HOST=reference bash oracles/argon2id/run.sh --bench`. |
 
 No latency was measured in this story: the only numbers are those of the spike.
 
-**Gates**, on an LF export of the tree of commit `2ed7bf07`, the last one that changes code, after the second review:
+**Gates**, on an LF export of commit `03cf9f1a`, the last one that changes code, after the settings file:
 
-- `cargo fmt`, `clippy -D warnings`, `build`: exit 0. `cargo test --workspace`: 1011 passed, none failed, 6 ignored, which the `argon2id` oracle runs.
-- `ci` unit tests, `check_workspace.py` (19 crates), `check_supply_chain.py` (95 packages, also `--vendor`), `check_packaging.py`, `check_sqlcipher_source.py`, `release_gates.py check` (3 package, 3 testbed), `check_hpke_wording.py`: exit 0.
-- `cargo deny` (0.20.2), `cargo vet` (0.10.2; 8 audited, 68 exempted) and `cargo audit` (0.22.2; no vulnerability, no warning): passed without an exception.
+- `cargo fmt`, `clippy -D warnings`, `build`: exit 0. `cargo test --workspace`: 1024 passed, none failed, 6 ignored, which the `argon2id` oracle runs.
+- `ci` unit tests, `check_workspace.py` (19 crates), `check_supply_chain.py` (100 packages, also `--vendor`), `check_packaging.py`, `check_sqlcipher_source.py`, `release_gates.py check` (4 package, 3 testbed), `check_hpke_wording.py`: exit 0.
+- `cargo deny` (0.20.2), `cargo vet` (0.10.2; 8 audited, 73 exempted) and `cargo audit` (0.22.2; no vulnerability, no warning): passed without an exception.
 - `ci/key_memory.py`: 134 `PASS`, no `FAIL`, one `SKIP` (the `coredumpctl` check, which needs a host that pipes core dumps to systemd). `oracles/hpke/run.sh`: 9 `PASS`. `oracles/argon2id/run.sh`: 6 `PASS`.
-- Each code commit of the two reviews was linted alone (the whole workspace) and tested: `72b0f25c` to `a0fe0fe6`, and `82911334` to `2ed7bf07`, on `vilicus-core`, `vilicus` and `vilicus-testbed`; `66fd7e8b` on `vilicus-storage` and `vilicus-core`.
-- The six release gates passed on the release build of that commit in the harness's systemd container (`ci/vm/systemd-container`, Debian 13, systemd 257), started directly on the development machine. The testbed directory held `vilicus-testbed` alone, not the test doubles.
-- The tests of the execution model and the process ran 20 times in a row beside six busy loops, without a failure.
+- The Debian 13 VM harness, through `ci/release_gates.py run` with the debug builds of `release_gates.py build` and the four test doubles: all seven release gates passed, `kernel.core_pattern` unchanged.
+- Each code commit was linted alone (the whole workspace) and tested on the crates it touches.
+- Before the settings file, on `2ed7bf07`: the tests of the execution model and the process ran 20 times in a row beside six busy loops, without a failure.
 
 **Mutations.** 31 were run before the review; four survived the first run:
 - *Permit released before the job*: the test runtime had no spare thread, which hid it. The fixture now has some, and three tests catch it.
@@ -231,4 +256,6 @@ No latency was measured in this story: the only numbers are those of the spike.
 
 For the fixes of the first review, 22 more were run, at least one per finding that changes behaviour, and for those of the second review 6. All were caught.
 
-**Not run:** the Debian 13 VM harness (no `/dev/kvm` on the development machine), so the new gates have not run through `ci/release_gates.py run`; the jobs on GitHub's runners (nothing was pushed); the reference host.
+For the settings file 28 were run, at least one per refusal. One survived, a hexadecimal number read in base 10, because the test used a number that reads the same in both; the test now uses another, and catches it. Two are caught by the package gate alone, as intended: the owner of the file unchecked, and a missing permission taken for a missing file.
+
+**Not run:** the jobs on GitHub's runners (nothing was pushed); the reference host (AC7).

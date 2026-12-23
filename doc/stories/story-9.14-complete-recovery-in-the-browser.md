@@ -31,7 +31,8 @@ So that I get a new passphrase, passkey and recovery secret, and older wrappers 
 **Given** a completed recovery
 **When** the Core finalizes it
 **Then** the member DEK is rotated, so a wrapper of the old DEK left in an older backup opens no data written after the recovery
-**And** the commitment to the household key and its version is rewritten under a key derived from the new DEK, so the member's next unlock still confirms the household key it opens (D121, Story 4.7 AC7)
+**And** the commitment to the household key and its version, and the member's private keys, are rewritten under keys derived from the new DEK in the write that replaces the DEK wrappers, which the Core refuses without them; the new DEK has a higher version (D162), so the member's next unlock still confirms the household key it opens (D121, Story 4.7 AC7)
+**And** no other request of that member runs between the opening of the DEK and the confirmation of the household key, and a stored recovery wrapper no Core writes is refused with an alert to every adult (D162)
 
 **AC4 (FR-14)**
 **Given** the completion screen

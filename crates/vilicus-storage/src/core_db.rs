@@ -8,6 +8,20 @@
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
 //! and what it was made from are one commit.
 //!
+//! # Rows that must agree
+//!
+//! SQLCipher authenticates each page alone, so a page of an older copy is a valid page of today's file.
+//! The rows of [`AUTHENTICATED`] decide together when a delay is over: beside today's uptime, a
+//! deadline of a month ago would be over at once. One MAC covers them ([`RowSeal`]), checked as each
+//! transaction starts and written again by the one that changes them, and a file whose rows it does
+//! not cover is refused ([`Error::CoreDbMixed`]). An older copy of the whole file passes: nothing in
+//! the file can tell its age.
+//!
+//! The MAC reads the tables, and an index has pages of its own, which an older copy can fill. So these
+//! tables have none, and what must be unique in them is checked among the rows the MAC covers. A statement
+//! that looks for one row goes by the inner pages of its table, which an older copy can fill as well while
+//! a scan finds the same rows: one that does not change exactly the row meant for it fails.
+//!
 //! A file that is missing, damaged, under another key, of another version or of another schema is
 //! refused as it is. [`open_core`] never creates one, and [`create_core`] refuses to run beside
 //! anything left of one: replacing a `core.db` drops every pending delay and alert, which is a human's
@@ -16,6 +30,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use vilicus_types::{
     AlertAudience, AlertDeliveryState, DeadlineKind, Id, RuntimePolicyKey, SuspensionCause,
@@ -35,6 +50,25 @@ pub const CORE_FILE_NAME: &str = "core.db";
 pub const CORE_DB_SCHEMA_VERSION: i64 = 1;
 
 const META_SCHEMA_VERSION: &str = "core_db_schema_version";
+
+/// The tables whose rows one MAC covers, with what reads them: what is over depends on the first three
+/// together, `sqlite_sequence` keeps the id of a settled deadline from being given again, and the copy
+/// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
+/// household key is (D162).
+const AUTHENTICATED: &[(&str, &str)] = &[
+    ("clock", "SELECT * FROM clock"),
+    ("deadlines", "SELECT * FROM deadlines"),
+    ("suspensions", "SELECT * FROM suspensions"),
+    ("wrapper_counter", "SELECT * FROM wrapper_counter"),
+    (
+        "household_key_versions",
+        "SELECT * FROM household_key_versions",
+    ),
+    (
+        "sqlite_sequence",
+        "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
+    ),
+];
 
 /// The schema of version 1. The members of the closed sets are not repeated here: a value outside
 /// them is refused as it is read ([`Error::MalformedCoreRow`]).
@@ -64,19 +98,16 @@ const SCHEMA: &str = "
         duration INTEGER NOT NULL CHECK (duration > 0),
         wall_deadline INTEGER NOT NULL,
         uptime_start INTEGER NOT NULL CHECK (uptime_start >= 0),
-        is_over INTEGER NOT NULL DEFAULT 0 CHECK (is_over IN (0, 1)),
-        UNIQUE (kind, subject)
+        is_over INTEGER NOT NULL DEFAULT 0 CHECK (is_over IN (0, 1))
     ) STRICT;
     CREATE TABLE suspensions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cause TEXT NOT NULL,
         suspended_at INTEGER NOT NULL,
         acknowledged_at INTEGER,
-        acknowledged_by BLOB CHECK (length(acknowledged_by) = 16),
+        acknowledged_by BLOB CHECK (length(acknowledged_by) IN (0, 16)),
         CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL))
     ) STRICT;
-    CREATE UNIQUE INDEX one_open_suspension ON suspensions (acknowledged_at IS NULL)
-        WHERE acknowledged_at IS NULL;
     CREATE TABLE alerts (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         audience TEXT NOT NULL,
@@ -86,14 +117,15 @@ const SCHEMA: &str = "
         is_security INTEGER NOT NULL CHECK (is_security IN (0, 1)),
         raised_at INTEGER NOT NULL,
         last_raised_at INTEGER NOT NULL,
-        times INTEGER NOT NULL CHECK (times >= 1)
+        times INTEGER NOT NULL CHECK (times >= 1),
+        UNIQUE (cause, kind, audience)
     ) STRICT;
-    CREATE INDEX alerts_by_cause ON alerts (cause);
     CREATE TABLE alert_deliveries (
         alert INTEGER NOT NULL,
         recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
         state TEXT NOT NULL,
         attempts INTEGER NOT NULL CHECK (attempts >= 0),
+        told INTEGER NOT NULL CHECK (told >= 0),
         changed_at INTEGER NOT NULL,
         PRIMARY KEY (alert, recipient)
     ) STRICT, WITHOUT ROWID;
@@ -101,6 +133,10 @@ const SCHEMA: &str = "
         id INTEGER PRIMARY KEY CHECK (id = 1),
         confirmed INTEGER CHECK (confirmed >= 0),
         intended INTEGER CHECK (intended >= 0)
+    ) STRICT;
+    CREATE TABLE rows_mac (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        mac BLOB NOT NULL
     ) STRICT;
     CREATE TABLE household_key_versions (
         member BLOB PRIMARY KEY NOT NULL CHECK (length(member) = 16),
@@ -186,8 +222,18 @@ pub struct SuspensionRow {
     pub cause: SuspensionCause,
     /// When, on the wall clock that was in doubt.
     pub suspended_at: UtcMillis,
-    /// When it was acknowledged and by which adult; `None` while it lasts.
-    pub acknowledged: Option<(UtcMillis, Id)>,
+    /// When it was acknowledged and by whom; `None` while it lasts.
+    pub acknowledged: Option<(UtcMillis, Acknowledger)>,
+}
+
+/// Who ends a suspension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Acknowledger {
+    /// An adult of the household.
+    Adult(Id),
+    /// The instance admin, as root on the host: the way out when no adult can sign in, such as the only
+    /// one in recovery.
+    InstanceAdmin,
 }
 
 /// An alert to store, as the Core writes it from its closed types.
@@ -199,7 +245,7 @@ pub struct NewAlert<'a> {
     pub kind: &'a str,
     /// Its parameters.
     pub parameters: &'a str,
-    /// What makes two alerts the same one raised twice.
+    /// What makes two alerts the same one raised twice, with its audience and kind: they share a row.
     pub cause: &'a str,
     /// Whether it is about security: such an alert is never dropped.
     pub is_security: bool,
@@ -223,6 +269,8 @@ pub struct AlertDeliveryRow {
     pub state: AlertDeliveryState,
     /// How many times it was begun.
     pub attempts: u32,
+    /// How many times the alert had been raised when the last attempt began: what that one told.
+    pub told: u32,
     /// When the state last changed.
     pub changed_at: UtcMillis,
 }
@@ -259,9 +307,19 @@ pub struct WrapperCounterRow {
     pub intended: Option<u64>,
 }
 
+/// What computes and checks the MAC of the rows that must agree, under a key this crate never holds.
+pub trait RowSeal: Send {
+    /// The stored form of the MAC of `rows`, whatever their order.
+    fn seal(&self, rows: &[&[u8]]) -> Result<Vec<u8>>;
+
+    /// Whether `stored` is the MAC of `rows`.
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> Result<bool>;
+}
+
 /// An open `core.db`.
 pub struct CoreStore {
     connection: Connection,
+    seal: Box<dyn RowSeal>,
     settings: Settings,
 }
 
@@ -293,7 +351,7 @@ fn connect(path: &Path, key: &dyn FileKeying, create: bool) -> Result<(Connectio
     handle::connect_path(path, key, Setup::Role(RoleKind::Write), create)
 }
 
-/// Creates `core.db` in `directory` under `key`, for a household in `time_zone`, with
+/// Creates `core.db` in `directory` under `key` and `seal`, for a household in `time_zone`, with
 /// `wrapper_counter` as its copy of the `wrappers.db` counter, at the wall clock `now`, and opens it.
 /// A human's step: refused beside a `core.db`, and beside the write-ahead log of one, whose pages
 /// would be read into the new file.
@@ -303,6 +361,7 @@ fn connect(path: &Path, key: &dyn FileKeying, create: bool) -> Result<(Connectio
 pub fn create_core(
     directory: &Path,
     key: &dyn FileKeying,
+    seal: Box<dyn RowSeal>,
     time_zone: &TimeZoneName,
     wrapper_counter: Option<u64>,
     now: UtcMillis,
@@ -335,21 +394,26 @@ pub fn create_core(
             "INSERT INTO wrapper_counter (id, confirmed) VALUES (1, ?1)",
             [wrapper_counter],
         )?;
-        Ok(())
+        store_mac(&connection, &*seal, &authenticated_rows(&connection)?)
     });
     let closed = handle::checkpoint_and_close(connection);
     built.and(closed)?;
     std::fs::File::open(&staging)?.sync_all()?;
     std::fs::rename(&staging, &path)?;
     file::sync_parent(&path)?;
-    open_core(directory, key)
+    open_core(directory, key, seal)
 }
 
-/// Opens `core.db` in `directory` under `key`. A file it refuses loses nothing:
+/// Opens `core.db` in `directory` under `key` and `seal`. A file it refuses loses nothing:
 /// [`Error::CoreDbMissing`] when there is none, [`Error::WrongKey`] when the key does not open it or
-/// its start is damaged, [`Error::CoreDbSchemaVersion`] and [`Error::CoreDbSchemaChanged`] when it is
-/// not the file this version makes.
-pub fn open_core(directory: &Path, key: &dyn FileKeying) -> Result<CoreStore> {
+/// its start is damaged, [`Error::CoreDbMixed`] when parts of it are of another moment than the rest,
+/// [`Error::CoreDbSchemaVersion`] and [`Error::CoreDbSchemaChanged`] when it is not the file this version
+/// makes.
+pub fn open_core(
+    directory: &Path,
+    key: &dyn FileKeying,
+    seal: Box<dyn RowSeal>,
+) -> Result<CoreStore> {
     let path = directory.join(CORE_FILE_NAME);
     let length = match std::fs::metadata(&path) {
         Ok(metadata) => metadata.len(),
@@ -383,10 +447,57 @@ pub fn open_core(directory: &Path, key: &dyn FileKeying) -> Result<CoreStore> {
         return Err(Error::CoreDbSchemaChanged);
     }
     authorizer::install_direct(&connection, Policy::Write)?;
-    Ok(CoreStore {
+    let mut store = CoreStore {
         connection,
+        seal,
         settings,
-    })
+    };
+    store.transaction(|_| Ok::<_, Error>(()))?;
+    Ok(store)
+}
+
+/// Every row the MAC covers, each as its table and its columns, each part with its type and length, so
+/// that no two rows have one encoding.
+fn authenticated_rows(connection: &Connection) -> Result<Vec<Vec<u8>>> {
+    let mut encoded = Vec::new();
+    for (table, sql) in AUTHENTICATED {
+        let mut statement = connection.prepare(sql)?;
+        let columns = statement.column_count();
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let mut bytes = Vec::new();
+            let mut part = |kind: u8, value: &[u8]| {
+                bytes.push(kind);
+                bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
+                bytes.extend_from_slice(value);
+            };
+            part(0, table.as_bytes());
+            for column in 0..columns {
+                match row.get_ref(column)? {
+                    ValueRef::Null => part(1, &[]),
+                    ValueRef::Integer(value) => part(2, &value.to_be_bytes()),
+                    ValueRef::Real(value) => part(3, &value.to_be_bytes()),
+                    ValueRef::Text(value) => part(4, value),
+                    ValueRef::Blob(value) => part(5, value),
+                }
+            }
+            encoded.push(bytes);
+        }
+    }
+    Ok(encoded)
+}
+
+fn slices(rows: &[Vec<u8>]) -> Vec<&[u8]> {
+    rows.iter().map(Vec::as_slice).collect()
+}
+
+fn store_mac(connection: &Connection, seal: &dyn RowSeal, rows: &[Vec<u8>]) -> Result<()> {
+    let mac = seal.seal(&slices(rows))?;
+    connection.execute(
+        "INSERT OR REPLACE INTO rows_mac (id, mac) VALUES (1, ?1)",
+        [mac],
+    )?;
+    Ok(())
 }
 
 impl CoreStore {
@@ -396,7 +507,8 @@ impl CoreStore {
     }
 
     /// Runs `work` in one `BEGIN IMMEDIATE` transaction, committed when it returns `Ok` and rolled
-    /// back otherwise, so that nothing it wrote stays.
+    /// back otherwise, so that nothing it wrote stays. The rows that must agree are checked first, so
+    /// that `work` decides nothing from a mixed file, and none is given a MAC.
     pub fn transaction<T, E: From<Error>>(
         &mut self,
         work: impl FnOnce(&CoreTables<'_>) -> core::result::Result<T, E>,
@@ -405,15 +517,34 @@ impl CoreStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Error::from)?;
+        let rows = authenticated_rows(&transaction)?;
+        let mac: Option<Vec<u8>> = transaction
+            .query_row("SELECT mac FROM rows_mac WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(Error::from)?;
+        if !self.seal.verify(&mac.unwrap_or_default(), &slices(&rows))? {
+            return Err(Error::CoreDbMixed.into());
+        }
         let tables = CoreTables(transaction);
         let value = work(&tables)?;
+        let written = authenticated_rows(&tables.0)?;
+        if written != rows {
+            store_mac(&tables.0, &*self.seal, &written)?;
+        }
         tables.0.commit().map_err(Error::from)?;
         Ok(value)
     }
 
-    /// Closes the file after a TRUNCATE checkpoint.
+    /// Closes the file after a TRUNCATE checkpoint. The seal, and with it its key, goes first: there is
+    /// no further transaction.
     pub fn close(self) -> Result<()> {
-        handle::checkpoint_and_close(self.connection)
+        let Self {
+            connection, seal, ..
+        } = self;
+        drop(seal);
+        handle::checkpoint_and_close(connection)
     }
 
     #[cfg(test)]
@@ -488,7 +619,10 @@ fn suspension_of(row: &Row<'_>) -> Result<SuspensionRow> {
     let acknowledged = match (row.get(3)?, row.get(4)?) {
         (Some(at), Some(by)) => Some((
             instant(at, column("acknowledged_at"))?,
-            id_of(by, || column("acknowledged_by"))?,
+            match by {
+                by if Vec::is_empty(&by) => Acknowledger::InstanceAdmin,
+                adult => Acknowledger::Adult(id_of(adult, || column("acknowledged_by"))?),
+            },
         )),
         _ => None,
     };
@@ -544,7 +678,8 @@ fn delivery_of(row: &Row<'_>) -> Result<AlertDeliveryRow> {
             column("state"),
         )?,
         attempts: row.get(2)?,
-        changed_at: instant(row.get(3)?, column("changed_at"))?,
+        told: row.get(3)?,
+        changed_at: instant(row.get(4)?, column("changed_at"))?,
     })
 }
 
@@ -571,6 +706,15 @@ impl CoreTables<'_> {
     /// Runs `sql`; true when it changed a row.
     fn change(&self, sql: &str, parameters: impl rusqlite::Params) -> Result<bool> {
         Ok(self.0.execute(sql, parameters)? > 0)
+    }
+
+    /// Runs `sql` on the one row of an authenticated table it names. That row was found by a scan, so a
+    /// statement that misses it was led by a page of another moment.
+    fn change_one(&self, sql: &str, parameters: impl rusqlite::Params) -> Result<()> {
+        match self.0.execute(sql, parameters)? {
+            1 => Ok(()),
+            _ => Err(Error::CoreDbMixed),
+        }
     }
 
     /// The household time zone.
@@ -636,14 +780,13 @@ impl CoreTables<'_> {
 
     /// Saves the clocks.
     pub fn set_clock(&self, clock: ClockRow) -> Result<()> {
-        self.change(
+        self.change_one(
             "UPDATE clock SET uptime = ?1, wall_seen = ?2 WHERE id = 1",
             [
                 signed(clock.uptime, malformed("clock", "uptime"))?,
                 clock.wall_seen.as_millis(),
             ],
         )
-        .map(drop)
     }
 
     /// Every deadline, by id.
@@ -658,9 +801,15 @@ impl CoreTables<'_> {
 
     /// Stores `deadline`; `None` when one of its kind is stored for its subject.
     pub fn insert_deadline(&self, deadline: &NewDeadline) -> Result<Option<DeadlineId>> {
-        let inserted = self.change(
+        let is_same = |row: &DeadlineRow| {
+            (row.deadline.kind, row.deadline.subject) == (deadline.kind, deadline.subject)
+        };
+        if self.deadlines()?.iter().any(is_same) {
+            return Ok(None);
+        }
+        self.change_one(
             "INSERT INTO deadlines (kind, subject, duration, wall_deadline, uptime_start) \
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (kind, subject) DO NOTHING",
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
                 deadline.kind.as_str(),
                 deadline.subject.to_bytes(),
@@ -672,28 +821,25 @@ impl CoreTables<'_> {
                 )?,
             ],
         )?;
-        Ok(inserted.then(|| DeadlineId(self.0.last_insert_rowid())))
+        Ok(Some(DeadlineId(self.0.last_insert_rowid())))
     }
 
-    /// Marks a deadline over.
+    /// Marks a deadline over; fails when none has this id.
     pub fn end_deadline(&self, id: DeadlineId) -> Result<()> {
-        self.change("UPDATE deadlines SET is_over = 1 WHERE id = ?1", [id.0])
-            .map(drop)
+        self.change_one("UPDATE deadlines SET is_over = 1 WHERE id = ?1", [id.0])
     }
 
-    /// Moves the end of a deadline on the wall clock.
+    /// Moves the end of a deadline on the wall clock; fails when none has this id.
     pub fn move_deadline(&self, id: DeadlineId, wall_deadline: UtcMillis) -> Result<()> {
-        self.change(
+        self.change_one(
             "UPDATE deadlines SET wall_deadline = ?2 WHERE id = ?1",
             [id.0, wall_deadline.as_millis()],
         )
-        .map(drop)
     }
 
-    /// Removes a deadline.
+    /// Removes a deadline; fails when none has this id.
     pub fn remove_deadline(&self, id: DeadlineId) -> Result<()> {
-        self.change("DELETE FROM deadlines WHERE id = ?1", [id.0])
-            .map(drop)
+        self.change_one("DELETE FROM deadlines WHERE id = ?1", [id.0])
     }
 
     /// Every suspension, by id: at most one of them is not acknowledged.
@@ -708,37 +854,42 @@ impl CoreTables<'_> {
 
     /// The suspension that lasts, if one does.
     pub fn open_suspension(&self) -> Result<Option<SuspensionRow>> {
-        let open = self.rows(
-            "SELECT id, cause, suspended_at, acknowledged_at, acknowledged_by \
-             FROM suspensions WHERE acknowledged_at IS NULL",
-            [],
-            suspension_of,
-        )?;
-        Ok(open.into_iter().next())
+        let every = self.suspensions()?;
+        Ok(every.into_iter().find(|one| one.acknowledged.is_none()))
     }
 
     /// Records a suspension; fails while one lasts.
     pub fn suspend(&self, cause: SuspensionCause, at: UtcMillis) -> Result<SuspensionId> {
-        self.change(
+        if self.open_suspension()?.is_some() {
+            return Err(Error::AlreadySuspended);
+        }
+        self.change_one(
             "INSERT INTO suspensions (cause, suspended_at) VALUES (?1, ?2)",
             rusqlite::params![cause.as_str(), at.as_millis()],
         )?;
         Ok(SuspensionId(self.0.last_insert_rowid()))
     }
 
-    /// Ends a suspension, acknowledged by the adult `by`; false when it does not last.
-    pub fn acknowledge(&self, id: SuspensionId, at: UtcMillis, by: Id) -> Result<bool> {
-        self.change(
-            "UPDATE suspensions SET acknowledged_at = ?2, acknowledged_by = ?3 \
-             WHERE id = ?1 AND acknowledged_at IS NULL",
-            rusqlite::params![id.0, at.as_millis(), by.to_bytes()],
-        )
+    /// Ends a suspension, acknowledged by `by`; false when it does not last.
+    pub fn acknowledge(&self, id: SuspensionId, at: UtcMillis, by: Acknowledger) -> Result<bool> {
+        if self.open_suspension()?.is_none_or(|open| open.id != id) {
+            return Ok(false);
+        }
+        let by = match by {
+            Acknowledger::Adult(adult) => adult.to_bytes().to_vec(),
+            Acknowledger::InstanceAdmin => Vec::new(),
+        };
+        self.change_one(
+            "UPDATE suspensions SET acknowledged_at = ?2, acknowledged_by = ?3 WHERE id = ?1",
+            rusqlite::params![id.0, at.as_millis(), by],
+        )?;
+        Ok(true)
     }
 
     fn with_deliveries(&self, mut alerts: Vec<AlertRow>) -> Result<Vec<AlertRow>> {
         for alert in &mut alerts {
             alert.deliveries = self.rows(
-                "SELECT recipient, state, attempts, changed_at FROM alert_deliveries \
+                "SELECT recipient, state, attempts, told, changed_at FROM alert_deliveries \
                  WHERE alert = ?1 ORDER BY recipient",
                 [alert.id.0],
                 delivery_of,
@@ -767,17 +918,52 @@ impl CoreTables<'_> {
         Ok(self.with_deliveries(alerts)?.pop())
     }
 
-    /// The alerts of the same audience, kind and cause as `alert`, the oldest first.
-    pub fn alerts_like(&self, alert: &NewAlert<'_>) -> Result<Vec<AlertRow>> {
+    /// The alert of the same audience, kind and cause as `alert`, if the queue holds it.
+    pub fn alert_like(&self, alert: &NewAlert<'_>) -> Result<Option<AlertRow>> {
         let alerts = self.rows(
             &format!(
                 "SELECT {ALERT_COLUMNS} FROM alerts \
-                 WHERE cause = ?1 AND kind = ?2 AND audience = ?3 ORDER BY id"
+                 WHERE cause = ?1 AND kind = ?2 AND audience = ?3"
             ),
             [alert.cause, alert.kind, alert.audience.as_str()],
             alert_of,
         )?;
-        self.with_deliveries(alerts)
+        Ok(self.with_deliveries(alerts)?.pop())
+    }
+
+    /// The alert that was raised last the longest ago among those every recipient has.
+    pub fn oldest_delivered_alert(&self) -> Result<Option<AlertId>> {
+        self.oldest_alert(
+            "SELECT id, times FROM alerts \
+             WHERE id IN (SELECT alert FROM alert_deliveries) \
+             AND id NOT IN (SELECT alert FROM alert_deliveries WHERE state <> ?1) \
+             ORDER BY last_raised_at, id LIMIT 1",
+            [AlertDeliveryState::Delivered.as_str()],
+        )
+        .map(|oldest| oldest.map(|(id, _)| id))
+    }
+
+    /// The alert that was raised last the longest ago among those not about security, with how many
+    /// times it was raised.
+    pub fn oldest_ordinary_alert(&self) -> Result<Option<(AlertId, u32)>> {
+        self.oldest_alert(
+            "SELECT id, times FROM alerts WHERE is_security = 0 \
+             ORDER BY last_raised_at, id LIMIT 1",
+            [],
+        )
+    }
+
+    fn oldest_alert(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Option<(AlertId, u32)>> {
+        Ok(self
+            .0
+            .query_row(sql, parameters, |row| {
+                Ok((AlertId(row.get(0)?), row.get(1)?))
+            })
+            .optional()?)
     }
 
     /// How many alerts the queue holds.
@@ -788,37 +974,51 @@ impl CoreTables<'_> {
         unsigned(count, malformed("alerts", "id"))
     }
 
-    /// Adds `alert` to the queue, raised at `at`.
-    pub fn insert_alert(&self, alert: &NewAlert<'_>, at: UtcMillis) -> Result<AlertId> {
+    /// Adds `alert` to the queue, raised `times` times up to `at`; fails when the queue holds one like it.
+    pub fn insert_alert(&self, alert: &NewAlert<'_>, times: u32, at: UtcMillis) -> Result<AlertId> {
         self.change(
             "INSERT INTO alerts \
              (audience, kind, parameters, cause, is_security, raised_at, last_raised_at, times) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
             rusqlite::params![
                 alert.audience.as_str(),
                 alert.kind,
                 alert.parameters,
                 alert.cause,
                 alert.is_security,
-                at.as_millis()
+                at.as_millis(),
+                times
             ],
         )?;
         Ok(AlertId(self.0.last_insert_rowid()))
     }
 
-    /// Counts the alert `id` once more, raised again at `at` with `parameters`.
-    pub fn repeat_alert(&self, id: AlertId, parameters: &str, at: UtcMillis) -> Result<()> {
+    /// Counts the alert `id` `times` times more, raised again up to `at` with `parameters`. The count
+    /// stays at the most it can hold.
+    pub fn repeat_alert(
+        &self,
+        id: AlertId,
+        parameters: &str,
+        times: u32,
+        at: UtcMillis,
+    ) -> Result<()> {
         self.change(
-            "UPDATE alerts SET times = times + 1, last_raised_at = ?2, parameters = ?3 \
+            "UPDATE alerts SET times = min(times + ?4, ?5), last_raised_at = ?2, parameters = ?3 \
              WHERE id = ?1",
-            rusqlite::params![id.0, at.as_millis(), parameters],
+            rusqlite::params![id.0, at.as_millis(), parameters, times, u32::MAX],
         )
         .map(drop)
     }
 
+    /// Removes the deliveries of the alert `id`, which is to be addressed again.
+    pub fn remove_deliveries(&self, id: AlertId) -> Result<()> {
+        self.change("DELETE FROM alert_deliveries WHERE alert = ?1", [id.0])
+            .map(drop)
+    }
+
     /// Removes an alert and its deliveries.
     pub fn remove_alert(&self, id: AlertId) -> Result<()> {
-        self.change("DELETE FROM alert_deliveries WHERE alert = ?1", [id.0])?;
+        self.remove_deliveries(id)?;
         self.change("DELETE FROM alerts WHERE id = ?1", [id.0])
             .map(drop)
     }
@@ -827,12 +1027,14 @@ impl CoreTables<'_> {
     pub fn put_delivery(&self, id: AlertId, delivery: &AlertDeliveryRow) -> Result<()> {
         self.change(
             "INSERT OR REPLACE INTO alert_deliveries \
-             (alert, recipient, state, attempts, changed_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+             (alert, recipient, state, attempts, told, changed_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 id.0,
                 recipient_bytes(delivery.recipient),
                 delivery.state.as_str(),
                 delivery.attempts,
+                delivery.told,
                 delivery.changed_at.as_millis()
             ],
         )
@@ -881,31 +1083,38 @@ impl CoreTables<'_> {
                 .map(|value| signed(value, malformed("wrapper_counter", column)))
                 .transpose()
         };
-        self.change(
+        self.change_one(
             "UPDATE wrapper_counter SET confirmed = ?1, intended = ?2 WHERE id = 1",
             [
                 stored(counter.confirmed, "confirmed")?,
                 stored(counter.intended, "intended")?,
             ],
         )
-        .map(drop)
     }
 
     /// The household key version `member` last confirmed; `None` when none was stored.
     pub fn household_key_version(&self, member: Id) -> Result<Option<u32>> {
-        let version: Option<i64> = self
-            .0
-            .query_row(
-                "SELECT confirmed FROM household_key_versions WHERE member = ?1",
-                [member.to_bytes()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        version
-            .map(|version| {
+        let every = self.rows(
+            "SELECT member, confirmed FROM household_key_versions",
+            [],
+            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        every
+            .into_iter()
+            .find(|(stored, _)| *stored == member.to_bytes())
+            .map(|(_, version)| {
                 u32::try_from(version).map_err(|_| malformed("household_key_versions", "confirmed"))
             })
             .transpose()
+    }
+
+    /// Stores `version` as the household key version of `member`, in place of any other.
+    pub fn replace_household_key_version(&self, member: Id, version: u32) -> Result<()> {
+        self.change(
+            "INSERT OR REPLACE INTO household_key_versions (member, confirmed) VALUES (?1, ?2)",
+            rusqlite::params![member.to_bytes(), version],
+        )
+        .map(drop)
     }
 
     /// Stores that `member` confirmed the household key version `version`, unless a later one is

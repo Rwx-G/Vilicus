@@ -63,7 +63,8 @@ So that my data is usable for a period I control and locks itself even if I neve
 **AC9 (D121)**
 **Given** a member's unlock that opens the household key wrap
 **When** the Core unwraps the household key
-**Then** it confirms the opened key before using it, against the confirmation tag at the member's first unlock and against the DEK-keyed commitment at every later one (Story 4.7 AC7)
+**Then** it confirms the opened key before using it, against the member's DEK-keyed commitment, at the first unlock as at every other, and refuses a version older than the last one confirmed (D162, Story 4.7)
+**And** once the key is confirmed, and before a household file is opened, a higher version is stored in `core.db`; a stored DEK wrapper no Core writes is refused with an alert to every adult (D162)
 **And** a mismatch refuses the opened key, so it is never used, and alerts every adult.
 
 **Dependencies:**

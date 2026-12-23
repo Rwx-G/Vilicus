@@ -1,18 +1,20 @@
 //! The Core stopped while a call of module code runs (Story 5.1): SIGTERM wipes its keys at once.
 //! A call that ends still commits, and its audit entry is asked for, before the files close and the
-//! process ends in order; one that never ends has the process abort. `tests/stop.rs` sends the
+//! process ends in order, with an alert raised after the wipe stored in `core.db`, if there is one; one
+//! that never ends has the process abort. `tests/stop.rs` sends the
 //! signal and reads what this process prints.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use vilicus_core::alert::InstanceAdminAlert;
 use vilicus_core::bus::{Link, LinkTable};
 use vilicus_core::execution::{ActionTimer, Execution, OpenFile, PartitionOpening};
 use vilicus_core::process::{StartError, run_with};
 use vilicus_core::record::{Authority, Call, CallResult, Consumed, Invocation, Stamper};
 use vilicus_core::startup::NothingToRekey;
-use vilicus_core::testing::{Partition, StorageError, create_keyed_file};
+use vilicus_core::testing::{Partition, StorageError, core_paths, create_keyed_file};
 use vilicus_mod_reference::REFERENCE;
 use vilicus_module_api::Value;
 use vilicus_types::{CallId, Id, ModuleName, Principal, Source, Taint, UtcMillis};
@@ -40,7 +42,7 @@ impl CallLength {
 /// Runs the Core over new files in `directory`, with one call running, until SIGTERM.
 pub(crate) fn run(directory: &str, length: CallLength) -> Result<(), StartError> {
     let directory = PathBuf::from(directory);
-    run_with(HANDLERS, move |execution| {
+    run_with(HANDLERS, core_paths(&directory), move |execution| {
         call(execution, directory, length)
     })
 }
@@ -105,7 +107,9 @@ async fn call(execution: Arc<Execution>, directory: PathBuf, length: CallLength)
         )
     };
     // The end of the process waits for this entry, so the line is out before it.
+    let alerts = Arc::clone(execution.alerts());
     let append = async move |outcome| {
+        alerts.raise(InstanceAdminAlert::CoreDbOpenedLate);
         let keys_wiped = matches!(
             files[0].key.lend_key_text(&mut |_| Ok(())),
             Err(StorageError::KeyUnavailable)

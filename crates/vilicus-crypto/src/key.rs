@@ -83,6 +83,14 @@ impl SymmetricKey {
         Ok(text.with_key(|buffer| operation(&buffer[..SQLCIPHER_KEY_TEXT_LEN]))?)
     }
 
+    /// Has the wipe of SIGTERM leave this key, for its holder to end in order; it is wiped as it is
+    /// dropped, by a panic, and before an abort. For a key that gives nothing the holder does not keep in
+    /// its own memory for as long, and for no other.
+    pub(crate) fn keep_through_stop(mut self) -> Result<Self, CryptoError> {
+        self.slot.keep_through_stop()?;
+        Ok(self)
+    }
+
     pub(crate) fn from_slot(slot: Slot) -> Self {
         Self { slot }
     }

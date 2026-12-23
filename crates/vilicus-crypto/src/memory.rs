@@ -30,6 +30,12 @@
 //! [`KeyMemoryError::Wiped`] instead of its result, whether it ended before the overwrite or not:
 //! no key operation returns a result computed from keys that were being wiped.
 //!
+//! SIGTERM leaves one kind of key: one its holder needs to end in order
+//! ([`SymmetricKey::keep_through_stop`](crate::SymmetricKey)), which is the MAC key of the `core.db`
+//! rows, without which the last alerts and the uptime could not be stored. It is wiped as its holder
+//! drops it, and by [`wipe_key_memory_before_abort`] when that one never does. A panic wipes it with
+//! the others.
+//!
 //! Not covered (outside D131's claim): the AVX-512 registers zmm16 to zmm31 and the mask registers,
 //! which `vzeroall` leaves; a CPU without AVX, on which no vector register is zeroed; the stack
 //! depth of a key operation, which the canary of the tests measures but nothing bounds at run
@@ -43,7 +49,7 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -73,8 +79,9 @@ const FILE_KEYS_PER_ADULT: usize = 16;
 /// seal, the new key of an unwrap or a derivation, the key text of a file being keyed.
 const TRANSIENT_SLOTS_PER_ADULT: usize = 4;
 
-/// The keys of the instance itself: the instance key, the home partition root and the audit key.
-const INSTANCE_KEYS: usize = 3;
+/// The keys of the instance itself: the instance key, the home partition root, the audit key and the
+/// MAC key of the `core.db` rows.
+const INSTANCE_KEYS: usize = 4;
 
 /// The keys of the one enrollment the instance may hold until its token is spent: the key of the
 /// record set and the digest of the household key
@@ -300,16 +307,21 @@ pub fn start_key_memory(
     Ok(())
 }
 
-/// Wipes the process's pool, if it has one (the module documentation): for the panic hook and
-/// the SIGTERM thread, as the process ends.
-fn wipe_key_memory() {
+/// Wipes the process's pool, if it has one, up to `stage` (the module documentation).
+fn wipe_key_memory(stage: Stage, wait: Duration) {
     if let Some(pool) = POOL.get() {
-        pool.wipe_all(WIPE_WAIT);
+        pool.wipe(stage, wait);
     }
 }
 
-/// Blocks SIGTERM and takes it on a thread of its own: when it arrives, the thread wipes the pool
-/// and then runs `on_term`, the Core's orderly shutdown. It must be called while the process has
+/// Wipes every key that is left, at once: for a process that gives up its orderly end and aborts. A key
+/// operation still running races with it, and its result is discarded.
+pub fn wipe_key_memory_before_abort() {
+    wipe_key_memory(Stage::Everything, Duration::ZERO);
+}
+
+/// Blocks SIGTERM and takes it on a thread of its own: when it arrives, the thread wipes the pool, but
+/// for a key kept through the stop, and then runs `on_term`, the Core's orderly shutdown. It must be called while the process has
 /// one thread, since a thread spawned before it would still receive SIGTERM: it is refused with
 /// [`KeyMemoryError::ThreadsRunning`] otherwise. Every thread spawned afterwards inherits the
 /// blocked signal, so only that thread takes it.
@@ -347,7 +359,7 @@ pub fn take_sigterm(on_term: impl FnOnce() + Send + 'static) -> Result<(), KeyMe
         .name("vilicus-sigterm".to_string())
         .spawn(move || {
             await_signal(descriptor);
-            wipe_key_memory();
+            wipe_key_memory(Stage::AllButKept, WIPE_WAIT);
             on_term();
         })
         .map_err(|error| KeyMemoryError::Sigterm {
@@ -384,7 +396,7 @@ pub fn install_panic_hook(in_handler_boundary: fn() -> bool) {
         if in_handler_boundary() {
             return;
         }
-        wipe_key_memory();
+        wipe_key_memory(Stage::Everything, WIPE_WAIT);
         #[cfg(feature = "testing")]
         if let Some(observe) = PANIC_OBSERVER.get() {
             observe();
@@ -403,6 +415,16 @@ struct Class {
     in_use: Mutex<Vec<bool>>,
 }
 
+/// How far a pool is wiped; it only goes further.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Stage {
+    /// All but the keys kept through the stop.
+    AllButKept = 1,
+    /// Everything.
+    Everything = 2,
+}
+
 /// The pool: a locked mapping of whole pages between two guard pages, cut into slot classes, and
 /// the state of its wipe.
 struct Pool {
@@ -412,8 +434,11 @@ struct Pool {
     len: usize,
     /// The slot classes, by class index.
     classes: [Class; CLASSES.len()],
-    /// Set by [`Pool::wipe_all`]: no slot is handed out and no guarded call starts afterwards.
-    wiped: AtomicBool,
+    /// The [`Stage`] reached, 0 before any: from the first on, no slot is handed out, and no guarded
+    /// call starts on a slot it wipes.
+    wiped: AtomicU8,
+    /// One flag per slot of the key class, set while its key is kept through the stop.
+    kept: Vec<AtomicBool>,
     /// Guarded calls and slot wipes in progress on the pool, which a wipe waits for.
     in_flight: AtomicUsize,
 }
@@ -422,9 +447,9 @@ struct Pool {
 // SAFETY: `base` and `len` never change after `map`, and the mapping is never unmapped. A slot's
 // bytes are reached only through the one `Slot` that owns its index, handed out under its class's
 // lock, and only inside a guarded call or the slot's drop, each counted in `in_flight`.
-// `wipe_all` marks the pool wiped, which stops new calls, then writes only once `in_flight` shows
-// none in progress, or once `WIPE_WAIT` has passed: past that bound it races with a call still
-// running, which the process accepts as it ends, and that call's result is discarded.
+// `wipe` marks the pool wiped, which stops new calls on the slots it overwrites, then writes only once
+// `in_flight` shows none in progress, or once its wait has passed: past that bound it races with a call
+// still running, which the process accepts as it ends, and that call's result is discarded.
 unsafe impl Send for Pool {}
 #[allow(unsafe_code)] // the pool shares its raw mapping between threads.
 // SAFETY: as for `Send`; shared access goes through the class locks, the atomics or a `Slot`.
@@ -570,7 +595,8 @@ impl Pool {
             base: mapping.base,
             len: mapping.len,
             classes,
-            wiped: AtomicBool::new(false),
+            wiped: AtomicU8::new(0),
+            kept: (0..CLASSES[0].1).map(|_| AtomicBool::new(false)).collect(),
             in_flight: AtomicUsize::new(0),
         })
     }
@@ -579,17 +605,13 @@ impl Pool {
         std::ptr::from_ref(self).addr()
     }
 
-    /// Counts a guarded call or a slot wipe in: refused once the pool is wiped when `refusable`.
-    /// The count is raised before the flag is read, and a wipe sets the flag before it reads the
-    /// count, so a call either sees the flag or is waited for.
-    fn enter(&self, refusable: bool) -> Result<InFlight<'_>, KeyMemoryError> {
+    /// Counts a guarded call or a slot wipe in. The count is raised before the caller reads the stage,
+    /// and a wipe sets the stage before it reads the count, so a call either sees it or is waited for.
+    fn enter(&self) -> InFlight<'_> {
         self.in_flight.fetch_add(1, Ordering::SeqCst);
         let in_flight = InFlight { pool: self };
         let _ = ENTERED.try_with(|entered| entered.borrow_mut().push(self.address()));
-        if refusable && self.wiped.load(Ordering::SeqCst) {
-            return Err(KeyMemoryError::Wiped);
-        }
-        Ok(in_flight)
+        in_flight
     }
 
     /// A free slot of class `class`, all zeroes.
@@ -598,7 +620,7 @@ impl Pool {
             .in_use
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if self.wiped.load(Ordering::SeqCst) {
+        if self.is_wiped(false) {
             return Err(KeyMemoryError::Wiped);
         }
         let index = in_use
@@ -606,7 +628,11 @@ impl Pool {
             .position(|used| !used)
             .ok_or(KeyMemoryError::Exhausted)?;
         in_use[index] = true;
-        Ok(Slot { pool: self, index })
+        Ok(Slot {
+            pool: self,
+            index,
+            is_kept: false,
+        })
     }
 
     fn release(&self, class: usize, index: usize) {
@@ -617,11 +643,12 @@ impl Pool {
         in_use[index] = false;
     }
 
-    /// Marks the pool wiped, waits up to `wait` for the guarded calls and slot wipes in progress
-    /// on other threads to end, then overwrites the whole pool with zeroes. It takes no lock, so a
-    /// panic hook that runs while a thread holds a class lock still wipes.
-    fn wipe_all(&self, wait: Duration) {
-        self.wiped.store(true, Ordering::SeqCst);
+    /// Marks the pool wiped up to `stage`, waits up to `wait` for the guarded calls and slot wipes in
+    /// progress on other threads to end, then overwrites with zeroes the whole pool, or all of it but
+    /// the slots kept. It takes no lock, so a panic hook that runs while a thread holds a class lock
+    /// still wipes.
+    fn wipe(&self, stage: Stage, wait: Duration) {
+        self.wiped.fetch_max(stage as u8, Ordering::SeqCst);
         let address = self.address();
         let own = ENTERED
             .try_with(|entered| {
@@ -637,6 +664,14 @@ impl Pool {
             std::thread::sleep(Duration::from_millis(1));
         }
         for offset in 0..self.len {
+            let is_kept = stage == Stage::AllButKept
+                && self
+                    .kept
+                    .get(offset / KEY_LEN)
+                    .is_some_and(|kept| kept.load(Ordering::SeqCst));
+            if is_kept {
+                continue;
+            }
             #[allow(unsafe_code)] // volatile writes to the raw mapping.
             // SAFETY: `offset` is below `len`, inside the locked mapping, which stays mapped for
             // the life of the process; the calls that may still read it are those past the wait,
@@ -647,8 +682,14 @@ impl Pool {
         }
     }
 
-    fn is_wiped(&self) -> bool {
-        self.wiped.load(Ordering::SeqCst)
+    /// True once a slot, one kept through the stop when `is_kept`, is wiped or about to be.
+    fn is_wiped(&self, is_kept: bool) -> bool {
+        let first = if is_kept {
+            Stage::Everything
+        } else {
+            Stage::AllButKept
+        };
+        self.wiped.load(Ordering::SeqCst) >= first as u8
     }
 }
 
@@ -659,6 +700,8 @@ impl Pool {
 pub(crate) struct Slot<const N: usize> {
     pool: &'static Pool,
     index: usize,
+    /// The wipe of SIGTERM leaves it ([`KeySlot::keep_through_stop`]).
+    is_kept: bool,
 }
 
 /// The buffer of a key.
@@ -694,7 +737,7 @@ impl<const N: usize> Slot<N> {
         &self,
         operation: impl FnOnce(&[u8; N]) -> R,
     ) -> Result<R, KeyMemoryError> {
-        guarded(self.pool, || operation(self.bytes()))
+        guarded(self.pool, self.is_kept, || operation(self.bytes()))
     }
 
     /// Lends the bytes to `operation`, to be written, as [`with_key`](Self::with_key) does.
@@ -703,7 +746,7 @@ impl<const N: usize> Slot<N> {
         operation: impl FnOnce(&mut [u8; N]) -> R,
     ) -> Result<R, KeyMemoryError> {
         let pool = self.pool;
-        guarded(pool, || operation(self.bytes_mut()))
+        guarded(pool, self.is_kept, || operation(self.bytes_mut()))
     }
 
     // The three accessors below are one unsafe expression each, in tail position, where Rust
@@ -735,12 +778,26 @@ impl<const N: usize> Slot<N> {
     }
 }
 
+impl KeySlot {
+    /// Has the wipe of SIGTERM leave this slot, until it is dropped. Refused once that wipe began.
+    pub(crate) fn keep_through_stop(&mut self) -> Result<(), KeyMemoryError> {
+        let kept = &self.pool.kept[self.index];
+        // Counted as a call, so that the wipe reads the flag after it or refuses it.
+        guarded(self.pool, false, || kept.store(true, Ordering::SeqCst))?;
+        self.is_kept = true;
+        Ok(())
+    }
+}
+
 impl<const N: usize> Drop for Slot<N> {
     fn drop(&mut self) {
         // Counted, never refused: a slot whose call returned past a wipe's bound may hold key
         // bytes written after the overwrite, and its drop wipes them.
-        let in_flight = self.pool.enter(false);
+        let in_flight = self.pool.enter();
         self.bytes_mut().zeroize();
+        if Self::CLASS == KeySlot::CLASS {
+            self.pool.kept[self.index].store(false, Ordering::SeqCst);
+        }
         #[cfg(test)]
         wiped::record(self.bytes());
         drop(in_flight);
@@ -888,7 +945,8 @@ impl Drop for Scrub {
 }
 
 /// Runs `operation`, a key operation on a slot of `pool`, under the guard of D131:
-/// - refused with [`KeyMemoryError::Wiped`] if the pool is wiped when it starts, and the
+/// - refused with [`KeyMemoryError::Wiped`] if the slot, one kept through the stop when `is_kept`, is
+///   wiped or about to be when it starts, and the
 ///   operation's result discarded for the same error if the pool was wiped while it ran, so no
 ///   result computed from keys being wiped is returned;
 /// - counted in the pool's in-flight calls meanwhile, which a wipe waits for;
@@ -899,13 +957,20 @@ impl Drop for Scrub {
 /// Never inlined, and the operation runs in a frame of its own below it, so what the operation
 /// keeps in its locals lies inside the scrubbed range.
 #[inline(never)]
-fn guarded<R>(pool: &Pool, operation: impl FnOnce() -> R) -> Result<R, KeyMemoryError> {
+fn guarded<R>(
+    pool: &Pool,
+    is_kept: bool,
+    operation: impl FnOnce() -> R,
+) -> Result<R, KeyMemoryError> {
     let _scrub = Scrub::enter();
-    let in_flight = pool.enter(true)?;
+    let in_flight = pool.enter();
+    if pool.is_wiped(is_kept) {
+        return Err(KeyMemoryError::Wiped);
+    }
     #[cfg(test)]
     test_hooks::before_operation(pool);
     let result = run_below(operation);
-    let wiped_meanwhile = pool.is_wiped();
+    let wiped_meanwhile = pool.is_wiped(is_kept);
     drop(in_flight);
     if wiped_meanwhile {
         drop(result);

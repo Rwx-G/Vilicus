@@ -2,6 +2,7 @@
 //! stop.
 
 use std::fs;
+use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
 use tokio::runtime::Runtime;
@@ -18,12 +19,12 @@ use crate::record::tests_call::{ella, noe};
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const HOUR_MILLIS: i64 = 60 * 60 * 1000;
 
-fn utc() -> TimeZoneName {
+pub(crate) fn utc() -> TimeZoneName {
     TimeZoneName::parse("UTC").expect("a name")
 }
 
 /// A data directory with an instance key, and no `core.db`.
-fn new_paths(label: &str) -> CorePaths {
+pub(crate) fn new_paths(label: &str) -> CorePaths {
     key_memory();
     let data = scratch_dir(label);
     let instance_key = data.join("instance-key");
@@ -31,15 +32,24 @@ fn new_paths(label: &str) -> CorePaths {
     CorePaths { instance_key, data }
 }
 
+/// What seals the rows of a test's `core.db`: the product's, of a fixed instance key.
+pub(crate) fn seal() -> Box<dyn RowSeal> {
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    let made = MADE.fetch_add(1, Ordering::Relaxed);
+    keys_at(&new_paths(&format!("core-seal-{made}")))
+        .expect("the keys")
+        .1
+}
+
 /// A Core with its `core.db`, on clocks the test sets.
-struct Core {
+pub(crate) struct Core {
     runtime: Runtime,
     paths: CorePaths,
     clocks: Arc<SetClocks>,
     alerts: Arc<Alerts>,
     /// Closed once the writer has ended.
     writer: Receiver<()>,
-    db: CoreDb,
+    pub(crate) db: CoreDb,
 }
 
 fn runtime() -> Runtime {
@@ -50,7 +60,7 @@ fn runtime() -> Runtime {
 }
 
 impl Core {
-    fn new(label: &str, beside: BesideNewCoreDb) -> Self {
+    pub(crate) fn new(label: &str, beside: BesideNewCoreDb) -> Self {
         let paths = new_paths(label);
         let clocks = SetClocks::at(noon());
         create(&paths, &utc(), beside, &clocks).expect("created");
@@ -71,7 +81,7 @@ impl Core {
         }
     }
 
-    fn wait<T>(&self, future: impl Future<Output = T>) -> T {
+    pub(crate) fn wait<T>(&self, future: impl Future<Output = T>) -> T {
         self.runtime.block_on(future)
     }
 
@@ -201,13 +211,46 @@ fn a_deadline_is_cancelled_before_its_end_and_settled_after() {
     ));
     core.wait(core.db.settle_deadline(veto)).expect("settled");
     assert!(core.deadlines().is_empty());
+
+    let next = core.veto();
+    let of = |id| core.wait(core.db.deadline(id)).expect("read");
+    assert_eq!(of(veto), None, "a later one is not taken for it");
+    assert_eq!(of(next).map(|deadline| deadline.id), Some(next));
+}
+
+/// Review L7: the two deadlines of a recovery are stored together or not at all, and go together.
+#[test]
+fn a_recovery_has_both_its_deadlines_or_none() {
+    let core = Core::new("core-recovery", BesideNewCoreDb::NewWrappers);
+    let start = |member| core.wait(core.db.start_recovery(member));
+    let first = start(ella()).expect("started");
+    assert_eq!(core.deadlines().len(), 2);
+    assert!(matches!(start(ella()), Err(CoreDbError::DeadlineExists)));
+
+    // Only the cap of another recovery is left: the wait stored before it is not kept.
+    let other = start(noe()).expect("started");
+    core.wait(core.db.cancel_deadline(other.wait))
+        .expect("cancelled");
+    assert!(matches!(start(noe()), Err(CoreDbError::DeadlineExists)));
+    assert_eq!(core.deadlines().len(), 3);
+    assert!(matches!(
+        core.wait(core.db.close_recovery(other)),
+        Err(CoreDbError::UnknownDeadline)
+    ));
+    assert_eq!(core.deadlines().len(), 3);
+
+    core.pass(vilicus_types::RECOVERY_WAIT);
+    core.wait(core.db.close_recovery(first))
+        .expect("one is over, one is not");
+    assert_eq!(core.deadlines().len(), 1);
+    start(ella()).expect("again");
 }
 
 /// AC4: the suspension is known at once to whoever asks, and ends with its acknowledgement alone.
 #[test]
 fn a_suspension_lasts_until_it_is_acknowledged() {
     let core = Core::new("core-suspended", BesideNewCoreDb::NewWrappers);
-    assert!(!core.db.is_suspended());
+    assert!(core.db.clock_trust().is_trusted());
     let veto = core.veto();
     core.clocks.move_wall(48 * HOUR_MILLIS);
     core.pass(ADULT_VETO_DELAY);
@@ -216,27 +259,183 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
         .expect("read")
         .expect("it lasts");
     assert_eq!(suspension.cause, SuspensionCause::ClockJump);
-    assert!(core.db.is_suspended());
+    assert!(core.db.clock_trust() == ClockTrust::Suspended);
 
     let core = core.restart();
-    assert!(core.db.is_suspended(), "from the opening");
+    assert!(
+        core.db.clock_trust() == ClockTrust::Suspended,
+        "from the opening"
+    );
     assert!(!core.deadlines()[0].is_over);
+    let by = Acknowledger::Adult(noe());
     let another = SuspensionId::from_i64(suspension.id.as_i64() + 1);
     assert!(matches!(
-        core.wait(core.db.acknowledge_suspension(another, noe())),
+        core.wait(core.db.acknowledge_suspension(another, by)),
         Err(CoreDbError::NotSuspended)
     ));
-    assert!(core.db.is_suspended());
-    core.wait(core.db.acknowledge_suspension(suspension.id, noe()))
+    assert!(core.db.clock_trust() == ClockTrust::Suspended);
+    core.wait(core.db.acknowledge_suspension(suspension.id, by))
         .expect("acknowledged");
-    assert!(!core.db.is_suspended());
+    assert!(core.db.clock_trust().is_trusted());
     let kept = core.wait(core.db.suspensions()).expect("read");
-    assert_eq!(kept[0].acknowledged.map(|(_, by)| by), Some(noe()));
+    assert_eq!(kept[0].acknowledged.map(|(_, by)| by), Some(by));
     core.pass(Duration::ZERO);
     assert_eq!(
         (core.deadlines()[0].id, core.deadlines()[0].is_over),
         (veto, true)
     );
+}
+
+/// A seal that finds no MAC right, or fails to give one as a full disk would, once told so.
+#[derive(Clone)]
+struct Doubting {
+    seal: Arc<Mutex<Box<dyn RowSeal>>>,
+    is_mixed: Arc<AtomicBool>,
+    is_full: Arc<AtomicBool>,
+}
+
+impl RowSeal for Doubting {
+    fn seal(&self, rows: &[&[u8]]) -> vilicus_storage::Result<Vec<u8>> {
+        if self.is_full.load(Ordering::SeqCst) {
+            return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+        }
+        self.seal.lock().expect("held").seal(rows)
+    }
+
+    fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> vilicus_storage::Result<bool> {
+        Ok(!self.is_mixed.load(Ordering::SeqCst)
+            && self.seal.lock().expect("held").verify(stored, rows)?)
+    }
+}
+
+impl Doubting {
+    /// The writer of a new file under such a seal, the seal, and the flag of the suspension.
+    fn keeper(label: &str, clocks: &Arc<SetClocks>) -> (Keeper, Self, Arc<AtomicBool>) {
+        let paths = new_paths(label);
+        create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &**clocks).expect("created");
+        let (key, seal) = keys_at(&paths).expect("the keys");
+        let doubting = Self {
+            seal: Arc::new(Mutex::new(seal)),
+            is_mixed: Arc::default(),
+            is_full: Arc::default(),
+        };
+        let store = vilicus_storage::open_core(&paths.data, &key, Box::new(doubting.clone()))
+            .expect("opened");
+        let suspended = Arc::new(AtomicBool::new(true));
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(clocks);
+        let keeper =
+            Keeper::resume(store, on, Arc::default(), Arc::clone(&suspended)).expect("resumed");
+        assert!(!suspended.load(Ordering::SeqCst));
+        (keeper, doubting, suspended)
+    }
+}
+
+/// Review I1: a delay whose clocks come to disagree counts as suspended although it cannot be written.
+/// The wall clock moved by less than a jump: most of the difference is from the time the Core was stopped.
+#[test]
+fn a_disagreement_that_cannot_be_written_suspends() {
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let (mut keeper, seal, suspended) = Doubting::keeper("core-disagree-full", &clocks);
+    let change = StartDeadline::AdultVeto { change: ella() };
+    keeper.start_deadline(change).expect("started");
+    clocks.restart_after(vilicus_types::DELAY_DISAGREEMENT_THRESHOLD - Duration::from_secs(1));
+    let row = keeper
+        .store
+        .transaction(|tables| tables.clock())
+        .expect("read");
+    keeper.time = Timekeeper::resume(row, clocks.read());
+    keeper.turn(false);
+    assert!(!suspended.load(Ordering::SeqCst), "within the threshold");
+    clocks.move_wall(2_000);
+    seal.is_full.store(true, Ordering::SeqCst);
+    keeper.turn(false);
+    assert!(keeper.is_failing);
+    assert!(suspended.load(Ordering::SeqCst));
+}
+
+/// Review I3: a second doubt that appears before an acknowledgement is told, not erased by it.
+#[test]
+fn a_doubt_just_before_an_acknowledgement_is_told() {
+    let core = Core::new("core-second-doubt", BesideNewCoreDb::NewWrappers);
+    core.veto();
+    core.clocks.move_wall(HOUR_MILLIS);
+    core.db.tick();
+    let open = core.wait(core.db.suspension()).expect("read");
+    core.clocks.move_wall(HOUR_MILLIS);
+    let by = Acknowledger::InstanceAdmin;
+    core.wait(
+        core.db
+            .acknowledge_suspension(open.expect("it lasts").id, by),
+    )
+    .expect("acknowledged");
+    let told = Alert::from(AdultsAlert::SecurityDelaysSuspended {
+        cause: SuspensionCause::ClockJump,
+    });
+    let queued = core.queued();
+    let times = queued.iter().find(|one| one.alert == told);
+    assert_eq!(times.expect("told").times, 2);
+}
+
+/// Review M1: a deadline is ended by its id, and those beside it stay.
+#[test]
+fn a_deadline_is_ended_by_its_id_among_others() {
+    let core = Core::new("core-by-id", BesideNewCoreDb::NewWrappers);
+    let first = core.veto();
+    let window = |member| StartDeadline::UnlockWindow {
+        member,
+        length: UnlockWindowLength::new(HOUR).expect("in bounds"),
+    };
+    let ellas = core
+        .wait(core.db.start_deadline(window(ella())))
+        .expect("started");
+    let noes = core
+        .wait(core.db.start_deadline(window(noe())))
+        .expect("started");
+    let cancelled = core.wait(core.db.cancel_deadline(noes)).expect("pending");
+    assert_eq!((cancelled.id, cancelled.subject), (noes, noe()));
+    let left: Vec<_> = core.deadlines().iter().map(|one| one.id).collect();
+    assert_eq!(left, [first, ellas]);
+}
+
+/// Review L3: a file found mixed while it is open says nothing of the clocks any more.
+#[test]
+fn a_file_found_mixed_while_open_is_not_trusted() {
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let (mut keeper, seal, suspended) = Doubting::keeper("core-mixed", &clocks);
+    seal.is_mixed.store(true, Ordering::SeqCst);
+    keeper.turn(false);
+    assert!(suspended.load(Ordering::SeqCst));
+}
+
+/// Review L5: a doubt older than a delay does not hold it, since starting one looks at the clocks first.
+#[test]
+fn a_delay_is_not_held_by_a_doubt_from_before_it() {
+    let core = Core::new("core-doubt-before", BesideNewCoreDb::NewWrappers);
+    core.clocks.move_wall(48 * HOUR_MILLIS);
+    core.veto();
+    core.pass(ADULT_VETO_DELAY - Duration::from_millis(1));
+    assert!(!core.deadlines()[0].is_over);
+    assert!(core.db.clock_trust().is_trusted());
+    core.pass(Duration::from_millis(1));
+    assert!(core.deadlines()[0].is_over);
+}
+
+/// Review M2: an expiry is over for whoever asks before any turn wrote it, and is settled as such.
+#[test]
+fn an_expiry_is_over_before_it_is_written() {
+    let core = Core::new("core-expiry", BesideNewCoreDb::NewWrappers);
+    let window = StartDeadline::UnlockWindow {
+        member: ella(),
+        length: UnlockWindowLength::new(HOUR).expect("in bounds"),
+    };
+    let window = core.wait(core.db.start_deadline(window)).expect("started");
+    core.clocks.pass(HOUR);
+    assert!(core.deadlines()[0].is_over);
+    assert!(matches!(
+        core.wait(core.db.cancel_deadline(window)),
+        Err(CoreDbError::DeadlineOver)
+    ));
+    core.wait(core.db.settle_deadline(window)).expect("settled");
 }
 
 /// A doubt that cannot be written suspends all the same; nothing ends meanwhile, and the next turn
@@ -245,8 +444,7 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
 fn a_doubt_that_cannot_be_written_suspends() {
     let core = Core::new("core-unwritable", BesideNewCoreDb::NewWrappers);
     core.veto();
-    let key = CoreKey::at(&core.paths).expect("the key");
-    let mut other = vilicus_storage::open_core(&core.paths.data, &key).expect("opened");
+    let mut other = store_of(&core.paths);
     other
         .transaction(|_| {
             core.clocks.move_wall(48 * HOUR_MILLIS);
@@ -254,7 +452,7 @@ fn a_doubt_that_cannot_be_written_suspends() {
             // It waits for the lock this transaction holds, and gives up.
             let refused = core.wait(core.db.run(|keeper| Ok(keeper.try_turn(false))));
             assert!(refused.expect("ran").is_err());
-            assert!(core.db.is_suspended());
+            assert!(core.db.clock_trust() == ClockTrust::Suspended);
             assert_eq!(core.alerts.raised(), [faulted().into()]);
             Ok::<_, Error>(())
         })
@@ -265,6 +463,23 @@ fn a_doubt_that_cannot_be_written_suspends() {
     assert_eq!(core.queued().len(), 2);
     assert!(core.alerts.raised().is_empty());
     assert!(!core.deadlines()[0].is_over);
+}
+
+/// Second review: a doubt a reading or a cancellation of a deadline is the first to see counts from that
+/// moment, not from the next turn.
+#[test]
+fn a_doubt_seen_by_any_operation_counts_at_once() {
+    for reads in [true, false] {
+        let core = Core::new("core-doubt-seen", BesideNewCoreDb::NewWrappers);
+        let veto = core.veto();
+        core.clocks.move_wall(48 * HOUR_MILLIS);
+        if reads {
+            core.wait(core.db.deadlines()).expect("read");
+        } else {
+            core.wait(core.db.cancel_deadline(veto)).expect("cancelled");
+        }
+        assert_eq!(core.db.clock_trust(), ClockTrust::Suspended, "{reads}");
+    }
 }
 
 /// The alerts raised before `core.db` was open, while it is, and as the Core stops are all in the
@@ -303,6 +518,44 @@ fn every_alert_raised_is_in_the_queue_after_a_stop() {
     ));
 }
 
+/// Review L6: more alerts than one turn takes are all stored by the stop.
+#[test]
+fn every_alert_that_waits_is_stored_by_the_stop() {
+    let paths = new_paths("core-many-alerts");
+    let clocks = Arc::new(SetClocks::at(noon()));
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+    let alerts = Arc::new(Alerts::default());
+    for number in 0..250_u8 {
+        let member = Id::new_v7(noon(), [number; 10]).expect("an id");
+        let check = crate::alert::MemberKeyCheck::Commitment;
+        alerts.raise(AdultsAlert::MemberKeyRefused { member, check });
+    }
+    let core = Core::on(paths, clocks, alerts).restart();
+    assert_eq!(core.queued().len(), 250);
+}
+
+/// Review I5: an alert this version does not know, as a later one may have left, keeps the file open and
+/// the others in the queue.
+#[test]
+fn an_alert_of_no_known_kind_refuses_nothing() {
+    let core = Core::new("core-unknown-alert", BesideNewCoreDb::NewWrappers);
+    core.alerts.raise(faulted());
+    core.wait(core.db.read(|tables| {
+        let later = vilicus_storage::NewAlert {
+            audience: vilicus_types::AlertAudience::EveryAdult,
+            kind: "of_a_later_version",
+            parameters: "",
+            cause: "",
+            is_security: true,
+        };
+        tables.insert_alert(&later, 1, noon())
+    }))
+    .expect("written");
+    let core = core.restart();
+    assert_eq!(core.queued().len(), 1);
+    assert!(core.db.clock_trust().is_trusted());
+}
+
 /// A stop in order saves the uptime to the moment, then nothing more runs.
 #[test]
 fn a_stop_saves_the_uptime() {
@@ -313,8 +566,7 @@ fn a_stop_saves_the_uptime() {
         core.wait(core.db.deadlines()),
         Err(CoreDbError::Closed)
     ));
-    let key = CoreKey::at(&core.paths).expect("the key");
-    let mut store = vilicus_storage::open_core(&core.paths.data, &key).expect("opened");
+    let mut store = store_of(&core.paths);
     let clock = store.transaction(|tables| tables.clock()).expect("read");
     let expected = ClockRow {
         uptime: 7_000,
@@ -335,8 +587,8 @@ fn a_job_that_panics_stops_no_other() {
 #[test]
 fn a_busy_writer_refuses_an_operation_and_keeps_every_alert() {
     let mut core = Core::new("core-busy", BesideNewCoreDb::NewWrappers);
-    assert_eq!(core.db.room_within, HANDLER_TIME_BUDGET);
-    core.db.room_within = Duration::ZERO;
+    assert_eq!(core.db.begun_within, HANDLER_TIME_BUDGET);
+    core.db.begun_within = Duration::ZERO;
     let (release, released) = channel::<()>();
     let (started, has_started) = channel::<()>();
     let queue = core.db.queue().expect("open");
@@ -361,6 +613,42 @@ fn a_busy_writer_refuses_an_operation_and_keeps_every_alert() {
     assert!(core.alerts.raised().is_empty(), "stored");
 }
 
+/// Review L6: with room in the queue but a writer that does not get to it, an operation is refused as
+/// well, and does not run afterwards; one that was begun is waited for.
+#[test]
+fn an_operation_that_was_not_begun_in_time_never_runs() {
+    let mut core = Core::new("core-not-begun", BesideNewCoreDb::NewWrappers);
+    core.db.begun_within = Duration::ZERO;
+    let (release, released) = channel::<()>();
+    let (started, has_started) = channel::<()>();
+    let queue = core.db.queue().expect("open");
+    let blocking: Job = Box::new(move |_| {
+        started.send(()).expect("the test waits");
+        let _ = released.recv();
+    });
+    assert!(queue.try_send(blocking).is_ok());
+    has_started.recv().expect("it runs");
+    let veto = StartDeadline::AdultVeto { change: ella() };
+    let refused = core.wait(core.db.start_deadline(veto));
+    assert!(matches!(refused, Err(CoreDbError::Busy)));
+    drop((release, queue));
+
+    let begun = AtomicBool::new(true);
+    let (reply, result) = oneshot::channel();
+    let ended = core.wait(async {
+        // Runs once this task waits, on the one thread of this runtime.
+        tokio::spawn(async move { reply.send(Ok(7)) });
+        ended(result, Instant::now(), &begun).await
+    });
+    assert!(matches!(ended, Ok(7)));
+    core.stop();
+    let mut store = store_of(&core.paths);
+    let kept = store
+        .transaction(|tables| tables.deadlines())
+        .expect("read");
+    assert!(kept.is_empty(), "the refused start did not run");
+}
+
 /// AC1: the time zone and the runtime policy, which has a value before anybody set one.
 #[test]
 fn the_time_zone_and_the_policy_are_kept() {
@@ -382,17 +670,100 @@ fn the_time_zone_and_the_policy_are_kept() {
     assert_eq!(core.wait(core.db.policy()).expect("read"), policy);
 }
 
+/// What a crash at this moment leaves on the disk, opened by the next process on the clocks of `core`.
+fn after_a_crash_of(core: &Core, step: usize) -> Core {
+    let mut paths = new_paths(&format!("core-crash-{step}"));
+    paths.instance_key.clone_from(&core.paths.instance_key);
+    for name in ["core.db", "core.db-wal"] {
+        fs::copy(core.paths.data.join(name), paths.data.join(name)).expect("copied");
+    }
+    let clocks = Arc::new(SetClocks::at(core.clocks.read().wall));
+    Core::on(paths, clocks, Arc::new(Alerts::default()))
+}
+
+/// A crash between each two writes of the Core leaves a file of one moment, with the deadlines, the
+/// suspension, the alerts and the counter of the last one, and brings no delay closer to its end.
+#[test]
+fn a_crash_between_any_two_writes_leaves_the_last_one() {
+    let core = Core::new("core-crash", BesideNewCoreDb::NewWrappers);
+    let half = ADULT_VETO_DELAY / 2;
+    let intended = Mutex::new(None);
+    let steps: [&dyn Fn(); 11] = [
+        &|| {
+            core.veto();
+        },
+        &|| core.pass(half),
+        &|| {
+            core.wait(core.db.start_recovery(noe())).expect("started");
+        },
+        &|| core.alerts.raise(faulted()),
+        &|| {
+            let next = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+            *intended.lock().expect("held") = Some(next);
+        },
+        &|| {
+            let mut next = intended.lock().expect("held").take().expect("intended");
+            core.wait(core.db.confirm_wrapper_write(&mut next))
+                .expect("confirmed");
+        },
+        &|| {
+            core.clocks.move_wall(48 * HOUR_MILLIS);
+            core.db.tick();
+        },
+        &|| {
+            let window = StartDeadline::UnlockWindow {
+                member: ella(),
+                length: UnlockWindowLength::new(HOUR).expect("in bounds"),
+            };
+            core.wait(core.db.start_deadline(window)).expect("started");
+        },
+        &|| {
+            let open = core.wait(core.db.suspension()).expect("read");
+            let by = Acknowledger::InstanceAdmin;
+            core.wait(
+                core.db
+                    .acknowledge_suspension(open.expect("it lasts").id, by),
+            )
+            .expect("acknowledged");
+        },
+        &|| core.pass(half - Duration::from_millis(1)),
+        &|| {
+            let veto = core.deadlines()[0].id;
+            core.wait(core.db.cancel_deadline(veto)).expect("cancelled");
+        },
+    ];
+    for (step, write) in steps.iter().enumerate() {
+        write();
+        let counter = |core: &Core| core.wait(core.db.read(|tables| tables.wrapper_counter()));
+        let (deadlines, alerts) = (core.deadlines(), core.queued());
+        let next = after_a_crash_of(&core, step);
+        assert_eq!(next.deadlines(), deadlines, "{step}");
+        assert_eq!(next.queued(), alerts, "{step}");
+        assert_eq!(next.db.clock_trust(), core.db.clock_trust(), "{step}");
+        assert_eq!(
+            counter(&next).expect("read"),
+            counter(&core).expect("read"),
+            "{step}"
+        );
+        let is_over = |deadline: &Deadline| deadline.kind.is_security_delay() && deadline.is_over;
+        assert!(!deadlines.iter().any(is_over), "{step}");
+    }
+}
+
 /// D155: the copy of the counter follows each write of `wrappers.db`, and every way the two can
 /// differ at an opening has its alert, or its refusal.
 #[test]
 fn the_wrapper_counter_is_intended_then_confirmed() {
     let core = Core::new("core-counter", BesideNewCoreDb::NewWrappers);
-    let copy = || core.wait(core.db.wrapper_counter()).expect("read");
+    let copy = || {
+        let row = core.wait(core.db.read(|tables| tables.wrapper_counter()));
+        row.expect("read").confirmed
+    };
     let adults = || -> Vec<Alert> { core.queued().into_iter().map(|one| one.alert).collect() };
     assert_eq!(copy(), Some(0));
-    let intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let mut intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
     assert_eq!(copy(), Some(0), "not before it is confirmed");
-    core.wait(core.db.confirm_wrapper_write(intended))
+    core.wait(core.db.confirm_wrapper_write(&mut intended))
         .expect("confirmed");
     assert_eq!(copy(), Some(1));
     for counter in [0, 2] {
@@ -402,7 +773,7 @@ fn the_wrapper_counter_is_intended_then_confirmed() {
         ));
     }
 
-    let settle = |counter| core.wait(core.db.settle_counter(counter));
+    let settle = |counter| settle(&core, counter);
     settle(1).expect("they agree");
     // Written, and the Core ended before it confirmed.
     drop(core.wait(core.db.intend_wrapper_write(1)).expect("next"));
@@ -424,23 +795,145 @@ fn the_wrapper_counter_is_intended_then_confirmed() {
     assert_eq!((copy(), adults()), (Some(9), expected));
 }
 
+/// A cross-check of a `wrappers.db` verified at `counter`, with nothing in between.
+fn settle(core: &Core, counter: u64) -> Result<(), CoreDbError> {
+    core.wait(async {
+        let copy = core.db.wrapper_counter().await?;
+        core.db.settle_counter(copy, counter).await
+    })
+}
+
+/// Second review, N3: what was verified before another write is compared with nothing: it is no older
+/// file put back, and that write is not missing, however it ended.
 #[test]
-fn a_new_core_db_beside_old_wrappers_says_they_were_not_checked() {
-    let core = Core::new("core-replaced", BesideNewCoreDb::ExistingWrappers);
-    assert_eq!(core.wait(core.db.wrapper_counter()).expect("read"), None);
+fn a_set_verified_before_another_write_is_verified_again() {
+    let core = Core::new("core-counter-stale", BesideNewCoreDb::NewWrappers);
+    let copy = || core.wait(core.db.wrapper_counter()).expect("read");
+    let settled = |copy, counter| core.wait(core.db.settle_counter(copy, counter));
+    let read = copy();
+    assert_eq!(read.counter(), Some(0));
+    let mut write = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    core.wait(core.db.confirm_wrapper_write(&mut write))
+        .expect("confirmed");
+    assert!(matches!(settled(read, 0), Err(CoreDbError::VerifyAgain)));
+    assert_eq!(copy().counter(), Some(1));
+    settled(copy(), 1).expect("they agree");
+
+    let read = copy();
+    drop(core.wait(core.db.intend_wrapper_write(1)).expect("next"));
+    assert!(matches!(settled(read, 1), Err(CoreDbError::VerifyAgain)));
+    settled(copy(), 2).expect("it was written");
+    assert_eq!(copy().counter(), Some(2));
+    assert!(core.queued().is_empty(), "no false alert");
+}
+
+/// Second review: a write whose end could not be recorded is still intended, and its end is recorded by
+/// the next try.
+#[test]
+fn a_refused_end_of_a_write_is_tried_again() {
+    let core = Core::new("core-counter-again", BesideNewCoreDb::NewWrappers);
+    let mut write = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let mut other = store_of(&core.paths);
+    other
+        .transaction(|_| {
+            // It waits for the lock this transaction holds, and gives up.
+            let refused = core.wait(core.db.withdraw_wrapper_write(&mut write));
+            assert!(matches!(refused, Err(CoreDbError::Storage(_))));
+            Ok::<_, Error>(())
+        })
+        .expect("released");
+    drop(other);
+    core.wait(core.db.withdraw_wrapper_write(&mut write))
+        .expect("withdrawn");
+    // `write` is still held, and keeps nobody waiting once it has ended.
+    settle(&core, 0).expect("they agree");
+    assert!(core.queued().is_empty(), "no write is missing");
+}
+
+/// Review L4: while a write is under way nothing else touches the counter, a refused write leaves no
+/// trace, and an intent whose end nobody knows is settled before the next.
+#[test]
+fn the_steps_of_the_counter_never_overlap() {
+    let mut core = Core::new("core-counter-steps", BesideNewCoreDb::NewWrappers);
+    core.db.begun_within = Duration::from_secs(30);
+    let row = || {
+        core.wait(core.db.read(|tables| tables.wrapper_counter()))
+            .expect("read")
+    };
+    let of = |confirmed, intended| WrapperCounterRow {
+        confirmed: Some(confirmed),
+        intended,
+    };
+
+    // A reading and a second write that ask while a write is under way get their turn after it.
+    let mut first = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let copy = core.wait(async {
+        let copy = core.db.wrapper_counter();
+        tokio::pin!(copy);
+        let early = std::future::poll_fn(|context| {
+            std::task::Poll::Ready(copy.as_mut().poll(context).is_ready())
+        });
+        assert!(!early.await, "it waits");
+        core.db
+            .confirm_wrapper_write(&mut first)
+            .await
+            .expect("confirmed");
+        copy.await.expect("read")
+    });
+    core.wait(core.db.settle_counter(copy, 1))
+        .expect("they agree");
+    assert_eq!(row(), of(1, None));
+    assert!(core.queued().is_empty(), "no false alert");
     assert!(matches!(
         core.wait(core.db.intend_wrapper_write(0)),
         Err(CoreDbError::WrapperCounter)
     ));
-    core.wait(core.db.settle_counter(12)).expect("settled");
+
+    let mut refused = core.wait(core.db.intend_wrapper_write(1)).expect("next");
+    core.wait(core.db.withdraw_wrapper_write(&mut refused))
+        .expect("withdrawn");
+    settle(&core, 1).expect("they agree");
+    assert_eq!(row(), of(1, None));
+    assert!(core.queued().is_empty(), "no write is missing");
+
+    drop(core.wait(core.db.intend_wrapper_write(1)).expect("next"));
+    assert_eq!(row(), of(1, Some(2)));
+    assert!(matches!(
+        core.wait(core.db.intend_wrapper_write(1)),
+        Err(CoreDbError::WrapperCounter)
+    ));
+    settle(&core, 2).expect("it was written");
+    assert_eq!(row(), of(2, None));
+
+    // A write whose intent is gone from the file confirms nothing.
+    let mut stale = core.wait(core.db.intend_wrapper_write(2)).expect("next");
+    core.wait(
+        core.db
+            .read(move |tables| tables.set_wrapper_counter(of(7, None))),
+    )
+    .expect("written");
+    assert!(matches!(
+        core.wait(core.db.confirm_wrapper_write(&mut stale)),
+        Err(CoreDbError::WrapperCounter)
+    ));
+    assert_eq!(row(), of(7, None));
+}
+
+#[test]
+fn a_new_core_db_beside_old_wrappers_says_they_were_not_checked() {
+    let core = Core::new("core-replaced", BesideNewCoreDb::ExistingWrappers);
+    let copy = || core.wait(core.db.wrapper_counter()).expect("read");
+    assert_eq!(copy().counter(), None);
+    assert!(matches!(
+        core.wait(core.db.intend_wrapper_write(0)),
+        Err(CoreDbError::WrapperCounter)
+    ));
+    settle(&core, 12).expect("settled");
     assert_eq!(
         core.queued()[0].alert,
         AdultsAlert::WrappersUnchecked.into()
     );
-    assert_eq!(
-        core.wait(core.db.wrapper_counter()).expect("read"),
-        Some(12)
-    );
+    assert_eq!(copy().counter(), Some(12));
 }
 
 /// D162: the version is kept over a restart and never lowered; a member it holds none of is told as a
@@ -454,12 +947,16 @@ fn the_household_key_version_a_member_confirmed_is_kept() {
     };
     assert_eq!(last(&core, ella()), LastConfirmedVersion::CoreDbLost);
     for version in [3, 2] {
-        core.wait(core.db.confirm_version(ella(), version))
+        core.wait(core.db.raise_confirmed_version(ella(), version))
             .expect("written");
     }
     let core = core.restart();
     assert_eq!(last(&core, ella()), LastConfirmedVersion::Known(3));
     assert_eq!(last(&core, noe()), LastConfirmedVersion::CoreDbLost);
+
+    core.wait(core.db.replace_confirmed_version(ella(), 1))
+        .expect("written");
+    assert_eq!(last(&core, ella()), LastConfirmedVersion::Known(1));
 }
 
 /// D162: what is said of `wrappers.db` at the start.
@@ -478,10 +975,10 @@ fn wrappers_refused_or_missing_at_the_start_are_told() {
 
     drop(Wrappers::create(&core.paths.data).expect("created"));
     assert!(told(Some(&core.db)).is_empty());
-    let intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let mut intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
     fs::remove_file(&file).expect("removed");
     assert_eq!(told(Some(&core.db)), missing, "a write was intended");
-    core.wait(core.db.confirm_wrapper_write(intended))
+    core.wait(core.db.confirm_wrapper_write(&mut intended))
         .expect("confirmed");
     assert_eq!(told(Some(&core.db)), missing);
     assert!(told(None).is_empty(), "nothing is known without core.db");

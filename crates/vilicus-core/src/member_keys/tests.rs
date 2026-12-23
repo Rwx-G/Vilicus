@@ -11,6 +11,8 @@ use vilicus_crypto::{Kdf, KekDerivation, SymmetricKey, testing};
 use vilicus_storage::{KekKind, WRAPPERS_FILE_NAME};
 
 use super::*;
+use crate::core_db::BesideNewCoreDb;
+use crate::core_db::tests::Core;
 
 fn key_memory() {
     static STARTED: std::sync::Once = std::sync::Once::new();
@@ -560,6 +562,42 @@ fn the_version_stored_before_an_enrollment_commits_is_the_members() {
         SECOND,
         MemberKeyCheck::HouseholdKeyVersion,
         "a higher value left behind",
+    );
+}
+
+/// Story 5.2 review, M5: a higher version left in `core.db` by an enrollment that did not commit does not
+/// lock out the member the next one enrolls, and their unlocks then only raise it.
+#[test]
+fn a_version_an_uncommitted_enrollment_left_locks_nobody_out() {
+    let core = Core::new("member-keys-version", BesideNewCoreDb::NewWrappers);
+    let second = member(SECOND);
+    let stored = || {
+        core.wait(core.db.last_confirmed_version(second))
+            .expect("read")
+    };
+    core.wait(core.db.replace_confirmed_version(second, 9))
+        .expect("stored");
+
+    let mut house = House::found("left-version");
+    let token = house.add(SECOND);
+    let version = house.held.household_key_version().expect("held");
+    core.wait(core.db.replace_confirmed_version(second, version))
+        .expect("stored");
+    let dek = dek(SECOND);
+    house.try_enroll(token, &dek).expect("enrolled");
+    house.admit(SECOND).expect("admitted");
+    house.last_confirmed = stored();
+    let received = house.receive(&dek).expect("the member unlocks");
+    core.wait(core.db.raise_confirmed_version(second, received.version()))
+        .expect("stored");
+    assert_eq!(stored(), LastConfirmedVersion::Known(version));
+
+    house.last_confirmed = LastConfirmedVersion::Known(9);
+    assert_alert(
+        house.receive(&dek),
+        SECOND,
+        MemberKeyCheck::HouseholdKeyVersion,
+        "what the version left behind would have done",
     );
 }
 

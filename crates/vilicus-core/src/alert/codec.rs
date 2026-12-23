@@ -5,7 +5,7 @@
 use core::fmt;
 
 use vilicus_module_api::is_identifier;
-use vilicus_storage::MigrationTrack;
+use vilicus_storage::{Acknowledger, MigrationTrack};
 use vilicus_types::{AlertAudience, AvailabilityState, Id, ModuleName, Partition, SuspensionCause};
 
 use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, MemberKeyCheck};
@@ -91,6 +91,22 @@ named! {
     }
 }
 
+impl Parameter for Acknowledger {
+    fn write(&self) -> String {
+        match self {
+            Self::Adult(adult) => adult.to_string(),
+            Self::InstanceAdmin => "instance_admin".to_owned(),
+        }
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        match text {
+            "instance_admin" => Some(Self::InstanceAdmin),
+            adult => Id::read(adult).map(Self::Adult),
+        }
+    }
+}
+
 impl Parameter for Option<ModuleName> {
     fn write(&self) -> String {
         self.as_ref().map(Parameter::write).unwrap_or_default()
@@ -126,9 +142,16 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Parameters that measure an occurrence: two alerts that differ by them alone are the same one,
-/// raised twice.
-const MEASURES: [&str; 2] = ["available", "required"];
+/// Parameters of one occurrence, its measures and the rows it is about: two alerts that differ by them
+/// alone are the same one, raised twice.
+const OF_OCCURRENCE: [&str; 6] = [
+    "available",
+    "required",
+    "dead_letter",
+    "event",
+    "seq",
+    "link",
+];
 
 /// The stored form of the alerts of one audience, read and written from one list of their kinds and
 /// parameters: the compiler refuses a kind or a parameter this list leaves out.
@@ -164,6 +187,7 @@ stored! {
         MemberKeyRefused = "member_key_refused" { member, check },
         WrappersRefused = "wrappers_refused" {},
         SecurityDelaysSuspended = "security_delays_suspended" { cause },
+        SuspensionAcknowledged = "suspension_acknowledged" { by },
         WrappersMissing = "wrappers_missing" {},
         WrappersUnchecked = "wrappers_unchecked" {},
         WrapperWriteMissing = "wrapper_write_missing" {},
@@ -185,6 +209,8 @@ stored! {
         MalformedOutboxRow = "malformed_outbox_row" { module, partition, seq },
         LinkRefused = "link_refused" { module, partition, link, target_module },
         ConsumerStuck = "consumer_stuck" { module, partition, consumer },
+        ClocksMoved = "clocks_moved" { cause },
+        CoreDbOpenedLate = "core_db_opened_late" {},
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -245,6 +271,13 @@ impl Alert {
         }
     }
 
+    /// True when `other` is the same alert raised again: they differ by the occurrence alone.
+    pub(super) fn is_like(&self, other: &Self) -> bool {
+        let (one, other_form) = (self.stored_form(), other.stored_form());
+        self.audience() == other.audience()
+            && (one.kind, one.cause) == (other_form.kind, other_form.cause)
+    }
+
     pub(super) fn stored_form(&self) -> StoredForm {
         let (kind, parameters) = match self {
             Self::EveryAdult(alert) => alert.write(),
@@ -253,7 +286,7 @@ impl Alert {
         let joined = |of_cause: bool| {
             let parts: Vec<String> = parameters
                 .iter()
-                .filter(|(name, _)| !(of_cause && MEASURES.contains(name)))
+                .filter(|(name, _)| !(of_cause && OF_OCCURRENCE.contains(name)))
                 .map(|(name, value)| format!("{name}={value}"))
                 .collect();
             parts.join(";")

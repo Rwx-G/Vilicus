@@ -237,7 +237,7 @@ Home rows follow PRD FR-80 and FR-85 and decisions D53 to D60, D69 and D72. The 
 | Run a rule dry with a trace | member | 0 | none | none | n/a | n/a | No side effect |
 | Suspend a rule for a set time | member, display | 1 | none | none | n/a | computed by the Core | The display may suspend only a rule that touches no safety-relevant device |
 | Pause all automations | member, CLI | H | step-up | none | deny | n/a | One control pauses every rule; proceeds while the audit writer is down (see D59) |
-| Acknowledge safety-relevant actions held after a wall-clock jump | member | H | step-up | none | deny | n/a | Schedule triggers continue on the monotonic clock meanwhile (see D59) |
+| Acknowledge safety-relevant actions held after a wall-clock jump | member | H | step-up | none | deny | n/a | After any jump, whether or not a security delay is pending; not the acknowledgement of suspended security delays (D165). Schedule triggers continue on the monotonic clock meanwhile (see D59) |
 | Add, rename or organize devices, rooms, floors, groups and scenes | member | 1 | none | none | n/a | computed by the Core | Device quirks stay in adapters |
 | Confirm or change a device's class, mark it safety-relevant or infrastructure, or remove the mark | member | H | step-up | none | deny | n/a | Core policy, not module data (PRD FR-72, spine AD-35). A lock, alarm, camera, gate, garage door, cover of unknown kind or `momentary` output starts safety-relevant; only this row changes that, never an adapter report (see D72). Classifying a `switch`, `plug` or relay output also happens here (see D109) |
 | Pair a household display | member | H | step-up | none | deny | n/a | A paired device without a member; removed like any device (see D55) |

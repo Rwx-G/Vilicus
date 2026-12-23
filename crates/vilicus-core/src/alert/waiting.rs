@@ -6,20 +6,42 @@
 //! written holds nothing back, and a process that ends before it could leaves the log line only. An
 //! alert that must not be lost with what it is about is raised in the transaction of its cause
 //! instead (`queue::raise`), as a suspension's is.
+//!
+//! What waits follows the rules of the queue: one alert per cause, with its count, and a bound that
+//! refuses none about security. What the bound refuses is counted, and told once the queue can be
+//! written.
 
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use super::Alert;
 use super::queue::ALERT_QUEUE_MAX;
+use super::{Alert, InstanceAdminAlert};
 use crate::log;
 
 type Wake = Box<dyn Fn() + Send + Sync>;
 
+/// The alerts the writer stores in one commit: a full queue is written in several.
+const DRAIN_BATCH: usize = 100;
+
+/// An alert that waits, and how many times it was raised.
+#[derive(Clone, Debug)]
+pub(crate) struct WaitingAlert {
+    pub(crate) alert: Alert,
+    pub(crate) times: u32,
+}
+
+#[derive(Default)]
+struct Waiting {
+    /// In the order they were first raised.
+    alerts: Vec<WaitingAlert>,
+    /// How many the bound refused.
+    dropped: u32,
+}
+
 /// The alerts raised and not in the queue yet.
 #[derive(Default)]
 pub struct Alerts {
-    waiting: Mutex<Vec<Alert>>,
+    waiting: Mutex<Waiting>,
     /// Wakes the writer of `core.db`, once it is open.
     wake: OnceLock<Wake>,
 }
@@ -28,13 +50,13 @@ impl fmt::Debug for Alerts {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Alerts")
-            .field("waiting", &self.waiting().len())
+            .field("waiting", &self.waiting().alerts.len())
             .finish_non_exhaustive()
     }
 }
 
 impl Alerts {
-    fn waiting(&self) -> MutexGuard<'_, Vec<Alert>> {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -44,14 +66,23 @@ impl Alerts {
         log::line(format_args!("{alert}"));
         {
             let mut waiting = self.waiting();
-            let is_full = u64::try_from(waiting.len()).is_ok_and(|len| len >= ALERT_QUEUE_MAX);
-            if is_full && (!alert.is_security() || waiting.contains(&alert)) {
+            let is_full =
+                u64::try_from(waiting.alerts.len()).is_ok_and(|len| len >= ALERT_QUEUE_MAX);
+            if let Some(same) = waiting
+                .alerts
+                .iter_mut()
+                .find(|one| one.alert.is_like(&alert))
+            {
+                same.times = same.times.saturating_add(1);
+                same.alert = alert;
+            } else if is_full && !alert.is_security() {
+                waiting.dropped = waiting.dropped.saturating_add(1);
                 log::line(format_args!(
                     "too many alerts wait for core.db: the last one is kept in this log only"
                 ));
-                return;
+            } else {
+                waiting.alerts.push(WaitingAlert { alert, times: 1 });
             }
-            waiting.push(alert);
         }
         if let Some(wake) = self.wake.get() {
             wake();
@@ -64,18 +95,45 @@ impl Alerts {
         let _ = self.wake.set(wake);
     }
 
-    /// Hands the waiting alerts to `store`, and forgets them once it stored them all.
-    pub(crate) fn drain<T, E>(&self, store: impl FnOnce(&[Alert]) -> Result<T, E>) -> Result<T, E> {
-        let taken = self.waiting().clone();
+    /// Hands the oldest waiting alerts to `store`, a bounded number of them, and forgets them once it
+    /// stored them all; what was raised meanwhile goes on waiting.
+    pub(crate) fn drain<T, E>(
+        &self,
+        store: impl FnOnce(&[WaitingAlert]) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let (mut taken, dropped) = {
+            let waiting = self.waiting();
+            let batch = waiting.alerts.iter().take(DRAIN_BATCH);
+            (batch.cloned().collect::<Vec<_>>(), waiting.dropped)
+        };
+        let batch = taken.len();
+        if dropped > 0 {
+            taken.push(WaitingAlert {
+                alert: InstanceAdminAlert::AlertsDropped.into(),
+                times: dropped,
+            });
+        }
         let stored = store(&taken)?;
-        // Alerts raised meanwhile stand after them, and one thread alone drains.
-        self.waiting().drain(..taken.len());
+        let mut waiting = self.waiting();
+        // One thread alone drains, and what is raised meanwhile is counted in place or stands after.
+        for (one, taken) in waiting.alerts.iter_mut().zip(&taken[..batch]) {
+            one.times -= taken.times;
+        }
+        waiting.alerts.retain(|one| one.times > 0);
+        waiting.dropped -= dropped;
         Ok(stored)
+    }
+
+    /// True while an alert waits.
+    pub(crate) fn is_waiting(&self) -> bool {
+        let waiting = self.waiting();
+        !waiting.alerts.is_empty() || waiting.dropped > 0
     }
 
     /// The waiting alerts, which go on waiting.
     #[cfg(test)]
     pub(crate) fn raised(&self) -> Vec<Alert> {
-        self.waiting().clone()
+        let waiting = self.waiting();
+        waiting.alerts.iter().map(|one| one.alert.clone()).collect()
     }
 }

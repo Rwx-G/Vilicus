@@ -17,7 +17,7 @@
 use core::fmt;
 
 use vilicus_module_api::{Consumer, ModuleDeclaration};
-use vilicus_storage::{MigrationTrack, ModuleFile, Partition};
+use vilicus_storage::{Acknowledger, MigrationTrack, ModuleFile, Partition};
 use vilicus_types::{AvailabilityState, Id, ModuleName, SuspensionCause};
 
 use crate::availability::Fault;
@@ -116,6 +116,11 @@ pub enum AdultsAlert {
         /// What was found.
         cause: SuspensionCause,
     },
+    /// The suspension of the security delays was ended: they count again, none of them shortened.
+    SuspensionAcknowledged {
+        /// Who ended it.
+        by: Acknowledger,
+    },
     /// There is no `wrappers.db`, and `core.db` knows that there was one: nobody can unlock until it
     /// is put back.
     WrappersMissing,
@@ -145,6 +150,16 @@ impl fmt::Display for AdultsAlert {
                 "the clocks of the host cannot be trusted ({cause}): the security delays are \
                  suspended until an adult acknowledges it"
             ),
+            Self::SuspensionAcknowledged { by } => {
+                match by {
+                    Acknowledger::Adult(adult) => write!(formatter, "member {adult}")?,
+                    Acknowledger::InstanceAdmin => formatter.write_str("the instance admin")?,
+                }
+                formatter.write_str(
+                    " ended the suspension of the security delays: each goes on for the time it \
+                     still lacks",
+                )
+            }
             Self::WrappersMissing => formatter
                 .write_str("wrappers.db is missing: nobody can unlock until it is put back"),
             Self::WrappersUnchecked => formatter.write_str(
@@ -297,6 +312,15 @@ pub enum InstanceAdminAlert {
         /// The consumer, `<module>.<consumer>`.
         consumer: DeclaredName,
     },
+    /// The clocks of the host moved against each other while no security delay was pending: nothing is
+    /// suspended (AD-30).
+    ClocksMoved {
+        /// What was found.
+        cause: SuspensionCause,
+    },
+    /// `core.db` could not be opened as the Core started, and is open now: until then no security delay
+    /// ended, none was started and no alert was delivered.
+    CoreDbOpenedLate,
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -498,6 +522,15 @@ impl fmt::Display for InstanceAdminAlert {
                 formatter,
                 "{partition}: the consumer {consumer} still runs past its time budget; the \
                  partition is locked until it returns, and a restart of the Core runs it again"
+            ),
+            Self::ClocksMoved { cause } => write!(
+                formatter,
+                "the clocks of the host moved ({cause}): no security delay was pending, and nothing is \
+                 suspended"
+            ),
+            Self::CoreDbOpenedLate => formatter.write_str(
+                "core.db could not be opened as the Core started, and is open now: no delay ran and no \
+                 alert was delivered until then",
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

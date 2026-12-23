@@ -14,8 +14,13 @@
 //!
 //! - a **security delay** gives somebody the time to object. It is over when *both* clocks say so and
 //!   no suspension lasts;
-//! - an **expiry** takes something away. It is over as soon as *either* clock says so, and a suspension
-//!   does not hold it: that would keep a request or an unlock window alive for whoever moves the clock.
+//! - an **expiry** takes something away. It is over as soon as *either* clock says so, or the clocks come
+//!   in doubt: a clock set back while the host sleeps would leave neither to say how long it lasted. A
+//!   suspension does not hold it, and one started since is not in doubt.
+//!
+//! A security delay is over once that is committed, so a file that cannot be written ends none. An expiry
+//! is over by the clocks of the moment it is read, whether or not that could be written: a full disk
+//! keeps nothing alive.
 //!
 //! # Suspension
 //!
@@ -25,31 +30,61 @@
 //! more than [`DELAY_DISAGREEMENT_THRESHOLD`], which covers what happened while the Core was stopped.
 //! The movements add up, so a clock moved in small steps is found as well.
 //!
-//! No security delay ends from then on. The suspension and its alert are one commit, and it lasts,
-//! over restarts, until an adult acknowledges it. The end of each pending security delay is then set
-//! to the time its uptime still lacks, counted from the acknowledged clock: an acknowledgement repairs
-//! a clock that was wrong and never shortens a delay.
+//! What this leaves an expiry to gain is the threshold, and a clock set back while the Core is stopped by
+//! less than it was stopped: it still shows a later time than the last one seen. An unlock window does
+//! not outlive its process, since the keys it holds do not; a pending request may last longer by that
+//! stop.
+//!
+//! With no security delay pending there is nothing to protect: the instance admin is alerted, the clocks
+//! are taken as they are, and nobody has to acknowledge anything. A host without a battery-backed clock,
+//! or one that sleeps, would otherwise ask it of an adult each time, who would learn to answer without
+//! reading. A delay started right after gains nothing by it: it needs its whole duration of uptime,
+//! whatever the wall clock says.
+//!
+//! With one pending, no security delay ends from then on. The suspension and its alert are one commit,
+//! and it lasts, over restarts, until it is acknowledged. A further doubt meanwhile raises the alert
+//! again.
+//!
+//! An adult acknowledges it, or the instance admin as root on the host ([`Acknowledger`]): the only adult
+//! of a household in recovery cannot sign in, and would otherwise wait for ever. Every adult is told who
+//! did, in the same commit.
+//!
+//! An acknowledgement repairs a clock that was wrong and never shortens a delay. What counts afterwards is
+//! the accumulated uptime alone, all of it since the delay started, before, during and after the
+//! suspension: the end of each pending security delay is set to the acknowledged clock plus the uptime it
+//! still lacks. So it ends once the Core has run for its whole duration, no earlier; one that already has
+//! ends at the next turn; and the time the Core was stopped or the host asleep never counts.
 //!
 //! # What the file cannot give
 //!
-//! `core.db` is authenticated page by page, not as a whole over time: an older copy of it is a valid
-//! one. Whoever can put one back, or restores a backup, gets the uptime of that day, so a delay still
-//! running then only gets longer; but also the deadlines of that day, one vetoed since included, a
-//! suspension not yet recorded, and a lower copy of the `wrappers.db` counter. Whoever waits for a
-//! deadline therefore checks what it was for again before acting. Whoever also holds the instance key
-//! writes what they want.
+//! The rows this module reads are authenticated together, so part of an older `core.db` is refused
+//! beside the rest of today's (`vilicus_storage::open_core`). An older copy of the *whole* file is a
+//! valid one, and nothing in it tells its age. Whoever puts one back, or restores a backup, gets that
+//! day again:
+//!
+//! - its uptime with its deadlines, so a delay that was running that day still lacks what it lacked;
+//! - a deadline cancelled since, running; and one that was over and not settled that day, over at once;
+//! - no suspension recorded since, and the copy of the `wrappers.db` counter of that day, by which the
+//!   next unlock finds it out ([`AdultsAlert::CoreDbBehind`]) unless `wrappers.db` goes back as well;
+//! - the household key versions of that day (D162), so an older household key passes with the older
+//!   `wrappers.db` it goes with.
+//!
+//! Whoever waits for a deadline therefore stores its [`DeadlineId`] with what it waits for, and acts on
+//! that very one, never on a deadline of the same kind and subject. An id is never given twice by one
+//! file; since an older copy gives again those given after it, what the deadline was for is checked as
+//! well. Whoever also holds the instance key writes what they want.
 
 use std::time::Duration;
 
 use vilicus_storage::{
-    ClockRow, CoreTables, DeadlineId, DeadlineRow, NewDeadline, Result, SuspensionId,
+    Acknowledger, ClockRow, CoreTables, DeadlineId, DeadlineRow, NewDeadline, Result, SuspensionId,
 };
 use vilicus_types::{
     ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD, DeadlineKind, Id,
     RECOVERY_CAP, RECOVERY_WAIT, REQUEST_LIFETIME, SuspensionCause, UNLOCK_WINDOW_MAX, UtcMillis,
 };
 
-use crate::alert::{AdultsAlert, queue};
+use crate::alert::{AdultsAlert, Alert, InstanceAdminAlert, queue};
 use crate::clock::ClockReading;
 
 /// How often the accumulated uptime is saved while nothing else is written.
@@ -72,23 +107,14 @@ impl UnlockWindowLength {
     }
 }
 
-/// A deadline to start. The security delays have no length to give: it is a constant (D113).
+/// A deadline to start. The security delays have no length to give: it is a constant (D113). Those of a
+/// recovery start together ([`CoreDb::start_recovery`](crate::core_db::CoreDb::start_recovery)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartDeadline {
     /// The delay during which any adult may veto a change.
     AdultVeto {
         /// The pending change.
         change: Id,
-    },
-    /// The wait of a member's recovery once the token of its alert was redeemed.
-    RecoveryWait {
-        /// The member.
-        member: Id,
-    },
-    /// The wait of a member's recovery without that token.
-    RecoveryCap {
-        /// The member.
-        member: Id,
     },
     /// The life of a pending request.
     RequestExpiry {
@@ -108,8 +134,6 @@ impl StartDeadline {
     fn parts(self) -> (DeadlineKind, Id, Duration) {
         match self {
             Self::AdultVeto { change } => (DeadlineKind::AdultVeto, change, ADULT_VETO_DELAY),
-            Self::RecoveryWait { member } => (DeadlineKind::RecoveryWait, member, RECOVERY_WAIT),
-            Self::RecoveryCap { member } => (DeadlineKind::RecoveryCap, member, RECOVERY_CAP),
             Self::RequestExpiry { request } => {
                 (DeadlineKind::RequestExpiry, request, REQUEST_LIFETIME)
             }
@@ -118,6 +142,15 @@ impl StartDeadline {
             }
         }
     }
+}
+
+/// The two deadlines of a member's recovery, which start and go together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoveryDeadlines {
+    /// The wait once the token of the recovery's alert was redeemed.
+    pub wait: DeadlineId,
+    /// The wait without that token.
+    pub cap: DeadlineId,
 }
 
 /// A deadline as it stands.
@@ -132,20 +165,10 @@ pub struct Deadline {
     /// When it ends on the wall clock. A security delay may end later, and none ends while a
     /// suspension lasts.
     pub ends_at: UtcMillis,
-    /// True once it is over. Only this says so, never a comparison with [`ends_at`](Self::ends_at).
+    /// True when it was over as it was read. Only this says so, never a comparison with
+    /// [`ends_at`](Self::ends_at). It is read again at each use: an expiry whose reading fails is taken
+    /// for over.
     pub is_over: bool,
-}
-
-impl From<DeadlineRow> for Deadline {
-    fn from(row: DeadlineRow) -> Self {
-        Self {
-            id: row.id,
-            kind: row.deadline.kind,
-            subject: row.deadline.subject,
-            ends_at: row.deadline.wall_deadline,
-            is_over: row.is_over,
-        }
-    }
 }
 
 fn millis(duration: Duration) -> u64 {
@@ -196,8 +219,8 @@ fn is_over(deadline: &NewDeadline, wall: UtcMillis, uptime: u64, suspended: bool
 pub(crate) struct Turn {
     /// A suspension lasts.
     pub(crate) suspended: bool,
-    /// The suspension this turn recorded.
-    pub(crate) began: Option<SuspensionCause>,
+    /// The doubt this turn dealt with.
+    pub(crate) doubt: Option<SuspensionCause>,
     /// The clocks were saved, as read at this moment of the monotonic one.
     saved: Option<Duration>,
 }
@@ -210,13 +233,29 @@ pub(crate) struct Timekeeper {
     resumed_uptime: u64,
     /// The clocks at that moment.
     resumed: ClockReading,
-    /// The clocks when they were last known to agree.
+    /// The clocks from which their next movement is measured.
     trusted: ClockReading,
     /// The monotonic clock at the last save.
     saved: Duration,
-    /// Why the clocks are in doubt, from the reading that showed it until an acknowledgement: a
-    /// failed write does not lose it.
+    /// Why the clocks came in doubt, from the reading that showed it until a turn that dealt with it is
+    /// committed: a failed write does not lose it.
     doubt: Option<SuspensionCause>,
+}
+
+/// What is told of a doubt.
+fn doubt_alert(cause: SuspensionCause, suspended: bool) -> Alert {
+    if suspended {
+        AdultsAlert::SecurityDelaysSuspended { cause }.into()
+    } else {
+        InstanceAdminAlert::ClocksMoved { cause }.into()
+    }
+}
+
+impl Turn {
+    /// The alert this turn raised.
+    pub(crate) fn alert(&self) -> Option<Alert> {
+        self.doubt.map(|cause| doubt_alert(cause, self.suspended))
+    }
 }
 
 impl Timekeeper {
@@ -233,17 +272,18 @@ impl Timekeeper {
         }
     }
 
-    /// Compares the clocks at `now` with the last ones that agreed. Called at each reading, before
-    /// anything is decided from it.
+    /// Looks for a movement of the clocks up to `now` that puts them in doubt; the next one is measured
+    /// from there. Called at each reading, before anything is decided from it.
     pub(crate) fn observe(&mut self, now: ClockReading) {
         let elapsed = millis(now.monotonic.saturating_sub(self.trusted.monotonic));
         let drift = drift(now.wall, self.trusted.wall, elapsed);
-        if self.doubt.is_none() && drift > CLOCK_JUMP_THRESHOLD.as_millis() {
-            self.doubt = Some(SuspensionCause::ClockJump);
+        if drift > CLOCK_JUMP_THRESHOLD.as_millis() {
+            self.doubt.get_or_insert(SuspensionCause::ClockJump);
+            self.trusted = now;
         }
     }
 
-    /// True while the clocks are in doubt.
+    /// True while a doubt waits to be written.
     pub(crate) fn is_in_doubt(&self) -> bool {
         self.doubt.is_some()
     }
@@ -260,8 +300,23 @@ impl Timekeeper {
         })
     }
 
-    /// Suspends the security delays when the clocks are in doubt, ends the deadlines that are over,
-    /// and saves the uptime when it is due, or anyway when `must_save`.
+    /// The deadline of `row` as it stands at `now`: for an expiry, by the clocks as well as by what was
+    /// written.
+    pub(crate) fn deadline(&self, row: &DeadlineRow, now: ClockReading) -> Deadline {
+        let deadline = &row.deadline;
+        let has_expired = !deadline.kind.is_security_delay()
+            && (self.is_in_doubt() || is_over(deadline, now.wall, self.uptime(now), false));
+        Deadline {
+            id: row.id,
+            kind: deadline.kind,
+            subject: deadline.subject,
+            ends_at: deadline.wall_deadline,
+            is_over: row.is_over || has_expired,
+        }
+    }
+
+    /// Deals with a doubt: suspends the security delays, if one is pending, and ends every expiry. Ends
+    /// the deadlines that are over, and saves the uptime when it is due, or anyway when `must_save`.
     pub(crate) fn turn(
         &self,
         tables: &CoreTables<'_>,
@@ -284,37 +339,43 @@ impl Timekeeper {
                 })
                 .then_some(SuspensionCause::DelayDisagreement)
         };
-        let began = match lasting {
-            Some(_) => None,
+        let doubt = match lasting {
+            Some(_) => self.doubt,
             None => self.doubt.or_else(disagreement),
         };
-        if let Some(cause) = began {
-            tables.suspend(cause, now.wall)?;
-            let alert = AdultsAlert::SecurityDelaysSuspended { cause };
-            queue::raise(tables, &alert.into(), now.wall)?;
+        let holds = pending
+            .iter()
+            .any(|row| row.deadline.kind.is_security_delay());
+        let suspended = lasting.is_some() || (doubt.is_some() && holds);
+        if let Some(cause) = doubt {
+            if suspended && lasting.is_none() {
+                tables.suspend(cause, now.wall)?;
+            }
+            queue::raise(tables, &doubt_alert(cause, suspended), 1, now.wall)?;
         }
-        let suspended = lasting.is_some() || began.is_some();
         let mut ended = false;
         for row in &pending {
-            if is_over(&row.deadline, now.wall, uptime, suspended) {
+            let is_doubtful = doubt.is_some() && !row.deadline.kind.is_security_delay();
+            if is_doubtful || is_over(&row.deadline, now.wall, uptime, suspended) {
                 tables.end_deadline(row.id)?;
                 ended = true;
             }
         }
         let is_due = now.monotonic.saturating_sub(self.saved) >= SAVE_INTERVAL;
-        let saves = must_save || is_due || began.is_some() || ended;
+        let saves = must_save || is_due || doubt.is_some() || ended;
         if saves {
             self.save(tables, now)?;
         }
         Ok(Turn {
             suspended,
-            began,
+            doubt,
             saved: saves.then_some(now.monotonic),
         })
     }
 
     /// The turn was committed.
     pub(crate) fn committed(&mut self, turn: Turn) {
+        self.doubt = None;
         if let Some(saved) = turn.saved {
             self.saved = saved;
         }
@@ -336,6 +397,38 @@ impl Timekeeper {
                 }
             }
         }
+        self.insert(tables, now, kind, subject, duration)
+    }
+
+    /// Stores both deadlines of the recovery of `member`, from `now`; `None` when one of them is kept, and
+    /// the caller then commits neither.
+    pub(crate) fn start_recovery(
+        &self,
+        tables: &CoreTables<'_>,
+        now: ClockReading,
+        member: Id,
+    ) -> Result<Option<RecoveryDeadlines>> {
+        let wait = self.insert(
+            tables,
+            now,
+            DeadlineKind::RecoveryWait,
+            member,
+            RECOVERY_WAIT,
+        )?;
+        let cap = self.insert(tables, now, DeadlineKind::RecoveryCap, member, RECOVERY_CAP)?;
+        Ok(wait
+            .zip(cap)
+            .map(|(wait, cap)| RecoveryDeadlines { wait, cap }))
+    }
+
+    fn insert(
+        &self,
+        tables: &CoreTables<'_>,
+        now: ClockReading,
+        kind: DeadlineKind,
+        subject: Id,
+        duration: Duration,
+    ) -> Result<Option<DeadlineId>> {
         let duration = millis(duration);
         tables.insert_deadline(&NewDeadline {
             kind,
@@ -346,18 +439,20 @@ impl Timekeeper {
         })
     }
 
-    /// Ends the suspension `id`, acknowledged at `now` by the adult `by`; false, and nothing changes,
-    /// when it does not last.
+    /// Ends the suspension `id`, acknowledged at `now` by `by`, and tells every adult; false, and nothing
+    /// changes, when it does not last.
     pub(crate) fn acknowledge(
         &self,
         tables: &CoreTables<'_>,
         now: ClockReading,
         id: SuspensionId,
-        by: Id,
+        by: Acknowledger,
     ) -> Result<bool> {
         if !tables.acknowledge(id, now.wall, by)? {
             return Ok(false);
         }
+        let alert = AdultsAlert::SuspensionAcknowledged { by };
+        queue::raise(tables, &alert.into(), 1, now.wall)?;
         let uptime = self.uptime(now);
         for row in tables.deadlines()? {
             if !row.is_over && row.deadline.kind.is_security_delay() {
@@ -376,7 +471,6 @@ impl Timekeeper {
     pub(crate) fn acknowledged(&mut self, now: ClockReading) {
         self.trusted = now;
         self.saved = now.monotonic;
-        self.doubt = None;
     }
 }
 

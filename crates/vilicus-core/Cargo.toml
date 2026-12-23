@@ -40,8 +40,11 @@ unicode-normalization.workspace = true
 # blocking pool, then the unit's readiness and watchdog messages.
 tokio.workspace = true
 sd-notify.workspace = true
-# The two calls of src/pidfd.rs (Story 5.3, D125, D140), at the version vilicus-storage and
-# vilicus-crypto already use: a direct edge, not a new package.
+# The settings file of AD-22, read before any key is in memory (Story 5.1, AC4).
+toml.workspace = true
+# The open flags of that file, and the two calls of src/pidfd.rs (Story 5.3, D125, D140): a direct edge to
+# a package of the release tree, at the version vilicus-crypto and vilicus-storage already take, not a
+# new package.
 libc.workspace = true
 
 # Test code only: the registry tests change module files outside the authorizer and defensive mode,

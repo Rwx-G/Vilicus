@@ -1,8 +1,25 @@
 //! The Core's clocks (spine AD-30; Story 5.2, AC3).
 //!
 //! The **wall clock** says what time it is. Whoever administers the host, or the time server it
-//! asks, can move it. The **monotonic clock** says how much time passed, and nobody moves it. It is
+//! asks, can move it. The **monotonic clock** says how much time passed, and nobody can set it. It is
 //! the standard library's `Instant`, `CLOCK_MONOTONIC` on Linux, read without unsafe code (D140).
+//!
+//! # What it can be made to do
+//!
+//! A time daemon that slews the clock changes the *rate* of `CLOCK_MONOTONIC`, and the wall clock follows
+//! it, so the two agree and nothing is found. A hostile time server that keeps the daemon slewing
+//! forward makes a security delay shorter by the rate the daemon allows. chrony allows 83 333 ppm unless
+//! told otherwise: 24 hours then last 22 h 09, 48 hours 44 h 18, and 7 days end 12 h 55 early.
+//! systemd-timesyncd hands the kernel up to 0.4 seconds at each poll, 32 seconds apart at the least,
+//! which is 1.3 % at most: 24 hours then end 18 minutes early. chrony held to `maxslewrate 500` leaves
+//! 43 seconds.
+//!
+//! `CLOCK_MONOTONIC_RAW` is not slewed, but neither the standard library nor a crate of this workspace
+//! reads it without unsafe code. `CLOCK_BOOTTIME`, which `/proc/uptime` gives, is slewed as well. A
+//! margin on the uptime would lengthen every honest delay by the same share, so there is none: the limit
+//! is the time daemon's to set, on the host.
+//!
+//! # A host that sleeps
 //!
 //! `CLOCK_MONOTONIC` stands still while the host is suspended, unlike `CLOCK_BOOTTIME`. The durable
 //! delays want that ([`deadlines`](crate::deadlines)): nobody can be told of a pending change, nor

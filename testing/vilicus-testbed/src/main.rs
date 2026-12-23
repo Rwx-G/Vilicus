@@ -7,7 +7,8 @@
 //! an argument it exits with status 0; `vilicus-testbed core --hang main-loop` and `--hang workers`
 //! run the Core with the testbed's modules until it hangs, for the release gate that sees systemd
 //! restart it (Story 5.1); `core --stop-during-a-call <directory>` and `--stop-during-an-endless-call`
-//! run it for the tests of its end, and `core --without-storage` with a storage library that cannot
+//! run it for the tests of its end, on the `core.db` that `--create-core-db <directory>` made and
+//! `--read-core-db` reads, if one is there, and `core --without-storage` with a storage library that cannot
 //! be initialised. `core --peers <unit>...` opens a socket for each unit, for the release gate that has
 //! doubles and intruders connect to them (Story 5.3), and `unit-file <name>` prints a unit file that gate
 //! installs. Later stories add the CI test key of D102 and the start of the doubles
@@ -27,10 +28,12 @@ mod stop;
 mod support;
 mod unit_files;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use stop::CallLength;
 use vilicus_core::process::{Hang, StartError, run_until_hang, run_without_storage};
+use vilicus_core::testing::{create_core_db, read_core_db};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -45,6 +48,18 @@ fn main() -> ExitCode {
         }
         ["unit-file", name] => return unit_files::print(name),
         ["core", "--peers", ref units @ ..] => return ended(peers::run(units)),
+        ["core", "--create-core-db", directory] => {
+            create_core_db(Path::new(directory));
+            return ExitCode::SUCCESS;
+        }
+        ["core", "--read-core-db", directory] => {
+            let (alerts, uptime) = read_core_db(Path::new(directory));
+            println!("uptime: {} ms", uptime.as_millis());
+            for one in alerts {
+                println!("alert: {:?}", one.alert);
+            }
+            return ExitCode::SUCCESS;
+        }
         ["core", "--without-storage"] => return ended(run_without_storage(registry::HANDLERS)),
         ["core", "--hang", "main-loop"] => Hang::MainLoop,
         ["core", "--hang", "workers"] => Hang::Workers,
@@ -52,6 +67,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "Usage: vilicus-testbed [core --hang main-loop|workers | core --stop-during-a-call \
                  <directory> | core --stop-during-an-endless-call <directory> | core \
+                 --create-core-db <directory> | core --read-core-db <directory> | core \
                  --without-storage | core --peers <unit>... | unit-file <name>]"
             );
             return ExitCode::from(2);

@@ -626,6 +626,21 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
     }
 }
 
+/// Who acknowledged a suspension is read back as it was given, for both of those who may.
+#[test]
+fn who_acknowledged_a_suspension_is_kept() {
+    let (_, mut store) = created("core-acknowledger");
+    for by in [Acknowledger::InstanceAdmin, Acknowledger::Adult(subject(1))] {
+        let kept = within(&mut store, |tables| {
+            let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+            assert!(tables.acknowledge(id, at(9), by)?);
+            tables.suspensions()
+        });
+        let last = kept.last().expect("kept");
+        assert_eq!(last.acknowledged, Some((at(9), by)));
+    }
+}
+
 /// Every table is covered by the MAC, but those whose rows decide no deadline and no cross-check.
 #[test]
 fn a_table_the_mac_does_not_cover_is_named_here() {

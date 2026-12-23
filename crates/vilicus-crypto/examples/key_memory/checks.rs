@@ -1140,7 +1140,7 @@ fn sigterm(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
 }
 
 /// Story 5.2, N1: SIGTERM wipes the instance key and the key of `core.db`, and leaves the MAC key of its
-/// rows in its slot, usable, until its holder drops it.
+/// rows in its slot, usable, until its holder drops it or the process is about to abort.
 fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
     let name = "sigterm-keeps-core-rows-key";
     let (_, file_key) = m.instance_children(path)?;
@@ -1162,6 +1162,9 @@ fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Resu
     subject.expect("DROPPED")?;
     let dropped = subject.scan(&kept)?;
     subject.proceed()?;
+    subject.expect("ABORTING")?;
+    let aborting = subject.scan(&kept)?;
+    subject.proceed()?;
     let status = subject.finish()?;
     let is_live = |name| live.count_in(name, RegionKind::Pool) == 1;
     report.check(
@@ -1169,17 +1172,20 @@ fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Resu
         is_live("instance")
             && is_live("file-key")
             && after.hits.is_empty()
-            && left.hits.len() == 1
-            && left.count_in("rows-key", RegionKind::Pool) == 1
+            && left.outside_pool() == 0
+            && left.count_in("rows-key", RegionKind::Pool) == 2
             && used == "AFTER seals=true opens=false"
-            && dropped.hits.is_empty()
+            && dropped.count("rows-key") == 1
+            && aborting.hits.is_empty()
             && status.success(),
         &format!(
-            "live: {}; after SIGTERM: {}; the rows key: {}; {used}; once dropped: {}; {status}",
+            "live: {}; after SIGTERM: {}; two rows keys: {}; {used}; once one is dropped: {}; before an \
+             abort: {}; {status}",
             live.summary(),
             after.summary(),
             left.summary(),
-            dropped.summary()
+            dropped.summary(),
+            aborting.summary()
         ),
     );
     Ok(())

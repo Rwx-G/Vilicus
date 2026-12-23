@@ -509,11 +509,12 @@ fn core_rows_mac(material_path: &Path, core: bool) -> Result<()> {
 }
 
 /// Story 5.2, N1: the instance key, the key of `core.db` and the MAC key of its rows are held as SIGTERM
-/// arrives. The MAC key still seals after the wipe, then is dropped as the writer of the file does.
+/// arrives. The MAC key still seals after the wipe, then is dropped as the writer of the file does; a
+/// second one never is, as when that writer is stuck, and goes with the wipe before an abort.
 fn sigterm_core_rows(material_path: &Path) -> Result<()> {
     let instance = InstanceKey::from_credential(&material::credential_path(material_path), 1)?;
     let file_key = instance.core_metadata_key()?;
-    let rows_key = instance.core_rows_key()?;
+    let (rows_key, stuck) = (instance.core_rows_key()?, instance.core_rows_key()?);
     KEEPS_ROWS_KEY.store(true, Ordering::SeqCst);
     // The answer comes once the harness saw the wipe.
     pause("LIVE");
@@ -522,7 +523,9 @@ fn sigterm_core_rows(material_path: &Path) -> Result<()> {
     say(&format!("AFTER seals={seals} opens={opens}"));
     drop(rows_key);
     pause("DROPPED");
-    drop((instance, file_key));
+    vilicus_crypto::wipe_key_memory_before_abort();
+    pause("ABORTING");
+    drop((instance, file_key, stuck));
     Ok(())
 }
 

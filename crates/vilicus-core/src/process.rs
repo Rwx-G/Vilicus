@@ -85,6 +85,7 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::time::Instant;
 use vilicus_crypto::{KeyMemoryError, WIPE_WAIT};
 
+use crate::alert::Alerts;
 use crate::availability::ModuleStates;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
@@ -321,6 +322,7 @@ fn serve(
         runtime.handle(),
         Path::new(RUNTIME_DIRECTORY),
         sockets_stop,
+        execution.alerts(),
         listen,
     )
     .map_err(StartError::Sockets)?;
@@ -360,9 +362,16 @@ fn open_sockets(
     runtime: &Handle,
     directory: &Path,
     stop: Stop,
+    alerts: &Arc<Alerts>,
     listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
 ) -> Result<Option<Sockets>, SocketError> {
-    let sockets = match Sockets::open(runtime.clone(), directory, stop, Limits::CORE) {
+    let sockets = match Sockets::open(
+        runtime.clone(),
+        directory,
+        stop,
+        Limits::CORE,
+        Arc::clone(alerts),
+    ) {
         Err(missing @ SocketError::NoDirectory(_)) => {
             log::line(format_args!("no socket is open: {missing}"));
             return Ok(None);

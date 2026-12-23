@@ -41,7 +41,14 @@ fn the_sockets_are_made_before_the_loop() {
         listened = directory.join("admin/admin.sock").exists();
         Ok(())
     };
-    open_sockets(runtime.handle(), &directory, Stop::default(), listen).expect("made");
+    open_sockets(
+        runtime.handle(),
+        &directory,
+        Stop::default(),
+        &Arc::default(),
+        listen,
+    )
+    .expect("made");
     assert!(listened);
 }
 
@@ -65,9 +72,13 @@ fn sigterm_stops_the_sockets_and_the_loop() {
 fn a_core_without_its_directory_goes_on_and_one_with_another_s_does_not() {
     let (runtime, directory) = (runtime(), scratch());
     let open = |path: &Path| {
-        open_sockets(runtime.handle(), path, Stop::default(), |_| {
-            panic!("no peer socket is made")
-        })
+        open_sockets(
+            runtime.handle(),
+            path,
+            Stop::default(),
+            &Arc::default(),
+            |_| panic!("no peer socket is made"),
+        )
     };
     open(&directory.join("absent")).expect("goes on");
     std::fs::write(directory.join("admin"), "planted").expect("written");

@@ -28,6 +28,8 @@ mod waiting;
 
 pub use codec::Alert;
 pub use waiting::Alerts;
+#[cfg(test)]
+pub(crate) use waiting::WaitingAlert;
 
 /// A topic or a consumer, named as the declaration of a registered module names it. It is made from
 /// the declaration, which is checked as it is compiled, so it holds no text from anywhere else.
@@ -90,6 +92,27 @@ impl fmt::Display for MemberKeyCheck {
             Self::HouseholdKeyWrap => "the household key wrap",
             Self::Commitment => "the member's commitment to the household key",
             Self::HouseholdKeyVersion => "the version of the household key",
+        })
+    }
+}
+
+/// Who a socket of the Core refused that had no way to it by accident (AD-24, AD-55; Story 5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Intruder {
+    /// A process outside the unit, on the socket only that unit can reach.
+    OtherUnit,
+    /// A process of the unit, which said it is another one.
+    OtherUnitDeclared,
+    /// A process that is not root's, on the administration socket.
+    NotRoot,
+}
+
+impl fmt::Display for Intruder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::OtherUnit => "a process of another unit on the socket of a unit",
+            Self::OtherUnitDeclared => "a unit that gave the name of another",
+            Self::NotRoot => "a process that is not root's on the administration socket",
         })
     }
 }
@@ -321,6 +344,13 @@ pub enum InstanceAdminAlert {
     /// `core.db` could not be opened as the Core started, and is open now: until then no security delay
     /// ended, none was started and no alert was delivered.
     CoreDbOpenedLate,
+    /// A socket of the Core refused somebody only a broken sandbox or a compromised process brings there:
+    /// the log names the socket and the process. Raised once in a while however often it happens
+    /// (`Limits::alert` of [`crate::sockets`]).
+    IntruderRefused {
+        /// Who.
+        intruder: Intruder,
+    },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -532,6 +562,9 @@ impl fmt::Display for InstanceAdminAlert {
                 "core.db could not be opened as the Core started, and is open now: no delay ran and no \
                  alert was delivered until then",
             ),
+            Self::IntruderRefused { intruder } => {
+                write!(formatter, "the Core refused {intruder}: its log says which")
+            }
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),
         }

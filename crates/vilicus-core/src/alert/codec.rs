@@ -8,7 +8,7 @@ use vilicus_module_api::is_identifier;
 use vilicus_storage::{Acknowledger, MigrationTrack};
 use vilicus_types::{AlertAudience, AvailabilityState, Id, ModuleName, Partition, SuspensionCause};
 
-use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, MemberKeyCheck};
+use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck};
 use crate::availability::Fault;
 
 /// What an alert may carry.
@@ -78,6 +78,11 @@ named! {
     Fault {
         Panicked => "panicked",
         TimeBudget => "time_budget",
+    }
+    Intruder {
+        OtherUnit => "other_unit",
+        OtherUnitDeclared => "other_unit_declared",
+        NotRoot => "not_root",
     }
     MemberKeyCheck {
         RecordSet => "record_set",
@@ -211,6 +216,7 @@ stored! {
         ConsumerStuck = "consumer_stuck" { module, partition, consumer },
         ClocksMoved = "clocks_moved" { cause },
         CoreDbOpenedLate = "core_db_opened_late" {},
+        IntruderRefused = "intruder_refused" { intruder },
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -263,11 +269,14 @@ impl Alert {
     }
 
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
-    /// is, and so is the loss of other alerts.
+    /// is, and so are an intruder on a socket of the Core and the loss of other alerts.
     pub fn is_security(&self) -> bool {
         match self {
             Self::EveryAdult(_) => true,
-            Self::InstanceAdmin(alert) => matches!(alert, InstanceAdminAlert::AlertsDropped),
+            Self::InstanceAdmin(alert) => matches!(
+                alert,
+                InstanceAdminAlert::AlertsDropped | InstanceAdminAlert::IntruderRefused { .. }
+            ),
         }
     }
 

@@ -1650,9 +1650,15 @@ fn written_over_a_socket(
     let own = format!("{}\n", std::process::id());
     std::fs::write(group.join("cgroup.procs"), own).expect("written");
     let runtime = instance.runtime.handle().clone();
-    let sockets = Sockets::open(runtime, &directory, Stop::default(), Limits::CORE)
-        .expect("open")
-        .with_cgroup_root("/".into());
+    let sockets = Sockets::open(
+        runtime,
+        &directory,
+        Stop::default(),
+        Limits::CORE,
+        Arc::default(),
+    )
+    .expect("open")
+    .with_cgroup_root("/".into());
     let unit = PeerUnit::parse(SOCKET_UNIT).expect("a unit");
     sockets
         .listen_peer(unit, Arc::new(ThisProcess(group)), Arc::new(service))

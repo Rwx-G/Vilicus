@@ -126,6 +126,14 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::CoreDbOpenedLate.into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
+    samples.extend(
+        [
+            Intruder::OtherUnit,
+            Intruder::OtherUnitDeclared,
+            Intruder::NotRoot,
+        ]
+        .map(|intruder| InstanceAdminAlert::IntruderRefused { intruder }.into()),
+    );
     samples.extend([MigrationTrack::Core, MigrationTrack::Module].map(|track| {
         InstanceAdminAlert::MigrationFailed {
             module: module.clone(),
@@ -228,11 +236,13 @@ fn a_stored_alert_that_was_not_written_so_is_refused() {
 }
 
 #[test]
-fn what_every_adult_is_told_is_about_security() {
+fn what_every_adult_is_told_an_intruder_and_a_loss_are_about_security() {
     for alert in samples() {
         let told_to_adults = alert.audience() == AlertAudience::EveryAdult;
         let counts_losses = alert == InstanceAdminAlert::AlertsDropped.into();
-        assert_eq!(alert.is_security(), told_to_adults || counts_losses);
+        let is_intruder = alert.to_string().contains("the Core refused");
+        let is_security = told_to_adults || counts_losses || is_intruder;
+        assert_eq!(alert.is_security(), is_security);
     }
 }
 

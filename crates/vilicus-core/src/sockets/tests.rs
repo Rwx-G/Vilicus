@@ -24,6 +24,7 @@ use vilicus_types::{ClientError, Id, RetryClass, UtcMillis};
 
 use super::directory::mode_of;
 use super::*;
+use crate::alert::{InstanceAdminAlert, Intruder};
 
 /// Far above what any step of these tests takes, so that a hang fails instead of lasting.
 const LONG: Duration = Duration::from_secs(20);
@@ -46,6 +47,7 @@ const LIMITS: Limits = Limits {
     reply: Duration::from_secs(60),
     answer: Duration::from_secs(60),
     line: Duration::from_secs(60),
+    alert: Duration::from_secs(60),
 };
 
 /// A request of the test service.
@@ -178,6 +180,7 @@ struct Core {
     /// Its unit, whose name no other test has, so that a line of the log is this test's.
     unit: String,
     sockets: Sockets,
+    alerts: Arc<Alerts>,
     stop: Stop,
     service: Arc<Echo>,
     ended: mpsc::Receiver<()>,
@@ -191,8 +194,15 @@ impl Core {
     fn on(runtime: Runtime, limits: Limits) -> Self {
         let (directory, cgroups) = (scratch(), scratch());
         let stop = Stop::default();
-        let sockets = Sockets::open(runtime.handle().clone(), &directory, stop.clone(), limits)
-            .expect("open");
+        let alerts: Arc<Alerts> = Arc::default();
+        let sockets = Sockets::open(
+            runtime.handle().clone(),
+            &directory,
+            stop.clone(),
+            limits,
+            Arc::clone(&alerts),
+        )
+        .expect("open");
         let sockets = sockets.with_cgroup_root(cgroups.clone());
         let (sender, ended) = mpsc::channel();
         let service = Arc::new(Echo {
@@ -208,6 +218,7 @@ impl Core {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ),
             sockets,
+            alerts,
             stop,
             service,
             ended,
@@ -780,7 +791,13 @@ fn peer_process() {
     let path = Path::new(&path);
     if std::env::var(PEER_ACT_VAR).as_deref() == Ok("hold the directory") {
         let runtime = runtime();
-        let sockets = Sockets::open(runtime.handle().clone(), path, Stop::default(), LIMITS);
+        let sockets = Sockets::open(
+            runtime.handle().clone(),
+            path,
+            Stop::default(),
+            LIMITS,
+            Arc::default(),
+        );
         let _held = sockets.expect("open");
         println!("held");
         std::thread::sleep(LINGER);
@@ -838,6 +855,35 @@ fn a_pid_reused_by_the_expected_unit_is_refused_as_exited() {
     assert!(child.wait().expect("ended").success());
     told.send(child.id()).expect("asked");
     core.refused(REUSED, Refusal::PeerExited);
+}
+
+/// A process of the unit that crashes right after it connected is off the unit's list by the time the Core
+/// reads it. It is no intruder, and nobody is alerted; a process that runs and is not in the list is one.
+#[test]
+fn a_process_of_the_unit_that_crashed_is_not_alerted_as_an_intruder() {
+    let core = Core::new(LIMITS);
+    let (told, exited) = mpsc::channel::<()>();
+    let exited = std::sync::Mutex::new(exited);
+    core.list(GROUP, &[1]);
+    core.listen(
+        &core.unit,
+        Said::new(move || {
+            let _ = exited.lock().expect("one at a time").recv_timeout(LONG);
+            Ok(GROUP.to_owned())
+        }),
+    );
+    let mut child = peer(&core.path(&core.unit), "exit")
+        .spawn()
+        .expect("started");
+    assert!(child.wait().expect("ended").success());
+    told.send(()).expect("asked");
+    core.refused(&core.unit, Refusal::PeerExited);
+    assert!(core.alerts.raised().is_empty());
+    assert!(core.connect().is_closed());
+    until(|| !core.alerts.raised().is_empty());
+    let intruder = Intruder::OtherUnit;
+    let expected = InstanceAdminAlert::IntruderRefused { intruder };
+    assert_eq!(core.alerts.raised(), [expected.into()]);
 }
 
 /// The order of the last two steps: the list, then the exit. The list here is a pipe, so that the test
@@ -1473,7 +1519,14 @@ fn a_new_core_replaces_what_is_at_the_path_of_a_socket() {
     let (runtime, directory) = (runtime(), scratch());
     let open = || {
         let stop = Stop::default();
-        Sockets::open(runtime.handle().clone(), &directory, stop, LIMITS).expect("open")
+        Sockets::open(
+            runtime.handle().clone(),
+            &directory,
+            stop,
+            LIMITS,
+            Arc::default(),
+        )
+        .expect("open")
     };
     let unit = PeerUnit::parse("vilicus-gateway.service").expect("a unit");
     let peer_directory = directory.join("peer").join(unit.as_str());
@@ -1509,7 +1562,7 @@ fn a_directory_belongs_to_one_core_at_a_time() {
     let core = Core::with_this_process(LIMITS);
     let open = |directory: &Path| {
         let runtime = core.runtime.handle().clone();
-        Sockets::open(runtime, directory, Stop::default(), LIMITS).map(|_| ())
+        Sockets::open(runtime, directory, Stop::default(), LIMITS, Arc::default()).map(|_| ())
     };
     assert!(matches!(
         open(&core.directory),
@@ -1534,9 +1587,15 @@ fn a_directory_belongs_to_one_core_at_a_time() {
 fn a_directory_others_could_change_is_refused() {
     let runtime = runtime();
     let open = |path: &Path| {
-        Sockets::open(runtime.handle().clone(), path, Stop::default(), LIMITS)
-            .map(|_| ())
-            .expect_err("refused")
+        Sockets::open(
+            runtime.handle().clone(),
+            path,
+            Stop::default(),
+            LIMITS,
+            Arc::default(),
+        )
+        .map(|_| ())
+        .expect_err("refused")
     };
     let directory = scratch();
     let absent = directory.join("absent");

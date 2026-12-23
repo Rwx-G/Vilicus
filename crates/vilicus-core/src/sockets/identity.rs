@@ -163,13 +163,15 @@ impl ExpectedUnit {
         if !is_listed(procs, evidence.client.pid)
             .map_err(|error| Refused::by_kernel(Refusal::CgroupUnreadable, &error))?
         {
-            return Err(Refusal::OtherUnit.into());
+            // The kernel takes a process that exits off the list: one of the unit that crashed is no
+            // intruder.
+            return Err(evidence
+                .still_runs()
+                .err()
+                .unwrap_or(Refusal::OtherUnit)
+                .into());
         }
-        match evidence.end.has_come() {
-            Ok(false) => Ok(()),
-            // A process nothing can be said of is not known to run.
-            Ok(true) | Err(_) => Err(Refusal::PeerExited.into()),
-        }
+        Ok(evidence.still_runs()?)
     }
 }
 
@@ -219,6 +221,14 @@ impl Evidence {
         let client = client(stream)?;
         let end = ProcessEnd::watch(pidfd).map_err(no_pidfd)?;
         Ok(Self { client, end })
+    }
+
+    /// Refuses a process that exited, and one nothing can be said of, which is not known to run.
+    fn still_runs(&self) -> Result<(), Refusal> {
+        match self.end.has_come() {
+            Ok(false) => Ok(()),
+            Ok(true) | Err(_) => Err(Refusal::PeerExited),
+        }
     }
 }
 

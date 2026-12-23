@@ -19,7 +19,8 @@
 //! granted over a connection ends with it ([`Connection::bind`]).
 //!
 //! Every refusal is counted and logged, by a closed name and the numbers the kernel gives of the
-//! client, never with anything the client sent.
+//! client, never with anything the client sent. An intruder is alerted to the instance admin as well,
+//! rarely enough that nobody can flood the queue (`refusal`).
 //!
 //! Once the Core stops ([`Stop`]), the listening sockets close, a connection not greeted yet is closed,
 //! and a request is answered `core.stopping`, retryable. The requests in progress go on for as long as
@@ -55,10 +56,12 @@ pub use race::Stop;
 pub use refusal::Refusal;
 pub use units::UnitsHelper;
 
+use crate::alert::Alerts;
+
 use directory::Directory;
 use identity::{CGROUP_ROOT, Evidence, ExpectedUnit};
 use race::{First, first};
-use refusal::{Refusals, Refused};
+use refusal::{IntruderAlerts, Refusals, Refused};
 use thread::{ClientStream, ClosedThere, SocketThread};
 
 /// The user the administration socket accepts.
@@ -96,6 +99,8 @@ pub struct Limits {
     /// Time between two lines of one socket about one refusal: a client that comes back at once and
     /// again must not push everything else out of the journal.
     pub line: Duration,
+    /// Time between two alerts to the instance admin about one kind of intruder, on whichever socket.
+    pub alert: Duration,
 }
 
 impl Limits {
@@ -111,6 +116,7 @@ impl Limits {
         reply: Duration::from_secs(10),
         answer: Duration::from_secs(30),
         line: Duration::from_secs(10),
+        alert: Duration::from_secs(60 * 60),
     };
 }
 
@@ -143,23 +149,27 @@ pub struct Sockets {
     directory: Directory,
     cgroup_root: PathBuf,
     peers: Mutex<HashSet<PeerUnit>>,
+    intruders: Arc<IntruderAlerts>,
     stop: Stop,
     limits: Limits,
 }
 
 impl Sockets {
     /// Checks and prepares `directory`, for sockets served on `runtime` until `stop` begins.
+    /// Intruders are told to `alerts`.
     pub fn open(
         runtime: Handle,
         directory: &Path,
         stop: Stop,
         limits: Limits,
+        alerts: Arc<Alerts>,
     ) -> Result<Self, SocketError> {
         Ok(Self {
             runtime,
             directory: Directory::open(directory)?,
             cgroup_root: CGROUP_ROOT.into(),
             peers: Mutex::default(),
+            intruders: Arc::new(IntruderAlerts::new(alerts, limits.alert)),
             stop,
             limits,
         })
@@ -225,7 +235,7 @@ impl Sockets {
         let listening = Arc::new(Listening {
             entry,
             service,
-            refusals: Refusals::new(name, self.limits.line),
+            refusals: Refusals::new(name, self.limits.line, Arc::clone(&self.intruders)),
             stop: self.stop.clone(),
             limits: self.limits,
         });

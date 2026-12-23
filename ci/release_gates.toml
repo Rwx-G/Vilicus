@@ -308,6 +308,9 @@ test "$answer" = served || failed "root: $answer"
 sudo -u vilicus-gate-user $double once $run/admin/admin.sock cli admin | grep -q "Permission denied" || failed "admin directory"
 answer=$(sudo -u vilicus-gate-core $double once $run/admin/admin.sock cli admin)
 refused "root alone on the administration socket" admin not-root "$(pid_in "$answer")"
+for who in "another unit on" "not root's on"; do
+  test "$(sudo journalctl -o cat -u $core | grep -c "alert to .* refused .* $who")" = 1 || failed "alerts: $who"
+done
 sudo systemctl start $fork
 wait_for "the child sees the end" said $fork '^the child saw the end$'
 echo "ok: the connection ends with the process verified"

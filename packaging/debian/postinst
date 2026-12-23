@@ -17,6 +17,12 @@ if mkdir -m 0700 $data/audit 2>/dev/null; then
 elif [ ! -d $data/audit ] || [ -L $data/audit ]; then
   echo "vilicus: $data/audit is not a directory, and the audit writer needs one there" >&2
   exit 1
+elif [ "$(stat -c %U $data/audit)" = root ] && [ -z "$(ls -A $data/audit)" ]; then
+  # An installation was stopped between the two steps above.
+  chown -h vilicus-audit:vilicus-audit $data/audit
+elif [ "$(stat -c %U $data/audit)" != vilicus-audit ]; then
+  echo "vilicus: $data/audit belongs to $(stat -c %U $data/audit): the audit writer cannot write there. If that is" \
+    "the audit log of this host: chown -hR vilicus-audit:vilicus-audit $data/audit" >&2
 fi
 
 getent passwd | cut -d: -f1 | { grep -E '^v[ap]-' || true; } | while read -r name; do

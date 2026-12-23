@@ -260,7 +260,7 @@ fn within<T>(
 }
 
 fn raise(store: &mut CoreStore, alert: &Alert) {
-    within(store, |tables| queue::raise(tables, alert, noon()));
+    within(store, |tables| queue::raise(tables, alert, 1, noon()));
 }
 
 fn all(store: &mut CoreStore) -> Vec<QueuedAlert> {
@@ -293,7 +293,7 @@ fn an_alert_raised_again_is_counted_until_it_is_sent() {
     raise(&mut store, &short_of(5));
     let later = UtcMillis::from_millis(noon().as_millis() + 9).expect("a time");
     within(&mut store, |tables| {
-        queue::raise(tables, &short_of(4), later)
+        queue::raise(tables, &short_of(4), 1, later)
     });
     raise(&mut store, &faulted("tasks"));
     raise(&mut store, &faulted("notes"));
@@ -306,10 +306,125 @@ fn an_alert_raised_again_is_counted_until_it_is_sent() {
     );
 
     deliver(&mut store, queued[0].id, ADMIN);
-    raise(&mut store, &short_of(4));
+    raise(&mut store, &short_of(3));
     let queued = all(&mut store);
-    assert_eq!(queued.len(), 4, "a new occurrence, after a delivery");
-    assert_eq!(queued[3].times, 1);
+    assert_eq!(queued.len(), 3, "the same place, after a delivery too");
+    assert_eq!((queued[0].times, &queued[0].alert), (3, &short_of(3)));
+    assert!(queued[0].deliveries.is_empty(), "to be addressed anew");
+}
+
+/// Review M4: an alert raised again is sent again to whoever has it, or is being sent it, and stays to be
+/// sent to the others: a failed attempt is no reason for another row.
+#[test]
+fn a_repeat_goes_to_every_recipient_with_its_count() {
+    let (_, mut store) = new_store("alerts-repeat");
+    raise(&mut store, &refused(ella()));
+    let id = all(&mut store)[0].id;
+    let recipients = [1, 2, 3, 4].map(|number| AlertRecipient::Member(member(number)));
+    let [has, sending, failed, _] = recipients;
+    let step = |store: &mut CoreStore, recipient, outcome| {
+        within(store, |tables| {
+            queue::finish(tables, id, recipient, outcome, noon())
+        })
+        .expect("ended");
+    };
+    within(&mut store, |tables| {
+        queue::address(tables, id, &recipients, noon())?.expect("addressed");
+        for recipient in [has, sending, failed] {
+            queue::begin(tables, id, recipient, noon())?.expect("begun");
+        }
+        Ok(())
+    });
+    step(&mut store, has, AttemptOutcome::Delivered);
+    step(&mut store, failed, AttemptOutcome::Failed);
+    raise(&mut store, &refused(ella()));
+    step(&mut store, sending, AttemptOutcome::Delivered);
+    let queued = all(&mut store);
+    assert_eq!((queued.len(), queued[0].times), (1, 2));
+    let states: Vec<_> = queued[0].deliveries.iter().map(|one| one.state).collect();
+    assert_eq!(states, [AlertDeliveryState::Pending; 4]);
+
+    within(&mut store, |tables| queue::begin(tables, id, has, noon())).expect("begun");
+    step(&mut store, has, AttemptOutcome::Delivered);
+    let delivery = all(&mut store)[0].deliveries[0];
+    assert_eq!(
+        (delivery.state, delivery.told),
+        (AlertDeliveryState::Delivered, 2)
+    );
+}
+
+/// Review M4: a source that fails without end takes one place for each kind of its alerts, in the queue
+/// and in memory, and keeps no other alert out; the counts say how often.
+#[test]
+fn one_faulty_source_leaves_room_for_the_others() {
+    let kinds: [fn(u64) -> Alert; 4] = [
+        |number| {
+            InstanceAdminAlert::LinkRefused {
+                module: tasks(),
+                partition: Partition::Household,
+                link: member(number),
+                target_module: None,
+            }
+            .into()
+        },
+        |number| {
+            InstanceAdminAlert::DeadLetter {
+                module: tasks(),
+                partition: Partition::Household,
+                dead_letter: member(number),
+                event: member(number + 1),
+                topic: DeclaredName::topic(REACT),
+                consumer: DeclaredName::consumer(TASKS, REACT),
+            }
+            .into()
+        },
+        |number| {
+            InstanceAdminAlert::EventExpired {
+                module: tasks(),
+                partition: Partition::Household,
+                dead_letter: member(number),
+                event: member(number + 1),
+                topic: DeclaredName::topic(REACT),
+                consumer: DeclaredName::consumer(TASKS, REACT),
+                state: AvailabilityState::ALL[0],
+            }
+            .into()
+        },
+        |number| {
+            InstanceAdminAlert::MalformedOutboxRow {
+                module: tasks(),
+                partition: Partition::Household,
+                seq: i64::try_from(number).expect("small"),
+            }
+            .into()
+        },
+    ];
+    let (_, mut store) = new_store("alerts-one-source");
+    let alerts = Alerts::default();
+    for number in 0..ALERT_QUEUE_MAX {
+        for kind in kinds {
+            alerts.raise(kind(number));
+        }
+    }
+    alerts.raise(faulted("notes"));
+    assert_eq!(alerts.raised().len(), kinds.len() + 1);
+    for _ in 0..2 {
+        within(&mut store, |tables| {
+            alerts.drain(|waiting| {
+                waiting
+                    .iter()
+                    .try_for_each(|one| queue::raise(tables, &one.alert, one.times, noon()))
+            })
+        });
+        alerts.raise(kinds[0](7));
+    }
+    let queued = all(&mut store);
+    assert_eq!(queued.len(), kinds.len() + 1);
+    let last = ALERT_QUEUE_MAX - 1;
+    let max = u32::try_from(ALERT_QUEUE_MAX).expect("small");
+    assert_eq!((queued[0].times, &queued[0].alert), (max + 1, &kinds[0](7)));
+    assert_eq!(find(&queued, &kinds[1](last)), Some(max));
+    assert_eq!(find(&queued, &faulted("notes")), Some(1));
 }
 
 #[test]
@@ -418,7 +533,7 @@ fn not_served(number: u64) -> Alert {
 fn filled(label: &str, alert: impl Fn(u64) -> Alert) -> CoreStore {
     let (_, mut store) = new_store(label);
     within(&mut store, |tables| {
-        (0..ALERT_QUEUE_MAX).try_for_each(|number| queue::raise(tables, &alert(number), noon()))
+        (0..ALERT_QUEUE_MAX).try_for_each(|number| queue::raise(tables, &alert(number), 1, noon()))
     });
     store
 }
@@ -459,14 +574,14 @@ fn a_full_queue_drops_no_alert_silently() {
     assert_eq!(find(&queued, &not_served(0)), Some(1), "the first stay");
     assert_eq!(find(&queued, &dropped), Some(2));
 
-    raise(&mut store, &not_served(7));
-    assert_eq!(find(&all(&mut store), &not_served(7)), Some(2), "counted");
+    raise(&mut store, &not_served(0));
+    assert_eq!(find(&all(&mut store), &not_served(0)), Some(2), "counted");
 
     raise(&mut store, &refused(ella()));
     let queued = all(&mut store);
     assert_eq!(find(&queued, &refused(ella())), Some(1));
     assert_eq!(find(&queued, &not_served(0)), None);
-    assert_eq!(find(&queued, &dropped), Some(3));
+    assert_eq!(find(&queued, &dropped), Some(4), "both its occurrences");
 }
 
 /// Alerts about security leave for nothing but their own delivery, whatever their number.
@@ -485,24 +600,6 @@ fn a_queue_full_of_security_alerts_loses_none() {
         find(&queued, &InstanceAdminAlert::AlertsDropped.into()),
         Some(1)
     );
-
-    // Once it is being sent to somebody, its next occurrences are counted on it as well.
-    let id = queued
-        .iter()
-        .find(|queued| queued.alert == refused(ella()))
-        .expect("queued")
-        .id;
-    let one = AlertRecipient::Member(noe());
-    within(&mut store, |tables| {
-        queue::address(tables, id, &[one], noon())?.expect("addressed");
-        queue::begin(tables, id, one, noon())
-    })
-    .expect("begun");
-    let before = queued.len();
-    raise(&mut store, &refused(ella()));
-    let queued = all(&mut store);
-    assert_eq!(queued.len(), before);
-    assert_eq!(find(&queued, &refused(ella())), Some(2));
 }
 
 /// AC5: what cannot be written waits, in order, and is in the log from the start.
@@ -520,20 +617,44 @@ fn an_alert_that_cannot_be_written_waits() {
     }
     let stored: Result<Vec<Alert>, ()> = alerts.drain(|waiting| {
         alerts.raise(faulted("notes"));
-        Ok(waiting.to_vec())
+        alerts.raise(refused(ella()));
+        Ok(waiting.iter().map(|one| one.alert.clone()).collect())
     });
     assert_eq!(stored.expect("stored"), expected);
-    assert_eq!(alerts.raised(), [faulted("notes")], "raised meanwhile");
+    assert_eq!(
+        counted(&alerts),
+        [(refused(ella()), 1), (faulted("notes"), 1)],
+        "raised meanwhile"
+    );
 }
 
-/// What waits is bounded too, and an alert about security is not what the bound refuses.
+/// What `alerts` would hand to the queue next.
+fn counted(alerts: &Alerts) -> Vec<(Alert, u32)> {
+    let mut counted = Vec::new();
+    let kept: Result<(), ()> = alerts.drain(|waiting| {
+        counted = waiting
+            .iter()
+            .map(|one| (one.alert.clone(), one.times))
+            .collect();
+        Err(())
+    });
+    kept.expect_err("they go on waiting");
+    counted
+}
+
+/// Review M4 and L6: what waits is counted and bounded as the queue is, what the bound refuses is
+/// told, no alert about security is refused, and a commit takes a bounded number of them.
 #[test]
-fn what_waits_is_bounded_but_for_security() {
+fn what_waits_is_counted_bounded_and_written_in_batches() {
     let alerts = Alerts::default();
     let max = usize::try_from(ALERT_QUEUE_MAX).expect("in range");
-    for _ in 0..max + 3 {
-        alerts.raise(faulted("tasks"));
+    for number in 0..ALERT_QUEUE_MAX {
+        alerts.raise(not_served(number));
     }
+    for number in 0..3 {
+        alerts.raise(not_served(ALERT_QUEUE_MAX + number));
+    }
+    alerts.raise(not_served(1));
     assert_eq!(alerts.raised().len(), max);
     assert!(
         crate::log::captured::lines()
@@ -544,4 +665,27 @@ fn what_waits_is_bounded_but_for_security() {
     alerts.raise(refused(ella()));
     alerts.raise(refused(noe()));
     assert_eq!(alerts.raised()[max..], [refused(ella()), refused(noe())]);
+
+    let mut told: Vec<(Alert, u32)> = Vec::new();
+    let mut commits = 0;
+    while alerts.is_waiting() {
+        let batch = counted(&alerts);
+        assert!(batch.len() < max / 5, "{}", batch.len());
+        let stored: Result<(), ()> = alerts.drain(|_| Ok(()));
+        stored.expect("stored");
+        told.extend(batch);
+        commits += 1;
+    }
+    assert!(commits > 5);
+    let times = |alert: &Alert| -> u32 {
+        told.iter()
+            .filter(|(one, _)| one == alert)
+            .map(|(_, times)| times)
+            .sum()
+    };
+    assert_eq!(times(&not_served(1)), 2);
+    assert_eq!(times(&refused(ella())), 2);
+    assert_eq!(times(&refused(noe())), 1);
+    assert_eq!(times(&InstanceAdminAlert::AlertsDropped.into()), 3);
+    assert_eq!(times(&not_served(ALERT_QUEUE_MAX)), 0);
 }

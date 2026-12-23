@@ -110,14 +110,15 @@ const SCHEMA: &str = "
         is_security INTEGER NOT NULL CHECK (is_security IN (0, 1)),
         raised_at INTEGER NOT NULL,
         last_raised_at INTEGER NOT NULL,
-        times INTEGER NOT NULL CHECK (times >= 1)
+        times INTEGER NOT NULL CHECK (times >= 1),
+        UNIQUE (cause, kind, audience)
     ) STRICT;
-    CREATE INDEX alerts_by_cause ON alerts (cause);
     CREATE TABLE alert_deliveries (
         alert INTEGER NOT NULL,
         recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
         state TEXT NOT NULL,
         attempts INTEGER NOT NULL CHECK (attempts >= 0),
+        told INTEGER NOT NULL CHECK (told >= 0),
         changed_at INTEGER NOT NULL,
         PRIMARY KEY (alert, recipient)
     ) STRICT, WITHOUT ROWID;
@@ -237,7 +238,7 @@ pub struct NewAlert<'a> {
     pub kind: &'a str,
     /// Its parameters.
     pub parameters: &'a str,
-    /// What makes two alerts the same one raised twice.
+    /// What makes two alerts the same one raised twice, with its audience and kind: they share a row.
     pub cause: &'a str,
     /// Whether it is about security: such an alert is never dropped.
     pub is_security: bool,
@@ -261,6 +262,8 @@ pub struct AlertDeliveryRow {
     pub state: AlertDeliveryState,
     /// How many times it was begun.
     pub attempts: u32,
+    /// How many times the alert had been raised when the last attempt began: what that one told.
+    pub told: u32,
     /// When the state last changed.
     pub changed_at: UtcMillis,
 }
@@ -663,7 +666,8 @@ fn delivery_of(row: &Row<'_>) -> Result<AlertDeliveryRow> {
             column("state"),
         )?,
         attempts: row.get(2)?,
-        changed_at: instant(row.get(3)?, column("changed_at"))?,
+        told: row.get(3)?,
+        changed_at: instant(row.get(4)?, column("changed_at"))?,
     })
 }
 
@@ -861,7 +865,7 @@ impl CoreTables<'_> {
     fn with_deliveries(&self, mut alerts: Vec<AlertRow>) -> Result<Vec<AlertRow>> {
         for alert in &mut alerts {
             alert.deliveries = self.rows(
-                "SELECT recipient, state, attempts, changed_at FROM alert_deliveries \
+                "SELECT recipient, state, attempts, told, changed_at FROM alert_deliveries \
                  WHERE alert = ?1 ORDER BY recipient",
                 [alert.id.0],
                 delivery_of,
@@ -890,17 +894,52 @@ impl CoreTables<'_> {
         Ok(self.with_deliveries(alerts)?.pop())
     }
 
-    /// The alerts of the same audience, kind and cause as `alert`, the oldest first.
-    pub fn alerts_like(&self, alert: &NewAlert<'_>) -> Result<Vec<AlertRow>> {
+    /// The alert of the same audience, kind and cause as `alert`, if the queue holds it.
+    pub fn alert_like(&self, alert: &NewAlert<'_>) -> Result<Option<AlertRow>> {
         let alerts = self.rows(
             &format!(
                 "SELECT {ALERT_COLUMNS} FROM alerts \
-                 WHERE cause = ?1 AND kind = ?2 AND audience = ?3 ORDER BY id"
+                 WHERE cause = ?1 AND kind = ?2 AND audience = ?3"
             ),
             [alert.cause, alert.kind, alert.audience.as_str()],
             alert_of,
         )?;
-        self.with_deliveries(alerts)
+        Ok(self.with_deliveries(alerts)?.pop())
+    }
+
+    /// The alert that was raised last the longest ago among those every recipient has.
+    pub fn oldest_delivered_alert(&self) -> Result<Option<AlertId>> {
+        self.oldest_alert(
+            "SELECT id, times FROM alerts \
+             WHERE id IN (SELECT alert FROM alert_deliveries) \
+             AND id NOT IN (SELECT alert FROM alert_deliveries WHERE state <> ?1) \
+             ORDER BY last_raised_at, id LIMIT 1",
+            [AlertDeliveryState::Delivered.as_str()],
+        )
+        .map(|oldest| oldest.map(|(id, _)| id))
+    }
+
+    /// The alert that was raised last the longest ago among those not about security, with how many
+    /// times it was raised.
+    pub fn oldest_ordinary_alert(&self) -> Result<Option<(AlertId, u32)>> {
+        self.oldest_alert(
+            "SELECT id, times FROM alerts WHERE is_security = 0 \
+             ORDER BY last_raised_at, id LIMIT 1",
+            [],
+        )
+    }
+
+    fn oldest_alert(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Option<(AlertId, u32)>> {
+        Ok(self
+            .0
+            .query_row(sql, parameters, |row| {
+                Ok((AlertId(row.get(0)?), row.get(1)?))
+            })
+            .optional()?)
     }
 
     /// How many alerts the queue holds.
@@ -911,37 +950,51 @@ impl CoreTables<'_> {
         unsigned(count, malformed("alerts", "id"))
     }
 
-    /// Adds `alert` to the queue, raised at `at`.
-    pub fn insert_alert(&self, alert: &NewAlert<'_>, at: UtcMillis) -> Result<AlertId> {
+    /// Adds `alert` to the queue, raised `times` times up to `at`; fails when the queue holds one like it.
+    pub fn insert_alert(&self, alert: &NewAlert<'_>, times: u32, at: UtcMillis) -> Result<AlertId> {
         self.change(
             "INSERT INTO alerts \
              (audience, kind, parameters, cause, is_security, raised_at, last_raised_at, times) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
             rusqlite::params![
                 alert.audience.as_str(),
                 alert.kind,
                 alert.parameters,
                 alert.cause,
                 alert.is_security,
-                at.as_millis()
+                at.as_millis(),
+                times
             ],
         )?;
         Ok(AlertId(self.0.last_insert_rowid()))
     }
 
-    /// Counts the alert `id` once more, raised again at `at` with `parameters`.
-    pub fn repeat_alert(&self, id: AlertId, parameters: &str, at: UtcMillis) -> Result<()> {
+    /// Counts the alert `id` `times` times more, raised again up to `at` with `parameters`. The count
+    /// stays at the most it can hold.
+    pub fn repeat_alert(
+        &self,
+        id: AlertId,
+        parameters: &str,
+        times: u32,
+        at: UtcMillis,
+    ) -> Result<()> {
         self.change(
-            "UPDATE alerts SET times = times + 1, last_raised_at = ?2, parameters = ?3 \
+            "UPDATE alerts SET times = min(times + ?4, ?5), last_raised_at = ?2, parameters = ?3 \
              WHERE id = ?1",
-            rusqlite::params![id.0, at.as_millis(), parameters],
+            rusqlite::params![id.0, at.as_millis(), parameters, times, u32::MAX],
         )
         .map(drop)
     }
 
+    /// Removes the deliveries of the alert `id`, which is to be addressed again.
+    pub fn remove_deliveries(&self, id: AlertId) -> Result<()> {
+        self.change("DELETE FROM alert_deliveries WHERE alert = ?1", [id.0])
+            .map(drop)
+    }
+
     /// Removes an alert and its deliveries.
     pub fn remove_alert(&self, id: AlertId) -> Result<()> {
-        self.change("DELETE FROM alert_deliveries WHERE alert = ?1", [id.0])?;
+        self.remove_deliveries(id)?;
         self.change("DELETE FROM alerts WHERE id = ?1", [id.0])
             .map(drop)
     }
@@ -950,12 +1003,14 @@ impl CoreTables<'_> {
     pub fn put_delivery(&self, id: AlertId, delivery: &AlertDeliveryRow) -> Result<()> {
         self.change(
             "INSERT OR REPLACE INTO alert_deliveries \
-             (alert, recipient, state, attempts, changed_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+             (alert, recipient, state, attempts, told, changed_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 id.0,
                 recipient_bytes(delivery.recipient),
                 delivery.state.as_str(),
                 delivery.attempts,
+                delivery.told,
                 delivery.changed_at.as_millis()
             ],
         )

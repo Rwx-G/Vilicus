@@ -338,7 +338,7 @@ impl Keeper {
         Ok(keeper)
     }
 
-    /// Stores the waiting alerts, looks at the clocks and at every deadline, in one commit.
+    /// Stores the waiting alerts, or the first of many, looks at the clocks and at every deadline, in one commit.
     fn try_turn(&mut self, must_save: bool) -> Result<(), vilicus_storage::Error> {
         let now = self.clocks.read();
         self.time.observe(now);
@@ -355,8 +355,8 @@ impl Keeper {
         } = self;
         let turn = alerts.drain(|waiting| {
             store.transaction(|tables| {
-                for alert in waiting {
-                    queue::raise(tables, alert, now.wall)?;
+                for one in waiting {
+                    queue::raise(tables, &one.alert, one.times, now.wall)?;
                 }
                 let turn = time.turn(tables, now, must_save)?;
                 if turn.suspended {
@@ -505,6 +505,9 @@ impl CoreDb {
                     }
                 }
                 keeper.turn(true);
+                while !keeper.is_failing && keeper.alerts.is_waiting() {
+                    keeper.turn(false);
+                }
                 if let Err(error) = keeper.store.close() {
                     log::line(format_args!("core.db closed with a failure: {error}"));
                 }
@@ -808,7 +811,7 @@ impl CoreDb {
                 if let Some(alert) = counter_alert(row, counter) {
                     let alert = Alert::from(alert);
                     log::line(format_args!("{alert}"));
-                    queue::raise(tables, &alert, now.wall)?;
+                    queue::raise(tables, &alert, 1, now.wall)?;
                 }
                 tables.set_wrapper_counter(WrapperCounterRow {
                     confirmed: Some(counter),

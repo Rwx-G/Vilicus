@@ -378,16 +378,17 @@ fn an_alert_keeps_its_count_and_its_deliveries() {
         recipient,
         state,
         attempts,
+        told: attempts,
         changed_at: at(30),
     };
     let id = within(&mut store, |tables| {
-        let id = tables.insert_alert(&alert, at(10))?;
+        let id = tables.insert_alert(&alert, 1, at(10))?;
         let other = NewAlert {
             cause: "b",
             ..alert
         };
-        let removed = tables.insert_alert(&other, at(11))?;
-        tables.repeat_alert(id, "a=2", at(20))?;
+        let removed = tables.insert_alert(&other, 7, at(11))?;
+        tables.repeat_alert(id, "a=2", 1, at(20))?;
         for last in [1, 2] {
             tables.put_delivery(
                 id,
@@ -438,11 +439,11 @@ fn an_alert_keeps_its_count_and_its_deliveries() {
         assert_eq!(interrupted, 1);
         let stored = tables.alert(id)?.expect("kept");
         assert_eq!(tables.alerts()?, std::slice::from_ref(&stored));
-        assert_eq!(tables.alerts_like(&alert)?, std::slice::from_ref(&stored));
+        assert_eq!(tables.alert_like(&alert)?, Some(stored.clone()));
+        assert_eq!(tables.alert_like(&NewAlert { kind: "b", ..alert })?, None);
         assert!(
-            tables
-                .alerts_like(&NewAlert { kind: "b", ..alert })?
-                .is_empty()
+            tables.insert_alert(&alert, 1, at(40)).is_err(),
+            "one row each"
         );
         assert_eq!(
             stored,

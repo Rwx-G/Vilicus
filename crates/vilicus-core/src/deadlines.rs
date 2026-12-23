@@ -350,7 +350,7 @@ impl Timekeeper {
             if suspended && lasting.is_none() {
                 tables.suspend(cause, now.wall)?;
             }
-            queue::raise(tables, &doubt_alert(cause, suspended), now.wall)?;
+            queue::raise(tables, &doubt_alert(cause, suspended), 1, now.wall)?;
         }
         let mut ended = false;
         for row in &pending {
@@ -451,7 +451,7 @@ impl Timekeeper {
             return Ok(false);
         }
         let alert = AdultsAlert::SuspensionAcknowledged { by };
-        queue::raise(tables, &alert.into(), now.wall)?;
+        queue::raise(tables, &alert.into(), 1, now.wall)?;
         let uptime = self.uptime(now);
         for row in tables.deadlines()? {
             if !row.is_over && row.deadline.kind.is_security_delay() {

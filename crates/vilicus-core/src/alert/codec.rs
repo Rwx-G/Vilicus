@@ -142,9 +142,16 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Parameters that measure an occurrence: two alerts that differ by them alone are the same one,
-/// raised twice.
-const MEASURES: [&str; 2] = ["available", "required"];
+/// Parameters of one occurrence, its measures and the rows it is about: two alerts that differ by them
+/// alone are the same one, raised twice.
+const OF_OCCURRENCE: [&str; 6] = [
+    "available",
+    "required",
+    "dead_letter",
+    "event",
+    "seq",
+    "link",
+];
 
 /// The stored form of the alerts of one audience, read and written from one list of their kinds and
 /// parameters: the compiler refuses a kind or a parameter this list leaves out.
@@ -263,6 +270,13 @@ impl Alert {
         }
     }
 
+    /// True when `other` is the same alert raised again: they differ by the occurrence alone.
+    pub(super) fn is_like(&self, other: &Self) -> bool {
+        let (one, other_form) = (self.stored_form(), other.stored_form());
+        self.audience() == other.audience()
+            && (one.kind, one.cause) == (other_form.kind, other_form.cause)
+    }
+
     pub(super) fn stored_form(&self) -> StoredForm {
         let (kind, parameters) = match self {
             Self::EveryAdult(alert) => alert.write(),
@@ -271,7 +285,7 @@ impl Alert {
         let joined = |of_cause: bool| {
             let parts: Vec<String> = parameters
                 .iter()
-                .filter(|(name, _)| !(of_cause && MEASURES.contains(name)))
+                .filter(|(name, _)| !(of_cause && OF_OCCURRENCE.contains(name)))
                 .map(|(name, value)| format!("{name}={value}"))
                 .collect();
             parts.join(";")

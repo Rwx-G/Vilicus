@@ -2,8 +2,10 @@
 //!
 //! # Once per cause
 //!
-//! An alert raised again while nobody has begun to receive the first is counted on it. Once one
-//! recipient may have it, the next one is an alert of its own.
+//! There is one alert of a kind about one subject, such as a module's file: raised again, it is counted
+//! on it, with the last time and the last occurrence, so one faulty source takes one place however often
+//! it fails. Whoever has received it is to receive it again, with its new count. Once every recipient had
+//! it, a repeat is addressed anew, to those the audience holds then.
 //!
 //! # Deliveries
 //!
@@ -16,11 +18,11 @@
 //!
 //! # The bound
 //!
-//! The queue holds [`ALERT_QUEUE_MAX`] alerts. Room is made from the alerts every recipient has, the
-//! oldest first, then, for an alert about security, from the oldest that is not. Each alert lost that
-//! way, or refused for want of room, raises [`InstanceAdminAlert::AlertsDropped`] once. An alert about
-//! security is never dropped: with no room left it is counted on an undelivered one of the same cause,
-//! or, the first of its cause, stored beyond the bound.
+//! The queue holds [`ALERT_QUEUE_MAX`] alerts. Room is made from the alerts every recipient has, the one
+//! raised last the longest ago first, then, for an alert about security, from those that are not. Each
+//! alert lost that way, or refused for want of room, raises [`InstanceAdminAlert::AlertsDropped`] as many
+//! times as it was raised. An alert about security is never dropped: with no room left it is stored
+//! beyond the bound.
 
 use vilicus_storage::{
     AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, CoreTables, Error, NewAlert, Result,
@@ -96,13 +98,6 @@ fn stored(row: AlertRow) -> Result<QueuedAlert> {
     })
 }
 
-/// Nobody can have received it.
-fn is_untouched(row: &AlertRow) -> bool {
-    row.deliveries
-        .iter()
-        .all(|delivery| delivery.state == AlertDeliveryState::Pending && delivery.attempts == 0)
-}
-
 /// Every recipient has it.
 fn is_delivered(row: &AlertRow) -> bool {
     !row.deliveries.is_empty()
@@ -112,8 +107,13 @@ fn is_delivered(row: &AlertRow) -> bool {
             .all(|delivery| delivery.state == AlertDeliveryState::Delivered)
 }
 
-/// Raises `alert` at `at`, in the caller's transaction (the module documentation).
-pub(crate) fn raise(tables: &CoreTables<'_>, alert: &Alert, at: UtcMillis) -> Result<()> {
+/// Raises `alert` `times` times up to `at`, in the caller's transaction (the module documentation).
+pub(crate) fn raise(
+    tables: &CoreTables<'_>,
+    alert: &Alert,
+    times: u32,
+    at: UtcMillis,
+) -> Result<()> {
     let form = alert.stored_form();
     let new = NewAlert {
         audience: alert.audience(),
@@ -122,56 +122,58 @@ pub(crate) fn raise(tables: &CoreTables<'_>, alert: &Alert, at: UtcMillis) -> Re
         cause: &form.cause,
         is_security: alert.is_security(),
     };
-    let alike = tables.alerts_like(&new)?;
-    if let Some(same) = alike.iter().rfind(|row| is_untouched(row)) {
-        return tables.repeat_alert(same.id, new.parameters, at);
+    if let Some(same) = tables.alert_like(&new)? {
+        return repeat(tables, &same, new.parameters, times, at);
     }
-    if tables.alert_count()? >= ALERT_QUEUE_MAX && !make_room(tables, new.is_security, at)? {
-        if !new.is_security {
-            return note_dropped(tables, at);
-        }
-        if let Some(same) = alike.iter().rfind(|row| !is_delivered(row)) {
-            return tables.repeat_alert(same.id, new.parameters, at);
+    // The count of the lost ones needs no room: it would take that of another.
+    let is_full = *alert != InstanceAdminAlert::AlertsDropped.into()
+        && tables.alert_count()? >= ALERT_QUEUE_MAX;
+    if is_full && !make_room(tables, new.is_security, at)? && !new.is_security {
+        return raise(tables, &InstanceAdminAlert::AlertsDropped.into(), times, at);
+    }
+    tables.insert_alert(&new, times, at).map(drop)
+}
+
+/// Counts `same` again, and has it sent again to whoever has it.
+fn repeat(
+    tables: &CoreTables<'_>,
+    same: &AlertRow,
+    parameters: &str,
+    times: u32,
+    at: UtcMillis,
+) -> Result<()> {
+    tables.repeat_alert(same.id, parameters, times, at)?;
+    if is_delivered(same) {
+        return tables.remove_deliveries(same.id);
+    }
+    for delivery in &same.deliveries {
+        if delivery.state == AlertDeliveryState::Delivered {
+            tables.put_delivery(
+                same.id,
+                &AlertDeliveryRow {
+                    state: AlertDeliveryState::Pending,
+                    changed_at: at,
+                    ..*delivery
+                },
+            )?;
         }
     }
-    tables.insert_alert(&new, at).map(drop)
+    Ok(())
 }
 
 /// Removes one alert so that another fits; false when none may go.
 fn make_room(tables: &CoreTables<'_>, for_security: bool, at: UtcMillis) -> Result<bool> {
-    let alerts = tables.alerts()?;
-    if let Some(delivered) = alerts.iter().find(|row| is_delivered(row)) {
-        tables.remove_alert(delivered.id)?;
+    if let Some(delivered) = tables.oldest_delivered_alert()? {
+        tables.remove_alert(delivered)?;
         return Ok(true);
     }
-    match alerts.iter().find(|row| !row.is_security) {
-        Some(other) if for_security => {
-            tables.remove_alert(other.id)?;
-            note_dropped(tables, at)?;
+    match tables.oldest_ordinary_alert()? {
+        Some((ordinary, times)) if for_security => {
+            tables.remove_alert(ordinary)?;
+            raise(tables, &InstanceAdminAlert::AlertsDropped.into(), times, at)?;
             Ok(true)
         }
         _ => Ok(false),
-    }
-}
-
-/// Counts one alert lost, whatever room there is.
-fn note_dropped(tables: &CoreTables<'_>, at: UtcMillis) -> Result<()> {
-    let alert = Alert::from(InstanceAdminAlert::AlertsDropped);
-    let form = alert.stored_form();
-    let new = NewAlert {
-        audience: alert.audience(),
-        kind: form.kind,
-        parameters: &form.parameters,
-        cause: &form.cause,
-        is_security: alert.is_security(),
-    };
-    match tables
-        .alerts_like(&new)?
-        .iter()
-        .rfind(|row| !is_delivered(row))
-    {
-        Some(same) => tables.repeat_alert(same.id, new.parameters, at),
-        None => tables.insert_alert(&new, at).map(drop),
     }
 }
 
@@ -209,6 +211,7 @@ pub(crate) fn address(
                 recipient: *recipient,
                 state: AlertDeliveryState::Pending,
                 attempts: 0,
+                told: 0,
                 changed_at: at,
             },
         )?;
@@ -216,12 +219,12 @@ pub(crate) fn address(
     Ok(Ok(()))
 }
 
-/// The delivery of the alert `id` to `recipient`.
+/// The delivery of the alert `id` to `recipient`, and how many times the alert was raised.
 fn delivery(
     tables: &CoreTables<'_>,
     id: AlertId,
     recipient: AlertRecipient,
-) -> Result<core::result::Result<AlertDeliveryRow, DeliveryRefused>> {
+) -> Result<core::result::Result<(AlertDeliveryRow, u32), DeliveryRefused>> {
     let Some(row) = tables.alert(id)? else {
         return Ok(Err(DeliveryRefused::UnknownAlert));
     };
@@ -229,7 +232,9 @@ fn delivery(
         .deliveries
         .into_iter()
         .find(|delivery| delivery.recipient == recipient);
-    Ok(found.ok_or(DeliveryRefused::NotARecipient))
+    Ok(found
+        .map(|delivery| (delivery, row.times))
+        .ok_or(DeliveryRefused::NotARecipient))
 }
 
 /// An attempt to deliver the alert `id` to `recipient` begins; nothing is sent before this commits.
@@ -239,7 +244,7 @@ pub(crate) fn begin(
     recipient: AlertRecipient,
     at: UtcMillis,
 ) -> Result<core::result::Result<Attempt, DeliveryRefused>> {
-    let found = match delivery(tables, id, recipient)? {
+    let (found, times) = match delivery(tables, id, recipient)? {
         Ok(found) => found,
         Err(refused) => return Ok(Err(refused)),
     };
@@ -256,6 +261,7 @@ pub(crate) fn begin(
             recipient,
             state: AlertDeliveryState::Sending,
             attempts: found.attempts.saturating_add(1),
+            told: times,
             changed_at: at,
         },
     )?;
@@ -270,7 +276,7 @@ pub(crate) fn finish(
     outcome: AttemptOutcome,
     at: UtcMillis,
 ) -> Result<core::result::Result<(), DeliveryRefused>> {
-    let found = match delivery(tables, id, recipient)? {
+    let (found, times) = match delivery(tables, id, recipient)? {
         Ok(found) => found,
         Err(refused) => return Ok(Err(refused)),
     };
@@ -278,6 +284,8 @@ pub(crate) fn finish(
         return Ok(Err(DeliveryRefused::WrongState));
     }
     let state = match outcome {
+        // Raised again meanwhile: the recipient has an older count.
+        AttemptOutcome::Delivered if found.told < times => AlertDeliveryState::Pending,
         AttemptOutcome::Delivered => AlertDeliveryState::Delivered,
         AttemptOutcome::Failed => AlertDeliveryState::Pending,
     };

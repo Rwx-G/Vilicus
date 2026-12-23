@@ -194,7 +194,7 @@ impl Rules {
             policy: AddressPolicy {
                 blocked: prefixes(&given.blocked)?,
                 documentation_ranges_public: given.documentation_ranges_public,
-                nat64_prefixes: nat64(&given.nat64_prefixes)?,
+                nat64_prefixes: nat64(&given.nat64_prefixes, given.documentation_ranges_public)?,
             },
             household_names: given
                 .household_names
@@ -240,11 +240,12 @@ fn prefixes(texts: &[String]) -> Result<Vec<Prefix>, Refused> {
     texts.iter().map(|text| prefix(text)).collect()
 }
 
-fn nat64(texts: &[String]) -> Result<Vec<Prefix>, Refused> {
+fn nat64(texts: &[String], documentation_ranges_public: bool) -> Result<Vec<Prefix>, Refused> {
     let found = prefixes(texts)?;
-    if !found.iter().all(Prefix::is_nat64) {
+    let is_nat64 = |prefix: &Prefix| prefix.is_nat64(documentation_ranges_public);
+    if !found.iter().all(is_nat64) {
         return Err(refused(
-            "a NAT64 prefix is an IPv6 /96, global or in the space set aside for NAT64",
+            "a NAT64 prefix is an IPv6 /96 in global space that is not refused, or in the space set aside for NAT64",
         ));
     }
     Ok(found)
@@ -529,6 +530,9 @@ mod tests {
             "x",
             "fd12:3456:789a:1::/96",
             "fe80::/96",
+            "2002:a4d:a::/96",
+            "2001::/96",
+            "2001:db8::/96",
         ] {
             assert!(nat64(wrong).is_err(), "{wrong}");
         }

@@ -81,10 +81,17 @@ impl Prefix {
     }
 
     /// Whether this may be the prefix of a NAT64 gateway: an IPv6 /96 in the space for them. In any other,
-    /// unique local space above all, an address of the house would pass for the public IPv4 address in its
-    /// last four bytes.
-    pub(crate) fn is_nat64(&self) -> bool {
-        self.len == 96 && NAT64_SPACE.iter().any(|space| space.covers(self))
+    /// unique local space above all, an address that is refused would pass for the public IPv4 address in its
+    /// last four bytes. The documentation ranges count as other space unless they are public.
+    pub(crate) fn is_nat64(&self, documentation_ranges_public: bool) -> bool {
+        let refused = REFUSED_GLOBAL_V6.iter().map(|(prefix, _)| prefix);
+        let documentation = DOCUMENTATION_V6
+            .iter()
+            .filter(|_| !documentation_ranges_public);
+        let mut other = refused.chain(documentation).chain([&SIX_TO_FOUR]);
+        self.len == 96
+            && NAT64_SPACE.iter().any(|space| space.covers(self))
+            && !other.any(|space| space.covers(self))
     }
 
     /// Whether every address of `other` falls inside this prefix.
@@ -361,6 +368,34 @@ mod tests {
             &policy,
         );
         assert_refused_with("4000::1".parse().unwrap(), "not global unicast", &policy);
+    }
+
+    /// Judged on its last four bytes, an address there would escape the check of its range.
+    #[test]
+    fn no_nat64_prefix_lies_in_refused_space() {
+        let refused = REFUSED_GLOBAL_V6.iter().map(|(prefix, _)| prefix);
+        for space in refused.chain([&SIX_TO_FOUR]) {
+            for address in bounds(*space) {
+                let IpAddr::V6(address) = address else {
+                    unreachable!()
+                };
+                for is_public in [false, true] {
+                    assert!(
+                        !Prefix::around(address, 96).is_nat64(is_public),
+                        "{address}"
+                    );
+                }
+            }
+        }
+        for space in DOCUMENTATION_V6 {
+            for address in bounds(*space) {
+                let IpAddr::V6(address) = address else {
+                    unreachable!()
+                };
+                let prefix = Prefix::around(address, 96);
+                assert!(!prefix.is_nat64(false) && prefix.is_nat64(true), "{prefix}");
+            }
+        }
     }
 
     #[test]

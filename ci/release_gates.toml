@@ -68,8 +68,8 @@ command = 'bash ../files/ci/gates/egress.sh'
 # Story 5.5, AC5 and AC12.
 [gate.package-core-and-egress-proxy]
 target = "package"
-checks = "the Core does not start where IPAddressDeny= does nothing, gives the egress proxy its rules and tells when it is away; the proxy learns the cgroup of the Core and nothing else"
-timeout = 300
+checks = "the Core does not start while IPAddressDeny= does nothing and starts by itself once it works, gives the egress proxy its rules and tells when it is away; the proxy learns the cgroup of the Core and nothing else"
+timeout = 600
 command = 'bash ../files/ci/gates/egress_core.sh'
 
 # Story 5.1, AC4: the settings file as the Core's user meets it. Each refused file differs from the

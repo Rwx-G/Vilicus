@@ -6,6 +6,8 @@
 Description=Vilicus check of the address filter
 Requires=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
+# Stopped with the target, or it would try again for a Core that nobody wants any more.
+PartOf=vilicus.target
 # As for the witness.
 StartLimitIntervalSec=0
 
@@ -13,6 +15,13 @@ StartLimitIntervalSec=0
 Type=oneshot
 ExecStart=/usr/lib/vilicus/vilicus-units filter-probe
 TimeoutStartSec=30
+# A check that fails is made again, each time later, up to half a minute. `direct` has the start of the Core
+# wait for that: it would fail with the check otherwise, and systemd would not start the Core again.
+Restart=on-failure
+RestartMode=direct
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
 TemporaryFileSystem=/run:ro
 BindReadOnlyPaths=/run/vilicus/filter
 ExecPaths=/usr/lib

@@ -124,7 +124,11 @@ fn main() -> ExitCode {
             }
         }
         [Some("filter-witness")] => checked(filter::witness(Path::new(filter::SOCKET))),
-        [Some("filter-probe")] => checked(filter::probe(Path::new(filter::SOCKET), filter::send)),
+        [Some("filter-probe")] => checked(filter::probe(
+            Path::new(filter::SOCKET),
+            filter::on_loopback,
+            |mouth, datagram, to| mouth.send_to(datagram, to),
+        )),
         [Some(command @ ("answer" | "answer-egress")), Some(instance)] => {
             let listening = if command == "answer" {
                 FOR_CORE
@@ -152,7 +156,7 @@ fn checked(found: Result<(), filter::Unproven>) -> ExitCode {
         }
         Err(filter::Unproven(why)) => {
             log(&format!(
-                "IPAddressDeny= is not known to work on this host, so the Core does not start: {why}"
+                "IPAddressDeny= is not known to work on this host, so the Core does not start yet: {why}"
             ));
             ExitCode::FAILURE
         }

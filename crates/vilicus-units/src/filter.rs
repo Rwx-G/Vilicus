@@ -59,7 +59,7 @@ pub(crate) fn witness(socket: &Path) -> Result<(), Unproven> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    let ear = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let ear = on_loopback()?;
     let port = ear.local_addr()?;
     hears_itself(&ear, port)?;
 
@@ -84,10 +84,12 @@ pub(crate) fn witness(socket: &Path) -> Result<(), Unproven> {
     verdict
 }
 
-/// The part of the probe, which sends its datagram with `send`.
+/// The part of the probe, which sends its datagram with `send` from the socket `open` gives. Only what refuses
+/// the datagram is the filter: a socket that is refused proves nothing, whatever the error.
 pub(crate) fn probe(
     socket: &Path,
-    send: impl FnOnce(&[u8], SocketAddr) -> io::Result<usize>,
+    open: impl FnOnce() -> io::Result<UdpSocket>,
+    send: impl FnOnce(&UdpSocket, &[u8], SocketAddr) -> io::Result<usize>,
 ) -> Result<(), Unproven> {
     let witness = connect(socket)?;
     let mut lines = BufReader::new((&witness).take(MAX_LINE));
@@ -96,7 +98,8 @@ pub(crate) fn probe(
         .split_once(' ')
         .and_then(|(port, number)| Some((port.parse().ok()?, number)))
         .ok_or_else(|| Unproven("the witness gave no port".into()))?;
-    let said = match send(number.as_bytes(), port) {
+    let mouth = open()?;
+    let said = match send(&mouth, number.as_bytes(), port) {
         // EPERM.
         Err(error) if error.raw_os_error() == Some(1) => REFUSED.to_owned(),
         Err(error) => format!("another error: {error}"),
@@ -109,15 +112,15 @@ pub(crate) fn probe(
     }
 }
 
-/// Sends `datagram` from a socket of its own.
-pub(crate) fn send(datagram: &[u8], to: SocketAddr) -> io::Result<usize> {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?.send_to(datagram, to)
+/// A socket of the loopback.
+pub(crate) fn on_loopback() -> io::Result<UdpSocket> {
+    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
 }
 
 fn hears_itself(ear: &UdpSocket, port: SocketAddr) -> Result<(), Unproven> {
     for _ in 0..TRIES {
         let number = number()?;
-        send(number.as_bytes(), port)?;
+        on_loopback()?.send_to(number.as_bytes(), port)?;
         if hears(ear, &number, ARRIVAL)? {
             return Ok(());
         }
@@ -212,7 +215,7 @@ mod tests {
         let socket = std::env::temp_dir().join(name);
         let of_witness = socket.clone();
         let witness = std::thread::spawn(move || witness(&of_witness));
-        let probed = probe(&socket, send);
+        let probed = probe(&socket, on_loopback, |_, datagram, to| send(datagram, to));
         let witnessed = witness.join().expect("ended");
         std::fs::remove_file(&socket).expect("removed");
         [witnessed, probed].map(|ended| ended.map_err(|why| why.0))
@@ -232,7 +235,7 @@ mod tests {
     fn a_datagram_that_arrives_proves_there_is_none() {
         for (name, is_admitted) in [("sent", true), ("denied", false)] {
             let ended = checked(name, |datagram, to| {
-                let sent = send(datagram, to);
+                let sent = on_loopback().expect("bound").send_to(datagram, to);
                 if is_admitted { sent } else { refused() }
             });
             for part in ended {
@@ -258,10 +261,24 @@ mod tests {
     #[test]
     fn what_others_send_to_the_port_is_not_heard() {
         let ended = checked("noise", |_, to| {
-            send(b"noise", to).expect("sent");
+            let other = on_loopback().expect("bound");
+            other.send_to(b"noise", to).expect("sent");
             refused()
         });
         assert_eq!(ended, [Ok(()), Ok(())]);
+    }
+
+    /// The same error, for another reason than the filter.
+    #[test]
+    fn a_probe_that_gets_no_socket_proves_nothing() {
+        let name = format!("vilicus-filter-mute-{}", std::process::id());
+        let socket = std::env::temp_dir().join(name);
+        let of_witness = socket.clone();
+        let witness = std::thread::spawn(move || witness(&of_witness));
+        let open = || Err(io::Error::from_raw_os_error(1));
+        assert!(probe(&socket, open, |_, _, _| refused()).is_err());
+        assert!(witness.join().expect("ended").is_err());
+        std::fs::remove_file(&socket).expect("removed");
     }
 
     /// The witness left before its verdict.
@@ -274,7 +291,7 @@ mod tests {
             let (mut stream, _) = listener.accept().expect("accepted");
             stream.write_all(b"127.0.0.1:9 1\n").expect("sent");
         });
-        assert!(probe(&socket, |_, _| refused()).is_err());
+        assert!(probe(&socket, on_loopback, |_, _, _| refused()).is_err());
         leaving.join().expect("ended");
         std::fs::remove_file(&socket).expect("removed");
     }

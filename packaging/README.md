@@ -59,10 +59,26 @@ shows `activating (auto-restart)`, not `failed`.
 `IPAddressDeny=` does nothing on a host whose kernel or container cannot attach the filter, and systemd starts
 the units all the same. So each start of the Core first runs `vilicus-filter-probe.service`, which has that line,
 and `vilicus-filter-witness.service`, which has not: the first must be refused by the kernel when it sends a
-datagram to the second, and the second must not hear it. When that fails the Core does not start.
-`systemctl status vilicus-core` then says that a dependency failed, and
-`journalctl -u vilicus-filter-probe -u vilicus-filter-witness` says why. systemd does not start the Core again by
-itself after that: correct the host, then run `systemctl restart vilicus.target`.
+datagram to the second, and the second must not hear it. While that fails the Core does not start, and
+`journalctl -u vilicus-filter-probe -u vilicus-filter-witness` says why. The check is made again after 1, 2, 4, 8,
+15, then every 30 seconds, and the Core starts by itself once it passes. Until then:
+
+- The Core raises no alert: it does not run. `systemctl status vilicus-filter-probe` shows
+  `activating (auto-restart)`, and `systemctl list-jobs` the start of the Core that waits.
+- `systemctl start vilicus-core` waits as long. Add `--no-block`, or act on the target, which does not wait.
+
+A filter lost while the Core runs is seen at its next start. `systemctl restart vilicus-filter-probe` or a stop of it
+restarts or stops the Core, which locks every partition: use `systemctl start`, which makes the check and leaves the
+Core alone.
+
+## The egress proxy and the network of the host
+
+- The group `vilicus-egress` opens the sockets of the proxy. The units that may use them have it; add no user to it.
+- The proxy asks the DNS servers of `/etc/resolv.conf`, or those behind `systemd-resolved`. After installing or
+  removing a manager of that file, `systemd-resolved` or NetworkManager for two, restart the proxy: it does not see a
+  directory that was not there when it started.
+- A host whose only DNS server is at a loopback or a link-local address, and is not `systemd-resolved`, needs
+  another one.
 
 ## What the installation must make
 

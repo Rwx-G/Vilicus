@@ -387,11 +387,17 @@ ExecPaths=/usr/lib
 [Unit]
 Requires=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
+PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/vilicus/vilicus-units filter-probe
 TimeoutStartSec=*
+Restart=on-failure
+RestartMode=direct
+RestartSec=*
+RestartSteps=*
+RestartMaxDelaySec=*
 BindReadOnlyPaths=/run/vilicus/filter
 PrivateNetwork=no
 RestrictAddressFamilies=AF_UNIX AF_INET

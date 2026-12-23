@@ -10,10 +10,11 @@ lines() { journal_of "$1" | grep -cE -- "$2" || true; }
 
 # --- AC5: the check, at each start of the Core
 works='^vilicus-units: the address filter of systemd works$'
+works_at() { test "$(lines "$1" "$works")" = "$2"; }
 for count in 1 2; do
   sudo systemctl restart $core
   for unit in $witness $filter; do
-    wait_for "$unit" test "$(lines $unit "$works")" = $count
+    wait_for "$unit" works_at $unit $count
     echo "ok: $unit says so at start $count"
   done
 done
@@ -23,27 +24,61 @@ unit_holds $witness
 for _ in $(seq 8); do sudo systemctl restart $core; done
 echo "ok: the check sets no limit to the starts of the Core"
 
+# The Core waits while the check fails, and starts by itself once it passes, whoever started it.
+refusals() { lines "$1" "^vilicus-units: IPAddressDeny= is not known to work on this host, so the Core does not start yet: $2"; }
+# Two refusals: the check is made again.
+refused_twice() { test "$(refusals "$1" "$2")" -ge $((before + 2)); }
+core_waits() {
+  for _ in $(seq 60); do refused_twice "$3" "$2" && break; sleep 1; done
+  refused_twice "$3" "$2" || failed "$1: no reason, or no second check"
+  echo "ok: $1: the log says why, and the check is made again"
+  is "$1: the Core does not run" "$(main_pid $core)" 0
+}
 core_refused() {
-  if sudo systemctl restart $core 2>/dev/null; then failed "the Core started: $1"; fi
-  is "$1: the Core does not run" "$(systemctl is-active $core || true)" inactive
-  said $3 "^vilicus-units: IPAddressDeny= is not known to work on this host, so the Core does not start: $2" ||
-    failed "$1: no reason"
-  echo "ok: $1: the log says why"
+  before=$(refusals "$3" "$2")
+  sudo systemctl --no-block restart $core
+  core_waits "$@"
+}
+mended() {
+  sudo systemctl daemon-reload
+  for _ in $(seq 60); do test "$(systemctl is-active $core)" != active || break; sleep 1; done
+  is "$1: the Core starts by itself once the check passes" "$(systemctl is-active $core)" active
 }
 # A host that does not enforce the line, played by a unit without it: its datagram leaves and arrives.
 override $filter IPAddressDeny=
-core_refused "a filter that lets a datagram through" "the datagram of a filtered unit arrived" $filter
-# Refused by something else than the filter.
-override $filter RestrictAddressFamilies= RestrictAddressFamilies=AF_UNIX
-core_refused "a datagram refused by another line" "a filtered unit sent a datagram: another error" $filter
+arrived="the datagram of a filtered unit arrived"
+core_refused "a filter that lets a datagram through" "$arrived" $filter
 sudo rm -rf "$overrides/$filter.d"
+mended "a filter that lets a datagram through"
+# The same while systemd starts a Core that crashed: nobody is there to start it by hand.
+override $filter IPAddressDeny=
+before=$(refusals $filter "$arrived")
+sudo systemctl kill --kill-whom=main --signal=KILL $core
+core_waits "a crash while the check fails" "$arrived" $filter
+sudo rm -rf "$overrides/$filter.d"
+mended "a crash while the check fails"
+# A stop of the target ends it all.
+override $filter IPAddressDeny=
+core_refused "a check that fails before a stop" "$arrived" $filter
+sudo systemctl stop vilicus.target
+before=$(refusals $filter "$arrived")
+sleep 35
+is "no check after a stop of the target" "$(refusals $filter "$arrived")" "$before"
+is "nor a Core" "$(systemctl is-active $core || true)" inactive
+sudo rm -rf "$overrides/$filter.d"
+sudo systemctl daemon-reload
+sudo systemctl start vilicus.target
+mended "a start of the target after it"
+# Another line refuses the socket: no proof of the filter.
+override $filter RestrictAddressFamilies= RestrictAddressFamilies=AF_UNIX
+core_refused "a socket refused by another line" "Address family not supported by protocol" $filter
+sudo rm -rf "$overrides/$filter.d"
+mended "a socket refused by another line"
 # A witness that hears nothing proves nothing.
 override $witness IPAddressDeny=any
 core_refused "a deaf witness" "Operation not permitted" $witness
 sudo rm -rf "$overrides/$witness.d"
-sudo systemctl daemon-reload
-sudo systemctl restart $core
-echo "ok: the Core starts once the filter is there"
+mended "a deaf witness"
 
 # --- AC1: the rules of the shipped Core. It has its own socket, and may reach nothing yet
 sudo systemctl start $egress
@@ -103,4 +138,6 @@ wait_for "the Core's connection" said vilicus-gate-other-listener '^heard '
 said vilicus-gate-other-listener '^heard 0$' || failed "the Core spoke to a listener of another user"
 echo "ok: a listener of another user hears nothing"
 sudo systemctl start $egress
+# The Core says it at the next check that passes.
+sleep 35
 wait_for "the proxy is back" said $core '^vilicus core: egress: the proxy is back, and has its rules$'

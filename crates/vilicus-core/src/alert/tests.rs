@@ -125,6 +125,7 @@ fn samples() -> Vec<Alert> {
         }
         .into(),
         InstanceAdminAlert::CoreDbOpenedLate.into(),
+        InstanceAdminAlert::EgressProxyAway.into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
     let unit = PeerUnit::parse("vilicus-ai@assistant-1-local.service").expect("a unit");

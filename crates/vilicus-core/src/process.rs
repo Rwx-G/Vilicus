@@ -24,7 +24,7 @@
 //! never reports readiness, since no file could be opened until a restart. Then the runtime and the
 //! pool ([`Execution`]), the lock on the runtime directory ([`crate::sockets`]), `core.db` under a key
 //! of the instance key ([`crate::core_db`]), without which the Core goes on, a look at `wrappers.db`,
-//! the sockets, and the main loop, which reports readiness: what systemd starts after the Core finds
+//! the sockets, the watch on the egress proxy ([`crate::egress`]), and the main loop, which reports readiness: what systemd starts after the Core finds
 //! them there. A Core that cannot make them does not start, except where its runtime directory does not
 //! exist outside its unit, as in a test: it then says so and serves nobody. Under [`UNIT`] a missing
 //! directory ends the start. A second Core does not start either, and opens no file of the first: the
@@ -94,6 +94,7 @@ use crate::availability::ModuleStates;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
 use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
+use crate::egress::EgressProxy;
 use crate::execution::Execution;
 use crate::handlers::Handlers;
 use crate::log;
@@ -331,6 +332,15 @@ fn serve(
             sockets_stop.begin();
         }
         let sockets = prepared?;
+        // Without a runtime directory there is no systemd, which makes the proxy's.
+        let egress = sockets.as_ref().map(|_| {
+            EgressProxy::watch(
+                runtime.handle(),
+                Arc::clone(execution.alerts()),
+                sockets_stop.clone(),
+            )
+        });
+        let egress = egress.transpose().map_err(StartError::Runtime)?;
         // What a gate makes the loop do starts tasks.
         let _entered = runtime.enter();
         main_loop(
@@ -341,7 +351,7 @@ fn serve(
             &mut tell_systemd,
             |turn| at_turn(turn, &execution),
         );
-        Ok(sockets)
+        Ok((sockets, egress))
     };
     until_ended(runtime, &execution, started)?;
     log::line(format_args!("stopped"));

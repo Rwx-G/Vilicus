@@ -232,6 +232,7 @@ stored! {
         CoreDbOpenedLate = "core_db_opened_late" {},
         IntruderRefused = "intruder_refused" { socket, intruder },
         SocketStuck = "socket_stuck" { socket },
+        EgressProxyAway = "egress_proxy_away" {},
         AlertsDropped = "alerts_dropped" {},
     }
 }

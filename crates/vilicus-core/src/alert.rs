@@ -386,6 +386,8 @@ pub enum InstanceAdminAlert {
         /// Where.
         socket: SocketName,
     },
+    /// The egress proxy failed its health check several times in a row: nobody goes out (AD-16).
+    EgressProxyAway,
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -605,6 +607,10 @@ impl fmt::Display for InstanceAdminAlert {
                 formatter,
                 "{socket}: a client keeps the Core from serving anybody there; stop its process, and \
                  restart the Core if that does not help"
+            ),
+            Self::EgressProxyAway => formatter.write_str(
+                "the egress proxy does not work: no process of Vilicus reaches the network; see the log of \
+                 vilicus-egress.service",
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

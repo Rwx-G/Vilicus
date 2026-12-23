@@ -41,7 +41,7 @@ use tokio::time::sleep;
 pub(crate) mod admin;
 mod connection;
 mod directory;
-mod race;
+pub(crate) mod race;
 mod refusal;
 mod stuck;
 #[cfg(test)]

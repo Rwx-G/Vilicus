@@ -10,12 +10,15 @@ DirectoryMode=0755
 SocketUser=vilicus-gate-core
 SocketMode=0600
 RemoveOnStop=yes
-# One process for each question, few at once. Above the poll limit systemd waits before it accepts
-# more; the trigger limit, which would stop the socket for good, stays out of a caller's reach. The
-# short queue bounds what a flood leaves to work through.
+# One process for each question. Above the poll limit systemd waits before it accepts more, and that is
+# what bounds a flood: neither the trigger limit, which would stop the socket for good, nor
+# MaxConnections= may ever be reached. systemd itself closes what it accepts above that one, and a
+# connection can hold a descriptor whose last close waits as long as the caller chose: no unit of the
+# host could be started meanwhile. So MaxConnections= stays above what the poll limit lets in while the
+# longest instance lives (RuntimeMaxSec= and TimeoutStopSec= of the service).
 Accept=yes
 Backlog=16
-MaxConnections=8
+MaxConnections=128
 PollLimitIntervalSec=2s
 PollLimitBurst=20
 TriggerLimitIntervalSec=2s

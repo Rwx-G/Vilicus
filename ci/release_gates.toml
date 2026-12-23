@@ -308,8 +308,8 @@ test "$answer" = served || failed "root: $answer"
 sudo -u vilicus-gate-user $double once $run/admin/admin.sock cli admin | grep -q "Permission denied" || failed "admin directory"
 answer=$(sudo -u vilicus-gate-core $double once $run/admin/admin.sock cli admin)
 refused "root alone on the administration socket" admin not-root "$(pid_in "$answer")"
-for who in "another unit on" "not root's on"; do
-  test "$(sudo journalctl -o cat -u $core | grep -c "alert to .* refused .* $who")" = 1 || failed "alerts: $who"
+for who in "socket of $ref: .* another unit;" "administration socket: .* not root's;"; do
+  test "$(sudo journalctl -o cat -u $core | grep -c "alert to .* $who")" = 1 || failed "alerts: $who"
 done
 sudo systemctl start $fork
 wait_for "the child sees the end" said $fork '^the child saw the end$'
@@ -343,8 +343,8 @@ wait_for "an orderly end" said $core '^vilicus core: stopped$'
 # Story 5.3, D166: the units helper as systemd runs it. The units played here only sleep.
 [gate.testbed-units-helper]
 target = "testbed"
-checks = "the units helper tells the Core's user the cgroup of a unit of its list, answers nothing else to nobody else, and outlives a flood"
-timeout = 180
+checks = "the units helper tells the Core's user the cgroup of a unit of its list, answers nothing else to nobody else, outlives a flood and never has systemd itself wait on a caller"
+timeout = 240
 command = '''
 set -eu
 opt=/opt/vilicus-gate
@@ -408,6 +408,26 @@ for _ in $(seq 30); do
   answer=$(ask "cgroup $unit" || true); test "$answer" = "active $path" && break; sleep 1
 done
 is "it answers after a flood" "$answer" "active $path"
+# Each connection holds the last copy of a TCP socket whose close waits 20 s. The number is that of
+# sendmsg on x86-64.
+sudo -u vilicus-gate-core perl -e 'use Socket; use IO::Handle; socket(my $l, AF_INET, SOCK_STREAM, 0);
+  bind($l, pack_sockaddr_in(0, INADDR_LOOPBACK)) && listen($l, 64) or die "listen: $!"; my (@kept, @sent);
+  sub ask { socket(my $u, AF_UNIX, SOCK_STREAM, 0);
+    connect($u, pack_sockaddr_un($ARGV[0])) or die "connect: $!"; $u }
+  for (1..40) { socket(my $s, AF_INET, SOCK_STREAM, 0); connect($s, getsockname($l)) or die "tcp: $!";
+    accept(my $o, $l); push @kept, $o; setsockopt($s, SOL_SOCKET, SO_LINGER, pack("ii", 1, 20));
+    $s->blocking(0); 1 while syswrite($s, "a" x 65536); push @sent, $s }
+  push @kept, ask() for 1..8;
+  while (my $s = shift @sent) { my $u = ask(); my $byte = "a"; my $right = pack("Qiiix4", 20, 1, 1, fileno $s);
+    my $data = pack("PQ", $byte, 1); my $message = pack("QQPQPQQ", 0, 0, $data, 1, $right, 24, 0);
+    syscall(46, fileno $u, $message, 0) == 1 or die "sendmsg: $!" }
+  $| = 1; print "passed\n"; sleep 20' $socket >/tmp/vilicus-passed & passing=$!
+while kill -0 $passing 2>/dev/null; do
+  timeout 5 systemctl show --property=Version >/dev/null || failed "systemd waits on a caller"
+  sleep 0.2
+done
+wait $passing && grep -qx passed /tmp/vilicus-passed || failed "nothing was passed"
+is "systemd closed no connection itself" "$(systemctl show --property=NRefused --value vilicus-units.socket)" 0
 for _ in $(seq 100); do
   left=$(systemctl list-units --all --no-legend --plain 'vilicus-units@*'); test -z "$left" && break; sleep 0.1
 done

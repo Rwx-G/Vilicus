@@ -13,7 +13,9 @@ StandardError=journal
 RuntimeMaxSec=5
 TimeoutStopSec=1
 
-# It is root to talk to systemd, and holds no other right of root.
+# It is of uid 0 because systemd takes orders on its private socket from nobody else. Whoever ran code in
+# it could therefore have systemd run anything as root: what protects the host is that it reads one short
+# line and knows few of them, not the settings below, which only narrow what a fault can touch.
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes

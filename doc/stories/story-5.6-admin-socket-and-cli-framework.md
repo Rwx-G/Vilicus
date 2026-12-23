@@ -52,7 +52,7 @@ So that host administration never leaks a secret through arguments, environment 
 
 **Dependencies:**
 - Story 5.3 (administration socket)
-- Story 5.2 (suspension of the security delays), for AC6; AC6 stands only if the owner keeps the acknowledgement by the instance admin
+- Story 5.2 (suspension of the security delays), for AC6, which the owner settled on 2026-12-23
 
 **References:**
 - `doc/prd.md` FR-3, FR-110

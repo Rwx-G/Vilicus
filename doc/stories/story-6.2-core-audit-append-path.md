@@ -38,6 +38,18 @@ So that the household can review what happened without the log itself becoming a
 **Then** the parameters appear only as the SHA-256 of their canonical CBOR encoding (AD-13), never in clear
 **And** a seeded-secret test (passphrases, recovery secrets, tokens, record content) inspects every entry and every log line produced and finds none of the seeded values
 
+**AC5 (Story 5.1) (AD-9, AD-17, D154)**
+**Given** an action whose call ran
+**When** its client left, or the Core received SIGTERM and wiped its keys
+**Then** its audit entry is still appended and acknowledged before the process ends, within `process::CLOSE_BOUND`, using no key of the pool while the audit writer answers (test: SIGTERM between the commit and the append; Story 6.3 has an open question for a writer that does not answer)
+**And** an action whose append is refused is answered with that refusal and the outcome of its call: a committed write is never reported as not done, nor a refused call as committed
+**And** an action `Execution::act` refuses before its call ran (the Core stops, the module cannot serve) has its entry, as any refusal
+
+**AC6 (Story 5.1) (AD-17, AD-28)**
+**Given** a write committed without an audit entry, because the Core crashed or was aborted between the two
+**When** its partition is unlocked again
+**Then** the write is found from its call record and its entry is appended then, once (test: kill the Core between the commit and the append, unlock twice, count one entry)
+
 **Dependencies:**
 - Story 6.1 (audit writer)
 - Story 5.6 (CLI framework)

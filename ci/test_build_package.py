@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -116,6 +117,47 @@ class BuildTest(unittest.TestCase):
                 self.assertRegex(fields, rf"Depends: .*{re.escape(needed)}")
             conffiles = subprocess.run(["dpkg-deb", "--info", package, "conffiles"], check=True, capture_output=True, text=True).stdout
             self.assertEqual(conffiles.split(), [f"/{entry.destination}" for entry in entries if entry.is_settings])
+
+    def test_a_package_that_is_not_the_list_fails(self) -> None:
+        """Each of these was once let through: the other check knows what may never be there, not what should."""
+        def adds(tree: Path) -> None:
+            shutil.copyfile("/usr/bin/env", tree / "usr/bin/extra")
+
+        def edits(name: str, old: str, new: str) -> Callable[[Path], None]:
+            def edit(tree: Path) -> None:
+                text = (tree / name).read_text(encoding="utf-8")
+                self.assertIn(old, text)
+                (tree / name).write_text(text.replace(old, new), encoding="utf-8")
+            return edit
+
+        def triggers(tree: Path) -> None:
+            (tree / "DEBIAN/triggers").write_text("interest-noawait /etc\n", encoding="utf-8")
+
+        audit = "usr/lib/systemd/system/vilicus-audit.service"
+        cases: dict[str, tuple[Callable[[Path], object], str]] = {
+            "a file more": (adds, "usr/bin/extra is not in the list"),
+            "a file less": (lambda tree: (tree / audit).unlink(), f"{audit} of the list is not in"),
+            "another user": (edits(audit, "User=vilicus-audit", "User=vilicus-core"), f"{audit} is not as in the list"),
+            "another executable": (lambda tree: shutil.copyfile("/usr/bin/true", tree / "usr/bin/vilicus"), "usr/bin/vilicus is not as"),
+            "another mode": (lambda tree: (tree / audit).chmod(0o600), f"{audit} is not as in the list"),
+            "a script": (edits("DEBIAN/postinst", "set -e", "set -e; rm -r /var/lib/vilicus"), "control file postinst is not as"),
+            "a script more": (triggers, "control file triggers is not in the list"),
+            "a setting dpkg forgets": (edits("DEBIAN/conffiles", "/etc/vilicus/vilicus.toml\n", ""), "control file conffiles is not as"),
+            "a field": (edits("DEBIAN/control", "Maintainer: ", "Essential: yes\nMaintainer: "), "the control file is not that"),
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            package = self.build(Path(temp))
+            self.assertEqual(bp.check_built(package, Path(temp) / "built"), [])
+            for label, (change, expected) in cases.items():
+                with self.subTest(label):
+                    tree, changed = Path(temp) / label, Path(temp) / f"{label}.deb"
+                    subprocess.run(["dpkg-deb", "--raw-extract", package, tree], check=True)
+                    change(tree)
+                    command = ["dpkg-deb", "--root-owner-group", "--build", tree, changed]
+                    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+                    violations = bp.check_built(changed, Path(temp) / "built")
+                    self.assertEqual(len(violations), 1, violations)
+                    self.assertIn(expected, violations[0])
 
     def test_the_same_sources_give_the_same_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as other:

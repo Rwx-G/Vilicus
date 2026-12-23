@@ -246,6 +246,11 @@ def main(argv: list[str] | None = None) -> int:
                 return status
         package = build_package.build(args.target_dir / RELEASE_DIR, args.target_dir / ARTEFACT_DIRS["package"])
         print(f"INFO built {package}", flush=True)
+        violations = build_package.check_built(package, args.target_dir / RELEASE_DIR)
+        for violation in violations:
+            print(violation)
+        if violations:
+            return 1
         testbed = args.target_dir / ARTEFACT_DIRS["testbed"]
         metadata_file = [] if args.metadata is None else ["--metadata", str(args.metadata)]
         return cp.main([*metadata_file, "--package", str(package), "--testbed", str(testbed)])

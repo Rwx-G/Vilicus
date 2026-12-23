@@ -49,7 +49,7 @@ So that the internal app interfaces of V0.1 are proven by executables that run l
 **AC6 (Story 5.4) (D125, D167, R57)**
 **Given** a compromised Core that puts a link in the place of a peer directory
 **When** systemd starts the instance
-**Then** no other directory of the host is mounted in it: the source of `BindPaths=` is below a directory only root can change, made for each instance before its start (test in the Debian 13 VM with a link to `/run`)
+**Then** no other directory of the host is mounted in it: the source of `BindPaths=` is below a directory only root can change, made for each instance before its start (test in the Debian 13 VM with a link to `/run` and with a link to `/`)
 **And** R57 is closed
 
 **AC7 (Story 5.4) (AD-24, D167)**

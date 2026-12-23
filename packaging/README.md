@@ -19,8 +19,10 @@ Until then the release gates install them (`install_shipped` in `ci/vm/gates/com
 ## The profile
 
 `ci/unit_profiles.toml` declares every line of every unit file, and `ci/check_units.py` fails on any
-difference: a change to a unit is a change to both files. Its rules also refuse a declaration weakened together
-with its unit, but for the few keys it names, which the review of a change judges. No drop-in and no polkit rule is shipped.
+difference. The check also holds the lines it asks of each unit, so a unit weakened together with its
+declaration fails too: a change to a unit is a change to all three. The review of a change judges what the check
+does not: `Description=`, and how large a time, a limit or another number marked `*` there is. No drop-in and no
+polkit rule is shipped.
 
 ## Units without a process
 
@@ -42,8 +44,16 @@ helper's socket. The AI processes and the plugins are not in it: the Core has th
 the Core. `vilicus-clock-wait.service` runs once for each boot and has nothing to stop. A member that fails, or is
 restarted by name, leaves the others running: the audit writer can restart without locking every member.
 
-A member that fails is started again for as long as it fails, 30 seconds apart at most. `systemctl status` shows
-it as `activating (auto-restart)`, not as `failed`, and the journal has each failure.
+A service of the target that fails is started again for as long as it fails, after a delay that grows
+exponentially from 1 to 30 seconds: 1, 2, 4, 8, 15, then 30. Each failure is in the journal; `systemctl status`
+shows `activating (auto-restart)`, not `failed`.
+
+- The delay does not shrink after a healthy time. After a series of failures, `systemctl restart vilicus.target`
+  brings it back to 1 second.
+- A socket is not started again by itself: one that fails stays down until the target is started again, or for
+  the units helper's socket the Core.
+- An attacker who can make a service fail may try again without end, every 30 seconds.
+- Each such restart of the Core also starts an audit writer that was stopped by name.
 
 ## What the installation must make
 
@@ -64,19 +74,19 @@ time server that ran 5 % fast, the clock of a Debian 13 guest ran 5 % fast under
 `systemd-timesyncd` has no such setting: it can shorten a delay by about 1.3 %, 18 minutes for 24 hours and
 2 hours for 7 days.
 
-A later line of the administrator, or a `chrony.conf` that no longer reads `conf.d`, undoes the limits without
-a word. `/usr/lib/vilicus/clock-check`, run as root, warns of either and of a chrony that does not run. chrony reads its files
-when it starts: restart it once the limits are installed or changed, then run the check. Nothing repeats the
-check later.
+A later line of the administrator, a `chrony.conf` that no longer reads `conf.d`, or an option given to chronyd
+in `/etc/default/chrony` undoes the limits without a word. `/usr/lib/vilicus/clock-check`, run as root, warns of
+each, of a chrony that does not run, and of files changed since it started, which it has not read: restart
+chrony once the limits are installed or changed, then run the check. Nothing repeats the check later.
 
 **A large offset.** Under these limits chrony corrects 1.8 seconds in an hour: ten minutes take two weeks, and an
-hour takes 83 days. Debian's configuration sets the clock at once only for an offset above a second in the first three
-updates after chrony starts. For one found later, run `chronyc makestep` as root. This does not shorten a
-security delay, which does not follow the time of day (D165).
+hour takes 83 days. Debian's configuration sets the clock at once only for an offset above a second in the first
+three updates after chrony starts. For one found later, run `chronyc makestep` as root. This shortens no
+security delay. But when the step is above 60 seconds and a security delay is pending, the Core doubts its
+clocks: the delays and tier 2 are suspended, and every adult is alerted, until somebody acknowledges it (D165).
 
 **The start.** `vilicus-clock-wait.service` has the Core wait at the first start after a boot until chrony
 has set the clock, for 60 seconds at most, so that a host without a battery-backed clock does not start in the
 past. On a host without network the Core starts a minute later, once for each boot, on the clock the host has.
-The host's own timers that
-follow `time-sync.target` wait with it. Without chrony it does not wait. `systemd-time-wait-sync.service` must stay disabled: it waits for
-`systemd-timesyncd`, without a bound.
+The host's own timers that follow `time-sync.target` wait with it. Without chrony it does not wait.
+`systemd-time-wait-sync.service` must stay disabled: it waits for `systemd-timesyncd`, without a bound.

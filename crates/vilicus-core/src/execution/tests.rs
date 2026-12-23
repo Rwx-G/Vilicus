@@ -585,10 +585,25 @@ fn locked_kib() -> u64 {
 }
 
 /// A derivation waiting for the pool holds no Argon2id memory: with two admitted on one permit, the
-/// process never locks more than one working memory. The derivations are real, at the floor.
+/// process never locks more than one working memory. The derivations are real, at the floor. The test
+/// runs in a process of its own, since it reads the locked memory of the whole process, where the
+/// other tests derive too.
 #[test]
 #[ignore = "locks Argon2id working memory at the floor"]
 fn a_derivation_waiting_for_a_permit_holds_no_working_memory() {
+    const ALONE: &str = "VILICUS_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = std::thread::current().name().expect("a test").to_owned();
+        let output = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", &name, "--ignored"])
+            .env(ALONE, "1")
+            .output()
+            .expect("started");
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{report}");
+        assert!(report.contains("1 passed"), "{report}");
+        return;
+    }
     let _limiter = LIMITER.lock().unwrap_or_else(|error| error.into_inner());
     crate::keys::tests::key_memory();
     let (runtime, pool) = pool(1);

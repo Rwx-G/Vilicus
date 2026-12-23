@@ -12,6 +12,8 @@
 //!   `start_key_memory` refuses to run beside one;
 //! - the panic hook is in place before the first thread that could panic.
 //!
+//! Then the storage library is initialised: when SQLCipher cannot be, the Core does not start, and
+//! never reports readiness, since no file could be opened until a restart.
 //! Then the settings, then the runtime and the pool ([`Execution`]), then the main loop, which
 //! reports readiness.
 //!
@@ -99,6 +101,8 @@ const _: () = assert!(CLOSE_BOUND.as_secs() > vilicus_types::HANDLER_TIME_BUDGET
 pub enum StartError {
     /// The key memory could not be protected.
     KeyMemory(KeyMemoryError),
+    /// SQLite or SQLCipher could not be initialised: no file could be opened.
+    Storage(vilicus_storage::Error),
     /// The threads of the runtime did not start.
     Runtime(io::Error),
 }
@@ -107,6 +111,7 @@ impl fmt::Display for StartError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::KeyMemory(error) => write!(formatter, "the key memory: {error}"),
+            Self::Storage(error) => write!(formatter, "the storage library: {error}"),
             Self::Runtime(error) => write!(formatter, "the runtime: {error}"),
         }
     }
@@ -117,7 +122,14 @@ impl std::error::Error for StartError {}
 /// Runs the Core with the modules of `handlers` until SIGTERM. The process must have one thread, and
 /// read nothing secret before.
 pub fn run(handlers: Handlers) -> Result<(), StartError> {
-    serve(handlers, |_, _| {})
+    serve(handlers, vilicus_storage::initialise, |_, _| {})
+}
+
+/// [`run`], with a storage library that cannot be initialised.
+#[cfg(feature = "testing")]
+pub fn run_without_storage(handlers: Handlers) -> Result<(), StartError> {
+    let refused = || Err(vilicus_storage::Error::KeyUnavailable);
+    serve(handlers, refused, |_, _| {})
 }
 
 /// What a release gate makes the Core do wrong, to see systemd restart it (Story 5.1, AC3).
@@ -134,21 +146,25 @@ pub enum Hang {
 #[cfg(feature = "testing")]
 pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> {
     const NEVER: Duration = Duration::from_secs(24 * 60 * 60);
-    serve(handlers, move |turn, execution| {
-        if turn != 3 {
-            return;
-        }
-        log::line(format_args!("hanging for a release gate: {hang:?}"));
-        match hang {
-            Hang::MainLoop => std::thread::sleep(NEVER),
-            Hang::Workers => {
-                // More tasks than workers, so that each worker takes one.
-                for _ in 0..4 * execution.workers().get() {
-                    tokio::spawn(async { std::thread::sleep(NEVER) });
+    serve(
+        handlers,
+        vilicus_storage::initialise,
+        move |turn, execution| {
+            if turn != 3 {
+                return;
+            }
+            log::line(format_args!("hanging for a release gate: {hang:?}"));
+            match hang {
+                Hang::MainLoop => std::thread::sleep(NEVER),
+                Hang::Workers => {
+                    // More tasks than workers, so that each worker takes one.
+                    for _ in 0..4 * execution.workers().get() {
+                        tokio::spawn(async { std::thread::sleep(NEVER) });
+                    }
                 }
             }
-        }
-    })
+        },
+    )
 }
 
 /// [`run`], with the task `work` makes run beside the loop once the Core is ready: what a gate makes
@@ -159,22 +175,29 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     work: impl FnOnce(Arc<Execution>) -> F,
 ) -> Result<(), StartError> {
     let mut work = Some(work);
-    serve(handlers, move |_, execution| {
-        if let Some(work) = work.take() {
-            tokio::spawn(work(Arc::clone(execution)));
-        }
-    })
+    serve(
+        handlers,
+        vilicus_storage::initialise,
+        move |_, execution| {
+            if let Some(work) = work.take() {
+                tokio::spawn(work(Arc::clone(execution)));
+            }
+        },
+    )
 }
 
-/// [`run`], with `at_turn` called at each turn of the loop with its number, from 1.
+/// [`run`], with `initialise_storage` in the place of the storage layer's, and `at_turn` called at
+/// each turn of the loop with its number, from 1.
 fn serve(
     handlers: Handlers,
+    initialise_storage: impl FnOnce() -> Result<(), vilicus_storage::Error>,
     mut at_turn: impl FnMut(u64, &Arc<Execution>),
 ) -> Result<(), StartError> {
     let stop = Arc::new(Notify::new());
     let stopping = Arc::clone(&stop);
     vilicus_crypto::start_key_memory(move || stopping.notify_one(), in_module_code)
         .map_err(StartError::KeyMemory)?;
+    initialise_storage().map_err(StartError::Storage)?;
     if let Some(warning) = settings::unread_file_warning(Path::new(SETTINGS_FILE)) {
         log::line(format_args!("{warning}"));
     }

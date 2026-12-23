@@ -1,9 +1,10 @@
 //! Story 5.1: SIGTERM during a call of module code. The keys are wiped at once. A call that ends
 //! commits, its audit entry is asked for, its file closes with an empty write-ahead log, and the Core
 //! ends with status 0. A call that never ends has the Core abort within its bound, with no core
-//! written.
+//! written; a Core whose storage library cannot be initialised never reports readiness.
 
 use std::io::{BufRead, BufReader, Lines, Read};
+use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -112,4 +113,31 @@ fn a_call_that_never_ends_has_the_core_abort_without_a_core_file() {
     assert!(messages.contains("aborting: 1 threads"), "{messages}");
     assert!(!messages.contains("stopped"), "{messages}");
     assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
+#[test]
+fn a_core_without_its_storage_library_never_reports_ready() {
+    let path = std::env::temp_dir().join(format!("testbed-storage-{}", std::process::id()));
+    let systemd = UnixDatagram::bind(&path).expect("bound");
+    systemd.set_nonblocking(true).expect("non-blocking");
+    // A Core that started would run until it is stopped.
+    let output = Command::new("timeout")
+        .args([
+            "20",
+            env!("CARGO_BIN_EXE_vilicus-testbed"),
+            "core",
+            "--without-storage",
+        ])
+        .env("NOTIFY_SOCKET", &path)
+        .output()
+        .expect("started");
+    let messages = String::from_utf8(output.stderr).expect("UTF-8");
+    assert_eq!(output.status.code(), Some(1), "{messages}");
+    assert!(
+        messages.contains("not started: the storage library"),
+        "{messages}"
+    );
+    let told = systemd.recv(&mut [0; 64]);
+    assert!(told.is_err(), "systemd was told something");
+    let _ = std::fs::remove_file(&path);
 }

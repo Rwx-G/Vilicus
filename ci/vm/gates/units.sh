@@ -9,6 +9,7 @@ is "systemd finds nothing else to say of the unit files" \
   "$(echo "$verified" | grep -E 'vilicus' | grep -vc 'Command /usr/lib/vilicus/plugins/.* is not executable' || true)" 0
 static="core gateway audit egress"
 sudo systemctl start vilicus.target
+for name in $static units.socket; do wait_for "vilicus-$name" systemctl is-active --quiet vilicus-$name; done
 # systemd shows the watchdog of a unit that runs only.
 python3 "$files/ci/check_units.py" --loaded --security || failed "the profile"
 users=

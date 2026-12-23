@@ -3,6 +3,7 @@
 # proxy may reach in the place of IPAddressDeny=any, which keeps the network closed until then.
 [Unit]
 Description=Vilicus egress proxy (not built in this version)
+After=vilicus.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 

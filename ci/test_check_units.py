@@ -278,6 +278,9 @@ class RulesTest(unittest.TestCase):
         for name, key, values, section in (
             (CORE, "After", ["time-sync.target"], "Unit"),
             (CORE, "After", [cu.AUDIT], "Unit"),
+            (CORE, "After", [f"{cu.AUDIT} time-sync.target"], "Unit"),
+            (cu.HELPER_SOCKET, "After", [], "Unit"),
+            ("vilicus-gateway.socket", "PartOf", [], "Unit"),
             (CORE, "PartOf", [], "Unit"),
             (cu.AUDIT, "PartOf", [], "Unit"),
             (CORE, "WantedBy", ["multi-user.target"], "Install"),

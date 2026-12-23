@@ -2,6 +2,7 @@
 # adds its key, its runtime directory and Type=notify.
 [Unit]
 Description=Vilicus audit writer (not built in this version)
+After=vilicus.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 

@@ -32,7 +32,8 @@ exists (Story 7.1).
 ## Stopping and starting
 
 Act on `vilicus.target`: `systemctl restart vilicus.target`, `systemctl stop vilicus.target`. systemd then does
-it in one job, in which the Core ends before the audit writer that records its last actions. The host's own stop
+it in one job, in which the Core ends before the audit writer that records its last actions. A stop returns once every
+member ended; a start returns before they are ready, so ask `systemctl status 'vilicus-*'`. The host's own stop
 keeps that order too. `systemctl stop` with several names makes a job of each: `systemctl stop vilicus-audit
 vilicus-core` ends the audit writer while the Core still works.
 

@@ -5,7 +5,7 @@ Description=Vilicus Core
 # None of these keeps the Core from starting when it fails: without them the Core refuses its peers, keeps
 # its emergency entries, or starts on a clock that may be wrong, and says so.
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
-After=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
 # Stopped and restarted with the audit writer in one job, which keeps the order above.
 PartOf=vilicus.target
 StartLimitIntervalSec=0

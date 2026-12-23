@@ -1,6 +1,7 @@
 # The socket the Core asks the units helper on (D166).
 [Unit]
 Description=Vilicus units helper socket
+After=vilicus.target
 PartOf=vilicus.target
 
 [Socket]

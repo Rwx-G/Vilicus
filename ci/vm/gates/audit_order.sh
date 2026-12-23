@@ -36,9 +36,11 @@ round() {
     "Stopping vilicus-core Stopped vilicus-core Stopping vilicus-audit Stopped vilicus-audit"
 }
 
-round "the stop of the target" sudo systemctl stop vilicus.target
-is "the Core is stopped" "$(systemctl is-active $core || true)" inactive
+stop_target() { sudo systemctl stop vilicus.target; left=$(systemctl is-active $core $audit | xargs); }
+round "the stop of the target" stop_target
+is "the stop of the target waited for its members" "$left" "inactive inactive"
 round "the restart of the target" sudo systemctl restart vilicus.target
+wait_for "the Core runs again" systemctl is-active --quiet $core
 is "the audit writer runs again" "$(systemctl is-active $audit)" active
 starts=$(sudo journalctl --no-pager -o cat --since "$begun" -u $core -u $audit | sed -n 's/^Started \(vilicus-[a-z]*\).*/\1/p' | tail -n +3 | head -n 2 | xargs)
 is "it started before the Core" "$starts" "vilicus-audit vilicus-core"
@@ -51,6 +53,7 @@ round "the end of the host" sudo systemctl start vilicus-gate-shutdown.target
 # The writer alone fails, then restarts: the Core stays, and its keys with it (AD-17).
 override $core
 sudo systemctl start vilicus.target
+sudo systemctl start $audit $core
 main=$(main_pid $core)
 writer=$(main_pid $audit)
 replaced() { local now; now=$(main_pid $audit); test "$now" != 0 && test "$now" != "$writer"; }

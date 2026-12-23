@@ -326,6 +326,13 @@ def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | N
     if name == HELPER_SOCKET:
         for key in (*HELPER_SOCKET_LINES, *sorted(HELPER_SOCKET_BOUNDS)):
             rule(values(key, "Socket") != [], f"lacks {key}=")
+    if name not in (*TEMPLATES, TARGET, HELPER, CLOCK_WAIT):
+        rule(
+            values("PartOf", "Unit") == [TARGET]
+            and values("WantedBy", "Install") == [TARGET]
+            and TARGET in " ".join(values("After", "Unit")).split(),
+            f"is not started and stopped with {TARGET}, which waits for its end (AD-17)",
+        )
     if not service:
         return broken
 
@@ -347,7 +354,6 @@ def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | N
         rule("time-sync.target" in after, "does not wait for the clock (AD-30)")
         rule(values("LimitMEMLOCK") != [], "lacks LimitMEMLOCK= (D131)")
     if name in (CORE, AUDIT):
-        rule(values("PartOf", "Unit") == [TARGET] and values("WantedBy", "Install") == [TARGET], f"is not stopped and started with {TARGET} (AD-17)")
         rule(values("StartLimitIntervalSec", "Unit") == ["0"] and values("Restart") == ["on-failure"], "stays down after a few failures")
     return broken
 

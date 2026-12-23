@@ -81,7 +81,7 @@ profile = "service"
 lines = '''
 [Unit]
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
-After=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
@@ -115,7 +115,7 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
-After=vilicus-core.service
+After=vilicus.target vilicus-core.service
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
@@ -138,6 +138,7 @@ WantedBy=vilicus.target
 [unit."vilicus-gateway.socket"]
 lines = '''
 [Unit]
+After=vilicus.target
 PartOf=vilicus.target
 [Socket]
 ListenStream=127.0.0.1:443
@@ -149,6 +150,7 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
+After=vilicus.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
@@ -172,6 +174,7 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
+After=vilicus.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
@@ -225,6 +228,7 @@ LoadCredential=secret:vilicus-plugin.%i
 [unit."vilicus-units.socket"]
 lines = '''
 [Unit]
+After=vilicus.target
 PartOf=vilicus.target
 [Socket]
 ListenStream=/run/vilicus/units/units.sock

@@ -2,6 +2,7 @@
 # there is a Gateway a client would connect and wait for ever.
 [Unit]
 Description=Vilicus Gateway socket (the Gateway is not built in this version)
+After=vilicus.target
 PartOf=vilicus.target
 
 [Socket]

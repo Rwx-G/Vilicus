@@ -2,7 +2,7 @@
 # its certificate, its socket of the Core (BindPaths= of /run/vilicus/core/peer/%n) and Type=notify.
 [Unit]
 Description=Vilicus Gateway (not built in this version)
-After=vilicus-core.service
+After=vilicus.target vilicus-core.service
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 

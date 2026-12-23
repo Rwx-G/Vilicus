@@ -18,6 +18,7 @@ use crate::keys::tests::key_memory;
 use crate::record::tests::{noon, scratch_dir};
 use crate::record::tests_call::ella;
 use crate::registry::Registry;
+use crate::sockets::tests::{runtime, scratch};
 
 const WATCHDOG_OF_TESTS: Duration = Duration::from_millis(500);
 
@@ -26,6 +27,40 @@ fn started() -> (Runtime, Execution) {
     let handlers = Handlers::new(registry, &[]).expect("no code");
     let cores = NonZeroUsize::new(2).expect("two");
     Execution::start(handlers, Arc::new(ModuleStates::new()), cores).expect("started")
+}
+
+// The sockets at the start (Story 5.3)
+
+/// They are there when the function returns, which is before readiness: the administration socket, then
+/// what the caller adds.
+#[test]
+fn the_sockets_are_made_before_the_loop() {
+    let (runtime, directory) = (runtime(), scratch());
+    let mut listened = false;
+    let listen = |_: &Sockets| {
+        listened = directory.join("admin/admin.sock").exists();
+        Ok(())
+    };
+    open_sockets(runtime.handle(), &directory, Stop::default(), listen).expect("made");
+    assert!(listened);
+}
+
+/// Without its directory the Core opens no socket and goes on; with one it cannot trust, it does not
+/// start.
+#[test]
+fn a_core_without_its_directory_goes_on_and_one_with_another_s_does_not() {
+    let (runtime, directory) = (runtime(), scratch());
+    let open = |path: &Path| {
+        open_sockets(runtime.handle(), path, Stop::default(), |_| {
+            panic!("no peer socket is made")
+        })
+    };
+    open(&directory.join("absent")).expect("goes on");
+    std::fs::write(directory.join("admin"), "planted").expect("written");
+    assert!(matches!(
+        open(&directory),
+        Err(SocketError::UnsafeDirectory(_))
+    ));
 }
 
 /// What systemd was told, and when.

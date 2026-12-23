@@ -1,0 +1,281 @@
+//! The Core's Unix sockets (spine AD-12, AD-24, AD-55, D125; Story 5.3): the administration socket and
+//! one socket for each peer unit, who may talk on each, and how much of the Core one client can hold.
+//!
+//! A connection goes through these steps, and any of them ends it:
+//!
+//! 1. **Accepted**, when its socket has a place for it: at most [`Limits::connections`] at once, the
+//!    others wait in the kernel's queue. Each socket has its own places and its own task, so no peer
+//!    keeps another, or the administrator, from being served.
+//! 2. **Verified**, before anything is read from it: a peer by its unit (`identity`), the
+//!    administrator as uid 0. A client refused here is sent nothing.
+//! 3. **Greeted**: its first frame is a `Hello` with the socket's protocol, a version the Core speaks
+//!    and, on a peer socket, the unit already verified.
+//! 4. **Served**: frames within the bounds of the socket's kind, requests answered by the socket's
+//!    [`Service`].
+//!
+//! A peer connection also ends when the process verified exits, whoever still holds the socket. What was
+//! granted over a connection ends with it ([`Connection::bind`]).
+//!
+//! Every refusal is counted and logged, by a closed name and the numbers the kernel gives of the
+//! client, never with anything the client sent.
+//!
+//! Once the Core stops ([`Stop`]), the listening sockets close, a connection not greeted yet is closed,
+//! and a request is answered `core.stopping`, retryable. The requests in progress go on for as long as
+//! the runtime does: the end of the Core waits for the actions they began and not for them
+//! ([`process`](crate::process)).
+
+use std::collections::HashSet;
+use std::os::unix::net::UnixListener as StdUnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::net::{UnixListener, UnixStream};
+use tokio::runtime::Handle;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::sleep;
+
+pub(crate) mod admin;
+mod connection;
+mod directory;
+mod identity;
+mod race;
+mod refusal;
+#[cfg(test)]
+pub(crate) mod tests;
+
+pub use connection::{Connection, Peer, Service};
+pub use directory::{RUNTIME_DIRECTORY, SocketError};
+pub use identity::{ControlGroup, PeerUnit, UnitCgroups};
+pub use race::Stop;
+pub use refusal::Refusal;
+
+use directory::Directory;
+use identity::{CGROUP_ROOT, Evidence, ExpectedUnit};
+use race::{First, first};
+use refusal::Refusals;
+
+/// The user the administration socket accepts.
+const ROOT: u32 = 0;
+
+/// Pause after the kernel refused to accept, when the Core has no descriptor left for example: the
+/// client waits in the queue meanwhile.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(200);
+
+/// What one client can take of the Core. `[ASSUMPTION]`: no document fixes these values. The first two
+/// also bound its memory: each request in progress holds a frame and may wait with another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Connections open at once on one socket.
+    pub connections: usize,
+    /// Requests in progress at once on one connection.
+    pub requests: usize,
+    /// Wait for systemd's word on a unit's cgroup.
+    pub cgroup: Duration,
+    /// Wait for a whole `Hello`, from the moment the client is verified.
+    pub hello: Duration,
+    /// Wait for the rest of a frame, once it started.
+    pub frame: Duration,
+    /// Wait for the peer to read an answer.
+    pub reply: Duration,
+    /// Wait for the service to answer a request. It is above the budget of a call of module code and
+    /// the wait for its writer.
+    pub answer: Duration,
+}
+
+impl Limits {
+    /// The Core's.
+    pub const CORE: Self = Self {
+        connections: 4,
+        requests: 8,
+        cgroup: Duration::from_secs(5),
+        hello: Duration::from_secs(5),
+        frame: Duration::from_secs(10),
+        reply: Duration::from_secs(10),
+        answer: Duration::from_secs(30),
+    };
+}
+
+const _: () =
+    assert!(Limits::CORE.answer.as_secs() > 2 * vilicus_types::HANDLER_TIME_BUDGET.as_secs());
+
+/// Who a socket lets in.
+enum Entry {
+    /// Processes of one unit.
+    Unit(ExpectedUnit),
+    /// Processes of one user.
+    User(u32),
+}
+
+/// One listening socket: what the task that accepts and the tasks of its connections share.
+struct Listening<S> {
+    entry: Entry,
+    service: Arc<S>,
+    refusals: Refusals,
+    stop: Stop,
+    limits: Limits,
+}
+
+/// The Core's sockets, in its runtime directory.
+pub struct Sockets {
+    runtime: Handle,
+    directory: Directory,
+    cgroup_root: PathBuf,
+    peers: Mutex<HashSet<PeerUnit>>,
+    stop: Stop,
+    limits: Limits,
+}
+
+impl Sockets {
+    /// Checks and prepares `directory`, for sockets served on `runtime` until `stop` begins.
+    pub fn open(
+        runtime: Handle,
+        directory: &Path,
+        stop: Stop,
+        limits: Limits,
+    ) -> Result<Self, SocketError> {
+        Ok(Self {
+            runtime,
+            directory: Directory::open(directory)?,
+            cgroup_root: CGROUP_ROOT.into(),
+            peers: Mutex::default(),
+            stop,
+            limits,
+        })
+    }
+
+    /// These sockets, with the cgroups of a test.
+    #[cfg(test)]
+    pub(crate) fn with_cgroup_root(self, cgroup_root: PathBuf) -> Self {
+        Self {
+            cgroup_root,
+            ..self
+        }
+    }
+
+    /// Makes the administration socket and serves it to root with `service`.
+    pub fn listen_admin<S: Service>(&self, service: Arc<S>) -> Result<(), SocketError> {
+        self.serve(
+            self.directory.admin()?,
+            "admin".to_owned(),
+            Entry::User(ROOT),
+            service,
+        )
+    }
+
+    /// Makes the socket of `unit` and serves it with `service` to the processes of that unit, whose
+    /// cgroup `cgroups` tells. A unit has one socket for the life of the Core.
+    pub fn listen_peer<S: Service>(
+        &self,
+        unit: PeerUnit,
+        cgroups: Arc<dyn UnitCgroups>,
+        service: Arc<S>,
+    ) -> Result<(), SocketError> {
+        let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+        if peers.contains(&unit) {
+            return Err(SocketError::AlreadyListening(unit));
+        }
+        let listener = self.directory.peer(&unit)?;
+        let expected = ExpectedUnit::new(unit.clone(), cgroups, self.cgroup_root.clone());
+        self.serve(
+            listener,
+            format!("peer/{unit}"),
+            Entry::Unit(expected),
+            service,
+        )?;
+        peers.insert(unit);
+        Ok(())
+    }
+
+    fn serve<S: Service>(
+        &self,
+        listener: StdUnixListener,
+        name: String,
+        entry: Entry,
+        service: Arc<S>,
+    ) -> Result<(), SocketError> {
+        let _entered = self.runtime.enter();
+        let listener = UnixListener::from_std(listener).map_err(|error| SocketError::Io {
+            path: name.clone().into(),
+            error,
+        })?;
+        let listening = Arc::new(Listening {
+            entry,
+            service,
+            refusals: Refusals::new(name),
+            stop: self.stop.clone(),
+            limits: self.limits,
+        });
+        self.runtime.spawn(accept(listener, listening));
+        Ok(())
+    }
+}
+
+/// Accepts the clients of one socket, each into a task of its own, until the Core stops. The socket
+/// then closes, and so do the connections in its queue.
+async fn accept<S: Service>(listener: UnixListener, listening: Arc<Listening<S>>) {
+    let places = Arc::new(Semaphore::new(listening.limits.connections));
+    let accepting = async {
+        loop {
+            let Ok(place) = Arc::clone(&places).acquire_owned().await else {
+                return;
+            };
+            match listener.accept().await {
+                Ok((stream, _)) if !listening.stop.has_begun() => {
+                    tokio::spawn(client(stream, Arc::clone(&listening), place));
+                }
+                Ok(_) => return,
+                Err(_) => {
+                    listening.refusals.record(Refusal::Io, None);
+                    sleep(ACCEPT_AGAIN).await;
+                }
+            }
+        }
+    };
+    let (First::A(()) | First::B(())) = first(listening.stop.begun(), accepting).await;
+    drop(listener);
+    listening.refusals.tell_rest();
+}
+
+/// Verifies the client of `stream`, before anything is read from it, then serves it.
+async fn client<S: Service>(
+    stream: UnixStream,
+    listening: Arc<Listening<S>>,
+    _place: OwnedSemaphorePermit,
+) {
+    // The first thing done with it: the longer the wait, the likelier the process is gone.
+    let evidence = match &listening.entry {
+        Entry::Unit(_) => Evidence::of(&stream).map(Some),
+        Entry::User(_) => Ok(None),
+    };
+    let found = identity::client(&stream).ok();
+    let ended = async {
+        let evidence = evidence?;
+        let peer = match (&listening.entry, &evidence) {
+            (Entry::Unit(expected), Some(evidence)) => {
+                expected.verify(evidence, listening.limits.cgroup).await?;
+                Peer::Unit(expected.unit().clone())
+            }
+            (Entry::User(user), _) => {
+                let client = identity::client(&stream)?;
+                if client.uid != *user {
+                    return Err(Refusal::NotRoot);
+                }
+                Peer::Root
+            }
+            (Entry::Unit(_), None) => return Err(Refusal::NoPidfd),
+        };
+        connection::serve(
+            stream,
+            Arc::clone(&listening.service),
+            Arc::new(Connection::new(peer)),
+            evidence.as_ref().map(|evidence| &evidence.end),
+            listening.stop.clone(),
+            listening.limits,
+        )
+        .await
+    };
+    if let Err(refusal) = ended.await {
+        listening.refusals.record(refusal, found);
+    }
+}

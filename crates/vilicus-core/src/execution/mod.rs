@@ -129,6 +129,7 @@ impl Execution {
             .max_blocking_threads(permits.get())
             .thread_stack_size(THREAD_STACK)
             .thread_name("vilicus-core")
+            .enable_io()
             .enable_time()
             .build()?;
         let threads = Progress::new();

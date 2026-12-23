@@ -185,7 +185,7 @@ impl FileWriter {
     /// Runs `job` on the writer thread, after the jobs sent before it. Once it is queued it runs,
     /// also when the caller stops waiting for it. The wait for room in the queue is bounded by the
     /// time one call may take ([`WriterError::Busy`]).
-    pub async fn run<T: Send + 'static>(
+    pub(crate) async fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce(&OpenFile<'_>) -> T + Send + 'static,
     ) -> Result<TimedWrite<T>, WriterError> {

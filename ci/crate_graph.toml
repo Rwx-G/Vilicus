@@ -198,3 +198,4 @@ forbid_attribute = ["vilicus-mod-*", "vilicus-plugin-*", "vilicus-double-*"]
 [unsafe_code.modules]
 vilicus-crypto = "src/memory"
 vilicus-storage = "src/ffi"
+vilicus-core = "src/pidfd"

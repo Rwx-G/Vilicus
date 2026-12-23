@@ -690,6 +690,7 @@ name = "vilicus-core"
 version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
+ "libc",
  "rusqlite",
  "sd-notify",
  "tokio",

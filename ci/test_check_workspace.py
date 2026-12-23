@@ -966,7 +966,10 @@ class ShippedSourcesTest(WorkspaceTestCase):
                 with self.subTest(crate=crate, case=label):
                     self.setUp()
                     self.write(crate, "src/extra.rs", source)
-                    self.assert_single(self.workspace.check(), f"extra.rs of {crate}")
+                    violations = self.workspace.check()
+                    # A computed include in a crate with an unsafe module also breaks the unsafe rule.
+                    shipped = [violation for violation in violations if not violation.startswith("unsafe:")]
+                    self.assert_single(shipped, f"extra.rs of {crate}")
 
     def test_paths_inside_the_package_comments_and_unlinked_crates_pass(self) -> None:
         self.write(

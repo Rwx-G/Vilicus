@@ -12,10 +12,15 @@
 //!   `start_key_memory` refuses to run beside one;
 //! - the panic hook is in place before the first thread that could panic.
 //!
-//! Then the storage library is initialised: when SQLCipher cannot be, the Core does not start, and
+//! Then the kernel is asked for a pidfd of a socket's peer, which Linux has since 6.5: without it the
+//! Core could not know who talks to it, and does not start (AD-24). Then the storage library is
+//! initialised: when SQLCipher cannot be, the Core does not start, and
 //! never reports readiness, since no file could be opened until a restart. Then the settings, the
 //! runtime and the pool ([`Execution`]), `core.db` ([`crate::core_db`]), without which the Core goes
-//! on, a look at `wrappers.db`, and the main loop, which reports readiness.
+//! on, a look at `wrappers.db`, the sockets ([`crate::sockets`]), and the main loop, which reports
+//! readiness: what systemd starts after the Core finds them there. A Core that cannot make them does
+//! not start, except where its runtime directory does not exist, as outside systemd: it then says
+//! so and serves nobody.
 //!
 //! # The main loop and the watchdog
 //!
@@ -35,7 +40,8 @@
 //!
 //! # End
 //!
-//! On SIGTERM the key pool is wiped first, by a thread that waits for nobody (D154). The loop then
+//! On SIGTERM the key pool is wiped first, by a thread that waits for nobody (D154), which then has the
+//! sockets accept nobody and serve no request any more. The loop then
 //! tells systemd, and the Core stops ([`Execution`]): no job, opening or action starts any more,
 //! queued calls of module code are answered `module_unavailable`, the calls that run end their
 //! transactions, whose connections need no key any more, the files close, and the actions in
@@ -72,7 +78,10 @@ use crate::core_db::{CorePaths, check_wrappers};
 use crate::execution::Execution;
 use crate::handlers::Handlers;
 use crate::log;
+use crate::pidfd;
 use crate::settings::{self, SETTINGS_FILE};
+use crate::sockets::admin::AdminService;
+use crate::sockets::{Limits, RUNTIME_DIRECTORY, SocketError, Sockets, Stop};
 
 /// Time between two turns of the main loop.
 pub const TICK: Duration = Duration::from_secs(1);
@@ -112,18 +121,27 @@ const _: () = assert!(CLOSE_BOUND.as_secs() > vilicus_types::HANDLER_TIME_BUDGET
 pub enum StartError {
     /// The key memory could not be protected.
     KeyMemory(KeyMemoryError),
+    /// The kernel does not say which process is at the other end of a socket: it is older than 6.5.
+    Kernel(io::Error),
     /// SQLite or SQLCipher could not be initialised: no file could be opened.
     Storage(vilicus_storage::Error),
     /// The threads of the runtime did not start.
     Runtime(io::Error),
+    /// The sockets could not be made as they must be.
+    Sockets(SocketError),
 }
 
 impl fmt::Display for StartError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::KeyMemory(error) => write!(formatter, "the key memory: {error}"),
+            Self::Kernel(error) => write!(
+                formatter,
+                "the kernel gives no pidfd of a socket's peer, which Linux does since 6.5: {error}"
+            ),
             Self::Storage(error) => write!(formatter, "the storage library: {error}"),
             Self::Runtime(error) => write!(formatter, "the runtime: {error}"),
+            Self::Sockets(error) => write!(formatter, "the sockets: {error}"),
         }
     }
 }
@@ -133,14 +151,20 @@ impl std::error::Error for StartError {}
 /// Runs the Core with the modules of `handlers` until SIGTERM. The process must have one thread, and
 /// read nothing secret before.
 pub fn run(handlers: Handlers) -> Result<(), StartError> {
-    serve(handlers, vilicus_storage::initialise, |_, _| {})
+    serve(handlers, check_host, |_, _| Ok(()), |_, _| {})
+}
+
+/// What the Core needs of its host before it starts a thread.
+fn check_host() -> Result<(), StartError> {
+    pidfd::check_kernel().map_err(StartError::Kernel)?;
+    vilicus_storage::initialise().map_err(StartError::Storage)
 }
 
 /// [`run`], with a storage library that cannot be initialised.
 #[cfg(feature = "testing")]
 pub fn run_without_storage(handlers: Handlers) -> Result<(), StartError> {
-    let refused = || Err(vilicus_storage::Error::KeyUnavailable);
-    serve(handlers, refused, |_, _| {})
+    let refused = || Err(StartError::Storage(vilicus_storage::Error::KeyUnavailable));
+    serve(handlers, refused, |_, _| Ok(()), |_, _| {})
 }
 
 /// What a release gate makes the Core do wrong, to see systemd restart it (Story 5.1, AC3).
@@ -159,7 +183,8 @@ pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> 
     const NEVER: Duration = Duration::from_secs(24 * 60 * 60);
     serve(
         handlers,
-        vilicus_storage::initialise,
+        check_host,
+        |_, _| Ok(()),
         move |turn, execution| {
             if turn != 3 {
                 return;
@@ -188,7 +213,8 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     let mut work = Some(work);
     serve(
         handlers,
-        vilicus_storage::initialise,
+        check_host,
+        |_, _| Ok(()),
         move |_, execution| {
             if let Some(work) = work.take() {
                 tokio::spawn(work(Arc::clone(execution)));
@@ -197,20 +223,34 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     )
 }
 
-/// [`run`], with `initialise_storage` in the place of the storage layer's, and `at_turn` called at
-/// each turn of the loop with its number, from 1.
+/// [`run`], with the peer sockets `listen` makes beside the administration socket: the doubles of the
+/// peers whose stories are not built connect to them in the release gates (Story 5.3).
+#[cfg(feature = "testing")]
+pub fn run_with_peers(
+    handlers: Handlers,
+    listen: impl FnOnce(&Sockets, &Arc<Execution>) -> Result<(), SocketError>,
+) -> Result<(), StartError> {
+    serve(handlers, check_host, listen, |_, _| {})
+}
+
+/// [`run`], with `check` in the place of [`check_host`], the peer sockets `listen` makes, and `at_turn`
+/// called at each turn of the loop with its number, from 1.
 fn serve(
     handlers: Handlers,
-    initialise_storage: impl FnOnce() -> Result<(), vilicus_storage::Error>,
+    check: impl FnOnce() -> Result<(), StartError>,
+    listen: impl FnOnce(&Sockets, &Arc<Execution>) -> Result<(), SocketError>,
     mut at_turn: impl FnMut(u64, &Arc<Execution>),
 ) -> Result<(), StartError> {
     let (sigterm, stop) = mpsc::channel();
+    let sockets_stop = Stop::default();
+    let stop_sockets = sockets_stop.clone();
     let on_sigterm = move || {
+        stop_sockets.begin();
         // The loop may have ended.
         let _ = sigterm.send(());
     };
     vilicus_crypto::start_key_memory(on_sigterm, in_module_code).map_err(StartError::KeyMemory)?;
-    initialise_storage().map_err(StartError::Storage)?;
+    check()?;
     if let Some(warning) = settings::unread_file_warning(Path::new(SETTINGS_FILE)) {
         log::line(format_args!("{warning}"));
     }
@@ -237,8 +277,15 @@ fn serve(
         execution.alerts(),
     ));
     log::line(format_args!(
-        "this version is not finished: it opens no socket and no partition, and serves nobody"
+        "this version is not finished: it opens no partition and has no command to serve"
     ));
+    open_sockets(
+        runtime.handle(),
+        Path::new(RUNTIME_DIRECTORY),
+        sockets_stop,
+        |sockets| listen(sockets, &execution),
+    )
+    .map_err(StartError::Sockets)?;
     {
         // What a gate makes the loop do starts tasks.
         let _entered = runtime.enter();
@@ -257,6 +304,25 @@ fn serve(
     }
     log::line(format_args!("stopped"));
     Ok(())
+}
+
+/// Makes the administration socket in `directory`, and the peer sockets `listen` makes. Without the
+/// directory there is none, which is said: only systemd makes it, for the Core's unit.
+fn open_sockets(
+    runtime: &Handle,
+    directory: &Path,
+    stop: Stop,
+    listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
+) -> Result<(), SocketError> {
+    let sockets = match Sockets::open(runtime.clone(), directory, stop, Limits::CORE) {
+        Err(missing @ SocketError::NoDirectory(_)) => {
+            log::line(format_args!("no socket is open: {missing}"));
+            return Ok(());
+        }
+        sockets => sockets?,
+    };
+    sockets.listen_admin(Arc::new(AdminService))?;
+    listen(&sockets)
 }
 
 /// Stops the Core within `close`, then waits for the threads left within `pool`. Returns how many

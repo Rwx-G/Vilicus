@@ -329,6 +329,44 @@ mod tests {
         assert_eq!(settings.audit_spool_entries(), 20_000);
     }
 
+    /// The file the package installs says what applies without it, and the bounds of each setting (Story
+    /// 5.7).
+    #[test]
+    fn the_file_of_the_package_shows_every_setting_with_its_default() {
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packaging/etc/vilicus.toml"
+        );
+        let shipped = std::fs::read_to_string(file).expect("read");
+        assert_eq!(Settings::from_toml(&shipped), Ok(Settings::default()));
+        let shown: Vec<&str> = shipped
+            .lines()
+            .filter_map(|line| line.strip_prefix('#'))
+            .filter(|line| !line.starts_with(' ') && !line.is_empty())
+            .collect();
+        assert_eq!(
+            Settings::from_toml(&shown.join("\n")),
+            Ok(Settings::default())
+        );
+        let bounds = [
+            (OperatorSetting::BackupSchedule, BACKUP_HOURS),
+            (OperatorSetting::CertificateAlertLeadTime, LEAD_TIME_DAYS),
+            (OperatorSetting::AuditSpoolSize, SPOOL_ENTRIES),
+        ];
+        assert_eq!(shown.len(), OperatorSetting::ALL.len());
+        for (setting, bounds) in bounds {
+            let line = shipped
+                .lines()
+                .position(|line| {
+                    line.starts_with(&format!("#{setting} = ", setting = setting.as_str()))
+                })
+                .expect("the setting");
+            let said = shipped.lines().nth(line - 1).expect("what it is");
+            let expected = format!(", {} to {}.", bounds.start(), bounds.end());
+            assert!(said.ends_with(&expected), "{said}");
+        }
+    }
+
     /// What the log shows is what the file would say, the defaults included.
     #[test]
     fn the_settings_shown_are_the_settings_read() {

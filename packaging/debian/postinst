@@ -1,0 +1,72 @@
+#!/bin/sh
+# Run by dpkg as root once the files are in place, on an installation, an upgrade and an upgrade that failed;
+# safe to run again. It writes no file of the household (packaging/README.md, "Installing").
+set -e
+
+case "$1" in
+configure | abort-upgrade | abort-remove | abort-deconfigure) ;;
+*) exit 0 ;;
+esac
+
+data=/var/lib/vilicus
+systemd-sysusers /usr/lib/sysusers.d/vilicus.conf
+install -d -o vilicus-core -g vilicus-core -m 0711 $data
+# The Core's user owns the directory above, so a name that is there, a link for one, is left as it is.
+if mkdir -m 0700 $data/audit 2>/dev/null; then
+  chown -h vilicus-audit:vilicus-audit $data/audit
+elif [ ! -d $data/audit ] || [ -L $data/audit ]; then
+  echo "vilicus: $data/audit is not a directory, and the audit writer needs one there" >&2
+  exit 1
+fi
+
+getent passwd | cut -d: -f1 | { grep -E '^v[ap]-' || true; } | while read -r name; do
+  echo "vilicus: this host has a user $name: an AI process or a plugin of that name would run as it." \
+    "Rename that user." >&2
+done
+
+# As debhelper does it: a unit the administrator masked is an error it shows, and stays masked. The Gateway and
+# its socket wait for Story 7.1, which builds it.
+for unit in vilicus.target vilicus-core.service vilicus-audit.service vilicus-egress.service \
+  vilicus-units.socket vilicus-units-egress.socket; do
+  deb-systemd-helper unmask $unit >/dev/null || true
+  if deb-systemd-helper --quiet was-enabled $unit; then
+    deb-systemd-helper enable $unit >/dev/null || true
+  else
+    deb-systemd-helper update-state $unit >/dev/null || true
+  fi
+done
+
+if [ -d /run/systemd/system ]; then
+  systemctl --system daemon-reload
+  # chrony reads its limits as it starts. Whatever keeps it from that, the check then warns of.
+  deb-systemd-invoke restart chrony.service >/dev/null || true
+  /usr/lib/vilicus/clock-check || true
+fi
+
+key=
+for store in /etc /run /usr/local/lib /usr/lib; do
+  for kind in credstore.encrypted credstore; do
+    if [ -e $store/$kind/vilicus.instance-key ]; then key=$store/$kind/vilicus.instance-key; fi
+  done
+done
+core_db=
+if [ -e $data/core.db ]; then core_db=$data/core.db; fi
+if [ -z "$key" ] || [ -z "$core_db" ]; then
+  if [ "$DEBIAN_FRONTEND" != noninteractive ] && (: </dev/tty) 2>/dev/null; then
+    # An interrupted prompt ends the command, not the installation.
+    trap : INT
+    vilicus instance create || echo "vilicus: no instance was made; the installation goes on" >&2
+    trap - INT
+  elif [ -n "$key$core_db" ]; then
+    echo "vilicus: this host has $key$core_db alone, where an instance has both its key and its core.db" >&2
+  fi
+  if [ ! -e $data/core.db ]; then
+    echo "vilicus: without an instance the Core keeps core.db closed. To make one, as root at a terminal:" >&2
+    echo "  systemctl stop vilicus.target; vilicus instance create; systemctl start vilicus.target" >&2
+  fi
+fi
+
+if [ -d /run/systemd/system ]; then
+  # It does not wait for the members: one that does not start says why in the journal.
+  deb-systemd-invoke start vilicus.target >/dev/null
+fi

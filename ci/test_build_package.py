@@ -1,0 +1,136 @@
+"""Tests for ci/build_package.py and the maintainer scripts of packaging/debian/ (Story 5.7). What the package
+does on a host is for the release gates.
+
+Run from the repository root: python3 -m unittest discover -s ci
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import build_package as bp
+import check_packaging as cp
+
+SCRIPTS = {name: (bp.DEBIAN / name).read_text(encoding="utf-8") for name in bp.MAINTAINER_SCRIPTS}
+UNITS = {path.name: path.read_text(encoding="utf-8") for path in (bp.PACKAGING / "systemd").iterdir()}
+ARTEFACTS = bp.load(cp.ARTEFACTS_FILE)
+# Without a process yet, and started by nothing in the package (AC7).
+NOT_ENABLED = {"vilicus-gateway.service", "vilicus-gateway.socket"}
+
+
+def commands(script: str) -> str:
+    """The script without its comments and what it says, its long lines joined."""
+    text = script.replace("\\\n", " ")
+    return "\n".join(line for line in text.splitlines() if not re.match(r"\s*(#|echo )", line))
+
+
+class ContentsTest(unittest.TestCase):
+    def test_every_file_of_packaging_is_installed_or_makes_the_package(self) -> None:
+        sources = {entry.source for entry in bp.CONTENTS} | {bp.DEBIAN / name for name in ("control", *SCRIPTS)}
+        self.assertEqual({path for path in bp.PACKAGING.rglob("*") if path.is_file()} - sources, set())
+
+    def test_every_release_artefact_has_its_place(self) -> None:
+        destinations = [entry.destination for entry in bp.contents(Path("built"), ARTEFACTS)]
+        self.assertEqual(len(destinations), len(set(destinations)))
+        for place in bp.EXECUTABLES.values():
+            self.assertIn(place, destinations)
+        with self.assertRaisesRegex(SystemExit, "the release artefacts are"):
+            bp.contents(Path("built"), {"artefact": {"other": {"package": "other", "binary": "other"}}})
+
+    def test_the_settings_of_the_operator_are_kept_by_dpkg(self) -> None:
+        for entry in bp.CONTENTS:
+            self.assertEqual(entry.is_settings, entry.destination.startswith("etc/"), entry.destination)
+
+    def test_a_field_nothing_fills_fails(self) -> None:
+        self.assertEqual(bp.control_file("Version: @VERSION@\n", {"VERSION": "1"}), "Version: 1\n")
+        with self.assertRaises(SystemExit):
+            bp.control_file("Version: @VERSION@\n", {})
+
+
+class MaintainerScriptsTest(unittest.TestCase):
+    def test_each_stops_at_its_first_error(self) -> None:
+        for name, script in SCRIPTS.items():
+            with self.subTest(name):
+                self.assertTrue(script.startswith("#!/bin/sh\n"))
+                self.assertIn("\nset -e\n", script)
+
+    def test_only_the_target_is_started_and_stopped(self) -> None:
+        """AC7. chrony is not of Vilicus (AC8)."""
+        acts = []
+        for script in SCRIPTS.values():
+            acts += re.findall(r"(deb-systemd-invoke|systemctl)( --system)? ([a-z-]+)([^>|\n]*)", commands(script))
+        units = {(verb, unit.strip()) for _, _, verb, unit in acts}
+        self.assertEqual(
+            units, {("daemon-reload", ""), ("restart", "chrony.service"), ("start", "vilicus.target"), ("stop", "vilicus.target")}
+        )
+
+    def test_the_units_that_have_something_to_run_are_enabled(self) -> None:
+        installable = {name for name, text in UNITS.items() if "\n[Install]\n" in text}
+        loop = re.search(r"for unit in (.*); do", commands(SCRIPTS["postinst"]))
+        self.assertEqual(set(loop.group(1).split()), installable - NOT_ENABLED)
+        purged = re.search(r"deb-systemd-helper purge (.*) >", commands(SCRIPTS["postrm"]))
+        self.assertEqual(set(purged.group(1).split()), installable)
+
+    def test_nothing_of_the_household_is_removed_or_changed(self) -> None:
+        """AC3 and AC4. The gates compare the files."""
+        for name, script in SCRIPTS.items():
+            with self.subTest(name):
+                self.assertNotRegex(commands(script), r"\brm\b|\brmdir\b|\bmv\b|\bcp\b|\bfind\b|-R|--recursive|userdel|deluser")
+
+    @unittest.skipUnless(shutil.which("sh"), "sh is needed")
+    def test_each_is_a_script(self) -> None:
+        for name, script in SCRIPTS.items():
+            with self.subTest(name):
+                subprocess.run(["sh", "-n"], input=script.encode(), check=True)
+
+
+@unittest.skipUnless(shutil.which("dpkg-deb") and shutil.which("dpkg-shlibdeps"), "dpkg-dev is needed")
+class BuildTest(unittest.TestCase):
+    """The package itself, around an executable of the host."""
+
+    def build(self, root: Path, date: str = "1700000000") -> Path:
+        built = root / "built"
+        built.mkdir(exist_ok=True)
+        for name in bp.EXECUTABLES:
+            shutil.copyfile("/usr/bin/env", built / name)
+        with mock.patch.dict(bp.os.environ, {"SOURCE_DATE_EPOCH": date}):
+            return bp.build(built, root / "out")
+
+    def test_the_package_holds_what_was_named_and_passes_its_check(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            package = self.build(Path(temp))
+            architecture, tree = cp.open_package(package)
+            self.assertEqual(cp.check_package(architecture, tree, set(), {}), [])
+            files = {member.name.removeprefix("./"): member.mode for member in tree.getmembers() if member.isfile()}
+            entries = bp.contents(Path(temp) / "built", ARTEFACTS)
+            self.assertEqual(files, {entry.destination: entry.mode for entry in entries})
+            fields = subprocess.run(["dpkg-deb", "--field", package], check=True, capture_output=True, text=True).stdout
+            self.assertIn(f"Version: {bp.version()}\n", fields)
+            for needed in ("libc6", "chrony", "systemd (>= 257)"):
+                self.assertRegex(fields, rf"Depends: .*{re.escape(needed)}")
+            conffiles = subprocess.run(["dpkg-deb", "--info", package, "conffiles"], check=True, capture_output=True, text=True).stdout
+            self.assertEqual(conffiles.split(), [f"/{entry.destination}" for entry in entries if entry.is_settings])
+
+    def test_the_same_sources_give_the_same_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as other:
+            first = self.build(Path(one)).read_bytes()
+            self.assertEqual(first, self.build(Path(other)).read_bytes())
+            self.assertNotEqual(first, self.build(Path(other), "1700000001").read_bytes())
+
+    def test_an_older_package_does_not_stay_beside(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            old = Path(temp) / "out" / "vilicus_0_amd64.deb"
+            old.parent.mkdir()
+            old.touch()
+            package = self.build(Path(temp))
+            self.assertEqual(list(old.parent.iterdir()), [package])
+
+
+if __name__ == "__main__":
+    unittest.main()

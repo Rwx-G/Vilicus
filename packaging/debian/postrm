@@ -1,0 +1,20 @@
+#!/bin/sh
+# Run by dpkg as root once the files are gone. Neither a removal nor a purge deletes anything of the household.
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  systemctl --system daemon-reload
+fi
+
+if [ "$1" = purge ]; then
+  # What the package depends on may be gone by now.
+  if [ -x /usr/bin/deb-systemd-helper ]; then
+    deb-systemd-helper purge vilicus.target vilicus-core.service vilicus-audit.service vilicus-egress.service \
+      vilicus-units.socket vilicus-units-egress.socket vilicus-gateway.service vilicus-gateway.socket >/dev/null
+  fi
+  if [ -e /var/lib/vilicus ]; then
+    echo "vilicus: the data of the household stay in /var/lib/vilicus, and the keys that open them in"
+    echo "  /etc/credstore.encrypted. An installation takes them up again. To destroy both, for good, as root:"
+    echo "  rm -r /var/lib/vilicus /etc/credstore.encrypted/vilicus.instance-key /etc/credstore.encrypted/vilicus.audit-key"
+  fi
+fi

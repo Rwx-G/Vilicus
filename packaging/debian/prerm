@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run by dpkg as root before the files go or change. The target alone is stopped, so that the Core ends before
+# the audit writer (D167). A stop that fails stops the removal or the upgrade too.
+set -e
+
+if [ -d /run/systemd/system ]; then
+  deb-systemd-invoke stop vilicus.target >/dev/null
+fi

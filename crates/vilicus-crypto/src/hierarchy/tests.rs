@@ -70,7 +70,7 @@ fn each_derivation_matches_a_known_answer() {
     };
     let audit = AuditKey { key: key_of(root) };
     let tasks = ModuleName::from_static("tasks");
-    let cases: [(&str, [u8; 32]); 6] = [
+    let cases: [(&str, [u8; 32]); 7] = [
         (
             "b421e6334792c6e038b770df07a85de3f5d84555ea420138d7b525cfdb85b9f8",
             bytes_of(&instance.home_partition_root().expect("home root")),
@@ -78,6 +78,10 @@ fn each_derivation_matches_a_known_answer() {
         (
             "2b0fbb431592523b2ea237425f5c8c4ca4831e45dcfb0a74cb20c8fc3154b686",
             bytes_of(&instance.core_metadata_key().expect("core.db key")),
+        ),
+        (
+            "6dd5d5b51bde91c2d381e30b84df28daf7584061fb653a3d38a42772d99a417b",
+            bytes_of(&instance.core_rows_key().expect("rows key")),
         ),
         (
             "a3a285aba2422c1fac9dede6dd1e169203868e5af031a3d72920a3e5d3d4cef4",
@@ -214,6 +218,7 @@ fn every_label() -> Vec<(Label, Role)> {
     let mut labels: Vec<(Label, Role)> = DERIVATIONS.iter().map(|d| (d.label, d.parent)).collect();
     labels.push((MEMBER_DEK_WRAP, Role::MemberDek));
     labels.push((crate::wrapper_set::SET_MAC_DOMAIN, Role::WrapperSetKey));
+    labels.push((crate::core_rows::ROWS_MAC_DOMAIN, Role::CoreRowsKey));
     labels.push((
         crate::household_wrap::HOUSEHOLD_KEY_WRAP,
         Role::MemberPrivateKey,
@@ -504,6 +509,10 @@ fn produced_role(derivation: &Derivation) -> Role {
         }
         Role::InstanceKey if label == CORE_METADATA_KEY.label.as_str() => {
             database_role(instance.core_metadata_key().expect("core.db key"))
+        }
+        Role::InstanceKey if label == CORE_ROWS_KEY.label.as_str() => {
+            instance.core_rows_key().expect("rows key");
+            <CoreRowsKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::InstanceKey if label == INSTANCE_BACKUP_COMMITMENT_KEY.label.as_str() => {
             instance.backup_commitment_key().expect("commitment key");

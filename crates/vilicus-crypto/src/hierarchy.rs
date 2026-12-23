@@ -16,6 +16,7 @@ use std::path::Path;
 
 use vilicus_types::{Id, ModuleName, Partition};
 
+use crate::core_rows::CoreRowsKey;
 use crate::derive::Label;
 use crate::error::CryptoError;
 use crate::key::{Slot, SymmetricKey};
@@ -70,6 +71,8 @@ pub enum Role {
     HomePartitionRoot,
     /// The SQLCipher key of `core.db`, derived from the instance key (D9).
     CoreMetadataKey,
+    /// The MAC key of the rows of `core.db` that must agree, derived from the instance key.
+    CoreRowsKey,
     /// The SQLCipher key of `audit.db`, derived from the audit key (D114).
     AuditDatabaseKey,
     /// The SQLCipher key of one module file of a partition of the given kind (D3).
@@ -112,6 +115,7 @@ impl Role {
             | (Self::HouseholdKey, Self::HouseholdKey)
             | (Self::HomePartitionRoot, Self::HomePartitionRoot)
             | (Self::CoreMetadataKey, Self::CoreMetadataKey)
+            | (Self::CoreRowsKey, Self::CoreRowsKey)
             | (Self::AuditDatabaseKey, Self::AuditDatabaseKey)
             | (Self::WrapperSetKey, Self::WrapperSetKey)
             | (Self::MemberPrivateKey, Self::MemberPrivateKey)
@@ -163,6 +167,13 @@ pub(crate) const CORE_METADATA_KEY: Derivation = Derivation {
     label: crate::label!("vilicus/v1/core/db"),
     parent: Role::InstanceKey,
     child: Role::CoreMetadataKey,
+};
+
+/// The MAC key of the rows of `core.db` that must agree, from the instance key.
+pub(crate) const CORE_ROWS_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/core/rows-mac"),
+    parent: Role::InstanceKey,
+    child: Role::CoreRowsKey,
 };
 
 /// The key of `audit.db`, from the audit key (D114).
@@ -281,9 +292,10 @@ pub(crate) const AUDIT_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
         reason = "the registry is read by the tests; the build checks each entry"
     )
 )]
-pub(crate) const DERIVATIONS: [Derivation; 16] = [
+pub(crate) const DERIVATIONS: [Derivation; 17] = [
     HOME_PARTITION_ROOT,
     CORE_METADATA_KEY,
+    CORE_ROWS_KEY,
     AUDIT_DATABASE_KEY,
     PERSONAL_FILE_KEY,
     HOUSEHOLD_FILE_KEY,
@@ -451,6 +463,12 @@ impl InstanceKey {
             key,
             database: Database::CoreMetadata,
         })
+    }
+
+    /// The MAC key of the rows of `core.db` that must agree, `vilicus/v1/core/rows-mac`.
+    pub fn core_rows_key(&self) -> Result<CoreRowsKey, CryptoError> {
+        let key = derive_child!(self, Self, CORE_ROWS_KEY, &[])?;
+        Ok(CoreRowsKey::from_key(key))
     }
 
     #[cfg(any(test, feature = "testing"))]

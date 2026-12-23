@@ -118,6 +118,7 @@
 //! | member private key | [`MemberPrivateKey`] | the CSPRNG, through HPKE's `DeriveKeyPair` |
 //! | home partition root | [`HomePartitionRoot`] | the instance key, `vilicus/v1/partition/home` |
 //! | `core.db` key | [`DatabaseKey`] | the instance key, `vilicus/v1/core/db` |
+//! | `core.db` rows MAC key | [`CoreRowsKey`] | the instance key, `vilicus/v1/core/rows-mac` |
 //! | `audit.db` key | [`DatabaseKey`] | the audit key, `vilicus/v1/audit/db` |
 //! | module file key | [`FileKey`] | its partition's root ([`PartitionRoot`]), `vilicus/v1/db/` |
 //! | backup private key | [`BackupPrivateKey`] | the backup secret, through Argon2id and HPKE's `DeriveKeyPair`, for a restore only |
@@ -192,6 +193,7 @@ mod argon2id;
 mod aws_lc;
 mod backup_key;
 mod backup_seal;
+mod core_rows;
 mod derive;
 mod error;
 mod hierarchy;
@@ -218,6 +220,7 @@ pub use backup_seal::{
     BACKUP_SEAL_VERSION, BackupItem, BackupRun, BackupSeal, BackupSealer, UnconfirmedAuditKey,
     UnconfirmedBackupData, UnconfirmedInstanceKey,
 };
+pub use core_rows::{CORE_ROWS_MAC_LEN, CoreRowsKey};
 pub use derive::{Label, LabelError};
 pub use error::{CryptoError, KeyMemoryError, WrapperError, WrittenSecretError};
 pub use hierarchy::{

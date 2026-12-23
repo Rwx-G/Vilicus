@@ -264,6 +264,13 @@ impl Material {
         ))
     }
 
+    /// The MAC key of the `core.db` rows the instance key of [`INSTANCE`] derives.
+    pub fn rows_key(&self, path: &Path) -> io::Result<[u8; SECRET_LEN]> {
+        let instance = InstanceKey::from_credential(&credential_path(path), 1).map_err(other)?;
+        let key = instance.core_rows_key().map_err(other)?;
+        testing::with_key(&key, |bytes| *bytes).map_err(other)
+    }
+
     /// The `wrappers.db` set MAC key the household key of [`HOUSEHOLD`] derives.
     pub fn set_key(&self, path: &Path) -> io::Result<[u8; SECRET_LEN]> {
         let file = fs::File::open(path)?;

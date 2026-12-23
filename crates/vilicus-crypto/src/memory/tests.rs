@@ -511,6 +511,13 @@ fn every_key_operation_is_within_the_scrub() {
         created_at: vilicus_types::UtcMillis::UNIX_EPOCH,
     };
     let instance_key = InstanceKey::from_key(SymmetricKey::generate().expect("generate"), 1);
+    canary::take_deepest();
+    let rows_key = instance_key.core_rows_key().expect("rows key");
+    let derive_rows_key = canary::take_deepest();
+    let rows_mac = rows_key.seal(&[b"row"]).expect("seal");
+    let seal_rows = canary::take_deepest();
+    rows_key.verify(&rows_mac, &[b"row"]).expect("its own");
+    let verify_rows = canary::take_deepest();
     let public_key = backup_key.planted_public_key();
     canary::take_deepest();
     let (sealed_key, mut sealer) = instance_key
@@ -554,6 +561,9 @@ fn every_key_operation_is_within_the_scrub() {
         ("authenticate", authenticate),
         ("commit", commit),
         ("confirm commitment", confirm_commitment),
+        ("core rows key", derive_rows_key),
+        ("core rows seal", seal_rows),
+        ("core rows verify", verify_rows),
         ("backup key pair", backup_key_pair),
         ("backup seal of a key", backup_seal_key),
         ("backup seal of data", backup_seal_data),

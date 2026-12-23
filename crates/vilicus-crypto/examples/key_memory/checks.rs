@@ -559,6 +559,25 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 varying: &[],
             }
         }
+        "core-rows-mac" => {
+            let rows_key = m.rows_key(path)?;
+            let (ipad, opad) = material::hmac_states(&rows_key);
+            PathPatterns {
+                held: vec!["instance", "rows-key"],
+                all: [
+                    vec![
+                        secret_pattern(m, "instance", INSTANCE),
+                        pattern("rows-key", rows_key),
+                        pattern("rows-key-hmac-ipad", ipad),
+                        pattern("rows-key-hmac-opad", opad),
+                    ],
+                    material::hkdf_intermediates("instance", &m.get(INSTANCE)),
+                ]
+                .concat(),
+                no_control: NO_CONTROL_INSTANCE_KEY,
+                varying: &[],
+            }
+        }
         "set-mac" => {
             let set_key = m.set_key(path)?;
             let (ipad, opad) = material::hmac_states(&set_key);
@@ -730,6 +749,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "key-text",
         "file-key",
         "instance-key",
+        "core-rows-mac",
         "set-mac",
         "hpke-wrap",
         "hpke-open",

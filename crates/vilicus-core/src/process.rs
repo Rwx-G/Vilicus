@@ -121,10 +121,11 @@ pub const MEMORY_BASELINE: u64 = 512 * 1024 * 1024;
 /// ([`vilicus_crypto::KEY_POOL_LEN`]), which takes a small part of it. `[ASSUMPTION]`.
 pub const LOCKED_BASELINE: u64 = 16 * 1024 * 1024;
 
-/// Beside the pool, the passphrases the CLI sends (Story 5.6), at most one in a page of its own for each
-/// request in progress on the administration socket.
+/// Beside the pool, the passphrases the CLI sends (Story 5.6), each in a page of its own: one for each
+/// request in progress on the administration socket, and one a connection reads before its request has a
+/// place.
 const _: () = {
-    let secrets = Limits::CORE.connections * Limits::CORE.requests;
+    let secrets = Limits::CORE.connections * (Limits::CORE.requests + 1);
     let locked = vilicus_crypto::KEY_POOL_LEN + secrets * 4096;
     assert!(vilicus_crypto::SecretText::MAX_LEN < 4096 && locked as u64 * 4 <= LOCKED_BASELINE);
 };

@@ -128,7 +128,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D122 | Browser device key, pairing code and light confirmation encodings | Accepted |
 | D123 | OPAQUE libraries under a recorded exception to D28 | Accepted |
 | D124 | Step-up challenge derivation and its setting in `webauthn-rs` | Accepted |
-| D125 | Peer identity by cgroup membership and pidfd; default template profile | Accepted, amended by D166, D167 and D168 |
+| D125 | Peer identity by cgroup membership and pidfd; default template profile | Accepted, amended by D166, D167, D168 and D169 |
 | D126 | Extension loading off on every connection; authorizer setup order | Accepted, amended by D127, D144, D148 and D149 |
 | D127 | FTS5 virtual tables allowed in module migrations, under `SQLITE_DBCONFIG_DEFENSIVE` | Accepted, amended by D144 and D149 |
 | D128 | Argon2id parameters and unlock concurrency | Accepted, amended by D156, D160 and D163 |
@@ -143,7 +143,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D137 | Overlay network addresses: private only on a named overlay interface | Accepted |
 | D138 | Temporary certificate names IP addresses only; relying party checks the instance name | Accepted |
 | D139 | External content sanitized with `ammonia`, then rendered on the port-based separate origin | Accepted |
-| D140 | Crate graph read by reachability; `unsafe` confined to four named crates | Accepted, amended by D143, D149, D154, D155, D166 and D168 |
+| D140 | Crate graph read by reachability; `unsafe` confined to four named crates | Accepted, amended by D143, D149, D154, D155, D166, D168 and D169 |
 | D141 | The testbed starts the test doubles instead of linking them | Accepted |
 | D142 | A fuzz crate outside the crate graph, on a dated nightly in its own job | Accepted, amended by D168 |
 | D143 | SQLCipher 4.19.0, self-built from a vendored amalgamation | Accepted, amended by D155 and D157 |
@@ -157,7 +157,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D151 | Module availability states, the fault boundary of module code and the bring-up of a partition | Accepted, amended by D152 and D164 |
 | D152 | Typed APIs of modules, the partition scope of a read, exempt record kinds, and the reference module in the testbed | Accepted |
 | D153 | Version 1 wrapper format, derivation encoding, the primitive source list and where key operations live | Accepted, amended by D155, D158 and D159 |
-| D154 | Key memory in `vilicus-crypto`, its wipe, the start order of the Core, and the key memory regression test | Accepted, amended by D156, D164 and D165 |
+| D154 | Key memory in `vilicus-crypto`, its wipe, the start order of the Core, and the key memory regression test | Accepted, amended by D156, D164, D165 and D169 |
 | D155 | The key hierarchy in types, module file keys, the lent key text, the re-key, and `wrappers.db` authenticated as a whole | Accepted |
 | D156 | Argon2id in locked working memory, one limiter counting a memory budget, and the passphrase unlock | Accepted, amended by D159 and D167 |
 | D157 | SQLCipher 4.20.0 and rusqlite 0.41.1, for CVE-2026-119375 | Accepted |
@@ -168,10 +168,11 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D162 | A new member is committed to the household key at enrollment; the key's path to a member, as rows, states and refusals | Accepted |
 | D163 | The backup key pair, its salt and cost, and what a backup seal binds | Accepted |
 | D164 | Core process, its settings file and its execution model | Accepted |
-| D165 | Core metadata, durable deadlines and the alert queue | Accepted, amended by D166 and D167 |
-| D166 | The Core's sockets, the units helper and the alerts of the sockets | Accepted, amended by D167 and D168 |
+| D165 | Core metadata, durable deadlines and the alert queue | Accepted, amended by D166, D167 and D169 |
+| D166 | The Core's sockets, the units helper and the alerts of the sockets | Accepted, amended by D167, D168 and D169 |
 | D167 | The shipped units, their profile and the clock of the host | Accepted, amended by D168 |
 | D168 | The egress proxy, its DNS client and the check of the address filter | Accepted |
+| D169 | The host's CLI: its prompt, its check of the Core and the frame of a secret | Accepted |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -897,3 +898,19 @@ Amends AD-3, AD-16, AD-24, AD-55, D125, D133, D134, D140, D142, D166 and D167. T
 **7. The proxy's question.** Decision: the units helper serves the proxy on a second socket, which knows `cgroup vilicus-core.service` only. Consequences: a compromised proxy learns one path and gives systemd no order. It can have about ten short processes of root started each second and, since it can make TCP sockets itself, have systemd wait for as long as it chooses when its helper socket stops (R56). A stop of the target ends the proxy before that socket; a stop of the socket by name does not.
 
 **8. The proxy's health.** Decision: every 30 seconds the Core asks whether every caller's socket is served; the third failure in a row raises one alert, and the rules stay while the proxy answers. Consequences: it tells a proxy that is away and a socket kept waiting for 5 seconds, by one client or by many in turn, not a DNS server that does not answer nor household addresses that are not known, which the proxy's log shows.
+
+## D169. The host's CLI: its prompt, its check of the Core and the frame of a secret
+
+Amends AD-24, AD-55, D125, D140, D154, D165 and D166. The owner approved it on 2026-12-23, point 6 included.
+
+**1. The prompt.** Decision: a secret is read from the controlling terminal alone, with the echo off. A signal that would end or stop the process waits until the terminal is as it was; `SIGKILL` and `SIGSTOP` cannot, and after a `SIGSTOP` the prompt starts again. A question is answered by typing `yes`. Consequences: a command that asks needs a terminal, so neither cron nor a pipe can answer it, which does not stop a program that plays a terminal; `SIGKILL` may leave the terminal without echo; what was typed before a `SIGSTOP` stays in the terminal, and the shell reads and shows it.
+
+**2. A secret on the socket.** Decision: it is a frame of its own after its request, from one locked buffer in the CLI to one in the Core. Consequences: a request type says that it carries one; no log, error or queue of messages can hold it. The kernel's own buffers, of the terminal and of the socket, are outside this claim, and a process that ends before it used the secret leaves its pages to the kernel unwiped.
+
+**3. Who listens.** Decision: before the first byte the CLI makes the check of D125 on the Core's unit, that of `vilicus-peer` (D168), follows no link, and asks `systemctl` itself. Consequences: the CLI is a second place that starts a program, with fixed arguments and an empty environment; a Core started by hand outside its unit cannot be administered.
+
+**4. What is shown.** Decision: the CLI prints its own texts and values of closed types, never a text of the Core. Consequences: a new error of the Core has no words in an older CLI; a Core that lies about a suspension is believed. A command that must show a name brings the rule for printing it with it.
+
+**5. `unsafe`.** Decision: the module D140 names for `vilicus-crypto` also holds the calls on the terminal and the signals. Consequences: no new crate and no dependency for the prompt.
+
+**6. What is acknowledged.** Decision: an acknowledgement names the suspension and the last doubt of the clocks as they were shown, and the Core refuses it when either is another by then, or when the Core was restarted. Consequences: a clock that jumps while the question waits has the person look again; the page of Story 11.9 carries the same two names; a movement below the threshold of a jump (D165) is not a doubt, and is acknowledged unseen.

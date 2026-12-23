@@ -18,7 +18,9 @@
 //! the file can tell its age.
 //!
 //! The MAC reads the tables, and an index has pages of its own, which an older copy can fill. So these
-//! tables have none, and what must be unique in them is checked among the rows the MAC covers.
+//! tables have none, and what must be unique in them is checked among the rows the MAC covers. A statement
+//! that looks for one row goes by the inner pages of its table, which an older copy can fill as well while
+//! a scan finds the same rows: one that does not change exactly the row meant for it fails.
 //!
 //! A file that is missing, damaged, under another key, of another version or of another schema is
 //! refused as it is. [`open_core`] never creates one, and [`create_core`] refuses to run beside
@@ -706,6 +708,15 @@ impl CoreTables<'_> {
         Ok(self.0.execute(sql, parameters)? > 0)
     }
 
+    /// Runs `sql` on the one row of an authenticated table it names. That row was found by a scan, so a
+    /// statement that misses it was led by a page of another moment.
+    fn change_one(&self, sql: &str, parameters: impl rusqlite::Params) -> Result<()> {
+        match self.0.execute(sql, parameters)? {
+            1 => Ok(()),
+            _ => Err(Error::CoreDbMixed),
+        }
+    }
+
     /// The household time zone.
     pub fn time_zone(&self) -> Result<TimeZoneName> {
         let name: Option<String> = self
@@ -769,14 +780,13 @@ impl CoreTables<'_> {
 
     /// Saves the clocks.
     pub fn set_clock(&self, clock: ClockRow) -> Result<()> {
-        self.change(
+        self.change_one(
             "UPDATE clock SET uptime = ?1, wall_seen = ?2 WHERE id = 1",
             [
                 signed(clock.uptime, malformed("clock", "uptime"))?,
                 clock.wall_seen.as_millis(),
             ],
         )
-        .map(drop)
     }
 
     /// Every deadline, by id.
@@ -797,7 +807,7 @@ impl CoreTables<'_> {
         if self.deadlines()?.iter().any(is_same) {
             return Ok(None);
         }
-        self.change(
+        self.change_one(
             "INSERT INTO deadlines (kind, subject, duration, wall_deadline, uptime_start) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
@@ -814,25 +824,22 @@ impl CoreTables<'_> {
         Ok(Some(DeadlineId(self.0.last_insert_rowid())))
     }
 
-    /// Marks a deadline over.
+    /// Marks a deadline over; fails when none has this id.
     pub fn end_deadline(&self, id: DeadlineId) -> Result<()> {
-        self.change("UPDATE deadlines SET is_over = 1 WHERE id = ?1", [id.0])
-            .map(drop)
+        self.change_one("UPDATE deadlines SET is_over = 1 WHERE id = ?1", [id.0])
     }
 
-    /// Moves the end of a deadline on the wall clock.
+    /// Moves the end of a deadline on the wall clock; fails when none has this id.
     pub fn move_deadline(&self, id: DeadlineId, wall_deadline: UtcMillis) -> Result<()> {
-        self.change(
+        self.change_one(
             "UPDATE deadlines SET wall_deadline = ?2 WHERE id = ?1",
             [id.0, wall_deadline.as_millis()],
         )
-        .map(drop)
     }
 
-    /// Removes a deadline.
+    /// Removes a deadline; fails when none has this id.
     pub fn remove_deadline(&self, id: DeadlineId) -> Result<()> {
-        self.change("DELETE FROM deadlines WHERE id = ?1", [id.0])
-            .map(drop)
+        self.change_one("DELETE FROM deadlines WHERE id = ?1", [id.0])
     }
 
     /// Every suspension, by id: at most one of them is not acknowledged.
@@ -856,7 +863,7 @@ impl CoreTables<'_> {
         if self.open_suspension()?.is_some() {
             return Err(Error::AlreadySuspended);
         }
-        self.change(
+        self.change_one(
             "INSERT INTO suspensions (cause, suspended_at) VALUES (?1, ?2)",
             rusqlite::params![cause.as_str(), at.as_millis()],
         )?;
@@ -865,15 +872,18 @@ impl CoreTables<'_> {
 
     /// Ends a suspension, acknowledged by `by`; false when it does not last.
     pub fn acknowledge(&self, id: SuspensionId, at: UtcMillis, by: Acknowledger) -> Result<bool> {
+        if self.open_suspension()?.is_none_or(|open| open.id != id) {
+            return Ok(false);
+        }
         let by = match by {
             Acknowledger::Adult(adult) => adult.to_bytes().to_vec(),
             Acknowledger::InstanceAdmin => Vec::new(),
         };
-        self.change(
-            "UPDATE suspensions SET acknowledged_at = ?2, acknowledged_by = ?3 \
-             WHERE id = ?1 AND acknowledged_at IS NULL",
+        self.change_one(
+            "UPDATE suspensions SET acknowledged_at = ?2, acknowledged_by = ?3 WHERE id = ?1",
             rusqlite::params![id.0, at.as_millis(), by],
-        )
+        )?;
+        Ok(true)
     }
 
     fn with_deliveries(&self, mut alerts: Vec<AlertRow>) -> Result<Vec<AlertRow>> {
@@ -1073,28 +1083,26 @@ impl CoreTables<'_> {
                 .map(|value| signed(value, malformed("wrapper_counter", column)))
                 .transpose()
         };
-        self.change(
+        self.change_one(
             "UPDATE wrapper_counter SET confirmed = ?1, intended = ?2 WHERE id = 1",
             [
                 stored(counter.confirmed, "confirmed")?,
                 stored(counter.intended, "intended")?,
             ],
         )
-        .map(drop)
     }
 
     /// The household key version `member` last confirmed; `None` when none was stored.
     pub fn household_key_version(&self, member: Id) -> Result<Option<u32>> {
-        let version: Option<i64> = self
-            .0
-            .query_row(
-                "SELECT confirmed FROM household_key_versions WHERE member = ?1",
-                [member.to_bytes()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        version
-            .map(|version| {
+        let every = self.rows(
+            "SELECT member, confirmed FROM household_key_versions",
+            [],
+            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        every
+            .into_iter()
+            .find(|(stored, _)| *stored == member.to_bytes())
+            .map(|(_, version)| {
                 u32::try_from(version).map_err(|_| malformed("household_key_versions", "confirmed"))
             })
             .transpose()

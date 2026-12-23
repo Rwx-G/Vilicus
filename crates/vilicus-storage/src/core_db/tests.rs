@@ -339,6 +339,32 @@ fn a_deadline_is_one_per_kind_and_subject_and_its_id_is_never_used_again() {
     });
 }
 
+/// One step of a transaction.
+type Step<'a> = &'a dyn Fn(&CoreTables<'_>) -> Result<()>;
+
+/// Third check, Info 3: a statement that does not change the one row meant for it is refused, and what the
+/// transaction wrote before is not kept.
+#[test]
+fn a_change_that_misses_its_row_fails() {
+    let (_, mut store) = created("core-missed");
+    let id = within(&mut store, |tables| tables.insert_deadline(&veto(1))).expect("stored");
+    let missing = DeadlineId::from_i64(id.as_i64() + 1);
+    let steps: [Step<'_>; 3] = [
+        &|tables| tables.end_deadline(missing),
+        &|tables| tables.move_deadline(missing, at(9_000)),
+        &|tables| tables.remove_deadline(missing),
+    ];
+    for (step, miss) in steps.iter().enumerate() {
+        let missed: Result<()> = store.transaction(|tables| {
+            tables.remove_deadline(id)?;
+            miss(tables)
+        });
+        assert!(matches!(missed, Err(Error::CoreDbMixed)), "{step}");
+        let kept = within(&mut store, |tables| tables.deadlines());
+        assert_eq!(kept.len(), 1, "{step}");
+    }
+}
+
 #[test]
 fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
     let (_, mut store) = created("core-suspensions");

@@ -1,0 +1,206 @@
+//! Story 5.1, AC3: readiness, the keep-alives of the main loop and what stops them. The process as
+//! a whole, its signals included, is tested from its executable (`crates/vilicus/tests/roles.rs`,
+//! `testing/vilicus-testbed/tests/watchdog.rs`).
+
+use std::num::NonZeroUsize;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use tokio::runtime::Runtime;
+use vilicus_types::{ModuleName, Partition};
+
+use super::*;
+use crate::registry::Registry;
+
+const WATCHDOG_OF_TESTS: Duration = Duration::from_millis(500);
+
+fn started() -> (Runtime, Execution) {
+    let registry = Registry::new(&[]).expect("no module");
+    let handlers = Handlers::new(registry, &[]).expect("no code");
+    let cores = NonZeroUsize::new(2).expect("two");
+    Execution::start(handlers, Arc::new(ModuleStates::new()), cores).expect("started")
+}
+
+/// What systemd was told, and when.
+type Told = Vec<(&'static str, Instant)>;
+
+/// Runs the loop for `duration` with `at_turn`, and returns what it told systemd.
+fn run_for(
+    duration: Duration,
+    watchdog: Option<Duration>,
+    mut at_turn: impl FnMut(u64, &Execution),
+) -> Told {
+    let (runtime, execution) = started();
+    let stop = Arc::new(Notify::new());
+    let stopping = Arc::clone(&stop);
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(duration);
+        stopping.notify_one();
+    });
+    let told = Mutex::new(Told::new());
+    runtime.block_on(main_loop(
+        &execution,
+        &stop,
+        watchdog,
+        &mut |state| {
+            let state = match state {
+                NotifyState::Ready => "ready",
+                NotifyState::Watchdog => "watchdog",
+                NotifyState::Stopping => "stopping",
+                other => panic!("{other}"),
+            };
+            told.lock().expect("told").push((state, Instant::now()));
+        },
+        |turn| at_turn(turn, &execution),
+    ));
+    stopper.join().expect("stopped");
+    runtime.shutdown_background();
+    told.into_inner().expect("told")
+}
+
+fn count(told: &Told, state: &str) -> usize {
+    told.iter().filter(|(told, _)| *told == state).count()
+}
+
+/// The longest time without a keep-alive between the first and the end.
+fn longest_gap(told: &Told) -> Duration {
+    told.windows(2)
+        .map(|pair| pair[1].1.duration_since(pair[0].1))
+        .max()
+        .expect("two messages")
+}
+
+#[test]
+fn the_loop_reports_ready_then_keeps_alive_then_stops() {
+    let told = run_for(Duration::from_secs(1), Some(WATCHDOG_OF_TESTS), |_, _| {});
+    assert_eq!(told.first().map(|(state, _)| *state), Some("ready"));
+    assert_eq!(told.last().map(|(state, _)| *state), Some("stopping"));
+    assert_eq!(count(&told, "ready"), 1);
+    assert!(count(&told, "watchdog") >= 5, "{told:?}");
+}
+
+#[test]
+fn without_a_watchdog_no_keep_alive_is_sent() {
+    let told = run_for(Duration::from_millis(1500), None, |_, _| {});
+    let states: Vec<&str> = told.iter().map(|(state, _)| *state).collect();
+    assert_eq!(states, ["ready", "stopping"]);
+}
+
+/// The margin: ten keep-alives fit in `WatchdogSec=` at least, and the unit's value holds
+/// thirty.
+#[test]
+fn the_tick_leaves_the_watchdog_a_wide_margin() {
+    assert_eq!(tick_under(None), TICK);
+    assert_eq!(tick_under(Some(WATCHDOG)), TICK);
+    for seconds in [1, 5, 10, 30, 300] {
+        let watchdog = Duration::from_secs(seconds);
+        assert!(10 * tick_under(Some(watchdog)) <= watchdog, "{seconds}");
+    }
+    assert!(WATCHDOG >= 30 * TICK);
+}
+
+/// A loop that never comes back sends nothing more: here it blocks for four times the watchdog.
+#[test]
+fn a_blocked_loop_stops_the_keep_alives() {
+    let told = run_for(4 * WATCHDOG_OF_TESTS, Some(WATCHDOG_OF_TESTS), |turn, _| {
+        if turn == 3 {
+            std::thread::sleep(4 * WATCHDOG_OF_TESTS);
+        }
+    });
+    assert!(longest_gap(&told) > WATCHDOG_OF_TESTS, "{told:?}");
+}
+
+/// A runtime whose workers are all blocked stops the keep-alives, though the loop has a thread of
+/// its own, and SIGTERM still ends the loop.
+#[test]
+fn blocked_workers_stop_the_keep_alives_and_not_the_end() {
+    let blocked = AtomicBool::new(false);
+    let told = run_for(
+        4 * WATCHDOG_OF_TESTS,
+        Some(WATCHDOG_OF_TESTS),
+        |turn, execution| {
+            if turn == 3 && !blocked.swap(true, Ordering::SeqCst) {
+                for _ in 0..4 * execution.workers().get() {
+                    tokio::spawn(async { std::thread::sleep(8 * WATCHDOG_OF_TESTS) });
+                }
+            }
+        },
+    );
+    assert_eq!(told.last().map(|(state, _)| *state), Some("stopping"));
+    assert!(longest_gap(&told) > WATCHDOG_OF_TESTS, "{told:?}");
+    assert!(count(&told, "watchdog") <= 4, "{told:?}");
+}
+
+/// One blocked worker does not: another one fires the timers.
+#[test]
+fn one_blocked_worker_does_not_stop_the_keep_alives() {
+    let told = run_for(
+        4 * WATCHDOG_OF_TESTS,
+        Some(WATCHDOG_OF_TESTS),
+        |turn, execution| {
+            assert!(execution.workers().get() >= 2);
+            if turn == 3 {
+                tokio::spawn(async { std::thread::sleep(8 * WATCHDOG_OF_TESTS) });
+            }
+        },
+    );
+    assert!(count(&told, "watchdog") >= 10, "{told:?}");
+    assert!(longest_gap(&told) < WATCHDOG_OF_TESTS, "{told:?}");
+}
+
+/// A slow but healthy runtime keeps its keep-alives: every worker is blocked again and again for a
+/// fifth of the watchdog, and no gap comes near it.
+#[test]
+fn a_slow_runtime_is_kept_alive() {
+    let told = run_for(
+        6 * WATCHDOG_OF_TESTS,
+        Some(WATCHDOG_OF_TESTS),
+        |_, execution| {
+            for _ in 0..execution.workers().get() {
+                tokio::spawn(async { std::thread::sleep(WATCHDOG_OF_TESTS / 10) });
+            }
+        },
+    );
+    assert!(count(&told, "watchdog") >= 5, "{told:?}");
+    assert!(longest_gap(&told) < WATCHDOG_OF_TESTS, "{told:?}");
+}
+
+/// D151: the loop is the supervisor of the time budgets, so a call that never returns faults its
+/// module within a tick of its budget.
+#[test]
+fn the_loop_expires_calls_past_their_budget() {
+    let (runtime, execution) = started();
+    let states = Arc::clone(execution.states());
+    let module = ModuleName::from_static("tasks");
+    let generation = states.generation(Partition::Household);
+    states
+        .set_stage(generation, &module, crate::availability::Stage::Ready)
+        .expect("no call runs");
+    let ticket = states
+        .begin_call(&module, Partition::Household)
+        .expect("ready");
+    states.start_budget(&ticket, Duration::from_millis(1));
+    let stop = Arc::new(Notify::new());
+    let stopping = Arc::clone(&stop);
+    runtime.block_on(main_loop(
+        &execution,
+        &stop,
+        Some(WATCHDOG_OF_TESTS),
+        &mut |_| {},
+        |turn| {
+            if turn == 2 {
+                stopping.notify_one();
+            }
+        },
+    ));
+    assert_eq!(
+        states.fault(&module, Partition::Household),
+        Some(crate::availability::Fault::TimeBudget)
+    );
+    assert!(
+        crate::log::captured::lines()
+            .iter()
+            .any(|line| line.contains("alert to the instance admin"))
+    );
+}

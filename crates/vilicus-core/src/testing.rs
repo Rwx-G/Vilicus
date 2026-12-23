@@ -8,6 +8,15 @@
 //! paths, a partition's bring-up ([`bring_up`](crate::startup::bring_up)), as the gates that run
 //! against it need.
 
+use std::path::Path;
+use std::sync::Arc;
+
+use vilicus_crypto::{MemberDek, PartitionRoot};
+use vilicus_types::{Id, ModuleName};
+
+use crate::execution::ScopeFile;
+use crate::keys::{HeldFileKey, KeyError, create_file};
+
 pub use vilicus_storage::{
     CORE_SCHEMA_VERSION, CallKey, DeliveryState, EffectState, Error as StorageError, FileKeying,
     KEY_TEXT_LEN, KeyEpoch, MigrationTrack, ModuleFile, OutboxState, Partition, SqlValue,
@@ -22,6 +31,21 @@ pub fn create_module_file(
     epoch: KeyEpoch,
 ) -> Result<(), StorageError> {
     vilicus_storage::create(file, key, epoch)?.close()
+}
+
+/// Creates `module`'s file of `member`'s partition in `directory`, keyed as the product keys it, by a
+/// file key of a new DEK, and returns it with that key, held in the locked pool.
+pub fn create_keyed_file(
+    directory: &Path,
+    module: ModuleName,
+    member: Id,
+) -> Result<ScopeFile, KeyError> {
+    let dek = MemberDek::generate(member, 1)?;
+    let key = dek.file_key(&module, 0)?;
+    let file = ModuleFile::new(directory, module, Partition::Member(member));
+    create_file(&file, &key)?.close()?;
+    let key = Arc::new(HeldFileKey::for_file(key, &file)?);
+    Ok(ScopeFile { file, key })
 }
 
 /// A fixed SQLCipher key text that keys the test files of the Core and the testbed as the text

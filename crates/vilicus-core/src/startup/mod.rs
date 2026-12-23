@@ -98,6 +98,18 @@ impl PartitionFiles {
             .find(|handle| handle.file().module() == module)
     }
 
+    /// The write handles, each for the writer thread of its file; the read handles, which served the
+    /// typed APIs during the bring-up, are closed. The availability states go on counting the
+    /// connections of each file until its write handle is closed.
+    pub(crate) fn into_write_handles(self) -> Vec<Handle<Write>> {
+        for reader in self.readers {
+            // A read handle wrote nothing: its close can only fail to empty the log, which the
+            // write handle, still open, does.
+            let _ = reader.close();
+        }
+        self.handles
+    }
+
     /// Closes every handle, the read handles first, each with a TRUNCATE checkpoint, then tells
     /// `states`, which kept each file from being re-keyed or migrated while its connections were
     /// open (D149); the first failure is returned once every handle was closed.

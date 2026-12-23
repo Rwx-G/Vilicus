@@ -1,0 +1,178 @@
+//! The execution model of the Core (spine AD-9, D128, D136; Story 5.1): where each kind of work
+//! runs.
+//!
+//! - The **async runtime** waits: for sockets, timers, and the replies of the two below. Nothing
+//!   that blocks runs on it.
+//! - The **blocking pool** ([`BlockingPool`]) runs what takes the processor for long: Argon2id, HPKE,
+//!   file copies, migrations, a partition's bring-up. It has one permit fewer than the host's
+//!   cores ([`pool_permits`]).
+//! - One **writer thread** per open module file ([`FileWriter`]) owns the file's only write
+//!   connection and runs, in arrival order, every call of module code on that file, inside the
+//!   boundary of [`Boundary`](crate::boundary::Boundary).
+//!
+//! `spikes/core-execution` (Story 1.15, E32) measured this model; the code here is the product's.
+//!
+//! Every thread this module makes has a stack of [`THREAD_STACK`] bytes. A panic of the Core, on
+//! any of them, reaches the panic hook of D131, which wipes the keys and aborts, before anything
+//! here sees it; a panic of module code stops at the boundary of its call (D151). The errors
+//! [`PoolError::Panicked`] and [`WriterError::Panicked`] are what a process without that hook, a
+//! test, gets instead.
+
+use std::fmt;
+use std::io;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use tokio::runtime::{Builder, Runtime};
+
+use crate::availability::ModuleStates;
+use crate::handlers::Handlers;
+
+pub(crate) mod commit_clock;
+mod latency;
+mod partition;
+mod pool;
+#[cfg(test)]
+mod tests;
+mod writer;
+
+pub use latency::{
+    ACTION_LATENCY_TARGET, ActionLatencies, ActionLatency, ActionTimer, Stage, Unacknowledged,
+};
+pub use partition::{
+    CloseReport, ClosedFile, OpenPartitionError, PartitionOpening, PartitionWriters,
+};
+pub use pool::{BlockingPool, DeriveError, PoolError};
+pub use writer::{Commits, FileWriter, OpenFile, ScopeFile, TimedWrite, WriteTiming, WriterError};
+
+/// Bytes of stack of every thread that may run a key operation or module code: the threads of the
+/// runtime, of the blocking pool and of the writers. It is the size the standard library gives its
+/// threads and the one the tests of the crates run on, stated here so that no environment variable
+/// (`RUST_MIN_STACK`) and no default of a dependency changes it.
+pub const THREAD_STACK: usize = 2 * 1024 * 1024;
+
+// The scrub of a key operation (D154) overwrites this much stack below the call that ends it, so a
+// thread's stack holds it many times over, whatever the depth the operation was called at.
+const _: () = assert!(THREAD_STACK >= 16 * vilicus_crypto::STACK_SCRUB_LEN);
+
+/// The permits of the blocking pool on a host of `cores` cores: one fewer, so that the runtime and
+/// the writers keep a core, and at least one (D136). It bounds the cores the pool takes only because an Argon2id
+/// derivation computes its lanes on its own thread (D129).
+///
+/// ```
+/// use std::num::NonZeroUsize;
+/// use vilicus_core::execution::pool_permits;
+///
+/// let permits = |cores| pool_permits(NonZeroUsize::new(cores).unwrap()).get();
+/// assert_eq!(permits(4), 3, "the reference host");
+/// assert_eq!((permits(1), permits(2)), (1, 1));
+/// ```
+pub fn pool_permits(cores: NonZeroUsize) -> NonZeroUsize {
+    NonZeroUsize::new(cores.get() - 1).unwrap_or(NonZeroUsize::MIN)
+}
+
+/// The cores this process may use: the host's, or fewer when its CPU affinity or its control group's
+/// quota says so.
+fn cores() -> io::Result<NonZeroUsize> {
+    std::thread::available_parallelism()
+}
+
+/// The execution model as one Core process holds it: the pool, what the writers share, and the
+/// partitions whose files are open.
+pub struct Execution {
+    workers: NonZeroUsize,
+    pool: BlockingPool,
+    handlers: Handlers,
+    states: Arc<ModuleStates>,
+    latencies: Arc<ActionLatencies>,
+    partitions: Mutex<Vec<Arc<PartitionWriters>>>,
+}
+
+impl fmt::Debug for Execution {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Execution")
+            .field("pool", &self.pool)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Execution {
+    /// The async runtime and the execution model over it, for `cores` cores: that many runtime
+    /// workers and [`pool_permits`] of them for the pool.
+    pub(crate) fn start(
+        handlers: Handlers,
+        states: Arc<ModuleStates>,
+        cores: NonZeroUsize,
+    ) -> io::Result<(Runtime, Self)> {
+        let permits = pool_permits(cores);
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(cores.get())
+            .max_blocking_threads(permits.get())
+            .thread_stack_size(THREAD_STACK)
+            .thread_name("vilicus-core")
+            .enable_time()
+            .build()?;
+        let execution = Self {
+            workers: cores,
+            pool: BlockingPool::new(runtime.handle().clone(), permits),
+            handlers,
+            states,
+            latencies: Arc::new(ActionLatencies::default()),
+            partitions: Mutex::new(Vec::new()),
+        };
+        Ok((runtime, execution))
+    }
+
+    /// As [`start`](Self::start), for the cores this process may use.
+    pub(crate) fn start_on_host(
+        handlers: Handlers,
+        states: Arc<ModuleStates>,
+    ) -> io::Result<(Runtime, Self)> {
+        Self::start(handlers, states, cores()?)
+    }
+
+    /// How many threads the async runtime runs its tasks on.
+    pub fn workers(&self) -> NonZeroUsize {
+        self.workers
+    }
+
+    /// The blocking pool.
+    pub fn pool(&self) -> &BlockingPool {
+        &self.pool
+    }
+
+    /// The code of the registered modules.
+    pub fn handlers(&self) -> Handlers {
+        self.handlers
+    }
+
+    /// The availability state of every module file.
+    pub fn states(&self) -> &Arc<ModuleStates> {
+        &self.states
+    }
+
+    /// What the actions of this process took, stage by stage.
+    pub fn latencies(&self) -> &Arc<ActionLatencies> {
+        &self.latencies
+    }
+
+    /// The open partitions, whatever a thread that panicked left: the list changes in one step.
+    fn partitions(&self) -> std::sync::MutexGuard<'_, Vec<Arc<PartitionWriters>>> {
+        self.partitions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Closes every open partition, the last opened first, all within `bound`.
+    pub(crate) async fn close_partitions(&self, bound: Duration) {
+        let deadline = Instant::now() + bound;
+        loop {
+            let last = self.partitions().last().cloned();
+            let Some(partition) = last else { return };
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.close_partition(&partition, left).await;
+        }
+    }
+}

@@ -14,7 +14,7 @@ use super::*;
 
 /// Hardens the test process and locks its key pool once, as the Core's start does
 /// (`vilicus_crypto::start_key_memory`, D154), so the tests can hold keys.
-fn key_memory() {
+pub(crate) fn key_memory() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         vilicus_crypto::harden_process().expect("hardened");

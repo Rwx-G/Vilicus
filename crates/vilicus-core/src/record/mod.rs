@@ -70,6 +70,7 @@ mod tests_journal;
 mod tests_migration;
 
 use core::fmt;
+use std::time::Instant;
 
 use vilicus_module_api::{
     DataType, ENVELOPE, Field, FieldKind, ModuleDeclaration, Structured, Table, Value, ValueError,
@@ -79,6 +80,7 @@ use vilicus_storage::{Handle, Inspect, SqlValue, Write};
 use vilicus_types::{Id, UtcMillis};
 
 use crate::availability::ModuleUnavailable;
+use crate::execution::commit_clock;
 
 pub use call::{
     Authority, Call, CallOutcome, CallResult, Consumed, EarlierCall, EventDelivery, Invocation,
@@ -620,7 +622,10 @@ struct OpenTransaction<'a> {
 
 impl OpenTransaction<'_> {
     fn commit(mut self) -> Result<(), RecordError> {
-        self.handle.execute_batch("COMMIT")?;
+        let started = Instant::now();
+        let committed = self.handle.execute_batch("COMMIT");
+        commit_clock::record(started.elapsed());
+        committed?;
         self.open = false;
         Ok(())
     }

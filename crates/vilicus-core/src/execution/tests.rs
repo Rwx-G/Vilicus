@@ -1,0 +1,1181 @@
+//! Story 5.1: the bounded pool and the order of its two bounds (AC5), one writer thread per file
+//! whose blocked handler delays nothing else (AC2), faults contained on the writer thread (AD-9),
+//! the lock of a partition, and the stages of an action's latency (AC6).
+
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use tokio::runtime::Runtime;
+use tokio::time::sleep;
+use vilicus_crypto::testing::take_deepest_stack_use;
+use vilicus_crypto::{
+    Argon2idParams, CheckedCost, CryptoError, MemberDek, PartitionRoot, STACK_SCRUB_LEN,
+    STACK_SCRUB_MARGIN, admit_derivation, derive_passphrase_kek,
+};
+use vilicus_module_api::{
+    Confirmation, DataType, Field, FieldKind, MatrixRow, ModuleCode, ModuleDeclaration, Query,
+    Records, Table, Tier, Tool, ToolCall, ToolHandler, Value, WriteError,
+};
+use vilicus_storage::{KeyEpoch, ModuleFile, Partition};
+use vilicus_types::{
+    AvailabilityState, CallId, Id, ModuleName, Principal, Source, Taint, UtcMillis,
+};
+
+use super::*;
+use crate::availability::{Fault, MonotonicClock};
+use crate::boundary::HandlerError;
+use crate::bus::{Link, LinkTable};
+use crate::keys::{HeldFileKey, create_file};
+use crate::record::tests::{KEY, create_sql, noon, scratch_dir};
+use crate::record::tests_call::ella;
+use crate::record::{Authority, Call, CallResult, Consumed, Invocation, RecordError, Stamper};
+use crate::registry::{Registry, frozen};
+use crate::startup::{BringUpReport, FileOutcome, NothingToRekey};
+
+const EPOCH: KeyEpoch = KeyEpoch {
+    partition_root_version: 1,
+    generation: 0,
+};
+
+/// Far above what any step of these tests takes, so that a hang fails instead of lasting.
+const LONG: Duration = Duration::from_secs(30);
+
+const TITLE: &[Field] = &[Field {
+    name: "title",
+    kind: FieldKind::FreeText { max_len: 200 },
+    optional: false,
+}];
+
+const TASKS: &[Table] = &[Table {
+    name: "tasks",
+    data_types: &[DataType::Meals],
+    fields: TITLE,
+    elevation_exempt: false,
+}];
+
+const NOTES: &[Table] = &[Table {
+    name: "notes",
+    data_types: &[DataType::Meals],
+    fields: TITLE,
+    elevation_exempt: false,
+}];
+
+/// `notes` offers its titles to `tasks`.
+const TITLES: &[Query] = &[Query {
+    name: "note",
+    table: "notes",
+    fields: &["title"],
+    callers: &["tasks"],
+}];
+
+const ADD: Tool = Tool {
+    name: "add",
+    arguments: TITLE,
+    tier: Tier::ReversibleWrite,
+    network_effect: false,
+    exception_class: None,
+    confirmation: Confirmation::None,
+    crosses_partitions: false,
+    undo_handler: None,
+    matrix_row: MatrixRow {
+        section: "2",
+        action: "Create or edit a task",
+    },
+};
+
+const ADD_NOTE: Tool = Tool {
+    matrix_row: MatrixRow {
+        section: "3",
+        action: "Create or edit a note",
+    },
+    ..ADD
+};
+
+const CRASH: Tool = Tool {
+    name: "crash",
+    ..ADD
+};
+
+/// Writes, then blocks until its gate opens.
+const BLOCK: Tool = Tool {
+    name: "block",
+    ..ADD
+};
+
+fn title_of(call: &ToolCall<'_>) -> Value {
+    call.argument("title").cloned().unwrap_or(Value::Null)
+}
+
+fn add_task(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    records.insert("tasks", &[("title", title_of(call))], &[])?;
+    Ok(())
+}
+
+fn crash(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    add_task(call, records)?;
+    panic!("the module's code fails");
+}
+
+/// The title of the call it blocks, what says that the call started, and what lets it go on.
+type Gate = (String, mpsc::Sender<()>, mpsc::Receiver<()>);
+
+/// The gates of the blocked calls, by their title: a call says it started, then waits.
+static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
+
+fn block(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    add_task(call, records)?;
+    let Value::Text(title) = title_of(call) else {
+        return Ok(());
+    };
+    let (_, started, open) = {
+        let mut gates = GATES.lock().expect("gates");
+        let index = gates
+            .iter()
+            .position(|(name, _, _)| *name == title)
+            .expect("a gate");
+        gates.remove(index)
+    };
+    started.send(()).expect("the test waits");
+    // The test opens the gate, or ended.
+    let _ = open.recv();
+    Ok(())
+}
+
+/// A gate for the blocked call titled `title`: what tells it started, and what opens it.
+fn gate(title: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (started, has_started) = mpsc::channel();
+    let (open, opened) = mpsc::channel();
+    GATES
+        .lock()
+        .expect("gates")
+        .push((title.to_owned(), started, opened));
+    (has_started, open)
+}
+
+const TASK_CODE: ModuleCode = ModuleCode {
+    module: "tasks",
+    tools: &[
+        ToolHandler {
+            tool: "add",
+            run: add_task,
+        },
+        ToolHandler {
+            tool: "crash",
+            run: crash,
+        },
+        ToolHandler {
+            tool: "block",
+            run: block,
+        },
+    ],
+    undo_handlers: &[],
+    consumers: &[],
+};
+
+fn add_note(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    records.insert("notes", &[("title", title_of(call))], &[])?;
+    Ok(())
+}
+
+const NOTE_CODE: ModuleCode = ModuleCode {
+    module: "notes",
+    tools: &[ToolHandler {
+        tool: "add",
+        run: add_note,
+    }],
+    undo_handlers: &[],
+    consumers: &[],
+};
+
+fn declare(
+    name: &'static str,
+    tables: &'static [Table],
+    matrix_sections: &'static [&'static str],
+    tools: &'static [Tool],
+    queries: &'static [Query],
+) -> &'static ModuleDeclaration {
+    let create: String = tables.iter().map(create_sql).collect::<Vec<_>>().join("\n");
+    Box::leak(Box::new(ModuleDeclaration {
+        name,
+        tables,
+        fts5_tables: &[],
+        migrations: vec![frozen(create.leak())].leak(),
+        matrix_sections,
+        tools,
+        topics: &[],
+        consumers: &[],
+        queries,
+    }))
+}
+
+fn handlers() -> Handlers {
+    let registry = Registry::new(
+        vec![
+            declare("tasks", TASKS, &["2"], &[ADD, CRASH, BLOCK], &[]),
+            declare("notes", NOTES, &["3"], &[ADD_NOTE], TITLES),
+        ]
+        .leak(),
+    )
+    .expect("a valid registry");
+    Handlers::new(registry, &[&TASK_CODE, &NOTE_CODE]).expect("the code binds")
+}
+
+/// A monotonic clock that never moves: no call outlives its time budget, whatever the host's load.
+struct StillClock;
+
+impl MonotonicClock for StillClock {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+fn still_states() -> Arc<ModuleStates> {
+    Arc::new(ModuleStates::with_clock(Arc::new(StillClock)))
+}
+
+struct NoLinks;
+
+impl LinkTable for NoLinks {
+    fn register(&mut self, _: &Link) -> Result<(), vilicus_storage::Error> {
+        Ok(())
+    }
+}
+
+fn permits(count: usize) -> NonZeroUsize {
+    NonZeroUsize::new(count).expect("not zero")
+}
+
+/// A pool of `count` permits and the runtime it runs on, which has threads to spare: only the
+/// permits bound the jobs, not the runtime's own limit, which the Core sets to the same number.
+fn pool(count: usize) -> (Runtime, BlockingPool) {
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(count + 8)
+        .thread_stack_size(THREAD_STACK)
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let pool = BlockingPool::new(runtime.handle().clone(), permits(count));
+    (runtime, pool)
+}
+
+/// One instance: its execution model on four cores, and new files of its two modules in `partition`.
+struct Instance {
+    runtime: Runtime,
+    execution: Execution,
+    files: Vec<ScopeFile>,
+}
+
+impl Instance {
+    fn new(label: &str) -> Self {
+        let directory = scratch_dir(label);
+        let files = ["tasks", "notes"]
+            .map(|module| {
+                let file = ModuleFile::new(
+                    &directory,
+                    ModuleName::from_static(module),
+                    Partition::Household,
+                );
+                vilicus_storage::create(&file, &KEY, EPOCH)
+                    .expect("create")
+                    .close()
+                    .expect("close");
+                ScopeFile {
+                    file,
+                    key: Arc::new(KEY),
+                }
+            })
+            .to_vec();
+        Self::with_files(files)
+    }
+
+    fn with_files(files: Vec<ScopeFile>) -> Self {
+        let (runtime, execution) =
+            Execution::start(handlers(), still_states(), permits(4)).expect("started");
+        Self {
+            runtime,
+            execution,
+            files,
+        }
+    }
+
+    fn open(&self) -> (Arc<PartitionWriters>, BringUpReport) {
+        let partition = self.files[0].file.partition();
+        let registry = self.execution.handlers().registry();
+        let generation = self
+            .execution
+            .states()
+            .unlock_partition(&registry, partition);
+        self.runtime
+            .block_on(self.execution.open_partition(PartitionOpening {
+                generation,
+                files: self.files.clone(),
+                household: Vec::new(),
+                rekey: Box::new(NothingToRekey),
+                links: Box::new(NoLinks),
+                stamper: Box::new(UniqueIds),
+            }))
+            .expect("opened")
+    }
+
+    fn state(&self, module: &str) -> AvailabilityState {
+        self.execution
+            .states()
+            .state(&name(module), self.files[0].file.partition())
+    }
+
+    fn close(&self, writers: &Arc<PartitionWriters>, bound: Duration) -> CloseReport {
+        self.runtime
+            .block_on(self.execution.close_partition(writers, bound))
+    }
+}
+
+fn name(module: &str) -> ModuleName {
+    ModuleName::parse(module).expect("a module name")
+}
+
+static NEXT_ID: AtomicU32 = AtomicU32::new(0);
+
+/// Calls `tool` on the writer of `module`, as the pipeline will.
+async fn call(
+    writers: &PartitionWriters,
+    handlers: Handlers,
+    module: &str,
+    tool: &'static str,
+    title: &str,
+) -> Result<TimedWrite<Result<CallResult<()>, HandlerError>>, WriterError> {
+    let title = title.to_owned();
+    let writer = writers.writer(&name(module)).expect("an open file");
+    writer
+        .run(move |file| {
+            handlers.call_tool(
+                &file.boundary,
+                file.handle,
+                tool,
+                &[("title", Value::Text(title))],
+                &own_action(),
+                &invocation(),
+                &mut UniqueIds,
+            )
+        })
+        .await
+}
+
+fn own_action() -> Call {
+    Call {
+        principal: Principal::Member,
+        source: Source::Member(ella()),
+        session: Taint::Trusted,
+        consumed: Consumed::NOTHING,
+        authority: Authority::OwnAction { member: ella() },
+        read: Vec::new(),
+        implicit_inputs: Vec::new(),
+    }
+}
+
+/// Random bits never given twice in this test process, for the ids of calls and records.
+fn unique_random() -> [u8; 10] {
+    let mut random = [0x5a; 10];
+    random[6..].copy_from_slice(&NEXT_ID.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+    random
+}
+
+/// The stamps of one call: a fixed time, and ids of their own whatever thread the call runs on.
+struct UniqueIds;
+
+impl Stamper for UniqueIds {
+    fn now(&mut self) -> UtcMillis {
+        noon()
+    }
+
+    fn id_random(&mut self) -> [u8; 10] {
+        unique_random()
+    }
+}
+
+/// A call id of its own for each call: an id seen before would answer the earlier call's result.
+fn invocation() -> Invocation {
+    Invocation {
+        call_id: CallId::from(Id::new_v7(noon(), unique_random()).expect("after the epoch")),
+        request_hash: None,
+        delivery: None,
+    }
+}
+
+/// The titles of `module`'s records, read on its writer.
+async fn titles(writers: &PartitionWriters, module: &'static str) -> Vec<String> {
+    let writer = writers.writer(&name(module)).expect("an open file");
+    writer
+        .run(move |file| {
+            file.handle
+                .query_values(&format!("SELECT title FROM {module} ORDER BY rowid"), &[])
+                .expect("read")
+                .into_iter()
+                .map(|row| match &row[0] {
+                    vilicus_storage::SqlValue::Text(title) => title.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        })
+        .await
+        .expect("run")
+        .value
+}
+
+// The pool (AC5)
+
+#[test]
+fn the_pool_has_a_permit_fewer_than_the_cores_and_at_least_one() {
+    for (cores, expected) in [(1, 1), (2, 1), (3, 2), (4, 3), (16, 15)] {
+        assert_eq!(pool_permits(permits(cores)), permits(expected));
+        let (runtime, execution) =
+            Execution::start(handlers(), still_states(), permits(cores)).expect("started");
+        assert_eq!(execution.pool().size(), permits(expected));
+        assert_eq!(execution.workers(), permits(cores));
+        runtime.shutdown_background();
+    }
+}
+
+/// AC5: with more jobs than permits, the jobs running never exceed them, and all run.
+#[test]
+fn no_more_jobs_run_at_once_than_the_pool_has_permits() {
+    let (runtime, pool) = pool(3);
+    let running = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let jobs: Vec<_> = (0..12)
+        .map(|_| {
+            let (pool, running, most) = (pool.clone(), Arc::clone(&running), Arc::clone(&most));
+            runtime.spawn(async move {
+                pool.run(move || {
+                    most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(30));
+                    running.fetch_sub(1, Ordering::SeqCst);
+                })
+                .await
+            })
+        })
+        .collect();
+    for job in jobs {
+        runtime.block_on(job).expect("joined").expect("ran");
+    }
+    assert_eq!(most.load(Ordering::SeqCst), 3);
+}
+
+/// A caller that stops waiting does not give the permit back before the job ends.
+#[test]
+fn an_abandoned_job_keeps_its_permit_until_it_ends() {
+    let (runtime, pool) = pool(1);
+    let (started, has_started) = mpsc::channel();
+    let (open, opened) = mpsc::channel::<()>();
+    let first = runtime.spawn({
+        let pool = pool.clone();
+        async move {
+            pool.run(move || {
+                started.send(()).expect("the test waits");
+                let _ = opened.recv();
+            })
+            .await
+        }
+    });
+    has_started.recv_timeout(LONG).expect("started");
+    first.abort();
+    assert!(runtime.block_on(first).expect_err("aborted").is_cancelled());
+    let second = async { timeout_in(Duration::from_millis(100), pool.run(|| ())).await };
+    assert!(runtime.block_on(second).is_none(), "the permit is held");
+    open.send(()).expect("the job waits");
+    let third = async { timeout_in(LONG, pool.run(|| ())).await };
+    assert_eq!(runtime.block_on(third), Some(Ok(())));
+}
+
+async fn timeout_in<T>(bound: Duration, work: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(bound, work).await.ok()
+}
+
+/// A panicking job gives its error and its permit back. In the Core process, the hook of D131
+/// aborts first.
+#[test]
+fn a_panicking_job_gives_its_permit_back() {
+    let (runtime, pool) = pool(1);
+    let panicked = runtime.block_on(pool.run(|| panic!("the job fails")));
+    assert_eq!(panicked, Err(PoolError::Panicked));
+    assert_eq!(runtime.block_on(pool.run(|| 7)), Ok(7));
+}
+
+#[test]
+fn a_stopped_pool_refuses_jobs() {
+    let (runtime, pool) = pool(1);
+    pool.stop();
+    assert_eq!(runtime.block_on(pool.run(|| ())), Err(PoolError::Stopping));
+}
+
+fn floor() -> CheckedCost {
+    let (memory_kib, passes) = vilicus_types::ARGON2ID_FLOOR_OPTIONS[1];
+    CheckedCost::new(Argon2idParams {
+        memory_kib,
+        passes,
+        lanes: 1,
+    })
+    .expect("the floor")
+}
+
+/// The Argon2id tests share the process's one limiter.
+static LIMITER: Mutex<()> = Mutex::new(());
+
+/// AC5, D128: with the pool full, a derivation is admitted by the limiter and then waits for a
+/// permit; the other way round, a permit holder would wait for the limiter. On one permit, both
+/// admitted derivations run, one after the other.
+#[test]
+fn two_admitted_derivations_run_one_after_the_other_on_a_single_permit() {
+    let _limiter = LIMITER.lock().unwrap_or_else(|error| error.into_inner());
+    let (runtime, pool) = pool(1);
+    let running = Arc::new(AtomicUsize::new(0));
+    let (started, has_started) = mpsc::channel();
+    let (open, opened) = mpsc::channel::<()>();
+    let opened = Arc::new(Mutex::new(opened));
+    let derivations: Vec<_> = (0..2)
+        .map(|_| {
+            let (pool, running) = (pool.clone(), Arc::clone(&running));
+            let (started, opened) = (started.clone(), Arc::clone(&opened));
+            runtime.spawn(async move {
+                pool.derive(admit_derivation(&floor(), sleep), move |permit| {
+                    assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0, "one at a time");
+                    started.send(()).expect("the test waits");
+                    let _ = opened.lock().expect("gate").recv();
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    drop(permit);
+                })
+                .await
+            })
+        })
+        .collect();
+    has_started.recv_timeout(LONG).expect("the first started");
+    // Both hold an admission: a third is refused by the limiter, not by the pool.
+    let third = runtime.block_on(async {
+        let admission = admit_derivation(&floor(), |_| sleep(Duration::from_millis(200)));
+        pool.derive(admission, |_| ()).await
+    });
+    assert!(matches!(
+        third,
+        Err(DeriveError::NotAdmitted(CryptoError::Argon2idBusy))
+    ));
+    assert!(
+        has_started.try_recv().is_err(),
+        "the second waits for the permit"
+    );
+    for _ in 0..2 {
+        open.send(()).expect("a derivation waits");
+    }
+    for derivation in derivations {
+        runtime.block_on(derivation).expect("joined").expect("ran");
+    }
+}
+
+/// The process's locked memory, in KiB.
+fn locked_kib() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .expect("status")
+        .lines()
+        .find_map(|line| line.strip_prefix("VmLck:"))
+        .and_then(|value| value.split_whitespace().next())
+        .and_then(|value| value.parse().ok())
+        .expect("VmLck")
+}
+
+/// A derivation waiting for the pool holds no Argon2id memory: with two admitted on one permit, the
+/// process never locks more than one working memory. The derivations are real, at the floor.
+#[test]
+#[ignore = "locks Argon2id working memory at the floor"]
+fn a_derivation_waiting_for_a_permit_holds_no_working_memory() {
+    let _limiter = LIMITER.lock().unwrap_or_else(|error| error.into_inner());
+    crate::keys::tests::key_memory();
+    let (runtime, pool) = pool(1);
+    let memory = u64::from(floor().params().memory_kib);
+    let before = locked_kib();
+    let derivations: Vec<_> = (0..2)
+        .map(|_| {
+            let pool = pool.clone();
+            runtime.spawn(async move {
+                pool.derive(admit_derivation(&floor(), sleep), |permit| {
+                    derive_passphrase_kek(permit, &floor(), "a passphrase".chars(), &[7; 16])
+                        .map(|_| ())
+                })
+                .await
+            })
+        })
+        .collect();
+    let mut most = 0;
+    while !derivations
+        .iter()
+        .all(|derivation| derivation.is_finished())
+    {
+        most = most.max(locked_kib().saturating_sub(before));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for derivation in derivations {
+        runtime
+            .block_on(derivation)
+            .expect("joined")
+            .expect("ran")
+            .expect("derived");
+    }
+    assert!(
+        most >= memory,
+        "a working memory was seen: {most} of {memory} KiB"
+    );
+    assert!(
+        most < 2 * memory,
+        "never two at once: {most} of {memory} KiB"
+    );
+}
+
+// The writers (AC2)
+
+/// Two files, two threads, neither of them the runtime's: a call commits once, with its times, and
+/// the connection that wrote it has `synchronous = FULL` (AC6).
+#[test]
+fn each_open_file_has_a_writer_thread_of_its_own() {
+    let instance = Instance::new("writers");
+    let (writers, report) = instance.open();
+    assert!(
+        report
+            .files
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, FileOutcome::Ready)),
+        "{report:?}"
+    );
+    let handlers = instance.execution.handlers();
+    instance.runtime.block_on(async {
+        let mut threads = Vec::new();
+        for module in ["tasks", "notes"] {
+            let written = call(&writers, handlers, module, "add", module)
+                .await
+                .expect("ran");
+            assert!(matches!(written.value, Ok(CallResult::Committed(_))));
+            assert_eq!(written.timing.commits.count, 1);
+            assert!(written.timing.commits.duration > Duration::ZERO);
+            assert!(written.timing.commits.duration <= written.timing.write);
+            assert_eq!(titles(&writers, module).await, [module]);
+            let writer = writers.writer(&name(module)).expect("open");
+            for _ in 0..3 {
+                let seen = writer
+                    .run(|file| {
+                        let thread = std::thread::current();
+                        let full = file.handle.settings().synchronous;
+                        (thread.id(), thread.name().map(str::to_owned), full)
+                    })
+                    .await
+                    .expect("ran");
+                assert_eq!(seen.timing.commits, Commits::default());
+                threads.push((module, seen.value));
+            }
+        }
+        for (module, (id, thread, synchronous)) in &threads {
+            assert_eq!(*thread, Some(format!("writer-{module}")));
+            assert_eq!(*synchronous, 2, "FULL");
+            for (other, (other_id, _, _)) in &threads {
+                assert_eq!(module == other, id == other_id);
+            }
+        }
+    });
+}
+
+/// AC2: while a handler blocks its writer, an unrelated async request and a call on another file
+/// are answered, the first within the bound of D116, and the blocked file's next call waits.
+#[test]
+fn a_blocked_handler_delays_only_its_own_file() {
+    let instance = Instance::new("blocked");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    let (started, open) = gate("blocked handler");
+    let blocked = instance.runtime.spawn({
+        let writers = Arc::clone(&writers);
+        async move { call(&writers, handlers, "tasks", "block", "blocked handler").await }
+    });
+    started.recv_timeout(LONG).expect("the handler runs");
+    let queued = instance.runtime.spawn({
+        let writers = Arc::clone(&writers);
+        async move { call(&writers, handlers, "tasks", "add", "queued").await }
+    });
+    let mut delays = Vec::new();
+    for _ in 0..51 {
+        let asked = Instant::now();
+        instance
+            .runtime
+            .block_on(instance.runtime.spawn(async { sleep(TICK).await }))
+            .expect("answered");
+        delays.push(asked.elapsed());
+    }
+    delays.sort();
+    // The median, since a loaded host delays any one of them.
+    assert!(delays[25] < ACTION_LATENCY_TARGET, "{delays:?}");
+    let other = instance
+        .runtime
+        .block_on(async {
+            timeout_in(LONG, call(&writers, handlers, "notes", "add", "other")).await
+        })
+        .expect("another file is served")
+        .expect("ran");
+    assert!(matches!(other.value, Ok(CallResult::Committed(_))));
+    assert!(!queued.is_finished(), "the blocked file's calls wait");
+    open.send(()).expect("the handler waits");
+    for task in [blocked, queued] {
+        let written = instance.runtime.block_on(task).expect("joined");
+        let value = written.expect("ran").value;
+        assert!(matches!(value, Ok(CallResult::Committed(_))), "{value:?}");
+    }
+}
+
+const TICK: Duration = Duration::from_millis(1);
+
+/// AD-9, D151: a panic of module code on its writer thread faults that module only; the thread goes
+/// on, and the other file serves.
+#[test]
+fn a_module_panic_on_a_writer_faults_that_module_only() {
+    let instance = Instance::new("module-panic");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    instance.runtime.block_on(async {
+        let crashed = call(&writers, handlers, "tasks", "crash", "lost")
+            .await
+            .expect("the boundary caught it");
+        assert!(
+            matches!(crashed.value, Err(HandlerError::Faulted { .. })),
+            "{:?}",
+            crashed.value
+        );
+        assert_eq!(crashed.timing.commits.count, 0);
+        let next = call(&writers, handlers, "tasks", "add", "refused")
+            .await
+            .expect("the writer goes on");
+        assert!(matches!(next.value, Err(HandlerError::Unavailable(_))));
+        let other = call(&writers, handlers, "notes", "add", "kept")
+            .await
+            .expect("ran");
+        assert!(matches!(other.value, Ok(CallResult::Committed(_))));
+        assert!(titles(&writers, "tasks").await.is_empty(), "rolled back");
+    });
+    let states = instance.execution.states();
+    assert_eq!(
+        states.fault(&name("tasks"), Partition::Household),
+        Some(Fault::Panicked)
+    );
+    assert_eq!(instance.state("notes"), AvailabilityState::Ready);
+}
+
+/// A panic of the Core in a job is an error for its caller, and the writer runs the next job. In
+/// the Core process, the hook of D131 aborts first.
+#[test]
+fn a_core_panic_in_a_job_ends_that_job_only() {
+    let instance = Instance::new("core-panic");
+    let (writers, _) = instance.open();
+    let writer = writers.writer(&name("tasks")).expect("open");
+    instance.runtime.block_on(async {
+        let panicked = writer.run(|_| -> () { panic!("the Core fails") }).await;
+        assert_eq!(panicked.expect_err("panicked"), WriterError::Panicked);
+        assert_eq!(writer.run(|_| 7).await.expect("ran").value, 7);
+    });
+}
+
+/// A typed read of another module opens its file on the writer's own thread, at the first read.
+#[test]
+fn a_call_reads_another_module_on_its_own_thread() {
+    let instance = Instance::new("cross-read");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    instance.runtime.block_on(async {
+        call(&writers, handlers, "notes", "add", "read me")
+            .await
+            .expect("ran")
+            .value
+            .expect("committed");
+        let note = writers
+            .writer(&name("notes"))
+            .expect("open")
+            .run(|file| {
+                let rows = file.handle.query_values("SELECT id FROM notes", &[]);
+                match &rows.expect("read")[0][0] {
+                    vilicus_storage::SqlValue::Blob(id) => {
+                        Id::from_bytes(id.as_slice().try_into().expect("16 bytes")).expect("an id")
+                    }
+                    other => panic!("{other:?}"),
+                }
+            })
+            .await
+            .expect("ran")
+            .value;
+        for _ in 0..2 {
+            let read = writers
+                .writer(&name("tasks"))
+                .expect("open")
+                .run(move |file| {
+                    let tasks = handlers.registry().module(&name("tasks")).expect("tasks");
+                    file.boundary.run(
+                        file.handle,
+                        tasks,
+                        &own_action(),
+                        &invocation(),
+                        &mut UniqueIds,
+                        |records| records.read("notes", "note", note),
+                    )
+                })
+                .await
+                .expect("ran")
+                .value
+                .expect("the read is served");
+            let CallResult::Committed(outcome) = read else {
+                panic!("{read:?}");
+            };
+            assert_eq!(
+                outcome.value.fields,
+                [("title", Value::Text("read me".into()))]
+            );
+        }
+    });
+    // Every connection is counted, so the next unlock may migrate every file.
+    let closed = instance.close(&writers, LONG);
+    assert!(
+        closed
+            .iter()
+            .all(|(_, file)| matches!(file, ClosedFile::Closed)),
+        "{closed:?}"
+    );
+    let (_, report) = instance.open();
+    assert!(
+        report
+            .files
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, FileOutcome::Ready)),
+        "{report:?}"
+    );
+}
+
+/// The lock of a partition: the running call commits, a queued one is answered
+/// `module_unavailable`, the files close, and what comes later is refused.
+#[test]
+fn closing_a_partition_ends_the_running_call_and_refuses_the_queued_ones() {
+    let instance = Instance::new("close");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    let (started, open) = gate("running at the lock");
+    let running = instance.runtime.spawn({
+        let writers = Arc::clone(&writers);
+        async move { call(&writers, handlers, "tasks", "block", "running at the lock").await }
+    });
+    started.recv_timeout(LONG).expect("the handler runs");
+    let queued = instance.runtime.spawn({
+        let writers = Arc::clone(&writers);
+        async move { call(&writers, handlers, "tasks", "add", "queued").await }
+    });
+    // The queued call is on its way to the queue: given to the writer before the lock.
+    std::thread::sleep(Duration::from_millis(100));
+    let opener = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        open.send(()).expect("the handler waits");
+    });
+    let report = instance.close(&writers, LONG);
+    opener.join().expect("opened");
+    assert!(
+        report
+            .iter()
+            .all(|(_, file)| matches!(file, ClosedFile::Closed)),
+        "{report:?}"
+    );
+    assert_eq!(report.len(), 2);
+    let running = instance.runtime.block_on(running).expect("joined");
+    assert!(matches!(
+        running.expect("ran").value,
+        Ok(CallResult::Committed(_))
+    ));
+    let queued = instance.runtime.block_on(queued).expect("joined");
+    assert!(matches!(
+        queued.expect("ran").value,
+        Err(HandlerError::Unavailable(_))
+    ));
+    assert_eq!(instance.state("tasks"), AvailabilityState::Locked);
+    let late = instance.runtime.block_on(async {
+        let writer = writers.writer(&name("tasks")).expect("kept");
+        writer.run(|_| ()).await
+    });
+    assert_eq!(late.expect_err("closed"), WriterError::Closed);
+    assert!(instance.close(&writers, LONG).is_empty(), "closed once");
+
+    let (writers, _) = instance.open();
+    let kept = instance.runtime.block_on(titles(&writers, "tasks"));
+    assert_eq!(kept, ["running at the lock"]);
+}
+
+/// A call that outlives the bound is left to end alone: until then its file is not opened again,
+/// and afterwards it is.
+#[test]
+fn a_call_that_outlives_the_bound_keeps_its_file_from_the_next_unlock() {
+    let instance = Instance::new("abandoned");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    let (started, open) = gate("too long");
+    let running = instance.runtime.spawn({
+        let writers = Arc::clone(&writers);
+        async move { call(&writers, handlers, "tasks", "block", "too long").await }
+    });
+    started.recv_timeout(LONG).expect("the handler runs");
+    let asked = Instant::now();
+    let report = instance.close(&writers, Duration::from_millis(200));
+    assert!(asked.elapsed() < LONG, "the wait is bounded");
+    let of = |report: &CloseReport, module: &str| {
+        report
+            .iter()
+            .find(|(file, _)| file.as_str() == module)
+            .map(|(_, outcome)| matches!(outcome, ClosedFile::Abandoned))
+    };
+    assert_eq!(of(&report, "tasks"), Some(true), "{report:?}");
+    assert_eq!(of(&report, "notes"), Some(false), "{report:?}");
+
+    let (second, report) = instance.open();
+    assert!(second.writer(&name("tasks")).is_none(), "{report:?}");
+    assert!(second.writer(&name("notes")).is_some(), "{report:?}");
+    instance.close(&second, LONG);
+
+    open.send(()).expect("the handler waits");
+    instance
+        .runtime
+        .block_on(running)
+        .expect("joined")
+        .expect("ran")
+        .value
+        .expect("committed");
+    let deadline = Instant::now() + LONG;
+    loop {
+        let (third, _) = instance.open();
+        if third.writer(&name("tasks")).is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the file is served again");
+        instance.close(&third, LONG);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Every open partition is closed at the end of the process.
+#[test]
+fn the_end_of_the_process_closes_every_partition() {
+    let instance = Instance::new("close-all");
+    let (writers, _) = instance.open();
+    instance
+        .runtime
+        .block_on(instance.execution.close_partitions(LONG));
+    assert!(instance.execution.partitions().is_empty());
+    assert_eq!(instance.state("tasks"), AvailabilityState::Locked);
+    assert!(instance.close(&writers, LONG).is_empty(), "closed already");
+}
+
+// Key operations on the threads of the model (D154)
+
+/// The stack a key operation of this thread used, held to what its scrub covers.
+fn scrubbed_depth() -> usize {
+    let depth = take_deepest_stack_use().expect("a key operation ran on this thread");
+    assert!(depth + STACK_SCRUB_MARGIN <= STACK_SCRUB_LEN, "{depth}");
+    depth
+}
+
+/// D154: files keyed from a member's DEK open on a thread of the pool, then on their writer for a
+/// read, and the scrub covers the stack each key operation used there. The threads have the stack
+/// this module gives them.
+#[test]
+fn key_operations_on_pool_and_writer_threads_stay_within_the_scrub() {
+    crate::keys::tests::key_memory();
+    let directory: PathBuf = scratch_dir("keyed");
+    let dek = MemberDek::generate(ella(), 1).expect("dek");
+    let keyed = |module: &'static str, directory: &Path| {
+        let module = ModuleName::from_static(module);
+        let file = ModuleFile::new(directory, module.clone(), Partition::Member(ella()));
+        let key = dek.file_key(&module, 0).expect("file key");
+        create_file(&file, &key)
+            .expect("create")
+            .close()
+            .expect("close");
+        let key = Arc::new(HeldFileKey::for_file(key, &file).expect("its file"));
+        ScopeFile { file, key }
+    };
+    let instance =
+        Instance::with_files(vec![keyed("tasks", &directory), keyed("notes", &directory)]);
+    let (writers, _) = instance.open();
+    let notes = instance.files[1].clone();
+    let reopen = move || {
+        take_deepest_stack_use();
+        vilicus_storage::open::<vilicus_storage::Read>(&notes.file, &*notes.key)
+            .expect("open")
+            .close()
+            .expect("close");
+        scrubbed_depth()
+    };
+    let depths = instance.runtime.block_on(async {
+        let writer = writers.writer(&name("tasks")).expect("open");
+        let on_writer = writer.run({
+            let reopen = reopen.clone();
+            move |_| reopen()
+        });
+        [
+            on_writer.await.expect("ran").value,
+            instance.execution.pool().run(reopen).await.expect("ran"),
+        ]
+    });
+    assert!(depths.iter().all(|depth| *depth > 0));
+}
+
+/// A key of another file is refused before a writer could use it.
+#[test]
+fn a_held_key_is_its_file_s() {
+    crate::keys::tests::key_memory();
+    let dek = MemberDek::generate(ella(), 1).expect("dek");
+    let key = dek.file_key(&name("notes"), 0).expect("file key");
+    let file = ModuleFile::new("", name("tasks"), Partition::Member(ella()));
+    assert!(matches!(
+        HeldFileKey::for_file(key, &file),
+        Err(crate::keys::KeyError::OtherModule)
+    ));
+}
+
+// The latency of an action (AC6)
+
+fn written(timing: WriteTiming) -> TimedWrite<&'static str> {
+    TimedWrite {
+        value: "answer",
+        timing,
+    }
+}
+
+/// AC6: the answer comes out only once the audit entry is acknowledged, whose time counts.
+#[test]
+fn an_action_is_answered_and_counted_after_the_audit_acknowledgement() {
+    let (runtime, _) = pool(1);
+    let latencies = ActionLatencies::default();
+    assert_eq!(latencies.percentile(Stage::Total, 99), None);
+    let timing = WriteTiming {
+        queued: Duration::from_millis(3),
+        write: Duration::from_millis(9),
+        commits: Commits {
+            count: 1,
+            duration: Duration::from_millis(7),
+        },
+    };
+    let audit = Duration::from_millis(60);
+    let (answer, latency) = runtime
+        .block_on(ActionTimer::start().written(written(timing)).acknowledged(
+            async |answer: &&str| {
+                assert_eq!(*answer, "answer", "the entry is built from the outcome");
+                sleep(audit).await;
+                Ok::<_, ()>(())
+            },
+            &latencies,
+        ))
+        .expect("acknowledged");
+    assert_eq!(answer, "answer");
+    assert_eq!(latency.write, timing);
+    assert!(latency.audit >= audit);
+    assert!(latency.total >= latency.audit);
+    assert_eq!(latencies.max(Stage::Commit), Duration::from_millis(7));
+    assert_eq!(latencies.max(Stage::Queue), Duration::from_millis(3));
+    assert!(latencies.percentile(Stage::Total, 99) >= Some(audit));
+}
+
+#[test]
+fn an_action_whose_audit_entry_is_refused_is_not_answered() {
+    let (runtime, _) = pool(1);
+    let latencies = ActionLatencies::default();
+    let refused = runtime.block_on(
+        ActionTimer::start()
+            .written(written(WriteTiming::default()))
+            .acknowledged(async |_: &&str| Err("the audit writer is down"), &latencies),
+    );
+    assert_eq!(
+        refused.map(|(answer, _)| answer),
+        Err("the audit writer is down")
+    );
+    assert_eq!(latencies.percentile(Stage::Total, 50), None);
+}
+
+/// Gate E32-4: a stalled commit is told from a long queue, in the stages and in the log.
+#[test]
+fn a_storage_stall_is_told_from_queueing() {
+    let (runtime, _) = pool(1);
+    let latencies = ActionLatencies::default();
+    let slow = Duration::from_millis(329);
+    let stalled = WriteTiming {
+        queued: Duration::from_millis(1),
+        write: slow,
+        commits: Commits {
+            count: 1,
+            duration: slow,
+        },
+    };
+    // Received long enough ago to be above the target, as such an action is.
+    let action = ActionTimer::start();
+    std::thread::sleep(ACTION_LATENCY_TARGET + Duration::from_millis(5));
+    runtime
+        .block_on(
+            action
+                .written(written(stalled))
+                .acknowledged(async |_: &&str| Ok::<_, ()>(()), &latencies),
+        )
+        .expect("acknowledged");
+    assert_eq!(latencies.max(Stage::Commit), slow);
+    assert!(latencies.max(Stage::Queue) < Duration::from_millis(2));
+    assert!(
+        crate::log::captured::lines()
+            .iter()
+            .any(|line| line.contains("slow action: queue 1.0 ms, write 329.0 ms, commit 329.0 ms"))
+    );
+}
+
+/// A percentile is that of the actions counted, rounded up to a step, never above the longest.
+#[test]
+fn a_percentile_is_rounded_up_to_its_step() {
+    let (runtime, _) = pool(1);
+    let latencies = ActionLatencies::default();
+    for millis in (1..=99).map(|_| 4).chain([400]) {
+        let timing = WriteTiming {
+            write: Duration::from_millis(millis),
+            ..WriteTiming::default()
+        };
+        runtime
+            .block_on(
+                ActionTimer::start()
+                    .written(written(timing))
+                    .acknowledged(async |_: &&str| Ok::<_, ()>(()), &latencies),
+            )
+            .expect("acknowledged");
+    }
+    let percentile = |percent| latencies.percentile(Stage::Write, percent);
+    assert_eq!(percentile(50), Some(Duration::from_millis(5)));
+    assert_eq!(percentile(99), Some(Duration::from_millis(5)));
+    assert_eq!(percentile(100), Some(Duration::from_millis(400)));
+}
+
+/// A typed refusal of the record API keeps the writer serving: nothing is committed.
+#[test]
+fn a_refused_write_commits_nothing() {
+    let instance = Instance::new("refused");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    let refused = instance
+        .runtime
+        .block_on(call(
+            &writers,
+            handlers,
+            "tasks",
+            "add",
+            &"long".repeat(100),
+        ))
+        .expect("ran");
+    assert!(
+        matches!(
+            refused.value,
+            Err(HandlerError::Refused(RecordError::Invalid { .. }))
+        ),
+        "{:?}",
+        refused.value
+    );
+    assert_eq!(refused.timing.commits.count, 0);
+}

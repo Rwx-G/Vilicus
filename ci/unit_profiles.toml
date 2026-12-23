@@ -1,0 +1,268 @@
+# The sandbox profile of the Vilicus units (doc/architecture.md section 4; D18, D125, D131, D166; Story
+# 5.4), read by ci/check_units.py. It is the one statement of what a unit file under packaging/systemd/ may
+# hold: a file that lacks a line of it, holds another value or holds one line more fails the check. So a
+# change to a unit is a change here as well, and shows in the review as what it is.
+#
+# [profile.<name>] is what several services share, `lines` in the syntax of a [Service] section. `extends`
+# names a profile whose lines come first.
+#
+# [unit."<file>"] is one file of packaging/systemd/:
+#   lines     its own lines, in the syntax of a unit file, sections included; Description= is left out, since
+#             the check takes any
+#   profile   the profile of a service
+#   replaces  the keys of the profile whose lines the unit does not take, each with the reason; its own
+#             lines say what stands in their place, if anything does
+#
+# Rules that no declaration here may break are in ci/check_units.py: those of the criteria of Story 5.4, and
+# what the architecture document lists for every sandboxed service.
+
+[profile.service]
+lines = '''
+UMask=0077
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+NoExecPaths=/
+TemporaryFileSystem=/run:ro
+MemorySwapMax=0
+LimitCORE=0
+'''
+
+# The default template profile of D125: AI processes and plugins, which run code nobody trusts.
+[profile.template]
+extends = "service"
+lines = '''
+Type=exec
+DynamicUser=yes
+PrivateUsers=yes
+ExecPaths=/usr
+BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+MemoryMax=64M
+TasksMax=16
+'''
+
+[unit."vilicus-core.service"]
+profile = "service"
+lines = '''
+[Unit]
+Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
+After=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service time-sync.target
+[Service]
+Type=notify
+User=vilicus-core
+Group=vilicus-core
+ExecStart=/usr/bin/vilicus core
+ImportCredential=vilicus.instance-key:instance-key
+WatchdogSec=30
+Restart=on-failure
+RestartSec=1
+TimeoutStopSec=30
+RuntimeDirectory=vilicus/core
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+BindReadOnlyPaths=/run/vilicus /run/systemd/notify
+BindPaths=/run/vilicus/core
+ReadWritePaths=/var/lib/vilicus
+InaccessiblePaths=/var/lib/vilicus/audit
+ExecPaths=/usr/bin/vilicus /usr/lib
+MemoryMax=1536M
+LimitMEMLOCK=1040M
+TasksMax=512
+[Install]
+WantedBy=multi-user.target
+'''
+
+[unit."vilicus-gateway.service"]
+profile = "service"
+lines = '''
+[Unit]
+After=vilicus-core.service
+[Service]
+Type=exec
+User=vilicus-gateway
+Group=vilicus-gateway
+ExecStart=/usr/bin/vilicus gateway
+Restart=on-failure
+RestartSec=1
+PrivateUsers=yes
+ExecPaths=/usr/bin/vilicus /usr/lib
+MemoryMax=256M
+TasksMax=64
+[Install]
+WantedBy=multi-user.target
+'''
+
+[unit."vilicus-gateway.socket"]
+lines = '''
+[Socket]
+ListenStream=127.0.0.1:443
+[Install]
+WantedBy=sockets.target
+'''
+
+[unit."vilicus-audit.service"]
+profile = "service"
+lines = '''
+[Service]
+Type=exec
+User=vilicus-audit
+Group=vilicus-audit
+ExecStart=/usr/bin/vilicus audit
+Restart=on-failure
+RestartSec=1
+ReadWritePaths=/var/lib/vilicus/audit
+ExecPaths=/usr/bin/vilicus /usr/lib
+MemoryMax=128M
+TasksMax=32
+[Install]
+WantedBy=multi-user.target
+'''
+
+[unit."vilicus-egress.service"]
+profile = "service"
+lines = '''
+[Service]
+Type=exec
+User=vilicus-egress
+Group=vilicus-egress
+ExecStart=/usr/bin/vilicus egress
+Restart=on-failure
+RestartSec=1
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ExecPaths=/usr/bin/vilicus /usr/lib
+MemoryMax=256M
+TasksMax=128
+[Install]
+WantedBy=multi-user.target
+'''
+
+[unit."vilicus-egress.service".replaces]
+PrivateNetwork = "the one component that reaches the network (AD-16)"
+RestrictAddressFamilies = "the same; IPAddressDeny=any stays until Story 5.5 builds the proxy"
+
+[unit."vilicus-ai@.service"]
+profile = "template"
+lines = '''
+[Unit]
+Requires=vilicus-core.service
+After=vilicus-core.service
+CollectMode=inactive-or-failed
+[Service]
+User=va-%i
+ExecStart=/usr/bin/vilicus ai %i
+LoadCredential=secret:vilicus-ai.%i
+'''
+
+[unit."vilicus-plugin@.service"]
+profile = "template"
+lines = '''
+[Unit]
+Requires=vilicus-core.service
+After=vilicus-core.service
+CollectMode=inactive-or-failed
+[Service]
+User=vp-%i
+ExecStart=/usr/lib/vilicus/plugins/%i
+LoadCredential=secret:vilicus-plugin.%i
+'''
+
+[unit."vilicus-units.socket"]
+lines = '''
+[Socket]
+ListenStream=/run/vilicus/units/units.sock
+DirectoryMode=0755
+SocketUser=vilicus-core
+SocketMode=0600
+RemoveOnStop=yes
+Accept=yes
+Backlog=16
+MaxConnections=128
+PollLimitIntervalSec=2s
+PollLimitBurst=20
+TriggerLimitIntervalSec=2s
+TriggerLimitBurst=200
+[Install]
+WantedBy=sockets.target
+'''
+
+[unit."vilicus-units@.service"]
+profile = "service"
+lines = '''
+[Unit]
+CollectMode=inactive-or-failed
+[Service]
+Type=simple
+ExecStart=/usr/lib/vilicus/vilicus-units answer %i
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=5
+TimeoutStopSec=1
+UMask=0777
+TemporaryFileSystem=/run:ro /var:ro /etc:ro /root:ro
+BindReadOnlyPaths=/run/systemd/private /run/systemd/system /run/vilicus/units
+PrivateMounts=yes
+ExecPaths=/usr/bin/systemctl /usr/lib
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @aio
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+MemoryMax=64M
+TasksMax=8
+LimitNOFILE=64
+'''
+
+[unit."vilicus-units@.service".replaces]
+UMask = "it writes no file"
+TemporaryFileSystem = "it reads nothing of these directories"
+SystemCallFilter = "it needs no asynchronous input and output"
+
+[unit."vilicus-clock-wait.service"]
+profile = "service"
+lines = '''
+[Unit]
+Wants=time-sync.target
+After=chrony.service
+Before=time-sync.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=_chrony
+Group=_chrony
+ExecStart=-/usr/bin/timeout 60 /usr/bin/chronyc -n -h /run/chrony/chronyd.sock waitsync 0 1 0 1
+TimeoutStartSec=90
+BindPaths=/run/chrony
+PrivateUsers=yes
+ExecPaths=/usr/bin/timeout /usr/bin/chronyc /usr/lib
+MemoryMax=32M
+TasksMax=8
+'''

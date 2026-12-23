@@ -134,6 +134,12 @@ fn refusal(files: &[PathBuf], keys: &KeysInPlace) -> String {
              others away, and delete none."
                 .to_owned(),
         );
+    } else if files.iter().all(|file| file.starts_with(AUDIT_DIRECTORY)) {
+        advice.push(
+            "It is the audit log of an instance whose keys are gone. If this host is to have a new instance, move \
+             that log away, and delete nothing."
+                .to_owned(),
+        );
     } else if instance_keys == 0 {
         advice.push(
             "The instance key is missing. Put it back from a backup if you have one: a new key does not open the \
@@ -178,6 +184,9 @@ pub(super) const CLOSED: &str = "\
 A TPM opens a key only while Secure Boot is as it was when the key was made: undo what changed if you can. An \
 update of the lists of Secure Boot (db, dbx) may be impossible to undo. See \"When a key does not open\" in \
 /usr/share/doc/vilicus/README.md.";
+
+/// Where the audit writer has its log.
+const AUDIT_DIRECTORY: &str = "/var/lib/vilicus/audit";
 
 const NO_AUDIT_KEY: &str = "\
 The audit key of this host, vilicus.audit-key, is missing: put it back from a backup if you have one. This \
@@ -376,7 +385,10 @@ mod tests {
         const NEW: &str = "an audit log written under it";
         const NO_CORE_DB: &str = "its core.db is missing";
         const NO_WRAPPERS: &str = "its wrappers.db is missing";
-        let cases: [(&[&str], &[&str], &[&str]); 14] = [
+        const OLD_LOG: &str = "the audit log of an instance whose keys are gone";
+        const AUDIT_LOG: &str = "/var/lib/vilicus/audit/audit.db";
+        let cases: [(&[&str], &[&str], &[&str]); 15] = [
+            (&[AUDIT_LOG], &[], &[OLD_LOG]),
             (&[KEY, CORE_DB], &[], &[HAS]),
             (&[KEY, CORE_DB, CORE_LOG, WRAPPERS], &[], &[HAS]),
             (&[KEY, CORE_DB], &[KEY], &[CLOSED]),
@@ -413,6 +425,7 @@ mod tests {
                 NEW,
                 NO_CORE_DB,
                 NO_WRAPPERS,
+                OLD_LOG,
             ] {
                 assert_eq!(said.contains(one), advice.contains(&one), "{one}: {said}");
             }

@@ -114,7 +114,7 @@ So that a compromised process is confined by systemd and no unit drifts from the
 
 Each of the last five says it in its `Description=`. `crates/vilicus/tests/units.rs` asks the executable which roles are built, and fails when a description says otherwise.
 
-**The check (AC4).** `ci/unit_profiles.toml` is the one source: every line of every unit file, with the shared profiles and, where a unit replaces a line of its profile, the reason. `ci/check_units.py` compares files and declarations key by key, in order. It refuses an undeclared or missing file, a drop-in or a polkit rule anywhere under `packaging/`, and a line it and systemd could read differently. A declaration can be weakened with its unit, so rules bind it. Each service holds every line of the profile the spike of E10 measured, read from the spike's unit, but for the departures the script names; no key is repeated, `SystemCallFilter=` apart, or emptied; and any other key or value needs a rule that allows it. What the rules cannot judge, the script lists: the timings, the restart settings, two keys that only take away, the numbers of `MemoryMax=` and `TasksMax=`, and which program of the package's directories a unit runs. `--security` bounds the exposure and `--loaded` compares each declared line with what systemd loaded. The `workspace-policy` job runs the first two.
+**The check (AC4).** `ci/unit_profiles.toml` is the one source: every line of every unit file, with the shared profiles and, where a unit replaces a line of its profile, the reason. `ci/check_units.py` compares files and declarations key by key, in order. It refuses an undeclared or missing file, a drop-in or a polkit rule anywhere under `packaging/`, and a line it and systemd could read differently. A declaration can be weakened with its unit, so the script holds a table of its own for each unit, of exact lines, beside the profile the spike of E10 measured, which it reads from the spike's unit. A line more, a line less or another value fails. Left to the review of a change: `Description=`, and how large the numbers marked `*` in the tables are. `--security` bounds the exposure and `--loaded` compares each declared line with what systemd loaded. The `workspace-policy` job runs the first two.
 
 **The helper (AC3).** `start` and `stop` take an `Instance`, a type only the two templates can make; the Gateway, which `cgroup` accepts, is not one. The helper runs `systemctl <verb> --job-mode=<mode> --no-block --no-ask-password --quiet -- <unit>` and answers `queued` or `failed`: a stop may last longer than any wait of the helper, and `cgroup` tells the result. `failed` means that the outcome is not known. A start has the mode `fail`, so it cancels no job, and the templates have `Requisite=` on the Core, so it starts none (finding 4). The Core has no caller for these verbs before Story 10.1.
 
@@ -157,23 +157,23 @@ Drafted for `doc/decisions.md`:
 
 > ## D167. The shipped units, their profile and the clock of the host
 >
-> Amends AD-24, D125, D156, D165 and D166. The owner decided on 2026-12-23 that chrony is required (point 4) and that the Core waits 60 seconds for the clock (point 5).
+> Amends AD-24, D125, D156, D165 and D166. The owner decided on 2026-12-23 that R57 stays open until Story 10.1 closes it (point 3), that chrony is required (point 4), that the Core waits 60 seconds for the clock (point 5), and that restarts have no limit on their number and an exponential delay (point 7).
 >
-> **1. One declared profile.** Context: the profile was a list in the architecture document and a block of a spike. Decision: `ci/unit_profiles.toml` declares every line of every shipped unit, and CI fails on any difference, on a drop-in, on a polkit rule and on an exposure above 2.0. Rules in the check bind the declarations: each service holds the profile measured for D125, but for the departures the check names, and a key or value without a rule is refused. Consequences: a change to a unit is made twice, on purpose; timings, restart settings, the numbers of the memory and task limits and the program a unit runs are left to the review of a change.
+> **1. One declared profile.** Context: the profile was a list in the architecture document and a block of a spike. Decision: `ci/unit_profiles.toml` declares every line of every shipped unit, and CI fails on any difference, on a drop-in, on a polkit rule and on an exposure above 2.0. The check also holds a table of the exact lines of each unit, beside the profile measured for D125, so a unit weakened together with its declaration fails too. Consequences: a change to a unit is made in three places, on purpose; the review of a change judges `Description=` and how large a time, a limit or another number is.
 >
 > **2. A user for each instance.** Context: `DynamicUser=yes` alone gives all instances of a template one user. Decision: `User=va-%i` and `User=vp-%i`. Consequences: an instance name has 28 characters at most, `<role>-<member>-<provider>` included; a host user of such a name would be used.
 >
 > **3. Start and stop.** Decision: the units helper takes `start` and `stop` for instances of the two templates only, and answers `queued` without waiting. A start cancels no job (`--job-mode=fail`), and the templates check for a running Core without starting one (`Requisite=`). Consequences: a start neither cancels a stop of the Core nor brings it back; `failed` means that the outcome is not known, and the Core learns it by asking for the cgroup. A compromised Core can start and stop those instances, and chooses what they find at `/run/vilicus/peer`: with a link in the place of the peer directory, systemd mounts another directory of the host there, which a compromised instance then reaches (R57). Story 10.1 closes this before any instance exists.
 >
-> **4. The rate of the clock.** Context: D165 leaves it to the installation, and `maxslewrate` alone does not bound it. Decision: chrony is a requirement of the host and a dependency of the package, in the place of `systemd-timesyncd`, with `maxslewrate 500` and `maxdrift 500`. The package ships a check that both are in force and runs it when it is installed or upgraded. Consequences: a delay ends 0.1 % early at most; a limit an administrator undoes later is not noticed; chrony corrects 1.8 seconds in an hour, so the operator sets a clock found far off with `chronyc makestep`, which shortens no delay.
+> **4. The rate of the clock.** Context: D165 leaves it to the installation, and `maxslewrate` alone does not bound it. Decision: chrony is a requirement of the host and a dependency of the package, in the place of `systemd-timesyncd`, with `maxslewrate 500` and `maxdrift 500`. The package ships a check that the configuration on the disk holds both, that chronyd runs with no option that could change them, and that no file changed since it started, which Story 5.7 runs at installation and upgrade. Consequences: a delay ends 0.1 % early at most while both limits are in force; a limit an administrator undoes later, in a file or by an option in `/etc/default/chrony`, is not noticed until the check runs again; chrony corrects 1.8 seconds in an hour, so the operator sets a clock found far off with `chronyc makestep`, which shortens no delay but, above 60 seconds with a security delay pending, suspends the delays and tier 2 until somebody acknowledges (D165).
 >
 > **5. The wait for the clock.** Decision: the Core waits for the first synchronisation of a boot, 60 seconds at most, once for each boot. Consequences: a host without network starts the Core a minute later, and its own timers that follow `time-sync.target` too.
 >
 > **6. One target, and the order of a stop.** Context: `After=` orders the Core and the audit writer within one job only. Decision: `vilicus.target` holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the units helper's socket (`PartOf=`, `WantedBy=` and `After=`); the operator and the package act on it alone. The AI processes and plugins are not in it, since the Core has them started and they stop with it; the wait for the clock is not, since it has nothing to stop. Consequences: a stop or restart of the target, and the host's stop, end the Core before the audit writer, and the command returns once every member ended, while a start returns before they are ready; the audit writer fails or restarts alone without locking a member; an operator who stops the audit writer by name breaks the order, which Story 6.1 bounds.
 >
-> **7. A member that fails.** Decision: systemd starts it again without a limit on the number, from 1 to 30 seconds apart. Consequences: a fault that ends, a full disk for one, leaves nothing down; a lasting one shows as `activating (auto-restart)` and in the journal, not as `failed`.
+> **7. A service that fails.** Decision: systemd starts the Core, the Gateway, the audit writer and the egress proxy again without a limit on the number, after a delay that grows exponentially from 1 to 30 seconds (1, 2, 4, 8, 15, 30). Consequences: a fault that ends, a full disk for one, leaves none of them down; the delay grows with each failure since the last start by hand and does not shrink after a healthy time; a lasting fault shows as `activating (auto-restart)` and in the journal, not as `failed`; a socket unit that fails stays down until the target, or for the units helper's socket the Core, is started again.
 >
-> **8. Locked memory.** Context: D156 set `LimitMEMLOCK=1032M`, the Argon2id budget and 8 MiB. Decision: 1040M, the same budget and 16 MiB for the key pool, computed from the Core's constants by a test. Consequences: the pool can grow to four times its size before the limit changes.
+> **8. Locked memory.** Context: D156 set `LimitMEMLOCK=1032M`, the Argon2id budget and 8 MiB. Decision: 1040M, the same budget and 16 MiB for the key pool, computed from the Core's constants by a test. Consequences: the pool may grow to 4 MiB, a quarter of the 16 MiB, before the build refuses.
 >
 > **9. The credential of an instance.** Decision: the templates name one, `secret`, with `LoadCredential=`. Consequences: nothing makes it, and an instance starts without it; AD-25 still sends the secrets over the socket, and Story 10.1 keeps one of the two.
 >
@@ -191,7 +191,9 @@ Edits for the reserved documents:
 2. The Core waits for the clock 60 seconds at most, once for each boot. **Answered on 2026-12-23: yes.**
 3. The order of a stop when the operator names the audit writer first. **Settled by the review:** the package ships `vilicus.target`.
 
-D167 as a whole is not approved yet.
+4. R57 (D167 point 3) and restarts without a limit (point 7). **Answered on 2026-12-23:** R57 stays open until Story 10.1, which closes it; no limit on the number, with an exponential delay.
+
+D167 may be recorded once the corrections of the second review are tested.
 
 ## Review
 
@@ -201,7 +203,7 @@ An independent review on 2026-12-23 found nothing High, 4 Medium, 8 Low and 7 In
 |---|---|---|
 | M1 | A start cancels a stop of the Core, or brings it back | **Fixed** (finding 4). Gate `testbed-start-never-brings-the-core-back`. A stop of an instance touches no other unit; `testbed-units-helper` checks it. |
 | M2 | The Core chooses what is mounted in an instance | **Stated** in D167 point 3 and R57. No small change closes it, since the Core must place its socket in that directory: Story 10.1, AC6. |
-| M3 | A declaration weakened with its unit passes | **Fixed.** The rules allow instead of refusing; the text says what they leave to a review. |
+| M3 | A declaration weakened with its unit passes | **Fixed** in the second round (R2-1). |
 | M4, L8 | The order of a stop; the spool after the wipe; `LoadCredential=` | **Fixed** by `vilicus.target`. Stories 5.7 AC7, 6.1 AC6 and AC7; D167 points 6 and 9. |
 | L1 | 1040M contradicts D156 | **Fixed** in D167 point 8. |
 | L2 | Controls that prove nothing | **Fixed.** They run as the unit's own user, or for a template as another user without rights, outside the sandbox. Probes that modes refuse anyway are gone. |
@@ -216,6 +218,20 @@ An independent review on 2026-12-23 found nothing High, 4 Medium, 8 Low and 7 In
 | I5 | The wait holds back the host's timers | **Documented** in `packaging/README.md`. |
 | I6 | A host user named `vp-*` or `va-*` | **Documented** in `packaging/README.md`; Story 5.7 AC9. |
 | I7 | Whether a merge requires `vm-smoke` | A setting of GitHub, for the owner. |
+
+A second round on the same day, on 3656a949, found M1 and M4 closed, and 1 Medium, 6 Low and 3 Info. All hold.
+
+| # | Finding | Fate |
+|---|---|---|
+| R2-1 | Weakened declarations still pass | **Fixed.** Each case of the review passed the old rules. Exact lines for each unit replace the rules; each case is a test. |
+| R2-2 | `clock-check` can reassure wrongly | **Fixed.** It reads the options of the running chronyd and warns of any it does not know to be harmless, `-f`, `-x` and a directive included; it also warns of files changed since the start, reads `5e2`, and sets its `PATH`. |
+| R2-3 | Sockets are not restarted | **Corrected** in `packaging/README.md` and D167 point 7. |
+| R2-4 | The margin of the key pool | **Corrected** in D167 point 8. |
+| R2-5 | The effect of `chronyc makestep` | **Corrected** in `packaging/README.md` and D167 point 4. |
+| R2-6 | The restart delay does not shrink | **Documented** in both. Seen in the VM: 40 s after three failures the next delay was still 7.7 s, and a restart by hand made it 1 s. |
+| R2-7 | R57 understates the reach | **Corrected;** Story 10.1 AC6 also tests a link to `/`. |
+| R2-8, R2-9 | Endless tries; a restart of the Core starts a stopped audit writer | **Documented** in `packaging/README.md`. |
+| R2-10 | The spike's unit is an input of the check | **Fixed:** a comment there says so. |
 
 ## Result
 
@@ -240,6 +256,8 @@ All commands ran on 2026-12-23, on an LF export of commit 7a46e5e9 in `rust:1.99
 
 The one commit of code after it, 9b58a483, changes `ci/test_check_units.py` only; the CI unit tests and the Python checks ran again on it.
 
-**Mutations after the review.** Each rule and each allowance of `check_units.py` switched off in turn: 53, all refused by its tests. In the VM, all refused: `Requires=` in a template, a start that replaces jobs, and both; the Core outside the target, or stopped with the audit writer; the members not ordered after the target; the limit on starts back; a clock check that reads the first line, or that does not look for chrony; for every unit or for the Core alone, the `/run` of the host, a writable system, the host's network, user namespaces, `/opt` executable, `AF_INET`. For the templates, `ProtectSystem=no` is refused by the comparison with what systemd loaded, since `DynamicUser=yes` puts `strict` back.
+**Mutations after the review.** Each rule and each allowance of the `check_units.py` of that round switched off in turn: 53, all refused by its tests. In the VM, all refused: `Requires=` in a template, a start that replaces jobs, and both; the Core outside the target, or stopped with the audit writer; the members not ordered after the target; the limit on starts back; a clock check that reads the first line, or that does not look for chrony; for every unit or for the Core alone, the `/run` of the host, a writable system, the host's network, user namespaces, `/opt` executable, `AF_INET`. For the templates, `ProtectSystem=no` is refused by the comparison with what systemd loaded, since `DynamicUser=yes` puts `strict` back.
+
+**After the second review**, on c39565ec: no unit and no Rust changed, so the workspace build and tests, the oracles, the smoke test and the other VM gates were not run again. Passed: the CI unit tests (347), the Python checks, and in the VM `package-units-hold-their-profile`, which measures the exposure too, and `package-clock-is-bounded-and-waited-for`. Refused by the tests: 230 mutations of `check_units.py`, each line of its tables taken out and changed among them. Refused by the clock gate: `clock-check` with `-x` or any option taken as harmless, blind to changed files, without its `PATH`, or without exponents. In the VM a service that fails at once was started again after 1.2, 2.2, 4.0, 7.7, 15.2, 30.2 and 30.2 s.
 
 **Not run:** the jobs on GitHub's runners (nothing was pushed) and `cargo deny`, `vet` and `audit` (no manifest or lockfile changed). A reboot of the VM with the units enabled started them all without an ordering cycle, by hand and not in a gate. No host with a real power cycle or without a battery-backed clock was tried.

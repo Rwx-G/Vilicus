@@ -292,34 +292,123 @@ fn a_suspension_lasts_until_it_is_acknowledged() {
     );
 }
 
-/// A seal that finds no MAC right once told so.
-struct Doubting(Box<dyn RowSeal>, Arc<AtomicBool>);
+/// A seal that finds no MAC right, or fails to give one as a full disk would, once told so.
+#[derive(Clone)]
+struct Doubting {
+    seal: Arc<Mutex<Box<dyn RowSeal>>>,
+    is_mixed: Arc<AtomicBool>,
+    is_full: Arc<AtomicBool>,
+}
 
 impl RowSeal for Doubting {
     fn seal(&self, rows: &[&[u8]]) -> vilicus_storage::Result<Vec<u8>> {
-        self.0.seal(rows)
+        if self.is_full.load(Ordering::SeqCst) {
+            return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+        }
+        self.seal.lock().expect("held").seal(rows)
     }
 
     fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> vilicus_storage::Result<bool> {
-        Ok(!self.1.load(Ordering::SeqCst) && self.0.verify(stored, rows)?)
+        Ok(!self.is_mixed.load(Ordering::SeqCst)
+            && self.seal.lock().expect("held").verify(stored, rows)?)
     }
+}
+
+impl Doubting {
+    /// The writer of a new file under such a seal, the seal, and the flag of the suspension.
+    fn keeper(label: &str, clocks: &Arc<SetClocks>) -> (Keeper, Self, Arc<AtomicBool>) {
+        let paths = new_paths(label);
+        create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &**clocks).expect("created");
+        let (key, seal) = keys_at(&paths).expect("the keys");
+        let doubting = Self {
+            seal: Arc::new(Mutex::new(seal)),
+            is_mixed: Arc::default(),
+            is_full: Arc::default(),
+        };
+        let store = vilicus_storage::open_core(&paths.data, &key, Box::new(doubting.clone()))
+            .expect("opened");
+        let suspended = Arc::new(AtomicBool::new(true));
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(clocks);
+        let keeper =
+            Keeper::resume(store, on, Arc::default(), Arc::clone(&suspended)).expect("resumed");
+        assert!(!suspended.load(Ordering::SeqCst));
+        (keeper, doubting, suspended)
+    }
+}
+
+/// Review I1: a delay whose clocks come to disagree counts as suspended although it cannot be written.
+/// The wall clock moved by less than a jump: most of the difference is from the time the Core was stopped.
+#[test]
+fn a_disagreement_that_cannot_be_written_suspends() {
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let (mut keeper, seal, suspended) = Doubting::keeper("core-disagree-full", &clocks);
+    let change = StartDeadline::AdultVeto { change: ella() };
+    keeper.start_deadline(change).expect("started");
+    clocks.restart_after(vilicus_types::DELAY_DISAGREEMENT_THRESHOLD - Duration::from_secs(1));
+    let row = keeper
+        .store
+        .transaction(|tables| tables.clock())
+        .expect("read");
+    keeper.time = Timekeeper::resume(row, clocks.read());
+    keeper.turn(false);
+    assert!(!suspended.load(Ordering::SeqCst), "within the threshold");
+    clocks.move_wall(2_000);
+    seal.is_full.store(true, Ordering::SeqCst);
+    keeper.turn(false);
+    assert!(keeper.is_failing);
+    assert!(suspended.load(Ordering::SeqCst));
+}
+
+/// Review I3: a second doubt that appears before an acknowledgement is told, not erased by it.
+#[test]
+fn a_doubt_just_before_an_acknowledgement_is_told() {
+    let core = Core::new("core-second-doubt", BesideNewCoreDb::NewWrappers);
+    core.veto();
+    core.clocks.move_wall(HOUR_MILLIS);
+    core.db.tick();
+    let open = core.wait(core.db.suspension()).expect("read");
+    core.clocks.move_wall(HOUR_MILLIS);
+    let by = Acknowledger::InstanceAdmin;
+    core.wait(
+        core.db
+            .acknowledge_suspension(open.expect("it lasts").id, by),
+    )
+    .expect("acknowledged");
+    let told = Alert::from(AdultsAlert::SecurityDelaysSuspended {
+        cause: SuspensionCause::ClockJump,
+    });
+    let queued = core.queued();
+    let times = queued.iter().find(|one| one.alert == told);
+    assert_eq!(times.expect("told").times, 2);
+}
+
+/// Review M1: a deadline is ended by its id, and those beside it stay.
+#[test]
+fn a_deadline_is_ended_by_its_id_among_others() {
+    let core = Core::new("core-by-id", BesideNewCoreDb::NewWrappers);
+    let first = core.veto();
+    let window = |member| StartDeadline::UnlockWindow {
+        member,
+        length: UnlockWindowLength::new(HOUR).expect("in bounds"),
+    };
+    let ellas = core
+        .wait(core.db.start_deadline(window(ella())))
+        .expect("started");
+    let noes = core
+        .wait(core.db.start_deadline(window(noe())))
+        .expect("started");
+    let cancelled = core.wait(core.db.cancel_deadline(noes)).expect("pending");
+    assert_eq!((cancelled.id, cancelled.subject), (noes, noe()));
+    let left: Vec<_> = core.deadlines().iter().map(|one| one.id).collect();
+    assert_eq!(left, [first, ellas]);
 }
 
 /// Review L3: a file found mixed while it is open says nothing of the clocks any more.
 #[test]
 fn a_file_found_mixed_while_open_is_not_trusted() {
-    let paths = new_paths("core-mixed");
     let clocks = Arc::new(SetClocks::at(noon()));
-    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
-    let (key, seal) = keys_at(&paths).expect("the keys");
-    let is_mixed = Arc::new(AtomicBool::new(false));
-    let seal = Box::new(Doubting(seal, Arc::clone(&is_mixed)));
-    let store = vilicus_storage::open_core(&paths.data, &key, seal).expect("opened");
-    let suspended = Arc::new(AtomicBool::new(true));
-    let mut keeper =
-        Keeper::resume(store, clocks, Arc::default(), Arc::clone(&suspended)).expect("resumed");
-    assert!(!suspended.load(Ordering::SeqCst));
-    is_mixed.store(true, Ordering::SeqCst);
+    let (mut keeper, seal, suspended) = Doubting::keeper("core-mixed", &clocks);
+    seal.is_mixed.store(true, Ordering::SeqCst);
     keeper.turn(false);
     assert!(suspended.load(Ordering::SeqCst));
 }
@@ -416,6 +505,22 @@ fn every_alert_raised_is_in_the_queue_after_a_stop() {
         core.wait(core.db.finish_delivery(id, admin, delivered)),
         Err(CoreDbError::Delivery(DeliveryRefused::WrongState))
     ));
+}
+
+/// Review L6: more alerts than one turn takes are all stored by the stop.
+#[test]
+fn every_alert_that_waits_is_stored_by_the_stop() {
+    let paths = new_paths("core-many-alerts");
+    let clocks = Arc::new(SetClocks::at(noon()));
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+    let alerts = Arc::new(Alerts::default());
+    for number in 0..250_u8 {
+        let member = Id::new_v7(noon(), [number; 10]).expect("an id");
+        let check = crate::alert::MemberKeyCheck::Commitment;
+        alerts.raise(AdultsAlert::MemberKeyRefused { member, check });
+    }
+    let core = Core::on(paths, clocks, alerts).restart();
+    assert_eq!(core.queued().len(), 250);
 }
 
 /// Review I5: an alert this version does not know, as a later one may have left, keeps the file open and

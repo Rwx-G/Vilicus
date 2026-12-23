@@ -16,8 +16,8 @@
 //! in order. The main loop sends it a turn at each of its own and never waits for it: the alerts that
 //! wait are stored and the deadlines looked at, in one commit. What cannot be written changes nothing:
 //! no deadline ends, and the next turn tries again. Every other operation waits a bounded time to be
-//! begun, then is refused as [`CoreDbError::Busy`] and never runs; an alert is not one, and waits in memory instead
-//! ([`Alerts`]).
+//! begun, then is refused as [`CoreDbError::Busy`] and never runs; an alert is not one, and waits in
+//! memory instead ([`Alerts`]).
 //!
 //! It is the last to stop, so that the alerts of the end are stored, and then saves the uptime.
 
@@ -396,7 +396,8 @@ impl Keeper {
         Ok(keeper)
     }
 
-    /// Stores the waiting alerts, or the first of many, looks at the clocks and at every deadline, in one commit.
+    /// Stores the waiting alerts, or the first of many, looks at the clocks and at every deadline, in one
+    /// commit.
     fn try_turn(&mut self, must_save: bool) -> Result<(), vilicus_storage::Error> {
         let now = self.clocks.read();
         self.time.observe(now);

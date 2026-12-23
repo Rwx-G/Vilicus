@@ -583,6 +583,11 @@ fn a_full_queue_drops_no_alert_silently() {
     assert_eq!(find(&queued, &refused(ella())), Some(1));
     assert_eq!(find(&queued, &not_served(0)), None);
     assert_eq!(find(&queued, &dropped), Some(4), "both its occurrences");
+
+    within(&mut store, |tables| {
+        queue::raise(tables, &faulted("tasks"), 5, noon())
+    });
+    assert_eq!(find(&all(&mut store), &dropped), Some(9), "all of them");
 }
 
 /// Alerts about security leave for nothing but their own delivery, whatever their number.

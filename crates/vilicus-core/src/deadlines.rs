@@ -315,9 +315,8 @@ impl Timekeeper {
         }
     }
 
-    /// Deals with a doubt: suspends the security delays, if one is pending, and ends every expiry. Ends the deadlines that
-    /// are over,
-    /// and saves the uptime when it is due, or anyway when `must_save`.
+    /// Deals with a doubt: suspends the security delays, if one is pending, and ends every expiry. Ends
+    /// the deadlines that are over, and saves the uptime when it is due, or anyway when `must_save`.
     pub(crate) fn turn(
         &self,
         tables: &CoreTables<'_>,
@@ -440,8 +439,8 @@ impl Timekeeper {
         })
     }
 
-    /// Ends the suspension `id`, acknowledged at `now` by `by`, and tells every adult; false, and nothing changes,
-    /// when it does not last.
+    /// Ends the suspension `id`, acknowledged at `now` by `by`, and tells every adult; false, and nothing
+    /// changes, when it does not last.
     pub(crate) fn acknowledge(
         &self,
         tables: &CoreTables<'_>,

@@ -626,6 +626,59 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
     }
 }
 
+/// Every table is covered by the MAC, but those whose rows decide no deadline and no cross-check.
+#[test]
+fn a_table_the_mac_does_not_cover_is_named_here() {
+    const NOT_COVERED: [&str; 6] = [
+        "_meta",
+        "alert_deliveries",
+        "alerts",
+        "household",
+        "rows_mac",
+        "runtime_policy",
+    ];
+    let (dir, store) = created("core-covered");
+    store.close().expect("closed");
+    let connection = raw_connection(&dir.join(CORE_FILE_NAME));
+    let mut statement = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .expect("prepared");
+    let tables: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .expect("read")
+        .collect::<rusqlite::Result<_>>()
+        .expect("names");
+    let covered = AUTHENTICATED.iter().map(|(table, _)| *table);
+    let mut named: Vec<&str> = NOT_COVERED.into_iter().chain(covered).collect();
+    named.sort_unstable();
+    assert_eq!(tables, named);
+}
+
+/// What the MAC reads of a row: its table, then each column, each with its type and its length.
+#[test]
+fn a_row_under_the_mac_is_encoded_as_documented() {
+    let (dir, mut store) = created("core-encoded");
+    within(&mut store, |tables| {
+        tables.set_clock(ClockRow {
+            uptime: 7,
+            wall_seen: at(5),
+        })
+    });
+    store.close().expect("closed");
+    let connection = raw_connection(&dir.join(CORE_FILE_NAME));
+    let rows = authenticated_rows(&connection).expect("read");
+    let integer = |value: i64| [&[2, 0, 0, 0, 0, 0, 0, 0, 8][..], &value.to_be_bytes()].concat();
+    let clock = [
+        &[0, 0, 0, 0, 0, 0, 0, 0, 5][..],
+        b"clock",
+        &integer(1),
+        &integer(7),
+        &integer(at(5).as_millis()),
+    ]
+    .concat();
+    assert!(rows.contains(&clock), "{rows:?}");
+}
+
 /// A file mixed while it is open is found by the next transaction, which gives it no MAC.
 #[test]
 fn a_file_mixed_while_open_is_not_sealed_again() {

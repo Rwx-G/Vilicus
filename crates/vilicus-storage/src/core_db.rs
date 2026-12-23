@@ -405,8 +405,8 @@ pub fn create_core(
 /// Opens `core.db` in `directory` under `key` and `seal`. A file it refuses loses nothing:
 /// [`Error::CoreDbMissing`] when there is none, [`Error::WrongKey`] when the key does not open it or
 /// its start is damaged, [`Error::CoreDbMixed`] when parts of it are of another moment than the rest,
-/// [`Error::CoreDbSchemaVersion`] and [`Error::CoreDbSchemaChanged`] when it is
-/// not the file this version makes.
+/// [`Error::CoreDbSchemaVersion`] and [`Error::CoreDbSchemaChanged`] when it is not the file this version
+/// makes.
 pub fn open_core(
     directory: &Path,
     key: &dyn FileKeying,

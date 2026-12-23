@@ -88,7 +88,29 @@ This version makes no backup of its own, and a copy of a key that is sealed to a
   back** without its instance key. Keep every file: a later version is to have one.
 - **The audit key alone is lost**: the audit log opens no more. The Core still starts, and nothing makes a new audit
   key for an instance that is there. On a host that is to have a new instance, move the old audit key away, and
-  keep it: the command makes nothing beside one that does not open.
+  keep it: the command makes nothing beside one that does not open. It makes no new audit key beside an audit log
+  either: move that log away too, and keep it.
+
+## The audit log
+
+`/var/lib/vilicus/audit/audit.db` holds one entry for each action, chained by hashes under the audit key. The audit
+writer alone opens it, and only ever adds to it. `journalctl -u vilicus-audit` says when it records nothing, and why.
+
+- **The log is missing.** The writer begins no other, since the last one may only be misplaced, and records nothing.
+  Put it back: the writer takes it up at the next entry. To give it up for a new log, which is a step of root and
+  shows as a log of another id:
+
+```
+install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/audit/new-log
+```
+
+  The writer removes that file as it begins the log. `vilicus instance create` leaves it for a new instance.
+- **The log does not open, or does not end where the writer left it.** The writer leaves the file as it is and records
+  nothing until it is started again. Copy the directory away before you change anything.
+- **The disk is full.** An entry is refused until there is space again; nothing needs a restart.
+- **What the chain does not show.** Whoever can read the audit key, root on this host first, can write another log.
+  Nor does the file show that its end was cut, or that an older copy was put back, while the writer was stopped. Only a
+  hash kept elsewhere shows it, and this version sends none.
 
 ## Removing
 
@@ -115,10 +137,9 @@ polkit rule is shipped.
 
 ## Units without a process
 
-The Gateway and the audit writer are placeholders in this version: the process does nothing but say so. The package
-does not enable the Gateway or its socket before it exists (Story 7.1), so that nothing shows as running that
-serves nobody. The audit writer runs, since the Core starts it whether it is enabled or not, and the order in which
-both stop is that of the finished version. Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run. Each of
+The Gateway is a placeholder in this version: the process does nothing but say so. The package does not enable it or
+its socket before it exists (Story 7.1), so that nothing shows as running that serves nobody. The audit writer runs, and
+the Core sends it nothing yet (Story 6.2). Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run. Each of
 these units says it in its `Description=`.
 
 ## Stopping and starting
@@ -126,10 +147,11 @@ these units says it in its `Description=`.
 Act on `vilicus.target`: `systemctl restart vilicus.target`, `systemctl stop vilicus.target`. systemd then does
 it in one job, in which the Core ends before the audit writer that records its last actions. A stop returns once every
 member ended; a start returns before they are ready, so ask `systemctl status 'vilicus-*'`. The host's own stop
-keeps that order too. `systemctl stop` with several names makes a job of each: `systemctl stop vilicus-audit
-vilicus-core` ends the audit writer while the Core still works.
+keeps that order too. `systemctl stop` with several names makes a job of each. An audit writer that
+is told to stop while the Core has its connection takes nobody new, and serves the Core until it leaves, for 40 seconds
+at most: `systemctl stop vilicus-audit` alone can take as long.
 
-The target holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the two sockets
+The target holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the sockets
 of the units helper. The AI processes and the plugins are not in it: the Core has them started, and they stop with
 the Core. `vilicus-clock-wait.service` runs once for each boot and has nothing to stop. A member that fails, or is
 restarted by name, leaves the others running: the audit writer can restart without locking every member.
@@ -181,6 +203,8 @@ Core alone.
 
 ## The egress proxy and the network of the host
 
+- The group `vilicus-audit` opens the socket the audit writer takes entries on. The Core's unit has it; add no user to
+  it.
 - The group `vilicus-egress` opens the sockets of the proxy. The units that may use them have it; add no user to it.
 - The proxy asks the DNS servers of `/etc/resolv.conf`, or those behind `systemd-resolved`. After installing or
   removing a manager of that file, `systemd-resolved` or NetworkManager for two, restart the proxy: it does not see a

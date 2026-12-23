@@ -147,7 +147,7 @@ impl Drop for Role {
 /// AC1: a role whose story is not built runs alone, opens no socket, and says it is not built.
 #[test]
 fn a_role_that_is_not_built_says_so_and_opens_no_socket() {
-    for role in ["gateway", "audit"] {
+    for role in ["gateway"] {
         let mut running = Role::start(vilicus().arg(role));
         let message = running.first_message();
         assert!(
@@ -167,6 +167,22 @@ fn a_role_that_is_not_built_says_so_and_opens_no_socket() {
         let (_, more) = running.ended();
         assert!(more.is_empty(), "{more}");
     }
+}
+
+/// Outside its unit the audit writer has neither a key nor a directory to listen in: it says both, and records
+/// nothing.
+#[test]
+fn the_audit_writer_does_not_run_without_its_directory() {
+    let mut running = Role::start(vilicus().arg("audit"));
+    let message = running.first_message();
+    assert!(message.starts_with("vilicus audit: "), "{message}");
+    assert!(message.contains("vilicus.audit-key"), "{message}");
+    let (status, more) = running.ended();
+    assert!(
+        more.contains("vilicus audit: not started: the sockets"),
+        "{more}"
+    );
+    assert_eq!(status.code(), Some(1));
 }
 
 /// Outside its unit the egress proxy has no directory to listen in: it says so and lets nobody out.

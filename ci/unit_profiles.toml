@@ -89,7 +89,7 @@ StartLimitIntervalSec=0
 Type=notify
 User=vilicus-core
 Group=vilicus-core
-SupplementaryGroups=vilicus-egress
+SupplementaryGroups=vilicus-egress vilicus-audit
 ExecStart=/usr/bin/vilicus core
 ImportCredential=vilicus.instance-key
 DeviceAllow=char-tpm rw
@@ -154,11 +154,12 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
-After=vilicus.target
+Wants=vilicus-units-audit.socket
+After=vilicus.target vilicus-units-audit.socket
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
-Type=exec
+Type=notify
 User=vilicus-audit
 Group=vilicus-audit
 ExecStart=/usr/bin/vilicus audit
@@ -169,6 +170,11 @@ Restart=on-failure
 RestartSec=1
 RestartSteps=5
 RestartMaxDelaySec=30
+TimeoutStopSec=50
+RuntimeDirectory=vilicus/audit
+RuntimeDirectoryMode=0750
+BindReadOnlyPaths=/run/vilicus /run/systemd/notify
+BindPaths=/run/vilicus/audit
 ReadWritePaths=/var/lib/vilicus/audit
 ExecPaths=/usr/bin/vilicus /usr/lib
 MemoryMax=128M
@@ -345,6 +351,59 @@ LimitNOFILE=64
 '''
 
 [unit."vilicus-units-egress@.service".replaces]
+UMask = "it writes no file"
+TemporaryFileSystem = "it reads nothing of these directories"
+SystemCallFilter = "it needs no asynchronous input and output"
+
+[unit."vilicus-units-audit.socket"]
+lines = '''
+[Unit]
+After=vilicus.target
+PartOf=vilicus.target
+[Socket]
+ListenStream=/run/vilicus/units/audit.sock
+DirectoryMode=0755
+SocketUser=vilicus-audit
+SocketMode=0600
+RemoveOnStop=yes
+Accept=yes
+Backlog=16
+MaxConnections=128
+PollLimitIntervalSec=2s
+PollLimitBurst=20
+TriggerLimitIntervalSec=2s
+TriggerLimitBurst=200
+[Install]
+WantedBy=vilicus.target
+'''
+
+[unit."vilicus-units-audit@.service"]
+profile = "service"
+lines = '''
+[Unit]
+CollectMode=inactive-or-failed
+[Service]
+Type=simple
+ExecStart=/usr/lib/vilicus/vilicus-units answer-audit %i
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=5
+TimeoutStopSec=1
+UMask=0777
+TemporaryFileSystem=/run:ro /var:ro /etc:ro /root:ro
+BindReadOnlyPaths=/run/systemd/private /run/systemd/system /run/vilicus/units
+PrivateMounts=yes
+ExecPaths=/usr/bin/systemctl /usr/lib
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @aio
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+MemoryMax=64M
+TasksMax=8
+LimitNOFILE=64
+'''
+
+[unit."vilicus-units-audit@.service".replaces]
 UMask = "it writes no file"
 TemporaryFileSystem = "it reads nothing of these directories"
 SystemCallFilter = "it needs no asynchronous input and output"

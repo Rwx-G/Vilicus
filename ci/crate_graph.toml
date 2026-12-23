@@ -61,7 +61,8 @@ depends_on = ["proto"]
 [node.aud]
 required = true
 crates = ["vilicus-audit"]
-depends_on = ["proto"]
+# Story 6.1, D171: it alone has the audit key and audit.db, and knows the Core by its unit.
+depends_on = ["proto", "peer", "crypto", "storage"]
 
 [node.egr]
 required = true

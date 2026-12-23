@@ -104,7 +104,7 @@ Runs one process of the instance. The systemd units start them; each role is a p
 Roles:
   core      the Core: keys, module files and the action pipeline
   gateway   the Gateway: TLS and the web client (not built in this version)
-  audit     the audit writer (not built in this version)
+  audit     the audit writer: the audit log, its key, and nothing else
   egress    the egress proxy
 
 Or, as root, has the Core that runs do something, or makes the instance the Core needs. A command asks for

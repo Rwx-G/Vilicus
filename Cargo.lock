@@ -721,7 +721,13 @@ dependencies = [
 name = "vilicus-audit"
 version = "0.0.0"
 dependencies = [
+ "sd-notify",
+ "tokio",
+ "vilicus-crypto",
+ "vilicus-peer",
  "vilicus-proto",
+ "vilicus-storage",
+ "vilicus-types",
 ]
 
 [[package]]

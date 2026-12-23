@@ -1,13 +1,14 @@
-# The audit writer. This version has none: the process says so and records nothing. Story 6.1 builds it, and
-# adds its runtime directory and Type=notify.
+# The audit writer: it alone has the audit key and the audit log, and only ever adds to it (AD-17, D171).
 [Unit]
-Description=Vilicus audit writer (not built in this version)
-After=vilicus.target
+Description=Vilicus audit writer
+# It asks the helper which cgroup the Core has: without an answer it takes no entry, and asks again.
+Wants=vilicus-units-audit.socket
+After=vilicus.target vilicus-units-audit.socket
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=exec
+Type=notify
 User=vilicus-audit
 Group=vilicus-audit
 ExecStart=/usr/bin/vilicus audit
@@ -22,7 +23,17 @@ Restart=on-failure
 RestartSec=1
 RestartSteps=5
 RestartMaxDelaySec=30
+# Above the 40 seconds it still serves the Core for once it is told to stop, which are above the 30 of the Core.
+TimeoutStopSec=50
+
+# Its sockets. The Core's unit has its group, and so reaches the one for entries; the other is in a directory of
+# the writer's user, which root alone passes.
+RuntimeDirectory=vilicus/audit
+RuntimeDirectoryMode=0750
+# Of /run it sees Vilicus's own directories, and the socket it tells systemd its state on.
 TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/vilicus /run/systemd/notify
+BindPaths=/run/vilicus/audit
 # The package makes the directory.
 ReadWritePaths=/var/lib/vilicus/audit
 ExecPaths=/usr/bin/vilicus /usr/lib

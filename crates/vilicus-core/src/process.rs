@@ -22,11 +22,14 @@
 //!
 //! Then the storage library is initialised: when SQLCipher cannot be, the Core does not start, and
 //! never reports readiness, since no file could be opened until a restart. Then the runtime and the
-//! pool ([`Execution`]), `core.db` under a key of the instance key ([`crate::core_db`]), without which
-//! the Core goes on, a look at `wrappers.db`, the sockets ([`crate::sockets`]), and the main loop, which
-//! reports readiness: what systemd starts after the Core finds them there. A Core that cannot make them
-//! does not start, except where its runtime directory does not exist, as outside systemd: it then says
-//! so and serves nobody.
+//! pool ([`Execution`]), the lock on the runtime directory ([`crate::sockets`]), `core.db` under a key
+//! of the instance key ([`crate::core_db`]), without which the Core goes on, a look at `wrappers.db`,
+//! the sockets, and the main loop, which reports readiness: what systemd starts after the Core finds
+//! them there. A Core that cannot make them does not start, except where its runtime directory does not
+//! exist, as outside systemd: it then says so and serves nobody. A second Core does not start either,
+//! and opens no file of the first: the runtime directory is locked, and so is the data directory, which
+//! is all there is where the first does not exist. A start that fails once there are threads ends as an
+//! orderly stop does.
 //!
 //! # The main loop and the watchdog
 //!
@@ -73,7 +76,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::task::{Context, Poll, Wake, Waker};
@@ -89,7 +92,7 @@ use crate::alert::Alerts;
 use crate::availability::ModuleStates;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
-use crate::core_db::{CorePaths, check_wrappers};
+use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
 use crate::execution::Execution;
 use crate::handlers::Handlers;
 use crate::log;
@@ -144,6 +147,8 @@ pub enum StartError {
     Storage(vilicus_storage::Error),
     /// The threads of the runtime did not start.
     Runtime(io::Error),
+    /// Another Core runs on the data directory.
+    DataInUse(PathBuf),
     /// The sockets could not be made as they must be.
     Sockets(SocketError),
 }
@@ -161,6 +166,7 @@ impl fmt::Display for StartError {
             }
             Self::Storage(error) => write!(formatter, "the storage library: {error}"),
             Self::Runtime(error) => write!(formatter, "the runtime: {error}"),
+            Self::DataInUse(data) => write!(formatter, "{} is another Core's", data.display()),
             Self::Sockets(error) => write!(formatter, "the sockets: {error}"),
         }
     }
@@ -292,13 +298,84 @@ fn serve(
     let (runtime, execution) =
         Execution::start_on_host(handlers, states).map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
+    let started = |runtime: &Runtime| {
+        let directory = Path::new(RUNTIME_DIRECTORY);
+        let prepared = prepare(
+            runtime,
+            &execution,
+            &paths,
+            directory,
+            &sockets_stop,
+            listen,
+        );
+        if prepared.is_err() {
+            // Those already made serve nobody while the Core ends.
+            sockets_stop.begin();
+        }
+        let sockets = prepared?;
+        // What a gate makes the loop do starts tasks.
+        let _entered = runtime.enter();
+        main_loop(
+            runtime.handle(),
+            &execution,
+            &stop,
+            sd_notify::watchdog_enabled(),
+            &mut tell_systemd,
+            |turn| at_turn(turn, &execution),
+        );
+        Ok(sockets)
+    };
+    until_ended(runtime, &execution, started)?;
+    log::line(format_args!("stopped"));
+    Ok(())
+}
+
+/// Runs `work` and then the orderly end of `execution`, whatever `work` returned: a thread that still
+/// writes a file must not run beside the exit of the process (the module documentation).
+fn until_ended<T>(
+    runtime: Runtime,
+    execution: &Execution,
+    work: impl FnOnce(&Runtime) -> Result<T, StartError>,
+) -> Result<(), StartError> {
+    // Held until the files are closed: the lock on the runtime directory is in it.
+    let done = work(&runtime);
+    let running = end(runtime, execution, CLOSE_BOUND, POOL_BOUND);
+    if running > 0 {
+        if let Err(error) = &done {
+            log::line(format_args!("not started: {error}"));
+        }
+        abort_beside(running);
+    }
+    done.map(drop)
+}
+
+/// Everything between the first threads and the main loop. Both locks come before the first look at a
+/// file: that on `directory`, and the one on the data directory, which `core.db` is opened behind.
+fn prepare(
+    runtime: &Runtime,
+    execution: &Execution,
+    paths: &CorePaths,
+    directory: &Path,
+    stop: &Stop,
+    listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
+) -> Result<Option<Sockets>, StartError> {
     log::line(format_args!(
         "{} runtime workers, {} blocking permits",
         execution.workers(),
         execution.pool().size()
     ));
+    let sockets = open_directory(
+        runtime.handle(),
+        directory,
+        stop.clone(),
+        execution.alerts(),
+    )
+    .map_err(StartError::Sockets)?;
     let clocks = Arc::new(HostClocks::default());
-    if let Err(reason) = execution.open_core_db(&paths, clocks) {
+    if let Err(reason) = execution.open_core_db(paths, clocks) {
+        if let CoreDbUnavailable::DataInUse(data) = reason {
+            return Err(StartError::DataInUse(data));
+        }
         let next = if reason.may_pass() {
             "it is tried again"
         } else {
@@ -317,33 +394,10 @@ fn serve(
     log::line(format_args!(
         "this version is not finished: it opens no partition and has no command to serve"
     ));
-    // Held to the end of the process, and the lock on their directory with them.
-    let _sockets = open_sockets(
-        runtime.handle(),
-        Path::new(RUNTIME_DIRECTORY),
-        sockets_stop,
-        execution.alerts(),
-        listen,
-    )
-    .map_err(StartError::Sockets)?;
-    {
-        // What a gate makes the loop do starts tasks.
-        let _entered = runtime.enter();
-        main_loop(
-            runtime.handle(),
-            &execution,
-            &stop,
-            sd_notify::watchdog_enabled(),
-            &mut tell_systemd,
-            |turn| at_turn(turn, &execution),
-        );
+    if let Some(sockets) = &sockets {
+        listen_on(sockets, listen).map_err(StartError::Sockets)?;
     }
-    let running = end(runtime, &execution, CLOSE_BOUND, POOL_BOUND);
-    if running > 0 {
-        abort_beside(running);
-    }
-    log::line(format_args!("stopped"));
-    Ok(())
+    Ok(sockets)
 }
 
 /// What the thread that took SIGTERM does once it wiped the keys: the sockets stop there and then, not
@@ -356,31 +410,31 @@ fn at_sigterm(sockets: Stop, main_loop: mpsc::Sender<()>) -> impl FnOnce() + Sen
     }
 }
 
-/// Makes the administration socket in `directory`, and the peer sockets `listen` makes. Without the
-/// directory there is none, which is said: only systemd makes it, for the Core's unit.
-fn open_sockets(
+/// Takes `directory` for the sockets. Without it there is none, which is said: only systemd makes it, for
+/// the Core's unit.
+fn open_directory(
     runtime: &Handle,
     directory: &Path,
     stop: Stop,
     alerts: &Arc<Alerts>,
-    listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
 ) -> Result<Option<Sockets>, SocketError> {
-    let sockets = match Sockets::open(
-        runtime.clone(),
-        directory,
-        stop,
-        Limits::CORE,
-        Arc::clone(alerts),
-    ) {
+    let alerts = Arc::clone(alerts);
+    match Sockets::open(runtime.clone(), directory, stop, Limits::CORE, alerts) {
         Err(missing @ SocketError::NoDirectory(_)) => {
             log::line(format_args!("no socket is open: {missing}"));
-            return Ok(None);
+            Ok(None)
         }
-        sockets => sockets?,
-    };
+        sockets => sockets.map(Some),
+    }
+}
+
+/// Makes the administration socket, and the peer sockets `listen` makes.
+fn listen_on(
+    sockets: &Sockets,
+    listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
+) -> Result<(), SocketError> {
     sockets.listen_admin(Arc::new(AdminService))?;
-    listen(&sockets)?;
-    Ok(Some(sockets))
+    listen(sockets)
 }
 
 /// Stops the Core within `close`, then waits for the threads left within `pool`. Returns how many
@@ -433,7 +487,7 @@ fn wait_until<F: Future>(deadline: Instant, future: F) -> Option<F::Output> {
 /// handlers that would free what they use (the module documentation).
 fn abort_beside(running: usize) -> ! {
     log::line(format_args!(
-        "aborting: {running} threads did not end within {} s of SIGTERM; what they had not \
+        "aborting: {running} threads did not end within {} s; what they had not \
          committed is rolled back at the next open",
         STOP_BOUND.as_secs()
     ));

@@ -12,6 +12,7 @@ use vilicus_types::{ModuleName, Partition};
 
 use super::*;
 use crate::clock::testing::SetClocks;
+use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{self, BesideNewCoreDb};
 use crate::deadlines::StartDeadline;
 use crate::keys::tests::key_memory;
@@ -41,14 +42,13 @@ fn the_sockets_are_made_before_the_loop() {
         listened = directory.join("admin/admin.sock").exists();
         Ok(())
     };
-    open_sockets(
+    let sockets = open_directory(
         runtime.handle(),
         &directory,
         Stop::default(),
         &Arc::default(),
-        listen,
-    )
-    .expect("made");
+    );
+    listen_on(&sockets.expect("open").expect("there"), listen).expect("made");
     assert!(listened);
 }
 
@@ -71,21 +71,103 @@ fn sigterm_stops_the_sockets_and_the_loop() {
 #[test]
 fn a_core_without_its_directory_goes_on_and_one_with_another_s_does_not() {
     let (runtime, directory) = (runtime(), scratch());
-    let open = |path: &Path| {
-        open_sockets(
-            runtime.handle(),
-            path,
-            Stop::default(),
-            &Arc::default(),
-            |_| panic!("no peer socket is made"),
-        )
-    };
-    open(&directory.join("absent")).expect("goes on");
+    let open =
+        |path: &Path| open_directory(runtime.handle(), path, Stop::default(), &Arc::default());
+    assert!(open(&directory.join("absent")).expect("goes on").is_none());
     std::fs::write(directory.join("admin"), "planted").expect("written");
     assert!(matches!(
         open(&directory),
         Err(SocketError::UnsafeDirectory(_))
     ));
+}
+
+// Two Cores, and a start that fails (Story 5.3, second review, M1)
+
+/// A runtime directory, and paths with a `core.db` and its key.
+fn installed(label: &str) -> (PathBuf, CorePaths) {
+    let paths = new_paths(label);
+    let clocks = SetClocks::at(noon());
+    core_db::create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+    (scratch(), paths)
+}
+
+fn files_of(paths: &CorePaths) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(&paths.data)
+        .expect("read")
+        .map(|entry| entry.expect("an entry").path())
+        .map(|path| (path.clone(), std::fs::read(path).expect("read")))
+        .collect();
+    files.sort();
+    files
+}
+
+/// A second Core is refused by the runtime directory where there is one, before it looks at the data, and
+/// by the data directory where there is none. Neither changes a file of the first.
+#[test]
+fn a_second_core_opens_no_file_of_the_first() {
+    let (directory, paths) = installed("second-core");
+    let (first_runtime, first) = started();
+    let prepare = |runtime: &Runtime, execution: &Execution, directory: &Path| {
+        let stop = Stop::default();
+        prepare(runtime, execution, &paths, directory, &stop, |_| Ok(()))
+    };
+    let _first = prepare(&first_runtime, &first, &directory).expect("started");
+    assert!(first.core_db().is_some());
+    let before = files_of(&paths);
+    let second = |directory: &Path| {
+        let (runtime, second) = started();
+        let refused = until_ended(runtime, &second, |runtime| {
+            prepare(runtime, &second, directory)
+        });
+        assert!(second.core_db().is_none());
+        refused.expect_err("refused")
+    };
+    let refused = second(&directory);
+    assert!(
+        matches!(&refused, StartError::Sockets(SocketError::InUse(path)) if *path == directory),
+        "{refused}"
+    );
+    let refused = second(&directory.join("absent"));
+    assert!(
+        matches!(&refused, StartError::DataInUse(path) if *path == paths.data),
+        "{refused}"
+    );
+    assert!(before == files_of(&paths), "a file of the first changed");
+}
+
+/// The next Core has the data as soon as the last one ended.
+#[test]
+fn the_data_directory_is_free_once_its_core_ended() {
+    let (directory, paths) = installed("next-core");
+    for _ in 0..2 {
+        let (runtime, execution) = started();
+        let started = |runtime: &Runtime| {
+            let stop = Stop::default();
+            prepare(runtime, &execution, &paths, &directory, &stop, |_| Ok(()))
+        };
+        until_ended(runtime, &execution, started).expect("started");
+        assert!(execution.core_db().is_some());
+    }
+}
+
+/// `core.db` is open and its writer runs when a socket cannot be made: the start ends only once the file
+/// is closed.
+#[test]
+fn a_start_that_fails_beside_an_open_core_db_waits_for_its_end() {
+    let (directory, paths) = installed("failed-start");
+    std::fs::create_dir_all(directory.join("admin/admin.sock/in-the-way")).expect("made");
+    let (runtime, execution) = started();
+    let refused = until_ended(runtime, &execution, |runtime| {
+        let stop = Stop::default();
+        prepare(runtime, &execution, &paths, &directory, &stop, |_| Ok(()))
+    });
+    let refused = refused.expect_err("refused");
+    assert!(
+        matches!(refused, StartError::Sockets(SocketError::Io { .. })),
+        "{refused}"
+    );
+    assert!(execution.core_db().is_some(), "it was open");
+    assert_eq!(execution.threads_running(), 0);
 }
 
 /// What systemd was told, and when.
@@ -379,6 +461,8 @@ fn an_opening_the_host_prevents_is_tried_again() {
         "a turn of the open file"
     );
     assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
+    // With it goes its lock on the data directory.
+    drop(execution);
 
     let (runtime, execution) = started();
     std::fs::write(&paths.instance_key, [0x43; 32]).expect("another key");

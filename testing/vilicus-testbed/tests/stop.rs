@@ -132,6 +132,17 @@ fn a_call_that_never_ends_has_the_core_abort_without_a_core_file() {
         .find_map(|line| line.strip_prefix("Max core file size"))
         .expect("the limit");
     assert!(limit.split_whitespace().take(2).all(|value| value == "0"));
+    // Story 5.3, second review, M1: no other Core runs on its files. This host has no runtime directory,
+    // whose lock would have stopped it before.
+    let second = Command::new("timeout")
+        .args(["20", env!("CARGO_BIN_EXE_vilicus-testbed"), "core"])
+        .arg("--stop-during-an-endless-call")
+        .arg(&core.directory)
+        .output()
+        .expect("started");
+    let refused = String::from_utf8(second.stderr).expect("UTF-8");
+    assert_eq!(second.status.code(), Some(1), "{refused}");
+    assert!(refused.contains("is another Core's"), "{refused}");
     core.terminate();
     let asked = Instant::now();
     let status = core.process.wait().expect("ended");

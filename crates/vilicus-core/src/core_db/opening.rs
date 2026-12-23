@@ -5,7 +5,15 @@
 //! The main loop says when an attempt is due, after a wait that doubles up to [`RETRY_WAIT_MAX`], and a
 //! thread of its own makes it: opening reads the disk and waits for locks. Once the file is open the
 //! instance admin is told, by the first alert it could take.
+//!
+//! One Core at a time has the data directory. SQLite lets two processes write one file, and a second Core
+//! would end the deliveries, move the deadlines and save the clocks of the first. So a lock on the
+//! directory comes before the first attempt, and the kernel releases it as the process ends. The lock on
+//! the runtime directory ([`crate::sockets`]) does not replace it: that directory does not exist outside
+//! systemd.
 
+use std::fs::{File, TryLockError};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -51,6 +59,8 @@ enum State {
 /// `core.db`, open or not yet.
 #[derive(Default)]
 pub(crate) struct Opening {
+    /// The data directory, locked for as long as this lives.
+    data: OnceLock<File>,
     open: OnceLock<CoreDb>,
     state: Mutex<State>,
 }
@@ -96,7 +106,9 @@ impl Opening {
         running: impl Send + 'static,
     ) -> Result<bool, CoreDbUnavailable> {
         let clocks = Arc::clone(&attempt.clocks);
-        let opened = CoreDb::open(&attempt.paths, clocks, Arc::clone(alerts), running);
+        let opened = self
+            .lock(&attempt.paths.data)
+            .and_then(|()| CoreDb::open(&attempt.paths, clocks, Arc::clone(alerts), running));
         let mut state = self.state();
         if matches!(*state, State::Stopped) {
             if let Ok(opened) = &opened {
@@ -122,6 +134,21 @@ impl Opening {
                 Err(reason)
             }
         }
+    }
+
+    /// Keeps every other Core off `data` from now on.
+    fn lock(&self, data: &Path) -> Result<(), CoreDbUnavailable> {
+        if self.data.get().is_some() {
+            return Ok(());
+        }
+        let directory = File::open(data).map_err(CoreDbUnavailable::DataNotLocked)?;
+        directory.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => CoreDbUnavailable::DataInUse(data.to_owned()),
+            TryLockError::Error(error) => CoreDbUnavailable::DataNotLocked(error),
+        })?;
+        // One attempt runs at a time.
+        let _ = self.data.set(directory);
+        Ok(())
     }
 
     /// Tries again when an attempt is due, on a thread that holds what `running` gives; returns it.

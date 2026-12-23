@@ -14,8 +14,8 @@
 //! One thread owns the connection, as one owns each module file (AD-9), and runs the jobs it is sent
 //! in order. The main loop sends it a turn at each of its own and never waits for it: the alerts that
 //! wait are stored and the deadlines looked at, in one commit. What cannot be written changes nothing:
-//! no deadline ends, and the next turn tries again. Every other operation waits a bounded time for
-//! room, then is refused as [`CoreDbError::Busy`]; an alert is not one, and waits in memory instead
+//! no deadline ends, and the next turn tries again. Every other operation waits a bounded time to be
+//! begun, then is refused as [`CoreDbError::Busy`] and never runs; an alert is not one, and waits in memory instead
 //! ([`Alerts`]).
 //!
 //! It is the last to stop, so that the alerts of the end are stored, and then saves the uptime.
@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal,
@@ -193,7 +194,7 @@ pub enum CoreDbError {
     Storage(vilicus_storage::Error),
     /// The Core is stopping: the job did not run.
     Closed,
-    /// Too many jobs waited for [`HANDLER_TIME_BUDGET`]: the job did not run.
+    /// The jobs before it took all of [`HANDLER_TIME_BUDGET`]: the job did not run, and will not.
     Busy,
     /// The job panicked, and what it was writing was rolled back.
     Panicked,
@@ -469,13 +470,28 @@ impl Keeper {
 
 type Job = Box<dyn FnOnce(&mut Keeper) + Send>;
 
+/// How the job that replies to `result` ended. One that nobody has `taken` at `begin_by` is given up.
+async fn ended<T>(
+    mut result: oneshot::Receiver<Result<T, CoreDbError>>,
+    begin_by: Instant,
+    taken: &AtomicBool,
+) -> Result<T, CoreDbError> {
+    let ended = match timeout_at(begin_by, &mut result).await {
+        Ok(ended) => ended,
+        Err(_) if !taken.swap(true, Ordering::SeqCst) => return Err(CoreDbError::Busy),
+        // Begun: its end is waited for, or the caller would not know whether it was written.
+        Err(_) => result.await,
+    };
+    ended.map_err(|_| CoreDbError::Panicked)?
+}
+
 /// `core.db`, open in the running Core.
 #[derive(Debug)]
 pub struct CoreDb {
     /// `None` once it closes.
     queue: Mutex<Option<mpsc::Sender<Job>>>,
-    /// How long an operation waits for room in the queue.
-    room_within: Duration,
+    /// How long an operation waits to be begun.
+    begun_within: Duration,
     suspended: Arc<AtomicBool>,
 }
 
@@ -523,7 +539,7 @@ impl CoreDb {
         }));
         Ok(Self {
             queue: Mutex::new(Some(queue)),
-            room_within: HANDLER_TIME_BUDGET,
+            begun_within: HANDLER_TIME_BUDGET,
             suspended,
         })
     }
@@ -555,20 +571,28 @@ impl CoreDb {
         job: impl FnOnce(&mut Keeper) -> Result<T, CoreDbError> + Send + 'static,
     ) -> Result<T, CoreDbError> {
         let queue = self.queue().ok_or(CoreDbError::Closed)?;
+        let begin_by = Instant::now() + self.begun_within;
         let (reply, result) = oneshot::channel();
-        let job: Job = Box::new(move |keeper| {
-            // The caller may have stopped waiting.
-            let _ = reply.send(job(keeper));
-        });
+        // Taken once: by the writer that begins the job, or by the caller that gives it up.
+        let taken = Arc::new(AtomicBool::new(false));
+        let job: Job = {
+            let taken = Arc::clone(&taken);
+            Box::new(move |keeper| {
+                if !taken.swap(true, Ordering::SeqCst) {
+                    // The caller may be gone.
+                    let _ = reply.send(job(keeper));
+                }
+            })
+        };
         queue
-            .send_timeout(job, self.room_within)
+            .send_timeout(job, self.begun_within)
             .await
             .map_err(|error| match error {
                 SendTimeoutError::Timeout(_) => CoreDbError::Busy,
                 SendTimeoutError::Closed(_) => CoreDbError::Closed,
             })?;
         drop(queue);
-        result.await.map_err(|_| CoreDbError::Panicked)?
+        ended(result, begin_by, &taken).await
     }
 
     async fn read<T: Send + 'static>(

@@ -410,8 +410,8 @@ fn a_job_that_panics_stops_no_other() {
 #[test]
 fn a_busy_writer_refuses_an_operation_and_keeps_every_alert() {
     let mut core = Core::new("core-busy", BesideNewCoreDb::NewWrappers);
-    assert_eq!(core.db.room_within, HANDLER_TIME_BUDGET);
-    core.db.room_within = Duration::ZERO;
+    assert_eq!(core.db.begun_within, HANDLER_TIME_BUDGET);
+    core.db.begun_within = Duration::ZERO;
     let (release, released) = channel::<()>();
     let (started, has_started) = channel::<()>();
     let queue = core.db.queue().expect("open");
@@ -434,6 +434,45 @@ fn a_busy_writer_refuses_an_operation_and_keeps_every_alert() {
     drop((release, queue));
     core.stop();
     assert!(core.alerts.raised().is_empty(), "stored");
+}
+
+/// Review L6: with room in the queue but a writer that does not get to it, an operation is refused as
+/// well, and does not run afterwards; one that was begun is waited for.
+#[test]
+fn an_operation_that_was_not_begun_in_time_never_runs() {
+    let mut core = Core::new("core-not-begun", BesideNewCoreDb::NewWrappers);
+    core.db.begun_within = Duration::ZERO;
+    let (release, released) = channel::<()>();
+    let (started, has_started) = channel::<()>();
+    let queue = core.db.queue().expect("open");
+    let blocking: Job = Box::new(move |_| {
+        started.send(()).expect("the test waits");
+        let _ = released.recv();
+    });
+    assert!(queue.try_send(blocking).is_ok());
+    has_started.recv().expect("it runs");
+    let veto = StartDeadline::AdultVeto { change: ella() };
+    let refused = core.wait(core.db.start_deadline(veto));
+    assert!(matches!(refused, Err(CoreDbError::Busy)));
+    drop((release, queue));
+
+    let begun = AtomicBool::new(true);
+    let (reply, result) = oneshot::channel();
+    let ended = core.wait(async {
+        // Runs once this task waits, on the one thread of this runtime.
+        tokio::spawn(async move { reply.send(Ok(7)) });
+        ended(result, Instant::now(), &begun).await
+    });
+    assert!(matches!(ended, Ok(7)));
+    core.stop();
+    let mut store = {
+        let (key, seal) = keys_at(&core.paths).expect("the keys");
+        vilicus_storage::open_core(&core.paths.data, &key, seal).expect("opened")
+    };
+    let kept = store
+        .transaction(|tables| tables.deadlines())
+        .expect("read");
+    assert!(kept.is_empty(), "the refused start did not run");
 }
 
 /// AC1: the time zone and the runtime policy, which has a value before anybody set one.

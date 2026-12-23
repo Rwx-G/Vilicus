@@ -13,10 +13,10 @@ use std::process::ExitCode;
 
 use cli::Command;
 
-/// Runs the role the command line names. The Core sets its key memory up before anything else
+/// Runs what the command line names. The Core sets its key memory up before anything else
 /// ([`vilicus_core::process::run`]), so nothing here starts a thread or reads anything.
 fn main() -> ExitCode {
-    match cli::parse(std::env::args_os().skip(1)) {
+    match cli::parse(std::env::args_os().skip(1), cli::COMMANDS) {
         Some(Command::Core) => match vilicus_core::process::run(registry::HANDLERS) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -28,10 +28,11 @@ fn main() -> ExitCode {
         Some(Command::Gateway) => vilicus_gateway::run(),
         Some(Command::Audit) => vilicus_audit::run(),
         Some(Command::Egress) => vilicus_egress::run(),
-        Some(Command::Help) => print(cli::USAGE),
+        Some(Command::Host(command)) => cli::run(command),
+        Some(Command::Help) => print(&cli::usage(cli::COMMANDS)),
         Some(Command::Version) => print(concat!("vilicus ", env!("CARGO_PKG_VERSION"), "\n")),
         None => {
-            let _ = std::io::stderr().write_all(cli::USAGE.as_bytes());
+            let _ = std::io::stderr().write_all(cli::usage(cli::COMMANDS).as_bytes());
             ExitCode::from(cli::USAGE_ERROR)
         }
     }

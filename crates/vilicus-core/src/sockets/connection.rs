@@ -9,18 +9,20 @@ use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::timeout;
+use vilicus_crypto::{CryptoError, IncomingSecret, SecretText};
+use vilicus_peer::thread::{ClientStream, is_passing};
+use vilicus_peer::{PeerUnit, ProcessEnd};
 use vilicus_proto::frame::{self, IncomingFrame};
 use vilicus_proto::message::{
     HelloReply, Message, ProtocolVersion, Request, RequestBody, Response, first_frame, negotiate,
 };
+use vilicus_proto::secret::IncomingSecretHead;
 use vilicus_proto::{FrameError, SocketKind, Wire, wire};
 use vilicus_types::{ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass};
 
 use super::Limits;
 use super::race::{First, Stop, first};
 use super::refusal::Refusal;
-use vilicus_peer::thread::{ClientStream, is_passing};
-use vilicus_peer::{PeerUnit, ProcessEnd};
 
 /// Who a connection was verified to be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,11 +116,24 @@ pub trait Service: Send + Sync + 'static {
         connection: &Arc<Connection>,
         request: Request<Self::Request>,
     ) -> impl Future<Output = Result<Self::Reply, ClientError>> + Send;
+
+    /// Answers a request that [carries a secret](RequestBody::carries_secret), as
+    /// [`handle`](Self::handle) does the others. The secret is wiped as it is dropped, and is nowhere
+    /// else. A service whose requests carry none refuses it.
+    fn handle_with_secret(
+        &self,
+        connection: &Arc<Connection>,
+        request: Request<Self::Request>,
+        secret: SecretText,
+    ) -> impl Future<Output = Result<Self::Reply, ClientError>> + Send {
+        let _ = (connection, request, secret);
+        async { Err(NotServed::Unsupported.to_client_error()) }
+    }
 }
 
 /// Why a request was not answered by its service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NotServed {
+pub(super) enum NotServed {
     /// The Core is stopping. Nothing ran.
     Stopping,
     /// The connection has too many requests in progress. Nothing ran.
@@ -127,6 +142,8 @@ enum NotServed {
     NoAnswer,
     /// The answer does not fit a frame, which is a fault of the Core.
     Unsendable,
+    /// The request carries a secret, and no request of the socket is answered with one. Nothing ran.
+    Unsupported,
 }
 
 impl ClientFacingError for NotServed {
@@ -136,6 +153,7 @@ impl ClientFacingError for NotServed {
             Self::Busy => ErrorCode::from_static("core.busy"),
             Self::NoAnswer => ErrorCode::from_static("core.no_answer"),
             Self::Unsendable => ErrorCode::from_static("core.unsendable"),
+            Self::Unsupported => ErrorCode::from_static("core.unsupported"),
         }
     }
 
@@ -145,6 +163,7 @@ impl ClientFacingError for NotServed {
             Self::Busy => MessageKey::from_static("error.core.busy"),
             Self::NoAnswer => MessageKey::from_static("error.core.no_answer"),
             Self::Unsendable => MessageKey::from_static("error.core.unsendable"),
+            Self::Unsupported => MessageKey::from_static("error.core.unsupported"),
         }
     }
 
@@ -152,6 +171,7 @@ impl ClientFacingError for NotServed {
         match self {
             Self::Stopping | Self::Busy => RetryClass::Retryable,
             Self::NoAnswer | Self::Unsendable => RetryClass::UnknownOutcome,
+            Self::Unsupported => RetryClass::NotRetryable,
         }
     }
 }
@@ -269,6 +289,12 @@ impl<S: Service> Conversation<S> {
                 }
                 Message::Pong | Message::Response(_) => return Err(Refusal::UnexpectedMessage),
                 Message::Request(request) => {
+                    // Read whatever becomes of the request: the next frame comes after it.
+                    let secret = if request.body.carries_secret() {
+                        Some(self.secret().await?)
+                    } else {
+                        None
+                    };
                     let id = request.request_id;
                     if requests.has(id) {
                         return Err(Refusal::RequestIdInUse);
@@ -279,7 +305,7 @@ impl<S: Service> Conversation<S> {
                         Err(_) => Some(not_served(id, NotServed::Busy)),
                         Ok(place) => {
                             requests.start(id, |running| {
-                                self.answer(request, running, place, outgoing.clone())
+                                self.answer(request, secret, running, place, outgoing.clone())
                             });
                             None
                         }
@@ -299,6 +325,7 @@ impl<S: Service> Conversation<S> {
     fn answer(
         &self,
         request: Request<S::Request>,
+        secret: Option<SecretText>,
         running: Running,
         place: OwnedSemaphorePermit,
         outgoing: mpsc::Sender<Outgoing>,
@@ -308,7 +335,17 @@ impl<S: Service> Conversation<S> {
         let bound = self.limits.answer;
         async move {
             let request_id = request.request_id;
-            let result = timeout(bound, service.handle(&connection, request))
+            let handled = async {
+                match secret {
+                    None => service.handle(&connection, request).await,
+                    Some(secret) => {
+                        service
+                            .handle_with_secret(&connection, request, secret)
+                            .await
+                    }
+                }
+            };
+            let result = timeout(bound, handled)
                 .await
                 .unwrap_or_else(|_| Err(NotServed::NoAnswer.to_client_error()));
             let answer = Message::Response(Response { request_id, result });
@@ -347,17 +384,63 @@ impl<S: Service> Conversation<S> {
             .map(Some)
     }
 
+    /// Reads the frame of a secret, which the client sends right after that of its request. It goes from
+    /// the socket into the memory it stays in.
+    async fn secret(&self) -> Result<SecretText, Refusal> {
+        let secret = async {
+            let mut head = IncomingSecretHead::new();
+            let len = loop {
+                if let Some(len) = head.secret_len() {
+                    break usize::from(len);
+                }
+                let (read, count) = self
+                    .read_more(head, IncomingSecretHead::space)
+                    .await?
+                    .ok_or(Refusal::Io)?;
+                head = read;
+                head.advance(count).map_err(|_| Refusal::InvalidMessage)?;
+            };
+            let mut incoming = SecretText::incoming(len).map_err(|error| match error {
+                CryptoError::SecretTooLong => Refusal::FrameTooLarge,
+                _ => Refusal::Io,
+            })?;
+            while !incoming.space().is_empty() {
+                let (read, count) = self
+                    .read_more(incoming, IncomingSecret::space)
+                    .await?
+                    .ok_or(Refusal::Io)?;
+                incoming = read;
+                incoming.advance(count);
+            }
+            incoming.finish().ok_or(Refusal::InvalidMessage)
+        };
+        timeout(self.limits.frame, secret)
+            .await
+            .map_err(|_| Refusal::FrameTimeout)?
+    }
+
     /// Reads what is there into `frame`, once something is. `None` at the end of the stream.
     async fn read_some(&self, frame: IncomingFrame) -> Result<Option<IncomingFrame>, Refusal> {
-        match self.stream.read(frame, IncomingFrame::space).await {
+        let Some((mut frame, count)) = self.read_more(frame, IncomingFrame::space).await? else {
+            return Ok(None);
+        };
+        frame.advance(count).map_err(|error| match error {
+            FrameError::TooLarge { .. } => Refusal::FrameTooLarge,
+            _ => Refusal::Io,
+        })?;
+        Ok(Some(frame))
+    }
+
+    /// Reads what is there into the `space` of `incoming`, once something is, and says how much. `None` at
+    /// the end of the stream.
+    async fn read_more<I: Send + 'static>(
+        &self,
+        incoming: I,
+        space: fn(&mut I) -> &mut [u8],
+    ) -> Result<Option<(I, usize)>, Refusal> {
+        match self.stream.read(incoming, space).await {
             Ok((_, 0)) => Ok(None),
-            Ok((mut frame, count)) => {
-                frame.advance(count).map_err(|error| match error {
-                    FrameError::TooLarge { .. } => Refusal::FrameTooLarge,
-                    _ => Refusal::Io,
-                })?;
-                Ok(Some(frame))
-            }
+            Ok(read) => Ok(Some(read)),
             // A peer that left with something of the Core's unread.
             Err(error) if error.kind() == io::ErrorKind::ConnectionReset => Ok(None),
             Err(_) => Err(Refusal::Io),
@@ -476,6 +559,18 @@ impl Requests {
             task.abort();
         }
     }
+}
+
+#[cfg(test)]
+impl NotServed {
+    /// Every one of them, for the test that the CLI has words for each.
+    pub(super) const ALL: [Self; 5] = [
+        Self::Stopping,
+        Self::Busy,
+        Self::NoAnswer,
+        Self::Unsendable,
+        Self::Unsupported,
+    ];
 }
 
 #[cfg(test)]

@@ -240,6 +240,10 @@ pub(crate) struct Timekeeper {
     /// Why the clocks came in doubt, from the reading that showed it until a turn that dealt with it is
     /// committed: a failed write does not lose it.
     doubt: Option<SuspensionCause>,
+    /// Names the last doubt, for an acknowledgement to say which state it is about: a random number as this
+    /// Core opened `core.db`, and one more at each doubt. A state shown before a restart is so not taken
+    /// for one shown after it.
+    last_doubt: u64,
 }
 
 /// What is told of a doubt.
@@ -259,8 +263,9 @@ impl Turn {
 }
 
 impl Timekeeper {
-    /// Goes on from `row`, what `core.db` holds, at `now`.
-    pub(crate) fn resume(row: ClockRow, now: ClockReading) -> Self {
+    /// Goes on from `row`, what `core.db` holds, at `now`. `first_doubt` is random, for the name of the last
+    /// doubt.
+    pub(crate) fn resume(row: ClockRow, now: ClockReading, first_doubt: u64) -> Self {
         let is_behind = drift(now.wall, row.wall_seen, 0) > CLOCK_JUMP_THRESHOLD.as_millis()
             && now.wall < row.wall_seen;
         Self {
@@ -269,6 +274,7 @@ impl Timekeeper {
             trusted: now,
             saved: now.monotonic,
             doubt: is_behind.then_some(SuspensionCause::ClockBehind),
+            last_doubt: first_doubt,
         }
     }
 
@@ -280,12 +286,18 @@ impl Timekeeper {
         if drift > CLOCK_JUMP_THRESHOLD.as_millis() {
             self.doubt.get_or_insert(SuspensionCause::ClockJump);
             self.trusted = now;
+            self.last_doubt = self.last_doubt.saturating_add(1);
         }
     }
 
     /// True while a doubt waits to be written.
     pub(crate) fn is_in_doubt(&self) -> bool {
         self.doubt.is_some()
+    }
+
+    /// See the field.
+    pub(crate) fn last_doubt(&self) -> u64 {
+        self.last_doubt
     }
 
     fn uptime(&self, now: ClockReading) -> u64 {

@@ -2,7 +2,7 @@
 title: 'Admin socket and CLI framework'
 epic: 5
 story: 6
-status: draft
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-3, AD-55, AD-8, FR-110]
@@ -70,3 +70,102 @@ So that host administration never leaks a secret through arguments, environment 
 **References:**
 - `doc/prd.md` FR-3, FR-110
 - `doc/architecture-spine.md` AD-8, AD-55, Consistency Conventions (CLI)
+
+## Implementation Notes
+
+**The pieces.**
+
+| Where | What |
+|---|---|
+| `vilicus-proto`: `admin.rs`, `secret.rs` | `ClockState`, `ClockAcknowledge` and their replies, all of closed types; the frame of a secret |
+| `vilicus-crypto`: `secret_text.rs`, `memory/terminal.rs` | `SecretText`, one locked and wiped buffer; `Terminal`, the prompt |
+| `vilicus-core`: `sockets/admin.rs`, `connection.rs` | The service of the administration socket; `Service::handle_with_secret` |
+| `vilicus-core`: `sockets/client.rs` | `AdminClient`, which verifies who listens, then asks |
+| `vilicus-core`: `host_cli.rs` | All the executable takes of the Core for its CLI |
+| `vilicus`: `cli/` | The table of commands, the `Host` a command works with, `clock acknowledge`, and `systemctl show` |
+
+**A command** is an entry of `COMMANDS` and a function over a `Host`, which says, confirms, asks for a secret and asks the Core, with a secret or without; it has no other way to the outside. The usage is made from the table. `vilicus` accepts exactly a noun and a verb; anything else prints the usage, with status 2, and repeats no argument. A failure is one line on standard error, with status 1.
+
+**The prompt (AC2).** Standard input must be a terminal and the process in its foreground; the secret is read from `/dev/tty`. The echo is off before the prompt is shown, and comes back on a return, an error, a panic and every signal but `SIGKILL` and `SIGSTOP`: each one waits, blocked, until what was typed is wiped and the terminal is as it was. After a stop and `fg` the prompt starts again, after `SIGSTOP` too, since bash turns the echo on meanwhile. A signal that whoever started the process had blocked stays blocked, and is not waited for. What is typed before a question is dropped, so no `yes` typed too early confirms anything. What was typed after the line is dropped too, on every way out, a part of a line included, or root's shell would run it; this takes 50 ms after the last byte, and 2 s at most. What was typed before a `SIGSTOP` stays in the terminal, and the shell reads it. A terminal whose settings are no longer the prompt's, as after `SIGSTOP` and `bg`, is left alone. What reaches the terminal once the command ended is the shell's, such as the tail of a paste on a slow line. A signal can only wait if the process has one thread: a process with another is refused, and the prompt has its own test program without a harness, on a pseudo-terminal that `ci/vm/gates/pty_driver.py` drives. The VM gates use the same driver.
+
+**A secret on the socket (AC3).** It is a frame of its own, right after its request: a CBOR byte string whose head is read first, so its bytes go from the socket into the locked buffer they stay in. The Core takes the frame off the stream whatever becomes of the request. A request says with `carries_secret` whether one follows, and the client refuses to send one without the other. A signal after the line was read, such as Ctrl-C while the CLI waits for the Core, ends the process without a wipe: the kernel then takes back the pages, which were locked and in no dump.
+
+**Who listens (AC7).** The client opens each name of the path without following a link, connects to what it holds open, and gives the connection to `Evidence` and `ExpectedUnit` of `vilicus-peer`, the one check the Core and the egress proxy make of their callers (D125, D168). Systemd says where the Core's unit is: the CLI, root, asks `systemctl` itself with an empty environment, since the units helper serves the Core's user alone. Nothing is sent before.
+
+**Waiting (AC8).** The client connects for each question and keeps no connection while the operator reads. It waits 15 s for a place and a greeting and 45 s for an answer.
+
+**What is printed (AC5).** Texts of the CLI and values of closed types. An error of the Core is a code, for which the CLI has its own words; an unknown code has one sentence. So a compromised Core can lie, and cannot write to the terminal.
+
+**`clock acknowledge` (AC6).** The question is shown on the terminal with all it depends on, wherever standard output goes. The Core acknowledges the id it is given and no other, and only while the clocks have not come in doubt again since the state that was shown: the state names the last doubt by a number, random as the Core opens `core.db` and one more at each doubt, the request gives it back, and the Core compares it as it writes, with the clocks it read for that turn. The name is in the Core's memory, so `core.db` has no new column; a Core started since gives another one, so the operator looks again. The Core answers with the new ends read after the change; when they cannot be read, or the result cannot be written, the command says that the suspension ended all the same.
+
+## Deviations
+
+- *No command of this version takes a secret* (AC2, AC3). The framework has them, and is proved with doubles: `double unlock` in `crates/vilicus/tests/host_cli.rs` for the prompt, `Unlock` in `sockets/client/tests.rs` for the way to the Core, which alone says what the secret is worth. The first real one is a command of Epic 9.
+- *No audit entry.* FR-3 and the spine want one for each command, failed ones included. The audit writer does not exist; Story 6.2 (AC3) adds it. Until then an acknowledgement leaves an alert to every adult and a line in the Core's journal.
+- *Every deadline is shown without its subject.* AC6 asks for the end of each delay. The Core gives its kind and its end, and has no name for the change or the member it is about before Epic 9.
+- *`unsafe` in `vilicus-crypto`* now covers the calls on a terminal and on waiting signals beside those of D131, in the same one module.
+- *An intermediate directory that is a link is refused too*, which AC7 does not ask.
+
+## Open points
+
+- **5.7:** the command that creates `core.db` and the instance key is its AC10. The package also has to put `/usr/bin/vilicus` where root's `PATH` finds it.
+- **6.2:** the audit entry of each command, `clock acknowledge` included.
+- **Epic 9:** the commands with a passphrase or a recovery secret. Each adds a request with `carries_secret`, a `handle_with_secret` in `AdminService`, and removes the `allow(dead_code)` on `Host::secret`.
+- The waits of the client and the bound on `systemctl` are `[ASSUMPTION]`.
+
+## Decision
+
+**D169** is recorded in `doc/decisions.md`, approved by the owner on 2026-12-23, with its risks, its threats and the edits it asks of the other documents.
+
+## Review
+
+An independent review on 2026-12-23, on 0098686c, found nothing High, 4 Medium and 6 Low, and claims to correct. Each finding was checked first, and all hold. Each fix has a test that fails without it.
+
+| # | Finding | Fate |
+|---|---|---|
+| M1 | After `SIGSTOP` and `fg` under bash the secret is read with the echo on | **Fixed:** `SIGCONT` starts the prompt again. The test's shell turns the echo on as bash does. |
+| M2 | A signal blocked before the start makes the prompt loop | **Fixed:** it is not waited for. |
+| M3 | A prompt that cannot be shown notices no signal | **Fixed.** The settings are also set without waiting for the output, which on a serial line whose output is held would not end; that part is by reading, since a pseudo-terminal never waits. |
+| M4 | A lost result hides that the suspension was acknowledged | **Fixed:** the failure says so. |
+| L1 | What follows an answer goes to root's shell | **Fixed**, on every way out, a refused line and a signal included. The driver reports what is left in the terminal after every run. |
+| L2 | A clock that moves again while the question waits is acknowledged unseen | **Fixed** in the Core, without a new column (D169 point 6). |
+| L3 | A connection closed during the greeting is said to lack a place | **Fixed:** an error of its own. |
+| L4 | A request an older Core does not know has an unknown effect | **Fixed** in the text. |
+| L5 | The start of the suspension is on the clock in doubt | **Fixed:** the screen says so. |
+| L6 | One secret more for each connection than counted | **Fixed:** 36 pages. |
+| Tests | The test of a French locale could not fail | **Removed:** nothing in the CLI reads a locale (AC5). |
+| Tests | One thread was a comment | **Fixed:** a process with another thread is refused. |
+| Texts | D169, R64, T77, the amended decisions, `doc/key-management.md` section 10, the status codes | **Corrected.** |
+
+A second round on the same day, on e28b4fb2, found M1 to M4 and L1 to L6 closed but for what follows. All hold.
+
+| # | Finding | Fate |
+|---|---|---|
+| R2-1 | A part of a line that comes in the last 50 ms is left to the shell | **Fixed:** dropped once more after the wait. |
+| R2-2 | AC10 of Story 5.7 contradicts itself | **Replaced**, with a decision to take there. |
+| R2-3 | The name of the last doubt starts from almost the same value in each Core | **Fixed:** it starts at random. The test's clocks now start again with the Core. |
+| R2-4 | A restart is reported as a clock that moved | **Fixed** in the text. |
+| R2-5 | A very long paste outlives the bound | **Fixed:** the bound is 2 s, not a number of rounds. The test pastes 1.1 MB. |
+| R2-6 | `SIGSTOP` then `bg` spoils the line the shell edits | **Fixed:** a terminal with other settings than the prompt's is left alone. |
+| Texts | D169 header and points 1 and 6, `packaging/README.md`, AC2 of Story 11.9, FR-3 and the CLI row of the spine | **Corrected**, the last two in the edits above. |
+
+## Result
+
+All commands ran on 2026-12-23 on an LF export of commit 7c776c70, the merge of Story 5.5, so on both stories together, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, and in the Debian 13 VM.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 | **Pass** | Gate `testbed-host-cli`: root has the shipped Core answer the shipped CLI; a user of the host cannot open the socket and is told that only root may. `roles.rs`: without a Core the command says so and ends with 1. |
+| AC2 | **Pass** (Deviations) | `tests/host_cli.rs`: a secret as an argument, in the environment, and as a file, a pipe or a here-document, each refused or without effect; echo off at the prompt. `tests/prompt.rs` of `vilicus-crypto`: every way out but `SIGKILL` and `SIGSTOP` gives the echo back, on a terminal whose shell turns it on as bash does, with a signal blocked from the start and with an output nobody reads. `ci/key_memory.py`: no trace of a received passphrase once it was used. |
+| AC3 | **Pass** (Deviations) | `a_secret_reaches_the_core_which_says_what_it_is_worth`; `the_cli_takes_nothing_of_the_core_but_what_asks_it`: the CLI's sources name no other part of the Core. |
+| AC4 | **Pass** | Gate `testbed-host-cli`: the Gateway, the audit writer, the egress proxy, an AI process and a plugin instance each fail, as their own user and as root, where root outside a sandbox succeeds. |
+| AC5 | **Pass** | Every text is in the CLI's sources, in English, and nothing there reads a locale; every error code of the Core has words of the CLI. |
+| AC6 | **Pass** | `sockets/admin/tests.rs`: the state shown, the end to the millisecond, the alert to every adult, another suspension refused, and the same one once the clock moved again. `cli/clock.rs`: all is shown before the question, the state shown is the one sent, a result that cannot be written does not hide the change. Gate `testbed-host-cli`: end to end, with a real jump of the clock by a day. |
+| AC7 | **Pass** | `sockets/client/tests.rs`: another process, a link at any name of the path, a listener that exits during the check, and a systemd that does not answer, each refused with no byte received. The gate has an impostor of the Core's user, with the Core running and not, and a link. |
+| AC8 | **Pass** | `an_operator_slower_than_the_core_waits_for_a_client_goes_on`; two tests of a socket without a place; the gate's operator waits 65 s. |
+
+**Gates**, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build` and `cargo test --workspace` (1401 passed, 7 ignored, and the 24 terminal tests, which have no harness to count them), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `ci/key_memory.py` (147 `PASS`, one `SKIP`, the `coredumpctl` check), `oracles/argon2id/run.sh`, `oracles/hpke/run.sh`, `cargo deny`, and `cargo audit` with `check_audit_report.py`. In the VM: `release_gates.py run`, its 18 gates, and `vm_harness.py smoke`, on a build in a directory of its own. A first run had shared its build directory with `cargo test --workspace`, which turns the `testing` feature on, and `package-egress-proxy` failed there: the proxy took the rules of a test network, as a test build does.
+
+**Mutations.** 45, made before the merge, each refused by a test, but for the bound on locked pages, which then does not build: nobody verified, or only after a first frame; a link followed; no bound on the wait for a place or for a secret; a secret sent without its request or left on the stream; the answer to another request taken; any suspension acknowledged, or another than the one shown; delays that are over shown, or deadlines that are no security delay; more arguments, or any answer, accepted; the operator not asked; `systemctl` with an inherited environment, without a bound, or believed when it failed; and in the prompt, the echo left on or not given back, a pipe accepted, signals not held or not noticed, a process of the background, what is typed too early or follows the line kept; then one or more for each finding of both reviews. Three had survived at first, and each led to a new case.
+
+**Not run:** `cargo vet`, which this host does not have (`crates/vilicus/Cargo.toml` and `crates/vilicus-crypto/Cargo.toml` only gained a `[[test]]` entry; the lockfile changed by Story 5.5 alone), and the jobs on GitHub's runners (nothing was pushed). SSH, `tmux` and other terminals than a pseudo-terminal were not tried.

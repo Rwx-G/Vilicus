@@ -231,6 +231,13 @@ checks = "when the target, the host or the operator stops the Core and the audit
 timeout = 120
 command = 'bash ../files/ci/gates/audit_order.sh'
 
+# Story 5.6, AC1, AC4, AC6 and AC7. It moves the clock of the guest by a day, and back.
+[gate.testbed-host-cli]
+target = "testbed"
+checks = "root alone has the shipped Core acknowledge a suspension with the shipped CLI, at a terminal and once confirmed; no other unit opens the administration socket, and whoever else listens on it gets no byte"
+timeout = 420
+command = 'bash ../files/ci/gates/host_cli.sh'
+
 # Story 5.2: the keys are wiped at SIGTERM, but for the one the writer of core.db needs to store what is
 # left. The alert is raised after the wipe, and the uptime is saved each minute otherwise. The state
 # directory outlives the unit, and its user is the one of the units that make and read the file.

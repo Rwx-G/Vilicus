@@ -1,5 +1,6 @@
 //! Which systemd unit the client of a Unix socket is a process of, for every component that listens on
-//! one: the Core and the egress proxy (AD-24, D125, D168).
+//! one: the Core and the egress proxy (AD-24, D125, D168). The host's CLI asks it the other way round, of
+//! the process that listens (D169).
 //!
 //! There is one implementation because the order of its steps is the check:
 //!

@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
     PrivateDestination, TunnelBudget,
@@ -26,11 +27,12 @@ use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
+use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::wire::{self, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
-    ClientError, DataType, ErrorCode, ExceptionClass, Id, MessageKey, ModuleName, OperatorSetting,
-    Principal, RetryClass, Source, Taint, Tier, UtcMillis,
+    ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass, Id, MessageKey, ModuleName,
+    OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
 };
 
 /// Bytes per data item a decoded message may hold in memory, for the memory limit. Story 2.5
@@ -155,7 +157,10 @@ pub const TARGETS: &[Target] = &[
         input: Input::Frames,
         kind: SocketKind::Control,
         decoders: FRAME_DECODERS,
-        check: |data| frames(SocketKind::Control, data),
+        check: |data| {
+            frames(SocketKind::Control, data);
+            secret_head(data);
+        },
     },
     Target {
         name: "frame_data",
@@ -249,6 +254,25 @@ const FRAME_DECODERS: &[&str] = &[
     "Request",
     "Response",
 ];
+
+/// Reads the head of a secret from `data`: one that is accepted is the one its length has.
+fn secret_head(data: &[u8]) {
+    let mut head = IncomingSecretHead::new();
+    let mut read = 0;
+    while head.secret_len().is_none() {
+        let space = head.space();
+        let Some(next) = data.get(read..read + space.len()) else {
+            return;
+        };
+        space.copy_from_slice(next);
+        read += next.len();
+        if head.advance(next.len()).is_err() {
+            return;
+        }
+    }
+    let len = head.secret_len().expect("whole");
+    assert_eq!(SecretHead::new(len).as_bytes(), &data[..read]);
+}
 
 /// The target of that name.
 ///
@@ -784,6 +808,13 @@ closed_types!(
     Id,
     UtcMillis,
     HelloRefusal,
+    DeadlineKind,
+    SuspensionCause,
+    AdminRequest,
+    AdminReply,
+    ClockState,
+    Suspension,
+    PendingDelay,
     EgressRequest,
     EgressReply,
     EgressRules,

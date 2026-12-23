@@ -20,6 +20,8 @@
 //! - [`take_sigterm`] blocks SIGTERM and takes it on a thread of its own, which wipes the pool
 //!   before the orderly shutdown; [`install_panic_hook`] wipes the pool and aborts on a panic
 //!   outside a module handler. [`start_key_memory`] runs the four steps in the Core's order.
+//! - `terminal` reads a secret typed at a prompt, with the echo off, into a
+//!   [`SecretText`](crate::SecretText) (Story 5.6).
 //! - A [`WorkingMemory`] is the locked mapping of one Argon2id derivation, too large for a slot:
 //!   its blocks and its passphrase, framed, advised and locked as the pool is, refused rather than
 //!   left unlocked, and wiped then unmapped when dropped (Story 4.4).
@@ -59,6 +61,7 @@ use zeroize::Zeroize;
 use crate::error::{CryptoError, KeyMemoryError};
 use crate::key::KEY_LEN;
 
+pub(crate) mod terminal;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -224,8 +227,8 @@ fn is_hardened() -> Result<bool, KeyMemoryError> {
 /// Fills `out` from the operating system's generator, `getrandom(2)` with no flag, so that it
 /// blocks until the generator is seeded, retrying an interrupted call and a short read: the salt
 /// of each passphrase and recovery wrapper (`doc/qa/argon2-review.md`, U6), and the choice of the
-/// groups of a recovery secret to re-type.
-pub(crate) fn os_random(out: &mut [u8]) -> Result<(), CryptoError> {
+/// groups of a recovery secret to re-type. It needs no key pool, and is no source of keys.
+pub fn os_random(out: &mut [u8]) -> Result<(), CryptoError> {
     let mut filled = 0;
     while filled < out.len() {
         let rest = &mut out[filled..];
@@ -336,15 +339,20 @@ pub fn wipe_key_memory_before_abort() {
     wipe_key_memory(Stage::Everything, Duration::ZERO);
 }
 
+/// How many threads the process has.
+fn threads() -> Result<usize, KeyMemoryError> {
+    status_field(&process_status()?, "Threads:")?
+        .parse()
+        .map_err(|_| KeyMemoryError::ProcessStatus { errno: 0 })
+}
+
 /// Blocks SIGTERM and takes it on a thread of its own: when it arrives, the thread wipes the pool, but
 /// for a key kept through the stop, and then runs `on_term`, the Core's orderly shutdown. It must be called while the process has
 /// one thread, since a thread spawned before it would still receive SIGTERM: it is refused with
 /// [`KeyMemoryError::ThreadsRunning`] otherwise. Every thread spawned afterwards inherits the
 /// blocked signal, so only that thread takes it.
 pub fn take_sigterm(on_term: impl FnOnce() + Send + 'static) -> Result<(), KeyMemoryError> {
-    let threads: usize = status_field(&process_status()?, "Threads:")?
-        .parse()
-        .map_err(|_| KeyMemoryError::ProcessStatus { errno: 0 })?;
+    let threads = threads()?;
     if threads != 1 {
         return Err(KeyMemoryError::ThreadsRunning { threads });
     }
@@ -829,7 +837,8 @@ const _: () = assert!(size_of::<Block>() == Block::SIZE && align_of::<Block>() <
 /// its own (Story 4.4; `doc/qa/argon2-review.md`, finding F1: the blocks are worth the KEK, so
 /// a swapped page of them would skip the derivation's cost). The Core holds at most
 /// `vilicus_types::ARGON2ID_MEMORY_BUDGET_KIB` of it at once, which its `LimitMEMLOCK` covers
-/// beside the pool.
+/// beside the pool. Without a block it is the buffer of one secret on its way
+/// ([`SecretText`](crate::SecretText)).
 ///
 /// It is wiped with volatile writes, then unmapped, when it is dropped: on success, on error and
 /// while a panic unwinds alike. A refused `mlock` is [`KeyMemoryError::WorkingMemoryLock`], never
@@ -876,7 +885,23 @@ impl WorkingMemory {
             unsafe { std::slice::from_raw_parts_mut(base.add(blocks_len), self.passphrase_len) };
         (blocks, passphrase)
     }
+
+    /// The passphrase buffer.
+    pub(crate) fn passphrase(&self) -> &[u8] {
+        let base = self.mapping.base.as_ptr();
+        #[allow(unsafe_code)] // the passphrase buffer is the end of the raw mapping.
+        // SAFETY: as in `split`, the range lies inside the mapping, which is zeroes or what was written;
+        // `&self` keeps it unwritten meanwhile.
+        unsafe {
+            std::slice::from_raw_parts(base.add(self.blocks * Block::SIZE), self.passphrase_len)
+        }
+    }
 }
+
+#[allow(unsafe_code)] // a secret is read on one thread of the Core and used on another.
+// SAFETY: the mapping belongs to this value alone, is reached only through it, by its borrow rules, and
+// is tied to no thread: any may read, write, wipe and unmap it.
+unsafe impl Send for WorkingMemory {}
 
 impl Drop for WorkingMemory {
     fn drop(&mut self) {

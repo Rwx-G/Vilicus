@@ -11,6 +11,9 @@ pub enum CryptoError {
     /// The CSPRNG of aws-lc-rs failed to fill a key or a nonce, or the operating system's
     /// generator a salt.
     Random,
+    /// The secret is longer than any passphrase the Core accepts
+    /// ([`SecretText::MAX_LEN`](crate::SecretText::MAX_LEN)).
+    SecretTooLong,
     /// AES-256-GCM, or HPKE for a wrap to a public key, refused to seal.
     Seal,
     /// The wrapper did not open: a wrong key, another context, or a wrapper whose bytes were
@@ -120,6 +123,7 @@ impl fmt::Display for CryptoError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Random => formatter.write_str("the CSPRNG failed"),
+            Self::SecretTooLong => formatter.write_str("the secret is too long"),
             Self::Seal => formatter.write_str("the wrap could not be sealed"),
             Self::Open => formatter.write_str("the wrapper did not open"),
             Self::Derive => formatter.write_str("the key could not be derived"),
@@ -325,9 +329,9 @@ impl fmt::Display for KeyMemoryError {
             ),
             Self::WorkingMemoryLock { bytes, errno } => write!(
                 formatter,
-                "mlock refused {bytes} bytes of Argon2id working memory (errno {errno}): the \
-                 Core's LimitMEMLOCK must cover the key pool and the Argon2id memory budget, and \
-                 no derivation runs on unlocked memory"
+                "mlock refused {bytes} bytes of Argon2id working memory or of a secret (errno \
+                 {errno}): the Core's LimitMEMLOCK must cover the key pool and the Argon2id memory \
+                 budget, and neither is held in unlocked memory"
             ),
             Self::AlreadyLocked => formatter.write_str("the process already has its key pool"),
             Self::Sigterm { errno } => {

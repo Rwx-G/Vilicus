@@ -30,7 +30,7 @@ fn text(bytes: &[u8]) -> String {
 /// AC1: usage in English on standard error, a non-zero status, and nothing on standard output.
 #[test]
 fn an_unknown_command_line_prints_the_usage_and_fails() {
-    let refused: [&[&OsStr]; 6] = [
+    let refused: [&[&OsStr]; 9] = [
         &[],
         &[OsStr::new("kernel")],
         &[OsStr::new("core"), OsStr::new("gateway")],
@@ -40,6 +40,13 @@ fn an_unknown_command_line_prints_the_usage_and_fails() {
             OsStr::new("--household-key=vs1-7f3a9c40-SECRET-shaped-52d1"),
         ],
         &[OsStr::from_bytes(b"\xff\xfe")],
+        &[OsStr::new("clock")],
+        &[OsStr::new("clock"), OsStr::from_bytes(b"\xff\xfe")],
+        &[
+            OsStr::new("clock"),
+            OsStr::new("acknowledge"),
+            OsStr::new(SECRET),
+        ],
     ];
     for arguments in refused {
         let output = output(arguments);
@@ -62,6 +69,20 @@ fn help_and_version_succeed() {
         text(&version.stdout),
         format!("vilicus {}\n", env!("CARGO_PKG_VERSION"))
     );
+}
+
+/// Story 5.6: a command of the host's CLI ends by itself where no Core runs, or where its caller may not
+/// reach one, and says so on standard error.
+#[test]
+fn a_command_without_a_core_says_so_and_fails() {
+    let done = output(&[OsStr::new("clock"), OsStr::new("acknowledge")]);
+    assert_eq!(done.status.code(), Some(1));
+    let message = text(&done.stderr);
+    assert!(
+        message.starts_with("vilicus clock acknowledge: ") && message.contains("socket"),
+        "{message}"
+    );
+    assert!(done.stdout.is_empty());
 }
 
 /// A running role, killed when the test ends.
@@ -224,6 +245,27 @@ fn the_core_reports_ready_keeps_alive_and_ends_in_order() {
     assert!(!messages.contains(SECRET), "{messages}");
 }
 
+/// Story 5.6, AC3: the CLI reaches the Core's code through one module, which has the prompt, the client
+/// and the messages, and nothing that derives a key, opens a file or decides.
+#[test]
+fn the_cli_takes_nothing_of_the_core_but_what_asks_it() {
+    let cli = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/cli");
+    let mut sources = 0;
+    for entry in std::fs::read_dir(cli).expect("read") {
+        let source = std::fs::read_to_string(entry.expect("an entry").path()).expect("read");
+        for (place, _) in source.match_indices("vilicus_") {
+            let name = &source[place..];
+            assert!(
+                name.starts_with("vilicus_core::host_cli::"),
+                "{}",
+                name.lines().next().unwrap_or_default()
+            );
+        }
+        sources += 1;
+    }
+    assert!(sources > 3, "{sources} sources");
+}
+
 /// The Core has its key pool locked, and is not dumpable, by the time it is ready.
 #[test]
 fn a_ready_core_has_locked_its_key_memory() {
@@ -257,8 +299,8 @@ fn a_ready_core_has_locked_its_key_memory() {
 
 /// AC4: no source of a shipped crate reads an environment variable, so that no secret comes from
 /// one; `sd-notify` alone reads systemd's three. No shipped crate starts another process, which
-/// would inherit them, but the units helper, which holds no secret, runs one program and clears its
-/// environment (D166), and the panic hook of D131 is set in one place.
+/// would inherit them, but the units helper (D166) and the host's CLI, which each run systemd's own
+/// program and clear its environment, and the panic hook of D131 is set in one place.
 #[test]
 fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
     fn sources(directory: PathBuf, found: &mut Vec<PathBuf>) {
@@ -299,5 +341,5 @@ fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
     }
     assert!(found.len() > 50, "{} sources", found.len());
     assert_eq!(hooks, ["memory.rs"]);
-    assert_eq!(starters, ["systemctl.rs"]);
+    assert_eq!(starters, ["systemctl.rs", "systemctl.rs"]);
 }

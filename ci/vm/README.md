@@ -25,7 +25,8 @@ cloud-init installing Docker Engine, chrony and `systemd-coredump` from the Debi
 - `ci/release_gates.py` and `ci/release_gates.toml`: the release gates of FR-109 and their
   declarations (Story 2.6), run in this VM; see "Release gates" below.
 - `ci/vm/gates/`: the scripts of the longer gates, those on the shipped units (Story 5.4).
-  `common.sh` installs what the package will, `unit_probe.py` tries what a sandbox must refuse.
+  `common.sh` installs what the package will, `unit_probe.py` tries what a sandbox must refuse, and
+  `pty_driver.py` plays the operator at a terminal, for the crates' own tests too (Story 5.6).
 
 ## In CI
 

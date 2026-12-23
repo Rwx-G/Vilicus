@@ -34,6 +34,9 @@ use crate::log;
 /// The Core's runtime directory, `RuntimeDirectory=vilicus/core` of its unit (Story 5.4).
 pub const RUNTIME_DIRECTORY: &str = "/run/vilicus/core";
 
+/// The administration socket, in that directory.
+pub(super) const ADMIN_SOCKET_PATH: &str = "admin/admin.sock";
+
 const PRIVATE: u32 = 0o700;
 /// A peer runs under another user than the Core, and enters its directory and its socket.
 const PEER_DIRECTORY: u32 = 0o755;
@@ -130,7 +133,7 @@ impl Directory {
 
     /// The administration socket.
     pub(super) fn admin(&self) -> Result<UnixListener, SocketError> {
-        self.listen(&self.path.join("admin/admin.sock"), ADMIN_SOCKET)
+        self.listen(&self.path.join(ADMIN_SOCKET_PATH), ADMIN_SOCKET)
     }
 
     /// The socket of `unit`, in the directory `unit` bind-mounts.

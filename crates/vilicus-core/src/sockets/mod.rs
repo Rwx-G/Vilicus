@@ -22,6 +22,9 @@
 //! client, never with anything the client sent. An intruder is alerted to the instance admin as well,
 //! rarely enough that nobody can flood the queue (`refusal`).
 //!
+//! The host's CLI is the client of the administration socket, and checks who listens there before it says
+//! a word ([`AdminClient`]).
+//!
 //! Once the Core stops ([`Stop`]), the listening sockets close, a connection not greeted yet is closed,
 //! and a request is answered `core.stopping`, retryable. The requests in progress go on for as long as
 //! the runtime does: the end of the Core waits for the actions they began and not for them
@@ -39,6 +42,7 @@ use tokio::sync::Semaphore;
 use tokio::time::sleep;
 
 pub(crate) mod admin;
+mod client;
 mod connection;
 mod directory;
 pub(crate) mod race;
@@ -47,6 +51,7 @@ mod stuck;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use client::{AdminClient, AskError, explain};
 pub use connection::{Connection, Peer, Service};
 pub use directory::{RUNTIME_DIRECTORY, SocketError};
 pub use race::Stop;

@@ -253,6 +253,10 @@ pub struct CheckedPassphrase<P> {
 /// hold it to every Unicode scalar value.
 const MAX_DECOMPOSITION_SHRINK: usize = 3;
 
+/// The CLI sends any text this check accepts (Story 5.6).
+const _: () =
+    assert!(vilicus_crypto::SecretText::MAX_LEN >= MAX_DECOMPOSITION_SHRINK * PASSPHRASE_MAX_LEN);
+
 /// The length of `text`'s canonical decomposition, in bytes of UTF-8.
 fn decomposed_len(text: &str) -> usize {
     let mut len = 0;

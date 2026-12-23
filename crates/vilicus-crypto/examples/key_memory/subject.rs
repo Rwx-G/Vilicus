@@ -12,8 +12,9 @@
 //! the operation itself made, which alone count as the control of the product shape's absences.
 
 use std::fs::File;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::FileExt;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -22,7 +23,7 @@ use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
     CryptoError, InstanceKey, Kdf, KekDerivation, Label, PartitionRoot, PublicKeyWrapper,
-    RecoverySecret, SymmetricKey, WrapParams, Wrapper, label, testing,
+    RecoverySecret, SecretText, SymmetricKey, WrapParams, Wrapper, label, testing,
 };
 use vilicus_types::{Id, ModuleName, UtcMillis};
 use zeroize::Zeroize;
@@ -144,6 +145,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "hpke-open" => hpke_open(&file, material, core),
         "enrollment" => enrollment::run(&file, core),
         "passphrase" => passphrase(&file, core),
+        "received-passphrase" => received_passphrase(&file, core),
         "recovery" => recovery(&file, core),
         "backup-seal" => backup::seal_path_subject(&file, material, core),
         "backup-restore" => backup::restore_path_subject(&file, material, core),
@@ -667,6 +669,36 @@ fn passphrase(file: &File, core: bool) -> Result<()> {
         drop((encoded, blocks, kek));
     }
     drop(text);
+    pause("DROPPED");
+    Ok(())
+}
+
+/// Story 5.6: the passphrase as the host's CLI sends it and the Core receives it, through a socket into
+/// the locked buffer of a [`SecretText`], from which the KEK is derived. The subject wipes the text it
+/// sent, which the CLI has in such a buffer too. The default shape is that of [`passphrase`]: the text in
+/// ordinary memory.
+fn received_passphrase(file: &File, core: bool) -> Result<()> {
+    if !core {
+        return passphrase(file, core);
+    }
+    let mut text = planted_passphrase(file)?;
+    let (mut cli, mut socket) = UnixStream::pair()?;
+    cli.write_all(text.as_bytes())?;
+    let mut incoming = SecretText::incoming(text.len())?;
+    text.zeroize();
+    while !incoming.space().is_empty() {
+        let count = socket.read(incoming.space())?;
+        incoming.advance(count);
+    }
+    let received = incoming
+        .finish()
+        .ok_or("the text that was sent is no text")?;
+    let kek = measured("received-argon2id", || {
+        testing::argon2id_below_the_floor(ARGON2ID_COST, received.as_ref(), &ARGON2ID_SALT)
+    })?;
+    drop(received);
+    pause("LIVE");
+    drop(kek);
     pause("DROPPED");
     Ok(())
 }

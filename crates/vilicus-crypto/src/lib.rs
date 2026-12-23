@@ -202,6 +202,7 @@ mod hpke_profile;
 mod key;
 mod member_auth;
 mod memory;
+mod secret_text;
 mod wrapper;
 mod wrapper_set;
 mod written_secret;
@@ -238,6 +239,7 @@ pub use member_auth::{
     MemberKeyPairs, MemberPublicKeys, PendingEnrollment, PermanentMac, PreparedEnrollment,
     RedeemedToken, TokenCheck, WrappedPrivateKeys,
 };
+pub use memory::terminal::{PromptError, Terminal};
 /// What the key memory regression harness needs of the crate (Story 4.2, AC10), compiled with
 /// the `testing` feature only, which `ci/check_packaging.py` refuses in a release artefact.
 #[cfg(feature = "testing")]
@@ -245,8 +247,9 @@ pub use memory::testing;
 pub use memory::{
     KEY_POOL_LEN, PLANNED_SLOTS, PLANNED_TEXT_SLOTS, SQLCIPHER_KEY_TEXT_LEN, STACK_SCRUB_LEN,
     STACK_SCRUB_MARGIN, WIPE_WAIT, WRITTEN_SECRET_LIMIT, harden_process, install_panic_hook,
-    lock_key_memory, start_key_memory, take_sigterm, wipe_key_memory_before_abort,
+    lock_key_memory, os_random, start_key_memory, take_sigterm, wipe_key_memory_before_abort,
 };
+pub use secret_text::{IncomingSecret, SecretText};
 pub use wrapper::{
     ARGON2_VERSION, Aead, Argon2idParams, FORMAT_VERSION, Kdf, KekDerivation,
     MAX_KEK_REFERENCE_LEN, OLDEST_ACCEPTED_FORMAT_VERSION, WrapParams, Wrapper,

@@ -188,7 +188,7 @@ The operator can run these commands on the host, each defined by the requirement
 - `vilicus member enroll-first` (FR-7), `vilicus member add` and `vilicus member veto` (FR-8), `vilicus member recover` (FR-14), `vilicus member reenroll` (FR-108), `vilicus member suspend` (FR-107);
 - `vilicus device pair` (FR-16);
 - `vilicus unlock` (FR-57);
-- `vilicus instance listen` (FR-6) and `vilicus instance rename` (FR-66);
+- `vilicus instance create` (FR-1), which works without the Core, `vilicus instance listen` (FR-6) and `vilicus instance rename` (FR-66);
 - `vilicus killswitch` (FR-30);
 - `vilicus backup`, `vilicus backup verify`, `vilicus backup target set`, `vilicus restore` and `vilicus restore --replace` (FR-53, FR-54);
 - `vilicus upgrade check` and `vilicus upgrade verify <package>` (FR-54);
@@ -202,7 +202,7 @@ The operator can run these commands on the host, each defined by the requirement
 **Consequences (testable):**
 - Every CLI command that grants access to member data requires a member passphrase, and none can be completed with the instance admin's credentials alone (DC-43): `member add` requires the passphrase of any existing adult; `device pair`, `unlock` and `member reenroll` require the target member's own passphrase, so one adult cannot pair a browser to the other adult's account; `member suspend` requires the passphrase of an adult other than the suspended member, or the member's own passphrase for their own account; `member veto` requires the vetoing adult's own passphrase. In each case the passphrase is that of the member who runs the command.
 - `admin recover` and `member enroll-first` require the admin recovery code typed at the prompt, and grant no access to member data (DC-56).
-- `status`, `bootstrap token`, `instance listen`, `killswitch`, `backup`, `backup verify`, `backup target set`, `restore`, `upgrade check`, `upgrade verify`, `host acknowledge-swap`, `clock acknowledge`, `events replay` and `audit verify` need no member passphrase and never unlock anything.
+- `status`, `bootstrap token`, `instance create`, `instance listen`, `killswitch`, `backup`, `backup verify`, `backup target set`, `restore`, `upgrade check`, `upgrade verify`, `host acknowledge-swap`, `clock acknowledge`, `events replay` and `audit verify` need no member passphrase and never unlock anything.
 - A passphrase, a recovery secret or the admin recovery code is only ever read from an interactive prompt, never from an argument, an environment variable or a file.
 - The CLI talks to the Core through an administration socket that only root can open, so every command needs root on the host, and the commands that act for a member also need that member's passphrase as above. The socket is unreachable from every sandboxed service (plugins, AI processes, Gateway), verified by a test.
 - Every CLI command writes an audit entry, including failed attempts.

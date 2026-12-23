@@ -54,6 +54,23 @@ shows `activating (auto-restart)`, not `failed`.
 - An attacker who can make a service fail may try again without end, every 30 seconds.
 - Each such restart of the Core also starts an audit writer that was stopped by name.
 
+## The host's CLI
+
+`vilicus <noun> <verb>`, as root, asks the Core that runs. It needs a terminal when it has a question, and takes
+no secret from an argument, a variable, a file or a pipe. Before it sends anything it checks that the Core's own
+unit listens on the administration socket: when it refuses, look at `journalctl -u vilicus-core` before you try
+again.
+
+`vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
+suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
+minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
+
+A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, and
+anything else with 1, "there is nothing to acknowledge" included.
+
+If a command that asked for a secret is killed with `SIGKILL`, the terminal may stay without echo: `stty echo`
+brings it back.
+
 ## The address filter is required
 
 `IPAddressDeny=` does nothing on a host whose kernel or container cannot attach the filter, and systemd starts
@@ -108,7 +125,7 @@ chrony once the limits are installed or changed, then run the check. Nothing rep
 hour takes 83 days. Debian's configuration sets the clock at once only for an offset above a second in the first
 three updates after chrony starts. For one found later, run `chronyc makestep` as root. This shortens no
 security delay. But when the step is above 60 seconds and a security delay is pending, the Core doubts its
-clocks: the delays and tier 2 are suspended, and every adult is alerted, until somebody acknowledges it (D165).
+clocks: the delays and tier 2 are suspended, and every adult is alerted, until an adult acknowledges it or root runs `vilicus clock acknowledge` (D165).
 
 **The start.** `vilicus-clock-wait.service` has the Core wait at the first start after a boot until chrony
 has set the clock, for 60 seconds at most, so that a host without a battery-backed clock does not start in the

@@ -48,6 +48,7 @@ pub mod deadlines;
 pub mod egress;
 pub mod execution;
 pub mod handlers;
+pub mod host_cli;
 pub mod keys;
 mod log;
 pub mod member_keys;

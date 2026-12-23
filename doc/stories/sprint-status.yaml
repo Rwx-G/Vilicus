@@ -95,7 +95,7 @@ development_status:
   5-3-socket-inventory-and-peer-identity: done
   5-4-systemd-units-and-sandbox-profile-check: done
   5-5-egress-proxy-with-per-caller-allowlists: done
-  5-6-admin-socket-and-cli-framework: ready-for-dev
+  5-6-admin-socket-and-cli-framework: done
   5-7-debian-package-install-remove-and-purge: ready-for-dev
   epic-5-retrospective: optional
 

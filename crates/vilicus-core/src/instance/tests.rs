@@ -442,6 +442,22 @@ fn a_planted_link_is_not_followed() {
     );
 }
 
+/// One planted once the command has looked, which is when it could still be.
+#[test]
+fn a_file_is_new_or_not_written() {
+    let host = Host::new("instance-new-file");
+    let target = host.root.join("target");
+    fs::write(&target, b"of root").expect("written");
+    let link = host.data("core.db.new");
+    std::os::unix::fs::symlink(&target, &link).expect("linked");
+    for path in [&link, &target] {
+        let refused = write_new(path, b"another", None);
+        assert!(matches!(refused, Err(InstanceError::File(_, error))
+            if error.kind() == io::ErrorKind::AlreadyExists));
+    }
+    assert_eq!(fs::read(&target).expect("read"), b"of root");
+}
+
 #[test]
 fn neither_a_core_nor_a_second_command_runs_meanwhile() {
     let host = Host::new("instance-locked");

@@ -56,26 +56,24 @@ reset_units() {
   sudo systemctl daemon-reload
 }
 
-# Until the package exists (Story 5.7), what it will do.
+# apt, with nobody to answer it.
+apt() { sudo env DEBIAN_FRONTEND=noninteractive apt-get -qq -y -o DPkg::Lock::Timeout=120 "$@"; }
+
+# The package as an operator installs it, on a host that never had it: no data, no keys and no setting that the
+# gate before left. Every gate begins with everything stopped.
 install_shipped() {
-  sudo install -m 0755 "$package/vilicus" /usr/bin/vilicus
-  sudo install -D -m 0755 "$package/vilicus-units" /usr/lib/vilicus/vilicus-units
-  sudo install -D -m 0644 -t /usr/lib/sysusers.d "$files/packaging/sysusers.d/vilicus.conf"
-  sudo install -D -m 0644 -t /etc/chrony/conf.d "$files/packaging/chrony/vilicus.conf"
-  sudo install -m 0644 -t /usr/lib/systemd/system "$files"/packaging/systemd/*
-  sudo install -m 0755 "$files/packaging/lib/clock-check" /usr/lib/vilicus/clock-check
-  sudo systemd-sysusers /usr/lib/sysusers.d/vilicus.conf
-  sudo rm -rf --one-file-system /var/lib/vilicus
-  sudo install -d -o vilicus-core -g vilicus-core -m 0711 /var/lib/vilicus
-  sudo install -d -o vilicus-audit -g vilicus-audit -m 0700 /var/lib/vilicus/audit
+  reset_units
+  sudo dpkg --purge vilicus >/dev/null 2>&1 || true
+  sudo rm -rf --one-file-system /var/lib/vilicus \
+    /etc/credstore.encrypted/vilicus.instance-key /etc/credstore.encrypted/vilicus.audit-key
+  apt install "$package"/vilicus_*.deb || failed "the installation of the package"
   sudo install -d -m 0755 "$opt"
   sudo install -m 0644 -t "$opt" "$here/unit_probe.py"
   # Python itself, for a unit that may not execute /usr/bin.
   sudo install -m 0755 "$(readlink -f /usr/bin/python3)" "$opt/python3"
+  # The package leaves the Gateway out until Story 7.1; the gates hold its sandbox all the same.
+  sudo systemctl enable --quiet vilicus-gateway
   reset_units
-  # Not vilicus-gateway.socket, which has no Gateway behind it yet.
-  sudo systemctl enable --quiet vilicus.target vilicus-core vilicus-audit vilicus-gateway vilicus-egress \
-    vilicus-units.socket vilicus-units-egress.socket
 }
 
 # What the units helper answers a user of the host who sends it one line.
@@ -87,6 +85,7 @@ ask_as() { sudo -u "$1" perl -e "$client" $helper_socket "$2"; }
 ask() { ask_as vilicus-core "$1
 "; }
 
-begun=$(date '+%Y-%m-%d %H:%M:%S')
 trap reset_units EXIT
-install_shipped
+# package.sh is about the installation, and makes its own.
+test -n "${gate_installs:-}" || install_shipped
+begun=$(date '+%Y-%m-%d %H:%M:%S')

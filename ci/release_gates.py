@@ -5,21 +5,21 @@ Release gates are declared in ci/release_gates.toml, each with a target tag: `te
 that needs a module or a test double, `package` for every other gate. This runner executes each
 gate in the Debian 13 VM of ci/vm/README.md against the artefact its tag names:
 
-  package   the shipped artefacts of ci/release_artefacts.toml
+  package   the Debian package, which holds the shipped artefacts of ci/release_artefacts.toml
   testbed   every executable of the never-packaged crates: vilicus-testbed and the test doubles
 
   check                validate the declarations; an untagged gate, an unknown tag or an unknown
                        key fails, naming the gate
-  build                build each artefact with its own cargo invocation, as a release builds the
-                       shipped one, so the testbed crates never share a build with it
+  build                build each artefact with its own cargo invocation, the shipped one with the
+                       release profile, so the testbed crates never share a build with it; then the
+                       Debian package (ci/build_package.py), and check it (ci/check_packaging.py)
   run --out DIR        validate, copy packaging/ and ci/vm/gates/, then copy each artefact into its own guest directory and run its
                        gates there, package gates first, before the testbed artefact reaches the
                        guest; every gate runs under GNU timeout (its `timeout`, or
                        DEFAULT_GATE_TIMEOUT), between two reads of kernel.core_pattern, as
                        `vm_harness.py run` does, and its output goes to DIR/<gate>.log
 
-The VM must be up (`vm_harness.py up`). Until the Debian package exists (Epic 5), the package
-artefact is the set of executables cargo builds for it; Story 5.7 replaces it with the .deb.
+The VM must be up (`vm_harness.py up`). `build` needs Linux with dpkg-dev: the pinned Rust image has both.
 
 Standard library only, Python 3.11 or later.
 """
@@ -33,6 +33,7 @@ if sys.version_info < (3, 11):
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -41,6 +42,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import build_package
 import check_packaging as cp
 import check_workspace as cw
 import vm_harness
@@ -63,7 +65,11 @@ GUEST_FILES = {
     "files": [cw.REPO_ROOT / "packaging"],
     "files/ci": [cw.CI_DIR / "check_units.py", cw.CI_DIR / "unit_profiles.toml", cw.CI_DIR / "vm" / "gates"],
 }
-DEFAULT_ARTEFACT_DIR = cw.REPO_ROOT / "target" / "debug"
+DEFAULT_TARGET_DIR = cw.REPO_ROOT / "target"
+# Where `build` leaves the artefact of each target, under cargo's target directory, and where cargo puts the
+# executables the package is made of.
+ARTEFACT_DIRS = {"package": "package", "testbed": "debug"}
+RELEASE_DIR = "release"
 
 
 @dataclass(frozen=True)
@@ -127,11 +133,12 @@ def artefact_packages(metadata: dict, graph: cw.Graph, artefacts: dict) -> dict[
     }
 
 
-def artefact_binaries(metadata: dict, graph: cw.Graph, artefacts: dict) -> dict[str, list[str]]:
-    """Target -> the executables its artefact is made of."""
+def artefact_files(metadata: dict, graph: cw.Graph, artefacts: dict, target_dir: Path) -> dict[str, list[Path]]:
+    """Target -> the files its artefact is made of: the Debian package, and the testbed's executables."""
+    testbed = target_dir / ARTEFACT_DIRS["testbed"]
     return {
-        "package": sorted({artefact.binary for artefact in cp.load_artefacts(artefacts)}),
-        "testbed": cp.testbed_binaries(metadata, graph, artefacts),
+        "package": sorted((target_dir / ARTEFACT_DIRS["package"]).glob("*.deb")),
+        "testbed": [testbed / name for name in cp.testbed_binaries(metadata, graph, artefacts)],
     }
 
 
@@ -144,6 +151,7 @@ def cargo_build_commands(packages: dict[str, list[str]]) -> list[list[str]]:
             "--frozen",
             "--config",
             str(cw.VENDORED_CONFIG_FILE),
+            *(["--release"] if target == "package" else []),
             *(argument for package in packages[target] for argument in ("--package", package)),
         ]
         for target in TARGETS
@@ -162,8 +170,7 @@ def guest_command(directory: str, gate: Gate) -> str:
 def run_gates(
     guest: vm_harness.Guest,
     gates: list[Gate],
-    binaries: dict[str, list[str]],
-    artefact_dir: Path,
+    files: dict[str, list[Path]],
     out: Path,
     report: Callable[[str], None] = print,
 ) -> int:
@@ -179,12 +186,13 @@ def run_gates(
         if not selected:
             continue
         directory = f"{GUEST_GATES_DIR}/{target}"
-        names = binaries[target]
-        if not checks.check(f"{target}_artefact_defined", bool(names), f"executables: {', '.join(names) or 'none'}"):
+        names = [path.name for path in files[target]]
+        if not checks.check(f"{target}_artefact_defined", bool(names), f"files: {', '.join(names) or 'none'}"):
             continue
-        copied = guest.copy([artefact_dir / name for name in names], directory)
+        copied = guest.copy(files[target], directory)
         if not checks.check(f"{target}_artefact_copied", copied == 0, f"into ~/{directory}, status {copied}"):
             continue
+        # For apt's own user to read, and to run.
         guest.output("chmod 0755 " + " ".join(shlex.quote(f"{directory}/{name}") for name in names))
         for gate in selected:
             log = out / f"{gate.name}.log"
@@ -208,10 +216,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--metadata", type=Path, help="read cargo metadata JSON from this file instead of running cargo")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check")
-    commands.add_parser("build")
+    build = commands.add_parser("build")
     run = commands.add_parser("run")
     run.add_argument("--out", type=Path, required=True)
-    run.add_argument("--artefact-dir", type=Path, default=DEFAULT_ARTEFACT_DIR, help="where cargo wrote the executables")
+    for command in (build, run):
+        command.add_argument("--target-dir", type=Path, default=DEFAULT_TARGET_DIR, help="cargo's target directory (default: %(default)s)")
     args = parser.parse_args(argv)
 
     gates, violations = load_gates(_load(args.gates))
@@ -231,10 +240,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "build":
         for command in cargo_build_commands(artefact_packages(metadata, graph, artefacts)):
             print(f"INFO {' '.join(command)}", flush=True)
-            status = subprocess.run(command, cwd=cw.REPO_ROOT, check=False).returncode
+            environment = {**os.environ, "CARGO_TARGET_DIR": str(args.target_dir.resolve())}
+            status = subprocess.run(command, cwd=cw.REPO_ROOT, env=environment, check=False).returncode
             if status != 0:
                 return status
-        return 0
+        package = build_package.build(args.target_dir / RELEASE_DIR, args.target_dir / ARTEFACT_DIRS["package"])
+        print(f"INFO built {package}", flush=True)
+        testbed = args.target_dir / ARTEFACT_DIRS["testbed"]
+        metadata_file = [] if args.metadata is None else ["--metadata", str(args.metadata)]
+        return cp.main([*metadata_file, "--package", str(package), "--testbed", str(testbed)])
 
     packaging = cp.check_artefacts(metadata, graph, artefacts)
     for violation in packaging:
@@ -244,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     args.out.mkdir(parents=True, exist_ok=True)
     try:
-        status = run_gates(vm_harness.Guest(), gates, artefact_binaries(metadata, graph, artefacts), args.artefact_dir, args.out)
+        status = run_gates(vm_harness.Guest(), gates, artefact_files(metadata, graph, artefacts, args.target_dir), args.out)
     except vm_harness.HarnessError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

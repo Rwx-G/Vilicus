@@ -19,6 +19,7 @@ from pathlib import Path
 import check_supply_chain as sc
 import check_workspace as cw
 import fuzz as fz
+import key_memory
 import release_gates as rg
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
@@ -674,11 +675,9 @@ VM_JOB = (
     "End to end - Debian 13 VM smoke test",
     "sudo python3 ci/vm_harness.py check-kvm",
     (
-        "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
-        "pkg-config --modversion openssl",
-        "python3 ci/release_gates.py build",
+        f'docker run --rm -v "$PWD:/w" -w /w -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" {key_memory.IMAGE} python3 ci/release_gates.py build',
         "python3 ci/vm_harness.py up",
-        "python3 ci/vm_harness.py copy target/debug/vilicus",
+        "python3 ci/vm_harness.py copy target/release/vilicus",
         "python3 ci/vm_harness.py run -- 'exit 3' || status=$?",
         'test "$status" -eq 3',
         "python3 ci/vm_harness.py smoke --out \"$VM_RESULTS\"",

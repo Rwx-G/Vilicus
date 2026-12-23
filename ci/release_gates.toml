@@ -4,7 +4,7 @@
 # Each [gate.<name>] is one gate, named in lower case with digits and hyphens:
 #   target   the artefact the gate runs against: `testbed` for a gate that needs a module or a
 #            test double (vilicus-testbed and the test doubles, never packaged), `package` for
-#            every other gate (the shipped artefacts of ci/release_artefacts.toml)
+#            every other gate (the Debian package)
 #   checks   what the gate establishes, one sentence
 #   command  one shell string, run by bash in the guest from the directory that holds its
 #            target's artefact; the gate passes on status 0. A long one is a script of ci/vm/gates/,
@@ -18,12 +18,24 @@
 [gate.package-executables-start]
 target = "package"
 checks = "every shipped executable starts on Debian 13 and prints its version"
-command = 'for executable in ./*; do "$executable" --version || exit 1; done'
+command = '''
+set -eu
+tree=$(mktemp -d)
+dpkg-deb --extract ./vilicus_*.deb "$tree"
+for executable in "$tree/usr/bin/vilicus" "$tree/usr/lib/vilicus/vilicus-units"; do "$executable" --version; done
+'''
 
 [gate.package-sees-no-testbed-artefact]
 target = "package"
 checks = "package gates run in a guest that holds no testbed artefact"
 command = 'test ! -e ../testbed'
+
+# Story 5.7. It wants a guest that never had the package, so it comes first.
+[gate.package-installs-upgrades-and-goes]
+target = "package"
+checks = "the package installs on a Debian 13 host without chrony, upgrades, survives an upgrade that fails, goes and comes back without changing a file of the household; `vilicus instance create` makes an instance the Core opens, replaces nothing, and begins again after a crash"
+timeout = 900
+command = 'bash ../files/ci/gates/package.sh'
 
 [gate.testbed-executables-start]
 target = "testbed"
@@ -85,8 +97,10 @@ directory=/etc/vilicus
 file=$directory/vilicus.toml
 secret=vs1-SECRET-shaped-c09e
 count=0
-sudo test ! -e $directory
-sudo install -D -m 0755 ./vilicus /opt/vilicus-gate/vilicus
+# What it does to the settings of the package that is installed is undone by the next gate, which installs it anew.
+tree=$(mktemp -d)
+dpkg-deb --extract ./vilicus_*.deb "$tree"
+sudo install -D -m 0755 "$tree/usr/bin/vilicus" /opt/vilicus-gate/vilicus
 trap 'sudo rm -rf $directory' EXIT
 
 settings() {
@@ -147,6 +161,13 @@ settings 'backup_schedule = 12\n'
 sudo chown nobody $directory
 refused "its directory does not belong to root"
 '''
+
+# Story 5.7, AC2. It leaves PCR 7 of the guest extended until the next boot, so it is the last of the package.
+[gate.package-keys-are-sealed-to-the-tpm]
+target = "package"
+checks = "on a host with a TPM the keys open while PCR 7 is as it was, and nothing starts or changes once it is not; a TPM that cannot be used is passed over on a yes alone"
+timeout = 300
+command = 'bash ../files/ci/gates/tpm.sh'
 
 [gate.testbed-hung-core-is-restarted]
 target = "testbed"

@@ -1,0 +1,38 @@
+# What the gates on the installation and on the TPM share, sourced after common.sh (Story 5.7).
+
+data=/var/lib/vilicus
+store=/etc/credstore.encrypted
+sealed=$store/vilicus.instance-key
+zone='The time zone of the household'
+
+# Every file of the household and of its keys: what it is, whose, and what it holds. `$1` is left out.
+household() {
+  sudo sh -c "find $data /etc/credstore $store ! -path '${1:-}' -printf '%p %y %m %U %G %l\n' | sort
+    find $data /etc/credstore $store -type f ! -path '${1:-}' -exec sha256sum {} + | sort -k 2"
+}
+# With the Core stopped: one that runs has a write-ahead log beside core.db.
+unchanged() {
+  local now
+  sudo systemctl stop vilicus.target 2>/dev/null || true
+  now=$(household "${3:-}")
+  test "$2" = "$now" || failed "$1: $(diff <(echo "$2") <(echo "$now") || true)"
+  echo "ok: $1"
+}
+
+# Runs a command of root at a terminal of its own, with the steps of pty_driver.py, and prints what it showed.
+at_a_terminal() {
+  local name=$1 status=$2 shown
+  shift 2
+  shown=$(sudo python3 "$here/pty_driver.py" "$@") || failed "$name: $shown"
+  echo "$shown"
+  echo "$shown" | grep -q -- "^-- exited $status, echo on" || failed "$name: it did not end with $status"
+  echo "ok: $name"
+}
+create="-- /usr/bin/vilicus instance create"
+
+# The Core opened core.db: the command asks it something only core.db tells.
+opens() {
+  sudo systemctl start vilicus.target
+  wait_for "$1: the Core runs" systemctl is-active --quiet $core
+  at_a_terminal "$1: core.db is open" 1 expect "the security delays are not suspended" -- /usr/bin/vilicus clock acknowledge
+}

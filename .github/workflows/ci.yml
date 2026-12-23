@@ -341,24 +341,21 @@ jobs:
         with:
           path: ${{ env.VM_IMAGES_DIR }}
           key: debian-cloud-image-${{ hashFiles('e2e/vm/IMAGE.lock') }}
+      # The gates only ask cargo which artefacts there are; the build has the toolchain of its image.
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      # D143: vilicus-storage compiles SQLCipher against the system OpenSSL headers and links its
-      # libcrypto; the runner image provides them, and this step makes that dependency explicit.
-      - name: Check the system OpenSSL that SQLCipher builds against (D143)
-        run: |
-          dpkg -s libssl-dev | grep -E '^(Status|Version):'
-          pkg-config --modversion openssl
-      # One build per artefact of ci/release_gates.py, the shipped vilicus first, then the testbed
-      # (vilicus-testbed and the test doubles), so that they never share a build.
+      # One build per artefact of ci/release_gates.py, the shipped executables first, then the testbed
+      # (vilicus-testbed and the test doubles), so that they never share a build; then the Debian package.
+      # In the pinned build image, so that the package links and names the libraries of Debian 13.
       - name: Build the package and testbed artefacts
-        run: python3 ci/release_gates.py build
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a python3 ci/release_gates.py build
       - name: Boot the Debian 13 VM
         id: up
         timeout-minutes: 20
         run: python3 ci/vm_harness.py up
       - name: Copy the binary into the guest
-        run: python3 ci/vm_harness.py copy target/debug/vilicus
+        run: python3 ci/vm_harness.py copy target/release/vilicus
       # GUEST_COMMAND is one shell string, expanded by the guest's shell, not by this step's.
       - name: Run the binary in the guest
         timeout-minutes: 10

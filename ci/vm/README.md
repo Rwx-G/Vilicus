@@ -25,7 +25,8 @@ cloud-init installing Docker Engine, chrony and `systemd-coredump` from the Debi
 - `ci/release_gates.py` and `ci/release_gates.toml`: the release gates of FR-109 and their
   declarations (Story 2.6), run in this VM; see "Release gates" below.
 - `ci/vm/gates/`: the scripts of the longer gates, those on the shipped units (Story 5.4).
-  `common.sh` installs what the package will, `unit_probe.py` tries what a sandbox must refuse, and
+  `common.sh` installs the package anew for each gate, `instance.sh` compares the files of the household,
+  `unit_probe.py` tries what a sandbox must refuse, and
   `pty_driver.py` plays the operator at a terminal, for the crates' own tests too (Story 5.6).
 
 ## In CI
@@ -42,8 +43,9 @@ The `vm-smoke` job of `.github/workflows/ci.yml` runs on every pull request on a
    `e2e/vm/entrypoint.sh` checks it against the SHA512 of `IMAGE.lock` on every boot, and checks
    that Debian's published `SHA512SUMS` still lists that value, so a stale or altered cache entry
    fails the boot instead of being used.
-3. `ci/release_gates.py build` (one cargo build for the shipped `vilicus`, then one for the
-   testbed artefact), then `up` (boot, wait for cloud-init, assert that the guest is Debian 13
+3. `ci/release_gates.py build`, in the pinned Rust image, a Debian 13 like the host the package is for: one
+   cargo build for what ships, with the release profile, one for the testbed artefact, then the Debian package
+   (`ci/build_package.py`) and its check (`ci/check_packaging.py --package`). Then `up` (boot, wait for cloud-init, assert that the guest is Debian 13
    on x86_64 with systemd as PID 1), `copy` of the binary into `~/artefacts/`, and `run` of the
    binary in the guest: `run` streams the command's output into the log, then exits with its
    status. A second step runs `run -- 'exit 3'` and fails unless it returns 3.
@@ -88,14 +90,15 @@ target's artefact into `~/release-gates/<target>/` and runs each of its gates fr
 under GNU `timeout` (the gate's `timeout`, a default otherwise; a timed-out gate fails and the
 next gates still run), between two reads of `kernel.core_pattern`, writing `<gate>.log` under
 its `--out` directory. The
-package artefact is the executables of `ci/release_artefacts.toml`; the testbed artefact is every
+package artefact is the `.deb`, which the gates install with `apt`; the testbed artefact is every
 executable of a never-packaged crate (`vilicus-testbed` and the test doubles). The testbed
-artefact reaches the guest only after the last package gate. Until the Debian package exists
-(Story 5.7), the package artefact is the cargo-built executable, not the `.deb`.
+artefact reaches the guest only after the last package gate. The first of the long package gates wants a guest that
+never had the package, and the last extends PCR 7 of the guest's TPM until its next boot: run them on a fresh VM.
+They install packages of the Debian archive.
 
-Locally, after `up`: `python3 ci/release_gates.py build` (or a build in the pinned Rust image,
-then `--artefact-dir` pointing at its output) and
-`python3 ci/release_gates.py run --out vm-results/release-gates`.
+Locally, after `up`: `python3 ci/release_gates.py build` in the pinned Rust image, with `--target-dir` when
+its output goes elsewhere than `target/`, and `python3 ci/release_gates.py run --out vm-results/release-gates`
+with the same `--target-dir`.
 
 ## Locally
 

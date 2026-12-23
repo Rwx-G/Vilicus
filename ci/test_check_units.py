@@ -255,6 +255,10 @@ class RulesTest(unittest.TestCase):
             (CORE, "ImportCredential", ["*"]),
             (CORE, "LoadCredential", ["x:/var/lib/other/key"]),
             (CORE, "RuntimeDirectoryMode", ["0777"]),
+            (CORE, "RuntimeDirectory", ["systemd"]),
+            (CORE, "KeyringMode", ["shared"]),
+            (CORE, "StandardOutput", ["file:/var/lib/vilicus/log"]),
+            (helper, "StandardError", ["socket"]),
             (CORE, "PrivateUsers", ["yes"]),
             (CORE, "User", ["root"]),
             (CORE, "User", ["0"]),
@@ -274,10 +278,18 @@ class RulesTest(unittest.TestCase):
             with self.subTest(unit=name, key=key, values=values):
                 self.assertTrue(self.broken(name, key, values))
 
+    def test_a_static_unit_names_its_user(self) -> None:
+        lines = {key: values for key, values in DECLARED[CORE].items() if key[1] not in ("User", "Group")}
+        self.assertTrue(cu.rule_violations(CORE, lines, self.DOCUMENTED, REFERENCE))
+
+    def test_what_the_architecture_lists_is_asked_of_each_service(self) -> None:
+        for documented in (("ProtectSystem", "full"), ("SecureBits", None)):
+            self.assertTrue(cu.rule_violations(CORE, DECLARED[CORE], [documented], REFERENCE), documented)
+
     def test_the_dependencies_between_units_are_bound(self) -> None:
         for name, key, values, section in (
-            (CORE, "After", ["time-sync.target"], "Unit"),
-            (CORE, "After", [cu.AUDIT], "Unit"),
+            (CORE, "After", [f"{cu.TARGET} time-sync.target"], "Unit"),
+            (CORE, "After", [f"{cu.TARGET} {cu.AUDIT}"], "Unit"),
             (CORE, "After", [f"{cu.AUDIT} time-sync.target"], "Unit"),
             (cu.HELPER_SOCKET, "After", [], "Unit"),
             ("vilicus-gateway.socket", "PartOf", [], "Unit"),
@@ -288,6 +300,8 @@ class RulesTest(unittest.TestCase):
             (CORE, "PropagatesStopTo", [cu.AUDIT], "Unit"),
             (CORE, "OnFailure", ["reboot.target"], "Unit"),
             (CORE, "StartLimitIntervalSec", [], "Unit"),
+            (cu.EGRESS, "StartLimitIntervalSec", ["10"], "Unit"),
+            (cu.HELPER, "CollectMode", ["inactive"], "Unit"),
             (PLUGIN, "Requisite", [], "Unit"),
             (PLUGIN, "Requires", [CORE], "Unit"),
             (PLUGIN, "Wants", [CORE], "Unit"),
@@ -324,17 +338,19 @@ class RulesTest(unittest.TestCase):
 
     def test_the_limits_of_the_helper_outlast_a_flood(self) -> None:
         self.assertEqual(cu.flood_violations(DECLARED), [])
+        self.assertIn("not declared", cu.flood_violations({})[0])
         for unit, key, value in (
             (cu.HELPER_SOCKET, "MaxConnections", "80"),
             (cu.HELPER_SOCKET, "PollLimitBurst", "60"),
             (cu.HELPER_SOCKET, "TriggerLimitBurst", "50"),
             (cu.HELPER, "RuntimeMaxSec", "30"),
-            (cu.HELPER, "RuntimeMaxSec", "long"),
         ):
             with self.subTest(key=key):
                 units = copy.deepcopy(DECLARED)
                 units[unit]["Service" if unit == cu.HELPER else "Socket", key] = [value]
                 self.assertTrue(cu.flood_violations(units))
+        units[cu.HELPER]["Service", "RuntimeMaxSec"] = ["long"]
+        self.assertIn("no usable limits", cu.flood_violations(units)[0])
 
     def test_two_services_never_share_a_user(self) -> None:
         units = copy.deepcopy(DECLARED)

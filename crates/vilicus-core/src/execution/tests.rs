@@ -29,6 +29,7 @@ use vilicus_types::{
     Source, Taint, UtcMillis,
 };
 
+use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
@@ -960,6 +961,38 @@ fn a_core_panic_in_a_job_ends_that_job_only() {
     });
 }
 
+/// The wait for room in the queue of a blocked writer is bounded; the jobs in the queue still run.
+#[test]
+fn a_job_without_room_in_the_queue_is_refused_in_time() {
+    let instance = Instance::new("queue-full");
+    let (writers, _) = instance.open();
+    let (open, opened) = mpsc::channel::<()>();
+    let writer = writers.writer(&name("tasks")).expect("open");
+    let (started, has_started) = mpsc::channel();
+    let blocking = begun(
+        &instance.runtime,
+        writer.run(move |_| {
+            started.send(()).expect("the test waits");
+            opened.recv()
+        }),
+    );
+    has_started.recv_timeout(LONG).expect("the job runs");
+    let queued: Vec<_> = (0..QUEUED_JOBS)
+        .map(|_| begun(&instance.runtime, writer.run(|_| ())))
+        .collect();
+    let refused = instance
+        .runtime
+        .block_on(async { timeout_in(LONG, writer.run(|_| ())).await })
+        .expect("bounded");
+    assert_eq!(refused.expect_err("no room"), WriterError::Busy);
+    open.send(()).expect("the job waits");
+    let first = instance.runtime.block_on(blocking).expect("ran");
+    first.value.expect("opened");
+    for job in queued {
+        instance.runtime.block_on(job).expect("ran");
+    }
+}
+
 /// A typed read of another module opens its file on the writer's own thread, at the first read.
 #[test]
 fn a_call_reads_another_module_on_its_own_thread() {
@@ -1447,6 +1480,46 @@ fn an_unaudited_action_gives_its_outcome() {
         instance.runtime.block_on(titles(&writers, "tasks")),
         ["committed"]
     );
+}
+
+/// An action on a module that cannot serve is refused at once, though its writer is blocked by the
+/// call that never returned; a file with no writer has its own answer.
+#[test]
+fn an_action_on_a_module_that_cannot_serve_is_refused_at_once() {
+    let instance = Instance::new("action-unavailable");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    let (started, open) = gate("faulted by its budget");
+    let stuck = begun(
+        &instance.runtime,
+        call(
+            &writers,
+            handlers,
+            "tasks",
+            "block",
+            "faulted by its budget",
+        ),
+    );
+    started.recv_timeout(LONG).expect("the handler runs");
+    instance
+        .clock
+        .advance(HANDLER_TIME_BUDGET + Duration::from_millis(1));
+    instance.execution.expire_overdue();
+    let answer = instance.runtime.block_on(async {
+        let tasks = name("tasks");
+        let action = instance.execution.act(
+            ActionTimer::start(),
+            &writers,
+            &tasks,
+            |_| (),
+            async |()| Ok::<_, ((), ())>(()),
+        );
+        timeout_in(LONG, action).await
+    });
+    assert!(matches!(answer, Some(Err(ActionError::Unavailable(_)))));
+    open.send(()).expect("the handler waits");
+    let ended = instance.runtime.block_on(stuck).expect("ran").value;
+    assert!(ended.is_err(), "past its budget: {ended:?}");
     let missing = instance.runtime.block_on(instance.execution.act(
         ActionTimer::start(),
         &writers,

@@ -12,6 +12,7 @@ use vilicus_types::ModuleName;
 use super::{
     ActionLatency, ActionTimer, Execution, OpenFile, PartitionWriters, PoolError, WriterError,
 };
+use crate::availability::ModuleUnavailable;
 use crate::log;
 
 /// Why an action is not answered with its outcome.
@@ -22,6 +23,8 @@ pub enum ActionError<T, E> {
     Stopping,
     /// The module's file has no writer: nothing ran.
     NotOpen,
+    /// The module cannot serve now: nothing ran.
+    Unavailable(ModuleUnavailable),
     /// The writer gave no result.
     Writer(WriterError),
     /// The call ran and its audit entry was refused.
@@ -41,6 +44,7 @@ impl<T, E: fmt::Display> fmt::Display for ActionError<T, E> {
         match self {
             Self::Stopping => write!(formatter, "{}", PoolError::Stopping),
             Self::NotOpen => formatter.write_str("the module's file is not open"),
+            Self::Unavailable(error) => write!(formatter, "{error}"),
             Self::Writer(error) => write!(formatter, "{error}"),
             Self::Unaudited { error, .. } => {
                 write!(
@@ -59,7 +63,8 @@ impl Execution {
     /// Runs `job` on the writer of `module`'s file, then `append`, which takes the outcome and gives
     /// it back, once the audit writer acknowledged its entry or with why it was refused, records the
     /// action's latency from `action`, and returns the outcome. The action goes on when the caller
-    /// stops waiting. Refused at once when the Core stops, and nothing ran then. The end of the process waits for the entry, not for the answer to reach a client,
+    /// stops waiting. Refused at once when the Core stops or the module cannot serve, and nothing
+    /// ran then. The end of the process waits for the entry, not for the answer to reach a client,
     /// who asks again with the same call id.
     pub async fn act<T, E, F>(
         &self,
@@ -77,6 +82,14 @@ impl Execution {
         let Some(running) = self.partitions.begin_action() else {
             return Err(ActionError::Stopping);
         };
+        let partition = writers.partition();
+        let state = self.states.state(module, partition);
+        if writers.writer(module).is_none() {
+            return Err(ActionError::NotOpen);
+        }
+        if let Some(refused) = ModuleUnavailable::of(module.clone(), partition, state) {
+            return Err(ActionError::Unavailable(refused));
+        }
         let latencies = Arc::clone(&self.latencies);
         let writers = Arc::clone(writers);
         let module = module.clone();

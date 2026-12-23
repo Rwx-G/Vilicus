@@ -17,6 +17,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, oneshot};
 use vilicus_storage::{FileKeying, Handle, ModuleFile, Partition, Read, Write};
 use vilicus_types::{HANDLER_TIME_BUDGET, ModuleName};
@@ -31,7 +32,7 @@ use crate::registry::Registry;
 
 /// Jobs a writer keeps waiting beside the one it runs; a further caller waits for room.
 /// `[ASSUMPTION]`, to be judged with the reference-host run of E32.
-const QUEUED_JOBS: usize = 64;
+pub(super) const QUEUED_JOBS: usize = 64;
 
 type Job = Box<dyn FnOnce(&OpenFile<'_>) + Send>;
 
@@ -116,6 +117,8 @@ pub struct TimedWrite<T> {
 pub enum WriterError {
     /// The writer is closed, or closing: the job did not run.
     Closed,
+    /// The writer's queue stayed full for [`HANDLER_TIME_BUDGET`]: the job did not run.
+    Busy,
     /// The Core's code panicked in the job. The transaction it was in was rolled back; what the job
     /// committed before stays. The Core process aborts before this is returned (D131); a panic of
     /// module code never gives it (D151).
@@ -126,6 +129,7 @@ impl fmt::Display for WriterError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Closed => "the file's writer is closed",
+            Self::Busy => "the file's writer has too many jobs waiting",
             Self::Panicked => "a job of the file's writer panicked",
         })
     }
@@ -179,7 +183,8 @@ impl FileWriter {
     }
 
     /// Runs `job` on the writer thread, after the jobs sent before it. Once it is queued it runs,
-    /// also when the caller stops waiting for it.
+    /// also when the caller stops waiting for it. The wait for room in the queue is bounded by the
+    /// time one call may take ([`WriterError::Busy`]).
     pub async fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce(&OpenFile<'_>) -> T + Send + 'static,
@@ -203,7 +208,13 @@ impl FileWriter {
             // The caller may have stopped waiting.
             let _ = reply.send(TimedWrite { value, timing });
         });
-        queue.send(timed).await.map_err(|_| WriterError::Closed)?;
+        queue
+            .send_timeout(timed, HANDLER_TIME_BUDGET)
+            .await
+            .map_err(|error| match error {
+                SendTimeoutError::Timeout(_) => WriterError::Busy,
+                SendTimeoutError::Closed(_) => WriterError::Closed,
+            })?;
         drop(queue);
         result.await.map_err(|_| WriterError::Panicked)
     }

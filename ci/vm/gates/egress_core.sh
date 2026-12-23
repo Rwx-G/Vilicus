@@ -88,5 +88,19 @@ sleep 50
 is "no alert before the third check" "$(lines $core "$alert")" 0
 sleep 50
 is "one alert after three checks" "$(lines $core "$alert")" 1
+# Root alone can put a socket there beside the proxy: the Core gives its rules to the owner of the directory only.
+sudo systemd-run --quiet --unit=vilicus-gate-other-listener "$opt/python3" -c '
+import os, socket
+path = "/run/vilicus/egress/control.sock"
+os.unlink(path)
+listening = socket.socket(socket.AF_UNIX)
+listening.bind(path)
+os.chmod(path, 0o666)
+listening.listen()
+print("heard", len(listening.accept()[0].recv(4096)), flush=True)
+'
+wait_for "the Core's connection" said vilicus-gate-other-listener '^heard '
+said vilicus-gate-other-listener '^heard 0$' || failed "the Core spoke to a listener of another user"
+echo "ok: a listener of another user hears nothing"
 sudo systemctl start $egress
 wait_for "the proxy is back" said $core '^vilicus core: egress: the proxy is back, and has its rules$'

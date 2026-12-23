@@ -38,6 +38,16 @@ fn right(request: &EgressRequest) -> Option<Result<EgressReply, ClientError>> {
 
 /// Serves one client of `listener`, and tells `asked` each request. It leaves when `answer` gives none.
 fn serve(listener: &UnixListener, asked: &Sender<EgressRequest>, answer: Answer) -> Option<()> {
+    serve_as(listener, asked, answer, |id| id)
+}
+
+/// The same, for the request `answered` makes of the one asked.
+fn serve_as(
+    listener: &UnixListener,
+    asked: &Sender<EgressRequest>,
+    answer: Answer,
+    answered: fn(Id) -> Id,
+) -> Option<()> {
     let (mut client, _) = listener.accept().ok()?;
     let hello: Hello = frame::read_message(&mut client, KIND).ok()?;
     assert_eq!(
@@ -54,7 +64,7 @@ fn serve(listener: &UnixListener, asked: &Sender<EgressRequest>, answer: Answer)
         asked.send(request.body.clone()).ok()?;
         let result = answer(&request.body);
         let reply = EgressMessage::Response(Response {
-            request_id: request.request_id,
+            request_id: answered(request.request_id),
             result: result?,
         });
         frame::write_message(&mut client, KIND, &reply).ok()?;
@@ -212,6 +222,42 @@ fn a_proxy_that_does_not_answer_well_is_told() {
         core.told_after();
         assert!(core.is_told(), "{name}");
     }
+}
+
+/// The right words, for another request.
+#[test]
+fn an_answer_to_another_request_is_none() {
+    let core = Core::new();
+    let listener = UnixListener::bind(&core.socket).expect("bound");
+    let (asked, requests) = channel();
+    std::thread::spawn(move || {
+        loop {
+            serve_as(&listener, &asked, right, |_| {
+                Id::new_v7(UtcMillis::UNIX_EPOCH, [0xff; 10]).expect("an id")
+            });
+        }
+    });
+    let _egress = core.watch(BOUNDS);
+    core.told_after();
+    let asked: Vec<_> = requests.try_iter().collect();
+    assert!(!asked.is_empty() && !asked.contains(&EgressRequest::Health));
+}
+
+/// Failures with a check that passed between them are not in a row.
+#[test]
+fn a_check_that_passes_begins_the_count_again() {
+    let mut checks = Checks::new(Duration::ZERO);
+    let error = io::Error::other("away");
+    for _ in 0..2 {
+        for _ in 1..FAILURES {
+            assert!(!checks.failed(&error));
+        }
+        checks.passed();
+    }
+    for _ in 1..FAILURES {
+        assert!(!checks.failed(&error));
+    }
+    assert!(checks.failed(&error));
 }
 
 /// A proxy that was started again has no rules: it gets them without waiting for the next check, and that

@@ -4,9 +4,12 @@
 //! # Two bounds, one order
 //!
 //! An Argon2id derivation needs an admission of the limiter (D128) and a permit of the pool, always
-//! asked for in that order by [`BlockingPool::derive`]. This cannot deadlock: a job of the pool
-//! is a synchronous function, which can only end, never wait for the limiter, so whoever holds a
-//! pool permit gives it back, and whoever holds an admission and waits for a permit gets one.
+//! asked for in that order by [`BlockingPool::derive`]. This cannot deadlock: a job of the pool is
+//! synchronous code that never waits for the limiter, so it ends. Whoever holds a pool permit gives it back.
+//!
+//! One bound of time covers both waits: a derivation that has no permit
+//! [`ARGON2ID_QUEUE_WAIT`] after it was asked for is refused as retryable (D128), and gives its
+//! admission up.
 //!
 //! While an admitted derivation waits for a pool permit it holds its admission, which counts one of
 //! the limiter's places and its share of the memory budget, and what its caller put in the job,
@@ -15,13 +18,14 @@
 //! permit, two derivations are admitted, one runs, and the second starts when the first ends.
 
 use std::fmt;
-use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use tokio::runtime::Handle;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::{Instant, timeout_at};
 use vilicus_crypto::{Admission, CryptoError, DerivationPermit};
+use vilicus_types::ARGON2ID_QUEUE_WAIT;
 
 /// Why a job of the pool gave no result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +52,8 @@ impl std::error::Error for PoolError {}
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum DeriveError {
-    /// The limiter refused it: retryable when it is [`CryptoError::Argon2idBusy`].
+    /// It could not start in time, retryable as [`CryptoError::Argon2idBusy`] says, or the limiter
+    /// refused it.
     NotAdmitted(CryptoError),
     /// The pool did not run it.
     Pool(PoolError),
@@ -94,10 +99,22 @@ impl BlockingPool {
         &self,
         job: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, PoolError> {
-        let permit = Arc::clone(&self.permits)
+        let permit = self.permit().await?;
+        self.run_with(permit, job).await
+    }
+
+    async fn permit(&self) -> Result<OwnedSemaphorePermit, PoolError> {
+        Arc::clone(&self.permits)
             .acquire_owned()
             .await
-            .map_err(|_| PoolError::Stopping)?;
+            .map_err(|_| PoolError::Stopping)
+    }
+
+    async fn run_with<T: Send + 'static>(
+        &self,
+        permit: OwnedSemaphorePermit,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, PoolError> {
         self.runtime
             .spawn_blocking(move || {
                 let _permit = permit;
@@ -114,14 +131,21 @@ impl BlockingPool {
     }
 
     /// Runs `job`, which makes one Argon2id derivation, once `admission` admits it and then a permit
-    /// of the pool is free (the module documentation). `job` spends the admission's permit.
+    /// of the pool is free (the module documentation), or refuses it when either is still missing
+    /// [`ARGON2ID_QUEUE_WAIT`] after this call. `job` spends the admission's permit. An admission is
+    /// awaited as soon as it is asked for, so its own bound runs from the same moment.
     pub async fn derive<T: Send + 'static, S: Future<Output = ()>>(
         &self,
         admission: Admission<'static, S>,
         job: impl FnOnce(DerivationPermit<'static>) -> T + Send + 'static,
     ) -> Result<T, DeriveError> {
+        let deadline = Instant::now() + ARGON2ID_QUEUE_WAIT;
         let admitted = admission.await.map_err(DeriveError::NotAdmitted)?;
-        self.run(move || job(admitted))
+        let permit = timeout_at(deadline, self.permit())
+            .await
+            .map_err(|_| DeriveError::NotAdmitted(CryptoError::Argon2idBusy))?
+            .map_err(DeriveError::Pool)?;
+        self.run_with(permit, move || job(admitted))
             .await
             .map_err(DeriveError::Pool)
     }

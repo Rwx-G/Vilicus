@@ -4,8 +4,10 @@
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use tokio::runtime::Runtime;
@@ -21,7 +23,8 @@ use vilicus_module_api::{
 };
 use vilicus_storage::{KeyEpoch, ModuleFile, Partition};
 use vilicus_types::{
-    AvailabilityState, CallId, Id, ModuleName, Principal, Source, Taint, UtcMillis,
+    ARGON2ID_QUEUE_WAIT, AvailabilityState, CallId, Id, ModuleName, Principal, Source, Taint,
+    UtcMillis,
 };
 
 use super::*;
@@ -425,6 +428,16 @@ async fn titles(writers: &PartitionWriters, module: &'static str) -> Vec<String>
         .value
 }
 
+/// Polls `future` once, on `runtime`: what its first steps do is done when this returns.
+fn begun<F: Future>(runtime: &Runtime, future: F) -> Pin<Box<F>> {
+    let mut future = Box::pin(future);
+    runtime.block_on(std::future::poll_fn(|context| {
+        assert!(future.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    }));
+    future
+}
+
 // The pool (AC5)
 
 #[test]
@@ -535,12 +548,17 @@ fn two_admitted_derivations_run_one_after_the_other_on_a_single_permit() {
     let (started, has_started) = mpsc::channel();
     let (open, opened) = mpsc::channel::<()>();
     let opened = Arc::new(Mutex::new(opened));
-    let derivations: Vec<_> = (0..2)
-        .map(|_| {
+    // The limiter admits in the order of the requests: these two come before the third.
+    let context = runtime.enter();
+    let admissions = [(); 2].map(|()| admit_derivation(&floor(), sleep));
+    drop(context);
+    let derivations: Vec<_> = admissions
+        .into_iter()
+        .map(|admission| {
             let (pool, running) = (pool.clone(), Arc::clone(&running));
             let (started, opened) = (started.clone(), Arc::clone(&opened));
             runtime.spawn(async move {
-                pool.derive(admit_derivation(&floor(), sleep), move |permit| {
+                pool.derive(admission, move |permit| {
                     assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0, "one at a time");
                     started.send(()).expect("the test waits");
                     let _ = opened.lock().expect("gate").recv();
@@ -571,6 +589,40 @@ fn two_admitted_derivations_run_one_after_the_other_on_a_single_permit() {
     for derivation in derivations {
         runtime.block_on(derivation).expect("joined").expect("ran");
     }
+}
+
+/// D128: the four seconds cover both waits. Here the limiter's turn comes after half of them, and the
+/// pool's permit never: the refusal, retryable, comes at their end, and the admission is given up.
+#[test]
+fn a_derivation_without_a_permit_in_time_is_refused_and_gives_its_admission_up() {
+    let _limiter = LIMITER.lock().unwrap_or_else(PoisonError::into_inner);
+    let (runtime, pool) = pool(1);
+    let (open, opened) = mpsc::channel::<()>();
+    let held = begun(&runtime, pool.run(move || opened.recv()));
+    let admit = || runtime.block_on(async { admit_derivation(&floor(), sleep).await });
+    let admitted = [admit().expect("admitted"), admit().expect("admitted")];
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(ARGON2ID_QUEUE_WAIT / 2);
+        drop(admitted);
+    });
+    let asked = Instant::now();
+    let refused = runtime.block_on(async {
+        let derivation = pool.derive(admit_derivation(&floor(), sleep), |_| ());
+        timeout_in(LONG, derivation).await.expect("bounded")
+    });
+    let waited = asked.elapsed();
+    assert!(matches!(
+        refused,
+        Err(DeriveError::NotAdmitted(CryptoError::Argon2idBusy))
+    ));
+    assert!(waited >= ARGON2ID_QUEUE_WAIT, "{waited:?}");
+    assert!(waited < ARGON2ID_QUEUE_WAIT * 3 / 2, "{waited:?}");
+    releaser.join().expect("released");
+    let both = [admit(), admit()];
+    assert!(both.iter().all(Result::is_ok), "the admission was kept");
+    drop(both);
+    open.send(()).expect("the job waits");
+    runtime.block_on(held).expect("ran").expect("opened");
 }
 
 /// The process's locked memory, in KiB.

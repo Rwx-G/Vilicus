@@ -203,6 +203,13 @@ checks = "the units helper tells the Core's user the cgroup of a unit of its lis
 timeout = 300
 command = 'bash ../files/ci/gates/units_helper.sh'
 
+# Story 5.4, AC3.
+[gate.testbed-start-never-brings-the-core-back]
+target = "testbed"
+checks = "a start or a stop the units helper takes while the Core stops, or once it ended, neither cancels that stop nor starts the Core"
+timeout = 120
+command = 'bash ../files/ci/gates/start_while_stopping.sh'
+
 # Story 5.4, AC8.
 [gate.testbed-audit-writer-stops-last]
 target = "testbed"

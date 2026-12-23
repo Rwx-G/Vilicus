@@ -200,7 +200,7 @@ RestrictAddressFamilies = "the same; IPAddressDeny=any stays until Story 5.5 bui
 profile = "template"
 lines = '''
 [Unit]
-Requires=vilicus-core.service
+Requisite=vilicus-core.service
 After=vilicus-core.service
 CollectMode=inactive-or-failed
 [Service]
@@ -213,7 +213,7 @@ LoadCredential=secret:vilicus-ai.%i
 profile = "template"
 lines = '''
 [Unit]
-Requires=vilicus-core.service
+Requisite=vilicus-core.service
 After=vilicus-core.service
 CollectMode=inactive-or-failed
 [Service]

@@ -22,10 +22,26 @@ pub(crate) fn control_group(program: &Path, unit: &Unit, bound: Duration) -> Opt
     path(&run(program, &arguments, unit.name(), bound)?)
 }
 
-/// Has systemd queue `change` for `instance`; whether it did, as `program` said within `bound`. Nobody
-/// waits for the unit: a stop lasts as long as the unit's own time limit, which is above any bound here.
+/// Has systemd queue `change` for `instance`; whether `program` said so within `bound`. If it did not,
+/// systemd may have queued it all the same. Nobody waits for the unit: a stop lasts as long as the unit's own
+/// time limit, which is above any bound here.
+///
+/// A start must not undo what the operator asked for. By default systemd cancels every job in the way of a new
+/// one, so a start would cancel the stop of the Core that the templates depend on: `--job-mode=fail` has it
+/// refuse instead, a stop of the instance itself in progress included. A stop keeps the default: it brings in
+/// no unit but the instance, and cancels nothing but its start.
 pub(crate) fn queue(program: &Path, change: Change, instance: &Instance, bound: Duration) -> bool {
-    let arguments = [change.verb(), "--no-block", "--no-ask-password", "--quiet"];
+    let mode = match change {
+        Change::Start => "--job-mode=fail",
+        Change::Stop => "--job-mode=replace",
+    };
+    let arguments = [
+        change.verb(),
+        mode,
+        "--no-block",
+        "--no-ask-password",
+        "--quiet",
+    ];
     run(program, &arguments, instance.name(), bound).is_some()
 }
 

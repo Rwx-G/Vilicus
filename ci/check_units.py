@@ -299,7 +299,7 @@ def check_security(directory: Path, names: list[str], run: Callable = run) -> li
 
 SECONDS = {"us": 1e-6, "ms": 1e-3, "s": 1, "min": 60, "h": 3600}
 # systemd adds dependencies of its own to these.
-GROWING = frozenset({"After", "Before", "Wants", "Requires"})
+GROWING = frozenset({"After", "Before", "Wants", "Requisite"})
 # Sets, which systemd prints in an order of its own.
 UNORDERED = frozenset({"IPAddressDeny", "RestrictAddressFamilies"})
 

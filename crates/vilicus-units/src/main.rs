@@ -10,7 +10,8 @@
 //! arguments and an empty environment ([`systemctl`]); every wait has an end; no file is written; and
 //! the log says what was asked by its kind, never in the caller's words. A compromised Core gains nothing from
 //! an answer: the cgroup of a unit is in `/sys/fs/cgroup`, which every process of the host can read. It can
-//! start and stop those instances, and no other unit.
+//! start and stop those instances. A start has systemd act on no other unit; a compromised Core still chooses
+//! what the instance finds in its directory of the Core (R57).
 //!
 //! The executable takes one command line, `answer <instance>`, which the unit file gives. It is no role
 //! of `vilicus`: that one links SQLCipher, the cryptographic library and an async runtime, none of which
@@ -57,7 +58,8 @@ enum Answer {
     Queued,
     /// The question is none this process answers, or the caller is not the Core.
     Refused,
-    /// systemd did not answer as it should.
+    /// `systemctl` did not answer as it should in time. Of a start or a stop this says that the outcome is not
+    /// known, not that systemd did nothing: the cgroup of the unit tells.
     Failed,
 }
 

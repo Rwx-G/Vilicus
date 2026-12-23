@@ -76,9 +76,10 @@ fn the_program_is_run_with_fixed_arguments_and_an_empty_environment() {
         seen(r#"echo "/$#$(printf ' %s' "$@")""#),
         format!("/5 show --property=ControlGroup --value -- {UNIT}")
     );
-    for verb in ["start", "stop"] {
+    for (verb, mode) in [("start", "fail"), ("stop", "replace")] {
         let request = format!("{verb} {UNIT}\n");
-        let expected = format!("{verb} --no-block --no-ask-password --quiet -- {UNIT}");
+        let expected =
+            format!("{verb} --job-mode={mode} --no-block --no-ask-password --quiet -- {UNIT}");
         let script = format!("test \"$*\" = '{expected}'");
         let answer = answered(request.as_bytes(), &script, &PATIENT);
         assert_eq!(answer, Answer::Queued, "{verb}");
@@ -91,9 +92,10 @@ fn the_program_is_run_with_fixed_arguments_and_an_empty_environment() {
     assert_eq!(seen("read -r line; echo \"/$?\""), "/1");
 }
 
-/// Queued is what systemd said, never what the helper hoped.
+/// Queued is what `systemctl` said, never what the helper hoped. A failure leaves the outcome unknown: one
+/// killed at the bound may have had systemd take the job.
 #[test]
-fn a_change_systemd_does_not_take_is_a_failure() {
+fn a_change_not_known_to_be_taken_is_a_failure() {
     let bounds = Bounds {
         systemd: Duration::from_millis(300),
         ..PATIENT

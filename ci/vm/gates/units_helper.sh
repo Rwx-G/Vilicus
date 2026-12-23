@@ -2,7 +2,7 @@
 # here only sleep.
 . "$(dirname "$0")/common.sh"
 
-socket=/run/vilicus/units/units.sock
+socket=$helper_socket
 unit=vilicus-plugin@told.service
 inactive_now() { ! systemctl is-active --quiet "$1"; }
 id vilicus-gate-user >/dev/null 2>&1 || sudo useradd --system vilicus-gate-user
@@ -11,12 +11,6 @@ sudo mkdir -p "$run/peer/$unit" "$run/peer/vilicus-ai@absent.service"
 override $unit ExecStart= 'ExecStart=/usr/bin/sleep 600'
 unit_holds vilicus-units@check.service
 unit_holds vilicus-units.socket
-client='use Socket; alarm 20; socket(my $s, AF_UNIX, SOCK_STREAM, 0);
-  connect($s, pack_sockaddr_un($ARGV[0])) or do { print "$!\n"; exit };
-  $SIG{PIPE} = "IGNORE"; syswrite($s, $ARGV[1]); print while <$s>'
-ask_as() { sudo -u "$1" perl -e "$client" $socket "$2"; }
-ask() { ask_as vilicus-core "$1
-"; }
 is "a unit that does not run" "$(ask "cgroup $unit")" inactive
 sudo systemctl start $unit
 path=$(systemctl show --property=ControlGroup --value $unit)
@@ -46,6 +40,7 @@ for one in $running; do is "$one still runs" "$(systemctl is-active $one)" activ
 for one in $stopped; do is "$one was not started" "$(systemctl is-active $one || true)" inactive; done
 is "stop of an instance" "$(ask "stop $unit")" queued
 wait_for "the instance stopped" inactive_now $unit
+for one in $running; do is "$one runs after the stop of an instance" "$(systemctl is-active $one)" active; done
 is "its cgroup" "$(ask "cgroup $unit")" inactive
 is "start of an instance" "$(ask "start $unit")" queued
 wait_for "the instance runs" systemctl is-active --quiet $unit
@@ -61,6 +56,9 @@ sudo chmod 0666 $socket
 is "another user on an open socket" "$(ask_as vilicus-gate-user "stop $unit
 ")" refused
 sudo chmod 0600 $socket
+# systemd counts for as long as it has the unit loaded, an earlier gate included.
+refused_by_systemd() { systemctl show --property=NRefused --value vilicus-units.socket; }
+before=$(refused_by_systemd)
 sudo -u vilicus-core perl -e 'use Socket; for (1..200) { socket(my $s, AF_UNIX, SOCK_STREAM, 0);
   connect($s, pack_sockaddr_un($ARGV[0])); push @all, $s; shift @all if @all > 40 } sleep 1' $socket
 answer=
@@ -87,7 +85,7 @@ while kill -0 $passing 2>/dev/null; do
   sleep 0.2
 done
 wait $passing && grep -qx passed /tmp/vilicus-passed || failed "nothing was passed"
-is "systemd closed no connection itself" "$(systemctl show --property=NRefused --value vilicus-units.socket)" 0
+is "systemd closed no connection itself" "$(refused_by_systemd)" "$before"
 for _ in $(seq 100); do
   left=$(systemctl list-units --all --no-legend --plain 'vilicus-units@*'); test -z "$left" && break; sleep 0.1
 done

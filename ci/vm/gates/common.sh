@@ -76,6 +76,15 @@ install_shipped() {
   sudo systemctl enable --quiet vilicus.target vilicus-core vilicus-audit vilicus-gateway vilicus-egress vilicus-units.socket
 }
 
+# What the units helper answers a user of the host who sends it one line.
+helper_socket=/run/vilicus/units/units.sock
+client='use Socket; alarm 20; socket(my $s, AF_UNIX, SOCK_STREAM, 0);
+  connect($s, pack_sockaddr_un($ARGV[0])) or do { print "$!\n"; exit };
+  $SIG{PIPE} = "IGNORE"; syswrite($s, $ARGV[1]); print while <$s>'
+ask_as() { sudo -u "$1" perl -e "$client" $helper_socket "$2"; }
+ask() { ask_as vilicus-core "$1
+"; }
+
 begun=$(date '+%Y-%m-%d %H:%M:%S')
 trap reset_units EXIT
 install_shipped

@@ -2,7 +2,9 @@
 # executable. Story 10.1 settles where a plugin is installed.
 [Unit]
 Description=Vilicus plugin %i (no plugin exists in this version)
-Requires=vilicus-core.service
+# A Core that runs is checked for and never started: the Core has root start instances, and must not come
+# back that way once it was stopped. An instance stops and restarts with it.
+Requisite=vilicus-core.service
 After=vilicus-core.service
 # The Core has the units helper start instances by name: systemd must not keep one that failed for each.
 CollectMode=inactive-or-failed

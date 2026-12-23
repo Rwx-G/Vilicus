@@ -93,7 +93,29 @@ So that no process can talk to the Core as another one, and only root reaches th
 - `vilicus_proto::frame::IncomingFrame`: a frame as it arrives, for an async socket. `read_frame` is built on it, so both apply the same bounds. The protocols are named `vilicus.peer` and `vilicus.admin`, version 1.
 - `vilicus_core::process`: checks the kernel, opens the sockets before readiness, stops them from the SIGTERM thread.
 
-**What the product opens.** The administration socket, which answers `Hello` and `Ping` and has no command until Story 5.6. **No peer socket**: the Core has no way yet to ask systemd for a unit's `ControlGroup` (first question below), and no peer unit exists. `UnitCgroups` is the interface that waits for it. The release gate runs the same code with `systemctl` behind that interface, in the testbed only.
+**What the product opens.** The administration socket, which answers `Hello` and `Ping` and has no command until Story 5.6. **No peer socket**: the Core can check a peer now, but no peer exists. The story that builds one opens its socket with `Sockets::listen_peer(unit, Arc::new(UnitsHelper::installed()), service)` in `process::open_sockets`: Story 7.1 for the Gateway, Story 10.1 for plugins and AI processes. `vilicus wg`, the trusted fetcher and the connectors of AD-53 come with their stories, which also add their unit to the helper's list (`crates/vilicus-units/src/request.rs`). The release gate opens peer sockets in the testbed, with the shipped helper behind them.
+
+**The units helper (D166).** `vilicus-units`, an executable of its own, of root, that systemd starts for one question of the Core and that ends with the answer.
+
+- *Its own crate and not a subcommand of `vilicus`.* That executable links SQLCipher, the cryptographic library and tokio, which would then run as root. The crate has no dependency at all and no `unsafe`, and `[isolated.units]` of `ci/crate_graph.toml` keeps it so: it depends on no crate, and no crate depends on it. It is a second shipped artefact (`ci/release_artefacts.toml`).
+- *The question.* One line, `cgroup <unit>`, at most 200 bytes, whole within a second. The units are a closed list compiled in: `vilicus-gateway.service`, and `vilicus-ai@` and `vilicus-plugin@` with an instance of lower-case letters, digits and hyphens. Nothing else passes, `start` and `stop` included. Story 5.4 adds those as verbs.
+- *The answer.* One line: `active <path>`, `inactive`, `refused` or `failed`.
+- *What it runs.* `/usr/bin/systemctl show --property=ControlGroup --value -- <unit>`, with an empty environment, in `/`, for at most 2 seconds, then it is killed. No shell, no file written.
+- *Its caller.* The socket has mode 0600 and belongs to the Core's user, so the kernel stops everybody else. The helper checks the caller's uid too, which systemd puts in the instance name, against the owner of the socket: a unit file that opened the socket would still serve the Core alone.
+- *The log.* The kind of unit and the outcome, for example `vilicus-plugin@: active`. Never the caller's text.
+- *Its unit.* No capability, no network, no file system it can write, of `/run` only systemd's private socket and its own, and only itself, `systemctl` and the system's libraries can be executed. `systemd-analyze security` gives 0.7. The files are fixtures in `testing/vilicus-testbed/units/`; Story 5.4 ships the final ones.
+- *What a compromised Core gains.* Nothing it could not read: cgroup paths are in `/sys/fs/cgroup`, and `systemctl show` tells any user. It can keep the helper busy, which denies service to itself: at most 8 processes at once, about 10 new ones a second, a queue of 16.
+
+**How the Core asks.** When a first client of a unit comes, never at the start, on an async socket, so no worker waits. The Core first checks that the socket's directory is root's and that nobody else may write in it, that neither it nor the socket is a link, and that the process listening is of root. Then:
+
+| Case | What the Core does |
+| --- | --- |
+| The unit is active | Keeps the path for the life of the Core |
+| The unit is not active yet | Refuses the client, `unit-not-active` |
+| No helper, one that fails, is silent for 5 s or answers anything else | Refuses the client, `cgroup-unknown` |
+| After a refusal of these two kinds | Refuses the next clients of that unit for a second without a question, then asks again |
+| The unit restarts | Nothing: its path is the same |
+| The unit moves to another slice while the Core runs | Refuses its processes, `other-unit`, until the Core restarts |
 
 **The check (AC2, AC4).** At accept, the pidfd and the pid. Then the unit's cgroup path, asked on the first connection and pinned once systemd gives one; an empty answer means the unit is not active, refuses, and is asked again next time. Then the pid in `cgroup.procs`, read at each connection. Last, whether the pidfd's process still runs. Nothing is read from the client before, and nothing is sent to a client refused here. A pid of 0 is refused: the kernel writes 0 for every process of another pid namespace.
 
@@ -113,20 +135,22 @@ So that no process can talk to the Core as another one, and only root reaches th
 
 **The stop (AC9).** The thread that takes SIGTERM stops the sockets right after it wiped the keys. Listening sockets close, clients not greeted yet are closed, and a request read later is answered `core.stopping`, retryable. Connections add nothing to the 16 seconds of Story 5.1. The wipe comes first (D154), so for up to a second after SIGTERM a client may still be accepted and served.
 
-**Dependencies.** `net` of tokio 1.53.3 cannot be built without `mio` 1.2.6 and `socket2` 0.6.7, which were not in the tree. The lockfile and `vendor/` also gain `wasi`, `windows-sys` and `windows-link`, which no Linux build compiles. Licences: MIT or Apache-2.0. All five are exempted in `cargo vet`, not reviewed. **The two crates await the owner's approval** (question 2): enabling `net` was allowed without knowing that it adds them.
+**Dependencies.** `net` of tokio 1.53.3 cannot be built without `mio` 1.2.6 and `socket2` 0.6.7, which were not in the tree. The lockfile and `vendor/` also gain `wasi`, `windows-sys` and `windows-link`, which no Linux build compiles. Licences: MIT or Apache-2.0. All five are exempted in `cargo vet`, not reviewed. The owner approved both crates on 2026-12-23.
 
 ## Deviations
 
-1. **AC1 and AC2, peer sockets in the product.** Built and tested, not opened, as said above. The sockets of the other components (audit writer, egress proxy, model runtime) and `core/session/` come with their stories.
-2. **AC3, "a directory readable by root only".** `core/admin/` has mode 0700 and belongs to the Core's user, which creates the socket and has no right to give it to root. The Core's user can therefore reach the socket too, and is refused by its uid.
-3. **No runtime directory.** Where `/run/vilicus/core` does not exist, the Core says so and starts without a socket. The tests of Story 5.1 and its release gates run it that way. Any other fault of the directory stops the start.
-4. **AC6, `SCM_RIGHTS`.** That a connection ends with the process verified is tested with a forked child that inherits it. A connection passed by message is the same case for the Core, which watches the process and not who holds the socket.
-5. **AC9, the audit entry** is the append future `Execution::act` takes, played by the test. The audit writer does not exist yet.
-6. **AC9, "refused as retryable".** When nothing else runs, the Core may end before the answer is sent, and the client sees a closed connection instead.
+1. **AC1, peer sockets in the product.** Built and tested, not opened, since no peer exists. The sockets of the other components (audit writer, egress proxy, model runtime) and `core/session/` come with their stories.
+2. **AC2, "over D-Bus".** The Core asks the units helper, which runs `systemctl`; the owner chose it on 2026-12-23 (D166).
+3. **AC3, "a directory readable by root only".** `core/admin/` has mode 0700 and belongs to the Core's user, which creates the socket and has no right to give it to root. The Core's user can therefore reach the socket too, and is refused by its uid. Approved with D166.
+4. **No runtime directory.** Where `/run/vilicus/core` does not exist, the Core says so and starts without a socket. The tests of Story 5.1 and its release gates run it that way. Any other fault of the directory stops the start.
+5. **AC6, `SCM_RIGHTS`.** That a connection ends with the process verified is tested with a forked child that inherits it. A connection passed by message is the same case for the Core, which watches the process and not who holds the socket.
+6. **AC9, the audit entry** is the append future `Execution::act` takes, played by the test. The audit writer does not exist yet.
+7. **AC9, "refused as retryable".** When nothing else runs, the Core may end before the answer is sent, and the client sees a closed connection instead.
 
 ## Open points
 
-- **Story 5.4**: `RuntimeDirectory=vilicus/core`, `RuntimeDirectoryMode=0700`, `RuntimeDirectoryPreserve=yes` and a static user, since `DynamicUser=` with a preserved directory moves it under `/run/private`. A missing directory should then be fatal under systemd. How the Core reaches systemd: question 1.
+- **Story 5.4**: `RuntimeDirectory=vilicus/core`, `RuntimeDirectoryMode=0700`, `RuntimeDirectoryPreserve=yes` and a static user, since `DynamicUser=` with a preserved directory moves it under `/run/private`. A missing directory should then be fatal under systemd. The final units of the helper, and `start` and `stop` (its AC3 and AC9).
+- **The audit writer (Story 6.1) and the egress proxy (Story 5.5)** identify the Core by its unit, so they need its `ControlGroup` too, and the helper serves the Core's user alone and does not list `vilicus-core.service`. Question 1.
 - **Story 5.6**: the commands of the administration socket replace `NoCommand` in `sockets/admin.rs`. Its CLI verifies who listens before it sends anything (AC7 of that story), and sends `Ping` while it waits for its operator.
 - **Stories that add a peer**: a `Service`; a writing request goes through `Execution::act`, whose refusals the service turns into client errors. A peer added while the Core runs needs a way to close one socket.
 - **A socket for data**, with frames larger than the control ones, needs its own `Limits`: the memory of `Limits::CORE` grows with the frame.
@@ -137,34 +161,43 @@ So that no process can talk to the Core as another one, and only root reaches th
 
 ## Drafted decision text
 
-For `doc/decisions.md`, number to be given at merge:
+For `doc/decisions.md`, as **D166**. The owner approved this first part on 2026-12-23, with the choice of the helper:
 
-> **The Core's sockets: identity, bounds and directory.** Amends D125 and D140. Context: story 5.3 builds the sockets of AD-55; D125 fixes the check and leaves the bounds, the log and the creation of a socket open. Decision: the kernel is tested as the Core starts by asking for the pidfd of a socket pair of its own, not by its version. Nothing is read from or sent to a client before it is verified, and the `Hello` must then name the verified unit. Each socket has its own places, 4 connections of 8 requests, and every wait on a peer has an end (`Limits::CORE`, `[ASSUMPTION]`); a client of the administration socket is closed after 60 s without a frame. Each socket has one thread, the only one that reads and closes its clients, because a descriptor a client passes can make that wait as long as the client chose. A refusal is logged by a closed name with the kernel's pid, uid and error number, one line in 10 seconds for one refusal on one socket, and the others in one line after that. One Core at a time holds the runtime directory, by a lock the kernel releases. A socket is made in a private directory of the Core, given its mode, then renamed into place. `core/admin/` is of mode 0700 and belongs to the Core's user, and the socket accepts uid 0 alone. The sockets stop from the thread that takes SIGTERM. The unsafe code of the Core is the module `pidfd`: `getsockopt(SO_PEERPIDFD)` and `poll`. tokio's `net` feature is enabled, with `mio` and `socket2` (once the owner approves them). Consequences: no peer socket opens until the Core can ask systemd for a unit's `ControlGroup`; of several intruders within 10 seconds, the first and the last are named and the others counted; a peer that passes such a descriptor stops its own socket for as long as it chose, and no other.
+> **The Core's sockets: identity, bounds and directory.** Amends D125 and D140. Context: story 5.3 builds the sockets of AD-55; D125 fixes the check and leaves the bounds, the log and the creation of a socket open. Decision: the kernel is tested as the Core starts by asking for the pidfd of a socket pair of its own, not by its version. Nothing is read from or sent to a client before it is verified, and the `Hello` must then name the verified unit. Each socket has its own places, 4 connections of 8 requests, and every wait on a peer has an end (`Limits::CORE`, `[ASSUMPTION]`); a client of the administration socket is closed after 60 s without a frame. Each socket has one thread, the only one that reads and closes its clients, because a descriptor a client passes can make that wait as long as the client chose. A refusal is logged by a closed name with the kernel's pid, uid and error number, one line in 10 seconds for one refusal on one socket, and the others in one line after that. One Core at a time holds the runtime directory, by a lock the kernel releases. A socket is made in a private directory of the Core, given its mode, then renamed into place. `core/admin/` is of mode 0700 and belongs to the Core's user, and the socket accepts uid 0 alone. The sockets stop from the thread that takes SIGTERM. The unsafe code of the Core is the module `pidfd`: `getsockopt(SO_PEERPIDFD)` and `poll`. tokio's `net` feature is enabled, with `mio` and `socket2`. Consequences: of several intruders within 10 seconds, the first and the last are named and the others counted; a peer that passes such a descriptor stops its own socket for as long as it chose, and no other.
+
+**Added after that approval**, the details of the helper, for the owner to read:
+
+> **The units helper.** Amends AD-24 and AD-55. Context: the Core must learn the `ControlGroup` of a peer's unit and later start and stop template instances; a D-Bus client in the process that holds the keys reads what any local user sends it. Decision: the Core speaks no D-Bus. It asks `vilicus-units`, an executable of root that systemd starts for each question (`units/units.sock`, `Accept=yes`), which reads one line, runs `systemctl` with fixed arguments and an empty environment, answers one line and ends. It is a crate without a dependency, isolated in the crate graph, and not a role of `vilicus`. It accepts a closed list of units compiled in; a peer of a new kind is added there by its story. Its caller is the owner of the socket, the Core's user, checked by the socket's mode and by the helper. The Core asks only a listener of root behind a directory only root can write, when a first client comes, and keeps the path for its life; without an answer it refuses, and asks again after a second (`[ASSUMPTION]`, as the 5 seconds it waits). The verbs that start and stop `vilicus-ai@` and `vilicus-plugin@` instances come with story 5.4 and replace the polkit rule. Consequences: a compromised Core learns nothing it could not read, and with story 5.4 can start and stop those instances, as it could through polkit; one more executable and two more units are shipped; a unit moved to another slice is refused until the Core restarts.
 
 ## Exact edits for documents this story does not touch
 
 - `doc/architecture-spine.md`, AD-55, row `core/admin/admin.sock`: "Directory readable by root only" becomes "Directory of the Core's user, mode 0700".
+- `doc/architecture-spine.md`, AD-55, a new row: | `units/units.sock` | systemd, for the units helper | Core only | One line of text each way (D166) | uid of the Core's user by `SO_PEERCRED`, read by systemd | Socket of the Core's user, mode 0600, in a directory of root |
+- `doc/architecture-spine.md`, AD-55, identity checks: `SO_PEERCRED` alone also serves this socket, where the kernel lets nobody else in. AD-24 says "except on the admin socket": it becomes "except on the admin socket and the units helper's".
+- `doc/architecture-spine.md`, AD-24: "The Core starts and stops template instances through systemd's D-Bus API, limited by a polkit rule to those templates" becomes "The Core asks the units helper (D166) for a unit's `ControlGroup` and to start and stop template instances; the helper accepts a closed list of units, and those templates only to start and stop".
+- `doc/architecture-spine.md`, the process diagram: `core -->|"D-Bus, polkit-limited"| systemd["systemd"]` becomes `core -->|"one line"| units["units helper"] -->|"systemctl"| systemd["systemd"]`.
+- `doc/architecture-spine.md`, source tree: `vilicus-units/ # units helper of root, no dependency, isolated (D166)` under `crates/`, and "polkit rule" goes from the line of `packaging/`.
 - `doc/architecture-spine.md`, Stack table, row tokio: `1.53.3`, as Story 5.1 already asks, with "features rt-multi-thread, net, sync, time".
 - `doc/stories/sprint-status.yaml`: story 5.3 to `review`.
 
 ## Questions for the owner
 
-1. **How does the Core ask systemd for a unit's `ControlGroup`, and later to start and stop units (Story 5.4)?** Both ways were built outside the repository and run under systemd 257.
+1. **How do the audit writer and the egress proxy learn the Core's `ControlGroup`?** AD-55 makes both identify the Core by its unit. Recommendation: the same executable behind a socket unit of their own, each with its user and a list that holds `vilicus-core.service` only, built by Stories 5.5 and 6.1. The alternative is one socket for three users, which is a shared queue and a wider caller check.
+2. **Do the helper's details in the second part of D166 stand?** Recommendation: yes.
 
-   | | `zbus` 6.8.0, `tokio` feature only, in the Core | A helper process outside the Core |
-   | --- | --- | --- |
-   | What it is | A D-Bus client in the process that holds the keys | A socket unit with `Accept=yes`: systemd starts one short process of root for each question. One line in, one line out: `cgroup`, `start` or `stop`, and a unit name from a closed list. It runs `systemctl` |
-   | Code | 15 more packages in a Linux build, about 180,000 lines, 344 places with `unsafe`. An executable grows by about 0.9 MB | About 60 lines of Rust, no `unsafe`, no package. An executable of 0.35 MB |
-   | Checks | `cargo deny`: licences (MIT, or MIT or Apache-2.0), advisories and sources pass; `bans` fails, on second versions of `windows-sys` and `windows-link`, which need an exception. `cargo audit`: nothing found. `cargo vet`: every new package needs an exemption | Nothing to check |
-   | For Story 5.4 | `StartUnit` and `StopUnit`, and the polkit rule of its AC3; without the rule a start was refused, with it nothing was tried | `start` and `stop` for `vilicus-ai@` and `vilicus-plugin@`, refused for any other unit. No polkit rule; its AC3 changes |
-   | Attack surface | **Any local user can send a signal straight to the Core's connection, and the Core's process reads it**: seen in the trial | The Core reads one short line from root. The helper reads one short line from the Core's user, and nobody else can open its socket. It ran with an empty capability set and no network, but it is of uid 0 and may command systemd |
-   | A unit restarts | Same cgroup path, so the pinned value stays right | The same |
-   | The bus restarts | The Core's connection ends and it must make another (not tried: each trial made a new one) | Nothing: `systemctl` of root does not use the bus, and answered with the bus stopped |
+**Answered on 2026-12-23.** The helper and not `zbus`; `mio` 1.2.6 and `socket2` 0.6.7 approved; the first part of D166 approved, with the bounds and with `core/admin/` of the Core's user, mode 0700. The trial behind the first answer, both ways built outside the repository and run under systemd 257:
 
-   A stopped unit has an empty path in both, which refuses and is asked again. The other D-Bus crates were set aside: `dbus` links a C library into the Core, `rustbus` brings old versions of its dependencies. **Recommendation: the helper.** It keeps D-Bus out of the process with the keys, for a few lines that can be read in full. It costs one more executable and two units, and a process of root that the Core can call.
-2. **Are `mio` 1.2.6 and `socket2` 0.6.7 approved?** They are on this branch only. Recommendation: yes; tokio has no Unix socket without them, and the alternative is an event loop of our own with more unsafe code.
-3. **Does `core/admin/` belong to the Core's user** (deviation 2)? Recommendation: yes. The alternative is a socket passed by systemd in a directory of root, one more unit for the same result.
-4. **Are the bounds right?** Recommendation: keep them until the Gateway exists and can be measured.
+| | `zbus` 6.8.0, `tokio` feature only, in the Core | A helper process outside the Core |
+| --- | --- | --- |
+| What it is | A D-Bus client in the process that holds the keys | A socket unit with `Accept=yes`: systemd starts one short process of root for each question. One line in, one line out: `cgroup`, `start` or `stop`, and a unit name from a closed list. It runs `systemctl` |
+| Code | 15 more packages in a Linux build, about 180,000 lines, 344 places with `unsafe`. An executable grows by about 0.9 MB | About 60 lines of Rust, no `unsafe`, no package. An executable of 0.35 MB |
+| Checks | `cargo deny`: licences (MIT, or MIT or Apache-2.0), advisories and sources pass; `bans` fails, on second versions of `windows-sys` and `windows-link`, which need an exception. `cargo audit`: nothing found. `cargo vet`: every new package needs an exemption | Nothing to check |
+| For Story 5.4 | `StartUnit` and `StopUnit`, and the polkit rule of its AC3; without the rule a start was refused, with it nothing was tried | `start` and `stop` for `vilicus-ai@` and `vilicus-plugin@`, refused for any other unit. No polkit rule; its AC3 changes |
+| Attack surface | **Any local user can send a signal straight to the Core's connection, and the Core's process reads it**: seen in the trial | The Core reads one short line from root. The helper reads one short line from the Core's user, and nobody else can open its socket. It ran with an empty capability set and no network, but it is of uid 0 and may command systemd |
+| A unit restarts | Same cgroup path, so the pinned value stays right | The same |
+| The bus restarts | The Core's connection ends and it must make another (not tried: each trial made a new one) | Nothing: `systemctl` of root does not use the bus, and answered with the bus stopped |
+
+The other D-Bus crates were set aside: `dbus` links a C library into the Core, `rustbus` brings old versions of its dependencies.
 
 ## Review
 

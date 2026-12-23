@@ -5,7 +5,7 @@ story: 4
 status: draft
 author: Rwx-G
 created: 2026-10-16
-implements: [FR-2, AD-24, AD-16, D115, D18, D125, D128, D131]
+implements: [FR-2, AD-24, AD-16, D115, D18, D125, D128, D131, D166]
 ---
 
 # Story 5.4: Systemd units and sandbox profile check
@@ -28,10 +28,11 @@ So that a compromised process is confined by systemd and no unit drifts from the
 **Then** it sets `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `SystemCallFilter=@system-service`, `RestrictAddressFamilies=AF_UNIX` (the egress proxy alone gets the families it needs), `IPAddressDeny=any`, `ProtectProc=invisible`, `MemoryMax`, `TasksMax` and `LimitCORE=0`
 **And** no unit carries an `IPAddressAllow=` entry for loopback
 
-**AC3 (AD-24)**
-**Given** the polkit rule shipped with the package
-**When** the Core asks systemd over D-Bus to start or stop a unit
-**Then** it succeeds only for instances of the `vilicus-ai@` and `vilicus-plugin@` templates and is refused for any other unit (test in the Debian 13 VM)
+**AC3 (Story 5.3) (AD-24, D166)**
+**Given** the units helper `vilicus-units`, which answers `cgroup <unit>` only
+**When** the Core sends it `start <unit>` or `stop <unit>`
+**Then** it succeeds only for instances of the `vilicus-ai@` and `vilicus-plugin@` templates and is refused for any other unit, the Gateway included (test in the Debian 13 VM)
+**And** the helper keeps its rules: one bounded line, `systemctl` by its absolute path with fixed arguments and an empty environment, a time limit, a log without the caller's text; and the package ships no polkit rule
 
 **AC4 (FR-2)**
 **Given** a change to any unit file
@@ -63,6 +64,14 @@ So that a compromised process is confined by systemd and no unit drifts from the
 **When** the host or the operator stops both
 **Then** systemd stops the Core first and the audit writer only once the Core ended (`After=` the audit writer's unit in the Core's, which orders the stops in reverse), so the entries of the last actions are acknowledged (test in the Debian 13 VM: stop both during an action, then read its entry)
 **And** the Core's `TimeoutStopSec=` is above `process::STOP_BOUND`
+
+**AC9 (Story 5.3) (AD-55, D166)**
+**Given** the fixtures `vilicus-units.socket` and `vilicus-units@.service` of `testing/vilicus-testbed/units/`
+**When** the package's units replace them
+**Then** the socket belongs to the Core's static user with mode 0600, in a directory of root, and the profile of the helper is no weaker than the fixture's, checked by AC4 as a profile of its own: it is of uid 0, and it executes only itself, `systemctl` and the system's libraries
+**And** the Core's unit has `Wants=` and `After=` on that socket, and sees the socket's directory but cannot write in it
+**And** the gates `testbed-units-helper` and `testbed-socket-peers` run on the shipped units
+**And** a missing runtime directory stops the start of the Core
 
 **Dependencies:**
 - Story 5.3 (sockets and peer identity)

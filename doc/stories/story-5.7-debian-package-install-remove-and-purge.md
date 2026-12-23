@@ -20,7 +20,7 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 **Given** a clean Debian 13 amd64 VM
 **When** the operator runs `apt install ./vilicus_<version>.deb`
 **Then** the Core, Gateway, audit writer and egress proxy run as separate systemd services under unprivileged static users
-**And** the package created those users, the units, the polkit rule, `/etc/vilicus/vilicus.toml`, `/var/lib/vilicus` owned by the Core's user with `audit.db` in a subdirectory owned by the audit writer's user, and `/run/vilicus`
+**And** the package created those users, the units, the executable of the units helper (Story 5.3, D166), `/etc/vilicus/vilicus.toml`, `/var/lib/vilicus` owned by the Core's user with `audit.db` in a subdirectory owned by the audit writer's user, and `/run/vilicus`
 
 **AC2 (AD-25, D96)**
 **Given** the first installation

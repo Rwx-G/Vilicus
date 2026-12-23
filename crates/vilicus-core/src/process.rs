@@ -27,9 +27,9 @@
 //! the sockets, and the main loop, which reports readiness: what systemd starts after the Core finds
 //! them there. A Core that cannot make them does not start, except where its runtime directory does not
 //! exist outside its unit, as in a test: it then says so and serves nobody. Under [`UNIT`] a missing
-//! directory ends the start. A second Core does not start either,
-//! and opens no file of the first: the runtime directory is locked, and so is the data directory, which
-//! is all there is where the first does not exist. A start that fails once there are threads ends as an
+//! directory ends the start. A second Core does not start either, and opens no file of the first: the
+//! runtime directory is locked, and so is the data directory, which is all there is where the first does
+//! not exist. A start that fails once there are threads ends as an
 //! orderly stop does.
 //!
 //! # The main loop and the watchdog
@@ -371,7 +371,7 @@ fn until_ended<T>(
 /// Where the sockets are made.
 struct RuntimeDirectory<'a> {
     path: &'a Path,
-    /// Whether the Core starts without it.
+    /// Whether the Core does not start without it.
     is_needed: bool,
 }
 

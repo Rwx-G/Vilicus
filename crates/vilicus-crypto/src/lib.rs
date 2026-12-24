@@ -21,6 +21,8 @@
 //!   household key they receive ([`HouseholdKey::admit`]), compared in constant time, and for the
 //!   hash chain of the audit log ([`AuditChainKey`]).
 //! - **Hashing**: SHA-256 from aws-lc-rs ([`sha256`]).
+//! - **Signature**: ECDSA with P-256 and SHA-256 from aws-lc-rs, for the temporary certificate of an instance
+//!   that is not set up yet, and for nothing else ([`SetupCertificate`]).
 //! - **Passphrase stretching**: Argon2id from the `argon2` crate, with the `blake2` crate it
 //!   depends on, under the exception to D28 that D129 records, with its `zeroize` feature alone
 //!   ([`derive_passphrase_kek`]): every derivation admitted by one limiter
@@ -108,7 +110,8 @@
 //!
 //! Every key type of Vilicus is defined here: [`SymmetricKey`], and one type per role of the key
 //! hierarchy (`doc/key-management.md` section 2). None implements `Clone`, `Debug` or `Display`,
-//! and each wipes its buffer when dropped. The crate never hands out key bytes.
+//! and each wipes its buffer when dropped. The crate hands out the bytes of one key, that of the temporary
+//! certificate, for the Gateway, which ends TLS with it.
 //!
 //! | Role | Type | Derived from, under |
 //! |---|---|---|
@@ -135,6 +138,7 @@
 //! | household key digest, `C(HK)` | none outside the crate | the household key, `vilicus/v1/hk/digest/` |
 //! | commitment key | none outside the crate | the member DEK, `vilicus/v1/dek/hk-commitment-key/` |
 //! | member wrapping key | none outside the crate | the member DEK, `vilicus/v1/dek/wrap-key/` |
+//! | temporary certificate's key | [`SetupCertificate`] | the CSPRNG, for one run of the Core |
 //!
 //! A module file key's context is the module, the partition and the key epoch (the root's
 //! version, the file's generation), so one file's key opens no other file, and the partition comes
@@ -206,6 +210,7 @@ mod key;
 mod member_auth;
 mod memory;
 mod secret_text;
+mod setup_certificate;
 mod wrapper;
 mod wrapper_set;
 mod written_secret;
@@ -255,6 +260,7 @@ pub use memory::{
     wipe_key_memory_before_abort,
 };
 pub use secret_text::{IncomingSecret, SecretText};
+pub use setup_certificate::{SETUP_CERTIFICATE_LIFE_MILLIS, SetupCertificate};
 pub use wrapper::{
     ARGON2_VERSION, Aead, Argon2idParams, FORMAT_VERSION, Kdf, KekDerivation,
     MAX_KEK_REFERENCE_LEN, OLDEST_ACCEPTED_FORMAT_VERSION, WrapParams, Wrapper,

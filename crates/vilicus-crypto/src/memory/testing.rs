@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::convert::Infallible;
 use std::fs::File;
 use std::io;
+use std::net::IpAddr;
 use std::os::unix::fs::FileExt;
 
 use vilicus_types::{Id, UtcMillis};
@@ -34,6 +35,7 @@ use crate::household_wrap::{AuthenticatedRecipient, MemberPrivateKey, PublicKeyW
 use crate::hpke_profile::{self, FixedSeed, TryCryptoRng, TryRng};
 use crate::key::{KEY_LEN, SymmetricKey};
 use crate::member_auth::{EnrollmentToken, MemberPublicKeys, PermanentMac, PreparedEnrollment};
+use crate::setup_certificate::SetupCertificate;
 use crate::written_secret::NewRecoverySecret;
 
 /// A key read from `file` at `offset` straight into a slot, so that no other copy of it exists in
@@ -234,6 +236,15 @@ pub fn with_key<K: Key, R>(
 /// it then looks for.
 pub fn new_recovery_secret(text: &str) -> Result<NewRecoverySecret, CryptoError> {
     NewRecoverySecret::planted(text)
+}
+
+/// The temporary certificate of `key`: the harness plants the key whose copies it then looks for.
+pub fn setup_certificate(
+    key: SymmetricKey,
+    addresses: &[IpAddr],
+    now: UtcMillis,
+) -> Result<SetupCertificate, CryptoError> {
+    SetupCertificate::planted(key, addresses, now)
 }
 
 /// The address and length of the pool's locked pages, once it is locked.

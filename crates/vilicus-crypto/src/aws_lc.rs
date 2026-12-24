@@ -14,6 +14,8 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac::{Context, HMAC_SHA256, Key};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use aws_lc_rs::{aead, constant_time, digest, rand};
 use vilicus_types::SHA256_LEN;
 
@@ -27,6 +29,9 @@ pub(crate) const TAG_LEN: usize = aead::MAX_TAG_LEN;
 
 /// Bytes of an HMAC-SHA-256 tag: 256 bits.
 pub(crate) const HMAC_SHA256_LEN: usize = digest::SHA256_OUTPUT_LEN;
+
+/// Bytes of a P-256 public key: an uncompressed point.
+pub(crate) const P256_PUBLIC_KEY_LEN: usize = 65;
 
 #[cfg(test)]
 mod tests;
@@ -132,4 +137,28 @@ pub(crate) fn verify_hmac_sha256(
         context.update(part);
     }
     constant_time::verify_slices_are_equal(context.sign().as_ref(), tag)
+}
+
+/// The public key of `private_key`, an RFC 5915 `ECPrivateKey` on P-256. A scalar that is zero, or not below
+/// the order of the curve, is refused.
+#[inline(never)]
+pub(crate) fn p256_public_key(
+    private_key: &[u8],
+) -> Result<[u8; P256_PUBLIC_KEY_LEN], Unspecified> {
+    let key = EcdsaKeyPair::from_private_key_der(&ECDSA_P256_SHA256_ASN1_SIGNING, private_key)
+        .map_err(|_| Unspecified)?;
+    key.public_key()
+        .as_ref()
+        .try_into()
+        .map_err(|_| Unspecified)
+}
+
+/// The ECDSA signature of `message` with P-256 and SHA-256 under `private_key`, an RFC 5915 `ECPrivateKey`:
+/// in DER, as X.509 carries it.
+#[inline(never)]
+pub(crate) fn sign_p256_sha256(private_key: &[u8], message: &[u8]) -> Result<Vec<u8>, Unspecified> {
+    let key = EcdsaKeyPair::from_private_key_der(&ECDSA_P256_SHA256_ASN1_SIGNING, private_key)
+        .map_err(|_| Unspecified)?;
+    let signature = key.sign(&SystemRandom::new(), message)?;
+    Ok(signature.as_ref().to_vec())
 }

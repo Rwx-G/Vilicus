@@ -82,9 +82,9 @@ const FILE_KEYS_PER_ADULT: usize = 16;
 /// seal, the new key of an unwrap or a derivation, the key text of a file being keyed.
 const TRANSIENT_SLOTS_PER_ADULT: usize = 4;
 
-/// The keys of the instance itself: the instance key, the home partition root, the audit key and the
-/// MAC key of the `core.db` rows.
-const INSTANCE_KEYS: usize = 4;
+/// The keys of the instance itself: the instance key, the home partition root, the audit key, the
+/// MAC key of the `core.db` rows and the key of the temporary certificate.
+const INSTANCE_KEYS: usize = 5;
 
 /// The keys of the one enrollment the instance may hold until its token is spent: the key of the
 /// record set and the digest of the household key

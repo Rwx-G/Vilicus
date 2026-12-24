@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use aws_lc_rs::aead::AES_256_GCM;
 use aws_lc_rs::hkdf::{HKDF_SHA256, KeyType};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
 
 use super::*;
 use crate::test_support::hex;
@@ -132,6 +133,32 @@ fn hmac_sha256_matches_known_answers_and_verifies_only_its_tag() {
     assert!(verify_hmac_sha256(&sequence(0x01), &message, &tag).is_err());
 }
 
+/// The key pair of RFC 6979, appendix A.2.5, whose public key the RFC gives. The signature takes a random
+/// number, so it has no known answer: it is verified, and the one of OpenSSL 3.5.7 under the same key is too.
+#[test]
+fn ecdsa_p256_gives_the_public_key_of_the_rfc_and_verifies_only_its_message() {
+    let private_key = hex(concat!(
+        "30310201010420",
+        "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721",
+        "a00a06082a8648ce3d030107"
+    ));
+    let public_key = p256_public_key(&private_key).expect("a key");
+    assert_eq!(
+        public_key.to_vec(),
+        hex(concat!(
+            "04",
+            "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6",
+            "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"
+        ))
+    );
+    let verifier = UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, public_key);
+    let signature = sign_p256_sha256(&private_key, b"sample").expect("signed");
+    assert!(verifier.verify(b"sample", &signature).is_ok());
+    assert!(verifier.verify(b"another", &signature).is_err());
+    assert!(p256_public_key(&private_key[..50]).is_err());
+    assert!(sign_p256_sha256(&private_key[..50], b"sample").is_err());
+}
+
 #[test]
 fn equal_is_the_equality_of_bytes() {
     assert!(equal(b"", b""));
@@ -165,6 +192,8 @@ const KEY_OBJECTS: &[&str] = &[
     "Salt",
     "Key",
     "Context",
+    "EcdsaKeyPair",
+    "PrivateKey",
 ];
 
 fn names_a_key_object(text: &str) -> Option<&'static str> {

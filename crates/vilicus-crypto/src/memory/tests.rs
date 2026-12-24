@@ -20,7 +20,7 @@ use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{
     Argon2idParams, AuditKey, BackupRun, BackupSecret, EnrollmentToken, FoundedHousehold,
     InstanceKey, Kdf, KekDerivation, Label, MemberDek, MemberKeyPairs, MemberPrivateKey,
-    SymmetricKey, WrapParams, Wrapper, derive_backup_private_key,
+    SetupCertificate, SymmetricKey, WrapParams, Wrapper, derive_backup_private_key,
 };
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
@@ -595,6 +595,12 @@ fn every_key_operation_is_within_the_scrub() {
     let verified = chain_key.verify(&hash, 1, b"before", b"entry");
     let verify_entry = canary::take_deepest();
     verified.expect("its own");
+    canary::take_deepest();
+    let setup = SetupCertificate::issue(&[std::net::Ipv4Addr::LOCALHOST.into()], at);
+    let issue_certificate = canary::take_deepest();
+    let key_len = setup.expect("issued").with_private_key(<[u8]>::len);
+    let lend_certificate_key = canary::take_deepest();
+    assert_eq!(key_len.ok(), Some(51));
     let public_key = backup_key.planted_public_key();
     canary::take_deepest();
     let (sealed_key, mut sealer) = instance_key
@@ -644,6 +650,8 @@ fn every_key_operation_is_within_the_scrub() {
         ("audit chain key", derive_chain_key),
         ("audit chain link", link_entry),
         ("audit chain verify", verify_entry),
+        ("issue a temporary certificate", issue_certificate),
+        ("lend its key", lend_certificate_key),
         ("backup key pair", backup_key_pair),
         ("backup seal of a key", backup_seal_key),
         ("backup seal of data", backup_seal_data),

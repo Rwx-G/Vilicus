@@ -61,8 +61,9 @@
 //! alerts, saves the uptime and closes. The threads left, its own among them, have
 //! [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
 //!
-//! When no thread holds a file or runs a job any more, the process returns from `main`. Otherwise
-//! it aborts: the exit handlers of SQLCipher free the memory such a thread still uses. The abort
+//! When every thread that may use a database is joined and no job runs, the process returns from `main`.
+//! Otherwise it aborts: the exit handler of OpenSSL frees memory that such a thread still uses, or that
+//! its destructors free once its work is over (`execution/threads.rs`). The abort
 //! runs none; SQLite rolls an open transaction back at the next open. The process is not dumpable,
 //! so no core is written, and systemd reports the unit as failed, killed by SIGABRT. The key left is wiped
 //! before it.
@@ -386,8 +387,8 @@ fn serve(
     Ok(())
 }
 
-/// Runs `work` and then the orderly end of `execution`, whatever `work` returned: a thread that still
-/// writes a file must not run beside the exit of the process (the module documentation).
+/// Runs `work` and then the orderly end of `execution`, whatever `work` returned: a thread that may use a
+/// database must not be left beside the exit of the process (the module documentation).
 fn until_ended<T>(
     runtime: Runtime,
     execution: &Execution,
@@ -395,12 +396,12 @@ fn until_ended<T>(
 ) -> Result<(), StartError> {
     // Held until the files are closed: the lock on the runtime directory is in it.
     let done = work(&runtime);
-    let running = end(runtime, execution, CLOSE_BOUND, POOL_BOUND);
-    if running > 0 {
+    let left = end(runtime, execution, CLOSE_BOUND, POOL_BOUND);
+    if left > 0 {
         if let Err(error) = &done {
             log::line(format_args!("not started: {error}"));
         }
-        abort_beside(running);
+        abort_beside(left);
     }
     done.map(drop)
 }
@@ -526,8 +527,8 @@ fn listen_on(
     listen(sockets)
 }
 
-/// Stops the Core within `close`, then waits for the threads left within `pool`. Returns how many
-/// still hold a file or run a job. The calling thread keeps the time: the runtime's timers fire on
+/// Stops the Core within `close`, then waits for the threads left within `pool`. Returns how many are left
+/// then, jobs included. The calling thread keeps the time: the runtime's timers fire on
 /// its workers, which may all be blocked.
 fn end(runtime: Runtime, execution: &Execution, close: Duration, pool: Duration) -> usize {
     let latest = Instant::now() + close + pool;
@@ -545,7 +546,11 @@ fn end(runtime: Runtime, execution: &Execution, close: Duration, pool: Duration)
         })
     };
     runtime.shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
-    execution.threads_running()
+    match execution.threads_left() {
+        // The runtime joined its own threads, or had no time to: it does not say which.
+        0 => usize::from(Instant::now() >= deadline),
+        left => left,
+    }
 }
 
 /// Polls `future` on this thread until it ends; `None` when it did not at `deadline`.
@@ -572,11 +577,11 @@ fn wait_until<F: Future>(deadline: Instant, future: F) -> Option<F::Output> {
     }
 }
 
-/// Ends the process while `running` threads still hold a file or run a job, without the exit
-/// handlers that would free what they use (the module documentation).
-fn abort_beside(running: usize) -> ! {
+/// Ends the process while `left` threads are left, without the exit handlers that would free what they use
+/// (the module documentation).
+fn abort_beside(left: usize) -> ! {
     log::line(format_args!(
-        "aborting: {running} threads did not end within {} s; what they had not \
+        "aborting: {left} threads did not end within {} s; what they had not \
          committed is rolled back at the next open",
         STOP_BOUND.as_secs()
     ));
@@ -620,7 +625,7 @@ fn main_loop(
         turn += 1;
         execution.expire_overdue();
         // An attempt to open it ends by itself, and is counted among the threads the end waits for.
-        drop(execution.turn_core_db());
+        execution.turn_core_db();
         if watchdog.is_some() && probe.is_finished() {
             tell(NotifyState::Watchdog);
             probe = runtime.spawn(async {});

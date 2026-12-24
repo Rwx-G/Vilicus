@@ -1,7 +1,7 @@
 //! Story 6.3: the trail over its spool, while the writer is away, comes back and leaves again.
 
 use std::fs;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use tokio::runtime::Runtime;
@@ -12,6 +12,7 @@ use crate::alert::{Alert, InstanceAdminAlert};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolRefused, SpoolSize, create};
+use crate::execution::Threads;
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
 use crate::recovery::RecoveryRefused;
@@ -27,7 +28,7 @@ struct Core {
     runtime: Runtime,
     paths: CorePaths,
     core_db: Arc<Opening>,
-    closed: Receiver<()>,
+    threads: Threads,
     writer: Writer,
     trail: Trail,
     alerts: Arc<Alerts>,
@@ -49,16 +50,16 @@ impl Core {
         let runtime = runtime();
         let core_db = Arc::new(Opening::new(size));
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), bounds);
-        let (running, closed) = channel::<()>();
+        let threads = Threads::new();
         let clocks = Arc::new(SetClocks::at(noon()));
         core_db
-            .open(&paths, clocks, &Arc::default(), running)
+            .open(&paths, clocks, &Arc::default(), &threads)
             .expect("opened");
         Self {
             runtime,
             paths,
             core_db,
-            closed,
+            threads,
             writer,
             trail,
             alerts,
@@ -69,7 +70,9 @@ impl Core {
     fn end(self) -> (CorePaths, Writer) {
         self.runtime.shutdown_background();
         self.core_db.stop();
-        assert!(self.closed.recv_timeout(LONG).is_err(), "it only ends");
+        let deadline = tokio::time::Instant::now() + LONG;
+        runtime().block_on(self.threads.ended(deadline));
+        assert_eq!(self.threads.left(), 0, "it is closed");
         (self.paths, self.writer)
     }
 

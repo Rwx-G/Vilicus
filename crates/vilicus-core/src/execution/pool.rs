@@ -28,7 +28,7 @@ use tokio::time::{Instant, timeout_at};
 use vilicus_crypto::{Admission, CryptoError, DerivationPermit};
 use vilicus_types::ARGON2ID_QUEUE_WAIT;
 
-use super::progress::Progress;
+use super::threads::Threads;
 
 /// Why a job of the pool gave no result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,12 +80,12 @@ pub struct BlockingPool {
     permits: Arc<Semaphore>,
     size: NonZeroUsize,
     /// The jobs running are counted here.
-    threads: Progress,
+    threads: Threads,
 }
 
 impl BlockingPool {
     /// A pool of `size` permits over `runtime`'s blocking threads, its jobs counted in `threads`.
-    pub(super) fn new(runtime: Handle, size: NonZeroUsize, threads: Progress) -> Self {
+    pub(super) fn new(runtime: Handle, size: NonZeroUsize, threads: Threads) -> Self {
         Self {
             runtime,
             permits: Arc::new(Semaphore::new(size.get())),
@@ -122,7 +122,7 @@ impl BlockingPool {
         permit: OwnedSemaphorePermit,
         job: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, PoolError> {
-        let running = self.threads.begin();
+        let running = self.threads.begin_job();
         self.runtime
             .spawn_blocking(move || {
                 let _permit = permit;

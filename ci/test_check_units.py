@@ -380,6 +380,7 @@ class RulesTest(unittest.TestCase):
             (cu.PROBE, "PartOf", [], "Unit"),
             (cu.PROBE, "StartLimitIntervalSec", [], "Unit"),
             (cu.WITNESS, "StartLimitIntervalSec", [], "Unit"),
+            (cu.WITNESS, "PartOf", [], "Unit"),
             (CLOCK_WAIT, "Before", [], "Unit"),
             (GATEWAY, "StartLimitIntervalSec", [], "Unit"),
             (GATEWAY, "Requires", [], "Unit"),

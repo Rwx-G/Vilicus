@@ -17,6 +17,7 @@ use std::path::Path;
 use vilicus_types::{Id, ModuleName, Partition};
 
 use crate::audit_chain::AuditChainKey;
+use crate::audit_parameters::AuditParametersKey;
 use crate::core_rows::CoreRowsKey;
 use crate::derive::Label;
 use crate::error::CryptoError;
@@ -74,6 +75,8 @@ pub enum Role {
     CoreMetadataKey,
     /// The MAC key of the rows of `core.db` that must agree, derived from the instance key.
     CoreRowsKey,
+    /// The key of the parameters in audit entries, derived from the instance key (D176).
+    AuditParametersKey,
     /// The SQLCipher key of `audit.db`, derived from the audit key (D114).
     AuditDatabaseKey,
     /// The key of the audit log's hash chain, derived from the audit key (D22).
@@ -119,6 +122,7 @@ impl Role {
             | (Self::HomePartitionRoot, Self::HomePartitionRoot)
             | (Self::CoreMetadataKey, Self::CoreMetadataKey)
             | (Self::CoreRowsKey, Self::CoreRowsKey)
+            | (Self::AuditParametersKey, Self::AuditParametersKey)
             | (Self::AuditDatabaseKey, Self::AuditDatabaseKey)
             | (Self::AuditChainKey, Self::AuditChainKey)
             | (Self::WrapperSetKey, Self::WrapperSetKey)
@@ -178,6 +182,13 @@ pub(crate) const CORE_ROWS_KEY: Derivation = Derivation {
     label: crate::label!("vilicus/v1/core/rows-mac"),
     parent: Role::InstanceKey,
     child: Role::CoreRowsKey,
+};
+
+/// The key of the parameters in audit entries, from the instance key (D176).
+pub(crate) const AUDIT_PARAMETERS_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/audit/parameters-mac"),
+    parent: Role::InstanceKey,
+    child: Role::AuditParametersKey,
 };
 
 /// The key of `audit.db`, from the audit key (D114).
@@ -303,10 +314,11 @@ pub(crate) const AUDIT_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
         reason = "the registry is read by the tests; the build checks each entry"
     )
 )]
-pub(crate) const DERIVATIONS: [Derivation; 18] = [
+pub(crate) const DERIVATIONS: [Derivation; 19] = [
     HOME_PARTITION_ROOT,
     CORE_METADATA_KEY,
     CORE_ROWS_KEY,
+    AUDIT_PARAMETERS_KEY,
     AUDIT_DATABASE_KEY,
     AUDIT_CHAIN_KEY,
     PERSONAL_FILE_KEY,
@@ -528,6 +540,13 @@ impl InstanceKey {
     pub fn core_rows_key(&self) -> Result<CoreRowsKey, CryptoError> {
         let key = derive_child!(self, Self, CORE_ROWS_KEY, &[])?;
         Ok(CoreRowsKey::from_key(key.keep_through_stop()?))
+    }
+
+    /// The key of the parameters in audit entries, `vilicus/v1/audit/parameters-mac` (D176). The Core alone
+    /// holds it, never the audit writer. It outlives the wipe of SIGTERM ([`AuditParametersKey`]).
+    pub fn audit_parameters_key(&self) -> Result<AuditParametersKey, CryptoError> {
+        let key = derive_child!(self, Self, AUDIT_PARAMETERS_KEY, &[])?;
+        Ok(AuditParametersKey::from_key(key.keep_through_stop()?))
     }
 
     #[cfg(any(test, feature = "testing"))]

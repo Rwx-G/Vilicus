@@ -33,8 +33,9 @@
 //! no key operation returns a result computed from keys that were being wiped.
 //!
 //! SIGTERM leaves one kind of key: one its holder needs to end in order
-//! ([`SymmetricKey::keep_through_stop`](crate::SymmetricKey)), which is the MAC key of the `core.db`
-//! rows, without which the last alerts and the uptime could not be stored. It is wiped as its holder
+//! ([`SymmetricKey::keep_through_stop`](crate::SymmetricKey)). In the Core these are the MAC key of the
+//! `core.db` rows, without which the last alerts and the uptime could not be stored, and the key of the
+//! parameters in the last audit entries. Each is wiped as its holder
 //! drops it, and by [`wipe_key_memory_before_abort`] when that one never does. A panic wipes it with
 //! the others.
 //!

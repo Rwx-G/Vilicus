@@ -154,14 +154,16 @@ fn the_wipe_of_sigterm_leaves_a_kept_key_alone() {
     assert_eq!(kept.with_key(|_| ()), Err(KeyMemoryError::Wiped));
 }
 
-/// N1, and Story 6.1: each process keeps one MAC key, the Core that of the `core.db` rows and the audit
-/// writer that of its chain.
+/// N1, Story 6.1 and D176: the Core keeps the MAC keys of the `core.db` rows and of the parameters in audit
+/// entries, the audit writer that of its chain, and neither any other.
 #[test]
-fn only_the_key_of_the_core_rows_and_that_of_the_audit_chain_are_kept() {
+fn only_three_mac_keys_are_kept() {
     let instance = InstanceKey::from_key(SymmetricKey::generate().expect("key"), 1);
     let is_kept = |key: &SymmetricKey| key.slot().is_kept;
     let rows = instance.core_rows_key().expect("rows key");
     assert!(is_kept(rows.symmetric(token())));
+    let parameters = instance.audit_parameters_key().expect("parameters key");
+    assert!(is_kept(parameters.symmetric(token())));
     assert!(!is_kept(instance.symmetric(token())));
     let file = instance.core_metadata_key().expect("file key");
     assert!(!is_kept(file.symmetric(token())));
@@ -586,6 +588,12 @@ fn every_key_operation_is_within_the_scrub() {
     let seal_rows = canary::take_deepest();
     rows_key.verify(&rows_mac, &[b"row"]).expect("its own");
     let verify_rows = canary::take_deepest();
+    let parameters_key = instance_key.audit_parameters_key().expect("parameters key");
+    let derive_parameters_key = canary::take_deepest();
+    let entry = vilicus_types::Id::new_v7(vilicus_types::UtcMillis::UNIX_EPOCH, [1; 10]);
+    let hashed = parameters_key.hash(entry.expect("id"), &[7; 32]);
+    let hash_parameters = canary::take_deepest();
+    hashed.expect("hashed");
     let audit_key = AuditKey::from_key(SymmetricKey::generate().expect("generate"));
     canary::take_deepest();
     let chain_key = audit_key.chain_key().expect("chain key");
@@ -641,6 +649,8 @@ fn every_key_operation_is_within_the_scrub() {
         ("core rows key", derive_rows_key),
         ("core rows seal", seal_rows),
         ("core rows verify", verify_rows),
+        ("audit parameters key", derive_parameters_key),
+        ("audit parameters hash", hash_parameters),
         ("audit chain key", derive_chain_key),
         ("audit chain link", link_entry),
         ("audit chain verify", verify_entry),

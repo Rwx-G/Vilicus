@@ -596,6 +596,25 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 varying: &[],
             }
         }
+        "audit-parameters" => {
+            let parameters_key = m.parameters_key(path)?;
+            let (ipad, opad) = material::hmac_states(&parameters_key);
+            PathPatterns {
+                held: vec!["instance", "parameters-key"],
+                all: [
+                    vec![
+                        secret_pattern(m, "instance", INSTANCE),
+                        pattern("parameters-key", parameters_key),
+                        pattern("parameters-key-hmac-ipad", ipad),
+                        pattern("parameters-key-hmac-opad", opad),
+                    ],
+                    material::hkdf_intermediates("instance", &m.get(INSTANCE)),
+                ]
+                .concat(),
+                no_control: NO_CONTROL_INSTANCE_KEY,
+                varying: &[],
+            }
+        }
         "audit-chain" => {
             let chain_key = m.chain_key(path)?;
             let (ipad, opad) = material::hmac_states(&chain_key);
@@ -788,6 +807,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "instance-key",
         "new-credential",
         "core-rows-mac",
+        "audit-parameters",
         "audit-chain",
         "set-mac",
         "hpke-wrap",
@@ -1185,8 +1205,9 @@ fn sigterm(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
     Ok(())
 }
 
-/// Story 5.2, N1: SIGTERM wipes the instance key and the key of `core.db`, and leaves the MAC key of its
-/// rows in its slot, usable, until its holder drops it or the process is about to abort.
+/// Story 5.2, N1, and D176: SIGTERM wipes the instance key and the key of `core.db`, and leaves the MAC key of
+/// its rows and the key of the parameters in audit entries in their slots, usable, until their holder drops them
+/// or the process is about to abort.
 fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> {
     let name = "sigterm-keeps-core-rows-key";
     let (_, file_key) = m.instance_children(path)?;
@@ -1194,7 +1215,10 @@ fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Resu
         secret_pattern(m, "instance", INSTANCE),
         pattern("file-key", file_key),
     ];
-    let kept = [pattern("rows-key", m.rows_key(path)?)];
+    let kept = [
+        pattern("rows-key", m.rows_key(path)?),
+        pattern("parameters-key", m.parameters_key(path)?),
+    ];
     let Some(mut subject) = started(report, name, "sigterm-core-rows", "core", path)? else {
         return Ok(());
     };
@@ -1220,12 +1244,14 @@ fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Resu
             && after.hits.is_empty()
             && left.outside_pool() == 0
             && left.count_in("rows-key", RegionKind::Pool) == 2
-            && used == "AFTER seals=true opens=false"
+            && left.count_in("parameters-key", RegionKind::Pool) == 2
+            && used == "AFTER seals=true hashes=true opens=false"
             && dropped.count("rows-key") == 1
+            && dropped.count("parameters-key") == 1
             && aborting.hits.is_empty()
             && status.success(),
         &format!(
-            "live: {}; after SIGTERM: {}; two rows keys: {}; {used}; once one is dropped: {}; before an \
+            "live: {}; after SIGTERM: {}; two keys of each kind kept: {}; {used}; once one of each is dropped: {}; before an \
              abort: {}; {status}",
             live.summary(),
             after.summary(),

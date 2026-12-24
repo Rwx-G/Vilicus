@@ -606,6 +606,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.replace_household_key_version(subject(1), 1)?;
         tables.append_audit_entry(subject(1), &[1])?;
         tables.replace_audit_log(subject(1))?;
+        tables.set_audit_end(subject(1), &head(1, 1))?;
         tables.set_audit_spool(SPOOL)?;
         tables.set_audit_check(&audit_check(1))?;
         Ok(id)
@@ -629,7 +630,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         })?;
         tables.replace_household_key_version(subject(1), 2)?;
         tables.remove_audit_entry(subject(1))?;
-        tables.replace_audit_log(subject(2))?;
+        tables.set_audit_end(subject(1), &head(2, 2))?;
         tables.set_audit_spool(AuditSpoolRow { next: 9, ..SPOOL })?;
         tables.set_audit_check(&audit_check(2))?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
@@ -682,6 +683,43 @@ fn the_audit_entries_and_their_log_are_kept() {
         assert_eq!(tables.replace_audit_log(subject(3))?, Some(subject(3)));
         assert_eq!(tables.replace_audit_log(subject(4))?, Some(subject(3)));
         assert_eq!(tables.replace_audit_log(subject(4))?, Some(subject(4)));
+        Ok(())
+    });
+}
+
+fn head(sequence: u64, hash: u8) -> AuditHead {
+    AuditHead {
+        sequence,
+        hash: vec![hash; 36],
+    }
+}
+
+/// The last place of the log goes forward, back only when it is set, and is of one log.
+#[test]
+fn the_end_of_the_audit_log_is_kept() {
+    let (dir, mut store) = created("core-audit-end");
+    within(&mut store, |tables| {
+        tables.set_audit_end(subject(1), &head(1, 1))?;
+        assert_eq!(tables.audit_end()?, None, "there is no log yet");
+        tables.replace_audit_log(subject(1))?;
+        assert_eq!(tables.audit_end()?, None, "no place of it is known");
+        tables.set_audit_end(subject(1), &head(0, 1))?;
+        tables.advance_audit_end(subject(1), &head(5, 2))?;
+        for other in [head(4, 3), head(5, 3)] {
+            tables.advance_audit_end(subject(1), &other)?;
+        }
+        tables.advance_audit_end(subject(2), &head(9, 3))?;
+        tables.replace_audit_log(subject(1))?;
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.audit_end()?, Some((subject(1), head(5, 2))));
+        tables.set_audit_end(subject(1), &head(3, 4))?;
+        assert_eq!(tables.audit_end()?, Some((subject(1), head(3, 4))));
+        tables.replace_audit_log(subject(2))?;
+        assert_eq!(tables.audit_end()?, None, "of another log");
         Ok(())
     });
 }

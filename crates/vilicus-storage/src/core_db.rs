@@ -39,6 +39,7 @@ use vilicus_types::{
     SuspensionCause, TimeZoneName, UtcMillis,
 };
 
+use crate::audit_db::AuditHead;
 use crate::authorizer::{self, Policy};
 use crate::connection;
 use crate::error::{Error, Result};
@@ -57,8 +58,9 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// together, `sqlite_sequence` keeps the id of a settled deadline from being given again, and the copy
 /// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
 /// household key is (D162). Without its audit entry a change made here would be hidden, and with an older
-/// id of the log so would be the log that took its place (D172), as with an older check what the last one
-/// found (D174). With older numbers of the audit spool, so would be entries that were taken out of it (D173).
+/// id of the log so would be the log that took its place (D172), with an older place of its end what was cut
+/// from it (D178), as with an older check what the last one found (D174). With older numbers of the audit spool, so
+/// would be entries that were taken out of it (D173).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -157,7 +159,10 @@ const SCHEMA: &str = "
     ) STRICT;
     CREATE TABLE audit_log (
         id INTEGER PRIMARY KEY CHECK (id = 1),
-        log BLOB NOT NULL CHECK (length(log) = 16)
+        log BLOB NOT NULL CHECK (length(log) = 16),
+        sequence INTEGER CHECK (sequence >= 0),
+        hash BLOB,
+        CHECK ((sequence IS NULL) = (hash IS NULL))
     ) STRICT;
     CREATE TABLE audit_spool (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -1234,7 +1239,8 @@ impl CoreTables<'_> {
             .map(drop)
     }
 
-    /// Stores `log` as the id of the audit log that acknowledges entries, and gives the one before.
+    /// Stores `log` as the id of the audit log that acknowledges entries, and gives the one before. Of another
+    /// one than before no place is known.
     pub fn replace_audit_log(&self, log: Id) -> Result<Option<Id>> {
         let before = self
             .rows("SELECT log FROM audit_log", [], |row| {
@@ -1248,6 +1254,47 @@ impl CoreTables<'_> {
             )?;
         }
         Ok(before)
+    }
+
+    /// The audit log that acknowledges entries and the last place known of it; `None` when none is.
+    pub fn audit_end(&self) -> Result<Option<(Id, AuditHead)>> {
+        let column = |column| malformed("audit_log", column);
+        let mut found = self.rows(
+            "SELECT log, sequence, hash FROM audit_log WHERE sequence IS NOT NULL",
+            [],
+            |row| {
+                let place = AuditHead {
+                    sequence: unsigned(row.get(1)?, column("sequence"))?,
+                    hash: row.get(2)?,
+                };
+                Ok((id_of(row.get(0)?, || column("log"))?, place))
+            },
+        )?;
+        Ok(found.pop())
+    }
+
+    /// Stores `end` as the last place known of `log`, wherever the one before was. Nothing changes when another
+    /// log acknowledges entries.
+    pub fn set_audit_end(&self, log: Id, end: &AuditHead) -> Result<()> {
+        self.write_audit_end(log, end, i64::MAX)
+    }
+
+    /// As [`set_audit_end`](Self::set_audit_end), when `end` is after the last place known: an entry sent again
+    /// is acknowledged at the place it has.
+    pub fn advance_audit_end(&self, log: Id, end: &AuditHead) -> Result<()> {
+        let sequence = signed(end.sequence, malformed("audit_log", "sequence"))?;
+        self.write_audit_end(log, end, sequence)
+    }
+
+    /// Stores `end` when the last place known of `log` is before `before`, or there is none.
+    fn write_audit_end(&self, log: Id, end: &AuditHead, before: i64) -> Result<()> {
+        let sequence = signed(end.sequence, malformed("audit_log", "sequence"))?;
+        self.change(
+            "UPDATE audit_log SET sequence = ?2, hash = ?3
+             WHERE log = ?1 AND (sequence IS NULL OR sequence < ?4)",
+            rusqlite::params![log.to_bytes(), sequence, end.hash, before],
+        )
+        .map(drop)
     }
 
     /// What is known of the audit spool; `None` when there never was one.

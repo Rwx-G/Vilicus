@@ -86,7 +86,7 @@ So that the internal app interfaces of V0.1 are proven by executables that run l
 
 **Start and stop (AC1, AC7).** `vilicus-peer` asks the units helper, and gives three answers: queued, refused, unknown. `Instances` in `vilicus-core` then asks for the state of the unit after all but a refusal, until it is active or is gone. A start that is given up, or whose caller goes away, is followed by a stop, since the job may still run. A stop first closes the socket and ends its connections, then asks systemd: an instance that may still run is served no more.
 
-**What this Core did not start.** An instance that an earlier Core left, or that somebody started by hand, is stopped: `Instances` looks at once and every 30 seconds for the cgroups below the slice. A start of its name replaces it, so an instance never keeps what an earlier Core gave it.
+**What this Core did not start.** An instance that an earlier Core left, or that somebody started by hand, is stopped: `Instances` looks at once and every 30 seconds for the cgroups below the slice. It asks whether the unit still runs before it has it stopped, and does not wait for its end: one that does not end holds nobody up, and is asked again at the next look. A start of its name replaces it, so an instance never keeps what an earlier Core gave it.
 
 **Names.** An AI process is `<role>-<member>-<provider>`, a researcher `researcher-<task>` (AD-24). Whoever serves a connection gets the role, the member and the provider as types (`AiProcess`), not the name. A start whose name another process holds is refused.
 
@@ -167,7 +167,7 @@ All are proposals until the owner has read them. The MCP server of our own is no
 - **10.11:** the message that carries a secret, the directory with the one socket of the proxy, the rules of an instance and the review of its allowlist.
 - **The story that starts instances in the product** keeps for which member it started one, since the name has 40 bits of its id only, and decides what an idle one is (AD-24).
 - **7.1 and 14.1:** the check of the Gateway's route table for I24.
-- **Story 5.5:** a `vilicus.target` that is stopped while the probe of the address filter runs, and started at once, has the Core wait some 11 seconds: the next probe finds the witness of the last one, which is ending. `package-installs-upgrades-and-goes` waits 10 seconds for it, and failed once.
+- **Story 5.5:** a `vilicus.target` that is stopped while the probe of the address filter runs, and started at once, has the Core wait some 11 seconds: the next probe finds the witness of the last one, which is ending. `package-installs-upgrades-and-goes` waits 10 seconds for it, and failed once. The branch `fix/join-database-threads` has the witness stop with the target.
 - An instance that ends by itself is not started again: nothing watches it yet.
 - One start or stop runs at a time, so a plugin that does not start holds up the others for the 10 and 15 seconds of its bounds.
 - `Arguments::read` finds an unknown argument only where the type of the tool refuses one (`deny_unknown_fields`), and nothing checks that yet: a check comes with the first tool of a module (10.2).
@@ -194,7 +194,7 @@ All commands ran on 2026-12-24, from LF exports, in `rust:1.99-trixie@sha256:e25
 
 **Mutations.** 66, each refused by a test or a check: 37 on the first version, and 29 on what the review changed. Two of the last were refused only once their tests were made stronger: a start that takes an ending instance for a running one, and an entry sent again at once after one that was lost.
 
-**Seen on the way.** In two of about twenty runs of a part of the tests of `vilicus-core`, the test process wrote `double free or corruption` after its last test, and exited 0. A Core that a test drops closes its files on their own thread, beside the exit handlers of SQLCipher; `process.rs` has the Core abort rather than do that. It did not come back in 42 runs without the new tests, nor in 100 of the test that had ended last. One test of Story 6.3, `a_long_replay_holds_nobody_up`, failed twice where three copies of the tests ran at once: its bounds are short.
+**Seen on the way.** In two of about twenty runs of a part of the tests of `vilicus-core`, the test process wrote `double free or corruption` after its last test, and exited 0. Its likely cause gives the same message when it is held up on purpose: a thread that used a database frees the state of OpenSSL's random generator in a destructor, which runs after the thread's work, and an exit handler of OpenSSL frees the same state. A test that drops a Core waits for neither. The Core itself could meet it as it ended, which the branch `fix/join-database-threads` settles. It did not come back in 42 runs without the new tests, nor in 100 of the test that had ended last. One test of Story 6.3, `a_long_replay_holds_nobody_up`, failed twice where three copies of the tests ran at once: its bounds are short.
 
 **Not run:** the jobs on GitHub's runners (nothing was pushed) and the fuzz targets other than that of MCP.
 

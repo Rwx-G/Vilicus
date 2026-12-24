@@ -289,7 +289,7 @@ echo "ok: the rest of the host is as it was"
 # --- The host is as one that never had it, and the package on it too
 an_instance
 is "nothing but a new instance" "$(sudo ls -A $data $store | xargs)" \
-  "$store: gate.other vilicus.audit-key vilicus.instance-key $data: audit core.db"
+  "$store: gate.other vilicus.audit-key vilicus.instance-key $data: audit audit-spool core.db"
 is "with the settings of the package" "$(grep -c 'backup_schedule = 12' $settings) $(ls /etc/vilicus)" "0 vilicus.toml"
 test "$(log_id)" != "$log" || failed "the audit log is the former one"
 sudo find $store -name gate.other -delete

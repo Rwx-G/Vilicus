@@ -121,31 +121,36 @@ impl Id {
     /// identifier has one text, then the version and variant are checked like
     /// [`from_bytes`](Self::from_bytes).
     pub fn parse(text: &str) -> Result<Self, IdError> {
-        let text = text.as_bytes();
-        if text.len() != TEXT_LEN {
-            return Err(IdError::Malformed);
-        }
-        let mut digits = Vec::with_capacity(32);
-        for (position, &byte) in text.iter().enumerate() {
-            if HYPHEN_POSITIONS.contains(&position) {
-                if byte != b'-' {
-                    return Err(IdError::Malformed);
-                }
-                continue;
-            }
-            digits.push(match byte {
-                b'0'..=b'9' => byte - b'0',
-                b'a'..=b'f' => byte - b'a' + 10,
-                _ => return Err(IdError::Malformed),
-            });
-        }
-        let mut bytes = [0; 16];
-        let (pairs, _) = digits.as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = (high << 4) | low;
-        }
-        Self::from_bytes(bytes)
+        Self::from_bytes(uuid_bytes(text).ok_or(IdError::Malformed)?)
     }
+}
+
+/// The bytes of a UUID in the one text form the edges use, whatever its version and variant.
+pub(crate) fn uuid_bytes(text: &str) -> Option<[u8; 16]> {
+    let text = text.as_bytes();
+    if text.len() != TEXT_LEN {
+        return None;
+    }
+    let mut digits = Vec::with_capacity(32);
+    for (position, &byte) in text.iter().enumerate() {
+        if HYPHEN_POSITIONS.contains(&position) {
+            if byte != b'-' {
+                return None;
+            }
+            continue;
+        }
+        digits.push(match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            _ => return None,
+        });
+    }
+    let mut bytes = [0; 16];
+    let (pairs, _) = digits.as_chunks::<2>();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = (high << 4) | low;
+    }
+    Some(bytes)
 }
 
 impl fmt::Display for Id {

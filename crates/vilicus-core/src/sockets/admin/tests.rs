@@ -11,7 +11,7 @@ use vilicus_types::{
 };
 
 use super::*;
-use crate::alert::{AdultsAlert, Alert, Alerts};
+use crate::alert::{AdultsAlert, Alert};
 use crate::audit::Bounds;
 use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, hash_of, trail_to};
 use crate::clock::Clocks;
@@ -19,6 +19,7 @@ use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
+use crate::execution::Threads;
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
 use crate::sockets::Peer;
@@ -47,7 +48,7 @@ impl Core {
         let core_db = Arc::new(core_db);
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
         core_db
-            .open(&paths, on, &Arc::new(Alerts::default()), ())
+            .open(&paths, on, &Arc::default(), &Threads::new())
             .expect("opened");
         let (runtime, writer) = (runtime(), Writer::new());
         let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);

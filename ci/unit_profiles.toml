@@ -471,6 +471,7 @@ SystemCallFilter = "it needs no asynchronous input and output"
 profile = "service"
 lines = '''
 [Unit]
+PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
 Type=exec

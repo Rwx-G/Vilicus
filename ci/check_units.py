@@ -441,6 +441,7 @@ ExecStart=/usr/lib/vilicus/vilicus-units answer-audit %i
     # and the probe has nothing else that could refuse its datagram.
     WITNESS: (SERVICE, """
 [Unit]
+PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
 Type=exec

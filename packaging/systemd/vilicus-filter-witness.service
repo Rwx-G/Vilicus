@@ -2,6 +2,9 @@
 # a port of the loopback. The probe pulls it in, and the Core the probe. It runs for less than half a minute.
 [Unit]
 Description=Vilicus check of the address filter: the witness
+# Stopped with the target, as the probe is. One left from a check that was broken off is no witness to the next
+# probe, which waits for it in vain, and the Core for the probe.
+PartOf=vilicus.target
 # The Core comes back however often it fails, so what it waits for has no limit of starts either.
 StartLimitIntervalSec=0
 

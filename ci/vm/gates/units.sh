@@ -50,3 +50,15 @@ sudo systemctl stop vilicus.target
 for name in $static $sockets; do
   is "vilicus-$name stopped with the target" "$(systemctl is-active vilicus-$name || true)" inactive
 done
+
+# The check of the address filter takes half a second at least. A stop in the middle of it ends the witness too, which
+# the next start would wait for in vain.
+sudo systemctl start vilicus.target
+wait_for "the check of the address filter" systemctl is-active --quiet vilicus-filter-witness
+sudo systemctl stop vilicus.target
+is "the witness stopped with the target" "$(systemctl is-active vilicus-filter-witness || true)" inactive
+sudo systemctl start vilicus.target
+wait_for "the Core runs" systemctl is-active --quiet $core
+# The stop ended the check before with a signal.
+if said vilicus-filter-probe "result 'exit-code'"; then failed "a check that had to be made again"; fi
+echo "ok: the next check has a witness of its own"

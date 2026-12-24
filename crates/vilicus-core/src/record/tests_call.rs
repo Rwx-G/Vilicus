@@ -53,7 +53,7 @@ const DIGEST_FIELDS: &[Field] = &[Field {
 }];
 
 /// A module with a `notes` table of two data types and a `digests` table of every data type.
-pub(super) fn notes_module() -> &'static ModuleDeclaration {
+pub(crate) fn notes_module() -> &'static ModuleDeclaration {
     module(
         "notes",
         vec![
@@ -121,7 +121,7 @@ impl Stamper for TestStamper {
     }
 }
 
-pub(super) fn own_action(member: Id) -> Call {
+pub(crate) fn own_action(member: Id) -> Call {
     Call {
         principal: Principal::Member,
         source: Source::Member(member),
@@ -206,13 +206,13 @@ pub(super) fn unapproved(principal: Principal, source: Source) -> Call {
     }
 }
 
-pub(super) fn note(title: &str) -> Vec<(&'static str, Value)> {
+pub(crate) fn note(title: &str) -> Vec<(&'static str, Value)> {
     vec![("title", text(title)), ("status", text("open"))]
 }
 
 /// A new invocation for each call the tests make: a call id no other call of the test run has,
 /// and, for an `Event` call, the delivery of an event no consumer has seen.
-pub(super) fn new_invocation(call: &Call) -> Invocation {
+pub(crate) fn new_invocation(call: &Call) -> Invocation {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let issued = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let id = |prefix: u8| {
@@ -757,46 +757,6 @@ impl Stamper for PanickingStamper {
     fn id_random(&mut self) -> [u8; 10] {
         self.0.id_random()
     }
-}
-
-/// Tells the test below that it is the process whose keys are wiped.
-const WIPED: &str = "VILICUS_TEST_WIPED_KEYS";
-
-/// D176: a call that commits as a Core that panics has wiped its keys is rolled back. An entry that says "not
-/// hashed" would tell that this Core could not read its instance key. In a process of its own.
-#[test]
-fn a_call_whose_parameters_cannot_be_hashed_any_more_is_rolled_back() {
-    if std::env::var_os(WIPED).is_none() {
-        let ran = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args(["--exact", "--nocapture"])
-            .arg("record::tests_call::a_call_whose_parameters_cannot_be_hashed_any_more_is_rolled_back")
-            .env(WIPED, "1")
-            .output()
-            .expect("ran");
-        let said = String::from_utf8_lossy(&ran.stdout);
-        assert!(
-            ran.status.success() && said.contains("1 passed"),
-            "{said}{}",
-            String::from_utf8_lossy(&ran.stderr)
-        );
-        return;
-    }
-    let module = notes_module();
-    let (_, handle) = open_new(module, "wiped");
-    let mut stamper = TestStamper::at(noon());
-    let by = own_action(ella());
-    let mut add = |is_wiped: bool| {
-        call(&handle, module, &by, &mut stamper, |records| {
-            if is_wiped {
-                vilicus_crypto::wipe_key_memory_before_abort();
-            }
-            records.insert("notes", &note("Pommes"), &[])
-        })
-    };
-    assert!(add(false).is_ok());
-    let before = content(&handle);
-    assert!(matches!(add(true), Err(RecordError::NoAuditEntry)));
-    assert_eq!(content(&handle), before);
 }
 
 /// Story 3.5 review, minor 5 (AD-9): a panic in the module's code or in the Core's, after a

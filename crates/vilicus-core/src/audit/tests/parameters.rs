@@ -6,7 +6,11 @@ use super::*;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CoreDbUnavailable, create};
-use crate::record::tests::noon;
+use crate::record::RecordError;
+use crate::record::tests::{content, noon, open_new};
+use crate::record::tests_call::{
+    TestStamper, ella, new_invocation, note, notes_module, own_action, run_call,
+};
 use crate::sockets::tests::runtime;
 
 const ACT: ActionName = ActionName::from_static("test.act");
@@ -109,4 +113,45 @@ fn the_key_does_not_wait_for_core_db() {
     let created = owed[0].entry();
     let zone = utc().as_str().to_owned();
     assert_eq!(created.parameters, hash_of(created.id, &zone));
+}
+
+/// Tells the test below that it is the process whose keys are wiped.
+const WIPED: &str = "VILICUS_TEST_WIPED_KEYS";
+
+/// D176: a call that commits as a Core that panics has wiped its keys is rolled back. An entry that says "not
+/// hashed" would tell that this Core could not read its instance key. In a process of its own.
+#[test]
+fn a_call_whose_parameters_cannot_be_hashed_any_more_is_rolled_back() {
+    if std::env::var_os(WIPED).is_none() {
+        let ran = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", "--nocapture"])
+            .arg("audit::tests::parameters::a_call_whose_parameters_cannot_be_hashed_any_more_is_rolled_back")
+            .env(WIPED, "1")
+            .output()
+            .expect("ran");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        return;
+    }
+    let module = notes_module();
+    let (_, handle) = open_new(module, "wiped");
+    let mut stamper = TestStamper::at(noon());
+    let by = own_action(ella());
+    let mut add = |is_wiped: bool| {
+        let invocation = new_invocation(&by);
+        run_call(&handle, module, &by, &invocation, &mut stamper, |records| {
+            if is_wiped {
+                vilicus_crypto::wipe_key_memory_before_abort();
+            }
+            records.insert("notes", &note("Pommes"), &[])
+        })
+    };
+    assert!(add(false).is_ok());
+    let before = content(&handle);
+    assert!(matches!(add(true), Err(RecordError::NoAuditEntry)));
+    assert_eq!(content(&handle), before);
 }

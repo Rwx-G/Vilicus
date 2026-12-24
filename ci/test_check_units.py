@@ -388,6 +388,7 @@ class RulesTest(unittest.TestCase):
             (cu.PROBE, "Wants", [], "Unit"),
             (cu.PROBE, "Requires", [cu.WITNESS], "Unit"),
             (cu.PROBE, "PartOf", [], "Unit"),
+            (cu.WITNESS, "PartOf", [], "Unit"),
             (CLOCK_WAIT, "Before", [], "Unit"),
             (cu.TARGET, "WantedBy", [], "Install"),
             (PLUGIN, "Requisite", [], "Unit"),

@@ -16,6 +16,7 @@ use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{self, BesideNewCoreDb};
 use crate::deadlines::StartDeadline;
+use crate::execution::threads::tests::Destructor;
 use crate::keys::tests::key_memory;
 use crate::record::tests::{noon, scratch_dir};
 use crate::record::tests_call::ella;
@@ -120,6 +121,68 @@ fn the_unit_is_known_by_the_last_part_of_the_cgroup() {
     assert!(!is_under_its_unit(), "a test is not run by the unit");
 }
 
+// The threads that use a database, whose destructors free what an exit handler frees too
+
+/// Longer than it takes the process to end.
+const DESTRUCTOR: Duration = Duration::from_millis(500);
+
+/// Whether the writer of `core.db` has run the destructor it is given here.
+fn destructor_of_core_db(runtime: &Runtime, execution: &Execution) -> Arc<AtomicBool> {
+    let (destructor, is_over) = Destructor::new(DESTRUCTOR);
+    let core_db = execution.core_db().expect("open");
+    runtime.block_on(core_db.on_its_thread(|| destructor.leave_to_this_thread()));
+    is_over
+}
+
+#[test]
+fn a_stop_outlasts_the_destructors_of_the_threads_that_use_a_database() {
+    let (directory, paths) = installed("stop-destructors");
+    let (runtime, execution) = started();
+    let mut is_over = None;
+    let started = until_ended(runtime, &execution, |runtime| {
+        let stop = Stop::default();
+        let directory = optional(&directory);
+        let sockets = prepare(runtime, &execution, &paths, &directory, &stop)?;
+        is_over = Some(destructor_of_core_db(runtime, &execution));
+        Ok(sockets)
+    });
+    started.expect("started");
+    assert!(is_over.expect("asked").load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_failed_start_outlasts_the_destructors_of_the_threads_that_use_a_database() {
+    let (directory, paths) = installed("failed-start-destructors");
+    let (runtime, execution) = started();
+    let mut is_over = None;
+    let refused = until_ended(runtime, &execution, |runtime| {
+        let stop = Stop::default();
+        let directory = optional(&directory);
+        prepare(runtime, &execution, &paths, &directory, &stop)?;
+        is_over = Some(destructor_of_core_db(runtime, &execution));
+        let refused = SocketError::NoDirectory(paths.data.clone());
+        Err::<(), _>(StartError::Sockets(refused))
+    });
+    refused.expect_err("refused");
+    assert!(is_over.expect("asked").load(Ordering::SeqCst));
+}
+
+/// The runtime joins its own threads, and does not say when one of them kept it from it.
+#[test]
+fn a_thread_of_the_runtime_that_was_not_joined_is_left() {
+    const BOUND: Duration = Duration::from_millis(200);
+    let (runtime, execution) = started();
+    let (release, released) = mpsc::channel::<()>();
+    let (blocked, worker) = mpsc::channel();
+    runtime.spawn(async move {
+        blocked.send(()).expect("the test waits");
+        let _ = released.recv();
+    });
+    worker.recv().expect("a worker is blocked");
+    assert_eq!(end(runtime, &execution, BOUND, BOUND), 1);
+    drop(release);
+}
+
 // Two Cores, and a start that fails (Story 5.3, second review, M1)
 
 /// A runtime directory, and paths with a `core.db` and its key.
@@ -217,7 +280,7 @@ fn a_start_that_fails_beside_an_open_core_db_waits_for_its_end() {
         "{refused}"
     );
     assert!(execution.core_db().is_some(), "it was open");
-    assert_eq!(execution.threads_running(), 0);
+    assert_eq!(execution.threads_left(), 0);
 }
 
 /// What systemd was told, and when.
@@ -449,6 +512,15 @@ fn the_loop_expires_calls_past_their_budget() {
     );
 }
 
+/// Has the attempt that is due made, and waits for its end.
+fn attempted(execution: &Execution) {
+    assert!(execution.turn_core_db(), "due");
+    // Its writer stays when it opened the file.
+    while execution.threads_at_work() > usize::from(execution.core_db().is_some()) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Review M3: an opening the host prevents is tried again, off the loop's thread, after a wait that
 /// doubles; once it succeeds, what waited is stored and the instance admin told. A wrong key is tried
 /// once.
@@ -477,10 +549,9 @@ fn an_opening_the_host_prevents_is_tried_again() {
             assert!(refused.expect_err("locked").may_pass());
             for wait in [1, 2, 4] {
                 clocks.pass(second * wait - Duration::from_millis(1));
-                assert!(execution.turn_core_db().is_none(), "not due, {wait}");
+                assert!(!execution.turn_core_db(), "not due, {wait}");
                 clocks.pass(Duration::from_millis(1));
-                let attempt = execution.turn_core_db().expect("due");
-                attempt.join().expect("ended");
+                attempted(&execution);
                 assert!(execution.core_db().is_none());
             }
             Ok::<_, vilicus_storage::Error>(())
@@ -490,11 +561,7 @@ fn an_opening_the_host_prevents_is_tried_again() {
     let lines = crate::log::captured::lines().concat();
     assert!(lines.contains("core.db is still not open: "), "{lines}");
     clocks.pass(second * 8);
-    execution
-        .turn_core_db()
-        .expect("due")
-        .join()
-        .expect("ended");
+    attempted(&execution);
     let core_db = execution.core_db().expect("open");
     let queued = runtime.block_on(core_db.alerts()).expect("read");
     let alerts: Vec<_> = queued.iter().map(|one| one.alert.clone()).collect();
@@ -506,10 +573,7 @@ fn an_opening_the_host_prevents_is_tried_again() {
         ]
     );
     assert!(queued[0].raised_at > wall);
-    assert!(
-        execution.turn_core_db().is_none(),
-        "a turn of the open file"
-    );
+    assert!(!execution.turn_core_db(), "a turn of the open file");
     assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
     // With it goes its lock on the data directory.
     drop(execution);
@@ -519,7 +583,7 @@ fn an_opening_the_host_prevents_is_tried_again() {
     let refused = execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks));
     assert!(!refused.expect_err("another key").may_pass());
     clocks.pass(second * 3600);
-    assert!(execution.turn_core_db().is_none());
+    assert!(!execution.turn_core_db());
 
     // A credential that cannot be read for now, and then holds another key.
     std::fs::remove_file(&paths.instance_key).expect("removed");
@@ -527,13 +591,9 @@ fn an_opening_the_host_prevents_is_tried_again() {
     assert!(refused.expect_err("no key").may_pass());
     std::fs::write(&paths.instance_key, [0x43; 32]).expect("another key");
     clocks.pass(second);
-    execution
-        .turn_core_db()
-        .expect("due")
-        .join()
-        .expect("ended");
+    attempted(&execution);
     clocks.pass(second * 3600);
-    assert!(execution.turn_core_db().is_none(), "refused for good");
+    assert!(!execution.turn_core_db(), "refused for good");
     assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
 }
 
@@ -557,11 +617,7 @@ fn a_late_core_db_tells_that_wrappers_is_missing() {
         })
         .expect("written");
     clocks.pass(Duration::from_secs(1));
-    execution
-        .turn_core_db()
-        .expect("due")
-        .join()
-        .expect("ended");
+    attempted(&execution);
     let core_db = execution.core_db().expect("open");
     let queued = runtime.block_on(core_db.alerts()).expect("read");
     let missing = crate::alert::Alert::from(crate::alert::AdultsAlert::WrappersMissing);
@@ -583,15 +639,11 @@ fn the_wait_is_bounded_and_a_stop_ends_the_attempts() {
     let longest = Duration::from_secs(300);
     for _ in 0..20 {
         clocks.pass(longest);
-        execution
-            .turn_core_db()
-            .expect("due")
-            .join()
-            .expect("ended");
+        attempted(&execution);
     }
     clocks.pass(longest);
     assert_eq!(end(runtime, &execution, CLOSE_BOUND, POOL_BOUND), 0);
-    assert!(execution.turn_core_db().is_none(), "stopped");
+    assert!(!execution.turn_core_db(), "stopped");
     assert!(matches!(
         execution.open_core_db(&paths, Arc::<SetClocks>::clone(&clocks)),
         Err(core_db::CoreDbUnavailable::AlreadyOpen)
@@ -650,5 +702,5 @@ fn the_loop_ends_the_deadlines_that_are_over() {
             .threads_ended(tokio::time::Instant::now() + POOL_BOUND)
             .await;
     });
-    assert_eq!(execution.threads_running(), 0);
+    assert_eq!(execution.threads_left(), 0);
 }

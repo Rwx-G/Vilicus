@@ -128,6 +128,7 @@ for socket in $sockets; do sudo rm -r "$operator/$socket.d"; done
 sudo systemctl daemon-reload
 sudo systemctl restart vilicus.target
 wait_for "the setup has its certificate" serves 10.77.0.1:8444
+served 10.77.0.1:8444 >"$work/temporary.pem"
 is "and it was the rule that kept it out" "$(from_there)" 200
 sudo ip route delete 10.9.9.9/32 dev gate-public
 

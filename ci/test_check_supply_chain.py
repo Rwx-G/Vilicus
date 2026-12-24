@@ -692,6 +692,7 @@ GATE_JOBS = {
             "python3 ci/check_packaging.py",
             "python3 ci/release_gates.py check",
             "python3 ci/check_hpke_wording.py",
+            "python3 ci/check_web.py",
         ),
     ),
     "lint": (
@@ -729,6 +730,7 @@ GATE_JOBS = {
             'python3 ci/check_audit_report.py oracles/hpke/audit-exceptions.toml "$RUNNER_TEMP/hpke-oracle-audit.json"',
         ),
     ),
+    "web": ("Web - types and tests", ("bash web/check.sh",)),
     "sqlcipher-regenerate": (
         "Supply chain - SQLCipher matches its tag",
         (

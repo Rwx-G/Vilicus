@@ -41,6 +41,31 @@ fn row(seq: i64, number: u8) -> AuditIntentRow {
     }
 }
 
+/// A `COMMIT` leaves a doubt only where the last frame of its transaction may be whole in the log: not after a
+/// write that failed, nor where nothing was begun.
+#[test]
+fn a_failed_commit_is_in_doubt_only_after_its_last_write() {
+    use rusqlite::ffi;
+    for (code, is_in_doubt) in [
+        (ffi::SQLITE_FULL, false),
+        (ffi::SQLITE_IOERR_WRITE, false),
+        (ffi::SQLITE_IOERR_FSYNC, true),
+        (ffi::SQLITE_IOERR_SHMSIZE, true),
+        (ffi::SQLITE_NOMEM, true),
+        (ffi::SQLITE_CORRUPT, true),
+    ] {
+        let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        assert_eq!(
+            crate::error::may_be_committed(&error),
+            is_in_doubt,
+            "{code}"
+        );
+    }
+    let handle = opened("commit-nothing");
+    let failed = handle.commit().expect_err("nothing was begun");
+    assert!(!failed.is_in_doubt);
+}
+
 /// An entry commits with what it is about, or not at all.
 #[test]
 fn an_entry_is_written_in_the_transaction_of_its_call_only() {

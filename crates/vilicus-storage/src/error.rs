@@ -35,6 +35,30 @@ pub fn is_refusal(error: &rusqlite::Error) -> bool {
             }))
 }
 
+/// A `COMMIT` that failed.
+#[derive(Debug)]
+pub struct CommitError {
+    /// Why.
+    pub error: Error,
+    /// Whether the transaction may still be in the file. This process sees nothing of it, and the next commit
+    /// of the file writes over it; a process that opens the file before that may find it committed.
+    pub is_in_doubt: bool,
+}
+
+/// Whether a `COMMIT` that gave `error` and ended its transaction may have left it in the write-ahead log.
+///
+/// The transaction is there once its last frame is whole, which is what `COMMIT` writes last, before it syncs
+/// the log. So a write that failed, on a full disk or past a quota, left nothing that counts: SQLite tells
+/// these two codes from the ones that can come after the last frame, such as that of the sync. That holds
+/// where the last frame is not written again to fill a sector, as in this build
+/// (`SQLITE_POWERSAFE_OVERWRITE`). Any other failure is a doubt.
+pub(crate) fn may_be_committed(error: &rusqlite::Error) -> bool {
+    !matches!(
+        error.sqlite_error().map(|failure| failure.extended_code),
+        Some(rusqlite::ffi::SQLITE_FULL | rusqlite::ffi::SQLITE_IOERR_WRITE)
+    )
+}
+
 /// A failure of the storage layer.
 ///
 /// Neither `Display` nor `Debug` prints SQL text, which `rusqlite` includes in some of its

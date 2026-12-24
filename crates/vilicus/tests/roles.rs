@@ -3,7 +3,7 @@
 //! taken from the environment or the command line (AC4).
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
@@ -212,11 +212,14 @@ impl Systemd {
 
     fn told(&self) -> String {
         let mut buffer = [0; 256];
-        let length = self
-            .socket
-            .recv(&mut buffer)
-            .expect("told within the bound");
-        text(&buffer[..length])
+        loop {
+            match self.socket.recv(&mut buffer) {
+                Ok(length) => return text(&buffer[..length]),
+                // Whoever stops and continues this process ends a wait that has a bound.
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("told within the bound: {error}"),
+            }
+        }
     }
 }
 

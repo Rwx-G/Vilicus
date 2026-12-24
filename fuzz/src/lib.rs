@@ -14,9 +14,12 @@
 //!
 //! No crate depends on this one (`ci/crate_graph.toml`, `[isolated.fuzz]`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use serde_json::Value;
+use serde_json::value::RawValue;
 use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditEntry, AuditHash, AuditIdentifiers, AuditOpening,
@@ -28,6 +31,7 @@ use vilicus_proto::egress::{
     PrivateDestination, TunnelBudget,
 };
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
+use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
@@ -151,6 +155,9 @@ impl Target {
             .iter()
             .map(|message| self.input.shape(message))
             .collect();
+        if self.name == MCP_REQUEST {
+            seeds.extend(MCP_SEEDS.iter().map(|seed| seed.as_bytes().to_vec()));
+        }
         seeds.extend(regression_inputs(self));
         seeds
     }
@@ -227,6 +234,13 @@ pub const TARGETS: &[Target] = &[
         decoders: CLOSED_TYPES,
         check: closed_types,
     },
+    Target {
+        name: MCP_REQUEST,
+        input: Input::Message,
+        kind: SocketKind::Control,
+        decoders: &["mcp::read_request"],
+        check: mcp_request,
+    },
     // No decoder of vilicus-proto: the other parser of the product that reads bytes a stranger chose, the
     // egress proxy's reader of DNS answers (Story 5.5, D168). Its input is no longer than a frame.
     Target {
@@ -236,6 +250,15 @@ pub const TARGETS: &[Target] = &[
         decoders: &[],
         check: vilicus_egress::read_answer,
     },
+];
+
+const MCP_REQUEST: &str = "mcp_request";
+
+/// The vectors are CBOR: these give the fuzzer the shape of each request (Story 10.1).
+const MCP_SEEDS: &[&str] = &[
+    r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+    r#"{"jsonrpc":"2.0","id":"a","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+    r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"a","version":"0"}},"name":"add","arguments":{"label":"milk","count":2}}}"#,
 ];
 
 /// The public functions of `vilicus-proto` that take bytes or a reader without decoding them,
@@ -772,6 +795,53 @@ fn hello_reply(data: &[u8]) {
     {
         assert_round_trip(&reply, data);
     }
+}
+
+/// A request of MCP: one that is accepted has no field besides those that were read, as a reader that takes any
+/// field sees it, and its answer repeats its id within a frame. That reader leaves the arguments as text, as the
+/// decoder does: they can hold a number no type reads, which is for the tool's own type to refuse.
+fn mcp_request(data: &[u8]) {
+    type Fields = BTreeMap<String, Box<RawValue>>;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Add {
+        label: String,
+        count: Option<u8>,
+    }
+    let Ok(incoming) = mcp::read_request(data) else {
+        return;
+    };
+    let id = serde_json::to_value(&incoming.id).expect("an id");
+    let answer = incoming.request.map(|request| {
+        let message: Fields = serde_json::from_slice(data).expect("an object");
+        assert!(message.keys().eq(["id", "jsonrpc", "method", "params"]));
+        let params: Fields = serde_json::from_str(message["params"].get()).expect("an object");
+        let McpRequest::CallTool { name, arguments } = request else {
+            assert!(params.keys().eq(["_meta"]));
+            return match request {
+                McpRequest::Discover => McpAnswer::Discovered { build: "0.0.0" },
+                _ => McpAnswer::Tools(Vec::new()),
+            };
+        };
+        assert!(
+            params
+                .keys()
+                .all(|key| ["_meta", "arguments", "name"].contains(&key.as_str()))
+        );
+        let named: String = serde_json::from_str(params["name"].get()).expect("text");
+        assert_eq!(named, name);
+        if let Ok(add) = arguments.read::<Add>() {
+            let given: Value = serde_json::from_str(params["arguments"].get()).expect("an object");
+            assert_eq!(given["label"], add.label.as_str());
+            let count = given.get("count").and_then(Value::as_u64);
+            assert_eq!(count, add.count.map(u64::from));
+        }
+        McpAnswer::Called(Ok(mcp::Object::new()))
+    });
+    let written = mcp::write_answer(&incoming.id, &answer);
+    assert!(written.len() <= SocketKind::Control.max_message_len() as usize);
+    let written: Value = serde_json::from_slice(&written).expect("JSON");
+    assert_eq!(written["id"], id);
 }
 
 /// Decodes `value`, accepted from `data`, as `T`; an accepted `T` round-trips.

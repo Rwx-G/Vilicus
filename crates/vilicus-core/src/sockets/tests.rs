@@ -1440,6 +1440,8 @@ fn the_refusal_of_an_intruder_is_audited_and_cannot_fill_the_log() {
     let mut other = core.connect();
     other.send(&hello("vilicus-gateway.service", PEER_PROTOCOL));
     assert!(other.is_closed());
+    // Each refusal is recorded by a task of its own: two at once come in either order.
+    core.writer.wait_for(1);
     let mut wrong = core.connect();
     wrong.hello(&core.unit, "vilicus.admin");
     assert!(wrong.is_closed());

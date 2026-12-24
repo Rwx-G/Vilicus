@@ -54,6 +54,7 @@ pub mod instance;
 pub mod keys;
 mod log;
 pub mod member_keys;
+mod outgoing;
 pub mod process;
 pub mod record;
 pub mod recovery;

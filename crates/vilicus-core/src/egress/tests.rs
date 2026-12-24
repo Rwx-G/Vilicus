@@ -2,15 +2,20 @@
 //! The proxy here is a thread of the test, which answers as the test says; the product proxy and the Core
 //! meet in the release gate.
 
+use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream as Socket};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use vilicus_proto::message::Response;
-use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
+use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Response};
+use vilicus_proto::{SocketKind, frame};
+use vilicus_types::{ClientError, ErrorCode, Id, MessageKey, RetryClass, UtcMillis};
 
 use super::*;
 use crate::sockets::tests::{runtime, scratch};
+
+const KIND: SocketKind = SocketKind::Control;
 
 /// Far above what any step of these tests takes.
 const LONG: Duration = Duration::from_secs(20);

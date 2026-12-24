@@ -131,6 +131,13 @@ sudo systemctl start $audit
 is "a lost log is said" "$(status)" "audit: audit.no_log"
 is "nothing takes its place" "$(sudo ls -A $logs)" ""
 wait_for "the operator is told how to begin one" said $audit 'have root make the file new-log in /var/lib/vilicus/audit'
+# What SQLite kept beside it is a lost log too, whatever root allows.
+sudo install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null $logs/audit.db-wal
+sudo install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null $logs/new-log
+is "a write-ahead log alone is a lost log" "$(status)" "audit: audit.no_log"
+wait_for "it is named" said $audit "audit.db is missing, and $logs/audit.db-wal is left of it"
+is "nothing takes its place either" "$(sudo ls -A $logs | xargs)" "audit.db-wal new-log"
+sudo find $logs -mindepth 1 -delete
 # As packaging/README.md says.
 sudo install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null $logs/new-log
 another=$(status)
@@ -143,12 +150,40 @@ sudo systemctl stop $audit
 sudo cp -p "$kept/audit.db" $logs/audit.db
 sudo systemctl start $audit
 is "the first log is back" "$(status)" "$one_entry"
-# A damaged log stays as it is, also with a permit beside it.
+
+# --- The files are those of the writer for as long as it runs
+sudo cp -p "$kept/audit.db" "$kept/older"
+is "an entry" "$(unit_asks $core --append $append)" "audit: recorded at 2"
+two_entries="${begun_log% 0} 2"
+sudo mv $logs/audit.db-wal "$kept/wal"
+is "a write-ahead log that is gone is said" "$(status)" "audit: audit.damaged"
+wait_for "its entries are saved" said $audit 'audit.db-wal was removed or replaced, and what it held is now in audit.db'
+is "the Core is not told that an entry is kept" "$(unit_asks $core --append $append)" "audit: audit.damaged"
+sudo systemctl restart $audit
+is "no entry was lost" "$(status)" "$two_entries"
+sudo cp "$kept/older" $logs/audit.db
+is "an older log written over it is said" "$(unit_asks $core --append $append)" "audit: audit.damaged"
 sudo systemctl stop $audit
+sudo cmp "$kept/older" $logs/audit.db || failed "the writer changed the file that was put there"
+echo "ok: the writer left the file that was put there"
+
+# --- A damaged log stays as it is, with the entries a crash left beside it, and uses up the permit
+sudo find $logs -mindepth 1 -delete
+sudo cp -p "$kept/older" $logs/audit.db
+override $audit Restart=no
+sudo systemctl start $audit
+is "an entry after the copy" "$(unit_asks $core --append $append)" "audit: recorded at 2"
+sudo systemctl kill --signal=KILL $audit
+ended() { ! systemctl is-active --quiet $audit; }
+wait_for "the writer is dead" ended
+sudo test -s $logs/audit.db-wal || failed "the crash left no write-ahead log"
+override $audit
 sudo dd if=/dev/urandom of=$logs/audit.db bs=4096 count=1 conv=notrunc status=none
 sudo install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null $logs/new-log
-damaged=$(sudo sha256sum $logs/audit.db)
+damaged=$(sudo sha256sum $logs/audit.db $logs/audit.db-wal)
 sudo systemctl start $audit
 is "a damaged log is said" "$(status)" "audit: audit.damaged"
 is "the Core is told" "$(unit_asks $core --append $append)" "audit: audit.damaged"
-is "it stays as it is" "$(sudo sha256sum $logs/audit.db)" "$damaged"
+sudo test ! -e $logs/new-log || failed "the permit stays beside a damaged log"
+sudo systemctl stop $audit
+is "it stays as it is" "$(sudo sha256sum $logs/audit.db $logs/audit.db-wal)" "$damaged"

@@ -105,6 +105,8 @@ pub struct AuditLog {
     directory: PathBuf,
     /// The files as this process last left them.
     left: Files,
+    /// They could not be looked at after the last write, so `left` is from before it.
+    is_left_unseen: bool,
 }
 
 /// What tells whether a file is the one it was, and unchanged. Any write, and any new or lost name, moves the
@@ -294,6 +296,7 @@ pub fn open_audit(
         head,
         directory: directory.to_owned(),
         left,
+        is_left_unseen: false,
     })
 }
 
@@ -401,6 +404,7 @@ impl AuditLog {
     pub fn append(&mut self, id: Id, entry: &[u8]) -> Result<AuditHead> {
         self.check()?;
         let added = self.add(id, entry);
+        self.is_left_unseen = true;
         let now = Files::of(&self.directory)?;
         if !is_same_file(now.database, self.left.database) {
             return Err(Error::AuditLogMoved);
@@ -409,15 +413,20 @@ impl AuditLog {
             return Err(self.merge_replaced_wal());
         }
         self.left = now;
+        self.is_left_unseen = false;
         added
     }
 
-    /// Whether the files are as this process left them.
+    /// Whether the files are as this process left them, or only the same files when it could not look at them
+    /// after its last write: it would take that write for another's.
     pub fn check(&self) -> Result<()> {
         let now = Files::of(&self.directory)?;
-        if now == self.left {
+        let is_same_database = is_same_file(now.database, self.left.database);
+        let is_same_wal = is_same_file(now.wal, self.left.wal);
+        let is_unseen = self.is_left_unseen && is_same_database;
+        if now == self.left || (is_unseen && is_same_wal) {
             Ok(())
-        } else if now.database == self.left.database && !is_same_file(now.wal, self.left.wal) {
+        } else if (now.database == self.left.database || is_unseen) && !is_same_wal {
             Err(self.merge_replaced_wal())
         } else {
             Err(Error::AuditLogMoved)

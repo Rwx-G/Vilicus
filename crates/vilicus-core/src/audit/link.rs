@@ -12,7 +12,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{
-    AUDIT_PROTOCOL, AuditEntry, AuditError, AuditMessage, AuditReceipt, AuditReply,
+    AUDIT_PROTOCOL, AuditEntry, AuditError, AuditMessage, AuditReply, AuditRequest,
 };
 use vilicus_proto::message::Message;
 use vilicus_types::{ClientFacingError, Id};
@@ -27,8 +27,8 @@ use crate::sockets::race::{First, first};
 pub(super) enum Ask {
     /// Record this entry.
     Append(Box<AuditEntry>),
-    /// Say whether an entry would be recorded.
-    Presence,
+    /// Say whether the log takes entries.
+    Check,
 }
 
 pub(super) struct Asked {
@@ -52,6 +52,15 @@ impl From<io::Error> for Failure {
     }
 }
 
+/// A writer that did not record.
+#[derive(Clone, Copy)]
+struct Ailing {
+    why: Unrecorded,
+    /// An entry found it, on a log that is open: its disk is full, or too slow. The writer may answer a check
+    /// well meanwhile, so only an entry it takes ends this. The refusal made of it is one.
+    is_until_an_entry: bool,
+}
+
 pub(super) struct Link {
     socket: PathBuf,
     thread: Arc<SocketThread>,
@@ -64,7 +73,7 @@ pub(super) struct Link {
     /// It was opened before, or tried.
     is_reconnecting: bool,
     /// Why the writer does not record, as it was last found.
-    ailing: Option<Unrecorded>,
+    ailing: Option<Ailing>,
     /// The log `core.db` was told of.
     noted: Arc<Mutex<Option<Id>>>,
 }
@@ -115,47 +124,82 @@ impl Link {
         if std::mem::replace(&mut self.is_reconnecting, true) {
             sleep(self.bounds.reconnect).await;
         }
-        // One that fails is said by the entry that needs it.
-        if self.connected().await.is_ok() && self.ailing == Some(Unrecorded::Away) {
-            self.works();
-        }
+        // One that fails is said by the entry that needs it. One that is made says nothing of the log.
+        let _ = self.connected().await;
     }
 
     async fn answer(&mut self, ask: &Ask, until: Instant) -> Result<(), Unrecorded> {
-        // Only an entry it takes tells that the log is well again, and that of the refusal this makes is one.
-        if let (Ask::Presence, Some(ailing @ Unrecorded::Refused(_))) = (ask, self.ailing) {
-            return Err(ailing);
+        let is_append = matches!(ask, Ask::Append(_));
+        if let Some(ailing) = self.ailing
+            && ailing.is_until_an_entry
+            && !is_append
+        {
+            return Err(ailing.why);
         }
         // A writer known to be away is tried once: it would make every other entry wait as long.
-        let is_tried_once = self.ailing == Some(Unrecorded::Away);
+        let is_tried_once = matches!(
+            self.ailing,
+            Some(Ailing {
+                why: Unrecorded::Away,
+                ..
+            })
+        );
         loop {
             let error = match timeout_at(until, self.exchange(ask)).await {
-                Ok(Ok(receipt)) => {
+                Ok(Ok(log)) => {
                     self.works();
-                    if let Some(receipt) = receipt {
-                        self.note(receipt.log);
-                    }
+                    self.note(log);
                     return Ok(());
                 }
-                Ok(Err(Failure::Answer(error))) => return Err(self.refused(error)),
+                Ok(Err(Failure::Answer(error))) => return Err(self.refused(error, is_append)),
                 Ok(Err(Failure::Connection(error))) => error,
                 Err(late) => late.into(),
             };
             // A late answer would be taken for that of the next entry.
             self.connection = None;
             if is_tried_once || Instant::now() + self.bounds.again >= until {
-                self.ail(Unrecorded::Away, format_args!("{error}"));
+                let ailing = Ailing {
+                    why: Unrecorded::Away,
+                    is_until_an_entry: is_append && error.kind() == io::ErrorKind::TimedOut,
+                };
+                self.ail(ailing, format_args!("{error}"));
                 return Err(Unrecorded::Away);
             }
             sleep(self.bounds.again).await;
         }
     }
 
-    async fn exchange(&mut self, ask: &Ask) -> Result<Option<AuditReceipt>, Failure> {
-        match ask {
-            Ask::Append(entry) => self.send(entry).await.map(Some),
-            Ask::Presence => Ok(self.ping().await.map(|()| None)?),
+    /// The log that has the entry, or that takes the next.
+    async fn exchange(&mut self, ask: &Ask) -> Result<Id, Failure> {
+        let connection = self.connected().await?;
+        let id = connection.next_request()?;
+        let message = match ask {
+            Ask::Append(entry) => entry.clone().message(id),
+            Ask::Check => AuditRequest::check(id),
+        };
+        let answer: AuditMessage = connection.exchange(&message).await?;
+        match answer {
+            Message::Response(response) if response.request_id == id => {
+                match (ask, response.result) {
+                    (Ask::Append(_), Ok(AuditReply::Recorded(receipt))) => return Ok(receipt.log),
+                    (Ask::Check, Ok(AuditReply::Ready(log))) => return Ok(log),
+                    (_, Ok(_)) => {}
+                    (_, Err(error)) => {
+                        let mut known = AuditError::ALL.iter().copied();
+                        let known = known.find(|known| known.code() == error.code);
+                        return Err(known.map_or_else(
+                            || {
+                                let unknown = "it refused for no reason known";
+                                Failure::Connection(io::Error::other(unknown))
+                            },
+                            Failure::Answer,
+                        ));
+                    }
+                }
+            }
+            _ => {}
         }
+        Err(io::Error::other("it answered nothing that was asked").into())
     }
 
     async fn connected(&mut self) -> io::Result<&mut Outgoing> {
@@ -170,52 +214,25 @@ impl Link {
         Ok(self.connection.insert(connection))
     }
 
-    async fn ping(&mut self) -> io::Result<()> {
-        match self
-            .connected()
-            .await?
-            .exchange(&AuditMessage::Ping)
-            .await?
-        {
-            AuditMessage::Pong => Ok(()),
-            _ => Err(io::Error::other("it answered nothing that was asked")),
-        }
-    }
-
-    async fn send(&mut self, entry: &AuditEntry) -> Result<AuditReceipt, Failure> {
-        let connection = self.connected().await?;
-        let id = connection.next_request()?;
-        let answer: AuditMessage = connection.exchange(&entry.clone().message(id)).await?;
-        match answer {
-            Message::Response(response) if response.request_id == id => match response.result {
-                Ok(AuditReply::Recorded(receipt)) => Ok(receipt),
-                Err(error) => {
-                    let mut known = AuditError::ALL.iter().copied();
-                    let known = known.find(|known| known.code() == error.code);
-                    Err(known.map_or_else(
-                        || Failure::Connection(io::Error::other("it refused for no reason known")),
-                        Failure::Answer,
-                    ))
-                }
-            },
-            _ => Err(io::Error::other("it answered nothing that was asked").into()),
-        }
-    }
-
     fn works(&mut self) {
         if self.ailing.take().is_some() {
             log::line(format_args!("audit: the writer records again"));
         }
     }
 
-    fn refused(&mut self, error: AuditError) -> Unrecorded {
+    fn refused(&mut self, error: AuditError, is_append: bool) -> Unrecorded {
         let why = Unrecorded::Refused(error);
         match error {
             AuditError::NoKey
             | AuditError::NoLog
             | AuditError::Damaged
             | AuditError::NotRecorded => {
-                self.ail(why, format_args!("its log says more"));
+                let ailing = Ailing {
+                    why,
+                    // The others are of a log that is not open, which a check tells as well.
+                    is_until_an_entry: is_append && error == AuditError::NotRecorded,
+                };
+                self.ail(ailing, format_args!("its log says more"));
             }
             // About this entry alone.
             AuditError::Conflict | AuditError::CallIdMismatch => {
@@ -226,9 +243,12 @@ impl Link {
     }
 
     /// Says once that the writer does not record, until it does again.
-    fn ail(&mut self, why: Unrecorded, detail: std::fmt::Arguments<'_>) {
-        if self.ailing.replace(why).is_none() {
-            log::line(format_args!("audit: {why}: {detail}"));
+    fn ail(&mut self, mut ailing: Ailing, detail: std::fmt::Arguments<'_>) {
+        let before = self.ailing;
+        ailing.is_until_an_entry |= before.is_some_and(|before| before.is_until_an_entry);
+        self.ailing = Some(ailing);
+        if before.is_none() {
+            log::line(format_args!("audit: {}: {detail}", ailing.why));
             self.alerts.raise(InstanceAdminAlert::AuditWriterAway);
         }
     }

@@ -27,9 +27,10 @@
 //! # A writer that does not answer
 //!
 //! There is no spool yet (Story 6.3), which is a spool that is always full, and `doc/architecture.md`
-//! section 17 says what is done then. The writer is asked whether it is there before a write runs
-//! ([`Trail::ready`]). When it is not, nothing runs and the refusal may be tried again. When it leaves after
-//! that, the caller is told so with the outcome of the call, which stands. An unlock goes on without it.
+//! section 17 says what is done then. The writer is asked whether its log takes entries before a write runs
+//! ([`Trail::ready`]). When it does not, nothing runs and the refusal may be tried again. When the entry is
+//! not taken after all, the caller is told so with the outcome of the call, which stands, and no other write
+//! begins until the log took an entry. An unlock goes on without it.
 
 use std::fmt;
 use std::io;
@@ -197,9 +198,12 @@ impl Trail {
         self.0.actions.begin()
     }
 
-    /// Whether an entry could be recorded now, asked before what must not happen without one.
+    /// Whether the log takes entries, asked before what must not happen without one. The writer looks at its
+    /// log to answer: it is there, it opens under its key, and nobody moved its end. The entry sent next can
+    /// still fail, on a disk that is full or slow for one: it is then owed, and what comes after is refused
+    /// until the log took an entry.
     pub(crate) async fn ready(&self) -> Result<(), Unrecorded> {
-        self.ask(Ask::Presence).await
+        self.ask(Ask::Check).await
     }
 
     /// Records how the unlock of `member` ended, and gives `unlock` back. A member unlocks also while the

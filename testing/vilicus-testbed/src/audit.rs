@@ -78,6 +78,7 @@ impl Audit {
                 Ok(AuditReply::Recorded(receipt)) => {
                     format!("recorded at {}", receipt.position.sequence)
                 }
+                Ok(AuditReply::Ready(_)) => "another answer".to_owned(),
                 Err(error) => error.code.to_string(),
             },
             _ => "no answer".to_owned(),

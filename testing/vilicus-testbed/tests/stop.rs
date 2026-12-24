@@ -17,7 +17,7 @@ use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditHash, AuditMessage, AuditOutcome, AuditPosition, AuditReceipt,
     AuditReply, AuditRequest,
 };
-use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
+use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{SocketKind, frame};
 use vilicus_types::Id;
 
@@ -82,13 +82,24 @@ impl Writer {
         loop {
             let asked: AuditMessage = frame::read_message(&mut client, KIND).ok()?;
             let answer: AuditMessage = match asked {
-                Message::Request(request) => {
-                    let AuditRequest::Append(entry) = request.body;
+                Message::Request(Request {
+                    request_id,
+                    body: AuditRequest::Check,
+                    ..
+                }) => Message::Response(Response {
+                    request_id,
+                    result: Ok(AuditReply::Ready(Id::from_bytes(LOG).expect("an id"))),
+                }),
+                Message::Request(Request {
+                    request_id,
+                    body: AuditRequest::Append(entry),
+                    ..
+                }) => {
                     let Some(sequence) = self.record(*entry) else {
                         continue;
                     };
                     Message::Response(Response {
-                        request_id: request.request_id,
+                        request_id,
                         result: Ok(AuditReply::Recorded(AuditReceipt {
                             log: Id::from_bytes(LOG).expect("an id"),
                             position: AuditPosition {

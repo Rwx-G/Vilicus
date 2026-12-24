@@ -104,9 +104,12 @@ impl Host {
         {
             fs::create_dir_all(directory).expect("made");
         }
-        // The user of the Core is not root, whom the tests may run as.
+        let audit = places.data.join(AUDIT_DIRECTORY);
+        fs::create_dir(&audit).expect("made");
+        // The users of the Core and of the audit writer are not root, whom the tests may run as.
         if fs::metadata(&places.data).expect("metadata").uid() == 0 {
             std::os::unix::fs::chown(&places.data, Some(4711), Some(4712)).expect("given");
+            std::os::unix::fs::chown(&audit, Some(4713), Some(4714)).expect("given");
         }
         Self { root, places }
     }
@@ -190,7 +193,8 @@ fn names(files: &BTreeMap<PathBuf, Vec<u8>>) -> Vec<String> {
     files.keys().map(name).collect()
 }
 
-const WHOLE: [&str; 3] = ["core.db", AUDIT_KEY, INSTANCE_KEY];
+/// In the order of their paths.
+const WHOLE: [&str; 4] = [NEW_LOG_PERMIT, "core.db", AUDIT_KEY, INSTANCE_KEY];
 
 #[test]
 fn a_new_instance_has_its_keys_and_its_core_db() {
@@ -227,7 +231,14 @@ fn nothing_that_is_there_is_replaced() {
         fs::write(&path, b"").expect("written");
         path
     }
-    let cases: [(&str, Plant); 10] = [
+    let cases: [(&str, Plant); 13] = [
+        ("audit-log", |host| vec![put(host.data("audit/audit.db"))]),
+        ("log-of-the-audit-log", |host| {
+            vec![put(host.data("audit/audit.db-wal"))]
+        }),
+        ("index-of-the-audit-log", |host| {
+            vec![put(host.data("audit/audit.db-shm"))]
+        }),
         ("key", |host| vec![put(host.sealed(INSTANCE_KEY))]),
         ("key-in-clear", |host| {
             vec![put(host.places.clear[0].join(INSTANCE_KEY))]
@@ -326,6 +337,58 @@ fn a_lost_core_db_is_made_under_a_key_in_clear() {
     host.create(&Turning::default()).expect("made");
     fs::write(host.sealed(INSTANCE_KEY), turned(INSTANCE_KEY, &[0x42; 32])).expect("written");
     assert_eq!(host.counter().confirmed, None);
+}
+
+/// Story 6.1 (D171): the permit is the audit writer's, and there is none beside a log.
+#[test]
+fn a_new_instance_lets_the_audit_writer_begin_a_log_once() {
+    let host = Host::new("instance-permit");
+    host.create(&Turning::default()).expect("made");
+    let of = |path: &Path| fs::metadata(path).expect("metadata");
+    let audit = host.data(AUDIT_DIRECTORY);
+    let (permit, directory) = (of(&audit.join(NEW_LOG_PERMIT)), of(&audit));
+    assert_eq!(
+        (permit.uid(), permit.gid(), permit.len()),
+        (directory.uid(), directory.gid(), 0)
+    );
+
+    // Beside its audit key: a log, or what is left of one that was lost.
+    for name in AUDIT_FILES {
+        let host = Host::new("instance-with-a-log");
+        fs::write(host.sealed(AUDIT_KEY), turned(AUDIT_KEY, &[0x42; 32])).expect("written");
+        let log = host.data(AUDIT_DIRECTORY).join(name);
+        fs::write(&log, b"a log").expect("written");
+        let left = Creation::begin(host.places.clone())
+            .and_then(|creation| creation.left_of_the_audit_log())
+            .expect("looked");
+        let is_whole = name == AUDIT_FILES[0];
+        assert_eq!(left, if is_whole { vec![] } else { vec![log.clone()] });
+        host.create(&Turning::default()).expect("made");
+        assert_eq!(fs::read(&log).expect("read"), b"a log");
+        assert!(!host.data(AUDIT_DIRECTORY).join(NEW_LOG_PERMIT).exists());
+    }
+
+    // A household that lost its core.db may have lost its log as well: nobody says so for it.
+    let host = Host::new("instance-lost-permit");
+    fs::write(host.sealed(INSTANCE_KEY), turned(INSTANCE_KEY, &[0x42; 32])).expect("written");
+    fs::write(host.data("wrappers.db"), b"a household").expect("written");
+    host.create(&Turning::default()).expect("made");
+    assert!(!host.data("audit").join(NEW_LOG_PERMIT).exists());
+}
+
+/// The user of the Core has the directory above, and may put a link there.
+#[test]
+fn no_permit_is_written_through_a_link() {
+    let host = Host::new("instance-permit-link");
+    let elsewhere = host.root.join("elsewhere");
+    fs::rename(host.data(AUDIT_DIRECTORY), &elsewhere).expect("moved");
+    std::os::unix::fs::symlink(&elsewhere, host.data(AUDIT_DIRECTORY)).expect("linked");
+    assert!(matches!(
+        host.create(&Turning::default()),
+        Err(InstanceError::File(_, _))
+    ));
+    assert_eq!(fs::read_dir(&elsewhere).expect("read").count(), 0);
+    assert!(!host.sealed(INSTANCE_KEY).exists());
 }
 
 /// The audit key of a log is kept, sealed or in clear.
@@ -494,7 +557,7 @@ fn a_run_that_did_not_end_is_ended_or_begun_again_by_the_next() {
 /// key last, since a host with its instance key and its `core.db` counts as whole.
 #[test]
 fn the_instance_key_is_in_place_after_all_the_rest() {
-    for taken in 0..WHOLE.len() {
+    for taken in 0..3 {
         let host = Host::new(&format!("instance-order-{taken}"));
         let creation = host.begin();
         creation
@@ -537,7 +600,9 @@ fn each_step_is_durable_before_the_next() {
             staged(&host.data("core.db")),
             data.clone(),
             store.clone(),
-            data,
+            data.clone(),
+            data.join(AUDIT_DIRECTORY).join(NEW_LOG_PERMIT),
+            data.join(AUDIT_DIRECTORY),
             store.clone(),
             store,
         ]

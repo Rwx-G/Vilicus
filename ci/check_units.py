@@ -67,6 +67,8 @@ HELPER = "vilicus-units@.service"
 HELPER_SOCKET = "vilicus-units.socket"
 EGRESS_HELPER = "vilicus-units-egress@.service"
 EGRESS_HELPER_SOCKET = "vilicus-units-egress.socket"
+AUDIT_HELPER = "vilicus-units-audit@.service"
+AUDIT_HELPER_SOCKET = "vilicus-units-audit.socket"
 WITNESS = "vilicus-filter-witness.service"
 PROBE = "vilicus-filter-probe.service"
 EGRESS = "vilicus-egress.service"
@@ -220,7 +222,7 @@ ExecPaths=/usr
 BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
 """
 
-# The two sockets of the units helper, and what answers there.
+# The sockets of the units helper, and what answers there.
 ASKED = """
 [Unit]
 After=vilicus.target
@@ -264,8 +266,8 @@ UNITS: dict[str, tuple[str, ...]] = {
 [Install]
 WantedBy=multi-user.target
 """,),
-    # PrivateUsers= is absent: the Core checks who its peers are (D125), and so does the egress proxy. The audit
-    # writer will too.
+    # PrivateUsers= is absent: the Core checks who its peers are (D125), and so do the egress proxy and
+    # the audit writer.
     CORE: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
@@ -275,7 +277,7 @@ After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wa
 Type=notify
 User=vilicus-core
 Group=vilicus-core
-SupplementaryGroups=vilicus-egress
+SupplementaryGroups=vilicus-egress vilicus-audit
 ExecStart=/usr/bin/vilicus core
 ImportCredential=vilicus.instance-key
 DeviceAllow=char-tpm rw
@@ -310,15 +312,21 @@ ListenStream=127.0.0.1:443
 """),
     AUDIT: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
-After=vilicus.target
+Wants=vilicus-units-audit.socket
+After=vilicus.target vilicus-units-audit.socket
 [Service]
-Type=exec
+Type=notify
 User=vilicus-audit
 Group=vilicus-audit
 ExecStart=/usr/bin/vilicus audit
 ImportCredential=vilicus.audit-key
 DeviceAllow=char-tpm rw
 ExecStopPost=-/usr/bin/vilicus audit-ended ${EXIT_STATUS}
+TimeoutStopSec=*
+RuntimeDirectory=vilicus/audit
+RuntimeDirectoryMode=0750
+BindReadOnlyPaths=/run/vilicus /run/systemd/notify
+BindPaths=/run/vilicus/audit
 ReadWritePaths=/var/lib/vilicus/audit
 """),
     EGRESS: (SERVICE, MEMBER, RESTARTED, """
@@ -370,6 +378,16 @@ SocketUser=vilicus-egress
     EGRESS_HELPER: (SERVICE, ANSWERS, """
 [Service]
 ExecStart=/usr/lib/vilicus/vilicus-units answer-egress %i
+"""),
+    # The same for the user of the audit writer (D171).
+    AUDIT_HELPER_SOCKET: (MEMBER, ASKED, """
+[Socket]
+ListenStream=/run/vilicus/units/audit.sock
+SocketUser=vilicus-audit
+"""),
+    AUDIT_HELPER: (SERVICE, ANSWERS, """
+[Service]
+ExecStart=/usr/lib/vilicus/vilicus-units answer-audit %i
 """),
     # The check of the address filter before the Core (AD-16, D168). The witness has no such filter (WITHOUT),
     # and the probe has nothing else that could refuse its datagram.

@@ -88,7 +88,48 @@ This version makes no backup of its own, and a copy of a key that is sealed to a
   back** without its instance key. Keep every file: a later version is to have one.
 - **The audit key alone is lost**: the audit log opens no more. The Core still starts, and nothing makes a new audit
   key for an instance that is there. On a host that is to have a new instance, move the old audit key away, and
-  keep it: the command makes nothing beside one that does not open.
+  keep it: the command makes nothing beside one that does not open. It makes no new audit key beside an audit log
+  either: move that log away too, and keep it.
+
+## The audit log
+
+`/var/lib/vilicus/audit/audit.db` holds one entry for each action, chained by hashes under the audit key. The audit
+writer alone opens it, and only ever adds to it. `journalctl -u vilicus-audit` says when it records nothing, and why.
+
+- **To put a log back**, stop the writer first: it holds the files it opened, and one that is written over
+  under it is at best refused. `audit.db-wal` holds the last entries until the writer stops well: keep it with the
+  `audit.db` it was beside, and never put one beside another `audit.db`. As root, with the log in `/path/to/log` and
+  an empty directory `/path/to/aside`:
+
+```
+systemctl stop vilicus.target
+find /var/lib/vilicus/audit -name 'audit.db*' -exec mv -t /path/to/aside {} +
+install -m 0600 -o vilicus-audit -g vilicus-audit /path/to/log/audit.db* /var/lib/vilicus/audit/
+systemctl start vilicus.target
+```
+
+- **The log is missing.** The writer begins no other, since the last one may only be misplaced, and records nothing.
+  An `audit.db-wal` or `audit.db-shm` without its `audit.db` is a log that was lost too: the journal names it, and
+  `vilicus instance create` begins no log beside it. Put the log back. To give it up for a new log, which is a step
+  of root and shows as a log of another id, move what is left away as above, then:
+
+```
+install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/audit/new-log
+```
+
+  The writer removes that file as it begins the log, and also when it finds an `audit.db`. `vilicus instance create`
+  leaves it for a new instance.
+- **The log does not open, or is not as the writer left it.** The writer leaves the files as they are and records
+  nothing until it is started again. Copy the directory away before you change anything. While it runs, the writer
+  takes any change by another process for damage, also of a mode, an owner or a hard link, and SQLite run by root
+  changes one as it opens the log: copy the files and look at the copy. In one case the writer writes: when
+  `audit.db-wal` alone was removed or replaced, its entries go into `audit.db`, and a restart goes on from them.
+- **The disk is full.** An entry is refused until there is space again; nothing needs a restart.
+- **What the chain does not show.** Whoever can read the audit key, root on this host first, can write another log.
+  Nor does the file show that its end was cut, or that an older copy was put back, while the writer was stopped. Only a
+  hash kept elsewhere shows it, and this version sends none. A running writer sees a change of its files at the next
+  entry or status, unless it falls within the moment an entry is written, or leaves the size and the change time as
+  they were: root can do that through the clock or the disk.
 
 ## Removing
 
@@ -115,10 +156,9 @@ polkit rule is shipped.
 
 ## Units without a process
 
-The Gateway and the audit writer are placeholders in this version: the process does nothing but say so. The package
-does not enable the Gateway or its socket before it exists (Story 7.1), so that nothing shows as running that
-serves nobody. The audit writer runs, since the Core starts it whether it is enabled or not, and the order in which
-both stop is that of the finished version. Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run. Each of
+The Gateway is a placeholder in this version: the process does nothing but say so. The package does not enable it or
+its socket before it exists (Story 7.1), so that nothing shows as running that serves nobody. The audit writer runs, and
+the Core sends it nothing yet (Story 6.2). Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run. Each of
 these units says it in its `Description=`.
 
 ## Stopping and starting
@@ -126,10 +166,11 @@ these units says it in its `Description=`.
 Act on `vilicus.target`: `systemctl restart vilicus.target`, `systemctl stop vilicus.target`. systemd then does
 it in one job, in which the Core ends before the audit writer that records its last actions. A stop returns once every
 member ended; a start returns before they are ready, so ask `systemctl status 'vilicus-*'`. The host's own stop
-keeps that order too. `systemctl stop` with several names makes a job of each: `systemctl stop vilicus-audit
-vilicus-core` ends the audit writer while the Core still works.
+keeps that order too. `systemctl stop` with several names makes a job of each. An audit writer that
+is told to stop while the Core has its connection takes nobody new, and serves the Core until it leaves, for 40 seconds
+at most: `systemctl stop vilicus-audit` alone can take as long.
 
-The target holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the two sockets
+The target holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the sockets
 of the units helper. The AI processes and the plugins are not in it: the Core has them started, and they stop with
 the Core. `vilicus-clock-wait.service` runs once for each boot and has nothing to stop. A member that fails, or is
 restarted by name, leaves the others running: the audit writer can restart without locking every member.
@@ -181,6 +222,8 @@ Core alone.
 
 ## The egress proxy and the network of the host
 
+- The group `vilicus-audit` opens the socket the audit writer takes entries on. The Core's unit has it; add no user to
+  it.
 - The group `vilicus-egress` opens the sockets of the proxy. The units that may use them have it; add no user to it.
 - The proxy asks the DNS servers of `/etc/resolv.conf`, or those behind `systemd-resolved`. After installing or
   removing a manager of that file, `systemd-resolved` or NetworkManager for two, restart the proxy: it does not see a

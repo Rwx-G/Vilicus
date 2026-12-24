@@ -1,0 +1,24 @@
+# The socket the audit writer asks the units helper on, one question only: the cgroup of the Core (D171).
+[Unit]
+Description=Vilicus units helper socket of the audit writer
+After=vilicus.target
+PartOf=vilicus.target
+
+[Socket]
+ListenStream=/run/vilicus/units/audit.sock
+# systemd makes the directory, for root; the writer checks that nobody else may write in it.
+DirectoryMode=0755
+SocketUser=vilicus-audit
+SocketMode=0600
+RemoveOnStop=yes
+# One process for each question, within the limits vilicus-units.socket explains.
+Accept=yes
+Backlog=16
+MaxConnections=128
+PollLimitIntervalSec=2s
+PollLimitBurst=20
+TriggerLimitIntervalSec=2s
+TriggerLimitBurst=200
+
+[Install]
+WantedBy=vilicus.target

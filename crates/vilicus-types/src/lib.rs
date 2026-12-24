@@ -81,6 +81,7 @@ macro_rules! closed_set {
     };
 }
 
+mod action;
 mod argon2id;
 mod availability;
 mod call_id;
@@ -106,6 +107,7 @@ mod time;
 #[cfg(test)]
 mod test_support;
 
+pub use action::ActionName;
 pub use argon2id::{
     ARGON2ID_CONCURRENCY_LIMIT, ARGON2ID_FLOOR_OPTIONS, ARGON2ID_MAX_LANES,
     ARGON2ID_MAX_MEMORY_KIB, ARGON2ID_MAX_WORK_KIB, ARGON2ID_MEMORY_BUDGET_KIB,

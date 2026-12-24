@@ -16,8 +16,9 @@ StartLimitIntervalSec=0
 Type=notify
 User=vilicus-core
 Group=vilicus-core
-# It opens the sockets of the egress proxy, and nothing else (D168).
-SupplementaryGroups=vilicus-egress
+# They open the sockets of the egress proxy (D168) and the one for entries of the audit writer (D171), and nothing
+# else.
+SupplementaryGroups=vilicus-egress vilicus-audit
 ExecStart=/usr/bin/vilicus core
 # The instance key, from the credential stores of the host, sealed or not (AD-22, D170). Where there is
 # none the Core starts and says that core.db stays closed. One that does not open here has systemd start

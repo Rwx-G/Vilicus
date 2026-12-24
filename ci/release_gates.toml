@@ -245,10 +245,17 @@ checks = "a start or a stop the units helper takes while the Core stops, or once
 timeout = 120
 command = 'bash ../files/ci/gates/start_while_stopping.sh'
 
-# Story 5.4, AC8.
+# Story 6.1, AC1, AC2 and AC5.
+[gate.testbed-audit-writer]
+target = "testbed"
+checks = "the shipped audit writer takes entries from the Core's unit alone and answers root alone, whoever else has a way to its sockets; its helper's socket tells it the Core's cgroup and nothing else; it begins a log only when root allowed one"
+timeout = 420
+command = 'bash ../files/ci/gates/audit_writer.sh'
+
+# Story 5.4, AC8, and Story 6.1, AC6.
 [gate.testbed-audit-writer-stops-last]
 target = "testbed"
-checks = "when the target, the host or the operator stops the Core and the audit writer during an action, its entry is recorded; the audit writer alone fails and restarts without the Core"
+checks = "when the target, the host or the operator stops the Core and the audit writer during an action, its entry is recorded, also when the audit writer is told to stop first; it alone fails and restarts without the Core"
 timeout = 120
 command = 'bash ../files/ci/gates/audit_order.sh'
 

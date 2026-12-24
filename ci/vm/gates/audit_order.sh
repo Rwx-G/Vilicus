@@ -1,40 +1,51 @@
 # Story 5.4, AC8 (AD-17): the operator or the host stops the Core and the audit writer, during an action. The Core
-# ends first, so the writer still takes the entry of that action. The writer is not built: a double under its
-# shipped unit records what it is sent, and ends at once when it is told to.
+# ends first, so the writer still takes the entry of that action. Story 6.1, AC6: also when the writer alone is told
+# to stop first. The writer is the shipped one; the Core is the testbed's, which sends it one entry.
 . "$(dirname "$0")/common.sh"
+. "$here/instance.sh"
 
 audit=vilicus-audit.service
-entries=/var/lib/vilicus/audit/entries
-socket=/run/vilicus/audit/audit.sock
+socket=/run/vilicus/audit/append.sock
 sudo install -m 0755 -t $opt "$testbed/vilicus-testbed"
-override $audit RuntimeDirectory=vilicus/audit BindPaths=/run/vilicus/audit ExecStart= \
-  "ExecStart=$opt/python3 $opt/unit_probe.py record $socket $entries"
+# shellcheck disable=SC2086
+at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
+entries=0
 override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --stop-during-a-call /var/lib/vilicus/work $socket"
 
-# One round: starts all of Vilicus, runs a command while the action runs, and looks for the entry and the order.
-round() {
-  local name=$1
-  shift
+# Starts all of Vilicus, and waits for the action.
+begin() {
   sudo systemctl stop vilicus.target
-  sudo rm -rf --one-file-system /var/lib/vilicus/work $entries
+  sudo rm -rf --one-file-system /var/lib/vilicus/work
   sudo install -d -o vilicus-core -m 0700 /var/lib/vilicus/work
   begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')
   sudo systemctl start vilicus.target
-  wait_for "the audit writer came with the Core" said $audit '^listening$'
+  wait_for "the audit writer came with the Core" said $audit "^vilicus audit: the log .* is open, entries=$entries\$"
   wait_for "the action" said $core '^the call runs$'
   # Not before it runs: systemd shows no watchdog for a unit it never started.
   unit_holds $core ExecStart
-  sudo test ! -e $entries || failed "an entry before the end of the action"
-  "$@"
+}
+# Looks for the entry once both ended, and for the order in which systemd says it stopped them.
+recorded() {
+  local name=$1
+  entries=$((entries + 1))
   wait_for "$name: the Core ended" said $core '^vilicus core: stopped$'
   wait_for "$name: the audit writer ended" said $audit '^Stopped vilicus-audit'
   sudo journalctl --no-pager -o short-precise --since "$begun" -u $core -u $audit
   said $core '^committed: true, keys wiped: true$' || failed "$name: the action was not committed"
-  said $core '^entry: recorded$' || failed "$name: the entry was not acknowledged"
-  is "$name: the entry" "$(sudo head -n 1 $entries)" "an entry of the testbed"
+  said $core "^entry: recorded at $entries\$" || failed "$name: the entry was not acknowledged"
+  said $audit "^vilicus audit: the log is closed, entries=$entries\$" || failed "$name: the log does not end with it"
+  if said $audit 'is served no more'; then failed "$name: the writer did not wait for the Core"; fi
+  local order=${2:-Stopping vilicus-core Stopped vilicus-core Stopping vilicus-audit Stopped vilicus-audit}
   is "$name: the order" "$(sudo journalctl --no-pager -o cat --since "$begun" -u $core -u $audit \
-    | sed -n 's/^\(Stopped\|Stopping\) \(vilicus-[a-z]*\).*/\1 \2/p' | head -n 4 | xargs)" \
-    "Stopping vilicus-core Stopped vilicus-core Stopping vilicus-audit Stopped vilicus-audit"
+    | sed -n 's/^\(Stopped\|Stopping\) \(vilicus-[a-z]*\).*/\1 \2/p' | head -n $(($(wc -w <<<"$order") / 2)) | xargs)" "$order"
+}
+# One round: a command while the action runs, then the entry and the order.
+round() {
+  local name=$1
+  shift
+  begin
+  "$@"
+  recorded "$name"
 }
 
 stop_target() { sudo systemctl stop vilicus.target; left=$(systemctl is-active $core $audit | xargs); }
@@ -50,6 +61,17 @@ round "the Core named first" sudo systemctl stop $core $audit
 printf '%s\n' '[Unit]' "Conflicts=$audit $core" | sudo tee $overrides/vilicus-gate-shutdown.target >/dev/null
 sudo systemctl daemon-reload
 round "the end of the host" sudo systemctl start vilicus-gate-shutdown.target
+
+# The writer is told to stop while the Core has its connection: it takes nobody new, and stays for the Core.
+begin
+sudo systemctl stop --no-block $audit
+wait_for "the writer stops" said $audit '^vilicus audit: stopping: no new connection is taken$'
+closed() { ! sudo $opt/vilicus-testbed audit --append $socket | grep -v 'Connection refused'; }
+wait_for "it takes no new connection" closed
+is "it waits for the Core" "$(systemctl is-active $audit $core | xargs)" "deactivating active"
+sudo systemctl stop $core
+# The two end within a moment of each other, the writer once the Core's process left: systemd may name either first.
+recorded "the writer named first" "Stopping vilicus-audit Stopping vilicus-core"
 
 # The writer alone fails, then restarts: the Core stays, and its keys with it (AD-17).
 override $core

@@ -10,7 +10,7 @@ if [ "$1" = purge ]; then
   # What the package depends on may be gone by now.
   if [ -x /usr/bin/deb-systemd-helper ]; then
     deb-systemd-helper purge vilicus.target vilicus-core.service vilicus-audit.service vilicus-egress.service \
-      vilicus-units.socket vilicus-units-egress.socket vilicus-gateway.service vilicus-gateway.socket >/dev/null
+      vilicus-units.socket vilicus-units-egress.socket vilicus-units-audit.socket vilicus-gateway.service vilicus-gateway.socket >/dev/null
   fi
   if [ -e /var/lib/vilicus ]; then
     echo "vilicus: the data of the household stay in /var/lib/vilicus, and the keys that open them in"

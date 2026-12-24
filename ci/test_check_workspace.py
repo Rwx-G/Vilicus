@@ -288,7 +288,11 @@ class HandWrittenEdgeTest(WorkspaceTestCase):
         ("vilicus-mod-sample", "vilicus-storage"),
         ("vilicus-mod-reference", "vilicus-mod-sample"),
         ("vilicus-plugin-sdk", "vilicus-core"),
-        ("vilicus-audit", "vilicus-storage"),
+        # It has the audit key and its file, and nothing of the Core (D171).
+        ("vilicus-audit", "vilicus-core"),
+        ("vilicus-audit", "vilicus-module-api"),
+        ("vilicus-egress", "vilicus-crypto"),
+        ("vilicus-egress", "vilicus-storage"),
         ("vilicus-egress", "vilicus-core"),
         ("vilicus-plugin-sample", "vilicus-core"),
         ("vilicus-plugin-sample", "vilicus-module-api"),

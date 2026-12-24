@@ -76,7 +76,7 @@ for name in core gateway audit egress; do
   is "vilicus-$name has no shell and no home" "$(getent passwd vilicus-$name | cut -d: -f 6-)" "/:/usr/sbin/nologin"
 done
 is "what starts with the host" "$(systemctl list-unit-files --state=enabled --no-legend 'vilicus*' | awk '{ print $1 }' | sort | xargs)" \
-  "vilicus-audit.service vilicus-core.service vilicus-egress.service vilicus-units-egress.socket vilicus-units.socket vilicus.target"
+  "vilicus-audit.service vilicus-core.service vilicus-egress.service vilicus-units-audit.socket vilicus-units-egress.socket vilicus-units.socket vilicus.target"
 is "the Gateway does not" "$(systemctl is-active vilicus-gateway.service vilicus-gateway.socket | xargs)" "inactive inactive"
 wait_for "the Core names the command" said $core 'run `vilicus instance create`'
 is "only the Core runs under its user" "$(ps -o pid= -u vilicus-core | xargs)" "$(main_pid $core)"
@@ -108,7 +108,7 @@ for delay in 0 0.05 0.1 0.15 0.2 0.25 0.3 0.35 0.4 0.5 0.55 0.6 0.65 0.7 1; do
   sudo test -e $sealed || continue
   opens "the instance of a command that was killed as it ended"
   sudo systemctl stop vilicus.target
-  sudo find $data $store \( -name 'core.db*' -o -name 'vilicus.*' \) -delete
+  sudo find $data $store \( -name 'core.db*' -o -name 'vilicus.*' -o -name 'audit.db*' -o -name new-log \) -delete
 done
 if sudo test -e $data/core.db; then
   # shellcheck disable=SC2086
@@ -183,6 +183,13 @@ at_a_terminal "a missing audit key" 1 expect "has its instance" expect "vilicus.
 head -c 32 /dev/urandom | sudo systemd-creds encrypt --with-key=host --name=another - $audit_key
 sudo mv $sealed "$work/instance-key"
 sudo mv $data/core.db "$work/core.db"
+# Nor is a new audit key made beside a log it would not open.
+sudo mv $audit_key "$work/other-key"
+before=$(household)
+# shellcheck disable=SC2086
+at_a_terminal "an audit log without its key" 1 expect "$data/audit/audit.db" expect "move that log away" $create
+unchanged "nothing is made beside the log" "$before"
+sudo mv "$work/other-key" $audit_key
 before=$(household)
 # shellcheck disable=SC2086
 at_a_terminal "an audit key of another host" 1 expect "systemd does not open $audit_key" expect "move that key away" $create
@@ -199,9 +206,9 @@ unchanged "all is back" "$whole"
 # --- AC4, AC7, AC10: an upgrade, with the settings of the operator and data of members
 echo 'backup_schedule = 12' | sudo tee -a /etc/vilicus/vilicus.toml >/dev/null
 settings=$(sha256sum /etc/vilicus/vilicus.toml)
-echo "a member's" | sudo tee $data/tasks.member.db $data/audit/audit.db >/dev/null
+echo "a member's" | sudo tee $data/tasks.member.db >/dev/null
 sudo chown vilicus-core: $data/tasks.member.db
-sudo chown vilicus-audit: $data/audit/audit.db
+sudo test -s $data/audit/audit.db || failed "no audit log"
 sudo ln -s /etc/hostname $data/a-link
 whole=$(household)
 # A Core that runs writes to core.db, whoever started it. So each step is compared twice: here without that file,

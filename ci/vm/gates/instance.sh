@@ -9,6 +9,10 @@ zone='The time zone of the household'
 if test -e /dev/tpmrm0; then
   has_tpm=yes
   to_zone=(expect "sealed to the TPM" expect "$zone")
+elif compgen -G '/dev/tpmrm*' >/dev/null; then
+  # The gate of the TPM took it from its driver, which gave it another number since: systemd asks for the first.
+  has_tpm=
+  to_zone=(expect "a TPM that cannot be used" expect "Go on without the TPM?" send 'yes\n' expect "$zone")
 else
   has_tpm=
   to_zone=(expect "sees no TPM" expect "Go on without the TPM?" send 'yes\n' expect "$zone")

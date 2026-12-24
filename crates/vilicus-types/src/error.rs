@@ -91,6 +91,8 @@ macro_rules! dotted_name {
     };
 }
 
+pub(crate) use dotted_name;
+
 dotted_name! {
     /// A stable error code, such as `policy.denied`: it never changes meaning once released, so
     /// clients may branch on it.

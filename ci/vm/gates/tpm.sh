@@ -48,7 +48,7 @@ device=$(basename "$(readlink -f /sys/class/tpm/tpm0/device)")
 back() { echo "$device" | sudo tee "$driver/bind" >/dev/null 2>&1 || true; reset_units; }
 trap back EXIT
 echo "$device" | sudo tee "$driver/unbind" >/dev/null
-sudo find $data $store -name 'core.db*' -delete -o -name 'vilicus.*' -delete
+sudo find $data $store -name 'core.db*' -delete -o -name 'vilicus.*' -delete -o -name 'audit.db*' -delete
 before=$(household)
 # shellcheck disable=SC2086
 at_a_terminal "it is not passed over in silence" 1 expect "a TPM that cannot be used" send 'no\n' expect "Nothing was changed" $create

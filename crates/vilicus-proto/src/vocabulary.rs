@@ -1,14 +1,15 @@
 //! The shared vocabulary of `vilicus-types` on the wire, mapped by hand through [`crate::wire`].
 //!
 //! An identifier is its 16-byte stored form as a byte string, a time its UTC milliseconds as an
-//! integer, a closed set one of its names as text, an error code or a message key its dotted name
-//! as text, and a `source` the name of its kind alone (`system`) or a map of one entry from the
+//! integer, a closed set one of its names as text, an action name, an error code or a message key its
+//! dotted name as text, and a `source` the name of its kind alone (`system`) or a map of one entry from the
 //! kind's name to its payload, the shape `vilicus-types` gives it in serde. Each value is checked
 //! by the constructor `vilicus-types` provides, so a malformed one is refused, never repaired.
 
 use vilicus_types::{
-    ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass, Id, MessageKey, ModuleName,
-    OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
+    ActionName, ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass, Id, MessageKey,
+    ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier,
+    UtcMillis,
 };
 
 use crate::value::Cbor;
@@ -114,7 +115,7 @@ macro_rules! dotted_names {
     };
 }
 
-dotted_names!(ErrorCode, MessageKey, ModuleName);
+dotted_names!(ActionName, ErrorCode, MessageKey, ModuleName);
 
 impl Wire for ClientError {
     fn to_cbor(&self) -> Cbor {

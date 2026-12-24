@@ -330,9 +330,9 @@ impl core::fmt::Debug for CoreStore {
 }
 
 /// One row of `sqlite_master`: type, name, table name, SQL text.
-type SchemaRow = (String, String, String, Option<String>);
+pub(crate) type SchemaRow = (String, String, String, Option<String>);
 
-fn schema_rows(connection: &Connection) -> Result<Vec<SchemaRow>> {
+pub(crate) fn schema_rows(connection: &Connection) -> Result<Vec<SchemaRow>> {
     let mut statement =
         connection.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY 1, 2")?;
     let rows = statement.query_map([], |row| {
@@ -341,7 +341,7 @@ fn schema_rows(connection: &Connection) -> Result<Vec<SchemaRow>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)

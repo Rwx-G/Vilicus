@@ -16,6 +16,7 @@ use std::path::Path;
 
 use vilicus_types::{Id, ModuleName, Partition};
 
+use crate::audit_chain::AuditChainKey;
 use crate::core_rows::CoreRowsKey;
 use crate::derive::Label;
 use crate::error::CryptoError;
@@ -75,6 +76,8 @@ pub enum Role {
     CoreRowsKey,
     /// The SQLCipher key of `audit.db`, derived from the audit key (D114).
     AuditDatabaseKey,
+    /// The key of the audit log's hash chain, derived from the audit key (D22).
+    AuditChainKey,
     /// The SQLCipher key of one module file of a partition of the given kind (D3).
     FileKey(PartitionKind),
     /// The MAC key of the `wrappers.db` record set, derived from the household key.
@@ -117,6 +120,7 @@ impl Role {
             | (Self::CoreMetadataKey, Self::CoreMetadataKey)
             | (Self::CoreRowsKey, Self::CoreRowsKey)
             | (Self::AuditDatabaseKey, Self::AuditDatabaseKey)
+            | (Self::AuditChainKey, Self::AuditChainKey)
             | (Self::WrapperSetKey, Self::WrapperSetKey)
             | (Self::MemberPrivateKey, Self::MemberPrivateKey)
             | (Self::InboxPrivateKey, Self::InboxPrivateKey)
@@ -181,6 +185,13 @@ pub(crate) const AUDIT_DATABASE_KEY: Derivation = Derivation {
     label: crate::label!("vilicus/v1/audit/db"),
     parent: Role::AuditKey,
     child: Role::AuditDatabaseKey,
+};
+
+/// The key of the audit log's hash chain, from the audit key (D22).
+pub(crate) const AUDIT_CHAIN_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/audit/chain-mac"),
+    parent: Role::AuditKey,
+    child: Role::AuditChainKey,
 };
 
 /// The key of a module file of a member's personal partition, from the member's DEK.
@@ -292,11 +303,12 @@ pub(crate) const AUDIT_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
         reason = "the registry is read by the tests; the build checks each entry"
     )
 )]
-pub(crate) const DERIVATIONS: [Derivation; 17] = [
+pub(crate) const DERIVATIONS: [Derivation; 18] = [
     HOME_PARTITION_ROOT,
     CORE_METADATA_KEY,
     CORE_ROWS_KEY,
     AUDIT_DATABASE_KEY,
+    AUDIT_CHAIN_KEY,
     PERSONAL_FILE_KEY,
     HOUSEHOLD_FILE_KEY,
     HOME_FILE_KEY,
@@ -530,7 +542,7 @@ impl InstanceKey {
     }
 }
 
-/// The audit key (D114): the key of `audit.db`, and later of the audit log's HMAC chain and the
+/// The audit key (D114): the key of `audit.db` and of the audit log's hash chain, and later of the
 /// backup manifest's MAC. Not `Clone`, `Debug` or `Display`; its slot is wiped when it is dropped.
 pub struct AuditKey {
     key: SymmetricKey,
@@ -567,6 +579,13 @@ impl AuditKey {
             key,
             database: Database::Audit,
         })
+    }
+
+    /// The key of the audit log's hash chain, `vilicus/v1/audit/chain-mac` (D22). It outlives the wipe of
+    /// SIGTERM ([`AuditChainKey`]).
+    pub fn chain_key(&self) -> Result<AuditChainKey, CryptoError> {
+        let key = derive_child!(self, Self, AUDIT_CHAIN_KEY, &[])?;
+        Ok(AuditChainKey::from_key(key.keep_through_stop()?))
     }
 
     #[cfg(any(test, feature = "testing"))]

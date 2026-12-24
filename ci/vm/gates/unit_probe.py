@@ -12,8 +12,7 @@ both places would prove nothing. Each argument is one probe, and prints one line
   list:PATH       lists a directory
   families        `families: ` and the number of every address family a socket can be made of
 
-`listen NAME` accepts connections until it is killed. `record SOCKET FILE` plays the audit writer: it writes
-each line it receives to FILE, on the disk, then acknowledges it. `time PORT RATE` is a time server on the loopback
+`listen NAME` accepts connections until it is killed. `time PORT RATE` is a time server on the loopback
 whose clock runs faster than this host's by RATE. `rate SECONDS` prints how much faster the clock a delay is
 counted on runs than the one no time daemon changes, in millionths.
 """
@@ -117,17 +116,6 @@ def main(arguments: list[str]) -> None:
             time_server(int(port), float(faster))
         case ["rate", seconds]:
             print(rate(float(seconds)))
-        case ["record", name, path]:
-            listening = listener(name)
-            while True:
-                stream = listening.accept()[0]
-                line = stream.makefile("rb").readline()
-                with open(path, "ab") as entries:
-                    entries.write(line)
-                    entries.flush()
-                    os.fsync(entries.fileno())
-                stream.sendall(b"recorded\n")
-                print("recorded", flush=True)
         case _:
             for probe in arguments:
                 if probe == "families":

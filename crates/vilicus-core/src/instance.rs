@@ -21,17 +21,28 @@
 //! end: the next run ends it if `core.db` took its name, and otherwise drops what was staged and starts again.
 //! Nothing that has its name already is ever written, moved or removed.
 //!
+//! # The audit log
+//!
+//! The audit writer begins a log only where root left it a permit (D171): the file [`NEW_LOG_PERMIT`] in its
+//! directory, which is made here before the instance key takes its name. A log that is there is kept, and no permit
+//! is given. What SQLite keeps beside an `audit.db` that is gone is a log that was lost, and counts as one. Nor is
+//! a new audit key made beside a log, which would never open with it.
+//!
 //! The data directory is locked as the Core locks it, so neither a Core nor a second command runs meanwhile.
 
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use vilicus_crypto::{AuditKey, CryptoError, InstanceKey, NewCredentialKey};
 pub use vilicus_crypto::{KeyMemoryError, start_command_key_memory};
-use vilicus_storage::{CORE_FILE_NAME, WRAPPERS_FILE_NAME, rename_to_new_name};
+use vilicus_storage::{
+    AUDIT_FILE_NAME, AUDIT_FILES, CORE_FILE_NAME, NEW_LOG_PERMIT, WRAPPERS_FILE_NAME,
+    rename_to_new_name,
+};
 pub use vilicus_types::TimeZoneName;
 
 use crate::clock::HostClocks;
@@ -47,6 +58,9 @@ pub const INSTANCE_KEY: &str = "vilicus.instance-key";
 
 /// The credential of the audit writer's unit that is the audit key.
 pub const AUDIT_KEY: &str = "vilicus.audit-key";
+
+/// The directory of the audit writer, in the data directory.
+const AUDIT_DIRECTORY: &str = "audit";
 
 /// What the name of a file ends with until it is in place.
 pub const STAGED: &str = ".new";
@@ -121,7 +135,7 @@ pub enum Found {
 pub enum InstanceError {
     /// The caller may not read the data directory.
     NotRoot,
-    /// There is no data directory of the Core's user.
+    /// There is no data directory of the Core's user, or none of the audit writer's in it.
     NoDataDirectory(PathBuf),
     /// A Core runs, or another such command.
     Running,
@@ -145,7 +159,7 @@ impl fmt::Display for InstanceError {
             Self::NotRoot => formatter.write_str("only root can make an instance"),
             Self::NoDataDirectory(path) => write!(
                 formatter,
-                "{} is not a directory of the user of the Core: install the package again",
+                "{} is not a directory of a user of Vilicus: install the package again",
                 path.display()
             ),
             Self::Running => {
@@ -240,6 +254,22 @@ impl Creation {
         let made = self.make(time_zone, sealer);
         self.remove_scratch();
         made
+    }
+
+    /// What is left of an audit log whose `audit.db` is gone. Its writer begins no other beside it.
+    pub fn left_of_the_audit_log(&self) -> Result<Vec<PathBuf>, InstanceError> {
+        let directory = self.places.data.join(AUDIT_DIRECTORY);
+        let mut there = Vec::new();
+        for name in AUDIT_FILES {
+            let path = directory.join(name);
+            if exists(&path)? {
+                there.push(path);
+            }
+        }
+        if there.first() == Some(&directory.join(AUDIT_FILE_NAME)) {
+            there.clear();
+        }
+        Ok(there)
     }
 
     /// Ends what an earlier run began, as [`create`](Self::create) does.
@@ -425,6 +455,7 @@ impl Creation {
     }
 
     fn publish_keys(&self) -> Result<(), InstanceError> {
+        permit_new_log(&self.places.data.join(AUDIT_DIRECTORY))?;
         let audit = staged(&self.new_credential(AUDIT_KEY));
         if exists(&audit)? {
             put_in_place(&audit)?;
@@ -433,9 +464,35 @@ impl Creation {
     }
 }
 
+/// Lets the audit writer begin a log in `directory`, unless there is one, or what is left of one.
+fn permit_new_log(directory: &Path) -> Result<(), InstanceError> {
+    let open = || {
+        // The user of the Core has the directory above.
+        let opened = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(directory)?;
+        Ok::<_, io::Error>((opened.metadata()?, opened))
+    };
+    let (metadata, opened) = open().map_err(at(directory))?;
+    if metadata.uid() == 0 {
+        return Err(InstanceError::NoDataDirectory(directory.to_owned()));
+    }
+    // The directory that was opened, whatever has its name by now.
+    let inside = PathBuf::from(format!("/proc/self/fd/{}", opened.as_raw_fd()));
+    let permit = inside.join(NEW_LOG_PERMIT);
+    for name in AUDIT_FILES.into_iter().chain([NEW_LOG_PERMIT]) {
+        if exists(&inside.join(name))? {
+            return Ok(());
+        }
+    }
+    write_new(&permit, b"", Some((metadata.uid(), metadata.gid())))?;
+    make_durable(&opened).map_err(at(directory))
+}
+
 /// What the host has at `places`.
 fn look(places: &Places) -> Result<Found, InstanceError> {
-    let present = |names: [String; 2]| -> Result<Vec<PathBuf>, InstanceError> {
+    let present = |names: &[String]| -> Result<Vec<PathBuf>, InstanceError> {
         let mut present = Vec::new();
         for name in names {
             let path = places.data.join(name);
@@ -447,12 +504,16 @@ fn look(places: &Places) -> Result<Found, InstanceError> {
     };
     let with_log = |name: &str| [name.to_owned(), format!("{name}-wal")];
     let keys = credentials(places, INSTANCE_KEY)?;
-    let core_db = present(with_log(CORE_FILE_NAME))?;
-    let wrappers = present(with_log(WRAPPERS_FILE_NAME))?;
+    let core_db = present(&with_log(CORE_FILE_NAME))?;
+    let wrappers = present(&with_log(WRAPPERS_FILE_NAME))?;
     let is_staged = |path: PathBuf| exists(&staged(&path));
     let core_db_is_in_place = core_db == [places.data.join(CORE_FILE_NAME)]
         && !is_staged(places.data.join(CORE_FILE_NAME))?;
+    // A new audit key does not open the log of another.
+    let audit_log = present(&AUDIT_FILES.map(|name| format!("{AUDIT_DIRECTORY}/{name}")))?;
+    let is_log_without_key = !audit_log.is_empty() && credentials(places, AUDIT_KEY)?.is_empty();
     Ok(match (&keys[..], &core_db[..], &wrappers[..]) {
+        ([], [], []) if is_log_without_key => Found::Files(audit_log),
         ([], [], []) => Found::Nothing,
         ([], _, []) if core_db_is_in_place && is_staged(places.sealed[0].join(INSTANCE_KEY))? => {
             Found::Unfinished

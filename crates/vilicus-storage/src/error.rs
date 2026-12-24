@@ -238,6 +238,31 @@ pub enum Error {
     CoreDbMixed,
     /// A suspension of the security delays lasts already: there is one at a time.
     AlreadySuspended,
+    /// There is no `audit.db` at this path. Nothing creates one in its place but a human's step.
+    AuditDbMissing(PathBuf),
+    /// This file is what is left of an audit log whose `audit.db` is gone.
+    AuditDbLost(PathBuf),
+    /// `audit.db` states another schema version than this writer's, or none.
+    AuditDbSchemaVersion {
+        /// The version its `_meta` states, if any.
+        found: Option<i64>,
+    },
+    /// The schema of `audit.db` is not exactly the one its version makes.
+    AuditDbSchemaChanged,
+    /// A record of the audit log is missing, or its hash is not that of the record and of the one before.
+    AuditChainBroken {
+        /// The record's sequence number.
+        sequence: u64,
+    },
+    /// The audit log does not end where this writer left it.
+    AuditLogMoved,
+    /// `audit.db-wal` was removed or replaced under this writer.
+    AuditWalReplaced {
+        /// Whether `audit.db`, which was as the writer left it, has the records that file held for certain.
+        merged: bool,
+    },
+    /// The audit log holds another entry with this id.
+    AuditEntryConflict,
     /// Any other SQLite failure.
     Sqlite(rusqlite::Error),
     /// A file system failure on the file, its sidecar or its directory.
@@ -483,6 +508,35 @@ impl fmt::Display for Error {
             Self::AlreadySuspended => {
                 formatter.write_str("a suspension of the security delays lasts already")
             }
+            Self::AuditDbMissing(path) => write!(formatter, "{} is missing", path.display()),
+            Self::AuditDbLost(left) => write!(
+                formatter,
+                "audit.db is missing, and {} is left of it",
+                left.display()
+            ),
+            Self::AuditDbSchemaVersion { found } => write!(
+                formatter,
+                "audit.db schema version {found:?} is not this writer's"
+            ),
+            Self::AuditDbSchemaChanged => {
+                formatter.write_str("the schema of audit.db is not the one its version makes")
+            }
+            Self::AuditChainBroken { sequence } => write!(
+                formatter,
+                "the chain of the audit log is broken at record {sequence}"
+            ),
+            Self::AuditLogMoved => {
+                formatter.write_str("the audit log is not as its writer left it")
+            }
+            Self::AuditWalReplaced { merged: true } => formatter.write_str(
+                "audit.db-wal was removed or replaced, and what it held is now in audit.db",
+            ),
+            Self::AuditWalReplaced { merged: false } => formatter.write_str(
+                "audit.db-wal was removed or replaced, and audit.db may not have what it held",
+            ),
+            Self::AuditEntryConflict => {
+                formatter.write_str("the audit log holds another entry with this id")
+            }
             Self::Sqlite(error) => write!(formatter, "SQLite: {}", Summary(error)),
             Self::Io(error) => write!(formatter, "file system: {error}"),
         }
@@ -541,6 +595,14 @@ impl fmt::Debug for Error {
             Self::CoreDbSchemaChanged => "CoreDbSchemaChanged",
             Self::CoreDbMixed => "CoreDbMixed",
             Self::AlreadySuspended => "AlreadySuspended",
+            Self::AuditDbMissing(_) => "AuditDbMissing",
+            Self::AuditDbLost(_) => "AuditDbLost",
+            Self::AuditDbSchemaVersion { .. } => "AuditDbSchemaVersion",
+            Self::AuditDbSchemaChanged => "AuditDbSchemaChanged",
+            Self::AuditChainBroken { .. } => "AuditChainBroken",
+            Self::AuditLogMoved => "AuditLogMoved",
+            Self::AuditWalReplaced { .. } => "AuditWalReplaced",
+            Self::AuditEntryConflict => "AuditEntryConflict",
             Self::Sqlite(_) => "Sqlite",
             Self::Io(_) => "Io",
         };

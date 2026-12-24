@@ -11,8 +11,9 @@ use aws_lc_rs::agreement::{self, UnparsedPublicKey, X25519};
 use aws_lc_rs::cipher::{AES_256, EncryptingKey, UnboundCipherKey};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
-    Argon2idParams, InboxPublicKey, InstanceKey, Label, MEMBER_PUBLIC_KEY_LEN, MemberPrivateKey,
-    MemberPublicKey, MemberPublicKeys, PartitionRoot, PermanentMac, SymmetricKey, label, testing,
+    Argon2idParams, AuditKey, InboxPublicKey, InstanceKey, Label, MEMBER_PUBLIC_KEY_LEN,
+    MemberPrivateKey, MemberPublicKey, MemberPublicKeys, PartitionRoot, PermanentMac, SymmetricKey,
+    label, testing,
 };
 use vilicus_types::{Id, ModuleName, UtcMillis};
 
@@ -268,6 +269,13 @@ impl Material {
     pub fn rows_key(&self, path: &Path) -> io::Result<[u8; SECRET_LEN]> {
         let instance = InstanceKey::from_credential(&credential_path(path), 1).map_err(other)?;
         let key = instance.core_rows_key().map_err(other)?;
+        testing::with_key(&key, |bytes| *bytes).map_err(other)
+    }
+
+    /// The key of the audit log's chain that [`INSTANCE`], read as the audit key, derives.
+    pub fn chain_key(&self, path: &Path) -> io::Result<[u8; SECRET_LEN]> {
+        let audit = AuditKey::from_credential(&credential_path(path)).map_err(other)?;
+        let key = audit.chain_key().map_err(other)?;
         testing::with_key(&key, |bytes| *bytes).map_err(other)
     }
 

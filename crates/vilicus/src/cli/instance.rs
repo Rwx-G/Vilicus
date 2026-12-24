@@ -31,6 +31,7 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
     // Tried before anything is asked: nothing is made beside a key that does not open.
     let keys = KeysInPlace::of(&creation, &|name, key| creds.opens(name, key))?;
     let refused = |files: &[PathBuf]| Failure::NoInstance(refusal(files, &keys));
+    let left = creation.left_of_the_audit_log()?;
     let (time_zone, protection) = match creation.found() {
         Found::Files(files) => return Err(refused(files)),
         Found::LostCoreDb(key) if !keys.closed.is_empty() => {
@@ -40,14 +41,14 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
         Found::Unfinished => {
             start_command_key_memory()?;
             creation.finish(&creds)?;
-            return host.say(ENDED);
+            return host.say(&with_lost_log(ENDED, &left));
         }
         Found::LostCoreDb(key) => {
             host.confirm(&lost(key, &keys))?;
             let time_zone = time_zone(host, Path::new(ZONES))?;
             start_command_key_memory()?;
             creation.create(&time_zone, &creds)?;
-            return host.say(MADE_CORE_DB);
+            return host.say(&with_lost_log(MADE_CORE_DB, &left));
         }
         Found::Nothing => {
             let protection = protection(host, creds.tpm(), &mut || {
@@ -58,7 +59,21 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
     };
     start_command_key_memory()?;
     creation.create(&time_zone, &SystemdCreds::installed(protection))?;
-    host.say(MADE)
+    host.say(&with_lost_log(MADE, &left))
+}
+
+/// `made`, and that no audit log begins when `left` is what is left of one.
+fn with_lost_log(made: &str, left: &[PathBuf]) -> String {
+    if left.is_empty() {
+        return made.to_owned();
+    }
+    format!(
+        "{made}\
+         Nothing is recorded in an audit log yet: audit.db is missing, and this host has {} of it. Put audit.db \
+         back, or move that away and let another log begin: see \"The audit log\" in \
+         /usr/share/doc/vilicus/README.md.\n",
+        listed(left)
+    )
 }
 
 /// The keys this host has in place.
@@ -134,6 +149,12 @@ fn refusal(files: &[PathBuf], keys: &KeysInPlace) -> String {
              others away, and delete none."
                 .to_owned(),
         );
+    } else if files.iter().all(|file| file.starts_with(AUDIT_DIRECTORY)) {
+        advice.push(
+            "It is the audit log of an instance whose keys are gone. If this host is to have a new instance, move \
+             that log away, and delete nothing."
+                .to_owned(),
+        );
     } else if instance_keys == 0 {
         advice.push(
             "The instance key is missing. Put it back from a backup if you have one: a new key does not open the \
@@ -178,6 +199,9 @@ pub(super) const CLOSED: &str = "\
 A TPM opens a key only while Secure Boot is as it was when the key was made: undo what changed if you can. An \
 update of the lists of Secure Boot (db, dbx) may be impossible to undo. See \"When a key does not open\" in \
 /usr/share/doc/vilicus/README.md.";
+
+/// Where the audit writer has its log.
+const AUDIT_DIRECTORY: &str = "/var/lib/vilicus/audit";
 
 const NO_AUDIT_KEY: &str = "\
 The audit key of this host, vilicus.audit-key, is missing: put it back from a backup if you have one. This \
@@ -360,6 +384,15 @@ mod tests {
         files.iter().map(PathBuf::from).collect()
     }
 
+    #[test]
+    fn what_is_left_of_a_lost_audit_log_is_said() {
+        const LEFT: &str = "/var/lib/vilicus/audit/audit.db-wal";
+        assert_eq!(with_lost_log(MADE, &[]), MADE);
+        let said = with_lost_log(MADE, &paths(&[LEFT]));
+        assert!(said.starts_with(MADE) && said.contains(LEFT), "{said}");
+        assert!(said.contains("audit.db is missing"), "{said}");
+    }
+
     /// What is found is named, and each case says what to do.
     #[test]
     fn what_is_found_is_named_with_what_to_do() {
@@ -376,7 +409,10 @@ mod tests {
         const NEW: &str = "an audit log written under it";
         const NO_CORE_DB: &str = "its core.db is missing";
         const NO_WRAPPERS: &str = "its wrappers.db is missing";
-        let cases: [(&[&str], &[&str], &[&str]); 14] = [
+        const OLD_LOG: &str = "the audit log of an instance whose keys are gone";
+        const AUDIT_LOG: &str = "/var/lib/vilicus/audit/audit.db";
+        let cases: [(&[&str], &[&str], &[&str]); 15] = [
+            (&[AUDIT_LOG], &[], &[OLD_LOG]),
             (&[KEY, CORE_DB], &[], &[HAS]),
             (&[KEY, CORE_DB, CORE_LOG, WRAPPERS], &[], &[HAS]),
             (&[KEY, CORE_DB], &[KEY], &[CLOSED]),
@@ -413,6 +449,7 @@ mod tests {
                 NEW,
                 NO_CORE_DB,
                 NO_WRAPPERS,
+                OLD_LOG,
             ] {
                 assert_eq!(said.contains(one), advice.contains(&one), "{one}: {said}");
             }

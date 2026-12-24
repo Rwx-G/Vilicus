@@ -2,7 +2,7 @@
 title: 'Audit writer and HMAC chain'
 epic: 6
 story: 1
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-31, AD-17, D22, D114, DC-69, D125]
@@ -67,3 +67,131 @@ So that no other component of Vilicus can rewrite what happened without the chan
 - `doc/architecture.md` section 14
 - `doc/decisions.md` D22, D114
 - `doc/key-management.md` section 2 (audit key)
+
+## Implementation Notes
+
+**The pieces.**
+
+| Where | What |
+|---|---|
+| `vilicus-crypto`: `audit_chain.rs` | `AuditChainKey`, derived from the audit key: the hash of a record, and its check |
+| `vilicus-types`, `vilicus-proto`: `audit.rs` | The entry, what is stored, the messages of both sockets and their errors |
+| `vilicus-storage`: `audit_db.rs` | `audit.db`: made, opened, added to. Its connection reads and inserts, and nothing else |
+| `vilicus-audit` | The writer: keys, log, sockets, start and stop |
+| `vilicus-units` | One more question, from one more user, behind `units/audit.sock` |
+| `vilicus-core`: `instance.rs` | The permit of a new log, left with the audit key |
+| `testing/vilicus-testbed`: `audit.rs` | A client of both sockets, and the entry the Core of the testbed sends as it stops |
+| `ci/vm/gates/audit_writer.sh`, `audit_order.sh` | The shipped writer in the Debian 13 VM |
+
+**An entry (AC3, AC4).** The Core sends an `AuditEntry`, whose id is the `call_id` of the request. The writer wraps it in an `AuditRecord`, encodes that in canonical CBOR, and stores the bytes with their number, id and hash. The hash covers those bytes, so whatever the type gains later is covered too. The answer goes out after the commit, which SQLite makes durable, and holds the number and the hash. A parameter has one field, for its hash: the type has no free text and no map, and the names of actions and errors have a checked form.
+
+**The chain.** `doc/key-management.md` section 2 has the label of the key, and D171 the bytes. The known answers of `audit_chain` were computed with Python's `hmac` and `hashlib`, from the bytes D171 names, by a script that shares no code with the crate.
+
+**The states of the writer.** Without its key, its log, or with a log it cannot use, the writer runs and answers each request with why. That way the Core learns it from the writer and not from a socket that is missing, and the operator reads in the journal what to do. A log that is missing, or a full disk, is tried again at each request. A damaged one is refused until the writer is started again: an end found moved must not be taken for the end a moment later.
+
+**A log changed under its writer.** SQLite goes on writing to a file that was renamed or removed, and from the pages it has read of one that was written over. So the writer keeps what `stat` says of `audit.db` and `audit.db-wal` after each of its own writes, and compares before each entry and each status; before it answers an entry it looks again whether both names lead to the same files. D171, point 2, says what stays unseen. The records of a write-ahead log that alone lost its name are nowhere else, so they go into `audit.db`.
+
+**A refused log keeps its files.** The writer judges a log through a connection that SQLite opened read-only, then opens the one that writes. Neither merges the write-ahead log as it closes (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`); only the close of a log that is as it was left does. `audit.db-shm`, which SQLite makes again from the write-ahead log, may change.
+
+**The stop (AC6).** At SIGTERM the wipe removes the audit key and the key of the file, which SQLCipher has already taken; the chain key stays, for the last entries. The writer closes its listeners, waits for the Core's connection to end, 40 seconds at most, closes the file after a checkpoint, and ends.
+
+**AC7.** No key seals such an entry: a stopping Core spools nothing. D171, point 8, has the reason and what it costs. Story 6.3 builds the spool on that.
+
+## Deviations
+
+- *AC3 says "an HMAC under the audit key".* The key is one derived from the audit key, with its own label, as every other use of a key in the project. The audit key itself then need not stay in memory.
+- *AC1 says the append socket is for the Core only, by its unit.* The mode of the socket and the writer's group keep others out as well, so the Core's unit has one more group, `vilicus-audit`. The unit of a peer is checked whatever the group.
+- *AD-55 had the administration directory "readable by root only".* It belongs to the writer's user, mode 0700, since the writer makes the socket. The writer refuses its own user there, as any other but root.
+- *AD-3 kept `vilicus-crypto` and `vilicus-storage` for the Core.* The writer needs both, for its key and its file.
+- *AC6 wants the last entries "recorded or in the spool".* They are recorded; there is no spool before Story 6.3.
+- *AC2 of Story 5.7* made `vilicus instance create` draw a new audit key where only that key was missing. It no longer does so beside an audit log, which that key would not open.
+
+## Choices made without the owner
+
+All are provisional until the owner has read them.
+
+| Choice | Alternatives | What each costs |
+|---|---|---|
+| A log begins only where root left the file `new-log` | The writer makes a log when its directory is empty. Root makes `audit.db` in `vilicus instance create`. A command `vilicus audit create` | The first hides a lost log. The second has root write a file of another user with SQLCipher. The third is one more command, and may still come with Story 6.4; the file costs the operator one line of shell |
+| `vilicus instance create` refuses beside an audit log whose key is gone | A new key and a new log, the old one renamed | The operator moves the log away by hand; the other way sets a household's history aside without a word |
+| The writer runs without a key or a log, and answers errors | It ends, and systemd starts it again | It shows as active while it records nothing; the journal and each answer say so |
+| A damaged log is refused until a restart; a missing one or a full disk is tried again | Try again always, or never | A restart by hand after a repair |
+| The writer links `vilicus-crypto` and `vilicus-storage` | Its own code for the locked pool and SQLCipher | AD-3 is amended; the other way has two implementations of key handling |
+| The Core's unit gets the group `vilicus-audit` | A socket open to all, with the check of the unit alone | One line in the Core's unit; the other way lets every local user take the writer's connections |
+| 40 seconds for the last entries, 50 in the unit | A shorter bound, below the 30 the Core may take | An operator who stops the writer alone, while the Core runs, waits 40 seconds |
+| The same id with other content is a conflict | The first content wins, silently | The Core must send an entry again the same to the byte |
+| A stopping Core spools nothing (AC7) | A spool key kept until the end | R70; the other way keeps a key derived from the instance key for up to 15 seconds after SIGTERM |
+| Any foreign change of the files of the running log stops the recording, a mode or a hard link included | Compare the inodes alone. Read the whole log again before each entry | A restart by hand after a harmless `chmod`; the first misses an older copy written over the log, the second costs more with each entry |
+| The entries of a write-ahead log that lost its name are put into `audit.db` | Change no file at all | One write to a log that is then refused; the other way loses entries that were acknowledged |
+| What SQLite left beside a lost `audit.db` is a lost log, and is tried again at each request | Refuse until a restart | None that is known |
+| A permit beside an `audit.db` is removed before the log is looked at | Ignore it and say so | Root makes the file again after moving a damaged log away |
+| A third copy of a small function that waits for the first of two events | Move it to `vilicus-peer` | A few lines twice more; moving it touches the Core and the egress proxy, and is a change of its own |
+
+## Open points
+
+- **Two Low points of the second review, given to Story 6.3.** When `audit.db-wal` was replaced by an older copy of itself, its entries are merged into `audit.db`, but the next start reads the older copy and the log ends earlier, unseen: the journal and `packaging/README.md` must say to move that file away before the restart. And a look at the files that fails just after a commit makes the writer take its own write for a foreign change, and stop until a restart; no entry is lost.
+- **6.2:** an entry made again from a call record must be the same to the byte, its time included; or the Core takes the conflict as "already recorded". The answer to an entry does not say the id of the log, so the Core does not notice that the log is another one.
+- **6.2:** the creation of an instance has no entry yet: the command runs while the writer has no log.
+- **6.3:** an entry that comes late, from the spool, is a new kind of `AuditRecord` and of `AuditRequest`. The spool of a stopping Core stays empty (AC7).
+- **6.3:** the space that section 17 of `doc/architecture.md` reserves for refusals on a full disk is in no story (R69).
+- **6.4:** the check of the whole chain is a new `AuditAdminRequest`. The writer checks the first and last records alone when it opens the log. The status it answers today has the id of the log, its last number and its hash, which is what a later head is compared with.
+- **6.4:** `vilicus audit verify` must say that a cut end does not show in the file (R68).
+- **Backups:** the administration socket has no request yet for a flush or for the sealed audit key (AD-55).
+- No command brings back a lost audit key.
+- A change of the middle of the file while the writer is stopped shows only when that part is read, or with the check of Story 6.4.
+- **6.2:** a refused entry is never dropped: the retry class says whether to send it again now or to wait for a human.
+- **6.2:** four connections a socket, and one that was checked may stay idle without end: the Core holds one from its start, and closes the old one before it makes another.
+- **The VM gates:** each begins with a `dpkg --purge` that does not wait for the lock of dpkg and whose failure is ignored. On a guest that had been up for long, a gate failed as it began, probably for that. A fresh guest, as in CI, did not show it.
+
+## Review
+
+An independent review on 2026-12-24, on 90347d56, found nothing Critical or High, 3 Medium and 8 Low. Each finding was checked against the code first, and all hold.
+
+| # | Finding | Fate |
+|---|---|---|
+| M1 | Entries are acknowledged into a write-ahead log that lost its name | **Fixed:** both files are compared before each entry, and their names again before the answer. The entries that file held go into `audit.db`. |
+| M2 | An older copy written over `audit.db` in place is not seen, though D171 and R68 say so | **Fixed:** size and change time are compared too. D171 point 2, R68 and the README name what stays unseen. The README stops the writer before a log is put back. |
+| M3 | The write-ahead log of a refused log is merged and deleted | **Fixed:** a log is judged read-only, and no refused log is merged. Tests and the VM gate leave a write-ahead log by a crash and compare every byte. |
+| L1 | The README's step for a new log ends in `Damaged` when a write-ahead log is left | **Fixed:** it is named as a lost log, tried again at each request, and the journal and the README say to move it away. |
+| L2 | `vilicus instance create` leaves a permit beside a write-ahead log alone | **Fixed:** it looks for each file SQLite keeps, leaves no permit beside one, and says why nothing is recorded yet. |
+| L3 | A permit survives beside a damaged log | **Fixed:** removed before the log is looked at. |
+| L4 | `NoLog` and `NoKey` are not retryable, though `NoLog` is tried again | **Fixed** for `NoLog`, which is retryable now. **`NoKey` stays:** systemd gives the key as the writer starts, so no request sent to that process can succeed. The type says that no refused entry may be dropped. |
+| L5 | D171 point 1 does not give the bytes | **Corrected.** The known answers were computed again from its text alone. |
+| L6 | T81 and D171 point 4 name root alone | **Corrected:** a compromised writer can make the permit, or a log. |
+| L7 | Guards without a test | **Tests added** for a known record whose hash does not hold, an answer nobody takes, the fifth connection, and a first record that is no opening. **The three `fsync` calls have none:** the unit tests pass without them, and only a power cut would show the difference, which no gate makes. |
+| L8 | A test of the sockets hangs instead of failing | **Fixed:** the child sets its own alarm. |
+
+## Decision
+
+**D171** is recorded in `doc/decisions.md` as Proposed, with its risks, its threats and the edits it asks of the other documents. The story stays in `review` until the owner has read it.
+
+## Result
+
+All commands ran on 2026-12-24, on a4b39fb1, the last commit before this file changed, but where it says otherwise: from LF exports, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a` with Rust 1.99.0, and in the Debian 13 VM.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 | **Pass** | Gate `testbed-audit-writer`: the Core's unit adds an entry; the Gateway, the egress proxy, an AI process and a plugin, from their units as shipped and as root, and five users outside them are refused on the append socket, also with the writer's group; the administration socket answers root alone. `sockets/tests.rs`: another unit, another user, and a connection that ends with the process that was verified though its child holds the socket. The refusal of a failed `SO_PEERPIDFD` is a test of `vilicus-peer`, which the writer uses. |
+| AC2 | **Pass** | Same gate: `audit.db` and its directory are the writer's, modes 0600 and 0700, and the file is not in clear. `store/tests.rs`: another key does not open it. The gate `package-installs-upgrades-and-goes` runs it on the installed package. |
+| AC3 | **Pass** (Deviations) | `audit_chain/tests.rs`: known answers computed outside the crate, and each changed part refused. `audit_db/tests.rs`: the connection changes and removes nothing; a log that was cut, continued, renamed or written over under its writer takes nothing more, nor does one whose write-ahead log lost its name. `vilicus-proto`: no request changes or removes an entry. |
+| AC4 | **Pass** | `an_entry_has_the_fields_of_the_design_and_refuses_another` in `vilicus-proto`. |
+| AC5 | **Pass** | Same gate as AC1: the mode and owner of `units/audit.sock`, the one question it answers, each verb and other unit refused, and three other users refused, also when the socket is opened to all. `ci/check_units.py` covers both units. |
+| AC6 | **Pass** (Deviations) | Gate `testbed-audit-writer-stops-last`: the entry of an action is recorded when the target, the host or the operator stops both, and when the writer is told to stop first; it takes no new connection then. `sockets/tests.rs`: the bound, and that it lies between the two `TimeoutStopSec=`. |
+| AC7 | **Pass** | Stated above and in D171, point 8: no key, since a stopping Core spools nothing. |
+
+**Gates**, all exit 0 but where it says otherwise: `cargo fmt`, `clippy -D warnings`, `cargo build` and `cargo test --workspace` (1501 passed, 7 ignored, and the terminal tests, which have no harness to count them), `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, and `release_gates.py check` and `build`. Both oracles, `cargo deny`, `cargo vet` and `cargo audit` ran on dc9028fc, before the review: since then no manifest, lock file or line of `vilicus-crypto` changed. `ci/key_memory.py` ran on 2c151491, since which `vilicus-crypto` did not change either: 163 `PASS`, one `SKIP`, the `coredumpctl` check.
+
+**One CI unit test fails on this branch:** `SpineAgreementTest.test_same_edges`, since AD-3 does not show yet that `vilicus-audit` uses `vilicus-peer`, `vilicus-crypto` and `vilicus-storage`. With the edits of D171 applied to a copy of a4b39fb1, all CI unit tests pass. **The branch must not be merged without those edits.**
+
+**In the VM**, each time freshly booted, `vm_harness.py smoke`, then the release gates in the order of CI, with the executables and the gate scripts of a4b39fb1:
+
+| Guest | Smoke | Release gates |
+|---|---|---|
+| UEFI, a software TPM (as in CI) | pass | all 21 pass |
+| Neither UEFI nor a TPM | pass | 20 pass; `package-keys-are-sealed-to-the-tpm` fails at its first line, as it should where there is no TPM |
+
+**Mutations.** 41 before the review, each refused by a test at the end: a part left out of the hash; an entry added after another end, to a file that lost its name, or without a commit; a log begun without a permit, or a permit that stays; a peer whose unit, name or user is not checked; no bound on a frame or on the stop; a permit written through a link or beside a log; one more question for the units helper. Two had survived and showed gaps of the tests, since closed: a log sealed under another chain key, and a client that waits without end, which its own test took for one the writer had closed. A third showed a comparison that did nothing, which is gone. After the review, 31 more in the checks it asked for: no comparison before an entry or after it, no change time, a merge into a file that changed, a refused log merged as it closes, a permit left beside a log, a lone write-ahead log taken for nothing, no bound on an answer or on the connections. Three survived at first, and each has a test now.
+
+**Each commit** passes by itself `clippy -D warnings` on the workspace, the tests of the crates it touches, `check_units.py` and `check_workspace.py`, and the CI unit tests but for the one named above: those from 1f86462d to dc9028fc before the review, and those from d8b2a7de to a4b39fb1 after it.
+
+**Not run:** the fuzz job, which needs a nightly toolchain (its new target compiles, and the replay of the seeds passes), and the jobs on GitHub's runners (nothing was pushed). A disk that is really full was not tried in the VM: a unit test limits the pages of the file. A power cut was not tried either: that an acknowledged entry is on disk rests on SQLite's `synchronous=FULL`, and no test or gate sees whether the three `fsync` calls of a new log and its permit are made.

@@ -1,7 +1,7 @@
 //! The units helper: a process of root that answers one question of the Core about a systemd unit, or
 //! starts or stops an instance of an AI process or a plugin for it, and ends (AD-24, D125, D166; Stories
-//! 5.3 and 5.4). On another socket it answers one question of the egress proxy, and before the Core starts it
-//! checks that systemd's address filter works ([`filter`]; D168, Story 5.5).
+//! 5.3 and 5.4). On two other sockets it answers one question of the egress proxy and of the audit writer
+//! (D168, D171), and before the Core starts it checks that systemd's address filter works ([`filter`]; D168, Story 5.5).
 //!
 //! The Core holds the keys, so it speaks no D-Bus and starts no process (D131). It connects to a socket
 //! of systemd's instead (`Accept=yes`), and systemd starts this executable for that connection alone.
@@ -33,7 +33,8 @@ use std::time::{Duration, Instant};
 use request::Question;
 
 const USAGE: &str = "started by its systemd units only: vilicus-units answer <instance> \
-                     | answer-egress <instance> | filter-witness | filter-probe";
+                     | answer-egress <instance> | answer-audit <instance> | filter-witness \
+                     | filter-probe";
 
 /// What reads the question of a line, or finds none.
 type Parse = fn(&[u8]) -> Option<Question>;
@@ -55,8 +56,14 @@ const FOR_CORE: Listening = Listening {
 
 const FOR_EGRESS: Listening = Listening {
     socket: "/run/vilicus/units/egress.sock",
-    parse: request::parse_of_egress,
+    parse: request::parse_about_core,
     refused: "a caller that is not the egress proxy",
+};
+
+const FOR_AUDIT: Listening = Listening {
+    socket: "/run/vilicus/units/audit.sock",
+    parse: request::parse_about_core,
+    refused: "a caller that is not the audit writer",
 };
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
@@ -129,11 +136,14 @@ fn main() -> ExitCode {
             filter::on_loopback,
             |mouth, datagram, to| mouth.send_to(datagram, to),
         )),
-        [Some(command @ ("answer" | "answer-egress")), Some(instance)] => {
-            let listening = if command == "answer" {
-                FOR_CORE
-            } else {
-                FOR_EGRESS
+        [
+            Some(command @ ("answer" | "answer-egress" | "answer-audit")),
+            Some(instance),
+        ] => {
+            let listening = match command {
+                "answer" => FOR_CORE,
+                "answer-egress" => FOR_EGRESS,
+                _ => FOR_AUDIT,
             };
             answer(instance, &listening);
             // Also after a refusal: a unit that failed would stay in systemd's memory for the caller to

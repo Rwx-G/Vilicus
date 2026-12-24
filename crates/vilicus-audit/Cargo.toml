@@ -12,4 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+vilicus-types.workspace = true
 vilicus-proto.workspace = true
+vilicus-peer.workspace = true
+# The audit key, which this process alone reads, and the file it opens (D171).
+vilicus-crypto.workspace = true
+vilicus-storage.workspace = true
+# Packages of the release tree, at the versions and with the features the Core has.
+tokio.workspace = true
+sd-notify.workspace = true

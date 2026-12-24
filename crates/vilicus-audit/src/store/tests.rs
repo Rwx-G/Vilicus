@@ -579,10 +579,12 @@ fn entries_are_recorded_during_a_check() {
 }
 
 /// D174 has the figures: how long the check of a million entries takes, and how long it keeps an entry waiting.
+/// The ignored tests run in CI too, in a debug build: a large log is for whoever asks for one.
 #[test]
-#[ignore = "a measurement, for a release build: --release -- --ignored --nocapture"]
+#[ignore = "a measurement: VILICUS_AUDIT_ENTRIES=1000000, --release -- --ignored --nocapture"]
 fn how_long_a_large_log_takes() {
-    const COUNT: u32 = 1_000_000;
+    let count: u32 = std::env::var("VILICUS_AUDIT_ENTRIES")
+        .map_or(1_000, |count| count.parse().expect("a number"));
     let (directory, mut store) = begun("large");
     let numbered = |number: u32| {
         let mut random = [0; 10];
@@ -592,7 +594,7 @@ fn how_long_a_large_log_takes() {
             ..entry(1)
         }
     };
-    for number in 1..=COUNT {
+    for number in 1..=count {
         store.serve(request(numbered(number))).expect("recorded");
     }
     let len = fs::metadata(directory.join(AUDIT_FILE_NAME))
@@ -617,14 +619,14 @@ fn how_long_a_large_log_takes() {
         while !checking.is_finished() {
             added += 1;
             let begun = Instant::now();
-            let recorded = Store::held(&store).serve(request(numbered(COUNT + added)));
+            let recorded = Store::held(&store).serve(request(numbered(count + added)));
             recorded.expect("recorded");
             waited = waited.max(begun.elapsed());
             std::thread::sleep(Duration::from_millis(20));
         }
         let (time, steps, longest, whole) = checking.join().expect("checked");
         println!(
-            "{COUNT} entries, {len} bytes: {time:?} in {steps} steps, the longest {longest:?}; {added} entries \
+            "{count} entries, {len} bytes: {time:?} in {steps} steps, the longest {longest:?}; {added} entries \
              added meanwhile, the longest wait {waited:?}; {whole:?}"
         );
     });

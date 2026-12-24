@@ -3,6 +3,7 @@
 [Unit]
 Description=Vilicus units helper of the audit writer
 CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

@@ -80,7 +80,6 @@ override $core Type=exec Restart=no WatchdogSec=0 ExecStart= "ExecStart=$opt/pyt
 sudo systemctl start $core
 for unit in vilicus-gateway vilicus-egress vilicus-ai@probe vilicus-plugin@probe; do
   unit=$unit.service
-  sudo install -d -o vilicus-core -m 0755 "$run/peer/$unit"
   for who in "" User=root; do
     for asked in "--append $append" "--status $admin"; do
       # shellcheck disable=SC2086
@@ -89,8 +88,6 @@ for unit in vilicus-gateway vilicus-egress vilicus-ai@probe vilicus-plugin@probe
   done
 done
 sudo systemctl stop $core
-# The directories of the probes are root's, which the Core refuses.
-sudo rm -rf --one-file-system "$run/peer"
 is "none of them added an entry" "$(status)" "$one_entry"
 
 # --- AC5: the socket of the units helper for the writer

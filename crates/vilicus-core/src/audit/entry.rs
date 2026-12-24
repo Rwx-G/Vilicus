@@ -12,6 +12,8 @@ use vilicus_types::{
     ActionName, Id, IdError, Principal, SHA256_LEN, Source, Taint, Tier, UtcMillis,
 };
 
+use super::outcome;
+use crate::alert::{Intruder, SocketName};
 use crate::record::{Call, RecordChange, call_member};
 
 /// The SHA-256 of the canonical encoding of an action's parameters (AD-13). Whoever has it can try likely
@@ -206,6 +208,13 @@ pub(crate) enum Event<'a> {
         how: Authentication,
         outcome: AuditOutcome,
     },
+    /// Somebody who cannot be on a socket of the Core by accident was refused there.
+    Intrusion {
+        /// The connection, with the socket.
+        audited: &'a Audited,
+        socket: &'a SocketName,
+        intruder: Intruder,
+    },
 }
 
 impl Event<'_> {
@@ -218,6 +227,8 @@ impl Event<'_> {
                 standing, outcome, ..
             } => (*standing, outcome),
             Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
+            // A refusal, which nothing waits for.
+            Self::Intrusion { .. } => return Standing::Ordinary,
         };
         match outcome {
             AuditOutcome::Done => standing,
@@ -277,8 +288,28 @@ impl Event<'_> {
                 taint: Taint::Trusted,
                 outcome,
             },
+            Self::Intrusion {
+                audited,
+                socket,
+                intruder,
+            } => AuditEntry {
+                principal: passed_for(socket),
+                taint: Taint::External,
+                ..plain(id, at, audited, outcome::of_intruder(intruder), hashes)?
+            },
         };
         Ok(OwedEntry(Box::new(entry)))
+    }
+}
+
+/// Whom the client of `socket` passed for. Who it was is not known, and the outcome says that it was refused.
+fn passed_for(socket: &SocketName) -> Principal {
+    match socket {
+        SocketName::Admin => Principal::Cli,
+        SocketName::Peer(unit) if unit.as_str().starts_with("vilicus-ai@") => Principal::AiTask,
+        SocketName::Peer(unit) if unit.as_str().starts_with("vilicus-plugin@") => Principal::Plugin,
+        // The Gateway, which speaks for the members.
+        SocketName::Peer(_) => Principal::Member,
     }
 }
 

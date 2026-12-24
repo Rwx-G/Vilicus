@@ -12,10 +12,10 @@
 //! `core --without-storage` with a storage library that cannot be initialised.
 //! `core --unlock <directory> <audit socket>` runs it on files that the next one unlocks again, for the test
 //! that kills it before it knows that an entry is recorded (Story 6.2). `core --peers <unit>...` opens a socket for each unit, for the release gate that has
-//! doubles and intruders connect to them (Story 5.3), and `core --pending-delay` starts a security delay, for
+//! doubles and intruders connect to them (Story 5.3), `core --instances <file> <plugin>` has systemd start the
+//! plugin and the AI process double and stops them once the file exists (Story 10.1), and `core --pending-delay` starts a security delay, for
 //! the one that has the host's CLI end its suspension (Story 5.6). `audit --append <socket>` and `audit --status <socket>` ask the
-//! audit writer something as whoever runs them (Story 6.1). Later stories add the CI test key of D102 and the start of the doubles
-//! (Story 10.1). Its tests hold the registry of the modules it links, the reference module and a
+//! audit writer something as whoever runs them (Story 6.1). A later story adds the CI test key of D102. Its tests hold the registry of the modules it links, the reference module and a
 //! second module that reads it, and run the gates that need them against the Core's own paths
 //! (Story 3.10): the module contract end to end, and the fault isolation release gate of AD-9.
 
@@ -55,6 +55,9 @@ fn main() -> ExitCode {
         }
         ["core", "--unlock", directory, audit] => return ended(stop::unlock(directory, audit)),
         ["core", "--peers", ref units @ ..] => return ended(peers::run(units)),
+        ["core", "--instances", until, plugin] => {
+            return ended(peers::run_instances(until, plugin));
+        }
         ["audit", "--append", socket] => return audit::append(socket),
         ["audit", "--status", socket] => return audit::status(socket),
         ["core", "--pending-delay"] => return ended(pending::run()),
@@ -78,7 +81,7 @@ fn main() -> ExitCode {
                 "Usage: vilicus-testbed [core --hang main-loop|workers | core --stop-during-a-call \
                  <directory> [<audit socket>] | core --stop-during-an-endless-call <directory> | core \
                  --unlock <directory> <audit socket> | core --create-core-db <directory> | core --read-core-db <directory> | core \
-                 --without-storage | core --peers <unit>... | core --pending-delay | audit \
+                 --without-storage | core --peers <unit>... | core --instances <file> <plugin> | core --pending-delay | audit \
                  --append|--status <socket>]"
             );
             return ExitCode::from(2);

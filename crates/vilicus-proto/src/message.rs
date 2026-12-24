@@ -21,7 +21,7 @@ use crate::wire::{self, DecodeError, Fields, Wire};
 /// A protocol version. A message type evolves only under a new protocol version (AD-12).
 pub type ProtocolVersion = u16;
 
-/// The protocol of the Core's peer sockets, `core/peer/<unit>/core.sock` of the spine's AD-55, except
+/// The protocol of the Core's peer sockets, `peer/<unit>/core.sock` of the spine's AD-55, except
 /// those of AI processes, which speak MCP.
 pub const PEER_PROTOCOL: &str = "vilicus.peer";
 

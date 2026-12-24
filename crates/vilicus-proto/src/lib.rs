@@ -17,6 +17,7 @@
 //! - [`gateway`]: what the Gateway asks the Core.
 //! - [`client`]: the client API, its JSON and its routes.
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
+//! - [`mcp`]: what an AI process asks the Core, in JSON.
 //! - [`canonical`]: the bytes that are hashed or signed.
 //!
 //! ```
@@ -43,6 +44,7 @@ pub mod client;
 pub mod egress;
 pub mod frame;
 pub mod gateway;
+pub mod mcp;
 pub mod message;
 pub mod profile;
 pub mod secret;

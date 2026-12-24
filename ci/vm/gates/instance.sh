@@ -47,9 +47,6 @@ create="-- /usr/bin/vilicus instance create"
 
 # The Core opened core.db: the command asks it something only core.db tells.
 opens() {
-  # A gate starts everything more often than the five times in ten seconds that systemd allows the sockets of the
-  # units helper, without which the audit writer knows no Core: the count begins anew each time.
-  sudo systemctl reset-failed vilicus-units.socket vilicus-units-audit.socket vilicus-units-egress.socket
   sudo systemctl start vilicus.target
   wait_for "$1: the Core runs" systemctl is-active --quiet $core
   at_a_terminal "$1: core.db is open" 1 expect "the security delays are not suspended" -- /usr/bin/vilicus clock acknowledge

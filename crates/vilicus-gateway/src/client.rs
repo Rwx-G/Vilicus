@@ -1,6 +1,6 @@
 //! The Gateway's connection to the Core (spine AD-12, AD-14, AD-55).
 //!
-//! The socket is in a directory systemd mounts for this unit, where the Core alone can put one. The Core
+//! The socket is in a directory systemd makes and mounts for this unit, where the Core alone can put one. The Core
 //! checks which unit connects; what the Gateway relays, the Core decides.
 //!
 //! One connection serves several requests at once, each answer known by the id of its request, and is made

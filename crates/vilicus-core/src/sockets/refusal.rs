@@ -11,6 +11,7 @@ use vilicus_proto::message::HelloRefusal;
 
 use super::Limits;
 use crate::alert::{Alerts, InstanceAdminAlert, Intruder, SocketName};
+use crate::audit::Trail;
 use crate::log;
 
 /// Declares the closed set with the name of each member.
@@ -197,32 +198,47 @@ struct Told {
     last: Option<Instant>,
     /// When people were last told of it.
     alerted: Option<Instant>,
+    /// When the refusal came that the audit log last took an entry of.
+    recorded: Option<Instant>,
+    /// When the last entry was sent, whatever became of it.
+    sent: Option<Instant>,
+    /// Whether it is not known yet what became of it.
+    is_sending: bool,
 }
 
 /// The refusals of one socket: each is counted, and told in a line at once or, within
 /// [`Limits::line`](super::Limits::line) of the last line about the same refusal, in one line for them
 /// all once that time is over ([`tell_due`](Self::tell_due)) or as the socket closes. An intruder is
-/// alerted as well, once in [`Limits::alert`](super::Limits::alert) for each kind on this socket: the
-/// Core alone decides how many sockets there are, so nobody who can connect decides how often a person is
-/// told, or `core.db` written.
+/// alerted and recorded in the audit log as well, once in [`Limits::alert`](super::Limits::alert) for each
+/// kind on this socket: the Core alone decides how many sockets there are, so nobody who can connect decides how
+/// often a person is told, or how fast `core.db` and the log, which nothing shortens, grow. An entry the log did not
+/// take counts for nothing: the next refusal is sent, one at a time and no more often than the lines, since each that
+/// fails is a line too.
 pub(super) struct Refusals {
     socket: SocketName,
     label: String,
     every: Duration,
     alert_every: Duration,
-    told: Mutex<Vec<Told>>,
+    told: Arc<Mutex<Vec<Told>>>,
     alerts: Arc<Alerts>,
+    trail: Trail,
 }
 
 impl Refusals {
-    pub(super) fn new(socket: SocketName, limits: &Limits, alerts: Arc<Alerts>) -> Self {
+    pub(super) fn new(
+        socket: SocketName,
+        limits: &Limits,
+        alerts: Arc<Alerts>,
+        trail: Trail,
+    ) -> Self {
         Self {
             label: socket.label(),
             socket,
             every: limits.line,
             alert_every: limits.alert,
-            told: Mutex::new(vec![Told::default(); Refusal::ALL.len()]),
+            told: Arc::new(Mutex::new(vec![Told::default(); Refusal::ALL.len()])),
             alerts,
+            trail,
         }
     }
 
@@ -231,23 +247,48 @@ impl Refusals {
     }
 
     fn record_at(&self, refused: Refused, client: Option<Client>, now: Instant) {
-        let intruder = {
+        let place = refused.refusal as usize;
+        let Some((intruder, is_alert_due, is_entry_due)) = ({
             let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-            let told = &mut told[refused.refusal as usize];
+            let told = &mut told[place];
             told.count += 1;
             told.untold += 1;
             told.latest = Some((refused, client));
             self.tell(told, now);
-            let is_recent = |last| now.duration_since(last) < self.alert_every;
-            let is_due = !told.alerted.is_some_and(is_recent);
-            let intruder = refused.refusal.intruder().filter(|_| is_due);
-            if intruder.is_some() {
-                told.alerted = Some(now);
-            }
-            intruder
+            refused.refusal.intruder().map(|intruder| {
+                let is_past = |last: Option<Instant>, pause| {
+                    last.is_none_or(|last| now.duration_since(last) >= pause)
+                };
+                let is_alert_due = is_past(told.alerted, self.alert_every);
+                if is_alert_due {
+                    told.alerted = Some(now);
+                }
+                let is_entry_due = !told.is_sending
+                    && is_past(told.recorded, self.alert_every)
+                    && is_past(told.sent, self.every);
+                if is_entry_due {
+                    told.sent = Some(now);
+                    told.is_sending = true;
+                }
+                (intruder, is_alert_due, is_entry_due)
+            })
+        }) else {
+            return;
         };
-        if let Some(intruder) = intruder {
-            let socket = self.socket.clone();
+        let socket = self.socket.clone();
+        if is_entry_due {
+            let told = Arc::clone(&self.told);
+            self.trail
+                .intruder_refused(&socket, intruder, move |is_recorded| {
+                    let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+                    let told = &mut told[place];
+                    told.is_sending = false;
+                    if is_recorded {
+                        told.recorded = Some(now);
+                    }
+                });
+        }
+        if is_alert_due {
             self.alerts
                 .raise(InstanceAdminAlert::IntruderRefused { socket, intruder });
         }
@@ -314,7 +355,10 @@ impl fmt::Display for Others {
 mod tests {
     use super::*;
     use crate::alert::Alert;
+    use crate::audit::tests::{Mode, PATIENT, Writer, trail_to};
     use crate::sockets::PeerUnit;
+
+    use vilicus_proto::audit::AuditError;
 
     const LINE_EVERY: Duration = Duration::from_secs(10);
 
@@ -332,7 +376,10 @@ mod tests {
 
     #[test]
     fn a_flood_of_refusals_is_counted_and_told_in_few_lines() {
-        let refusals = Refusals::new(peer("flood.service"), &Limits::CORE, Arc::default());
+        let runtime = crate::sockets::tests::runtime();
+        let trail = crate::audit::tests::recording(runtime.handle());
+        let name = peer("flood.service");
+        let refusals = Refusals::new(name, &Limits::CORE, Arc::default(), trail);
         let start = Instant::now();
         let client = |pid| Some(Client { pid, uid: 8 });
         for pid in 1..=1000 {
@@ -365,11 +412,13 @@ mod tests {
     #[test]
     fn intruders_are_alerted_by_socket_and_cannot_flood_the_queue() {
         const HOUR: Duration = Duration::from_secs(3600);
+        let runtime = crate::sockets::tests::runtime();
+        let trail = crate::audit::tests::recording(runtime.handle());
         let alerts: Arc<Alerts> = Arc::default();
         let names = [peer("intruded-a.service"), peer("intruded-b.service")];
         let sockets = names
             .clone()
-            .map(|name| Refusals::new(name, &Limits::CORE, Arc::clone(&alerts)));
+            .map(|name| Refusals::new(name, &Limits::CORE, Arc::clone(&alerts), trail.clone()));
         let told = |socket: &SocketName, intruder| -> Alert {
             let socket = socket.clone();
             InstanceAdminAlert::IntruderRefused { socket, intruder }.into()
@@ -401,6 +450,62 @@ mod tests {
             ]
         );
         assert_eq!(alerts.times_raised(), 5);
+    }
+
+    /// While the audit writer is away, at a boot for one, no entry is taken. The hour of silence must not begin with
+    /// one that was lost, nor may whoever keeps connecting have one sent for each.
+    #[test]
+    fn an_entry_the_log_did_not_take_silences_nothing() {
+        let runtime = crate::sockets::tests::runtime();
+        let writer = Writer::new();
+        writer.set(Mode::Refuses(AuditError::NoLog));
+        let alerts: Arc<Alerts> = Arc::default();
+        let trail = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT).0;
+        let name = peer("unrecorded.service");
+        let refusals = Refusals::new(name, &Limits::CORE, Arc::clone(&alerts), trail);
+        let place = Refusal::OtherUnit as usize;
+        let is_sending = || refusals.told.lock().expect("told")[place].is_sending;
+        let settled = || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while is_sending() {
+                assert!(Instant::now() < deadline, "the entry has no outcome");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let start = Instant::now();
+        let refuse = |second| {
+            let now = start + Duration::from_secs(second);
+            refusals.record_at(Refusal::OtherUnit.into(), None, now);
+        };
+        refuse(0);
+        settled();
+        let lost = writer.sent();
+        assert_eq!(writer.entries().len(), 0);
+        // The writer is back.
+        writer.set(Mode::Records);
+        for _ in 0..100 {
+            refuse(5);
+            assert!(!is_sending(), "no more often than the lines");
+        }
+        // Holding it, so that the ones after come while it is on its way.
+        writer.set(Mode::Holds);
+        refuse(10);
+        refuse(25);
+        writer.wait_sent(lost + 1);
+        refuse(40);
+        writer.set(Mode::Records);
+        settled();
+        assert_eq!(writer.entries().len(), 1);
+        // The hour is that of the refusal which has its entry.
+        for second in 41..3610 {
+            refuse(second);
+            assert!(!is_sending());
+        }
+        refuse(3610);
+        settled();
+        assert_eq!(writer.entries().len(), 2);
+        assert_eq!(writer.sent(), lost + 2);
+        assert_eq!(alerts.times_raised(), 2, "an alert depends on no entry");
     }
 
     /// A Core without a descriptor left refuses everybody: the line must not read as an intruder.

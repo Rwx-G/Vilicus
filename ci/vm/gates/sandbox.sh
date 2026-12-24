@@ -5,7 +5,7 @@
 
 probe=$opt/unit_probe.py
 abstract=@vilicus-gate-abstract
-other=$run/peer/vilicus-plugin@other.service
+other=$peers/vilicus-plugin@other.service
 user=vilicus-gate-user
 id $user >/dev/null 2>&1 || sudo useradd --system $user
 cleanup() {
@@ -13,7 +13,13 @@ cleanup() {
   sudo rm -rf /opt/vilicus-gate
 }
 trap cleanup EXIT
-listening() { sudo systemd-run --quiet --unit="vilicus-gate-$1" "$opt/python3" $probe listen "$2"; wait_for "$1" said "vilicus-gate-$1" '^listening$'; }
+# `listening NAME SOCKET [UNIT]`: in the directory of UNIT, which is there while something requires it.
+listening() {
+  local name=$1 socket=$2 needed=()
+  if test -n "${3:-}"; then needed=(--property=Requires="$(directory_unit "$3")" --property=After="$(directory_unit "$3")"); fi
+  sudo systemd-run --quiet --unit="vilicus-gate-$name" "${needed[@]}" "$opt/python3" $probe listen "$socket"
+  wait_for "$name" said "vilicus-gate-$name" '^listening$'
+}
 # The answer of `unit` to one probe.
 answer() { sudo journalctl --no-pager -o cat --since "$begun" -u "$1" | sed -n "s|^$2: ||p" | tail -1; }
 denied() { case $(answer "$1" "$2") in "no ("*) echo "ok: $1: $2: $(answer "$1" "$2")" ;; *) failed "$1: $2: '$(answer "$1" "$2")'" ;; esac; }
@@ -36,18 +42,16 @@ sudo install -D -m 0755 /usr/bin/true /opt/vilicus-gate/true
 sudo install -d -m 1777 /opt/vilicus-gate/open
 sudo systemctl start $core
 listening abstract $abstract
-sudo mkdir -p "$other"
-listening other "$other/core.sock"
-# The Core closes these two to everybody else, which would refuse the control as well.
-sudo chmod 0711 $run $run/peer
+listening other "$other/core.sock" "${other##*/}"
+# Closed to everybody but the Core, which would refuse the control as well.
+sudo chmod 0711 $peers
 common="connect:/run/dbus/system_bus_socket connect:/run/systemd/journal/stdout connect:$abstract user-namespace write:/opt/vilicus-gate/open/gate"
 hidden="$common connect:$other/core.sock exec:/opt/vilicus-gate/true"
 control $user $hidden
 
 for template in ai plugin; do
   unit=vilicus-$template@probe.service
-  sudo mkdir -p "$run/peer/$unit"
-  listening own-$template "$run/peer/$unit/core.sock"
+  listening own-$template "$peers/$unit/core.sock" "$unit"
   override "$unit" ExecStart= "ExecStart=$opt/python3 $probe $hidden connect:/run/vilicus/peer/core.sock exec:/usr/bin/true families"
   unit_holds "$unit" ExecStart
   sudo systemctl start "$unit"

@@ -3,6 +3,7 @@
 [Unit]
 Description=Vilicus units helper of the egress proxy
 CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

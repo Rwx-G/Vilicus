@@ -8,7 +8,7 @@ use tokio::runtime::Runtime;
 use vilicus_storage::AUDIT_SPOOL_FILE_NAME;
 
 use super::*;
-use crate::alert::{Alert, InstanceAdminAlert};
+use crate::alert::{Alert, InstanceAdminAlert, Intruder, SocketName};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolRefused, SpoolSize, create};
@@ -110,6 +110,25 @@ fn until(condition: impl Fn() -> bool) {
         assert!(Instant::now() < deadline, "it never came true");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Story 10.1, AC4: a refusal has its entry also while the writer is away, and whoever asked for it hears so: the hour
+/// in which the next ones have none begins there.
+#[test]
+fn a_refused_intruder_waits_in_the_spool() {
+    let core = Core::new("trail-intruder", SPOOLING);
+    core.lose_the_writer();
+    let before = core.waiting();
+    let (tell, told) = channel();
+    let ended = move |is_kept| tell.send(is_kept).expect("heard");
+    core.trail
+        .intruder_refused(&SocketName::Admin, Intruder::NotRoot, ended);
+    assert_eq!(told.recv_timeout(LONG), Ok(true));
+    assert_eq!(core.waiting(), before + 1);
+    core.writer.set(Mode::Records);
+    core.writer.wait_for(2);
+    let entries = core.writer.entries();
+    assert_eq!(entries[1].action.to_string(), "socket.connect");
 }
 
 /// The log has the entries `numbers`, in that order and no other, and nothing more comes.

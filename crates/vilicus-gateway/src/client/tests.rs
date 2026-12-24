@@ -334,10 +334,7 @@ fn a_late_answer_leaves_the_others_theirs() {
 fn the_socket_is_where_the_unit_mounts_it() {
     let unit = unit(UNIT);
     let directory = Path::new(CORE_SOCKET).parent().expect("a directory");
-    let mount = format!(
-        "BindPaths=/run/vilicus/core/peer/%n:{}",
-        directory.display()
-    );
+    let mount = format!("BindPaths=/run/vilicus/peer/%n:{}", directory.display());
     assert!(unit.lines().any(|line| line == mount), "{mount}");
 }
 

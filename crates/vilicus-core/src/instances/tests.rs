@@ -1,0 +1,285 @@
+//! Story 10.1, AC1 and AC7: what the Core takes the answers of the units helper for. The helper and systemd are
+//! played here; the release gates have real ones.
+
+use std::collections::HashSet;
+use std::fs::Permissions;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use vilicus_proto::message::PEER_PROTOCOL;
+
+use super::*;
+use crate::sockets::tests::{Client, Core, Helper, LIMITS, make_peer};
+
+const GROUP: &str = "/vilicus.slice/vilicus-instances.slice/vilicus-plugin@played.service";
+
+const QUICK: Bounds = Bounds {
+    answer: Duration::from_secs(5),
+    start: Duration::from_millis(400),
+    stop: Duration::from_millis(400),
+    again: Duration::from_millis(10),
+};
+
+fn plugin() -> Instance {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    Instance::plugin(&format!("played-{number}")).expect("a name")
+}
+
+/// What systemd does with a job, and what the helper says of it.
+#[derive(Clone, Copy)]
+struct Job {
+    said: &'static str,
+    is_done: bool,
+}
+
+const QUEUED: Job = Job {
+    said: "queued\n",
+    is_done: true,
+};
+
+/// A Core on a host whose systemd does `start` and `stop`.
+struct Host {
+    core: Core,
+    helper: Helper,
+    instances: Instances,
+    running: Arc<StdMutex<HashSet<String>>>,
+}
+
+impl Host {
+    fn new(start: Job, stop: Job) -> Self {
+        let core = Core::new(LIMITS);
+        core.list(GROUP, &[std::process::id()]);
+        let running: Arc<StdMutex<HashSet<String>>> = Arc::default();
+        let (peers, units) = (core.peers.clone(), Arc::clone(&running));
+        let helper = Helper::answering(move |line, connection| {
+            let (verb, unit) = line.split_once(' ').expect("a verb and a unit");
+            let mut units = units.lock().expect("units");
+            let said = match verb {
+                "start" => {
+                    // A start of what runs does nothing.
+                    if start.is_done && units.insert(unit.to_owned()) {
+                        let _ = std::fs::remove_dir_all(peers.join(unit));
+                        make_peer(&peers, unit);
+                    }
+                    start.said.to_owned()
+                }
+                "stop" => {
+                    if stop.is_done && units.remove(unit) {
+                        std::fs::remove_dir_all(peers.join(unit)).expect("removed");
+                    }
+                    stop.said.to_owned()
+                }
+                "cgroup" if units.contains(unit) => format!("active {GROUP}\n"),
+                "cgroup" => "inactive\n".to_owned(),
+                other => panic!("{other}"),
+            };
+            let _ = connection.write_all(said.as_bytes());
+        });
+        let sockets = Arc::clone(&core.sockets);
+        let instances = Instances::within(sockets, helper.client(), QUICK);
+        Self {
+            core,
+            helper,
+            instances,
+            running,
+        }
+    }
+
+    fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
+        self.core.block_on(self.instances.start(instance))
+    }
+
+    fn stop(&self, instance: &Instance) -> Result<(), NotStopped> {
+        self.core.block_on(self.instances.stop(instance))
+    }
+
+    fn runs(&self, instance: &Instance) -> bool {
+        let running = self.running.lock().expect("units");
+        running.contains(instance.unit().as_str())
+    }
+
+    fn connect(&self, instance: &Instance) -> std::io::Result<UnixStream> {
+        UnixStream::connect(self.core.path(instance.unit().as_str()))
+    }
+
+    /// The verbs asked so far.
+    fn verbs(&self) -> Vec<String> {
+        let verb = |line: String| line.split(' ').next().expect("a verb").to_owned();
+        self.helper.asked.try_iter().map(verb).collect()
+    }
+}
+
+#[test]
+fn an_instance_is_served_from_its_start_to_its_stop() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    host.start(&plugin).expect("started");
+    assert_eq!(host.verbs(), ["start", "cgroup"]);
+    let unit = plugin.unit().as_str();
+    let mut client = Client::connect(&host.core.path(unit));
+    client.hello(unit, PEER_PROTOCOL);
+    // It runs and has its socket: nothing is asked of systemd but whether it does.
+    let _ = host.verbs();
+    host.start(&plugin).expect("it runs");
+    assert_eq!(host.verbs(), ["cgroup"]);
+    host.stop(&plugin).expect("stopped");
+    assert!(!host.runs(&plugin));
+    assert!(host.connect(&plugin).is_err());
+    assert!(!host.core.sockets.is_listening(plugin.unit()));
+    host.start(&plugin).expect("started again");
+    host.connect(&plugin).expect("a socket");
+}
+
+/// `failed`, a connection closed without an answer and an answer that is none say nothing: the cgroup does.
+#[test]
+fn an_outcome_that_is_not_known_is_asked_of_the_cgroup() {
+    for said in ["failed\n", "", "queue", "active /x\n"] {
+        for is_done in [true, false] {
+            let unknown = Job { said, is_done };
+            let (host, plugin) = (Host::new(unknown, unknown), plugin());
+            let started = host.start(&plugin);
+            assert_eq!(started.is_ok(), is_done, "{said:?}");
+            assert_eq!(host.connect(&plugin).is_ok(), is_done, "{said:?}");
+            if is_done {
+                host.stop(&plugin).expect("the cgroup is gone");
+                assert!(host.connect(&plugin).is_err());
+            }
+        }
+    }
+}
+
+/// `queued` is a job. An instance that never runs is no started one, and is stopped in case it runs later.
+#[test]
+fn a_queued_job_is_not_an_instance_that_runs() {
+    let lost = Job {
+        is_done: false,
+        ..QUEUED
+    };
+    let (host, plugin) = (Host::new(lost, QUEUED), plugin());
+    assert!(matches!(host.start(&plugin), Err(NotStarted::DoesNotRun)));
+    assert!(host.connect(&plugin).is_err());
+    let verbs = host.verbs();
+    assert_eq!(verbs.first().map(String::as_str), Some("start"));
+    assert_eq!(verbs.last().map(String::as_str), Some("stop"));
+
+    let (host, plugin) = (Host::new(QUEUED, lost), self::plugin());
+    host.start(&plugin).expect("started");
+    assert_eq!(host.stop(&plugin), Err(NotStopped::MayRun));
+    host.connect(&plugin).expect("it runs, so it is served");
+}
+
+#[test]
+fn what_the_helper_refuses_was_not_done() {
+    let refused = Job {
+        said: "refused\n",
+        is_done: false,
+    };
+    let (host, plugin) = (Host::new(refused, QUEUED), plugin());
+    assert!(matches!(host.start(&plugin), Err(NotStarted::Refused)));
+    assert_eq!(host.verbs(), ["start"], "nothing to wait for or to stop");
+    let (host, plugin) = (Host::new(QUEUED, refused), self::plugin());
+    host.start(&plugin).expect("started");
+    assert_eq!(host.stop(&plugin), Err(NotStopped::Refused));
+    host.connect(&plugin).expect("it runs, so it is served");
+}
+
+/// An instance without a socket is of no use to anybody.
+#[test]
+fn an_instance_whose_socket_cannot_be_made_is_stopped() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    // Nobody but root may write above the directories.
+    let peers = Permissions::from_mode(0o777);
+    std::fs::set_permissions(&host.core.peers, peers).expect("set");
+    assert!(matches!(
+        host.start(&plugin),
+        Err(NotStarted::Socket(SocketError::UnsafeDirectory(_)))
+    ));
+    assert!(!host.runs(&plugin));
+}
+
+/// It crashed, and its directory went with it: the next start makes a socket where it then looks.
+#[test]
+fn an_instance_that_ended_by_itself_is_started_with_a_new_socket() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    host.start(&plugin).expect("started");
+    host.running.lock().expect("units").clear();
+    host.start(&plugin).expect("started again");
+    host.connect(&plugin).expect("a socket");
+}
+
+/// The one before it, killed for one, had started it: systemd has nothing to do, and the socket is made.
+#[test]
+fn an_instance_an_earlier_core_started_is_taken_as_it_is() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    let unit = plugin.unit().as_str();
+    make_peer(&host.core.peers, unit);
+    host.running.lock().expect("units").insert(unit.to_owned());
+    host.start(&plugin).expect("taken");
+    host.connect(&plugin).expect("a socket");
+}
+
+/// What the units helper lets through (`crates/vilicus-units/src/request.rs`), and one user name for each.
+#[test]
+fn every_name_of_an_instance_fits() {
+    let member: Id = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f"
+        .parse()
+        .expect("an id");
+    let helper = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vilicus-units/src/request.rs"
+    );
+    let helper = std::fs::read_to_string(helper).expect("read");
+    let longest = format!("const MAX_INSTANCE_LEN: usize = {MAX_NAME_LEN};");
+    assert!(helper.contains(&longest), "another bound in the helper");
+    let provider = "p".repeat(MAX_PROVIDER_LEN);
+    let mut lengths = Vec::new();
+    for role in AiRole::ALL {
+        let instance = Instance::ai(role, member, &provider).expect("a name");
+        let name = instance.unit().as_str();
+        let name = name.strip_prefix("vilicus-ai@").expect("the template");
+        let name = name.strip_suffix(".service").expect("a service");
+        assert_eq!(name, format!("{}-bqgaoomp-{provider}", role.as_str()));
+        lengths.push(name.len());
+    }
+    assert_eq!(lengths.into_iter().max(), Some(MAX_NAME_LEN));
+    let other: Id = "017f22e2-79b0-7cc3-98c4-dc0c0c07398e"
+        .parse()
+        .expect("an id");
+    let of = |member| Instance::ai(AiRole::Reader, member, "local");
+    assert_ne!(of(member), of(other));
+    let too_long = "p".repeat(MAX_PROVIDER_LEN + 1);
+    for provider in ["", "Local", "lo-cal", "lo cal", "local@", too_long.as_str()] {
+        let refused = Instance::ai(AiRole::Reader, member, provider);
+        assert_eq!(refused, None, "{provider:?}");
+    }
+    let longest = "a".repeat(MAX_NAME_LEN);
+    for name in ["tasks", "a-1", longest.as_str()] {
+        assert!(Instance::plugin(name).is_some(), "{name}");
+    }
+    let too_long = "a".repeat(MAX_NAME_LEN + 1);
+    for name in ["", "-a", "A", "a.b", "a@b", "a/b", "*", too_long.as_str()] {
+        assert_eq!(Instance::plugin(name), None, "{name:?}");
+    }
+}
+
+/// The templates say how long systemd takes at most.
+#[test]
+fn the_core_waits_for_longer_than_systemd_takes_to_stop_an_instance() {
+    for template in ["ai", "plugin"] {
+        let file = format!(
+            "{}/../../packaging/systemd/vilicus-{template}@.service",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let file = std::fs::read_to_string(file).expect("read");
+        let seconds = file
+            .lines()
+            .find_map(|line| line.strip_prefix("TimeoutStopSec="))
+            .expect("a bound");
+        let seconds: u64 = seconds.parse().expect("seconds");
+        // Then the last SIGKILL, and one question.
+        assert!(Bounds::CORE.stop.as_secs() >= seconds + 5, "{template}");
+    }
+}

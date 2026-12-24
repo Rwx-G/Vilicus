@@ -308,6 +308,30 @@ pub fn run_with_peers(
     })
 }
 
+/// [`run`], which starts `instances`, and stops them once the file `until` exists, for the release gate of
+/// Story 10.1. The log says how each went.
+#[cfg(feature = "testing")]
+pub fn run_with_instances(
+    handlers: Handlers,
+    instances: Vec<crate::instances::Instance>,
+    until: PathBuf,
+) -> Result<(), StartError> {
+    run_with_sockets(handlers, |sockets| async move {
+        let helper = Arc::new(crate::sockets::units_helper());
+        let running = crate::instances::Instances::new(sockets, helper);
+        // Each outcome is in the log.
+        for one in &instances {
+            let _ = running.start(one).await;
+        }
+        while !until.exists() {
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+        for one in &instances {
+            let _ = running.stop(one).await;
+        }
+    })
+}
+
 /// [`run`], with the task `work` makes of its sockets run beside the loop.
 #[cfg(feature = "testing")]
 fn run_with_sockets<F: Future<Output = ()> + Send + 'static>(

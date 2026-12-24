@@ -272,14 +272,14 @@ impl Sockets {
 
     /// Whether `unit` has a socket, where it looks for it: systemd makes another directory for a unit that it
     /// starts again.
-    pub fn is_listening(&self, unit: &PeerUnit) -> bool {
+    pub(crate) fn is_listening(&self, unit: &PeerUnit) -> bool {
         let peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
         peers.contains_key(unit) && self.directory.has_socket(unit)
     }
 
     /// Closes the socket of `unit`, if it has one: nobody is accepted there any more. The connections of a
     /// process of the unit end with that process.
-    pub fn close_peer(&self, unit: &PeerUnit) {
+    pub(crate) fn close_peer(&self, unit: &PeerUnit) {
         let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(closed) = peers.remove(unit) {
             closed.begin();

@@ -278,6 +278,10 @@ impl Core {
             .expect("listening");
     }
 
+    pub(crate) fn block_on<F: Future>(&self, future: F) -> F::Output {
+        self.runtime.block_on(future)
+    }
+
     pub(crate) fn path(&self, unit: &str) -> PathBuf {
         self.peers.join(unit).join("core.sock")
     }

@@ -29,7 +29,7 @@ use vilicus_types::{Id, UtcMillis, is_vocabulary_label};
 use crate::authorizer::{self, Policy};
 use crate::connection;
 use crate::core_schema::{CORE_MIGRATIONS, CORE_SCHEMA_VERSION};
-use crate::error::{Error, Result};
+use crate::error::{CommitError, Error, Result, may_be_committed};
 use crate::ffi;
 use crate::file::{
     self, KeyEpoch, META_CORE_SCHEMA_VERSION, META_GENERATION, META_MODULE_SCHEMA_VERSION,
@@ -752,6 +752,21 @@ impl<R: Role> Handle<R> {
     /// Runs `sql`, one or more statements without parameters.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
         Ok(self.connection().execute_batch(sql)?)
+    }
+
+    /// Commits the transaction the caller holds. After a failure the caller rolls back what is still open.
+    pub fn commit(&self) -> core::result::Result<(), CommitError> {
+        let connection = self.connection();
+        let was_open = !connection.is_autocommit();
+        connection.execute_batch("COMMIT").map_err(|error| {
+            // One that is open still, as after a constraint, wrote nothing.
+            let has_ended = was_open && connection.is_autocommit();
+            let is_in_doubt = has_ended && may_be_committed(&error);
+            CommitError {
+                error: error.into(),
+                is_in_doubt,
+            }
+        })
     }
 
     /// Runs one statement with `values` bound to its parameters in order, and returns the number

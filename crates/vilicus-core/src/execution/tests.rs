@@ -35,7 +35,7 @@ use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
 use crate::audit::tests::{Mode, PATIENT, SHORT, SPOOLING, Writer, audited, owed};
-use crate::audit::{Audited, Bounds, OwedEntry, Unrecorded};
+use crate::audit::{Audited, Bounds, OwedEntry, Standing, Unrecorded};
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
@@ -1621,6 +1621,18 @@ fn an_action_asked_again_has_the_entry_of_the_first_recorded() {
         })
     ));
     instance.writer.set(Mode::Records);
+    // The owed entry is sent again, which tells that the log takes entries.
+    until(|| {
+        instance
+            .runtime
+            .block_on(
+                instance
+                    .execution
+                    .trail
+                    .ready(Tier::HumanOnly, Standing::Ordinary),
+            )
+            .is_ok()
+    });
     for _ in 0..2 {
         let (answer, _) = act().expect("answered");
         assert!(matches!(answer, CallResult::Deduplicated(_)));
@@ -1740,13 +1752,14 @@ fn no_write_runs_while_the_writer_has_no_log() {
     }
 }
 
-/// Review M1: a log that is there and takes an entry too slowly, or none, passes the check. The write that
+/// Review M1 and N2: a log that is there and takes an entry too slowly, or none, passes the check. The write that
 /// finds it has its entry owed, and no other begins until the log took an entry.
 #[test]
 fn one_write_at_most_runs_on_a_log_that_takes_no_entry() {
     for ill in [
         Mode::Slow(2 * SHORT.append),
         Mode::Refuses(AuditError::NotRecorded),
+        Mode::LeavesAtEntries,
     ] {
         let files = new_files(&scratch_dir("action-slow-log"), Partition::Household);
         let instance = Instance::with(4, files, Writer::new(), SHORT);
@@ -2373,6 +2386,7 @@ fn an_action_is_counted_with_its_audit_acknowledgement() {
         write: Duration::from_millis(9),
         commits: Commits {
             count: 1,
+            is_one_in_doubt: false,
             duration: Duration::from_millis(7),
         },
     };
@@ -2394,6 +2408,7 @@ fn a_storage_stall_is_told_from_queueing() {
         write: slow,
         commits: Commits {
             count: 1,
+            is_one_in_doubt: false,
             duration: slow,
         },
     };

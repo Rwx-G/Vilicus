@@ -103,7 +103,8 @@ The entries of the rest wait, encrypted, in `/var/lib/vilicus/audit-spool`, and 
 writer is back. That file has room for `audit_spool_size` of them. When it is full, everything else is refused too, but
 a member can still unlock and lock. Without that file, or with one that was changed, the entries that waited there are
 lost: the Core tells the instance admin, and goes on. Leave it with the `core.db` it is beside. A disk that is full or
-too slow shows only as an entry is written: that one change stands, and its entry waits as well.
+too slow, or a writer that ends at each entry, shows only as an entry is sent: what began before the Core found out
+stands, and its entry waits as well.
 
 - **To put a log back**, stop the writer first: it holds the files it opened, and one that is written over
   under it is at best refused. `audit.db-wal` holds the last entries until the writer stops well: keep it with the

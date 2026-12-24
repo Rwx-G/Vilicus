@@ -53,6 +53,8 @@ pub(crate) enum Mode {
     Silent,
     /// Closes the connection on whatever it is asked.
     Leaves,
+    /// Closes it on each entry, and answers a check.
+    LeavesAtEntries,
     /// Records the entry, and closes the connection in the place of the answer.
     RecordsUnsaid,
     /// Waits until the test sets another mode.
@@ -284,7 +286,7 @@ impl Writer {
         });
         match log.mode {
             Mode::Refuses(error) => return Some(Err(error)),
-            Mode::Silent | Mode::Leaves => return None,
+            Mode::Silent | Mode::Leaves | Mode::LeavesAtEntries => return None,
             Mode::Records
             | Mode::RecordsUnsaid
             | Mode::RecordsUpTo(_)

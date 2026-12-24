@@ -80,8 +80,9 @@ enum Backlog {
 #[derive(Clone, Copy)]
 struct Ailing {
     why: Unrecorded,
-    /// An entry found it, on a log that is open: its disk is full, or too slow. The writer may answer a check
-    /// well meanwhile, so only an entry it takes ends this. The refusal made of it is one.
+    /// An entry found it, on a log that is open: its disk is full, or too slow, or the writer ends at each
+    /// entry. It may answer a check well meanwhile, so only an entry it takes ends this. The refusal made of
+    /// it is one. Where there is a spool, that entry is the first that waits in it.
     is_until_an_entry: bool,
 }
 
@@ -371,16 +372,17 @@ impl Link {
         let is_tried_once = self
             .ailing
             .is_some_and(|ailing| ailing.why == Unrecorded::Away);
+        let mut was_sent = false;
         let mut before = None;
         loop {
-            let error = match self.send(sent, until).await {
+            let error = match self.send(sent, until, &mut was_sent).await {
                 Ok(()) => return Ok(()),
                 Err(Failure::Answer(error)) => return Err(self.refused(error, sent)),
                 // The time ran out on a writer that left before: it is away, and says nothing of a slow log.
                 Err(Failure::Connection(error)) => before.unwrap_or(error),
             };
             if is_tried_once || Instant::now() + self.bounds.again >= until {
-                return Err(self.away(&error, sent));
+                return Err(self.away(&error, sent, was_sent));
             }
             // A late answer would be taken for that of the next entry.
             self.connection = None;
@@ -514,15 +516,22 @@ impl Link {
     async fn record_waiting(&mut self, entry: &AuditEntry) -> Result<(), Unrecorded> {
         let sent = Sent::Entry(entry);
         let until = Instant::now() + self.bounds.append;
-        match self.send(sent, until).await {
+        let mut was_sent = false;
+        match self.send(sent, until, &mut was_sent).await {
             Ok(()) => Ok(()),
             Err(Failure::Answer(error)) => Err(self.refused(error, sent)),
-            Err(Failure::Connection(error)) => Err(self.away(&error, sent)),
+            Err(Failure::Connection(error)) => Err(self.away(&error, sent, was_sent)),
         }
     }
 
-    async fn send(&mut self, sent: Sent<'_>, until: Instant) -> Result<(), Failure> {
-        let answered = timeout_at(until, self.answer_to(sent)).await;
+    /// One attempt. `was_sent` becomes true once the writer may have what is sent.
+    async fn send(
+        &mut self,
+        sent: Sent<'_>,
+        until: Instant,
+        was_sent: &mut bool,
+    ) -> Result<(), Failure> {
+        let answered = timeout_at(until, self.answer_to(sent, was_sent)).await;
         let log = answered.map_err(io::Error::from)??;
         self.works();
         self.note(log);
@@ -542,13 +551,14 @@ impl Link {
     }
 
     /// The log that has the entry, or that takes the next.
-    async fn answer_to(&mut self, sent: Sent<'_>) -> Result<Id, Failure> {
+    async fn answer_to(&mut self, sent: Sent<'_>, was_sent: &mut bool) -> Result<Id, Failure> {
         let connection = self.connected().await?;
         let id = connection.next_request()?;
         let message = match sent {
             Sent::Entry(entry) => entry.clone().message(id),
             Sent::Check => AuditRequest::check(id),
         };
+        *was_sent = true;
         let answer: AuditMessage = connection.exchange(&message).await?;
         match answer {
             Message::Response(response) if response.request_id == id => {
@@ -603,14 +613,14 @@ impl Link {
         why
     }
 
-    /// The writer did not answer, for `error`.
-    fn away(&mut self, error: &io::Error, sent: Sent<'_>) -> Unrecorded {
+    /// The writer did not answer, for `error`, what it had if it `was_sent`.
+    fn away(&mut self, error: &io::Error, sent: Sent<'_>, was_sent: bool) -> Unrecorded {
         // A late answer would be taken for that of the next entry.
         let had_connection = self.connection.take().is_some();
         let is_late = error.kind() == io::ErrorKind::TimedOut;
         let ailing = Ailing {
             why: Unrecorded::Away,
-            is_until_an_entry: is_late && matches!(sent, Sent::Entry(_)),
+            is_until_an_entry: was_sent && matches!(sent, Sent::Entry(_)),
         };
         self.ail(ailing, format_args!("{error}"));
         if had_connection && is_late {

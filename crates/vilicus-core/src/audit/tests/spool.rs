@@ -485,6 +485,54 @@ fn an_entry_that_a_file_has_waits_there() {
     assert_recorded(&core.writer, [0, 9]);
 }
 
+/// A writer that answers each check and ends at each entry: the entry whose answer was lost is the first that
+/// waits, so what needs the log begins once, and again only when that entry is recorded. The rest goes on.
+#[test]
+fn an_entry_whose_answer_was_lost_goes_before_what_needs_the_log() {
+    let core = Core::new("spool-lost-answer", SPOOLING);
+    core.writer.set(Mode::LeavesAtEntries);
+    core.ready(Tier::HumanOnly, Standing::Ordinary)
+        .expect("it answers a check");
+    assert_eq!(core.append(1), Ok(Kept::Spooled));
+    for number in 2..5 {
+        let refused = core.ready(Tier::HumanOnly, Standing::Ordinary);
+        assert_eq!(refused, Err(Unrecorded::Away));
+        core.ready(Tier::ReversibleWrite, Standing::Ordinary)
+            .expect("there is room");
+        assert_eq!(core.append(number), Ok(Kept::Spooled));
+    }
+    core.writer.set(Mode::Records);
+    until(|| core.ready(Tier::HumanOnly, Standing::Ordinary).is_ok());
+    assert_recorded(&core.writer, 1..5);
+}
+
+/// The time that runs out on a writer that left is not that of one that hangs: it is tried again soon.
+#[test]
+fn a_writer_that_left_is_tried_again_soon() {
+    let bounds = Bounds {
+        append: Duration::from_secs(2),
+        // Time enough to have it record before it is tried again.
+        reconnect: Duration::from_secs(2),
+        owed: 100 * LONG,
+        ..PATIENT
+    };
+    let core = Core::new("spool-left", bounds);
+    core.writer.set(Mode::Leaves);
+    let asking = core.trail.clone();
+    let asked = core
+        .runtime
+        .spawn(async move { asking.append(&owed(1), Standing::Ordinary).await });
+    core.writer.wait_sent(1);
+    // One told to be silent before it left would keep the connection.
+    until(|| core.writer.connections().0 == 0);
+    core.writer.set(Mode::Silent);
+    let answer = core.runtime.block_on(asked).expect("ran");
+    assert_eq!(answer, Ok(Kept::Spooled));
+    core.writer.set(Mode::Records);
+    until(|| core.waiting() == 0);
+    assert_recorded(&core.writer, 1..2);
+}
+
 /// A writer that takes connections and entries and never answers holds up whoever asks once, not at each
 /// attempt.
 #[test]

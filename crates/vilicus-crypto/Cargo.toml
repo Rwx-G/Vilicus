@@ -55,10 +55,11 @@ name = "prompt"
 harness = false
 
 # The key memory regression harness of Story 4.2 (AC2, AC9, AC10), run by ci/key_memory.py in
-# containers given the capabilities and limits each check needs; never a test of `cargo test`,
-# which runs without them.
+# containers given the capabilities and limits each check needs, which `cargo test` has not: it
+# runs only the unit tests of how the harness reads a process that changes under it.
 [[example]]
 name = "key_memory"
+test = true
 required-features = ["testing"]
 
 # The unlock benchmark of Story 4.4 (AC3, E12): the version 1 cost through the limiter and the

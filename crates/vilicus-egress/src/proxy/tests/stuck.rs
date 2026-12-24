@@ -27,10 +27,16 @@ for _ in range(12):
         pass
     sender.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, int(sys.argv[2])))
 for sender, _ in senders:
-    client = socket.socket(socket.AF_UNIX)
-    client.connect(sys.argv[1])
     passed = array.array("i", [sender.fileno()])
-    client.sendmsg([b"a"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, passed)])
+    # A refused client can be closed before it wrote: nothing was passed then, and another one tries.
+    for _ in range(50):
+        client = socket.socket(socket.AF_UNIX)
+        client.connect(sys.argv[1])
+        try:
+            client.sendmsg([b"a"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, passed)])
+            break
+        except (BrokenPipeError, ConnectionResetError):
+            client.close()
     threading.Thread(target=sender.close, daemon=True).start()
 print("passed", flush=True)
 sys.stdin.read()

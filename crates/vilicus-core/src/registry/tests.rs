@@ -7,14 +7,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use vilicus_module_api::{
-    DataType, DeclarationError, ENVELOPE, Field, FieldKind, Fts5Content, Fts5Table, Fts5Tokenizer,
-    Migration, ModuleDeclaration, Structured, Table,
+    Consumer, DataType, DeclarationError, ENVELOPE, Field, FieldKind, Fts5Content, Fts5Table,
+    Fts5Tokenizer, Migration, ModuleDeclaration, Structured, Table, Topic,
 };
 use vilicus_storage::{MigrationTrack, ModuleFile, Partition, Read, Write};
-use vilicus_types::ModuleName;
+use vilicus_types::{ActionName, ModuleName};
 
 use super::schema::{self, SchemaError, Snapshot};
-use super::{FileError, Registry, RegistryError, frozen};
+use super::{FileError, Registry, RegistryError, action_name, frozen};
 
 /// Test key only; the Core derives one key per file.
 const KEY: crate::testing::TestKeyText = crate::testing::sqlcipher_key_text([0x3c; 32]);
@@ -315,6 +315,37 @@ fn the_registry_refuses_invalid_or_duplicate_modules() {
         Registry::new(&[&EMPTY, &LITERAL, &EMPTY]).map(|_| ()),
         Err(RegistryError::DuplicateModule { module: "empty" })
     );
+}
+
+/// Story 6.2: the name of a tool or a consumer after its module's fits an audit entry, or the module is
+/// refused, and with it the build of a binary that registers it.
+#[test]
+fn a_module_whose_actions_have_no_name_for_the_audit_log_is_refused() {
+    let room = ActionName::MAX_LEN - "literal.".len();
+    let named = |length: usize| -> &'static str { "a".repeat(length).leak() };
+    assert!(action_name(&LITERAL, named(room)).is_some());
+    assert!(action_name(&LITERAL, named(room + 1)).is_none());
+    let with_consumer = |name: &'static str| ModuleDeclaration {
+        consumers: vec![Consumer {
+            name,
+            topic: "literal.entry.added",
+        }]
+        .leak(),
+        topics: &[Topic {
+            name: "literal.entry.added",
+            version: 1,
+            consumers: &["literal"],
+        }],
+        ..LITERAL
+    };
+    let registry = |module: ModuleDeclaration| {
+        Registry::new(leak(vec![&*Box::leak(Box::new(module))])).map(|_| ())
+    };
+    assert_eq!(registry(with_consumer(named(room))), Ok(()));
+    let name = named(room + 1);
+    let module = "literal";
+    let refused = Err(RegistryError::ActionNameTooLong { module, name });
+    assert_eq!(registry(with_consumer(name)), refused);
 }
 
 /// AC5, the build-time test: the sample module's two migrations produce its declaration.

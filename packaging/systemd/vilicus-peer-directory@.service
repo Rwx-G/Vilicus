@@ -1,0 +1,65 @@
+# The directory of one instance of an AI process or a plugin, /run/vilicus/peer/<unit>: the Core makes the socket
+# in it, and systemd mounts it into the instance. The instance requires this unit, which so comes before it and
+# goes after it.
+#
+# It is there for the line RuntimeDirectory=, which has systemd itself make the directory, as root, and remove it.
+# The directory above is root's: the Core writes in this one, and can put nothing in its place (R57, D175).
+[Unit]
+Description=Vilicus directory of %i
+StopWhenUnneeded=yes
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Slice=vilicus-instances.slice
+# No User=: the directory is root's. The group writes in it, and the user of the instance, any other one, does
+# not. Who gets to it is what the directory above says.
+Group=vilicus-core
+RuntimeDirectory=vilicus/peer/%i
+RuntimeDirectoryMode=0775
+ExecStart=/usr/bin/true
+TimeoutStartSec=10
+TemporaryFileSystem=/run:ro
+BindPaths=/run/vilicus/peer/%i
+ExecPaths=/usr/bin/true /usr/lib
+# The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
+UMask=0077
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+# Also separates the abstract Unix sockets, which no file permission protects.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+NoExecPaths=/
+MemoryMax=16M
+MemorySwapMax=0
+TasksMax=4
+LimitCORE=0

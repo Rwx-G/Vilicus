@@ -245,56 +245,6 @@ impl Service for AdminService {
     }
 }
 
-/// The service of the peer sockets a release gate has the Core open: the handshake and `Ping`, which every
-/// socket has. The peers' own commands come with their stories.
-#[cfg(feature = "testing")]
-pub(crate) struct PeerGreeting;
-
-#[cfg(feature = "testing")]
-mod no_command {
-    use vilicus_proto::Cbor;
-    use vilicus_proto::message::RequestBody;
-    use vilicus_proto::wire::{self, DecodeError, Wire};
-
-    /// The commands of a socket that has none. No value of this type exists, so every request is
-    /// refused as it is decoded.
-    pub(crate) enum NoCommand {}
-
-    impl Wire for NoCommand {
-        fn to_cbor(&self) -> Cbor {
-            match *self {}
-        }
-
-        fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
-            const TYPE: &str = "NoCommand";
-            Err(wire::variant(value, TYPE)?.unknown(TYPE))
-        }
-    }
-
-    impl RequestBody for NoCommand {
-        fn writes(&self) -> bool {
-            match *self {}
-        }
-    }
-}
-
-#[cfg(feature = "testing")]
-impl Service for PeerGreeting {
-    type Request = no_command::NoCommand;
-    type Reply = no_command::NoCommand;
-    const PROTOCOL: &'static str = vilicus_proto::message::PEER_PROTOCOL;
-    const VERSIONS: &'static [ProtocolVersion] = &[FIRST_VERSION];
-    const KIND: SocketKind = SocketKind::Control;
-
-    async fn handle(
-        &self,
-        _: &Arc<Connection>,
-        request: Request<no_command::NoCommand>,
-    ) -> Result<no_command::NoCommand, ClientError> {
-        match request.body {}
-    }
-}
-
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
 pub(super) const ALL_REFUSED: [AdminRefused; 8] = [

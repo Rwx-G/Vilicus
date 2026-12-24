@@ -121,7 +121,13 @@ fn core<S: Service>(service: S, limits: Limits) -> (Core, PathBuf) {
     let listener = core.sockets.directory.admin().expect("made");
     let entry = Entry::User(own_user());
     core.sockets
-        .serve(listener, SocketName::Admin, entry, Arc::new(service))
+        .serve(
+            listener,
+            SocketName::Admin,
+            entry,
+            Some(Arc::new(service)),
+            crate::sockets::Stop::default(),
+        )
         .expect("served");
     let path = core.directory.join(directory::ADMIN_SOCKET_PATH);
     (core, path)
@@ -479,7 +485,13 @@ fn what_is_no_secret_ends_the_connection() {
         let listener = core.sockets.directory.admin().expect("made");
         let entry = Entry::User(own_user());
         core.sockets
-            .serve(listener, SocketName::Admin, entry, Arc::clone(&service))
+            .serve(
+                listener,
+                SocketName::Admin,
+                entry,
+                Some(Arc::clone(&service)),
+                crate::sockets::Stop::default(),
+            )
             .expect("served");
         let mut client = greeted(&core.directory.join(directory::ADMIN_SOCKET_PATH));
         send_unlock(&mut client);

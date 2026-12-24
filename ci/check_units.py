@@ -53,7 +53,7 @@ Lines = dict[tuple[str, str], list[str]]
 
 SECTION = re.compile(r"\[([A-Z][A-Za-z]*)\]")
 DIRECTIVE = re.compile(r"([A-Z][A-Za-z]*)=(.*)")
-UNIT_FILE = re.compile(r"vilicus-[a-z-]+@?\.(service|socket)|vilicus\.target")
+UNIT_FILE = re.compile(r"vilicus-[a-z-]+@?\.(service|socket)|vilicus-[a-z-]+\.slice|vilicus\.target")
 # Any text: it grants nothing. crates/vilicus/tests/units.rs checks what it says of a role not built.
 FREE_KEYS = {("Unit", "Description")}
 UNIT_KEYS = frozenset({"lines", "profile", "replaces"})
@@ -73,6 +73,8 @@ WITNESS = "vilicus-filter-witness.service"
 PROBE = "vilicus-filter-probe.service"
 EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
+PEER_DIRECTORY = "vilicus-peer-directory@.service"
+INSTANCES = "vilicus-instances.slice"
 TARGET = "vilicus.target"
 # What the loaded filter must refuse and allow (AC6).
 REFUSED_CALLS = frozenset({"io_uring_setup", "io_uring_enter", "io_uring_register", "mount", "setuid"})
@@ -165,7 +167,7 @@ def documented_directives(architecture: str) -> list[tuple[str, str | None]]:
     start = architecture.index("- Every sandboxed service gets a fixed unit profile")
     text = architecture[start : architecture.index("Without further options", start)]
     found = [DIRECTIVE.fullmatch(token) or re.fullmatch(r"([A-Z][a-z][A-Za-z]*)()", token) for token in re.findall(r"`([^`]+)`", text)]
-    # LoadCredential= is for the services that own a secret, and names it.
+    # LoadCredential= is for the services that own a secret, and none does (D175).
     return [(match.group(1), match.group(2) or None) for match in found if match and match.group(1) != "LoadCredential"]
 
 
@@ -207,19 +209,22 @@ RestartSteps=*
 RestartMaxDelaySec=*
 ExecPaths=/usr/bin/vilicus /usr/lib
 """
-# The Core must run and is never started (D167).
+# The Core must run and is never started (D167). systemd alone makes what is mounted, one slice bounds them all,
+# and a secret comes over the socket: no credential, and no group (D175).
 INSTANCE = """
 [Unit]
 Requisite=vilicus-core.service
-After=vilicus-core.service
+Requires=vilicus-peer-directory@%n.service
+After=vilicus-core.service vilicus-peer-directory@%n.service
 CollectMode=inactive-or-failed
 [Service]
 Type=exec
+Slice=vilicus-instances.slice
+TimeoutStopSec=*
 DynamicUser=yes
-SupplementaryGroups=vilicus-egress
 PrivateUsers=yes
 ExecPaths=/usr
-BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+BindPaths=/run/vilicus/peer/%n:/run/vilicus/peer
 """
 
 # The sockets of the units helper, and what answers there.
@@ -288,7 +293,7 @@ RuntimeDirectory=vilicus/core
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 BindReadOnlyPaths=/run/vilicus /run/systemd/notify
-BindPaths=/run/vilicus/core
+BindPaths=/run/vilicus/core /run/vilicus/peer
 ReadWritePaths=/var/lib/vilicus
 InaccessiblePaths=/var/lib/vilicus/audit
 LimitMEMLOCK=*
@@ -352,14 +357,35 @@ LimitNOFILE=*
 [Service]
 User=va-%i
 ExecStart=/usr/bin/vilicus ai %i
-LoadCredential=secret:vilicus-ai.%i
 """),
     "vilicus-plugin@.service": (SERVICE, INSTANCE, """
 [Service]
 User=vp-%i
 ExecStart=/usr/lib/vilicus/plugins/%i
-LoadCredential=secret:vilicus-plugin.%i
 """),
+    # The directory above is root's, so the Core puts nothing in the place of this one (R57, D175). No User=:
+    # a directory of the Core's user would be one it can replace what is in, and give to others.
+    PEER_DIRECTORY: (SERVICE, """
+[Unit]
+StopWhenUnneeded=yes
+CollectMode=inactive-or-failed
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Slice=vilicus-instances.slice
+Group=vilicus-core
+RuntimeDirectory=vilicus/peer/%i
+RuntimeDirectoryMode=0775
+ExecStart=/usr/bin/true
+TimeoutStartSec=*
+BindPaths=/run/vilicus/peer/%i
+ExecPaths=/usr/bin/true /usr/lib
+"""),
+    INSTANCES: ("""
+[Slice]
+MemoryMax=*
+TasksMax=*
+""",),
     HELPER_SOCKET: (MEMBER, ASKED, """
 [Socket]
 ListenStream=/run/vilicus/units/units.sock

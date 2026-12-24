@@ -35,7 +35,6 @@ echo "ok: a connection starts the Gateway"
 
 for template in ai plugin; do
   unit=vilicus-$template@none.service
-  sudo mkdir -p "$run/peer/$unit"
   sudo systemctl start "$unit" 2>/dev/null || true
   sleep 1
   is "$unit has nothing to run" "$(systemctl is-active "$unit" || true)" inactive

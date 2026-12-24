@@ -44,7 +44,7 @@ use crate::record::tests::{KEY, create_sql, noon, scratch_dir};
 use crate::record::tests_call::ella;
 use crate::record::{Authority, Call, CallResult, Consumed, Invocation, RecordError, Stamper};
 use crate::registry::{Registry, frozen};
-use crate::sockets::tests::{Ask, Client, scratch};
+use crate::sockets::tests::{Ask, Client, make_peer, peers_in, scratch};
 use crate::sockets::{
     Connection, ControlGroup, Limits, PeerUnit, Service, Sockets, Stop, UnitCgroups,
 };
@@ -2071,12 +2071,16 @@ fn written_over_a_socket(label: &str) -> (Instance, Arc<PartitionWriters>, PathB
     let own = format!("{}\n", std::process::id());
     std::fs::write(group.join("cgroup.procs"), own).expect("written");
     let runtime = instance.runtime.handle().clone();
+    let trail = crate::audit::tests::recording(&runtime);
+    make_peer(&directory, SOCKET_UNIT);
     let sockets = Sockets::open(
         runtime,
         &directory,
+        peers_in(&directory),
         Stop::default(),
         Limits::CORE,
         Arc::default(),
+        trail,
     )
     .expect("open")
     .with_cgroup_root("/".into());
@@ -2084,7 +2088,7 @@ fn written_over_a_socket(label: &str) -> (Instance, Arc<PartitionWriters>, PathB
     sockets
         .listen_peer(unit, Arc::new(ThisProcess(group)), Arc::new(service))
         .expect("listening");
-    let path = directory.join("peer").join(SOCKET_UNIT).join("core.sock");
+    let path = directory.join(SOCKET_UNIT).join("core.sock");
     (instance, writers, path)
 }
 

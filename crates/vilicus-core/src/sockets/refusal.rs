@@ -11,6 +11,7 @@ use vilicus_proto::message::HelloRefusal;
 
 use super::Limits;
 use crate::alert::{Alerts, InstanceAdminAlert, Intruder, SocketName};
+use crate::audit::Trail;
 use crate::log;
 
 /// Declares the closed set with the name of each member.
@@ -54,6 +55,8 @@ refusals! {
     PeerExited => "peer-exited",
     /// The client of the administration socket is not root.
     NotRoot => "not-root",
+    /// The process verified is of a unit to which this version serves nothing.
+    NothingServed => "nothing-served",
     /// No whole `Hello` came in time.
     HelloTimeout => "hello-timeout",
     /// The first frame is not a `Hello`.
@@ -166,7 +169,7 @@ impl fmt::Display for Refused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let what = match self.refusal {
             Refusal::HostShortage => "no client served",
-            Refusal::ProcessExited => "closed",
+            Refusal::ProcessExited | Refusal::NothingServed => "closed",
             _ => "refused",
         };
         write!(formatter, "{what} {}", self.refusal)?;
@@ -202,9 +205,9 @@ struct Told {
 /// The refusals of one socket: each is counted, and told in a line at once or, within
 /// [`Limits::line`](super::Limits::line) of the last line about the same refusal, in one line for them
 /// all once that time is over ([`tell_due`](Self::tell_due)) or as the socket closes. An intruder is
-/// alerted as well, once in [`Limits::alert`](super::Limits::alert) for each kind on this socket: the
-/// Core alone decides how many sockets there are, so nobody who can connect decides how often a person is
-/// told, or `core.db` written.
+/// alerted and recorded in the audit log as well, once in [`Limits::alert`](super::Limits::alert) for each
+/// kind on this socket: the Core alone decides how many sockets there are, so nobody who can connect decides how
+/// often a person is told, or how fast `core.db` and the log, which nothing shortens, grow.
 pub(super) struct Refusals {
     socket: SocketName,
     label: String,
@@ -212,10 +215,16 @@ pub(super) struct Refusals {
     alert_every: Duration,
     told: Mutex<Vec<Told>>,
     alerts: Arc<Alerts>,
+    trail: Trail,
 }
 
 impl Refusals {
-    pub(super) fn new(socket: SocketName, limits: &Limits, alerts: Arc<Alerts>) -> Self {
+    pub(super) fn new(
+        socket: SocketName,
+        limits: &Limits,
+        alerts: Arc<Alerts>,
+        trail: Trail,
+    ) -> Self {
         Self {
             label: socket.label(),
             socket,
@@ -223,6 +232,7 @@ impl Refusals {
             alert_every: limits.alert,
             told: Mutex::new(vec![Told::default(); Refusal::ALL.len()]),
             alerts,
+            trail,
         }
     }
 
@@ -248,6 +258,7 @@ impl Refusals {
         };
         if let Some(intruder) = intruder {
             let socket = self.socket.clone();
+            self.trail.intruder_refused(&socket, intruder);
             self.alerts
                 .raise(InstanceAdminAlert::IntruderRefused { socket, intruder });
         }
@@ -332,7 +343,10 @@ mod tests {
 
     #[test]
     fn a_flood_of_refusals_is_counted_and_told_in_few_lines() {
-        let refusals = Refusals::new(peer("flood.service"), &Limits::CORE, Arc::default());
+        let runtime = crate::sockets::tests::runtime();
+        let trail = crate::audit::tests::recording(runtime.handle());
+        let name = peer("flood.service");
+        let refusals = Refusals::new(name, &Limits::CORE, Arc::default(), trail);
         let start = Instant::now();
         let client = |pid| Some(Client { pid, uid: 8 });
         for pid in 1..=1000 {
@@ -365,11 +379,13 @@ mod tests {
     #[test]
     fn intruders_are_alerted_by_socket_and_cannot_flood_the_queue() {
         const HOUR: Duration = Duration::from_secs(3600);
+        let runtime = crate::sockets::tests::runtime();
+        let trail = crate::audit::tests::recording(runtime.handle());
         let alerts: Arc<Alerts> = Arc::default();
         let names = [peer("intruded-a.service"), peer("intruded-b.service")];
         let sockets = names
             .clone()
-            .map(|name| Refusals::new(name, &Limits::CORE, Arc::clone(&alerts)));
+            .map(|name| Refusals::new(name, &Limits::CORE, Arc::clone(&alerts), trail.clone()));
         let told = |socket: &SocketName, intruder| -> Alert {
             let socket = socket.clone();
             InstanceAdminAlert::IntruderRefused { socket, intruder }.into()

@@ -44,9 +44,9 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{AuditEntry, AuditError, AuditOutcome};
-use vilicus_types::{ClientFacingError, ErrorCode, Id, MessageKey, RetryClass};
+use vilicus_types::{ActionName, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, Tier};
 
-use crate::alert::{Alerts, InstanceAdminAlert};
+use crate::alert::{Alerts, InstanceAdminAlert, Intruder, SocketName};
 use crate::clock::{Clocks, HostClocks};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::execution::{InProgress, Progress};
@@ -169,6 +169,7 @@ impl ClientFacingError for Unrecorded {
 pub struct Trail(Arc<Shared>);
 
 struct Shared {
+    runtime: Handle,
     link: mpsc::Sender<Asked>,
     core_db: Arc<Opening>,
     alerts: Arc<Alerts>,
@@ -207,6 +208,7 @@ impl Trail {
         );
         runtime.spawn(serving.serve(asked));
         Ok(Self(Arc::new(Shared {
+            runtime: runtime.clone(),
             link,
             core_db,
             alerts,
@@ -257,6 +259,29 @@ impl Trail {
         self.authenticated(member, Authentication::Recovery, outcome)
             .await;
         recovery
+    }
+
+    /// Records that `intruder` was refused on `socket`. Nobody waits for it: a client that is refused learns
+    /// nothing of the audit writer, and the entry is lost with it, as that of any refusal. The caller sees to
+    /// it that nobody makes the log grow by coming back.
+    pub(crate) fn intruder_refused(&self, socket: &SocketName, intruder: Intruder) {
+        const CONNECT: ActionName = ActionName::from_static("socket.connect");
+        // No tool connects for anybody: tier H (AD-8). A label is short text, which has an encoding.
+        let Ok(audited) = Audited::new(CONNECT, Tier::HumanOnly, &socket.label()) else {
+            return;
+        };
+        let event = Event::Intrusion {
+            audited: &audited,
+            socket,
+            intruder,
+        };
+        let Ok(owed) = made(event) else { return };
+        let (trail, running) = (self.clone(), self.begin());
+        self.0.runtime.spawn(async move {
+            let _running = running;
+            // Said by the log when it fails.
+            let _ = trail.append(&owed).await;
+        });
     }
 
     async fn authenticated(&self, member: Id, how: Authentication, outcome: AuditOutcome) {

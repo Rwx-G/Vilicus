@@ -38,15 +38,16 @@ RestartMaxDelaySec=30
 # Above the 16 seconds an orderly end takes at most.
 TimeoutStopSec=30
 
-# Kept over a restart: the peers that run have a directory of it mounted (D125).
+# Kept over a restart, with its lock.
 RuntimeDirectory=vilicus/core
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-# Of /run it sees Vilicus's own directories, where it writes in its own only, and the socket it tells
-# systemd its state on. Not the system bus, nor systemd's private socket.
+# Of /run it sees Vilicus's own directories, where it writes in its own and in those systemd makes for its peers
+# (vilicus-peer-directory@.service), and the socket it tells systemd its state on. Not the system bus, nor
+# systemd's private socket.
 TemporaryFileSystem=/run:ro
 BindReadOnlyPaths=/run/vilicus /run/systemd/notify
-BindPaths=/run/vilicus/core
+BindPaths=/run/vilicus/core /run/vilicus/peer
 # The package makes both directories. The Core owns the first, so it could move the audit writer's away:
 # it neither sees nor can rename what is hidden here.
 ReadWritePaths=/var/lib/vilicus

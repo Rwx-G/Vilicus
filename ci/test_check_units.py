@@ -87,7 +87,8 @@ class FilesTest(unittest.TestCase):
 
     def test_an_added_line_is_found(self) -> None:
         for name in DECLARED:
-            section = "Service" if name in SERVICES else "Socket" if name.endswith(".socket") else "Install"
+            kind = name.rpartition(".")[2].capitalize()
+            section = kind if kind in ("Service", "Socket", "Slice") else "Install"
             for line in ("AmbientCapabilities=CAP_NET_ADMIN", "ExecStartPre=+/bin/true", "IPAddressAllow=localhost", "UnknownKey=1"):
                 with self.subTest(unit=name, line=line):
                     self.change(name, f"[{section}]\n", f"[{section}]\n{line}\n")
@@ -255,7 +256,19 @@ class RulesTest(unittest.TestCase):
             (CORE, "SupplementaryGroups", ["vilicus-egress vilicus-audit adm"]),
             (audit, "SupplementaryGroups", ["vilicus-core"]),
             (GATEWAY, "SupplementaryGroups", ["vilicus-audit"]),
-            (PLUGIN, "SupplementaryGroups", ["vilicus-egress vilicus-audit"]),
+            (PLUGIN, "SupplementaryGroups", ["vilicus-egress"]),
+            (PLUGIN, "Slice", []),
+            (PLUGIN, "Slice", ["system.slice"]),
+            (PLUGIN, "TimeoutStopSec", []),
+            (PLUGIN, "BindPaths", ["/run/vilicus/core/peer/%n:/run/vilicus/peer"]),
+            (PLUGIN, "RuntimeDirectory", ["vilicus/peer/%n"]),
+            (cu.PEER_DIRECTORY, "RuntimeDirectory", ["vilicus/peer"]),
+            (cu.PEER_DIRECTORY, "RuntimeDirectoryMode", ["0777"]),
+            (cu.PEER_DIRECTORY, "RuntimeDirectoryPreserve", ["yes"]),
+            (cu.PEER_DIRECTORY, "User", ["vilicus-core"]),
+            (cu.PEER_DIRECTORY, "Group", []),
+            (cu.PEER_DIRECTORY, "ExecStart", ["/usr/bin/vilicus core"]),
+            (cu.PEER_DIRECTORY, "Slice", []),
             (audit, "RuntimeDirectoryMode", ["0755"]),
             (audit, "BindPaths", ["/run/vilicus"]),
             (audit, "ReadWritePaths", ["/var/lib/vilicus"]),
@@ -328,6 +341,7 @@ class RulesTest(unittest.TestCase):
             (PLUGIN, "BindPaths", ["/run/vilicus"]),
             (PLUGIN, "ReadWritePaths", ["/var/lib/vilicus"]),
             (PLUGIN, "LoadCredential", ["secret:vilicus.instance-key"]),
+            (PLUGIN, "LoadCredential", ["secret:vilicus-plugin.%i"]),
             (GATEWAY, "BindPaths", ["/run/vilicus/core"]),
             (GATEWAY, "RuntimeDirectory", ["vilicus/core"]),
             (GATEWAY, "BindReadOnlyPaths", ["/run/vilicus"]),
@@ -381,6 +395,9 @@ class RulesTest(unittest.TestCase):
             (cu.TARGET, "WantedBy", [], "Install"),
             (PLUGIN, "Requisite", [], "Unit"),
             (PLUGIN, "Requires", [CORE], "Unit"),
+            (PLUGIN, "Requires", [], "Unit"),
+            (PLUGIN, "After", [CORE], "Unit"),
+            (cu.PEER_DIRECTORY, "StopWhenUnneeded", [], "Unit"),
             (PLUGIN, "Wants", [CORE], "Unit"),
             (PLUGIN, "After", ["time-sync.target"], "Unit"),
             (cu.TARGET, "WantedBy", ["graphical.target"], "Install"),
@@ -388,6 +405,18 @@ class RulesTest(unittest.TestCase):
         ):
             with self.subTest(unit=name, key=key, values=values):
                 self.assertTrue(self.broken(name, key, values, section))
+
+    def test_the_slice_of_the_instances_bounds_memory_and_tasks(self) -> None:
+        for key, values in (
+            ("MemoryMax", []),
+            ("MemoryMax", ["infinity"]),
+            ("MemoryMax", ["50%"]),
+            ("TasksMax", []),
+            ("TasksMax", ["infinity"]),
+            ("MemoryHigh", ["1M"]),
+        ):
+            with self.subTest(key=key, values=values):
+                self.assertTrue(self.broken(cu.INSTANCES, key, values, "Slice"))
 
     def test_a_socket_holds_what_its_rules_allow(self) -> None:
         gateway = "vilicus-gateway.socket"
@@ -478,6 +507,8 @@ class RulesTest(unittest.TestCase):
         self.assertGreater(len(measured), 30)
         # The same directory, read-only here.
         self.assertEqual(measured.pop(("Service", "TemporaryFileSystem")), ["/run"])
+        # The same place in the unit, of a directory the Core cannot replace (D175).
+        self.assertEqual(measured.pop(("Service", "BindPaths")), ["/run/vilicus/core/peer/%n:/run/vilicus/peer"])
         for name in ("vilicus-ai@.service", PLUGIN):
             self.assertEqual(DECLARED[name][("Service", "TemporaryFileSystem")], ["/run:ro"])
             for key, values in measured.items():
@@ -532,7 +563,7 @@ class SystemdTest(unittest.TestCase):
         return show
 
     def test_what_systemd_loaded_is_compared_line_by_line(self) -> None:
-        for name in (CORE, cu.EGRESS, cu.PROBE, cu.WITNESS):
+        for name in (CORE, cu.EGRESS, cu.PROBE, cu.WITNESS, cu.INSTANCES):
             whole = self.shown(name)
             self.assertEqual(cu.loaded_violations(name, DECLARED[name], whole), [])
             for key in whole:

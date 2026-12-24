@@ -5,7 +5,7 @@
 use std::fs::{self, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream as Socket;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,17 +14,19 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use tokio::runtime::{Builder, Runtime};
+use vilicus_proto::audit::{AuditEntry, AuditOutcome};
 use vilicus_proto::message::{
     FIRST_VERSION, Hello, HelloRefusal, HelloReply, Message, PEER_PROTOCOL, ProtocolVersion,
     Request, RequestBody, Response,
 };
 use vilicus_proto::wire::{DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind, frame};
-use vilicus_types::{ClientError, Id, RetryClass, UtcMillis};
+use vilicus_types::{ClientError, Id, Principal, RetryClass, Taint, UtcMillis};
 
 use super::directory::mode_of;
 use super::*;
 use crate::alert::{InstanceAdminAlert, Intruder, SocketName};
+use crate::audit::tests::{Writer, recording};
 
 /// Far above what any step of these tests takes, so that a hang fails instead of lasting.
 const LONG: Duration = Duration::from_secs(20);
@@ -192,11 +194,14 @@ fn runtime_of(workers: usize) -> Runtime {
 pub(crate) struct Core {
     runtime: Runtime,
     pub(crate) directory: PathBuf,
+    /// Where systemd makes the directories of the units.
+    pub(crate) peers: PathBuf,
     pub(crate) cgroups: PathBuf,
     /// Its unit, whose name no other test has, so that a line of the log is this test's.
     unit: String,
-    pub(crate) sockets: Sockets,
+    pub(crate) sockets: Arc<Sockets>,
     alerts: Arc<Alerts>,
+    writer: Writer,
     stop: Stop,
     service: Arc<Echo>,
     ended: mpsc::Receiver<()>,
@@ -208,18 +213,27 @@ impl Core {
     }
 
     fn on(runtime: Runtime, limits: Limits) -> Self {
-        let (directory, cgroups) = (scratch(), scratch());
+        let (directory, peers, cgroups) = (scratch(), scratch(), scratch());
         let stop = Stop::default();
         let alerts: Arc<Alerts> = Arc::default();
+        let writer = Writer::new();
+        let trail = crate::audit::tests::trail_to(
+            runtime.handle(),
+            &writer,
+            Arc::default(),
+            crate::audit::tests::PATIENT,
+        );
         let sockets = Sockets::open(
             runtime.handle().clone(),
             &directory,
+            peers_in(&peers),
             stop.clone(),
             limits,
             Arc::clone(&alerts),
+            trail.0,
         )
         .expect("open");
-        let sockets = sockets.with_cgroup_root(cgroups.clone());
+        let sockets = Arc::new(sockets.with_cgroup_root(cgroups.clone()));
         let (sender, ended) = mpsc::channel();
         let service = Arc::new(Echo {
             asked: AtomicUsize::new(0),
@@ -228,6 +242,7 @@ impl Core {
         Self {
             runtime,
             directory,
+            peers,
             cgroups,
             unit: format!(
                 "vilicus-plugin@t{}.service",
@@ -235,6 +250,7 @@ impl Core {
             ),
             sockets,
             alerts,
+            writer,
             stop,
             service,
             ended,
@@ -255,14 +271,15 @@ impl Core {
     }
 
     fn listen(&self, unit: &str, cgroups: Arc<dyn UnitCgroups>) {
+        make_peer(&self.peers, unit);
         let unit = PeerUnit::parse(unit).expect("a unit");
         self.sockets
             .listen_peer(unit, cgroups, Arc::clone(&self.service))
             .expect("listening");
     }
 
-    fn path(&self, unit: &str) -> PathBuf {
-        self.directory.join("peer").join(unit).join("core.sock")
+    pub(crate) fn path(&self, unit: &str) -> PathBuf {
+        self.peers.join(unit).join("core.sock")
     }
 
     fn connect(&self) -> Client {
@@ -293,9 +310,23 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.directory);
-        let _ = fs::remove_dir_all(&self.cgroups);
+        for directory in [&self.directory, &self.peers, &self.cgroups] {
+            let _ = fs::remove_dir_all(directory);
+        }
     }
+}
+
+/// The directories of the peers in `path`, which this user makes in the place of root.
+pub(crate) fn peers_in(path: &Path) -> Peers<'_> {
+    let owner = own_user();
+    Peers { path, owner }
+}
+
+/// The directory of `unit` in `peers`, as systemd makes it.
+pub(crate) fn make_peer(peers: &Path, unit: &str) {
+    let directory = peers.join(unit);
+    fs::create_dir_all(&directory).expect("made");
+    fs::set_permissions(&directory, Permissions::from_mode(0o775)).expect("set");
 }
 
 pub(crate) fn list(root: &Path, group: &str, pids: &[u32]) {
@@ -602,13 +633,18 @@ fn a_unit_without_an_answer_is_asked_about_again_and_not_at_once() {
 
 /// The helper of a test: at each connection it reads one line, keeps it, and gives the connection to
 /// `answer`.
-struct Helper {
+pub(crate) struct Helper {
     socket: PathBuf,
-    asked: mpsc::Receiver<String>,
+    pub(crate) asked: mpsc::Receiver<String>,
 }
 
 impl Helper {
     fn new(answer: impl Fn(&mut Socket) + Send + 'static) -> Self {
+        Self::answering(move |_, connection| answer(connection))
+    }
+
+    /// The one that gives `answer` the line too.
+    pub(crate) fn answering(answer: impl Fn(&str, &mut Socket) + Send + 'static) -> Self {
         let socket = scratch().join("units.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bound");
         let (sender, asked) = mpsc::channel();
@@ -622,10 +658,10 @@ impl Helper {
                 if line.is_empty() {
                     continue;
                 }
-                if sender.send(line).is_err() {
+                if sender.send(line.clone()).is_err() {
                     return;
                 }
-                answer(&mut connection);
+                answer(line.trim_end(), &mut connection);
             }
         });
         Self { socket, asked }
@@ -638,7 +674,7 @@ impl Helper {
         })
     }
 
-    fn client(&self) -> Arc<UnitsHelper> {
+    pub(crate) fn client(&self) -> Arc<UnitsHelper> {
         Arc::new(helper_at(self.socket.clone(), own_user()))
     }
 
@@ -832,9 +868,11 @@ fn peer_process() {
         let sockets = Sockets::open(
             runtime.handle().clone(),
             path,
+            peers_in(path),
             Stop::default(),
             LIMITS,
             Arc::default(),
+            recording(runtime.handle()),
         );
         let _held = sockets.expect("open");
         println!("held");
@@ -1224,7 +1262,8 @@ fn admin_core_with(user: u32, limits: Limits) -> (Core, PathBuf) {
             listener,
             SocketName::Admin,
             Entry::User(user),
-            Arc::new(admin_service()),
+            Some(Arc::new(admin_service())),
+            Stop::default(),
         )
         .expect("served");
     let path = core.directory.join("admin/admin.sock");
@@ -1344,6 +1383,132 @@ fn a_message_that_is_not_the_socket_s_ends_the_connection() {
     assert!(client.is_closed());
     core.refused(&core.unit, Refusal::UnexpectedMessage);
     core.refused(&core.unit, Refusal::InvalidMessage);
+}
+
+/// What an MCP client says first (JSON-RPC 2.0), which only the socket of an AI process is to take (I24).
+const MCP: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+
+/// On the socket of a plugin and on the administration socket, whether it comes first, in a frame or bare, or
+/// after a `Hello`. Neither service is asked anything.
+#[test]
+fn a_request_of_mcp_is_refused_on_every_socket_that_serves_somebody() {
+    let core = Core::with_this_process(LIMITS);
+    let (admin, admin_path) = admin_core(own_user());
+    let framed = |client: &mut Client| {
+        frame::write_frame(&mut client.0, SocketKind::Control, MCP).expect("sent");
+    };
+    let admin_greeted = || {
+        let mut client = Client::connect(&admin_path);
+        let reply = client.hello("cli", vilicus_proto::message::ADMIN_PROTOCOL);
+        assert_eq!(reply, HelloReply::Accepted(FIRST_VERSION));
+        client
+    };
+    for (connect, greeted) in [
+        (&(|| core.connect()) as &dyn Fn() -> Client, core.greeted()),
+        (&(|| Client::connect(&admin_path)), admin_greeted()),
+    ] {
+        let mut first = connect();
+        framed(&mut first);
+        let reply: HelloReply = first.receive();
+        assert_eq!(reply, HelloReply::Refused(HelloRefusal::NotHello));
+        assert!(first.is_closed());
+
+        let mut bare = connect();
+        bare.0.write_all(MCP).expect("sent");
+        assert!(bare.is_closed());
+
+        let mut later = greeted;
+        framed(&mut later);
+        assert!(later.is_closed());
+    }
+    assert_eq!(core.asked(), 0);
+    drop(admin);
+}
+
+/// The socket of an AI process: whoever is of its unit is let in no further than its verification, since
+/// nothing of this version speaks MCP, and anybody else is an intruder there as on any other.
+#[test]
+fn an_ai_process_is_verified_and_served_nothing() {
+    let core = Core::new(LIMITS);
+    let name = core.unit.replace("plugin", "ai");
+    make_peer(&core.peers, &name);
+    let unit = PeerUnit::parse(&name).expect("a unit");
+    let cgroups = Said::new(|| Ok(GROUP.to_owned()));
+    core.sockets.listen_ai(unit, cgroups).expect("listening");
+    core.list(GROUP, &[]);
+    assert!(Client::connect(&core.path(&name)).is_closed());
+    core.refused(&name, Refusal::OtherUnit);
+    core.list(GROUP, &[std::process::id()]);
+    let mut client = Client::connect(&core.path(&name));
+    let _ = frame::write_frame(&mut client.0, SocketKind::Control, MCP);
+    assert!(client.is_closed());
+    until(|| {
+        let line = format!("vilicus core: peer/{name}: closed nothing-served");
+        let lines = crate::log::captured::lines();
+        lines.iter().any(|said| said.starts_with(&line))
+    });
+    let entries = core.writer.wait_for(1);
+    assert_eq!(entries[0].principal, Principal::AiTask);
+}
+
+/// The refusal of an intruder is in the audit log, once for each kind and socket while it lasts, and that of
+/// anybody else is not.
+#[test]
+fn the_refusal_of_an_intruder_is_audited_and_cannot_fill_the_log() {
+    let core = Core::with_this_process(LIMITS);
+    let mut other = core.connect();
+    other.send(&hello("vilicus-gateway.service", PEER_PROTOCOL));
+    assert!(other.is_closed());
+    let mut wrong = core.connect();
+    wrong.hello(&core.unit, "vilicus.admin");
+    assert!(wrong.is_closed());
+    core.list(GROUP, &[]);
+    for _ in 0..3 {
+        assert!(core.connect().is_closed());
+    }
+    let refused = |entry: &AuditEntry| match &entry.outcome {
+        AuditOutcome::Refused(code) => code.as_str().to_owned(),
+        other => panic!("{other:?}"),
+    };
+    let entries = core.writer.wait_for(2);
+    let codes: Vec<_> = entries.iter().map(refused).collect();
+    assert_eq!(codes, ["socket.other_unit_declared", "socket.other_unit"]);
+    for entry in &entries {
+        assert_eq!(entry.action.as_str(), "socket.connect");
+        assert_eq!(entry.principal, Principal::Plugin);
+        assert_eq!(entry.member, None);
+        assert_eq!(entry.taint, Taint::External);
+    }
+    assert_eq!(entries[0].parameters, entries[1].parameters);
+    std::thread::sleep(NOTHING_COMES);
+    assert_eq!(core.writer.entries().len(), 2);
+
+    let (admin, path) = admin_core(own_user() + 1);
+    assert!(Client::connect(&path).is_closed());
+    let entries = admin.writer.wait_for(1);
+    assert_eq!(refused(&entries[0]), "socket.not_root");
+    assert_eq!(entries[0].principal, Principal::Cli);
+    assert_ne!(entries[0].parameters, core.writer.entries()[0].parameters);
+}
+
+/// A unit that ended may be started again, with another directory: its socket is closed alone, and made anew.
+#[test]
+fn the_socket_of_one_unit_closes_alone_and_is_made_again() {
+    let core = Core::with_this_process(LIMITS);
+    let other = core.unit.replace("@t", "@other");
+    core.listen(&other, Said::new(|| Ok(GROUP.to_owned())));
+    let unit = PeerUnit::parse(&core.unit).expect("a unit");
+    assert!(core.sockets.is_listening(&unit));
+    core.sockets.close_peer(&unit);
+    assert!(!core.sockets.is_listening(&unit));
+    until(|| Socket::connect(core.path(&core.unit)).is_err());
+    Client::connect(&core.path(&other)).greet(&other);
+    core.listen(&core.unit, Said::new(|| Ok(GROUP.to_owned())));
+    core.greeted();
+    // systemd made another directory: the socket is where nobody looks.
+    fs::remove_dir_all(core.peers.join(&core.unit)).expect("removed");
+    make_peer(&core.peers, &core.unit);
+    assert!(!core.sockets.is_listening(&unit));
 }
 
 // What one client can hold
@@ -1526,7 +1691,7 @@ fn a_core_that_stops_accepts_nobody_and_serves_no_request() {
     assert_eq!(core.asked(), 0);
     // The socket nobody connected to is closed too: the kernel lists none of this directory.
     drop(greeted);
-    let directory = core.directory.to_str().expect("UTF-8").to_owned();
+    let directory = core.peers.to_str().expect("UTF-8").to_owned();
     until(|| {
         let sockets = fs::read_to_string("/proc/net/unix").expect("read");
         !sockets.contains(&format!("{directory}/"))
@@ -1545,20 +1710,31 @@ fn the_sockets_are_where_the_inventory_says_with_their_modes() {
     core.sockets
         .listen_admin(Arc::new(admin_service()))
         .expect("listening");
-    let expected = [
-        ("peer", 0o700),
-        ("peer/UNIT", 0o755),
-        ("peer/UNIT/core.sock", 0o666),
+    for (path, expected) in [
         ("admin", 0o700),
         ("admin/admin.sock", 0o600),
         ("new", 0o700),
-    ];
-    for (path, expected) in expected {
-        let path = path.replace("UNIT", &core.unit);
-        assert_eq!(mode(&core.directory.join(&path)), expected, "{path}");
+    ] {
+        assert_eq!(mode(&core.directory.join(path)), expected, "{path}");
     }
-    let left = fs::read_dir(core.directory.join("new")).expect("read");
-    assert_eq!(left.count(), 0);
+    assert_eq!(mode(&core.path(&core.unit)), 0o666);
+    let names = |path: &Path| -> Vec<String> {
+        let entries = fs::read_dir(path).expect("read");
+        let mut names: Vec<_> = entries
+            .map(|entry| {
+                entry
+                    .expect("read")
+                    .file_name()
+                    .into_string()
+                    .expect("UTF-8")
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&core.directory), ["admin", "new"]);
+    assert_eq!(names(&core.directory.join("new")), [""; 0]);
+    assert_eq!(names(&core.peers.join(&core.unit)), ["core.sock"]);
     let unit = PeerUnit::parse(&core.unit).expect("a unit");
     let again = core.sockets.listen_peer(
         unit,
@@ -1569,25 +1745,26 @@ fn the_sockets_are_where_the_inventory_says_with_their_modes() {
 }
 
 /// The next Core takes the place of the sockets the last one left, in the same directories, which a peer
-/// has bind-mounted; and that of a link, whose target it leaves alone. A name of the longest length is
-/// past what an address of a socket holds.
+/// has bind-mounted; and that of a link, whose target it leaves alone.
 #[test]
 fn a_new_core_replaces_what_is_at_the_path_of_a_socket() {
-    use std::os::unix::fs::MetadataExt;
-    let (runtime, directory) = (runtime(), scratch());
+    let (runtime, directory, peers) = (runtime(), scratch(), scratch());
     let open = || {
         let stop = Stop::default();
         Sockets::open(
             runtime.handle().clone(),
             &directory,
+            peers_in(&peers),
             stop,
             LIMITS,
             Arc::default(),
+            recording(runtime.handle()),
         )
         .expect("open")
     };
     let unit = PeerUnit::parse("vilicus-gateway.service").expect("a unit");
-    let peer_directory = directory.join("peer").join(unit.as_str());
+    make_peer(&peers, unit.as_str());
+    let peer_directory = peers.join(unit.as_str());
     let socket = peer_directory.join("core.sock");
     drop(open().directory.peer(&unit).expect("made"));
     let before = fs::metadata(&peer_directory).expect("there").ino();
@@ -1608,9 +1785,63 @@ fn a_new_core_replaces_what_is_at_the_path_of_a_socket() {
     assert_eq!(mode(&target), target_mode);
     Socket::connect(&socket).expect("a socket");
 
-    let long = format!("{}.service", "a".repeat(PeerUnit::MAX_LEN - 8));
-    let long = PeerUnit::parse(&long).expect("a unit");
-    open().directory.peer(&long).expect("made");
+    // Also in the place where the socket is made.
+    symlink(&target, peer_directory.join("new.sock")).expect("linked");
+    let _listener = open().directory.peer(&unit).expect("replaced");
+    assert_eq!(fs::read_to_string(&target).expect("read"), "kept");
+    assert_eq!(mode(&target), target_mode);
+}
+
+/// The Core makes no directory for a peer, and no socket in one that somebody else than root could have made
+/// or can replace: it would be mounted into a unit.
+#[test]
+fn the_directory_of_a_peer_is_taken_from_root_alone() {
+    let core = Core::new(LIMITS);
+    let unit = PeerUnit::parse(&core.unit).expect("a unit");
+    let listen = || {
+        let cgroups = Said::new(|| Ok(GROUP.to_owned()));
+        core.sockets
+            .listen_peer(unit.clone(), cgroups, Arc::clone(&core.service))
+            .expect_err("refused")
+    };
+    let directory = core.peers.join(&core.unit);
+    assert!(matches!(listen(), SocketError::NoDirectory(path) if path == directory));
+    assert!(!directory.exists());
+
+    let elsewhere = scratch();
+    symlink(&elsewhere, &directory).expect("linked");
+    assert!(matches!(listen(), SocketError::UnsafeDirectory(path) if path == directory));
+    assert_eq!(fs::read_dir(&elsewhere).expect("read").count(), 0);
+    fs::remove_file(&directory).expect("removed");
+
+    make_peer(&core.peers, &core.unit);
+    fs::set_permissions(&directory, Permissions::from_mode(0o777)).expect("set");
+    assert!(matches!(listen(), SocketError::UnsafeDirectory(path) if path == directory));
+    fs::set_permissions(&directory, Permissions::from_mode(0o775)).expect("set");
+    // Its group could put a link in the place of it.
+    fs::set_permissions(&core.peers, Permissions::from_mode(0o770)).expect("set");
+    assert!(matches!(listen(), SocketError::UnsafeDirectory(path) if path == core.peers));
+    fs::set_permissions(&core.peers, Permissions::from_mode(0o710)).expect("set");
+
+    let another = scratch();
+    let sockets = Sockets::open(
+        core.runtime.handle().clone(),
+        &another,
+        Peers {
+            path: &core.peers,
+            owner: own_user() + 1,
+        },
+        Stop::default(),
+        LIMITS,
+        Arc::default(),
+        recording(core.runtime.handle()),
+    )
+    .expect("open");
+    assert!(matches!(
+        sockets.directory.peer(&unit),
+        Err(SocketError::UnsafeDirectory(_))
+    ));
+    core.listen(&core.unit, Said::new(|| Ok(GROUP.to_owned())));
 }
 
 /// A second Core is refused before it touches a socket of the first, which goes on. Once the first is
@@ -1620,7 +1851,10 @@ fn a_directory_belongs_to_one_core_at_a_time() {
     let core = Core::with_this_process(LIMITS);
     let open = |directory: &Path| {
         let runtime = core.runtime.handle().clone();
-        Sockets::open(runtime, directory, Stop::default(), LIMITS, Arc::default()).map(|_| ())
+        let trail = recording(&runtime);
+        let (stop, alerts) = (Stop::default(), Arc::default());
+        let peers = peers_in(&core.peers);
+        Sockets::open(runtime, directory, peers, stop, LIMITS, alerts, trail).map(|_| ())
     };
     assert!(matches!(
         open(&core.directory),
@@ -1648,9 +1882,11 @@ fn a_directory_others_could_change_is_refused() {
         Sockets::open(
             runtime.handle().clone(),
             path,
+            peers_in(path),
             Stop::default(),
             LIMITS,
             Arc::default(),
+            recording(runtime.handle()),
         )
         .map(|_| ())
         .expect_err("refused")
@@ -1667,6 +1903,6 @@ fn a_directory_others_could_change_is_refused() {
     symlink(&directory, &link).expect("linked");
     assert!(matches!(open(&link), SocketError::UnsafeDirectory(_)));
     let elsewhere = scratch();
-    symlink(&elsewhere, directory.join("peer")).expect("linked");
+    symlink(&elsewhere, directory.join("admin")).expect("linked");
     assert!(matches!(open(&directory), SocketError::UnsafeDirectory(_)));
 }

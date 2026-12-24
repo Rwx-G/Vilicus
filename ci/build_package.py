@@ -58,6 +58,7 @@ DOCUMENTS = "usr/share/doc/vilicus"
 CONTENTS = (
     *(Entry(path, f"usr/lib/systemd/system/{path.name}") for path in sorted((PACKAGING / "systemd").iterdir())),
     Entry(PACKAGING / "sysusers.d" / "vilicus.conf", "usr/lib/sysusers.d/vilicus.conf"),
+    Entry(PACKAGING / "tmpfiles.d" / "vilicus.conf", "usr/lib/tmpfiles.d/vilicus.conf"),
     Entry(PACKAGING / "lib" / "clock-check", "usr/lib/vilicus/clock-check", 0o755),
     Entry(PACKAGING / "chrony" / "vilicus.conf", "etc/chrony/conf.d/vilicus.conf", is_settings=True),
     Entry(PACKAGING / "etc" / "vilicus.toml", "etc/vilicus/vilicus.toml", is_settings=True),

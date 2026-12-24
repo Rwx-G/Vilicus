@@ -65,7 +65,9 @@ Type=exec
 DynamicUser=yes
 PrivateUsers=yes
 ExecPaths=/usr
-BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+BindPaths=/run/vilicus/peer/%n:/run/vilicus/peer
+Slice=vilicus-instances.slice
+TimeoutStopSec=10
 MemoryMax=64M
 TasksMax=16
 '''
@@ -104,7 +106,7 @@ RuntimeDirectory=vilicus/core
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 BindReadOnlyPaths=/run/vilicus /run/systemd/notify
-BindPaths=/run/vilicus/core
+BindPaths=/run/vilicus/core /run/vilicus/peer
 ReadWritePaths=/var/lib/vilicus
 InaccessiblePaths=/var/lib/vilicus/audit
 ExecPaths=/usr/bin/vilicus /usr/lib
@@ -226,13 +228,12 @@ profile = "template"
 lines = '''
 [Unit]
 Requisite=vilicus-core.service
-After=vilicus-core.service
+Requires=vilicus-peer-directory@%n.service
+After=vilicus-core.service vilicus-peer-directory@%n.service
 CollectMode=inactive-or-failed
 [Service]
 User=va-%i
-SupplementaryGroups=vilicus-egress
 ExecStart=/usr/bin/vilicus ai %i
-LoadCredential=secret:vilicus-ai.%i
 '''
 
 [unit."vilicus-plugin@.service"]
@@ -240,13 +241,40 @@ profile = "template"
 lines = '''
 [Unit]
 Requisite=vilicus-core.service
-After=vilicus-core.service
+Requires=vilicus-peer-directory@%n.service
+After=vilicus-core.service vilicus-peer-directory@%n.service
 CollectMode=inactive-or-failed
 [Service]
 User=vp-%i
-SupplementaryGroups=vilicus-egress
 ExecStart=/usr/lib/vilicus/plugins/%i
-LoadCredential=secret:vilicus-plugin.%i
+'''
+
+[unit."vilicus-peer-directory@.service"]
+profile = "service"
+lines = '''
+[Unit]
+StopWhenUnneeded=yes
+CollectMode=inactive-or-failed
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Slice=vilicus-instances.slice
+Group=vilicus-core
+RuntimeDirectory=vilicus/peer/%i
+RuntimeDirectoryMode=0775
+ExecStart=/usr/bin/true
+TimeoutStartSec=10
+BindPaths=/run/vilicus/peer/%i
+ExecPaths=/usr/bin/true /usr/lib
+MemoryMax=16M
+TasksMax=4
+'''
+
+[unit."vilicus-instances.slice"]
+lines = '''
+[Slice]
+MemoryMax=1024M
+TasksMax=256
 '''
 
 [unit."vilicus-units.socket"]

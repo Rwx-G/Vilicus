@@ -7,7 +7,6 @@ unit=vilicus-plugin@told.service
 inactive_now() { ! systemctl is-active --quiet "$1"; }
 id vilicus-gate-user >/dev/null 2>&1 || sudo useradd --system vilicus-gate-user
 sudo systemctl start $core
-sudo mkdir -p "$run/peer/$unit" "$run/peer/vilicus-ai@absent.service"
 override $unit ExecStart= 'ExecStart=/usr/bin/sleep 600'
 unit_holds vilicus-units@check.service
 unit_holds vilicus-units.socket

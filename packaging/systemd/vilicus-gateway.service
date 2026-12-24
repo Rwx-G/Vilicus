@@ -1,5 +1,5 @@
 # The Gateway. This version has none: the process says so and serves nobody. Story 7.1 builds it and adds
-# its certificate, its socket of the Core (BindPaths= of /run/vilicus/core/peer/%n) and Type=notify.
+# its certificate, its socket of the Core (as in vilicus-plugin@.service) and Type=notify.
 [Unit]
 Description=Vilicus Gateway (not built in this version)
 After=vilicus.target vilicus-core.service

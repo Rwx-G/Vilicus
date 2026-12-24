@@ -9,6 +9,7 @@ use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
 
 use super::super::writer::RECORDED_AT_ONCE;
 use super::*;
+use crate::alert::{Intruder, SocketName};
 use crate::audit::{Audited, Authentication, Event as Recorded};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::new_paths;
@@ -43,6 +44,7 @@ kinds!(
     InstanceCreation,
     Unlock,
     Recovery,
+    Intrusion,
 );
 
 /// A new variant of an event, of a request of the CLI or of an authentication does not compile here until it
@@ -63,6 +65,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::Unlock => Kind::Unlock,
             Authentication::Recovery => Kind::Recovery,
         },
+        Recorded::Intrusion { .. } => Kind::Intrusion,
     }
 }
 
@@ -168,6 +171,10 @@ impl Core {
                 assert!(matches!(recovered, Err(RecoveryRefused::WrongSecret)));
                 "member.recover"
             }
+            Kind::Intrusion => {
+                trail.intruder_refused(&SocketName::Admin, Intruder::NotRoot);
+                "socket.connect"
+            }
         }
     }
 }
@@ -189,7 +196,10 @@ fn each_kind_of_event_has_one_entry() {
         let principal = match kind {
             Kind::Action | Kind::Refusal | Kind::Unlock | Kind::Recovery => Principal::Member,
             Kind::Reaction => Principal::Event,
-            Kind::ClockState | Kind::ClockAcknowledge | Kind::InstanceCreation => Principal::Cli,
+            Kind::ClockState
+            | Kind::ClockAcknowledge
+            | Kind::InstanceCreation
+            | Kind::Intrusion => Principal::Cli,
         };
         assert_eq!(entries[0].principal, principal, "{kind:?}");
     }

@@ -11,8 +11,8 @@
 //! arguments and an empty environment ([`systemctl`]); every wait has an end; no file is written; and
 //! the log says what was asked by its kind, never in the caller's words. A compromised Core gains nothing from
 //! an answer: the cgroup of a unit is in `/sys/fs/cgroup`, which every process of the host can read. It can
-//! start and stop those instances. A start has systemd act on no other unit; a compromised Core still chooses
-//! what the instance finds in its directory of the Core (R57).
+//! start and stop those instances. A start has systemd act on no other unit but the one that makes the directory of
+//! the instance, in which the Core writes and which it cannot replace (D175).
 //!
 //! The unit files give the whole command line, one of [`USAGE`]. It is no role
 //! of `vilicus`: that one links SQLCipher, the cryptographic library and an async runtime, none of which

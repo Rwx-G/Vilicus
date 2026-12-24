@@ -1,0 +1,8 @@
+# All the instances of AI processes and plugins together. Each has its own bounds, and the Core, which may be
+# compromised, has systemd start as many as it names: this bounds the sum (D175).
+[Unit]
+Description=Vilicus AI processes and plugins
+
+[Slice]
+MemoryMax=1024M
+TasksMax=256

@@ -46,28 +46,6 @@ fn optional(path: &Path) -> RuntimeDirectory<'_> {
     }
 }
 
-/// They are there when the function returns, which is before readiness: the administration socket, then
-/// what the caller adds.
-#[test]
-fn the_sockets_are_made_before_the_loop() {
-    let (runtime, directory) = (runtime(), scratch());
-    let mut listened = false;
-    let listen = |_: &Sockets| {
-        listened = directory.join("admin/admin.sock").exists();
-        Ok(())
-    };
-    let sockets = open_directory(
-        runtime.handle(),
-        &optional(&directory),
-        Stop::default(),
-        &Arc::default(),
-    );
-    let sockets = sockets.expect("open").expect("there");
-    let admin = AdminService::new(Arc::default(), recording(runtime.handle()));
-    listen_on(&sockets, admin, listen).expect("made");
-    assert!(listened);
-}
-
 /// The signal stops the sockets, also when the loop is over.
 #[test]
 fn sigterm_stops_the_sockets_and_the_loop() {
@@ -94,6 +72,7 @@ fn a_core_without_its_directory_goes_on_outside_its_unit_only() {
             &directory,
             Stop::default(),
             &Arc::default(),
+            &recording(runtime.handle()),
         )
     };
     let absent = directory.join("absent");
@@ -165,10 +144,12 @@ fn a_second_core_opens_no_file_of_the_first() {
     let prepare = |runtime: &Runtime, execution: &Execution, directory: &Path| {
         let stop = Stop::default();
         let directory = optional(directory);
-        prepare(runtime, execution, &paths, &directory, &stop, |_| Ok(()))
+        prepare(runtime, execution, &paths, &directory, &stop)
     };
     let _first = prepare(&first_runtime, &first, &directory).expect("started");
     assert!(first.core_db().is_some());
+    let admin = directory.join("admin/admin.sock");
+    assert!(admin.exists(), "made before the loop, so before readiness");
     let before = files_of(&paths);
     let second = |directory: &Path| {
         let (runtime, second) = started();
@@ -200,7 +181,7 @@ fn the_data_directory_is_free_once_its_core_ended() {
         let started = |runtime: &Runtime| {
             let stop = Stop::default();
             let directory = optional(&directory);
-            prepare(runtime, &execution, &paths, &directory, &stop, |_| Ok(()))
+            prepare(runtime, &execution, &paths, &directory, &stop)
         };
         until_ended(runtime, &execution, started).expect("started");
         assert!(execution.core_db().is_some());
@@ -217,7 +198,7 @@ fn a_start_that_fails_beside_an_open_core_db_waits_for_its_end() {
     let refused = until_ended(runtime, &execution, |runtime| {
         let stop = Stop::default();
         let directory = optional(&directory);
-        prepare(runtime, &execution, &paths, &directory, &stop, |_| Ok(()))
+        prepare(runtime, &execution, &paths, &directory, &stop)
     });
     let refused = refused.expect_err("refused");
     assert!(

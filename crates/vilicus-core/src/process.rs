@@ -90,6 +90,7 @@ use tokio::time::Instant;
 use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
 use crate::alert::Alerts;
+use crate::audit::Trail;
 use crate::availability::ModuleStates;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
@@ -101,7 +102,7 @@ use crate::instance::CREATE_COMMAND;
 use crate::log;
 use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 use crate::sockets::admin::AdminService;
-use crate::sockets::{Limits, RUNTIME_DIRECTORY, SocketError, Sockets, Stop};
+use crate::sockets::{Limits, Peers, RUNTIME_DIRECTORY, SocketError, Sockets, Stop};
 
 /// Time between two turns of the main loop.
 pub const TICK: Duration = Duration::from_secs(1);
@@ -203,7 +204,7 @@ impl std::error::Error for StartError {}
 pub fn run(handlers: Handlers) -> Result<(), StartError> {
     let paths = CorePaths::installed();
     let initialise = vilicus_storage::initialise;
-    serve(handlers, paths, None, initialise, |_| Ok(()), |_, _| {})
+    serve(handlers, paths, None, initialise, |_, _, _| {})
 }
 
 /// [`run`], with a storage library that cannot be initialised.
@@ -211,7 +212,7 @@ pub fn run(handlers: Handlers) -> Result<(), StartError> {
 pub fn run_without_storage(handlers: Handlers) -> Result<(), StartError> {
     let refused = || Err(vilicus_storage::Error::KeyUnavailable);
     let paths = CorePaths::installed();
-    serve(handlers, paths, None, refused, |_| Ok(()), |_, _| {})
+    serve(handlers, paths, None, refused, |_, _, _| {})
 }
 
 /// What a release gate makes the Core do wrong, to see systemd restart it (Story 5.1, AC3).
@@ -233,8 +234,7 @@ pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> 
         CorePaths::installed(),
         None,
         vilicus_storage::initialise,
-        |_| Ok(()),
-        move |turn, execution| {
+        move |turn, execution, _| {
             if turn != 3 {
                 return;
             }
@@ -268,8 +268,7 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
         paths,
         audit,
         vilicus_storage::initialise,
-        |_| Ok(()),
-        move |_, execution| {
+        move |_, execution, _| {
             if let Some(work) = work.take() {
                 tokio::spawn(work(Arc::clone(execution)));
             }
@@ -277,42 +276,67 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     )
 }
 
+/// Time between two looks of a release gate at what it waits for.
+#[cfg(feature = "testing")]
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
 /// [`run`], with a socket for each of `units`, whose cgroups `cgroups` tells: the doubles of the peers
 /// whose stories are not built connect to them in the release gate of Story 5.3. They serve the
-/// handshake and `Ping`.
+/// handshake and `Ping`. The gate has systemd start the units, and each socket is made once its directory is.
 #[cfg(feature = "testing")]
 pub fn run_with_peers(
     handlers: Handlers,
     units: Vec<crate::sockets::PeerUnit>,
     cgroups: Arc<dyn crate::sockets::UnitCgroups>,
 ) -> Result<(), StartError> {
-    let listen = |sockets: &Sockets| {
-        let service = Arc::new(crate::sockets::admin::PeerGreeting);
-        units.into_iter().try_for_each(|unit| {
-            sockets.listen_peer(unit, Arc::clone(&cgroups), Arc::clone(&service))
-        })
-    };
-    let paths = CorePaths::installed();
+    run_with_sockets(handlers, |sockets| async move {
+        let mut waiting = units;
+        while !waiting.is_empty() {
+            waiting.retain(|unit| {
+                let service = Arc::new(crate::sockets::PeerGreeting);
+                match sockets.listen_peer(unit.clone(), Arc::clone(&cgroups), service) {
+                    Err(SocketError::NoDirectory(_)) => true,
+                    Err(error) => {
+                        log::line(format_args!("{unit}: no socket: {error}"));
+                        false
+                    }
+                    Ok(()) => false,
+                }
+            });
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+    })
+}
+
+/// [`run`], with the task `work` makes of its sockets run beside the loop.
+#[cfg(feature = "testing")]
+fn run_with_sockets<F: Future<Output = ()> + Send + 'static>(
+    handlers: Handlers,
+    work: impl FnOnce(Arc<Sockets>) -> F,
+) -> Result<(), StartError> {
+    let mut work = Some(work);
     serve(
         handlers,
-        paths,
+        CorePaths::installed(),
         None,
         vilicus_storage::initialise,
-        listen,
-        |_, _| {},
+        move |_, _, sockets| {
+            if let (Some(work), Some(sockets)) = (work.take(), sockets) {
+                tokio::spawn(work(Arc::clone(sockets)));
+            }
+        },
     )
 }
 
 /// [`run`] on the files of `paths`, with `audit` in the place of the audit writer's socket,
-/// `initialise_storage` in the place of the storage layer's, the peer sockets `listen` makes, and `at_turn`
-/// called at each turn of the loop with its number, from 1.
+/// `initialise_storage` in the place of the storage layer's, and `at_turn` called at each turn of the loop with
+/// its number, from 1, and the sockets.
 fn serve(
     handlers: Handlers,
     paths: CorePaths,
     audit: Option<PathBuf>,
     initialise_storage: impl FnOnce() -> Result<(), vilicus_storage::Error>,
-    listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
-    mut at_turn: impl FnMut(u64, &Arc<Execution>),
+    mut at_turn: impl FnMut(u64, &Arc<Execution>, Option<&Arc<Sockets>>),
 ) -> Result<(), StartError> {
     let (sigterm, stop) = mpsc::channel();
     let sockets_stop = Stop::default();
@@ -334,19 +358,12 @@ fn serve(
             path: Path::new(RUNTIME_DIRECTORY),
             is_needed: is_under_its_unit(),
         };
-        let prepared = prepare(
-            runtime,
-            &execution,
-            &paths,
-            &directory,
-            &sockets_stop,
-            listen,
-        );
+        let prepared = prepare(runtime, &execution, &paths, &directory, &sockets_stop);
         if prepared.is_err() {
             // Those already made serve nobody while the Core ends.
             sockets_stop.begin();
         }
-        let sockets = prepared?;
+        let sockets = prepared?.map(Arc::new);
         // Without a runtime directory there is no systemd, which makes the proxy's.
         let egress = sockets.as_ref().map(|_| {
             EgressProxy::watch(
@@ -364,7 +381,7 @@ fn serve(
             &stop,
             sd_notify::watchdog_enabled(),
             &mut tell_systemd,
-            |turn| at_turn(turn, &execution),
+            |turn| at_turn(turn, &execution, sockets.as_ref()),
         );
         Ok((sockets, egress))
     };
@@ -420,7 +437,6 @@ fn prepare(
     paths: &CorePaths,
     directory: &RuntimeDirectory<'_>,
     stop: &Stop,
-    listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
 ) -> Result<Option<Sockets>, StartError> {
     log::line(format_args!(
         "{} runtime workers, {} blocking permits",
@@ -432,6 +448,7 @@ fn prepare(
         directory,
         stop.clone(),
         execution.alerts(),
+        execution.trail(),
     )
     .map_err(StartError::Sockets)?;
     let clocks = Arc::new(HostClocks::default());
@@ -469,7 +486,9 @@ fn prepare(
     ));
     if let Some(sockets) = &sockets {
         let admin = AdminService::new(execution.core_db_opening(), execution.trail().clone());
-        listen_on(sockets, admin, listen).map_err(StartError::Sockets)?;
+        sockets
+            .listen_admin(Arc::new(admin))
+            .map_err(StartError::Sockets)?;
     }
     Ok(sockets)
 }
@@ -491,25 +510,24 @@ fn open_directory(
     directory: &RuntimeDirectory<'_>,
     stop: Stop,
     alerts: &Arc<Alerts>,
+    trail: &Trail,
 ) -> Result<Option<Sockets>, SocketError> {
-    let alerts = Arc::clone(alerts);
-    match Sockets::open(runtime.clone(), directory.path, stop, Limits::CORE, alerts) {
+    let sockets = Sockets::open(
+        runtime.clone(),
+        directory.path,
+        Peers::of_host(),
+        stop,
+        Limits::CORE,
+        Arc::clone(alerts),
+        trail.clone(),
+    );
+    match sockets {
         Err(missing @ SocketError::NoDirectory(_)) if !directory.is_needed => {
             log::line(format_args!("no socket is open: {missing}"));
             Ok(None)
         }
         sockets => sockets.map(Some),
     }
-}
-
-/// Makes the administration socket, served by `admin`, and the peer sockets `listen` makes.
-fn listen_on(
-    sockets: &Sockets,
-    admin: AdminService,
-    listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
-) -> Result<(), SocketError> {
-    sockets.listen_admin(Arc::new(admin))?;
-    listen(sockets)
 }
 
 /// Stops the Core within `close`, then waits for the threads left within `pool`. Returns how many

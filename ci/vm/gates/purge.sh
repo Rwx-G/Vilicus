@@ -11,13 +11,15 @@ cleanup() {
   local path
   for path in $data/mounted "$data/l'album de l'été" $data; do sudo umount "$path" 2>/dev/null || true; done
   if sudo test -L $data; then sudo unlink $data; fi
-  sudo find /etc/credstore -name vilicus.instance-key -delete
+  sudo find /etc/credstore $store -name '*vilicus*' -delete
+  sudo userdel gate-shares 2>/dev/null || true
   sudo usermod --shell /usr/sbin/nologin vilicus-egress 2>/dev/null || true
   reset_units
   sudo rm -rf --one-file-system "$aside"
 }
 trap cleanup EXIT
 
+settings=/etc/vilicus/vilicus.toml
 first='Erase it? Type yes to go on'
 second='Type "erase everything" to erase it'
 as_dpkg="-- /usr/bin/dpkg --purge vilicus"
@@ -48,11 +50,13 @@ an_instance() {
 }
 # The host but for what is of Vilicus, and for what dpkg, apt and useradd keep for themselves.
 rest_of_the_host() {
-  sudo find /etc /usr /var/lib /srv /root /home -xdev \( -path /var/lib/dpkg -o -path /var/lib/apt -o -path '*vilicus*' \
+  sudo find /etc /usr /var/lib /srv /root /home -xdev \( -path /var/lib/dpkg -o -path /var/lib/apt -o -path $data \
+    -o -path /etc/vilicus -o -path '/etc/credstore*/vilicus*' -o -path '/var/lib/systemd/deb-systemd-helper-*' \
     -o -path '/var/lib/systemd/timers' -o -path '/etc/passwd*' -o -path '/etc/group*' -o -path '/etc/shadow*' \
     -o -path '/etc/gshadow*' -o -path '/etc/subuid*' -o -path '/etc/subgid*' -o -path /etc/.pwd.lock \) -prune \
     -o -printf '%p %y %m %U %G %l\n' | sort
-  sudo find "$aside" -type f -exec sha256sum {} + | sort -k 2
+  sudo find "$aside" /etc -type f ! -path '/etc/vilicus/*' ! -path '/etc/credstore*/vilicus*' ! -name 'passwd*' ! -name 'group*' \
+    ! -name 'shadow*' ! -name 'gshadow*' ! -name 'subuid*' ! -name 'subgid*' -exec sha256sum {} + | sort -k 2
   getent passwd | grep -v '^vilicus-' || true
   getent group | grep -v '^vilicus-' || true
 }
@@ -69,7 +73,7 @@ nothing_stays() {
 sudo systemctl disable --quiet vilicus-gateway
 of_nobody=$(files_of_nobody)
 an_instance
-echo 'backup_schedule = 12' | sudo tee -a /etc/vilicus/vilicus.toml >/dev/null
+echo 'backup_schedule = 12' | sudo tee -a $settings >/dev/null
 whole=$(household)
 log_id() { sudo journalctl --no-pager -o cat -u vilicus-audit | sed -n 's/^vilicus audit: the log \(.*\) is open, .*/\1/p' | tail -n 1; }
 log=$(log_id)
@@ -92,6 +96,10 @@ comes_back "dpkg in a pipe"
 # apt makes a terminal for dpkg even here, on which nobody would ever answer.
 at_a_terminal "apt without an input" 0 expect "$nobody" -- /bin/sh -c "NEEDRESTART_SUSPEND=1 apt-get -y purge vilicus </dev/null"
 comes_back "apt without an input"
+# apt makes that terminal here too, and what it shows goes to the file.
+at_a_terminal "apt with its output in a file" 0 -- /bin/sh -c "NEEDRESTART_SUSPEND=1 apt-get -y purge vilicus >$aside/shown"
+sudo grep -qF "$nobody" "$aside/shown" || failed "apt with its output in a file: $(sudo cat "$aside/shown")"
+comes_back "apt with its output in a file"
 if ! shown=$(sudo setsid dpkg --purge vilicus </dev/null 2>&1); then failed "without any terminal: $shown"; fi
 echo "$shown" | grep -qF "$nobody" || failed "without any terminal: $shown"
 comes_back "without any terminal"
@@ -111,6 +119,10 @@ for signal in TERM HUP; do
   at_a_terminal "SIG$signal, then the right answer" 0 expect "$first" send 'yes\n' expect "$second" signal $signal \
     send 'erase everything\n' expect "$kept" -- $script
 done
+at_a_terminal "typed before the first question" 0 send 'yes\nerase everything\n' expect "$first" sleep 1 send '\n' expect "$kept" \
+  -- /bin/sh -c "sleep 2; exec $script"
+at_a_terminal "typed before the second question" 0 expect "$first" send 'yes\nerase everything\n' expect "$second" sleep 1 \
+  send '\n' expect "$kept" expect "An installation takes the household up again" -- $script
 unchanged "none of them erased anything" "$whole"
 # shellcheck disable=SC2086
 at_a_terminal "an interrupt under dpkg" 0 expect "$first" send 'yes\n' expect "$second" send '\x03' expect "$kept" $as_dpkg
@@ -210,21 +222,35 @@ sudo ln -s "$aside/elsewhere" $data/link
 sudo ln -s "$aside/elsewhere/canary" $data/audit/link
 sudo mkdir -p /etc/vilicus
 sudo ln -s "$aside/elsewhere" /etc/vilicus/link
+sudo mv $sealed "$aside/key"
+sudo ln -s "$aside/key" $sealed
+led="$sealed is a link: what it leads to stays, $aside/key"
 echo "# mine" | sudo tee /etc/vilicus/vilicus.toml.mine >/dev/null
 sudo touch $sealed.new $store/vilicus.audit-key.new
 echo "a copy" | sudo install -D -m 0600 /dev/stdin /etc/credstore/vilicus.instance-key
+sudo touch "$store/vilicus.instance-key (old)" $store/vilicus-ai.gate $store/vilicus-plugin.gate
 echo "another's" | sudo tee $store/gate.other >/dev/null
 sudo touch $data/fixed
 sudo chattr +i $data/fixed
 before=$(rest_of_the_host)
 # shellcheck disable=SC2086
-at_a_terminal "a file that cannot be removed" 1 expect "$first" send 'yes\n' expect "$second" send 'erase everything\n' \
-  expect "NOT ALL WAS ERASED" expect "$data" $as_dpkg
-is "the keys went first" "$(sudo sh -c "ls $store/vilicus.*" 2>/dev/null || true)" ""
+at_a_terminal "a file that cannot be removed" 1 expect "$led" expect "$first" send 'yes\n' expect "$second" \
+  send 'erase everything\n' expect "NOT ALL WAS ERASED" expect "$data" expect "the user vilicus-core" $as_dpkg
+is "the keys went first" "$(sudo sh -c "ls $store/vilicus.*" 2>/dev/null || true)" "$store/vilicus.instance-key (old)"
 is "dpkg can purge again" "$(state)" "pc "
+is "what stays keeps its owner" "$(getent passwd $users | wc -l)" 4
+sudo find /etc/credstore -name vilicus.instance-key -delete
+if ! shown=$(sudo $script </dev/null 2>&1); then failed "what was not all erased: $shown"; fi
+echo "$shown" | grep -qF "The instance key is gone: no installation" || failed "the lost key is not said: $shown"
+if echo "$shown" | grep -F "takes the household up again"; then failed "said of a household without its key"; fi
+echo "ok: a household without its key is not said to come back"
+echo "a copy" | sudo install -m 0600 /dev/stdin /etc/credstore/vilicus.instance-key
 sudo chattr -i $data/fixed
 # shellcheck disable=SC2086
-at_a_terminal "the purge that ends it" 0 "${erases[@]}" expect "/etc/credstore/vilicus.instance-key stays" $as_dpkg
+at_a_terminal "the purge that ends it" 0 "${erases[@]}" expect "/etc/credstore/vilicus.instance-key stays" \
+  expect "$store/vilicus.instance-key (old) stays" expect "$store/vilicus-ai.gate stays" expect "$store/vilicus-plugin.gate stays" $as_dpkg
+sudo test -e "$aside/key" || failed "what a link led to went"
+sudo find $store -name 'vilicus*' -delete
 sudo test -s /etc/credstore/vilicus.instance-key || failed "a file of the operator went"
 sudo find /etc/credstore -name vilicus.instance-key -delete
 nothing_stays "after both"
@@ -236,11 +262,13 @@ echo "ok: the rest of the host is as it was"
 an_instance
 is "nothing but a new instance" "$(sudo ls -A $data $store | xargs)" \
   "$store: gate.other vilicus.audit-key vilicus.instance-key $data: audit core.db"
-is "with the settings of the package" "$(grep -c backup_schedule\ =\ 12 /etc/vilicus/vilicus.toml)" 0
+is "with the settings of the package" "$(grep -c 'backup_schedule = 12' $settings) $(ls /etc/vilicus)" "0 vilicus.toml"
 test "$(log_id)" != "$log" || failed "the audit log is the former one"
 sudo find $store -name gate.other -delete
+sudo mv $sealed "$aside/new-key"
+sudo ln -s "$aside/new-key" $sealed
 # shellcheck disable=SC2086
-at_a_terminal "a purge by apt of what runs" 0 "${erases[@]}" $as_apt
+at_a_terminal "a purge by apt" 0 "${erases[@]}" expect "$sealed is a link: what it leads to stays, $aside/new-key" $as_apt
 nothing_stays "after apt"
 is "no file of a user that is gone" "$(files_of_nobody)" "$of_nobody"
 
@@ -263,17 +291,30 @@ sudo mount -t tmpfs -o "uid=$(id -u vilicus-core)" gate $data
 sudo touch $data/a-file
 sudo usermod --shell /bin/sh vilicus-egress
 sudo usermod --append --groups vilicus-audit nobody
+sudo useradd --no-create-home --gid vilicus-core gate-shares
 # shellcheck disable=SC2086
 at_a_terminal "a purge of a mounted directory" 0 "${erases[@]:0:10}" expect "$data is empty, and stays" \
-  expect "the user vilicus-egress stays" expect "the household is erased" $as_dpkg
+  expect "the group vilicus-core stays: it is the primary group of gate-shares" expect "the user vilicus-egress stays" \
+  expect "the household is erased" expect "what lies under it was not looked at" $as_dpkg
 is "nothing is in it" "$(sudo ls -A $data)" ""
-is "that user alone stays" "$(getent passwd $users | cut -d : -f 1 | xargs) $(getent group $users | cut -d : -f 1 | xargs)" \
-  "vilicus-egress vilicus-egress"
+is "these alone stay" "$(getent passwd $users | cut -d : -f 1 | xargs) $(getent group $users | cut -d : -f 1 | xargs)" \
+  "vilicus-egress vilicus-core vilicus-egress"
 sudo umount $data
 # What the package had made there, under the mount.
 sudo rmdir $data/audit $data
 sudo userdel vilicus-egress
+sudo userdel gate-shares
+sudo groupdel vilicus-core
 nothing_stays "after no instance"
+
+# --- A group that is left is not passed over
+apt install "$deb" >/dev/null
+sudo dpkg --remove vilicus >/dev/null
+sudo find $data /run/vilicus -delete
+for user in $users; do sudo userdel $user; done
+sudo groupadd --system vilicus-core
+at_a_terminal "a group alone" 0 expect "the group vilicus-core" "${erases[@]:2}" $as_dpkg
+nothing_stays "after a group alone"
 
 # --- What is mounted after the last look: `rm` waits for it here
 apt install "$deb" >/dev/null

@@ -157,22 +157,33 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   first. The first answer is `yes`, the second `erase everything`, typed in full. Without a backup nothing brings the
   household back, and this version makes none.
 - Any other answer, Enter, the end of the input or an interrupt keeps the household, and the purge still ends. Under
-  apt an interrupt does not reach the question: press Enter. Only the settings are lost then, since dpkg removes
-  `/etc/vilicus/vilicus.toml` before the package can ask: copy it first if you changed it.
+  apt an interrupt does not reach the question: press Enter. What is typed before a question shows does not answer it.
+- dpkg removes `/etc/vilicus/vilicus.toml` before the package can ask: copy it first if you changed it.
 - **Without a terminal nothing is erased**, since nobody can confirm it: with `DEBIAN_FRONTEND=noninteractive`, or when
-  the input or the output of the purge is a pipe or a file. `apt purge -y` at a terminal still asks. No answer can be
-  given beforehand, by debconf or otherwise.
+  the input or the output of dpkg, of apt or of aptitude is a pipe or a file. `apt purge -y` at a terminal still asks.
+  No answer can be given beforehand, by debconf or otherwise.
 
-After a purge that kept the household, an installation takes it up again. To erase it later, install the package
+After a purge that kept the household, an installation takes it up again, as long as its keys are there. To erase it later, install the package
 again and purge it at a terminal. There is no command for it here on purpose: `rm`, with `--one-file-system` too, goes
 through a bind mount and empties the directory of the host that is mounted there.
 
 A purge refuses, and erases nothing, when `/var/lib/vilicus` is a link, when something is mounted inside a directory
-it would erase or cannot be ruled out, as in a chroot without `/proc`, or while a process uses the data. It says which;
-set that right and run it again. It looks before the questions and once more after them. Then it erases in a view of
+it would erase or cannot be ruled out, as in a chroot without `/proc`, while the lock of the data is held, by the Core
+or by `vilicus instance create`, or while a process of one of the four users runs. It does not look for another process
+that has a file of the data open, such as a backup run by root. It says what it found; set that right and run it again. It looks before the questions and once more after them. Then it erases in a view of
 the mounts of its own: something mounted in that last moment is unmounted by it, and not erased. The data may have a
 file system of their own, mounted on `/var/lib/vilicus` and owned by `vilicus-core`. It follows no link out of the
 directories. A file it cannot remove makes it fail: run it again as well.
+
+What stays, and is named at the end:
+
+- what a key leads to, if you put a link in its place, and what lies under a file system mounted on
+  `/var/lib/vilicus`: look there yourself;
+- every other `vilicus.*`, `vilicus-ai.*` and `vilicus-plugin.*` in the credential stores of systemd: a copy you made,
+  or a credential you gave a unit;
+- a user of Vilicus whose home or shell you changed, and a group that is the primary group of another user. A user
+  `vilicus-*` you had made yourself before the first installation, with `/` as its home and `nologin` as its shell,
+  cannot be told from one of the package, and is erased.
 
 What an erasure is, and is not:
 

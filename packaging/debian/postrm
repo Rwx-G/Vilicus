@@ -11,7 +11,7 @@ if [ "$1" = remove ]; then
   if [ -f $settings ]; then
     shipped=$(dpkg-query --show --showformat='${Conffiles}\n' vilicus 2>/dev/null | grep -F " $settings " | cut -d ' ' -f 3)
     if [ "$(md5sum <$settings | cut -d ' ' -f 1)" != "$shipped" ]; then
-      cp --preserve --remove-destination $settings $settings.kept || echo "vilicus: $settings was not copied" >&2
+      cp --preserve --remove-destination --no-target-directory $settings $settings.kept || echo "vilicus: $settings was not copied" >&2
     fi
   fi
   if [ -d /run/systemd/system ]; then
@@ -81,14 +81,14 @@ blocked() {
   exit 1
 }
 
-# Refuses when a file system is mounted in a directory to erase, or cannot be ruled out. `rm --one-file-system` is no
+# Refuses when something is mounted in a directory to erase or on a key, or cannot be ruled out. `rm --one-file-system` is no
 # guard: a bind mount can be of the same file system.
 guard_mounts() {
   for table in /proc/self/mountinfo /proc/$PPID/mountinfo; do
-    for directory in $directories; do
+    for erased in $keys $directories; do
       # Of a link, the link alone would go.
-      if [ -L $directory ]; then continue; fi
-      real=$(realpath -m $directory)
+      if [ -L $erased ]; then continue; fi
+      real=$(realpath -m $erased)
       seen=
       if [ -r $table ]; then
         while read -r _ _ _ _ point _; do
@@ -96,12 +96,12 @@ guard_mounts() {
           # Spaces and backslashes are octal there.
           case $point in *\\*) point=$(printf '%b' "$(printf '%s' "$point" | sed 's/\\/\\0/g')") ;; esac
           case $point in
-            "$real"/*) blocked "something is mounted in $directory. Unmount $point" ;;
+            "$real"/*) blocked "something is mounted in $erased. Unmount $point" ;;
             "$real")
               data_is_mounted=yes
               # The data may have a file system of their own.
-              if [ $directory != $data ] || [ "$(stat -c %U $data)" != vilicus-core ]; then
-                blocked "something is mounted on $directory that is not of Vilicus. Unmount $point"
+              if [ $erased != $data ] || [ "$(stat -c %U $data)" != vilicus-core ]; then
+                blocked "something is mounted on $erased that is not of Vilicus. Unmount $point"
               fi
               ;;
           esac
@@ -199,7 +199,8 @@ fi
 # reach. The guard still looks at that of the host too, by the parent of this process.
 if [ "$2" != in-its-own-view ]; then
   unshare --mount --propagation private true 2>/dev/null ||
-    blocked "this system gives a purge no view of the mounts of its own. Purge on the host itself, not in a chroot"
+    blocked "this system gives a purge no view of the mounts of its own, as in a chroot. Do it on the host itself, or
+  set DEBIAN_FRONTEND=noninteractive to end the purge and keep the household"
   exec unshare --mount --propagation private /bin/sh "$0" purge in-its-own-view
 fi
 data_is_mounted=
@@ -268,6 +269,8 @@ done
 if [ -n "$failed" ]; then
   echo "vilicus: NOT ALL WAS ERASED: the messages above say why. Run the purge again to erase the rest. There is still:" >&2
   { there $keys $directories; accounts; } | sed 's/^/  /' >&2
+  # The next purge no longer finds a link that went.
+  if [ -n "$not_reached" ]; then echo "$not_reached" >&2; fi
   exit 1
 fi
 

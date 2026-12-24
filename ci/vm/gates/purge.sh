@@ -9,7 +9,7 @@ cleanup() {
   sudo pkill -u vilicus-core sleep 2>/dev/null || true
   sudo chattr -i $data/fixed 2>/dev/null || true
   local path
-  for path in $data/mounted "$data/l'album de l'été" $data; do sudo umount "$path" 2>/dev/null || true; done
+  for path in $sealed $data/mounted "$data/l'album de l'été" $data; do sudo umount "$path" 2>/dev/null || true; done
   if sudo test -L $data; then sudo unlink $data; fi
   sudo find /etc/credstore $store -name '*vilicus*' -delete
   sudo userdel gate-shares 2>/dev/null || true
@@ -201,6 +201,31 @@ at_a_terminal "a mount made during the questions" 1 expect "$first" sleep 6 send
 the_host_has_its_file "a mount made during the questions"
 sudo umount $data/mounted
 sudo rmdir $data/mounted
+sudo mount --bind "$aside/elsewhere/canary" $sealed
+blocked "a file of the host mounted on a key" "something is mounted on $sealed that is not of Vilicus"
+sudo umount $sealed
+# A chroot into a plain directory can give the script no view of its own. The way out it names keeps the household.
+sudo tee "$aside/chroot" >/dev/null <<'SCRIPT'
+set -e
+root=$1/plain
+mkdir "$root"
+for path in /*; do
+  if [ -L "$path" ]; then
+    ln -s "$(readlink "$path")" "$root$path"
+  elif [ -d "$path" ]; then
+    mkdir "$root$path"
+    mount --rbind "$path" "$root$path"
+  fi
+done
+shift
+exec chroot "$root" "$@"
+SCRIPT
+in_chroot="-- /usr/bin/unshare --mount /bin/sh $aside/chroot $aside"
+blocked "a chroot" "this system gives a purge no view of the mounts of its own" "$in_chroot /usr/bin/dpkg --purge vilicus"
+sudo rm -rf --one-file-system "$aside/plain"
+# shellcheck disable=SC2086
+at_a_terminal "a chroot, with the way out" 0 expect "$nobody" $in_chroot /usr/bin/env DEBIAN_FRONTEND=noninteractive $script
+sudo rm -rf --one-file-system "$aside/plain"
 sudo mount -t tmpfs gate $data
 blocked "a disk of the host in place of the data" "something is mounted on $data that is not of Vilicus"
 sudo umount $data
@@ -238,7 +263,7 @@ sudo chattr +i $data/fixed
 before=$(rest_of_the_host)
 # shellcheck disable=SC2086
 at_a_terminal "a file that cannot be removed" 1 expect "$led" expect "$first" send 'yes\n' expect "$second" \
-  send 'erase everything\n' expect "NOT ALL WAS ERASED" expect "$data" expect "the user vilicus-core" $as_dpkg
+  send 'erase everything\n' expect "NOT ALL WAS ERASED" expect "$data" expect "the user vilicus-core" expect "$led" $as_dpkg
 is "the keys went first" "$(sudo sh -c "ls $store/vilicus.*" 2>/dev/null || true)" "$store/vilicus.instance-key (old)"
 is "dpkg can purge again" "$(state)" "pc "
 is "what stays keeps its owner" "$(getent passwd $users | wc -l)" 4
@@ -314,6 +339,12 @@ nothing_stays "after no instance"
 apt install "$deb" >/dev/null
 sudo dpkg --remove vilicus >/dev/null
 is "no copy of the default settings" "$(ls /etc/vilicus)" vilicus.toml
+apt install "$deb" >/dev/null
+echo '# mine' | sudo tee -a $settings >/dev/null
+sudo mkdir $settings.kept
+shown=$(sudo dpkg --remove vilicus 2>&1) || failed "a removal beside a directory: $shown"
+echo "$shown" | grep -qF "vilicus: $settings was not copied" || failed "settings that were not copied are not said: $shown"
+is "nothing is copied into a directory" "$(ls -A $settings.kept)" ""
 sudo find $data /run/vilicus /etc/vilicus -delete
 for user in $users; do sudo userdel $user; done
 sudo groupadd --system vilicus-core

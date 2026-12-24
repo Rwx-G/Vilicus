@@ -96,7 +96,7 @@ class MaintainerScriptsTest(unittest.TestCase):
         for name, script in {**SCRIPTS, "postrm": unconfirmed}.items():
             with self.subTest(name):
                 # The copy of the settings, which a purge would lose.
-                script = script.replace("cp --preserve --remove-destination $settings $settings.kept", "")
+                script = script.replace("cp --preserve --remove-destination --no-target-directory $settings $settings.kept", "")
                 self.assertNotRegex(commands(script), self.CHANGES)
         self.assertRegex(commands(confirmed), self.CHANGES)
 

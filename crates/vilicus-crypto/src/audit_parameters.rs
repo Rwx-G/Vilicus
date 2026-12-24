@@ -22,7 +22,10 @@ pub(crate) const AUDIT_PARAMETERS_DOMAIN: Label = crate::label!("vilicus/v1/audi
 /// `Display`; its slot is wiped when it is dropped.
 ///
 /// The wipe of SIGTERM leaves it: a call that runs then has its entry after the wipe. It only tells whether an
-/// entry was made of given parameters, and whoever reads the memory of the Core can read its credential.
+/// entry was made of given parameters. Whoever can read the memory of the Core but no file of it has more with
+/// it: from the wipe to the end of the process they can take the key, and try likely values against a copy of
+/// the log. No step of the stop wipes it: it goes with its last holder, or with the wipe before an abort, so
+/// within the bound of the stop, unless the process hangs (D165).
 pub struct AuditParametersKey {
     key: SymmetricKey,
 }

@@ -1,6 +1,7 @@
 //! The trail over a writer that comes, goes, refuses and is replaced.
 
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Instant;
 
 use tokio::runtime::Runtime;
@@ -45,6 +46,7 @@ fn owed_by_core(runtime: &Runtime, core_db: &Opening) -> usize {
     runtime
         .block_on(core_db.owed_entries())
         .expect("read")
+        .0
         .len()
 }
 
@@ -202,35 +204,38 @@ fn at_once(runtime: &Runtime, trail: &Trail, count: u8) -> usize {
 /// waits long enough.
 #[test]
 fn a_long_queue_is_no_illness_of_the_writer() {
+    // Many times what one entry takes, also on a busy host, and less than all of them take.
+    let one = Duration::from_secs(2);
     for (each, whole, all) in [
-        (Duration::from_millis(20), LONG, true),
-        (Duration::from_millis(20), SHORT.whole, false),
+        (Duration::from_millis(50), LONG, true),
+        (Duration::from_millis(50), one, false),
         // Slow, and within its time for each.
-        (Duration::from_millis(150), SHORT.whole, false),
+        (Duration::from_millis(200), one, false),
     ] {
         let (runtime, writer) = (runtime(), Writer::new());
         let bounds = Bounds {
-            append: Duration::from_secs(1),
+            append: one,
             whole,
             ..PATIENT
         };
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
-        // The connection is made whole, not only taken: an entry that comes meanwhile has another one made.
-        until(|| {
-            let ready = trail.ready(Tier::HumanOnly, Standing::Ordinary);
-            runtime.block_on(ready).is_ok()
-        });
-        assert_eq!(writer.connections(), (1, 1));
+        // The connection made as the Core starts is given up for a request that comes before it is there.
+        runtime
+            .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+            .expect("well");
+        let connected = writer.connections();
         writer.set(Mode::Slow(each));
         let recorded = at_once(&runtime, &trail, 60);
         assert!(recorded > 0, "{each:?}");
         assert_eq!(recorded == 60, all, "{recorded} at {each:?}");
         writer.set(Mode::Records);
         append(&runtime, &trail, 61).expect("recorded");
+        // Those whose time ran out in the queue were not sent: at most one was under way.
+        assert!(writer.sent() <= recorded + 2, "{each:?}");
         runtime
             .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
             .expect("well");
-        assert_eq!(writer.connections(), (1, 1), "{each:?}");
+        assert_eq!(writer.connections(), connected, "{each:?}");
         assert_eq!(alerts.raised(), [], "{each:?}");
     }
 }
@@ -258,6 +263,97 @@ fn the_entries_of_core_db_are_sent_once() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action.as_str(), "instance.create");
     assert_eq!(entries[0].outcome, AuditOutcome::Done);
+}
+
+/// An entry of `core.db` that cannot be read stays, is told to the instance admin once, and holds no other back.
+#[test]
+fn an_unreadable_entry_of_core_db_is_told_once() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-unreadable");
+    let planting = core_db.get().expect("open");
+    runtime.block_on(planting.plant_audit_entry(id(9), b"no entry".to_vec()));
+    let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
+    let sending = runtime.spawn(trail.clone().send_core_entries());
+    until(|| owed_by_core(&runtime, &core_db) == 0);
+    for _ in 0..3 {
+        trail.owes_core_entry();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    sending.abort();
+    let (_, unreadable) = runtime.block_on(planting.owed_entries()).expect("read");
+    assert_eq!(unreadable, 1, "it is kept");
+    let told = Alert::from(InstanceAdminAlert::AuditEntryRefused);
+    assert_eq!((alerts.raised(), alerts.times_raised()), (vec![told], 1));
+}
+
+/// Review L1: an unlock whose caller leaves has its entry, and the end of the process waits for it.
+#[test]
+fn an_unlock_is_recorded_to_its_end() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+    append(&runtime, &trail, 1).expect("recorded");
+    writer.set(Mode::Holds);
+    runtime.block_on(async {
+        let member = id(3);
+        let mut unlocking = std::pin::pin!(trail.unlocked(member, Ok(7)));
+        let polled = std::future::poll_fn(|context| Poll::Ready(unlocking.as_mut().poll(context)));
+        assert!(polled.await.is_pending());
+    });
+    writer.wait_sent(2);
+    let ending = trail.clone();
+    let end = runtime.spawn(async move {
+        ending
+            .actions()
+            .none(tokio::time::Instant::now() + LONG)
+            .await
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!end.is_finished(), "the entry is not acknowledged");
+    writer.set(Mode::Records);
+    assert!(runtime.block_on(end).expect("ran"));
+    assert_eq!(writer.entries()[1].action.as_str(), "member.unlock");
+}
+
+/// Each way an unlock or a recovery ends has the code the log keeps for it.
+#[test]
+fn every_end_of_an_unlock_has_its_code() {
+    use crate::recovery::RecoveryRefused as Recovery;
+    use crate::unlock::UnlockRefused as Unlock;
+    let refused = outcome::refused;
+    for (error, code) in [
+        (Unlock::NoFirstFactor, "unlock.no_first_factor"),
+        (
+            Unlock::FirstFactorOfAnotherMember,
+            "unlock.first_factor_of_another_member",
+        ),
+        (Unlock::InFlight, "unlock.in_flight"),
+        (Unlock::Backoff, "unlock.backoff"),
+        (Unlock::PassphraseTooLong, "unlock.passphrase_unusable"),
+        (Unlock::PassphraseCombiningRun, "unlock.passphrase_unusable"),
+        (Unlock::PassphraseCharacter, "unlock.passphrase_unusable"),
+        (Unlock::NoPassphraseWrapper, "unlock.no_passphrase_wrapper"),
+        (
+            Unlock::NotAPassphraseWrapper,
+            "unlock.not_a_passphrase_wrapper",
+        ),
+        (Unlock::Busy, "unlock.busy"),
+        (Unlock::WrongPassphrase, "unlock.wrong_passphrase"),
+    ] {
+        assert_eq!(outcome::of_unlock::<()>(&Err(error)), refused(code));
+    }
+    for (error, code) in [
+        (Recovery::NoRecoveryWrapper, "recovery.no_wrapper"),
+        (
+            Recovery::NotARecoveryWrapper,
+            "recovery.not_a_recovery_wrapper",
+        ),
+        (Recovery::InFlight, "recovery.in_flight"),
+        (Recovery::StaleDek, "recovery.stale_key"),
+        (Recovery::Busy, "recovery.busy"),
+        (Recovery::WrongSecret, "recovery.wrong_secret"),
+    ] {
+        assert_eq!(outcome::of_recovery::<()>(&Err(error)), refused(code));
+    }
 }
 
 /// A log put in the place of another is told to the instance admin, also when the Core was started again

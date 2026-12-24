@@ -1520,6 +1520,17 @@ fn a_malformed_event_fails_its_deliveries_rather_than_block_the_outbox() {
             2,
             "{damage}: one per consumer"
         );
+        // Each attempt has its audit entry, in the file of the consumer (Story 6.2).
+        let entries = files.of("tasks").pending_audit_intents(0, 100);
+        let of_broken = entries.expect("read").into_iter().filter(|row| {
+            let owed = crate::audit::OwedEntry::from_stored(&row.entry).expect("an entry");
+            owed.entry().outcome == crate::audit::outcome::MALFORMED_EVENT
+        });
+        assert_eq!(
+            of_broken.count(),
+            usize::try_from(MAX_DELIVERY_ATTEMPTS).expect("few"),
+            "{damage}"
+        );
         assert!(
             handle.pending_outbox(0, 100).expect("read").is_empty(),
             "{damage}"

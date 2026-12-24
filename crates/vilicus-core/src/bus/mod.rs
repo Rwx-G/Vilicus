@@ -41,6 +41,22 @@
 //! ([`bring_up`](crate::startup::bring_up)); the consumers' code is the handler table's
 //! ([`Handlers`](crate::handlers::Handlers)), behind the [`ConsumerCode`] port.
 
+/// What the entry of the reaction of `consumer` says of it. The event stands for what the consumer was given:
+/// the hash of its content would tell more.
+fn reaction(module: &ModuleDeclaration, consumer: &Consumer, event: Id) -> Option<Audited> {
+    let action = action_name(module, consumer.name)?;
+    Audited::new(action, Tier::ReversibleWrite, &event).ok()
+}
+
+fn say_unaudited(handle: &Handle<Write>, left: Result<(), RecordError>) {
+    if let Err(error) = left {
+        log::line(format_args!(
+            "{}: a failed delivery has no audit entry: {error}",
+            handle.file().file_name()
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -54,8 +70,8 @@ use vilicus_storage::{
     OutboxKind, OutboxPurge, OutboxRow, OutboxState, Partition, PendingRow, SqlValue, Write,
 };
 use vilicus_types::{
-    AvailabilityState, ClientFacingError, EVENT_DELIVERY_ATTEMPTS, Id, ModuleName,
-    OUTBOX_RETENTION, Principal, RetryClass, Source, Tier, UtcMillis,
+    AvailabilityState, CallId, ClientFacingError, EVENT_DELIVERY_ATTEMPTS, Id, ModuleName,
+    OUTBOX_RETENTION, Principal, RetryClass, Source, Taint, Tier, UtcMillis,
 };
 
 use crate::alert::{DeclaredName, InstanceAdminAlert};
@@ -524,7 +540,7 @@ impl<'a> Pass<'a> {
                     Readiness::Ready(handle) => {
                         let attempt = match event {
                             Some(event) => self.consume(handle, module, consumer, event, code),
-                            None => Attempt::Failed(FailureCause::Malformed),
+                            None => self.malformed(handle, module, consumer, id, None),
                         };
                         self.settle(id, module, consumer, attempt)?
                     }
@@ -606,7 +622,7 @@ impl<'a> Pass<'a> {
         code: &mut dyn ConsumerCode,
     ) -> Attempt {
         let Ok(emitting_record) = decode_provenance(&event.provenance) else {
-            return Attempt::Failed(FailureCause::Malformed);
+            return self.malformed(handle, module, consumer, event.id, Some(event));
         };
         let call = Call {
             principal: Principal::Event,
@@ -620,10 +636,7 @@ impl<'a> Pass<'a> {
             read: Vec::new(),
             implicit_inputs: vec![emitting_record],
         };
-        // The event stands for what the consumer was given: the hash of its content would tell more.
-        let audited = action_name(module, consumer.name)
-            .and_then(|action| Audited::new(action, Tier::ReversibleWrite, &event.id).ok());
-        let Some(audited) = audited else {
+        let Some(audited) = reaction(module, consumer, event.id) else {
             return Attempt::Failed(FailureCause::Refused(RecordError::NoAuditEntry));
         };
         let invocation = Invocation {
@@ -673,15 +686,50 @@ impl<'a> Pass<'a> {
             Err(HandlerError::Refused(error)) => Attempt::Failed(FailureCause::Refused(error)),
             Err(_) => Attempt::Failed(FailureCause::Refused(RecordError::InconsistentCall)),
         };
-        if let (Attempt::Failed(_), Some(refusal)) = (&attempt, refusal)
-            && let Err(error) = leave_refusal(handle, &call, &invocation, refusal, self.stamper)
-        {
-            log::line(format_args!(
-                "{}: a failed delivery has no audit entry: {error}",
-                handle.file().file_name()
-            ));
+        if let (Attempt::Failed(_), Some(refusal)) = (&attempt, refusal) {
+            let left = leave_refusal(handle, &call, &invocation, refusal, self.stamper);
+            say_unaudited(handle, left);
         }
         attempt
+    }
+
+    /// A failed attempt to deliver the event `id` to `consumer`, whose row, or its provenance alone, does not
+    /// decode. Its entry says what is known; its content counts as that of a stranger.
+    fn malformed(
+        &mut self,
+        handle: &Handle<Write>,
+        module: &'static ModuleDeclaration,
+        consumer: &'static Consumer,
+        id: Id,
+        row: Option<&EventRow>,
+    ) -> Attempt {
+        let call = Call {
+            principal: Principal::Event,
+            source: Source::Event(id),
+            session: Taint::External,
+            consumed: Consumed::NOTHING,
+            authority: Authority::Unapproved {
+                author: row.and_then(|row| row.author),
+                acting_for: row.and_then(|row| row.member),
+            },
+            read: Vec::new(),
+            implicit_inputs: Vec::new(),
+        };
+        let left = match reaction(module, consumer, id) {
+            Some(audited) => {
+                let invocation = Invocation {
+                    audited,
+                    call_id: row.map_or(CallId::from(id), |row| row.call_id),
+                    request_hash: None,
+                    delivery: None,
+                };
+                let refusal = outcome::MALFORMED_EVENT;
+                leave_refusal(handle, &call, &invocation, refusal, self.stamper)
+            }
+            None => Err(RecordError::NoAuditEntry),
+        };
+        say_unaudited(handle, left);
+        Attempt::Failed(FailureCause::Malformed)
     }
 
     /// Records in the source file what became of one attempt, after the consumer's call ended.

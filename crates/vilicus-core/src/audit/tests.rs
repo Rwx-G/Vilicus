@@ -154,7 +154,7 @@ impl Writer {
         self.wait(|log| log.entries.len() >= count).entries.clone()
     }
 
-    /// How many entries were sent so far.
+    /// How many entries were sent.
     pub(crate) fn sent(&self) -> usize {
         self.log().sent
     }

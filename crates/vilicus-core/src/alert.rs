@@ -400,7 +400,8 @@ pub enum InstanceAdminAlert {
     AuditSpoolAltered,
     /// An action of the emergency set was done, and neither the audit writer nor the spool took its entry.
     AuditEntryLost,
-    /// The audit writer refused one entry for good: the log has another one under its id.
+    /// One entry is not recorded, and will not be: the log has another one under its id, or `core.db` keeps it
+    /// in no form this version knows.
     AuditEntryRefused,
     /// Another audit log takes the entries than before. Nobody but an operator puts one in its place.
     AuditLogReplaced,
@@ -646,8 +647,9 @@ impl fmt::Display for InstanceAdminAlert {
                  the audit writer nor the spool took it; the log of the Core says which",
             ),
             Self::AuditEntryRefused => formatter.write_str(
-                "the audit log holds another entry under the id of one the Core made, which is not \
-                 recorded; the log of the Core says which",
+                "an audit entry the Core kept is not recorded, and will not be: the audit log holds another \
+                 one under its id, or core.db holds it in no form this version knows; the log of the Core \
+                 says which",
             ),
             Self::AuditLogReplaced => formatter.write_str(
                 "another audit log took the place of the last one: if nobody meant it, look for the old \

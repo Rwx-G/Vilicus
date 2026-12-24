@@ -42,6 +42,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
@@ -139,6 +140,8 @@ pub enum Unrecorded {
     CatchingUp,
     /// The writer does not record, and the spool has no room for the entry.
     SpoolFull,
+    /// The entry a file kept is of no form this version knows. The instance admin is told.
+    Unreadable,
     /// The entry could not be made: the clock of the host is before 1970, or it gives no random number.
     NotMade,
 }
@@ -155,6 +158,7 @@ impl fmt::Display for Unrecorded {
             Self::SpoolFull => formatter.write_str(
                 "the audit writer does not record, and the spool of its entries is full",
             ),
+            Self::Unreadable => formatter.write_str("the audit entry kept with it cannot be read"),
             Self::NotMade => formatter.write_str("no audit entry could be made"),
         }
     }
@@ -181,6 +185,7 @@ impl ClientFacingError for Unrecorded {
             Self::Refused(error) => error.code(),
             Self::CatchingUp => ErrorCode::from_static("audit.catching_up"),
             Self::SpoolFull => ErrorCode::from_static("audit.spool_full"),
+            Self::Unreadable => ErrorCode::from_static("audit.unreadable"),
             Self::NotMade => ErrorCode::from_static("audit.not_made"),
         }
     }
@@ -192,6 +197,7 @@ impl ClientFacingError for Unrecorded {
             Self::Refused(error) => error.message_key(),
             Self::CatchingUp => MessageKey::from_static("error.audit.catching_up"),
             Self::SpoolFull => MessageKey::from_static("error.audit.spool_full"),
+            Self::Unreadable => MessageKey::from_static("error.audit.unreadable"),
             Self::NotMade => MessageKey::from_static("error.audit.not_made"),
         }
     }
@@ -210,6 +216,8 @@ struct Shared {
     link: mpsc::Sender<Asked>,
     core_db: Arc<Opening>,
     alerts: Arc<Alerts>,
+    /// The instance admin knows of entries of `core.db` that cannot be read.
+    is_unreadable_told: AtomicBool,
     /// What the end of the process waits for, within [`CLOSE_BOUND`].
     actions: Progress,
     /// Told when an entry `core.db` holds could not be sent.
@@ -246,6 +254,7 @@ impl Trail {
             link,
             core_db,
             alerts,
+            is_unreadable_told: AtomicBool::new(false),
             actions: Progress::new(),
             owed: Notify::new(),
             bounds,
@@ -317,19 +326,34 @@ impl Trail {
             how,
             outcome,
         };
-        // Said by the log when it fails.
-        let _ = self.record(event).await;
+        let (standing, owed) = (event.standing(), made(event));
+        // To its end when whoever unlocks leaves, and before that of the process.
+        let (trail, running) = (self.clone(), self.begin());
+        let recording = tokio::spawn(async move {
+            let _running = running;
+            // Said by the log when it fails.
+            let _ = trail.record_made(owed, standing).await;
+        });
+        // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
+        let _ = recording.await;
     }
 
     /// Records what happened: returns once its entry is in the log or in the spool.
     pub(crate) async fn record(&self, event: Event<'_>) -> Result<Kept, Unrecorded> {
         let standing = event.standing();
-        let recorded = match entry_now(event) {
+        self.record_made(made(event), standing).await
+    }
+
+    /// Records the entry of something of `standing`, when it could be made. The instance admin is told of an
+    /// action of the emergency set that has none.
+    async fn record_made(
+        &self,
+        owed: Result<OwedEntry, Unrecorded>,
+        standing: Standing,
+    ) -> Result<Kept, Unrecorded> {
+        let recorded = match owed {
             Ok(owed) => self.append(&owed, standing).await,
-            Err(error) => {
-                log::line(format_args!("audit: {error}"));
-                Err(error)
-            }
+            Err(error) => Err(error),
         };
         if recorded.is_err() && standing == Standing::Emergency {
             self.0.alerts.raise(InstanceAdminAlert::AuditEntryLost);
@@ -406,7 +430,15 @@ impl Trail {
     }
 
     async fn send_entries_of(&self, core_db: &CoreDb) -> Result<(), CoreDbError> {
-        for owed in core_db.owed_entries().await? {
+        let (owed, unreadable) = core_db.owed_entries().await?;
+        if unreadable > 0 && !self.0.is_unreadable_told.swap(true, Ordering::Relaxed) {
+            log::line(format_args!(
+                "core.db: {unreadable} audit entries are of no form this version knows: they stay there, and \
+                 are not sent"
+            ));
+            self.0.alerts.raise(InstanceAdminAlert::AuditEntryRefused);
+        }
+        for owed in owed {
             match self.append_from_file(&owed).await {
                 Ok(()) => core_db.entry_recorded(owed.entry().id).await?,
                 // The writer keeps the one it has, whatever is asked: the next ones are not held back.
@@ -416,6 +448,11 @@ impl Trail {
         }
         Ok(())
     }
+}
+
+/// [`entry_now`], which the log of the Core tells of when there is none.
+fn made(event: Event<'_>) -> Result<OwedEntry, Unrecorded> {
+    entry_now(event).inspect_err(|error| log::line(format_args!("audit: {error}")))
 }
 
 /// The entry of `event`, which happened now, on the clock and the generator of the host.

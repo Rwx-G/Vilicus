@@ -20,6 +20,7 @@ use super::{ActionLatency, ActionTimer, Execution, OpenFile, PartitionWriters, W
 use crate::audit::{Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
 use crate::availability::ModuleUnavailable;
 use crate::boundary::HandlerError;
+use crate::log;
 use crate::record::{Call, CallResult, Invocation};
 
 /// Why an action had no effect.
@@ -75,7 +76,8 @@ impl fmt::Display for Refusal {
 pub enum ActionError<T> {
     /// It had no effect, and the audit log says so, or will once the writer is back.
     Refused(Refusal),
-    /// It ended, and its audit entry is not known to be recorded.
+    /// It ended, and its audit entry is not known to be recorded. What a read gave is not to leave the Core then
+    /// (D172, point 4): the outcome is here to tell a call that was done, not to be answered with.
     Unaudited {
         /// How it ended: it alone says whether a write is committed. The entry of a committed one is in its
         /// file or in the spool, and is sent again.
@@ -83,9 +85,9 @@ pub enum ActionError<T> {
         /// Why the entry is not recorded.
         error: Unrecorded,
     },
-    /// Nobody knows whether it had its effect: the Core panicked in it, or ended without waiting for it any
-    /// longer. The same call asked again tells. The Core process aborts on a panic before this is returned
-    /// (D131).
+    /// Nobody knows whether it had its effect: the Core panicked in it, gave an error after it committed, or
+    /// ended without waiting for it any longer. The same call asked again tells. The Core process aborts on a
+    /// panic before this is returned (D131).
     Unknown,
 }
 
@@ -118,6 +120,9 @@ impl Execution {
     /// action goes on when the caller stops waiting. Refused at once, with an entry, when the Core stops or
     /// the module cannot serve, and nothing ran then. The end of the process waits for the entry, not for
     /// the answer to reach a client, who asks again with the same call id.
+    ///
+    /// The tier is the word of whoever makes the invocation: `job` can write under [`Tier::Read`], and is then
+    /// begun without the audit log.
     pub async fn act<T: Send + 'static>(
         &self,
         action: ActionTimer,
@@ -160,19 +165,35 @@ impl Execution {
             };
             let result = match written.value {
                 Ok(result) => result,
+                Err(error) if written.timing.commits.count > 0 => {
+                    // The call left its entry with what it committed: that of a refusal would deny it.
+                    log::line(format_args!(
+                        "{module}: an action committed and gave an error, which is not its outcome: {error}"
+                    ));
+                    writers.owe_entries();
+                    return Err(ActionError::Unknown);
+                }
                 Err(error) => return Err(refuse(&trail, &asked, Refusal::Call(error)).await),
             };
             let appending = Instant::now();
             if let Some(owed) = owed_by(&result) {
-                let kept = trail.append(owed, Standing::Ordinary).await;
-                match kept {
-                    Ok(_) => writer.recorded(owed.entry().id),
-                    Err(_) => writers.owe_entries(),
-                }
-                let error = match kept {
-                    Ok(Kept::Spooled) if needs_the_log(tier) => Some(Unrecorded::Away),
-                    Ok(Kept::Spooled | Kept::InLog) => None,
-                    Err(error) => Some(error),
+                let recorded = match owed {
+                    Ok(owed) => {
+                        let kept = trail.append(owed, Standing::Ordinary).await;
+                        kept.map(|kept| (owed.entry().id, kept))
+                    }
+                    Err(error) => Err(error),
+                };
+                let error = match recorded {
+                    Ok((entry, kept)) => {
+                        writer.recorded(entry);
+                        let is_short = kept == Kept::Spooled && needs_the_log(tier);
+                        is_short.then_some(Unrecorded::Away)
+                    }
+                    Err(error) => {
+                        writers.owe_entries();
+                        Some(error)
+                    }
                 };
                 if let Some(error) = error {
                     let outcome = Ok(result);
@@ -190,11 +211,14 @@ impl Execution {
 }
 
 /// The entry of a call that did not fail, unless the log has it.
-fn owed_by<T>(result: &CallResult<T>) -> Option<&OwedEntry> {
+fn owed_by<T>(result: &CallResult<T>) -> Option<Result<&OwedEntry, Unrecorded>> {
     match result {
-        CallResult::Committed(outcome) => Some(&outcome.entry),
+        CallResult::Committed(outcome) => Some(Ok(&outcome.entry)),
         // The entry of the call it repeats: this one did nothing.
-        CallResult::Deduplicated(earlier) => earlier.entry.as_ref(),
+        CallResult::Deduplicated(earlier) => {
+            let entry = earlier.entry.as_ref()?;
+            Some(entry.as_ref().map_err(|error| *error))
+        }
         CallResult::AlreadyConsumed => None,
     }
 }

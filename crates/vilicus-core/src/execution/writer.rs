@@ -36,7 +36,7 @@ pub(super) const QUEUED_JOBS: usize = 64;
 
 /// Entries the audit log took before the writer removes them from its file, in one commit for all. A crash
 /// before it only has them sent again. `[ASSUMPTION]`.
-const RECORDED_AT_ONCE: usize = 32;
+pub(super) const RECORDED_AT_ONCE: usize = 32;
 
 /// Entries read from the file at once.
 const ENTRIES_PAGE: u32 = 64;

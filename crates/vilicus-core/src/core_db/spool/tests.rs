@@ -532,6 +532,37 @@ fn an_altered_id_of_the_spool_loses_no_entry() {
     }
 }
 
+/// An altered first slot is not kept: the file is made anew as soon as nothing waits in it, while the Core runs and
+/// as it starts, and nobody is told, since nothing is lost.
+#[test]
+fn an_empty_spool_with_an_altered_id_is_made_anew() {
+    let files = Files::new("spool-id-renewed");
+    let alter_id = || {
+        let mut bytes = files.bytes();
+        bytes[16] ^= 1;
+        files.put(&bytes);
+        bytes[..SLOT].to_vec()
+    };
+    let core = files.open(SMALL);
+    core.spool(1).expect("spooled");
+    core.close();
+    let altered = alter_id();
+    let core = files.open(SMALL);
+    core.pass(1, 0);
+    assert_ne!(files.bytes()[..SLOT], altered);
+    core.close();
+    let altered = alter_id();
+    let core = files.open(SMALL);
+    assert_eq!(core.waiting(), []);
+    assert_ne!(files.bytes()[..SLOT], altered);
+    // The new one is as good as any.
+    core.spool(2).expect("spooled");
+    core.close();
+    let core = files.open(SMALL);
+    assert_eq!(core.waiting(), some([2]));
+    assert_eq!(core.told(), 0);
+}
+
 /// With the first slot altered, an entry that does not open is counted once: in its turn when it waits, and as the
 /// spool is opened when nothing else says that there was one.
 #[test]

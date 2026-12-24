@@ -2,7 +2,8 @@
 //! adult can sign in.
 
 use vilicus_core::host_cli::{
-    AdminReply, AdminRequest, ClockState, DeadlineKind, PendingDelay, Suspension, SuspensionCause,
+    AdminReply, AdminRequest, ClockState, DeadlineKind, PendingDelay, Server, Suspension,
+    SuspensionCause,
 };
 
 use super::HostCommand;
@@ -17,7 +18,7 @@ pub(crate) const ACKNOWLEDGE: HostCommand = HostCommand {
 
 fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
     let AdminReply::ClockState(state) = host.ask(AdminRequest::ClockState)? else {
-        return Err(Failure::OtherAnswer);
+        return Err(Failure::OtherAnswer(Server::Core));
     };
     let Some(suspension) = state.suspension else {
         return Err(Failure::Nothing(
@@ -34,7 +35,7 @@ fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
         last_doubt: suspension.last_doubt,
     };
     let AdminReply::ClockAcknowledged { delays } = host.ask(request)? else {
-        return Err(Failure::OtherAnswer);
+        return Err(Failure::OtherAnswer(Server::Core));
     };
     host.say(&match delays {
         Some(delays) => format!(
@@ -99,7 +100,7 @@ fn listed(delays: &[PendingDelay]) -> String {
 mod tests {
     use std::io::ErrorKind;
 
-    use vilicus_core::host_cli::{SecretText, UtcMillis};
+    use vilicus_core::host_cli::{AuditAdminReply, AuditAdminRequest, SecretText, UtcMillis};
 
     use super::*;
 
@@ -154,6 +155,10 @@ mod tests {
         fn ask(&mut self, request: AdminRequest) -> Result<AdminReply, Failure> {
             self.asked.push(request);
             Ok(self.answers.pop().expect("a question of the script"))
+        }
+
+        fn ask_audit_writer(&mut self, _: AuditAdminRequest) -> Result<AuditAdminReply, Failure> {
+            panic!("this command does without the audit writer")
         }
 
         fn ask_with_secret(
@@ -280,9 +285,15 @@ mod tests {
     fn an_answer_to_another_question_is_not_taken() {
         let done = || AdminReply::ClockAcknowledged { delays: None };
         let mut host = Scripted::new(true, [done()]);
-        assert!(matches!(acknowledge(&mut host), Err(Failure::OtherAnswer)));
+        assert!(matches!(
+            acknowledge(&mut host),
+            Err(Failure::OtherAnswer(_))
+        ));
         let jump = SuspensionCause::ClockJump;
         let mut host = Scripted::new(true, [state(jump), state(jump)]);
-        assert!(matches!(acknowledge(&mut host), Err(Failure::OtherAnswer)));
+        assert!(matches!(
+            acknowledge(&mut host),
+            Err(Failure::OtherAnswer(_))
+        ));
     }
 }

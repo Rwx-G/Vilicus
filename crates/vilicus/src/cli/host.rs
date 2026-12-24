@@ -1,12 +1,13 @@
-//! What a command of the CLI works with: the operator at the terminal, and the Core that runs.
+//! What a command of the CLI works with: the operator at the terminal, and the Core and the audit writer that
+//! run.
 
 use std::fmt;
 use std::io::{self, Write};
 use std::sync::Arc;
 
 use vilicus_core::host_cli::{
-    AdminClient, AdminReply, AdminRequest, AskError, KeyMemoryError, PromptError, SecretText,
-    Terminal,
+    AdminClient, AdminReply, AdminRequest, AskError, AuditAdminReply, AuditAdminRequest, AuditFlaw,
+    KeyMemoryError, PromptError, SecretText, Server, Terminal,
 };
 
 use vilicus_core::instance::InstanceError;
@@ -23,10 +24,31 @@ pub(crate) enum Failure {
     Prompt(PromptError),
     /// The operator did not confirm.
     Declined,
-    /// The Core was not asked, or refused.
-    Core(AskError),
-    /// The Core answered another question.
-    OtherAnswer,
+    /// The one that was to be asked was not, or refused.
+    Asked(Server, AskError),
+    /// It answered another question.
+    OtherAnswer(Server),
+    /// The chain of the audit log does not hold.
+    Broken {
+        /// The earliest entry that does not hold.
+        sequence: u64,
+        /// Why.
+        flaw: AuditFlaw,
+        /// Why the Core does not have the result.
+        unkept: Option<Box<Failure>>,
+    },
+    /// The chain of the audit log holds, up to entry `head`, and has not the entry `noted` as it was noted.
+    NotAsNoted {
+        /// The number that was noted.
+        noted: u64,
+        /// The last entry.
+        head: u64,
+        /// Why the Core does not have the result.
+        unkept: Option<Box<Failure>>,
+    },
+    /// The check of the audit log ended, or could not be made, for the first reason, and the Core does not
+    /// have that either, for the second one.
+    NotKept(Option<Box<Failure>>, Box<Failure>),
     /// There is nothing to do.
     Nothing(&'static str),
     /// No instance was made.
@@ -50,8 +72,28 @@ impl fmt::Display for Failure {
             ),
             Self::Prompt(error) => write!(formatter, "{error}."),
             Self::Declined => formatter.write_str("not confirmed. Nothing was changed."),
-            Self::Core(error) => write!(formatter, "{error}"),
-            Self::OtherAnswer => formatter.write_str("the Core gave the answer to another question."),
+            Self::Asked(server, error) => write!(formatter, "{}", error.told_of(*server)),
+            Self::OtherAnswer(server) => {
+                write!(formatter, "{server} gave the answer to another question.")
+            }
+            Self::Broken {
+                sequence,
+                flaw,
+                unkept,
+            } => {
+                broken(*sequence, *flaw, formatter)?;
+                and_unkept(unkept.as_deref(), formatter)
+            }
+            Self::NotAsNoted {
+                noted,
+                head,
+                unkept,
+            } => {
+                not_as_noted(*noted, *head, formatter)?;
+                and_unkept(unkept.as_deref(), formatter)
+            }
+            Self::NotKept(Some(why), unkept) => write!(formatter, "{why}\n{NOT_KEPT} {unkept}"),
+            Self::NotKept(None, unkept) => write!(formatter, "the chain is as shown. {NOT_KEPT} {unkept}"),
             Self::Nothing(why) => formatter.write_str(why),
             Self::Instance(error) => write!(formatter, "{error}. Nothing that was there was changed."),
             Self::NoInstance(why) => formatter.write_str(why),
@@ -64,15 +106,85 @@ impl fmt::Display for Failure {
     }
 }
 
-impl From<PromptError> for Failure {
-    fn from(error: PromptError) -> Self {
-        Self::Prompt(error)
+const NOT_KEPT: &str = "What became of this result at the Core:";
+
+fn and_unkept(unkept: Option<&Failure>, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match unkept {
+        Some(why) => write!(formatter, "\n{NOT_KEPT} {why}"),
+        None => Ok(()),
     }
 }
 
-impl From<AskError> for Failure {
-    fn from(error: AskError) -> Self {
-        Self::Core(error)
+fn not_as_noted(noted: u64, head: u64, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+        formatter,
+        "THE AUDIT LOG IS NOT AS IT WAS NOTED. Its chain is whole up to entry {head}, and "
+    )?;
+    if noted > head {
+        write!(formatter, "it ends before entry {noted}")?;
+    } else {
+        write!(formatter, "entry {noted} has another hash")?;
+    }
+    formatter.write_str(
+        ". Look first whether the note was typed as it was taken, and run the command again if it was not. If \
+         it was, the end of the log was cut, or an older copy or another log was put in its place. Then copy \
+         /var/lib/vilicus/audit away before anything else, and find out what changed it: see \"The audit log\" in \
+         /usr/share/doc/vilicus/README.md.",
+    )
+}
+
+fn broken(sequence: u64, flaw: AuditFlaw, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let what = match flaw {
+        AuditFlaw::Missing => "it is not there",
+        AuditFlaw::Unreadable => {
+            "the file cannot be read there, or not under the audit key of this host"
+        }
+        AuditFlaw::Hash => "it, or its hash, is not what the audit writer wrote",
+        AuditFlaw::Content => "it is no entry this version knows, or not the one its place names",
+        AuditFlaw::Cut => "the log ends before it, and the audit writer had it go on",
+        AuditFlaw::Gone => "audit.db is not there, and it was",
+        AuditFlaw::Rewritten => "it, or one before it, is another one than the audit writer had",
+    };
+    let around = match flaw {
+        AuditFlaw::Gone => "",
+        _ => " The entries before it hold, and those after it were not looked at.",
+    };
+    write!(
+        formatter,
+        "THE CHAIN OF THE AUDIT LOG IS BROKEN at entry {sequence}: {what}.{around} Copy \
+         /var/lib/vilicus/audit away before anything else, and find out what changed it: see \"The audit log\" \
+         in /usr/share/doc/vilicus/README.md."
+    )
+}
+
+/// [`Failure::status`] of a caller to whom a socket is closed.
+pub(crate) const NOT_ROOT: u8 = 4;
+
+impl Failure {
+    /// The status the command ends with.
+    pub(crate) fn status(&self) -> u8 {
+        match self {
+            Self::Broken { .. } | Self::NotAsNoted { .. } => 3,
+            Self::Asked(_, AskError::Path(error))
+                if error.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                NOT_ROOT
+            }
+            // The directory of a server that does not run is gone, so that only the other one may refuse.
+            Self::NotKept(why, unkept)
+                if unkept.status() == NOT_ROOT
+                    || why.as_ref().is_some_and(|why| why.status() == NOT_ROOT) =>
+            {
+                NOT_ROOT
+            }
+            _ => 1,
+        }
+    }
+}
+
+impl From<PromptError> for Failure {
+    fn from(error: PromptError) -> Self {
+        Self::Prompt(error)
     }
 }
 
@@ -88,7 +200,7 @@ impl From<KeyMemoryError> for Failure {
     }
 }
 
-/// The operator and the Core, as a command sees them.
+/// The operator, the Core and the audit writer, as a command sees them.
 pub(crate) trait Host {
     /// Shows `text` to the operator, on standard output.
     fn say(&mut self, text: &str) -> Result<(), Failure>;
@@ -110,6 +222,9 @@ pub(crate) trait Host {
     /// Has the Core that runs answer `request`.
     fn ask(&mut self, request: AdminRequest) -> Result<AdminReply, Failure>;
 
+    /// Has the audit writer that runs answer `request`.
+    fn ask_audit_writer(&mut self, request: AuditAdminRequest) -> Result<AuditAdminReply, Failure>;
+
     /// Has the Core that runs answer `request`, which carries `secret`: the Core says what it is worth.
     #[allow(dead_code, reason = "as `secret`")]
     fn ask_with_secret(
@@ -119,15 +234,17 @@ pub(crate) trait Host {
     ) -> Result<AdminReply, Failure>;
 }
 
-/// The terminal and the Core of this host.
+/// The terminal, the Core and the audit writer of this host.
 pub(crate) struct Session {
     core: AdminClient,
+    audit_writer: AdminClient,
 }
 
 impl Session {
     pub(crate) fn installed() -> Self {
         Self {
-            core: AdminClient::installed(Arc::new(Systemctl)),
+            core: AdminClient::installed(Server::Core, Arc::new(Systemctl)),
+            audit_writer: AdminClient::installed(Server::AuditWriter, Arc::new(Systemctl)),
         }
     }
 }
@@ -158,7 +275,13 @@ impl Host for Session {
     }
 
     fn ask(&mut self, request: AdminRequest) -> Result<AdminReply, Failure> {
-        Ok(self.core.ask(request)?)
+        let answer = self.core.ask(request);
+        answer.map_err(|error| Failure::Asked(Server::Core, error))
+    }
+
+    fn ask_audit_writer(&mut self, request: AuditAdminRequest) -> Result<AuditAdminReply, Failure> {
+        let answer = self.audit_writer.ask(request);
+        answer.map_err(|error| Failure::Asked(Server::AuditWriter, error))
     }
 
     fn ask_with_secret(
@@ -166,6 +289,7 @@ impl Host for Session {
         request: AdminRequest,
         secret: &SecretText,
     ) -> Result<AdminReply, Failure> {
-        Ok(self.core.ask_with_secret(request, secret)?)
+        let answer = self.core.ask_with_secret(request, secret);
+        answer.map_err(|error| Failure::Asked(Server::Core, error))
     }
 }

@@ -14,7 +14,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::net::{UnixListener, UnixStream};
@@ -111,6 +111,8 @@ pub(crate) struct Writer {
     /// The user the administration socket serves: root.
     admin: u32,
     store: Arc<Mutex<Store>>,
+    /// What root asks is answered one after the other, so that a check leaves a thread for the entries.
+    root_turn: Semaphore,
     stop: Stop,
 }
 
@@ -129,6 +131,7 @@ impl Writer {
             waits,
             admin,
             store,
+            root_turn: Semaphore::new(1),
             stop,
         })
     }
@@ -216,8 +219,9 @@ impl Writer {
             &conversation,
             AUDIT_PROTOCOL,
             Some(CORE_UNIT),
+            None,
             |store, request: Request<AuditRequest>| -> Result<AuditReply, _> {
-                store.serve(request)
+                Store::held(store).serve(request)
             },
         );
         let why = match first(evidence.end.come(), served).await {
@@ -236,8 +240,9 @@ impl Writer {
                 &conversation,
                 AUDIT_ADMIN_PROTOCOL,
                 None,
+                Some(&self.root_turn),
                 |store, request: Request<AuditAdminRequest>| -> Result<AuditAdminReply, _> {
-                    store.administer(request)
+                    Store::administer(store, request)
                 },
             );
             if let Err(error) = served.await {
@@ -248,13 +253,15 @@ impl Writer {
         }
     }
 
-    /// Serves one client of `protocol`, which calls itself `unit` where one is given, until it leaves.
+    /// Serves one client of `protocol`, which calls itself `unit` where one is given, until it leaves. A
+    /// request waits for its `turn` where there is one.
     async fn converse<B, R>(
         &self,
         conversation: &Conversation,
         protocol: &str,
         unit: Option<&str>,
-        answer: fn(&mut Store, Request<B>) -> Result<R, AuditError>,
+        turn: Option<&Semaphore>,
+        answer: fn(&Mutex<Store>, Request<B>) -> Result<R, AuditError>,
     ) -> io::Result<()>
     where
         B: RequestBody + Send + 'static,
@@ -287,12 +294,14 @@ impl Writer {
                 Message::Request(request) => {
                     let request_id = request.request_id;
                     let store = Arc::clone(&self.store);
-                    // It writes to the disk. Whoever asked may leave meanwhile: it ends all the same.
-                    let answered = tokio::task::spawn_blocking(move || {
-                        let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-                        answer(&mut store, request)
-                    });
+                    let turn = match turn {
+                        Some(turn) => Some(turn.acquire().await.map_err(io::Error::other)?),
+                        None => None,
+                    };
+                    // It waits for the disk. Whoever asked may leave meanwhile: it ends all the same.
+                    let answered = tokio::task::spawn_blocking(move || answer(&store, request));
                     let result = answered.await.map_err(io::Error::other)?;
+                    drop(turn);
                     Message::Response(Response {
                         request_id,
                         result: result.map_err(|error| error.to_client_error()),

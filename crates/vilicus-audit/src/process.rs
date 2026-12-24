@@ -10,7 +10,7 @@
 use std::fmt;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sd_notify::NotifyState;
@@ -42,7 +42,7 @@ const ROOT: u32 = 0;
 /// Threads of the runtime: the writer waits for sockets, and computes next to nothing.
 const WORKERS: usize = 2;
 
-/// Threads that wait for the disk: one entry is written at a time.
+/// Threads that wait for the disk: one writes an entry while the other checks the chain.
 const WRITERS: usize = 2;
 
 /// Waits for the units helper: longer than it takes at most, and a pause after a question without an
@@ -118,8 +118,8 @@ fn serve() -> Result<(), Failed> {
     log::line(format_args!("stopping: no new connection is taken"));
     tell(&NotifyState::Stopping);
     let served = runtime.block_on(serving);
-    // An entry still being written ends first.
-    store.lock().unwrap_or_else(PoisonError::into_inner).close();
+    // An entry still being written ends first. A check of the chain that goes on ends without an answer.
+    Store::held(&store).close();
     served
         .map_err(failed("the sockets"))?
         .map_err(failed("the sockets"))

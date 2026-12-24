@@ -236,11 +236,14 @@ impl Link {
             AuditError::NoKey
             | AuditError::NoLog
             | AuditError::Damaged
-            | AuditError::NotRecorded => {
+            | AuditError::NotRecorded
+            // Said to root alone.
+            | AuditError::NotChecked => {
                 let ailing = Ailing {
                     why,
                     // The others are of a log that is not open, which a check tells as well.
-                    is_until_an_entry: is_append && error == AuditError::NotRecorded,
+                    is_until_an_entry: is_append
+                        && matches!(error, AuditError::NotRecorded | AuditError::NotChecked),
                 };
                 self.ail(ailing, format_args!("its log says more"));
             }

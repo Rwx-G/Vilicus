@@ -590,6 +590,26 @@ class SystemdTest(unittest.TestCase):
                 self.assertTrue(violations([own], changed))
         self.assertTrue(cu.loaded_violations(CORE, DECLARED[CORE], {**self.shown(CORE), "DropInPaths": cu.generated_drop_in(CORE)}))
 
+    def test_the_condition_systemd_loaded_is_read_from_the_bus(self) -> None:
+        def condition(answer: str) -> str:
+            def run(command: list[str]) -> subprocess.CompletedProcess:
+                return subprocess.CompletedProcess(command, 0, 'o "/a/unit"\n' if command[1] == "call" else answer, "")
+
+            return cu.path_condition(cu.SETUP_SOCKET, run)
+
+        [declared] = DECLARED[cu.SETUP_SOCKET][("Unit", "ConditionPathExists")]
+        path = declared.removeprefix("!")
+        self.assertEqual(condition(f'a(sbbsi) 1 "ConditionPathExists" false true "{path}" 0\n'), declared)
+        for other in (
+            "a(sbbsi) 0\n",
+            f'a(sbbsi) 1 "ConditionPathExists" false false "{path}" 0\n',
+            f'a(sbbsi) 1 "ConditionPathExists" true true "{path}" 0\n',
+            f'a(sbbsi) 1 "ConditionPathIsDirectory" false true "{path}" 0\n',
+            f'a(sbbsi) 2 "ConditionPathExists" false true "{path}" 0 "ConditionPathExists" false true "/x" 0\n',
+        ):
+            with self.subTest(other):
+                self.assertNotEqual(condition(other), declared)
+
     def test_the_loaded_filter_is_read_call_by_call(self) -> None:
         name = "vilicus-core.service"
         whole = self.shown(name)

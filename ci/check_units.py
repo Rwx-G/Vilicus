@@ -770,14 +770,24 @@ def loaded_violations(unit: str, declared: Lines, show: dict[str, str], ignored:
     return violations
 
 
-def load_credential(unit: str, run: Callable) -> str:
-    """The LoadCredential= of `unit`, which `systemctl show` does not print."""
+def bus_property(unit: str, interface: str, name: str, run: Callable) -> str:
+    """A property of `unit` that `systemctl show` does not print, as busctl does."""
     manager = "org.freedesktop.systemd1"
     root = "/org/freedesktop/systemd1"
     found = run(["busctl", "call", manager, root, f"{manager}.Manager", "LoadUnit", "s", unit]).stdout.split()
     path = found[1].strip('"') if len(found) == 2 else root
-    answer = run(["busctl", "get-property", manager, path, f"{manager}.Service", "LoadCredential"]).stdout
-    return ":".join(re.findall(r'"([^"]*)"', answer))
+    return run(["busctl", "get-property", manager, path, f"{manager}.{interface}", name]).stdout
+
+
+def load_credential(unit: str, run: Callable) -> str:
+    return ":".join(re.findall(r'"([^"]*)"', bus_property(unit, "Service", "LoadCredential", run)))
+
+
+def path_condition(unit: str, run: Callable) -> str:
+    """The ConditionPathExists= of `unit`; everything systemd says, where its only condition is another."""
+    answer = bus_property(unit, "Unit", "Conditions", run)
+    found = re.fullmatch(r'a\(sbbsi\) 1 "ConditionPathExists" false (true|false) "([^"]*)" -?[0-9]+', answer.strip())
+    return f"{'!' if found[1] == 'true' else ''}{found[2]}" if found else answer
 
 
 def check_loaded(units: list[str], declared: dict[str, Lines], ignored: frozenset[str], run: Callable = run) -> list[str]:
@@ -795,6 +805,8 @@ def check_loaded(units: list[str], declared: dict[str, Lines], ignored: frozense
             show[name] = f"{show[name]}\n{value}" if name in show else value
         if ("Service", "LoadCredential") in declared[file]:
             show["LoadCredential"] = load_credential(unit, run)
+        if ("Unit", "ConditionPathExists") in declared[file]:
+            show["ConditionPathExists"] = path_condition(unit, run)
         violations.extend(loaded_violations(unit, declared[file], show, ignored))
         print(f"INFO {unit}: {sum(map(len, declared[file].values()))} declared lines")
     return violations

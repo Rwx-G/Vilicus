@@ -81,8 +81,8 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 **Given** a host with a household, an instance that is half made, or none
 **When** the operator purges the package at a terminal
 **Then** the purge shows what is lost for good, the missing backup included, and asks twice, the second answer typed in full
-**And** once confirmed it erases everything the package and `vilicus instance create` made on the host, both keys first, and nothing else: it follows no link, and refuses beside a mount, a link in place of the data directory or a process that uses the data
-**And** any other answer, the end of the input or an interrupt keeps the household, says so and how to erase it later, and the purge ends without an error
+**And** once confirmed it erases everything the package and `vilicus instance create` made on the host, both keys first, and nothing else: it follows no link, names what it leaves, and refuses beside a mount, a link in place of the data directory, a held lock of the data or a process of a user of Vilicus
+**And** any other answer, one typed before its question, the end of the input or an interrupt keeps the household, and a copy of the settings if they were changed, says so and how to erase it later, and the purge ends without an error
 **And** without a terminal nothing is asked and nothing erased, and the purge says so
 **And** an installation after an erasing purge finds a fresh host; after a refused one, the instance of before works
 
@@ -119,13 +119,16 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 
 **The scripts (AC3, AC4, AC7).** `postinst` makes the users with `systemd-sysusers` and the two directories, enables the units, restarts chrony and runs its check, offers the instance, and starts `vilicus.target`. `prerm` stops the target; `postrm` forgets the units' state at a purge, and erases the household once that is confirmed (below). They name no member of the target to start or stop it, and none opens, writes or removes a file of the household before that. An existing `audit` directory is left as it is, since the Core's user owns the directory it is in and could have put a link there; one that is empty and root's, which an installation leaves that was stopped as it made it, gets its owner, and one of another user is warned of.
 
-**The purge (AC11).** dpkg calls `postrm purge` once the programs and its own settings file are gone. The script asks by itself, on its standard input and output, and only when both are a terminal:
+**The purge (AC11).** dpkg calls `postrm purge` once the programs and its own settings file are gone. The script asks by itself, on its standard input and output, and only when both are a terminal, and the output of apt too when apt called dpkg:
 
 - *Not through debconf.* A `postrm` that purges can rely on essential packages alone, the dependencies being gone, and debconf is not one, so a second way to ask would be needed beside it in any case. debconf also keeps answers, takes them beforehand, and falls back to a front end that reads a pipe: each would have to be undone here. Debian's policy wants prompts to go through debconf (3.9.1): this is a deviation, as the question of AC10 is.
 - *Not on `/dev/tty`.* apt gives its maintainer scripts a terminal of its own even when it has none itself, and a question there would wait for ever. The input stays the one apt has.
 - *An interrupt* is no signal while the script asks, but the end of a line that is no answer. As a signal it would also end the program a host gives dpkg to report to, as needrestart does on Debian's cloud image, and dpkg would then abort. apt keeps an interrupt for itself until dpkg ends: there, Enter is what declines.
-- *Before it asks*, it looks for what could make it erase something else or not all: a link in place of the data directory, a mount inside a directory, the lock the Core and `vilicus instance create` take, a process of one of the four users. It then fails, so that dpkg keeps the package as "to purge", and the purge can be run again.
-- *Then* the keys go, the directories, what systemd still shows of units whose files are gone, and the users with their groups. A file that cannot be removed makes the purge fail in the same way.
+- *What was typed before* a question is thrown away: under `dpkg --purge` the terminal would otherwise hand it over.
+- *Before it asks, and again after the last answer*, it looks for what could make it erase something else or not all: a link in place of the data directory, a mount inside a directory, the lock the Core and `vilicus instance create` take, a process of one of the four users. It then fails, so that dpkg keeps the package as "to purge", and the purge can be run again. Another process that has a file of the data open is not looked for.
+- *Mounts.* `rm --one-file-system` goes through a bind mount of the same file system. The script compares real paths, refuses when it cannot read what is mounted, and gives itself a view of the mounts of its own before it looks (`unshare`, of the essential package util-linux). What the host mounts after that is not in this view, so `rm` cannot reach it: at worst it is unmounted when its directory goes. What is left is root itself entering that view, or moving files into the directories meanwhile.
+- *Then* the keys go, the directories, what systemd still shows of units whose files are gone, and, if no file is left, the users with their groups. A file that cannot be removed makes the purge fail in the same way, and keeps the users, whose numbers the host could otherwise give to others.
+- *The settings.* `postrm remove`, which dpkg runs before it deletes them, copies them to `vilicus.toml.kept` when their digest is not the one dpkg has of the shipped file.
 
 **The instance (AC2, AC10).** The command looks at what the host has, under the lock the Core takes on the data directory, and tries each key that is in place: beside one that does not open it makes nothing. It asks, draws the audit key and the instance key, has `systemd-creds` seal each through a pipe, opens the sealed file again, and makes `core.db` under the key it read back, in a directory in memory. Every file is written whole under a name that ends with `.new`; then `core.db` gets its name, then the audit key, and the instance key last.
 
@@ -150,7 +153,7 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 - *The Gateway is installed but not enabled* (AC1, AC7). AC1 wants it to run, AC7 wants no placeholder shown active. Story 7.1 enables both of its units. The audit writer is a placeholder too, and is enabled: the Core's unit starts it in any case, and the stop order is tested with it.
 - *The egress proxy is enabled*, since Story 5.5 built it after AC7 was written.
 - *A purge erases* (AC3, AC11). The first form of this story kept the data and the keys at a purge. The owner decided otherwise on 2026-12-24: "on suit le principe debian : purge efface tout, mais avec une alerte et double validation".
-- *A purge that is refused loses the settings* (AC11): dpkg removes `/etc/vilicus/vilicus.toml` before it calls the script. The questions and the refusal say so, and the instance works with the default ones.
+- *A purge that is refused leaves the settings as a copy* (AC11): dpkg removes `/etc/vilicus/vilicus.toml` before it calls the script. The refusal says so and names the copy, and the instance works with the default ones until the operator puts the copy back.
 - *The sealed form is used in both cases* (AC2). "A file credential" without a TPM is a credential sealed by the key of the host, `/var/lib/systemd/credential.secret`, never a key in clear. It protects no better than file permissions when the disk is taken.
 - *A `wrappers.db` without an instance key is refused*, which AC10 does not name. The members' own secrets still open what they wrote, but the way back that `doc/key-management.md` section 11 names, a new `core.db` under a new key, is not built: AC8 of Story 12.4 now asks for it.
 - *The question also shows with `apt install -y` at a terminal*, since the command answers no question by itself, and it does not go through debconf, as Debian's policy would have it. `DEBIAN_FRONTEND=noninteractive` avoids it; `packaging/README.md` says so.
@@ -159,15 +162,19 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 ## Choices made without the owner
 
 - **Without a terminal nothing is erased.** This is our reading of the double confirmation: `DEBIAN_FRONTEND=noninteractive`, a tool that runs unattended or a `dpkg --purge` in a pipe cannot confirm anything. The purge ends well, and says what it kept.
-- **No answer can be given beforehand**, by debconf or in any other way, not even on purpose. A tool that must erase unattended runs the two commands the documentation and the refusal give.
+- **No answer can be given beforehand**, by debconf or in any other way, not even on purpose. Neither the documentation nor the refusal gives a command that erases: one line of `rm` cannot look for mounts.
 - **The two answers** are `yes`, then `erase everything`. `apt purge -y` still asks.
 - **The users are erased too**, though Debian packages often keep theirs: nothing of theirs is left on the host. One whose home or shell the operator changed stays, and is named.
-- **What stays:** chrony, the journal, the operator's own drop-ins, the key of the host of `systemd-creds`, and copies of a key beside those of the package, which the purge names.
+- **What stays:** chrony, the journal, the operator's own drop-ins and the key of the host of `systemd-creds`. The purge names what else stays: copies of a key, the credentials `vilicus-ai.*` and `vilicus-plugin.*`, which the operator made, what a link in place of a key leads to, what lies under a mount on the data directory, and a group another user has as its primary one.
+- **The copy of the settings**, `vilicus.toml.kept`: made at each removal of a changed file, not only at a purge, which the package cannot tell apart by then; never put back by itself, since a setting could be what the operator wanted to be rid of; erased by a confirmed purge.
+- **A file system mounted on the data directory** is emptied only when `vilicus-core` owns its root, as after an installation on it. Any other one makes the purge refuse.
+- **No purge in a plain chroot**, where the script gets no view of the mounts of its own: it refuses and says to purge on the host.
 - **"Losing the key makes the rest unreadable" is true of `core.db` and the audit log only.** The files of a member open with that member's own secrets, with or without the instance key (`doc/key-management.md`, section 11). The documentation says it so.
 
 ## Open points
 
-- **The settings at a refused purge:** to keep them too, the file would have to stop being one of dpkg's own (a conffile).
+- **The settings at a refused purge:** to keep them in place, the file would have to stop being one of dpkg's own (a conffile).
+- **A user `vilicus-*` older than the package**, with the home and the shell the package gives, is erased with the others: nothing tells them apart. `packaging/README.md` says so.
 - **6.1, 6.2:** the audit writer uses its key, and the creation of an instance gets its audit entry.
 - **7.1:** enables the Gateway and its socket in `postinst`.
 - **12.4 (AC8, new):** the way back of a household that lost its instance key without a backup.
@@ -218,7 +225,7 @@ All commands ran on 2026-12-23 and 24, after the review, on e7466670, the last c
 |---|---|---|
 | AC1 | **Pass** (Deviations) | Gate `package-installs-upgrades-and-goes`: `apt install` on a guest that never had the package; the Core, the audit writer and the egress proxy each run under their own user, without a shell; the directories, their owners and modes. The Gateway is installed, and not started. |
 | AC2 | **Pass** | Gate `package-keys-are-sealed-to-the-tpm`, on a software TPM: the keys open, no longer once PCR 7 is another, both units and the command then say what to do, nothing is made beside the audit key that is left, and a TPM that does not work needs a `yes`, as none does on the guest without one. The gate of AC1, on guests with and without a TPM: each key is in the credential directory of its own unit alone, of the four users only that unit's can read it, and neither key is in clear in any file of the guest that was searched. `ci/key_memory.py`: no copy of a new key stays in the memory of the command. |
-| AC3 | **Pass** (Deviations) | Same gate: after the removal nothing runs, no executable stays, and the data, the keys and the settings are as they were; after a purge nobody could confirm the data and the keys are. An installation takes them up again. The deletion the purge names is run as it printed it. The purge that erases is AC11. |
+| AC3 | **Pass** (Deviations) | Same gate: after the removal nothing runs, no executable stays, and the data, the keys and the settings are as they were; after a purge nobody could confirm the data and the keys are. An installation takes them up again. Settings that were changed stay as a copy. The purge that erases is AC11. |
 | AC4 | **Pass** | Same gate, hash, owner and mode of every file of the household before and after an upgrade, an upgrade that fails, a removal, a purge and two installations over the data. `core.db`, which the Core writes to as it runs, is compared in a second round with the Core masked. `ci/test_build_package.py`: the scripts name no file of the household. No file of `apt` or `cron`, no timer. |
 | AC5 | **Pass** | `ci/check_packaging.py --package`, part of `release_gates.py build`, which also compares the package with its list; each thing they refuse has its test. |
 | AC6 | **Pass** | Same gate: the one process of the Core's user is the Core, and the user has no shell and no home. `ci/check_units.py`: no other unit names that user. |
@@ -244,21 +251,25 @@ Runs before that failed for faults of the gate script alone, since corrected: a 
 
 ### The purge (AC11)
 
-On 2026-12-24, on 4d711dab, whose Rust code is that of 2c139aa6, with the release build of that code.
+On 2026-12-24, after the review of the purge, on 3c208210, whose Rust code is that of be300c62, with a release build of that code.
 
 | Part of AC11 | Status | Evidence, gate `package-purge-erases-once-confirmed` |
 |---|---|---|
 | The warning and the two answers | **Pass** | At a terminal of its own, by `dpkg --purge` and by `apt purge` |
 | All of it is erased, nothing else | **Pass** | No file, user, group or unit of Vilicus is left, and the rest of the host is as it was; links in the data, in the audit directory and in the settings lead to files that stay; after a half made instance; with no instance; on a file system of its own; after a file that could not be removed, by a second purge |
-| Any other answer | **Pass** | Eight first and eight second answers, the end of the input, `Ctrl-C`, `SIGTERM` and `SIGHUP`; under dpkg and apt; the household is compared by hash and the instance then opened |
-| Without a terminal | **Pass** | `DEBIAN_FRONTEND`, answers in a pipe, an output in a pipe, apt without an input, no terminal at all |
-| What it refuses | **Pass** | A mount in the data, a link in place of them, the lock held, a process of the Core's user; the purge is then run again |
+| Any other answer | **Pass** | Eight first and eight second answers, answers typed before their question, the end of the input, `Ctrl-C`, `SIGTERM` and `SIGHUP`; under dpkg and apt; the household is compared by hash and the instance then opened |
+| Without a terminal | **Pass** | `DEBIAN_FRONTEND`, answers in a pipe, an output in a pipe, the output of apt in a file, apt without an input, no terminal at all |
+| What it refuses | **Pass** | A link in place of the data, the lock held, a process of the Core's user; a bind mount in the data, also where `/var` is a link, where its name has a quote or a space, where `/proc` is missing, and when it is made while a question waits; another file system in place of the data. The purge is then run again. A mount made after the last look is not erased |
+| What it leaves is named | **Pass** | What a linked key leads to, what lies under a mount on the data directory, copies of a key and other credentials, a user the operator changed, a group another user has as its primary one, the users while files stay; without the instance key, that no installation opens the household |
+| The settings | **Pass** | A changed file stays as `vilicus.toml.kept` after a refusal and after another installation; a file nobody changed leaves no copy; a confirmed purge erases the copy |
 | Installing again | **Pass** | A new instance with another audit log after an erasing purge; the instance of before after each refusal |
 
-**VM.** The gate passes on a fresh guest with a software TPM and on one without. `package-installs-upgrades-and-goes` passes with the TPM and **fails without one**, before its first purge, for the start limit named under Open points. The other gates on the package and the testbed passed with the TPM on an earlier state of this change, which differs in how `postrm` reads an answer and in this gate alone.
+**VM.** On a fresh guest with a software TPM all 23 release gates pass. On one without a TPM three were run: this gate and `package-units-hold-their-profile` pass, and `package-installs-upgrades-and-goes` **fails**, before its first purge, for the start limit named under Open points.
 
 **The first runs in the VM** found what a container had not: an interrupt also ended needrestart, to which dpkg reports on that image, and dpkg aborted. `Ctrl-C` is no signal since.
 
-**Mutations.** 27 of `postrm`, in a container with systemd, each refused by the gate: each answer taken for a yes, one question instead of two, the end of the input or a signal passed over, each of the three signs of a missing terminal, `/dev/tty` in place of the input, each of the four refusals, the keys left when the rest fails, names left out, a link followed, a failure that is hidden.
+**Mutations.** 47 of `postrm`, in a container with systemd, each refused by the gate, among them each look at the mounts, the view of its own, each refusal, each sign of a missing terminal and each thing that is named. Three got through at first: two for a gap in the gate, since closed, and one because the container, unlike a host, does not share its mounts; it is refused where they are shared.
+
+**The review.** Its reproductions are tests of the gate, and each fails on the `postrm` of b622a983.
 
 **Gates**, all exit 0: `cargo fmt`, the CI unit tests (375), `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py` with the package, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`. **Not run**, since no Rust code, manifest or lockfile changed: `clippy`, `cargo test`, the oracles, `ci/key_memory.py`, `cargo deny`, `vet` and `audit`.

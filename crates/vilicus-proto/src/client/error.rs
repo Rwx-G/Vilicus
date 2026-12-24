@@ -40,24 +40,24 @@ macro_rules! client_errors {
                         #[cfg(test)]
                         doc: &[" It never changes its meaning, so a client may branch on it."],
                         is_optional: false,
-                        shape: &Shape::Names { name: "ErrorCode", names: &[$($code),+] },
+                        shape: &Shape::Open(&Shape::Names { name: "ErrorCode", names: &[$($code),+] }),
                     },
                     Field {
                         name: "message_key",
                         #[cfg(test)]
                         doc: &[" The key of the message to show, in the catalogs."],
                         is_optional: false,
-                        shape: &Shape::Names {
+                        shape: &Shape::Open(&Shape::Names {
                             name: "ErrorMessageKey",
                             names: &[$(concat!("error.", $code)),+],
-                        },
+                        }),
                     },
                     Field {
                         name: "retry_class",
                         #[cfg(test)]
                         doc: &[" Whether the call may be sent again. One whose outcome is unknown is told to the member, never sent again blindly."],
                         is_optional: false,
-                        shape: &RetryClass::SHAPE,
+                        shape: &Shape::Open(&RetryClass::SHAPE),
                     },
                 ],
             };

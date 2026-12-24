@@ -278,7 +278,7 @@ fn read(json: &Json, shape: &Shape) -> Result<Cbor, DecodeError> {
         Shape::CallId => CallId::parse(text(json, "CallId")?)
             .map(|id| id.to_cbor())
             .map_err(|_| invalid("CallId", "not the lowercase hyphenated text of a UUID")),
-        Shape::Body(shape) => read(json, shape),
+        Shape::Body(shape) | Shape::Open(shape) => read(json, shape),
         Shape::Time => {
             let text = text(json, "UtcMillis")?;
             UtcMillis::parse_rfc3339(text)
@@ -363,7 +363,7 @@ fn write(value: &Cbor, shape: &Shape, json: &mut String) {
         (Shape::Text | Shape::Names { .. }, Cbor::Text(text)) => write_text(text, json),
         (Shape::Id, value) => write_text(&of::<Id>(value).to_string(), json),
         (Shape::CallId, value) => write_text(&of::<CallId>(value).to_string(), json),
-        (Shape::Body(shape), value) => write(value, shape, json),
+        (Shape::Body(shape) | Shape::Open(shape), value) => write(value, shape, json),
         (Shape::Time, value) => write_text(&of::<UtcMillis>(value).to_string(), json),
         (Shape::Bytes, value) => write_text(&base64url(&of::<ByteString>(value).0), json),
         (Shape::List(shape), Cbor::Array(items)) => {

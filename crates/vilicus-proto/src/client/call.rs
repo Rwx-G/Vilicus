@@ -9,8 +9,9 @@ use crate::client::shape::{Declared, Field, Shape, Shaped};
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
-/// The body of a request that may change something: what is asked, and the id by which the Core recognises it when
-/// it is sent again. The client makes the id, before it puts the call in any queue.
+/// The body of a request that may change something: what is asked, and an id. The client makes the id once, before
+/// it puts the call in any queue, and keeps it if it sends the call again. The Core is to recognise such a call by
+/// it (AD-28), and does not yet.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Call<B> {
     /// The id of the call.
@@ -57,8 +58,8 @@ impl<B: ClientType> Shaped for Call<B> {
         name: "Call",
         #[cfg(test)]
         doc: &[
-            " The body of a request that may change something. The server recognises a call that is sent again by its id,",
-            " which the client makes, once for each call, before it puts it in any queue.",
+            " The body of a request that may change something. The client makes the id, once for each call, before it",
+            " puts it in any queue. The server does not recognise a call that is sent again yet: it would do it twice.",
         ],
         fields: &[
             Field {

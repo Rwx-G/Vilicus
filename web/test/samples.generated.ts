@@ -68,8 +68,8 @@ export interface InstanceState {
 }
 
 /**
- * The body of a request that may change something. The server recognises a call that is sent again by its id,
- * which the client makes, once for each call, before it puts it in any queue.
+ * The body of a request that may change something. The client makes the id, once for each call, before it
+ * puts it in any queue. The server does not recognise a call that is sent again yet: it would do it twice.
  */
 export interface Call<Body> {
   /** The id of the call. */

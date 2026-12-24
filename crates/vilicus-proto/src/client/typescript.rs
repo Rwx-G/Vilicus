@@ -32,6 +32,14 @@ export type Base64Url = TextOf<\"Base64Url\">;
 
 /** An integer from 0 to 65535. TypeScript has no type for a range: the server refuses any other number. */
 export type Uint16 = number;
+
+declare const unknown: unique symbol;
+
+/**
+ * A name that a newer server has and this file does not. It is in the type so that whoever handles each known name
+ * has to handle this one too: a `switch` needs its `default`, and a table of the known names is not looked up.
+ */
+export type Unknown = string & { readonly [unknown]: true };
 ";
 
 /// The declarations of the shapes met so far, by name, in the order they were met.
@@ -51,6 +59,7 @@ impl Declarations {
             Shape::Uint64 => "Uint64".to_owned(),
             Shape::Id => "Id".to_owned(),
             Shape::CallId => "CallId".to_owned(),
+            Shape::Open(names) => format!("{} | Unknown", self.of(names)),
             Shape::Body(_) => "Body".to_owned(),
             Shape::Time => "Timestamp".to_owned(),
             Shape::Bytes => "Base64Url".to_owned(),

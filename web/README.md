@@ -11,6 +11,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19). Story 7
 | `src/api/client-api.generated.ts` | The requests, answers and errors, printed by `vilicus-proto`. Never edited or formatted by hand |
 | `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
 | `test/samples.generated.ts` | Vectors printed by the tests of `vilicus-proto`, which replay them too |
+| `test/older-client.ts` | How a client handles an error it does not know, and what the compiler refuses when it does not |
 | `check.sh` | The packages, the types and the tests, in the pinned Node image |
 
 A type of the API is declared in `crates/vilicus-proto/src/client.rs`, a route in `client/route.rs` and an error in `client/error.rs`. The tests of that crate then fail until the generated files are printed again:

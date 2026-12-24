@@ -10,8 +10,9 @@
  * - A `retry_class` it does not know: it takes it for `unknown_outcome`.
  * - A field of an answer it does not know: it leaves it out of account.
  * - A new variant of a choice, or a new name in a closed set, other than an error, comes in an answer only under a new version of the path. An older client never meets one.
- * - An answer that is not of its declared type and has no error either, such as one of HTTP itself (400 or 431 without a body) or of a reverse proxy: a request that changes nothing may be sent again; that of a call is taken for `unknown_outcome`.
- * - A call sent again keeps its `call_id` and its body, so that the Core can tell it from a new one (AD-28).
+ * - An answer that is not of its declared type and has no error either, such as one that the HTTP library of the Gateway refuses itself (400 or 431 without a body) or one of a reverse proxy: a request that changes nothing may be sent again; that of a call is taken for `unknown_outcome`.
+ * - A call sent again keeps its `call_id` and its body. The server does not tell it from a new one yet, so a client does not send again by itself a call of unknown outcome.
+ * - A new field of a request is optional, or comes under a new version of the path: the server would refuse an older client, which leaves it out.
  *
  * The server is never as lenient: what a client sends and the server does not know is refused.
  */
@@ -38,6 +39,14 @@ export type Base64Url = TextOf<"Base64Url">;
 
 /** An integer from 0 to 65535. TypeScript has no type for a range: the server refuses any other number. */
 export type Uint16 = number;
+
+declare const unknown: unique symbol;
+
+/**
+ * A name that a newer server has and this file does not. It is in the type so that whoever handles each known name
+ * has to handle this one too: a `switch` needs its `default`, and a table of the known names is not looked up.
+ */
+export type Unknown = string & { readonly [unknown]: true };
 
 export type ErrorCode =
   | "gateway.bad_host"
@@ -81,16 +90,16 @@ export type RetryClass =
 /** Why a request was refused. It has no place for a detail: whoever finds one says it in the log of the host. */
 export interface ApiError {
   /** It never changes its meaning, so a client may branch on it. */
-  readonly code: ErrorCode;
+  readonly code: ErrorCode | Unknown;
   /** The key of the message to show, in the catalogs. */
-  readonly message_key: ErrorMessageKey;
+  readonly message_key: ErrorMessageKey | Unknown;
   /** Whether the call may be sent again. One whose outcome is unknown is told to the member, never sent again blindly. */
-  readonly retry_class: RetryClass;
+  readonly retry_class: RetryClass | Unknown;
 }
 
 /**
- * The body of a request that may change something. The server recognises a call that is sent again by its id,
- * which the client makes, once for each call, before it puts it in any queue.
+ * The body of a request that may change something. The client makes the id, once for each call, before it
+ * puts it in any queue. The server does not recognise a call that is sent again yet: it would do it twice.
  */
 export interface Call<Body> {
   /** The id of the call. */

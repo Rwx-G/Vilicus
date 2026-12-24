@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import { routes } from "../src/api/client-api.generated.ts";
 import * as values from "../src/api/values.ts";
+import * as older from "./older-client.ts";
 import * as samples from "./samples.generated.ts";
 
 test("JavaScript writes the JSON the Core writes, and reads the same value from it", () => {
@@ -77,6 +78,13 @@ test("bytes have one text", () => {
   for (const text of samples.notBase64Url) {
     assert.throws(() => values.bytesFromBase64Url(text), text);
   }
+});
+
+test("an error of a newer server is handled without a case of its own", () => {
+  const newer = { code: "newer.code", message_key: "error.newer.code", retry_class: "newer_class" };
+  assert.equal(older.mayBeSentAgain(newer), false);
+  assert.equal(older.mayBeSentAgain({ ...newer, retry_class: "retryable" }), true);
+  assert.equal(older.isMissing(newer), false);
 });
 
 test("the table of routes says how each is called", () => {

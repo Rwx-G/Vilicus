@@ -28,6 +28,8 @@ pub enum Shape {
     Time,
     /// A [`ByteString`].
     Bytes,
+    /// Names of a set that grows within one version of the path, so that a client may get one it does not know.
+    Open(&'static Shape),
     /// What a [`Call`](super::Call) carries beside its id.
     Body(&'static Shape),
     /// An array.

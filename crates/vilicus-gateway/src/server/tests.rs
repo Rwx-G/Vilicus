@@ -125,6 +125,47 @@ fn a_request_over_https_is_answered_by_the_core() {
     assert_eq!(got.body, r#"{"bootstrap_complete":false}"#);
 }
 
+/// Story 7.3, AC1: each listener serves the client, and that of the setup alone lets it show no frame. The Core is
+/// not asked for it, so it is there when the Core is not.
+#[test]
+fn every_listener_serves_the_client() {
+    let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
+    let core = FakeCore::new(with_temporary(&temporary));
+    let kinds = [Kind::Https, Kind::Overlay, Kind::Setup];
+    let gateway = Gateway::new(&kinds, Some(&instance), core.socket.clone(), LIMITS);
+    let [https, overlay, setup] = gateway.addresses[..] else {
+        panic!("three listeners");
+    };
+    let proxy = Gateway::new(&[Kind::Proxy], None, scratch().join("none.sock"), LIMITS);
+    wait_until("the certificate is served", || {
+        connect(setup, &temporary, Offer::default()).is_ok()
+    });
+    let page = |address, certificate| {
+        let mut stream = connect(address, certificate, Offer::default()).expect("connected");
+        get(&mut stream, "/").expect("answered")
+    };
+    let pages = [
+        (page(https, &instance), true),
+        (page(overlay, &instance), true),
+        (page(setup, &temporary), false),
+        (get(&mut proxy.tcp(), "/").expect("answered"), true),
+    ];
+    for (page, has_frames) in pages {
+        assert_eq!(page.status(), "200", "{}", page.head);
+        assert!(page.body.starts_with("<!doctype html>"), "{}", page.body);
+        assert!(
+            page.head.contains("trusted-types lit-html"),
+            "{}",
+            page.head
+        );
+        let frames = "frame-src https://example.com:8443;";
+        assert_eq!(page.head.contains(frames), has_frames, "{}", page.head);
+        let len = format!("content-length: {}\r\n", page.body.len());
+        assert!(page.head.contains(&len), "{}", page.head);
+    }
+    assert!(!core.asked().contains(&GatewayRequest::Instance));
+}
+
 /// Several requests go one after the other over one connection.
 #[test]
 fn a_connection_serves_more_than_one_request() {
@@ -607,6 +648,7 @@ fn nothing_of_mcp_is_answered_over_http() {
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-authorization-server",
         "http://example.com/mcp",
+        "/assets/mcp",
         INSTANCE,
     ] {
         for (method, body) in [

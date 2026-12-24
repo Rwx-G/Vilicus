@@ -1,9 +1,9 @@
 //! The client API (spine AD-14): JSON over HTTP on one side, one typed request to the Core on the other.
 //!
-//! [`ROUTES`] is all the Gateway answers. A route names the request it becomes and how the answer is written,
-//! so the Gateway has no other way to the Core, and none of its paths leads to the MCP server, which has a
-//! socket of its own that this unit cannot reach. What the service gives hyper is a [`ClientJson`], a declared
-//! type or a declared error, which only `vilicus-proto` makes. What hyper refuses itself
+//! [`ROUTES`] is all the Gateway answers beside the files of the web client (`pages`). A route names the request it
+//! becomes and how the answer is written, so the Gateway has no other way to the Core, and none of its paths leads
+//! to the MCP server, which has a socket of its own that this unit cannot reach. What the service gives hyper is a
+//! [`ClientJson`], a declared type or a declared error, which only `vilicus-proto` makes. What hyper refuses itself
 //! has a status and no body, or no answer at all.
 
 use std::net::IpAddr;

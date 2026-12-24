@@ -44,8 +44,10 @@ is "its cgroup" "$(ask "cgroup $unit")" inactive
 is "start of an instance" "$(ask "start $unit")" queued
 wait_for "the instance runs" systemctl is-active --quiet $unit
 is "its cgroup again" "$(ask "cgroup $unit")" "active $path"
-is "start of an instance without an executable" "$(ask "start vilicus-ai@absent.service")" queued
-is "it does not run" "$(ask "cgroup vilicus-ai@absent.service")" inactive
+absent=vilicus-ai@absent.service
+is "start of an instance that ends at once" "$(ask "start $absent")" queued
+wait_for "it ended" said $absent "Failed with result 'exit-code'"
+is "it does not run" "$(ask "cgroup $absent")" inactive
 is "another user stops nothing" "$(ask_as vilicus-gate-user "stop $unit
 ")" "Permission denied"
 is "a request without an end" "$(ask_as vilicus-core "cgroup $unit")" refused

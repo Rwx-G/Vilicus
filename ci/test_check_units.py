@@ -570,6 +570,15 @@ class SystemdTest(unittest.TestCase):
                 with self.subTest(unit=name, key=key):
                     self.assertTrue(cu.loaded_violations(name, DECLARED[name], {**whole, key: "changed"}))
 
+    def test_an_instance_is_held_to_the_file_of_its_template(self) -> None:
+        for unit, file in {
+            CORE: CORE,
+            "vilicus-plugin@tasks.service": "vilicus-plugin@.service",
+            "vilicus-peer-directory@vilicus-plugin@tasks.service.service": "vilicus-peer-directory@.service",
+        }.items():
+            with self.subTest(unit):
+                self.assertEqual(cu.file_of(unit), file)
+
     def test_the_loaded_filter_is_read_call_by_call(self) -> None:
         name = "vilicus-core.service"
         whole = self.shown(name)

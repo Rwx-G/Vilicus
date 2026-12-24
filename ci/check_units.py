@@ -728,10 +728,15 @@ def load_credential(unit: str, run: Callable) -> str:
     return ":".join(re.findall(r'"([^"]*)"', answer))
 
 
+def file_of(unit: str) -> str:
+    """The file that declares `unit`: that of its template, whose instance may be the name of a unit itself."""
+    return re.sub(r"@.*\.", "@.", unit)
+
+
 def check_loaded(units: list[str], declared: dict[str, Lines], ignored: frozenset[str], run: Callable = run) -> list[str]:
     violations = []
     for unit in units or [name.replace("@.", "@check.") for name in declared]:
-        file = re.sub(r"@[^.]*\.", "@.", unit)
+        file = file_of(unit)
         if file not in declared:
             violations.append(f"units: {unit} is not declared")
             continue

@@ -38,9 +38,13 @@
 //!
 //! `audit.db` ([`AuditLog`]) holds the audit log under a key of the audit key: records that are added and
 //! never changed, each with the hash the caller computes (AD-17, D22).
+//!
+//! The audit spool ([`AuditSpoolFile`]) holds the sealed audit entries that wait for the audit writer, in a
+//! file of its own that is no database (D173).
 
 mod audit_db;
 mod audit_entry;
+mod audit_spool;
 mod authorizer;
 mod connection;
 mod core_db;
@@ -65,12 +69,16 @@ pub use audit_db::{
     NEW_LOG_PERMIT, create_audit, open_audit,
 };
 pub use audit_entry::{AuditIntent, AuditIntentRow};
+pub use audit_spool::{
+    AUDIT_SPOOL_ENTRY_MAX_LEN, AUDIT_SPOOL_FILE_NAME, AuditSpoolFile, AuditSpoolIdentity,
+};
 pub use authorizer::{CORE_PRIVATE_TABLES, CORE_TABLES};
 pub use connection::initialise;
 pub use core_db::{
-    Acknowledger, AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, CORE_DB_SCHEMA_VERSION,
-    CORE_FILE_NAME, ClockRow, CoreStore, CoreTables, DeadlineId, DeadlineRow, NewAlert,
-    NewDeadline, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow, create_core, open_core,
+    Acknowledger, AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, AuditSpoolRow,
+    CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockRow, CoreStore, CoreTables, DeadlineId,
+    DeadlineRow, NewAlert, NewDeadline, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
+    create_core, open_core,
 };
 pub use core_schema::{CORE_SCHEMA_VERSION, core_migrations};
 pub use error::{Error, Result, is_refusal};

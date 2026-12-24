@@ -606,6 +606,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.replace_household_key_version(subject(1), 1)?;
         tables.append_audit_entry(subject(1), &[1])?;
         tables.replace_audit_log(subject(1))?;
+        tables.set_audit_spool(SPOOL)?;
         Ok(id)
     });
     store.close().expect("closed");
@@ -628,6 +629,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.replace_household_key_version(subject(1), 2)?;
         tables.remove_audit_entry(subject(1))?;
         tables.replace_audit_log(subject(2))?;
+        tables.set_audit_spool(AuditSpoolRow { next: 9, ..SPOOL })?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -680,6 +682,33 @@ fn the_audit_entries_and_their_log_are_kept() {
         assert_eq!(tables.replace_audit_log(subject(4))?, Some(subject(4)));
         Ok(())
     });
+}
+
+const SPOOL: AuditSpoolRow = AuditSpoolRow {
+    spool: [3; 16],
+    slots: 8,
+    first: 2,
+    next: 6,
+};
+
+/// The one row of the spool is replaced, and one whose end is before its start is not stored.
+#[test]
+fn what_is_known_of_the_audit_spool_is_kept() {
+    let (dir, mut store) = created("core-spool");
+    within(&mut store, |tables| {
+        assert_eq!(tables.audit_spool()?, None);
+        tables.set_audit_spool(SPOOL)?;
+        let later = AuditSpoolRow { first: 6, ..SPOOL };
+        tables.set_audit_spool(later)?;
+        assert_eq!(tables.audit_spool()?, Some(later));
+        let ends_before = AuditSpoolRow { first: 7, ..SPOOL };
+        assert!(tables.set_audit_spool(ends_before).is_err());
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let kept = within(&mut store, |tables| tables.audit_spool());
+    assert_eq!(kept, Some(AuditSpoolRow { first: 6, ..SPOOL }));
 }
 
 /// Who acknowledged a suspension is read back as it was given, for both of those who may.

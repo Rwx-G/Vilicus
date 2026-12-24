@@ -2,10 +2,10 @@
 title: 'Web client shell under strict CSP'
 epic: 7
 story: 3
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
-implements: [FR-52, FR-17, AD-19, UX-DR2, NFR-9, E22, D122, D139]
+implements: [FR-52, FR-17, AD-19, UX-DR2, NFR-9, E22, D122, D139, D180]
 ---
 
 # Story 7.3: Web client shell under strict CSP
@@ -64,3 +64,89 @@ So that injected markup or script cannot run in the primary channel.
 - `doc/architecture.md` section 6
 - `doc/decisions.md` D26, D107, D122, D139
 - `spikes/browser-device-key/web/` (pages, `static/common.js` probes, `control.html`)
+
+## Implementation Notes
+
+**What it is.** One page of Lit components, `<vilicus-shell>`, that says in what state the instance is: not set up, not signed in, not available, or not reached. It asks the one GET there is, `/api/v1/instance`, and has no page beyond the first and the one for an address that has none. The sign-in, the catalogs and the wizard come with their stories.
+
+| Where | What it holds |
+|---|---|
+| `web/src/` | The client: `shell.ts`, `instance.ts`, `text.ts`, `pages.ts`, `api/request.ts`, `client.css`, `index.html` |
+| `web/build.mjs` | Writes the bundle, and the table of its files in Rust, to `crates/vilicus-gateway/client/` |
+| `web/lint.mjs` | The lint of AC3 |
+| `web/check.sh` | Types, lint, tests, and the bundle built again and compared |
+| `crates/vilicus-gateway/src/pages.rs` | The files in the executable, the headers and the policy |
+| `web/browser/` | The tests in Chrome and Firefox |
+
+**The bundle is committed.** cargo embeds it with `include_bytes!`, so no build of the executable or of the package needs Node or a network. It is in the crate of the Gateway, since a shipped crate compiles its own files alone (`ci/check_workspace.py`, D102). It is not minified: a change of it can be read. The build refuses an input that is not the client, its logo or Lit, and a source with a carriage return, which a checkout on Windows can leave and which would give another bundle.
+
+**What is served.** The path and the query of a request are compared whole with the table. A document is made for each answer, with its nonce in the header and in the page, and is never stored. The other files have the hash of their content in their name. Every listener serves the client: the one of the setup is where an instance that is not set up is seen.
+
+**The policy** is one function, `policy`. The content origin is the host name of the request on port 8443.
+
+**An answer is checked in the browser too,** which settles what Story 7.2 left open: one of another shape is no answer. An error the client does not know is told by its retry class.
+
+**The browser tests** run the executable itself, with a certificate of an authority made for the run. A small proxy of the tests stands before it where a test needs an answer of the Core, the probes, or a page without its policy. Nothing of that is in the product. That a load was stopped is read where it would have arrived, not in the reports of the browser.
+
+## Deviations
+
+- *AC1, "Vite".* esbuild, as the owner decided on 2026-12-24. The edits of AC1, D26, AD-19 and the PRD are drafted.
+- *AC4, "loads every page".* The pages are those of the table, and an address that has none. The page of external content is Story 7.5.
+- *AC4, Android.* Emulated, as the criterion says: the desktop builds with the screen, the touch (Chrome alone) and the name of a phone.
+- *AC5, "after login".* There is no login. The storage is inspected after each state of the shell, and all of it is empty: `localStorage`, `sessionStorage`, cookies, IndexedDB and caches. Story 7.6 has to run it again with a session.
+- *AC7, "the instance name".* The Gateway does not know that name before Story 8.3. It takes the name the request gave (R103).
+- *AC2, "its change stream".* `connect-src 'self'` is the whole origin of the client, which serves nothing but the client, the API and later the stream.
+
+## Choices made without the owner
+
+They are drafted as D180, Proposed.
+
+| Choice | Alternatives | What each costs |
+|---|---|---|
+| The bundle is committed and compared in CI | A build step before cargo | Each change is committed twice. A step would put Node, npm and a native executable of npm in the build of the package |
+| Not minified | Minified | More bytes on a local network, in exchange for a bundle a review can read |
+| The setup listener serves the client | The API alone there | One more thing before the bootstrap. Without it, nobody sees that the instance waits for its setup |
+| An unknown address gives a page with 404 to a browser, and JSON to others | The page with 200; JSON for all | It rests on `Accept` naming HTML |
+| `form-action 'none'`, and `same-origin` for the opener and resource policies | The criterion's list alone | A story that needs a form post has to amend it |
+| No HSTS | HSTS | A first visit over HTTP is not protected, though nothing listens there. With HSTS, a lost certificate locks the household out |
+| The lint also refuses `localStorage`, `sessionStorage` and packages other than `lit` | AC3's list alone | A story that needs one adds it, in the open |
+| The state is asked again every 10 seconds, only while the instance is not ready; an answer may take 30 seconds | Other values | Assumptions, marked in the code |
+| Stock browsers, pinned by version and hash | The builds of Playwright | Somebody moves the pins with each release |
+
+## Open points
+
+- **For the owner:** D180, R102 and R103.
+- **The browsers age.** "Current and previous" was true on 2026-12-24. The versions are in `web/browser/Dockerfile` and in the tests, which fail when the two differ, but nothing says that a newer release is out.
+- **7.4:** the texts are in `web/src/text.ts`. The language of the document, its title and the text for a browser without JavaScript are written into `index.html` by the build, in English.
+- **7.5:** nothing listens on 8443 yet.
+- **7.6:** the names a request may give, and AC5 with a session.
+- **7.8:** a `Worker` is refused by Trusted Types under this policy.
+- **13.6:** the notices of Lit are in the bundle as Lit writes them. The full text of its licence has to go with the package.
+
+## Decision
+
+**D180**, Proposed, is drafted with its row and its edits, for whoever merges this branch. The risks R102 and R103 are in `doc/architecture.md` and the threat T112 in `doc/threat-model.md`.
+
+## Result
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 | **Pass** | `every_built_file_is_embedded`, `what_the_document_asks_for_is_served`, `every_listener_serves_the_client`, `a_path_is_looked_up_and_never_opened`; `web/check.sh` fails on one byte of difference |
+| AC2 | **Pass** | `a_page_has_the_policy_of_the_client`, `a_nonce_is_used_once`, `every_file_of_the_client_has_the_same_guards`; in browsers, the probes and "no page of another origin holds the client in a frame" |
+| AC3 | **Pass** | `web/lint.mjs` in `web/check.sh`; `web/test/lint.test.mjs`, a case for each refusal |
+| AC4 | **Pass**, Android emulated | Each page of the Gateway in the four browsers, twice, without a violation, a console message of the policy or a request elsewhere. The same watcher sees the violations of the probes |
+| AC5 | **Pass** without a login (Deviations) | `assertNothingKept`, after each page and each state |
+| AC6 | **Pass** | The probes in the module of the page; the control page, where all of them succeed; "Lit makes its policy before a line of the client runs"; the probe `second_lit_policy` |
+| AC7 | **Pass** for the policy | `frames_come_from_the_content_origin_alone`; in browsers, a frame from elsewhere and one that sends itself elsewhere reach nothing, by the log of that origin |
+
+**Gates,** on `51e8e6ea`, the last commit of code, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1835 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`. Also `web/check.sh` (no advisory, registry signatures verified), the argon2id and HPKE oracles, `ci/key_memory.py`, and the build of the release artefacts with the package. No Cargo manifest or lockfile changed, so `cargo deny`, `vet` and `audit` were not run.
+
+**Browsers,** by `web/browser/run.sh` on the same commit: Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1, each as a desktop and as an Android phone: 96 tests, all pass.
+
+**Each commit** was linted and checked alone, with the tests of `vilicus-gateway` and `vilicus` on the first two. The third and the fourth change no Rust code, and the workspace was tested on the fourth.
+
+**Mutations,** all refused. In the executable, against the browsers: remote images, styles and requests with inline styles; frames and forms to anywhere; no Trusted Types; a second policy; no styles; no `frame-ancestors`; a client that writes to `localStorage`; one that sets an inline style. In `web/`: a line more in the bundle, a source changed without it, a logo with other line ends, `innerHTML`, a colour too pale, a module before Lit.
+
+**Found by the checks on the way:** the first bundle came from logos with the line ends of Windows, so CI would have built another; the build refuses that now. The first place of the bundle, `web/dist/`, is one that no shipped crate may include from (D102), so it moved into the crate.
+
+**Not run:** the release gates in the VM, whose turn is after others; `ci/vm/gates/gateway.sh` checks the client there and its new lines have not run yet. Nor the jobs on GitHub's runners, since nothing was pushed, nor a real Android phone.

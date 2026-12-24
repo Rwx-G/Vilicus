@@ -5,9 +5,10 @@
 //! be a secret typed there by mistake.
 //!
 //! A command is `vilicus <noun> <verb>` and nothing more (spine, Consistency Conventions, CLI). It is an
-//! entry of a [`HostCommand`] table and a function over a [`Host`], which asks the operator and the Core
-//! for it. What a command needs to know it asks for at a prompt, a secret with the echo off.
+//! entry of a [`HostCommand`] table and a function over a [`Host`], which asks the operator, the Core and the
+//! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off.
 
+mod audit;
 mod clock;
 pub(crate) mod host;
 mod instance;
@@ -75,7 +76,12 @@ impl PartialEq for HostCommand {
 impl Eq for HostCommand {}
 
 /// The commands of this version.
-pub(crate) const COMMANDS: &[HostCommand] = &[clock::ACKNOWLEDGE, instance::CREATE];
+pub(crate) const COMMANDS: &[HostCommand] = &[
+    clock::ACKNOWLEDGE,
+    instance::CREATE,
+    audit::VERIFY,
+    audit::COMPARE,
+];
 
 /// What a unit says when systemd could not open its key: the process did not run, and cannot say it.
 pub(crate) fn no_credentials(holder: KeyHolder) -> String {
@@ -109,8 +115,8 @@ Roles:
   audit     the audit writer: the audit log, its key, and nothing else
   egress    the egress proxy
 
-Or, as root, has the Core that runs do something, or makes the instance the Core needs. A command asks for
-what it needs, a secret included.
+Or, as root, has the Core or the audit writer that runs do something, or makes the instance they need. A
+command asks for what it needs, a secret included.
 
 Commands:
 ";
@@ -143,12 +149,13 @@ pub(crate) fn parse(
     arguments: impl IntoIterator<Item = OsString>,
     commands: &[HostCommand],
 ) -> Option<Command<'_>> {
-    let mut arguments = arguments.into_iter();
+    let mut arguments = arguments.into_iter().peekable();
     let first = arguments.next()?;
     let command = match first.to_str()? {
         "core" => Command::Core,
         "gateway" => Command::Gateway,
-        "audit" => Command::Audit,
+        // It is also the noun of commands, which have a verb.
+        "audit" if arguments.peek().is_none() => Command::Audit,
         "egress" => Command::Egress,
         // For the unit files alone, so the usage does not name them.
         "gateway-addresses" => Command::GatewayAddresses,
@@ -187,7 +194,7 @@ pub(crate) fn run(command: &HostCommand) -> ExitCode {
             let HostCommand { noun, verb, .. } = command;
             // Nobody left to tell when standard error is closed; the status says it.
             let _ = writeln!(std::io::stderr(), "vilicus {noun} {verb}: {failure}");
-            ExitCode::FAILURE
+            ExitCode::from(failure.status())
         }
     }
 }
@@ -270,8 +277,7 @@ mod tests {
             let (noun, verb) = (command.noun, command.verb);
             assert_eq!(parsed(&[noun, verb]), Some(Command::Host(command)));
             for refused in [
-                &[noun][..],
-                &[verb],
+                &[verb][..],
                 &[verb, noun],
                 &[noun, verb, "more"],
                 &[noun, "", verb],
@@ -284,12 +290,13 @@ mod tests {
         }
     }
 
-    /// A noun is no role, and no two commands have one name.
+    /// No two commands have one name, and a noun alone is no command: `audit` is the role.
     #[test]
     fn every_command_can_be_reached() {
         for (index, command) in COMMANDS.iter().enumerate() {
             assert_eq!(COMMANDS.iter().position(|one| one == command), Some(index));
-            assert_eq!(parsed(&[command.noun]), None);
+            let role = (command.noun == "audit").then_some(Command::Audit);
+            assert_eq!(parsed(&[command.noun]), role);
         }
     }
 

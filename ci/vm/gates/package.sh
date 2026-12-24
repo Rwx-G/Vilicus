@@ -211,9 +211,16 @@ sudo chown vilicus-core: $data/tasks.member.db
 sudo test -s $data/audit/audit.db || failed "no audit log"
 sudo ln -s /etc/hostname $data/a-link
 whole=$(household)
-# A Core that runs writes to core.db, whoever started it. So each step is compared twice: here without that file,
-# and once more below with it, while the Core cannot start.
-others=$(household $data/core.db)
+# A Core that runs writes to core.db, whoever started it, and each command adds to the audit log. So each step is
+# compared twice: here without these files, and once more below with them, while the Core cannot start.
+written=("$data/core.db" "$data/audit/audit.db")
+others=$(household "${written[@]}")
+# The id of the audit log as its writer last opened it, and how many entries it had.
+log_opened() {
+  sudo journalctl --no-pager -o cat -u vilicus-audit \
+    | sed -n 's/^vilicus audit: the log \(.*\) is open, entries=\([0-9]*\)$/\1 \2/p' | tail -n 1
+}
+read -r log entries <<<"$(log_opened)"
 begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')
 opens "before the upgrade"
 said $core 'An older Core' || failed "the Core is not the older one"
@@ -233,7 +240,7 @@ is "the settings of the operator are kept" "$(sha256sum /etc/vilicus/vilicus.tom
 is "the Core ended before the audit writer" "$(order)" "vilicus-core vilicus-audit"
 opens "after the upgrade"
 test "$(main_pid $core)" != "$older" || failed "the older Core still runs"
-unchanged "after the upgrade" "$others" $data/core.db
+unchanged "after the upgrade" "$others" "${written[@]}"
 opens "before an upgrade that fails"
 
 older=$(main_pid $core)
@@ -242,7 +249,7 @@ is "an upgrade that fails leaves the version" "$(dpkg-query --show --showformat=
 is "and starts all again" "$(systemctl is-active vilicus.target)" active
 opens "after an upgrade that fails"
 test "$(main_pid $core)" != "$older" || failed "the Core was not stopped"
-unchanged "after an upgrade that fails" "$others" $data/core.db
+unchanged "after an upgrade that fails" "$others" "${written[@]}"
 whole=$(household)
 
 # --- AC10: one file alone, whichever, is said and left as it is
@@ -270,7 +277,7 @@ operator "a reinstallation beside the audit log of another user" install --reins
 shows "$data/audit belongs to root: the audit writer cannot write there"
 unchanged "whose it is" "$before" $data/core.db
 sudo chown vilicus-audit: $data/audit
-whole=$(household)
+whole=$(household $data/audit/audit.db)
 
 # A household that lost its core.db.
 sudo mv $data/core.db /root/gate-kept
@@ -288,14 +295,14 @@ sudo find $data -name wrappers.db -delete
 opens "the new core.db under the key that was there"
 sudo systemctl stop vilicus.target
 sudo mv /root/gate-kept $data/core.db
-unchanged "the first one is back" "$whole"
+unchanged "the first one is back" "$whole" $data/audit/audit.db
 
 # --- AC3: remove, reinstall, purge
-others=$(household $data/core.db)
+others=$(household "${written[@]}")
 opens "before the removal"
 begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')
 operator "a removal" remove vilicus
-unchanged "after the removal" "$others" $data/core.db
+unchanged "after the removal" "$others" "${written[@]}"
 is "the Core ended before the audit writer" "$(order)" "vilicus-core vilicus-audit"
 is "nothing runs" "$(ps -o pid= -u vilicus-core -u vilicus-audit -u vilicus-egress -u vilicus-gateway | xargs)" ""
 is "no executable stays" "$(command -v vilicus || true)$(ls /usr/lib/vilicus 2>/dev/null || true)" ""
@@ -304,16 +311,20 @@ hides "vilicus instance create"
 is "the settings of the operator are kept" "$(sha256sum /etc/vilicus/vilicus.toml)" "$settings"
 is "and starts all again" "$(systemctl is-active vilicus.target)" active
 opens "after the installation over the data"
-unchanged "after the installation over the data" "$others" $data/core.db
+unchanged "after the installation over the data" "$others" "${written[@]}"
 
 operator "a purge" purge vilicus
-unchanged "after the purge" "$others" $data/core.db
+unchanged "after the purge" "$others" "${written[@]}"
 shows "rm -r /var/lib/vilicus $sealed $store/vilicus.audit-key"
 is "no settings stay" "$(ls -d /etc/vilicus /etc/chrony/conf.d/vilicus.conf 2>/dev/null || true)" ""
 is "nor a link to a unit" "$(links)" "$links_before"
 operator "an installation after the purge" install "$deb"
 opens "after the installation after the purge"
-unchanged "after the installation after the purge" "$others" $data/core.db
+unchanged "after the installation after the purge" "$others" "${written[@]}"
+read -r log_now entries_now <<<"$(log_opened)"
+is "the audit log is the one of before the upgrade" "$log_now" "$log"
+test "$entries_now" -gt "$entries" || failed "the audit log went from $entries entries to $entries_now"
+echo "ok: it went from $entries entries to $entries_now"
 
 sudo systemctl mask --runtime --quiet $core
 whole=$(household)

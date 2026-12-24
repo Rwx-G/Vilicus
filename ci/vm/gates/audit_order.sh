@@ -101,6 +101,6 @@ is "the entry is recorded once" "$(counted)" $((entries + 1))
 at_a_terminal "a command after the restart" 1 expect "the security delays are not suspended" -- /usr/bin/vilicus clock acknowledge
 is "the command has its entry" "$(counted)" $((entries + 2))
 # While the writer is down no command runs, and the operator is told where to look.
-override $audit ExecStart= 'ExecStart=/usr/bin/sleep 600' Type=exec
+override $audit Type=exec WatchdogSec=0 ExecStart= "ExecStart=$opt/python3 $opt/unit_probe.py listen @vilicus-gate-audit"
 sudo systemctl restart $audit
 at_a_terminal "a command without the audit writer" 1 expect "The audit writer records nothing now" -- /usr/bin/vilicus clock acknowledge

@@ -18,16 +18,18 @@ else
   to_zone=(expect "sees no TPM" expect "Go on without the TPM?" send 'yes\n' expect "$zone")
 fi
 
-# Every file of the household and of its keys: what it is, whose, and what it holds. `$1` is left out.
+# Every file of the household and of its keys: what it is, whose, and what it holds. The paths given are left out.
 household() {
-  sudo sh -c "find $data /etc/credstore $store ! -path '${1:-}' -printf '%p %y %m %U %G %l\n' | sort
-    find $data /etc/credstore $store -type f ! -path '${1:-}' -exec sha256sum {} + | sort -k 2"
+  local path but=
+  for path in "$@"; do but="$but ! -path '$path'"; done
+  sudo sh -c "find $data /etc/credstore $store $but -printf '%p %y %m %U %G %l\n' | sort
+    find $data /etc/credstore $store -type f $but -exec sha256sum {} + | sort -k 2"
 }
 # With the Core stopped: one that runs has a write-ahead log beside core.db.
 unchanged() {
   local now
   sudo systemctl stop vilicus.target 2>/dev/null || true
-  now=$(household "${3:-}")
+  now=$(household "${@:3}")
   test "$2" = "$now" || failed "$1: $(diff <(echo "$2") <(echo "$now") || true)"
   echo "ok: $1"
 }

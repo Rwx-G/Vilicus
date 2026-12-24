@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use vilicus_core::instances::{AiRole, Instance};
+use vilicus_core::instances::{AiProcess, AiRole, Instance, Provider};
 use vilicus_core::process::{StartError, run_with_instances, run_with_peers};
 use vilicus_core::sockets::{
     Connection, ControlGroup, PeerUnit, Tools, UnitCgroups, UnitsHelper, units_helper,
@@ -37,7 +37,12 @@ pub(crate) fn run(units: &[&str]) -> Result<(), StartError> {
 pub(crate) fn run_instances(until: &str, plugin: &str) -> Result<(), StartError> {
     let plugin = Instance::plugin(plugin).expect("a name of a plugin");
     let member: Id = MEMBER.parse().expect("an id");
-    let ai = Instance::ai(AiRole::Planner, member, "double").expect("a name of a provider");
+    let ai = Instance::ai(AiProcess {
+        role: AiRole::Planner,
+        member,
+        provider: Provider::parse("double").expect("a name of a provider"),
+    });
+    let ai = ai.expect("a name of an instance");
     run_with_instances(HANDLERS, vec![plugin, ai], Arc::new(Repeat), until.into())
 }
 
@@ -53,7 +58,7 @@ struct Repeated {
 }
 
 impl Tools for Repeat {
-    fn list(&self, _: &Connection) -> Vec<Tool> {
+    fn list(&self, _: &AiProcess) -> Vec<Tool> {
         vec![Tool {
             name: "repeat",
             description: "Gives the text back.",
@@ -68,6 +73,7 @@ impl Tools for Repeat {
 
     async fn call(
         &self,
+        _: &AiProcess,
         _: &Arc<Connection>,
         name: &str,
         arguments: Arguments,

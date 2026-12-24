@@ -12,7 +12,7 @@ use std::sync::{Mutex as StdMutex, MutexGuard};
 
 use vilicus_proto::mcp::{Arguments, Fault, Object, Tool};
 use vilicus_proto::message::PEER_PROTOCOL;
-use vilicus_types::ClientError;
+use vilicus_types::{ClientError, UtcMillis};
 
 use super::*;
 use crate::sockets::Connection;
@@ -34,12 +34,13 @@ fn plugin() -> Instance {
 struct NoTools;
 
 impl Tools for NoTools {
-    fn list(&self, _: &Connection) -> Vec<Tool> {
+    fn list(&self, _: &AiProcess) -> Vec<Tool> {
         Vec::new()
     }
 
     async fn call(
         &self,
+        _: &AiProcess,
         _: &Arc<Connection>,
         _: &str,
         _: Arguments,
@@ -325,6 +326,34 @@ fn an_instance_an_earlier_core_started_is_taken_as_it_is() {
     host.connect(&plugin).expect("a socket");
 }
 
+fn ai(role: AiRole, member: Id, provider: &str) -> Instance {
+    let provider = Provider::parse(provider).expect("a name");
+    let process = AiProcess {
+        role,
+        member,
+        provider,
+    };
+    Instance::ai(process).expect("a name")
+}
+
+/// AD-24: several run at once, for one member with one provider.
+#[test]
+fn a_researcher_is_named_after_its_task_and_any_other_after_its_member() {
+    let id = |last| Id::new_v7(UtcMillis::UNIX_EPOCH, [last; 10]).expect("in range");
+    let name = |role, member| ai(role, member, "local").unit().clone();
+    let researcher = |task| AiRole::Researcher { task };
+    assert_ne!(
+        name(researcher(id(1)), id(9)),
+        name(researcher(id(2)), id(9))
+    );
+    assert_eq!(
+        name(researcher(id(1)), id(8)),
+        name(researcher(id(1)), id(9))
+    );
+    assert_ne!(name(AiRole::Reader, id(1)), name(AiRole::Reader, id(2)));
+    assert_ne!(name(AiRole::Reader, id(1)), name(AiRole::Planner, id(1)));
+}
+
 /// What the units helper lets through (`crates/vilicus-units/src/request.rs`), and one user name for each.
 #[test]
 fn every_name_of_an_instance_fits() {
@@ -339,25 +368,23 @@ fn every_name_of_an_instance_fits() {
     let longest = format!("const MAX_INSTANCE_LEN: usize = {MAX_NAME_LEN};");
     assert!(helper.contains(&longest), "another bound in the helper");
     let provider = "p".repeat(MAX_PROVIDER_LEN);
-    let mut lengths = Vec::new();
-    for role in AiRole::ALL {
-        let instance = Instance::ai(role, member, &provider).expect("a name");
-        let name = instance.unit().as_str();
-        let name = name.strip_prefix("vilicus-ai@").expect("the template");
-        let name = name.strip_suffix(".service").expect("a service");
-        assert_eq!(name, format!("{}-bqgaoomp-{provider}", role.as_str()));
-        lengths.push(name.len());
+    let task = member;
+    for (role, expected) in [
+        (AiRole::Reader, "reader-bqgaoomp-pppppppp"),
+        (AiRole::Planner, "planner-bqgaoomp-pppppppp"),
+        (AiRole::Drafter, "drafter-bqgaoomp-pppppppp"),
+        (AiRole::Researcher { task }, "researcher-ptbzrrg4bqgaoomp"),
+    ] {
+        let unit = ai(role, member, &provider);
+        assert_eq!(
+            unit.unit().as_str(),
+            format!("vilicus-ai@{expected}.service")
+        );
+        assert!(expected.len() <= MAX_NAME_LEN);
     }
-    assert_eq!(lengths.into_iter().max(), Some(MAX_NAME_LEN));
-    let other: Id = "017f22e2-79b0-7cc3-98c4-dc0c0c07398e"
-        .parse()
-        .expect("an id");
-    let of = |member| Instance::ai(AiRole::Reader, member, "local");
-    assert_ne!(of(member), of(other));
     let too_long = "p".repeat(MAX_PROVIDER_LEN + 1);
     for provider in ["", "Local", "lo-cal", "lo cal", "local@", too_long.as_str()] {
-        let refused = Instance::ai(AiRole::Reader, member, provider);
-        assert_eq!(refused, None, "{provider:?}");
+        assert_eq!(Provider::parse(provider), None, "{provider:?}");
     }
     let longest = "a".repeat(MAX_NAME_LEN);
     for name in ["tasks", "a-1", longest.as_str()] {

@@ -11,15 +11,18 @@ use vilicus_proto::SocketKind;
 use vilicus_proto::mcp::{self, Arguments, Fault, McpAnswer, McpRequest, Object, Tool};
 use vilicus_types::{ClientError, ClientFacingError};
 
+use crate::instances::AiProcess;
+
 use super::connection::{Connection, NotServed, Protocol};
 use super::frames::Frames;
 use super::race::Stop;
 use super::refusal::Refusal;
 
-/// The tools an AI process is given.
+/// The tools an AI process is given. Both methods are told which one asks: the Core started it as that one, and
+/// verified the connection, so nothing it says of itself is needed.
 pub trait Tools: Send + Sync + 'static {
-    /// All of them.
-    fn list(&self, connection: &Connection) -> Vec<Tool>;
+    /// All those of `process`.
+    fn list(&self, process: &AiProcess) -> Vec<Tool>;
 
     /// Runs the tool `name`. A name that is none, and arguments that are not of its closed type, are a
     /// [`Fault`]; what the tool or a policy refuses is its result.
@@ -28,14 +31,18 @@ pub trait Tools: Send + Sync + 'static {
     /// it takes too long, as [`Service::handle`](super::Service::handle) is.
     fn call(
         &self,
+        process: &AiProcess,
         connection: &Arc<Connection>,
         name: &str,
         arguments: Arguments,
     ) -> impl Future<Output = Result<Result<Object, ClientError>, Fault>> + Send;
 }
 
-/// MCP, with the tools it gives.
-pub(super) struct Mcp<T>(pub(super) Arc<T>);
+/// MCP with one AI process, and the tools it is given.
+pub(super) struct Mcp<T> {
+    pub(super) process: AiProcess,
+    pub(super) tools: Arc<T>,
+}
 
 impl<T: Tools> Protocol for Mcp<T> {
     const KIND: SocketKind = SocketKind::Control;
@@ -55,12 +62,14 @@ impl<T: Tools> Protocol for Mcp<T> {
                 Ok(McpRequest::Discover) => Ok(McpAnswer::Discovered {
                     build: env!("CARGO_PKG_VERSION"),
                 }),
-                Ok(McpRequest::ListTools) => Ok(McpAnswer::Tools(self.0.list(&connection))),
+                Ok(McpRequest::ListTools) => Ok(McpAnswer::Tools(self.tools.list(&self.process))),
                 Ok(McpRequest::CallTool { .. }) if stop.has_begun() => {
                     Ok(not_served(NotServed::Stopping))
                 }
                 Ok(McpRequest::CallTool { name, arguments }) => {
-                    let call = self.0.call(&connection, &name, arguments);
+                    let call = self
+                        .tools
+                        .call(&self.process, &connection, &name, arguments);
                     match timeout(frames.limits().answer, call).await {
                         Ok(called) => called.map(McpAnswer::Called),
                         Err(_) => Ok(not_served(NotServed::NoAnswer)),

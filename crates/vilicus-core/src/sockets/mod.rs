@@ -74,6 +74,7 @@ use vilicus_peer::thread::{ClientStream, ClosedThere, SocketThread};
 use crate::alert::{Alerts, SocketName};
 use crate::audit::Trail;
 use crate::execution::Progress;
+use crate::instances::AiProcess;
 use crate::log;
 
 use connection::{Greeted, Protocol};
@@ -289,15 +290,16 @@ impl Sockets {
         self.listen_unit(unit, cgroups, Greeted(service))
     }
 
-    /// Makes the socket of `unit`, an AI process, as [`listen_peer`](Self::listen_peer) does, and serves MCP
-    /// with `tools` there.
+    /// Makes the socket of `unit`, which is the AI process `process`, as [`listen_peer`](Self::listen_peer) does, and
+    /// serves MCP with `tools` there.
     pub fn listen_ai<T: Tools>(
         &self,
         unit: PeerUnit,
+        process: AiProcess,
         cgroups: Arc<dyn UnitCgroups>,
         tools: Arc<T>,
     ) -> Result<(), SocketError> {
-        self.listen_unit(unit, cgroups, Mcp(tools))
+        self.listen_unit(unit, cgroups, Mcp { process, tools })
     }
 
     /// Whether `unit` has a socket, where it looks for it: systemd makes another directory for a unit that it

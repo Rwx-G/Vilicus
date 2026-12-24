@@ -37,8 +37,11 @@ pub const MAX_PROVIDER_LEN: usize = 8;
 /// Characters that stand for a member.
 const MEMBER_LEN: usize = 8;
 
+/// Characters that stand for a task.
+const TASK_LEN: usize = 16;
+
 /// What an AI process does (`doc/ai-safety.md` section 8): one process for each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiRole {
     /// Reads what nobody trusts.
     Reader,
@@ -46,52 +49,80 @@ pub enum AiRole {
     Planner,
     /// Writes text.
     Drafter,
-    /// Searches the web.
-    Researcher,
+    /// Searches the web for one task. Several run at once, so it is the one role whose process is named after it.
+    Researcher {
+        /// The task.
+        task: Id,
+    },
 }
 
-impl AiRole {
-    /// Every role.
-    pub const ALL: [Self; 4] = [Self::Reader, Self::Planner, Self::Drafter, Self::Researcher];
+/// The name of a provider, a short one of lowercase letters and digits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provider(String);
 
-    /// Its name in that of an instance.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Reader => "reader",
-            Self::Planner => "planner",
-            Self::Drafter => "drafter",
-            Self::Researcher => "researcher",
-        }
+impl Provider {
+    /// `None` for a name that is empty, longer than [`MAX_PROVIDER_LEN`] or of other characters.
+    pub fn parse(name: &str) -> Option<Self> {
+        let is_provider =
+            (1..=MAX_PROVIDER_LEN).contains(&name.len()) && name.bytes().all(is_plain);
+        is_provider.then(|| Self(name.to_owned()))
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Which AI process an instance is, and so whoever is at the other end of its connections (AD-24). The name of
+/// its unit has a part of this only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiProcess {
+    /// What it does.
+    pub role: AiRole,
+    /// For whom.
+    pub member: Id,
+    /// With whose model.
+    pub provider: Provider,
+}
+
+impl AiProcess {
+    /// Its name in that of its unit.
+    fn name(&self) -> String {
+        let role = match self.role {
+            AiRole::Reader => "reader",
+            AiRole::Planner => "planner",
+            AiRole::Drafter => "drafter",
+            AiRole::Researcher { task } => return format!("researcher-{}", short(task, TASK_LEN)),
+        };
+        let member = short(self.member, MEMBER_LEN);
+        format!("{role}-{member}-{}", self.provider.as_str())
     }
 }
 
 /// An AI process or a plugin, one instance of its unit template.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instance {
     unit: PeerUnit,
     kind: Kind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
-    Ai,
+    Ai(AiProcess),
     Plugin,
 }
 
 impl Instance {
-    /// The AI process of `role` for `member` with `provider`: `vilicus-ai@<role>-<member>-<provider>.service`.
-    /// `None` for a provider that is no short lowercase name.
+    /// The one of `process`: `vilicus-ai@researcher-<task>.service` for a researcher, and
+    /// `vilicus-ai@<role>-<member>-<provider>.service` for any other. `None` for a name the units helper refuses,
+    /// which none of these is.
     ///
-    /// The member is 40 random bits of the id: the whole one does not fit. Two members of a household have the
-    /// same ones with a probability of one in 10^12.
-    pub fn ai(role: AiRole, member: Id, provider: &str) -> Option<Self> {
-        let is_plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-        let is_provider = (1..=MAX_PROVIDER_LEN).contains(&provider.len());
-        if !is_provider || !provider.bytes().all(is_plain) {
-            return None;
-        }
-        let name = format!("{}-{}-{provider}", role.as_str(), short(member));
-        Self::named("vilicus-ai@", &name, Kind::Ai)
+    /// The whole id of a member or a task does not fit: the member is its last 40 bits, all of them random, and the
+    /// task its last 80, of which 74 are. Two members of a household have the same ones with a probability of one in
+    /// 10^12, and the name then belongs to the one that was started first.
+    pub fn ai(process: AiProcess) -> Option<Self> {
+        Self::named("vilicus-ai@", &process.name(), Kind::Ai(process))
     }
 
     /// The plugin `name`, `vilicus-plugin@<name>.service`; `None` for a name the units helper refuses.
@@ -100,7 +131,6 @@ impl Instance {
     }
 
     fn named(template: &str, name: &str, kind: Kind) -> Option<Self> {
-        let is_plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
         let is_name = name.len() <= MAX_NAME_LEN
             && name.bytes().next().is_some_and(is_plain)
             && name.bytes().all(|byte| is_plain(byte) || byte == b'-');
@@ -120,13 +150,16 @@ impl fmt::Display for Instance {
     }
 }
 
-/// The last 40 bits of `member`, which are random (RFC 9562), five to a character.
-fn short(member: Id) -> String {
+fn is_plain(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit()
+}
+
+/// The last bits of `id`, five to each of `len` characters. The last 62 of an id are random, and 12 of the 18
+/// before them (RFC 9562).
+fn short(id: Id, len: usize) -> String {
     const DIGITS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let bits = member.to_bytes()[11..]
-        .iter()
-        .fold(0_u64, |bits, byte| bits << 8 | u64::from(*byte));
-    (0..MEMBER_LEN)
+    let bits = u128::from_be_bytes(id.to_bytes());
+    (0..len)
         .rev()
         .map(|digit| char::from(DIGITS[(bits >> (5 * digit) & 31) as usize]))
         .collect()
@@ -281,10 +314,11 @@ impl<T: Tools> Instances<T> {
     fn listen(&self, instance: &Instance) -> Result<(), SocketError> {
         let unit = instance.unit.clone();
         let cgroups = Arc::clone(&self.helper) as Arc<dyn UnitCgroups>;
-        match instance.kind {
-            Kind::Ai => self
-                .sockets
-                .listen_ai(unit, cgroups, Arc::clone(&self.tools)),
+        match &instance.kind {
+            Kind::Ai(process) => {
+                self.sockets
+                    .listen_ai(unit, process.clone(), cgroups, Arc::clone(&self.tools))
+            }
             Kind::Plugin => self
                 .sockets
                 .listen_peer(unit, cgroups, Arc::new(PeerGreeting)),

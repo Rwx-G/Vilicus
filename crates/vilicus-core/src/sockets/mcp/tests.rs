@@ -6,27 +6,42 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use vilicus_proto::frame;
-use vilicus_types::{ErrorCode, MessageKey, Principal, RetryClass};
+use vilicus_types::{ErrorCode, Id, MessageKey, Principal, RetryClass};
 
 use super::*;
+use crate::instances::{AiRole, Provider};
 use crate::sockets::tests::{Client, Core, GROUP, LIMITS, MCP, Said, make_peer};
 use crate::sockets::{Limits, PeerUnit};
+
+/// The process every test but one plays.
+fn process() -> AiProcess {
+    AiProcess {
+        role: AiRole::Planner,
+        member: id("017f22e2-79b0-7cc3-98c4-dc0c0c07398f"),
+        provider: Provider::parse("local").expect("a name"),
+    }
+}
+
+fn id(text: &str) -> Id {
+    text.parse().expect("an id")
+}
 
 /// Tools that count their calls.
 #[derive(Default)]
 struct Counted(AtomicUsize);
 
 impl Tools for Counted {
-    fn list(&self, _: &Connection) -> Vec<Tool> {
+    fn list(&self, process: &AiProcess) -> Vec<Tool> {
         vec![Tool {
             name: "echo",
             description: "Gives its arguments.",
-            input_schema: "a schema".into(),
+            input_schema: said_of(process).into(),
         }]
     }
 
     async fn call(
         &self,
+        process: &AiProcess,
         _: &Arc<Connection>,
         name: &str,
         arguments: Arguments,
@@ -38,6 +53,9 @@ impl Tools for Counted {
                 let text = "x".repeat(Mcp::<Self>::KIND.max_message_len() as usize);
                 Ok(Ok([("text".to_owned(), text.into())].into_iter().collect()))
             }
+            "who" => Ok(Ok([("process".to_owned(), said_of(process).into())]
+                .into_iter()
+                .collect())),
             "slow" => std::future::pending().await,
             "refused" => Ok(Err(ClientError {
                 code: ErrorCode::from_static("policy.denied"),
@@ -49,6 +67,16 @@ impl Tools for Counted {
     }
 }
 
+/// Every part of `process`.
+fn said_of(process: &AiProcess) -> String {
+    let AiProcess {
+        role,
+        member,
+        provider,
+    } = process;
+    format!("{role:?} for {member} with {}", provider.as_str())
+}
+
 /// A Core with an AI process, which this process is.
 struct Ai {
     core: Core,
@@ -58,6 +86,10 @@ struct Ai {
 
 impl Ai {
     fn new(limits: Limits) -> Self {
+        Self::of(limits, process())
+    }
+
+    fn of(limits: Limits, process: AiProcess) -> Self {
         let core = Core::with_this_process(limits);
         let unit = core.unit.replace("plugin", "ai");
         make_peer(&core.peers, &unit);
@@ -65,7 +97,7 @@ impl Ai {
         let parsed = PeerUnit::parse(&unit).expect("a unit");
         let cgroups = Said::new(|| Ok(GROUP.to_owned()));
         core.sockets
-            .listen_ai(parsed, cgroups, Arc::clone(&tools))
+            .listen_ai(parsed, process, cgroups, Arc::clone(&tools))
             .expect("listening");
         Self { core, unit, tools }
     }
@@ -126,6 +158,42 @@ fn an_ai_process_lists_and_calls_its_tools() {
     assert_eq!(ai.calls(), 3, "what is no call reaches no tool");
     send(&mut client, MCP);
     assert_eq!(receive(&mut client), listed);
+}
+
+/// What an AI process may do depends on what it does, for whom and with whose model: whatever answers it is told by
+/// the Core, and not by the process.
+#[test]
+fn the_tools_are_told_which_process_asks() {
+    let member = id("017f22e2-79b0-7cc3-98c4-dc0c0c07398e");
+    let task = id("017f22e2-79b0-7cc3-98c4-dc0c0c07398d");
+    let provider = |name| Provider::parse(name).expect("a name");
+    for asking in [
+        AiProcess {
+            role: AiRole::Reader,
+            ..process()
+        },
+        AiProcess {
+            member,
+            ..process()
+        },
+        AiProcess {
+            provider: provider("remote"),
+            ..process()
+        },
+        AiProcess {
+            role: AiRole::Researcher { task },
+            ..process()
+        },
+    ] {
+        let ai = Ai::of(LIMITS, asking.clone());
+        let mut client = ai.connect();
+        send(&mut client, MCP);
+        let listed = receive(&mut client);
+        let expected = said_of(&asking);
+        assert!(listed.contains(&expected), "{listed}");
+        let called = call(&mut client, "who", "{}");
+        assert!(called.contains(&expected), "{called}");
+    }
 }
 
 /// From its length alone: the bytes of the message never come.

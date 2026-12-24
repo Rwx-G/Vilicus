@@ -665,7 +665,9 @@ checksum = "aa"
 
     def test_the_repository_oracles_are_outside_the_workspace(self) -> None:
         """The repository's own oracles, read from disk: each its own workspace and lockfile, with
-        path dependencies on vilicus-crypto and what it reaches only."""
+        path dependencies on the crate it tests and on vilicus-types only."""
+        tested = {"argon2id": "crypto", "hpke": "crypto", "mcp": "proto"}
+        self.assertEqual(set(CONFIG["oracle"]), set(tested))
         for oracle_id, table in CONFIG["oracle"].items():
             with self.subTest(oracle=oracle_id):
                 directory = cw.REPO_ROOT / table["path"]
@@ -675,7 +677,7 @@ checksum = "aa"
                 paths = sorted(
                     spec["path"] for _, spec in cw._manifest_dependencies(manifest) if isinstance(spec, dict) and "path" in spec
                 )
-                self.assertEqual(paths, ["../../crates/vilicus-crypto", "../../crates/vilicus-types"])
+                self.assertEqual(paths, [f"../../crates/vilicus-{tested[oracle_id]}", "../../crates/vilicus-types"])
 
 
 class UnvendoredOracleTest(WorkspaceTestCase):
@@ -769,11 +771,14 @@ class UnvendoredOracleTest(WorkspaceTestCase):
         self.fields["independent"].append("elsewhere")
         self.assert_single(self.check(), "names elsewhere as independent and does not depend on it")
 
-    def test_the_hpke_oracle_alone_is_unvendored_and_names_every_hpke_rs_package(self) -> None:
-        self.assertEqual([name for name, table in CONFIG["oracle"].items() if "unvendored" in table], ["hpke"])
-        table = CONFIG["oracle"]["hpke"]
-        locked = {package["name"] for package in cw._locked_packages(cw.REPO_ROOT / table["path"] / "Cargo.lock")}
-        self.assertEqual({name for name in locked if name.startswith("hpke-rs")}, set(table["independent"]))
+    def test_the_unvendored_oracles_name_every_package_of_their_second_implementation(self) -> None:
+        prefixes = {"hpke": "hpke-rs", "mcp": "rmcp"}
+        self.assertEqual({name for name, table in CONFIG["oracle"].items() if "unvendored" in table}, set(prefixes))
+        for oracle_id, prefix in prefixes.items():
+            with self.subTest(oracle=oracle_id):
+                table = CONFIG["oracle"][oracle_id]
+                locked = {package["name"] for package in cw._locked_packages(cw.REPO_ROOT / table["path"] / "Cargo.lock")}
+                self.assertEqual({name for name in locked if name.startswith(prefix)}, set(table["independent"]))
 
 
 class IsolatedTest(WorkspaceTestCase):

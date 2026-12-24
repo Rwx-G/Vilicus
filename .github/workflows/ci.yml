@@ -284,17 +284,18 @@ jobs:
 
   # Story 7.3 (AD-19, AD-33, NFR-9): every page of the client in the current and the previous Chrome and Firefox,
   # on a desktop and as on Android, served by the executable itself under its own policy. It is built in the pinned
-  # image, in which it runs too; the browsers are those web/browser/Dockerfile pins.
+  # image, in which it runs too, and without debug information, to build less; the browsers are those
+  # web/browser/Dockerfile pins.
   web-browsers:
     name: Web - content security policy in browsers
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build vilicus
-        run: docker run --rm -v "$PWD:/w" -w /w rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus --frozen --config ci/cargo-vendored.toml
+        run: docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus --frozen --config ci/cargo-vendored.toml
       - name: Test the client in browsers
         run: bash web/browser/run.sh target/debug/vilicus
 

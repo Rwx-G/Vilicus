@@ -734,7 +734,7 @@ GATE_JOBS = {
     "web-browsers": (
         "Web - content security policy in browsers",
         (
-            'docker run --rm -v "$PWD:/w" -w /w rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus --frozen --config ci/cargo-vendored.toml',
+            'docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus --frozen --config ci/cargo-vendored.toml',
             "bash web/browser/run.sh target/debug/vilicus",
         ),
     ),

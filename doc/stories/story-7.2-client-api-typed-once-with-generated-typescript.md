@@ -2,7 +2,7 @@
 title: 'Client API typed once with generated TypeScript'
 epic: 7
 story: 2
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [AD-14, FR-50, I24, D179]
@@ -148,7 +148,7 @@ The second round, on `5307c1c7`, said to merge and left five low points. All wer
 
 ## Decision
 
-**D179**, accepted by the owner on 2026-12-24, is drafted with its row and the edits it asks of the spine and of the sprint status, for whoever merges this branch. The risk R98 is in `doc/architecture.md` and the threat T108 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
+**D179** is recorded in `doc/decisions.md`, with the edits it asked of the spine. The risk R98 is in `doc/architecture.md`, and the threat T108 in `doc/threat-model.md`. The owner accepted it on 2026-12-24.
 
 ## Result
 
@@ -160,14 +160,16 @@ The second round, on `5307c1c7`, said to merge and left five low points. All wer
 | AC4 | **Pass**, in two halves (Deviations) | `no_get_of_the_client_api_changes_anything` in the Core, whose comparison does not compile when its state gains a field, and sees nothing else; `a_get_asks_the_core_for_nothing_that_writes` in the Gateway; a GET declared as changing something does not compile. |
 | I24 | **Pass** for the Gateway | `no_route_serves_mcp_and_all_are_versioned`, `no_route_takes_a_message_of_mcp`, `nothing_of_mcp_is_answered_over_http`. |
 
-**Merged with Story 7.1** at `3954d8b4`, and with it the epic at `abd8bf39`. The address of the client goes through `api::answer` and `Core::ask` to its share of the Core's places. A request that gets no place in time, of its address or of all, did not leave, so it is told as retryable and never as in doubt. A malformed host is told with the declared `gateway.bad_host`.
+**Merged with Story 7.1** at `3954d8b4`, then with `feat/epic-7-gateway` at `2bb27739`, which changes nothing of the Gateway, of `vilicus-proto` or of the dependencies. The address of the client goes through `api::answer` and `Core::ask` to its share of the Core's places. A request that gets no place in time, of its address or of all, did not leave, so it is told as retryable and never as in doubt. A malformed host is told with the declared `gateway.bad_host`.
 
-**Gates,** on `4418ebe0`, the last commit of code, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1825 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`, `cargo deny`, `cargo vet`, `cargo audit` (no advisory), and `cargo doc -D warnings` of `vilicus-proto`. On `1ab7b4cb`, from which a test of the Gateway alone differs: `web/check.sh` (no advisory, registry signatures verified), the argon2id and HPKE oracles, and `ci/key_memory.py` (182 checks passed; the one of `coredumpctl` skipped, for want of it on this host). With the pinned nightly: `check_fuzz_coverage.py`, and 60 seconds on each fuzz target, without a finding.
+**Gates,** on `bccdd661`, that last merge, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1832 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`, `cargo deny`, `cargo vet`, `cargo audit` (no advisory), `web/check.sh` (no advisory, registry signatures verified), the argon2id and HPKE oracles, and `ci/key_memory.py` (182 checks passed; the one of `coredumpctl` skipped, for want of it on this host). On `4418ebe0`, before that merge: `cargo doc -D warnings` of `vilicus-proto`. There too, with the pinned nightly: `check_fuzz_coverage.py`, and 60 seconds on each fuzz target, without a finding.
 
-**Each commit** of code after the first review was linted, built, tested on the whole workspace and checked alone, and passes, but for `b768c606`, which changes a comment and was tested on `vilicus-proto`. So did each before it, tested on the crates it touches and those that use them. The merge `e299537a` passes the same list. `1ab7b4cb` was tested on the Gateway alone.
+**Each commit** of code after the first review was linted, built, tested on the whole workspace and checked alone, and passes, but for `b768c606`, which changes a comment and was tested on `vilicus-proto`. So did each before it, tested on the crates it touches and those that use them. The merge `e299537a` passes the same list, and so does `4418ebe0`. `1ab7b4cb` was tested on the Gateway alone.
 
 **Mutations.** 36 before the review, 33 of the fixes of its first round and 11 of those of the second, in Rust and in `values.ts`. Two of these 44 survived at first, a field too many in the CBOR of a call and a message without room that ended the connection of the others. Each has a case now, and all are refused. After the merge, those of the files that conflicted were run again, with 15 on what Story 7.1 fixed there and on where the two meet. Two survived at first: a request without a place told as in doubt, and one the socket took no byte of. `a_request_without_a_place_was_not_sent` and `a_request_is_in_doubt_once_a_byte_of_it_left` refuse them now.
 
 **The fuzz job** has ten targets, so its limit goes from 230 to 255 minutes, which a test of `ci/` asks for.
 
-**Not run:** the release gates in the VM, whose turn is after others. Nor the jobs on GitHub's runners, since nothing was pushed, nor a real browser. No test carries a call from HTTP to the Core, since no route changes anything.
+**In the VM** (Debian 13, systemd 257), with the release artefacts of `bccdd661`, seven package gates passed in one round on one fresh guest: `package-executables-start`, `package-installs-upgrades-and-goes`, `package-purge-erases-once-confirmed`, `package-units-hold-their-profile`, `package-core-ready-and-stopped`, `package-units-are-confined` and `package-gateway`, which reads the state of the instance over HTTPS.
+
+**Not run:** the other release gates, whose code this story does not change but for the check of a frame before the Core sends it, nor the jobs on GitHub's runners, since nothing was pushed, nor a real browser. No test carries a call from HTTP to the Core, since no route changes anything.

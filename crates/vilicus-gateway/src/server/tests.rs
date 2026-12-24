@@ -166,6 +166,33 @@ fn every_listener_serves_the_client() {
     assert!(!core.asked().contains(&GatewayRequest::Instance));
 }
 
+/// A HEAD gets the head of the answer to a GET and no body (RFC 9110, 9.3.2), and what does not read is told what
+/// does.
+#[test]
+fn a_page_is_there_for_a_head_and_refuses_what_does_not_read() {
+    let proxy = Gateway::new(&[Kind::Proxy], None, scratch().join("none.sock"), LIMITS);
+    let body = get(&mut proxy.tcp(), "/").expect("answered").body;
+    let asked = |request: &str| {
+        let mut stream = proxy.tcp();
+        let head = format!("{request}Host: example.com\r\nConnection: close\r\n\r\n");
+        stream.write_all(head.as_bytes()).expect("sent");
+        let mut got = String::new();
+        stream.read_to_string(&mut got).expect("answered");
+        got.to_ascii_lowercase()
+    };
+    let head = asked("HEAD / HTTP/1.1\r\n");
+    assert!(head.starts_with("http/1.1 200 "), "{head}");
+    assert!(head.contains("content-type: text/html"), "{head}");
+    let len = format!("content-length: {}\r\n", body.len());
+    assert!(head.contains(&len), "{head}");
+    assert!(head.ends_with("\r\n\r\n"), "{head}");
+    let posted = asked("POST /?a=1 HTTP/1.1\r\nContent-Length: 0\r\n");
+    assert!(posted.starts_with("http/1.1 405 "), "{posted}");
+    assert!(posted.contains("\r\nallow: get, head\r\n"), "{posted}");
+    let with_body = asked("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n");
+    assert!(with_body.contains("gateway.body_refused"), "{with_body}");
+}
+
 /// Several requests go one after the other over one connection.
 #[test]
 fn a_connection_serves_more_than_one_request() {

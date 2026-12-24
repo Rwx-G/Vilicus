@@ -5,8 +5,6 @@
 //! browser may keep one; the name of each other file changes with what it holds, so a browser may keep it for good.
 //! An open page never gets the files of another version: their names are not those it asks for.
 
-use std::net::Ipv4Addr;
-
 use hyper::body::Bytes;
 use hyper::header::{
     ACCEPT, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
@@ -15,6 +13,7 @@ use hyper::header::{
 use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
 use rustls::crypto::aws_lc_rs;
+use vilicus_proto::client::ApiError;
 
 use crate::listener::Kind;
 
@@ -68,7 +67,9 @@ const HEADERS: [(HeaderName, &str); 4] = [
 const ASSET_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; sandbox";
 
 /// The answer to a request of a browser for the client, on a listener of `kind` that it called `host`; `None` when
-/// it is for something else. A browser that asks for a page there is none of gets the document, which says so.
+/// it is for something else. A browser that asks for a page there is none of gets the document, which says so. To a
+/// HEAD it is that to a GET, whose body hyper leaves out. A page is told by its path alone, as the client does it:
+/// a query is nothing to it, and other programs add one to a link.
 pub(crate) fn answer(
     kind: Kind,
     host: &Authority,
@@ -77,18 +78,38 @@ pub(crate) fn answer(
     headers: &HeaderMap,
     has_body: bool,
 ) -> Option<Response<Content>> {
-    if method != Method::GET || has_body {
+    if !is_read(method) || has_body {
         return None;
     }
     let target = uri.path_and_query()?.as_str();
     if let Some(asset) = ASSETS.iter().find(|asset| asset.path == target) {
         return Some(file(asset));
     }
-    if PAGES.contains(&target) {
+    if PAGES.contains(&uri.path()) {
         return Some(document(StatusCode::OK, kind, host));
     }
     let is_page = !NOT_PAGES.iter().any(|start| target.starts_with(start));
     (is_page && wants_page(headers)).then(|| document(StatusCode::NOT_FOUND, kind, host))
+}
+
+/// Why a request for a page or a file of the client, which [`answer`] has nothing for, is refused.
+pub(crate) fn refusal(method: &Method, uri: &Uri, has_body: bool) -> Option<ApiError> {
+    let path = uri.path();
+    let is_there = PAGES.contains(&path) || ASSETS.iter().any(|asset| asset.path == path);
+    if is_there && !is_read(method) {
+        Some(ApiError::MethodNotAllowed)
+    } else {
+        (is_there && has_body).then_some(ApiError::BodyRefused)
+    }
+}
+
+/// The methods of [`is_read`], for who used another.
+pub(crate) const ALLOWED: &str = "GET, HEAD";
+
+fn is_read(method: &Method) -> bool {
+    ALLOWED
+        .split(", ")
+        .any(|allowed| allowed == method.as_str())
 }
 
 /// Whether it is a person who follows an address, and not a program: a browser names HTML then, and then alone.
@@ -145,15 +166,24 @@ fn policy(nonce: &str, content: Option<&str>) -> String {
 
 /// The origin of external content, for a browser that reached the client as `host`: that name on another port. A
 /// new instance, at an address, has no name and no such content (D138, D139), and a policy can hold no IPv6 address.
+/// The lengths are those of the DNS (RFC 1035, 2.3.4). A last label of digits, or of `0x` and more, is an address
+/// in one of the forms browsers know (WHATWG URL, "ends in a number").
 fn content_origin(kind: Kind, host: &Authority) -> Option<String> {
     let name = host.host();
     let is_label = |label: &str| {
-        !label.is_empty()
+        (1..=63).contains(&label.len())
             && label
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
     };
-    let is_name = name.split('.').all(is_label) && name.parse::<Ipv4Addr>().is_err();
+    let last = name.rsplit('.').next().unwrap_or_default();
+    let is_number = last.bytes().all(|byte| byte.is_ascii_digit())
+        || last
+            .get(..2)
+            .is_some_and(|start| start.eq_ignore_ascii_case("0x"));
+    let is_name = name.len() <= 253 && name.split('.').all(is_label) && !is_number;
     (kind != Kind::Setup && is_name).then(|| format!("https://{name}:{CONTENT_PORT}"))
 }
 

@@ -77,6 +77,9 @@ pub(crate) async fn serve(
             if let Some(page) = pages::answer(kind, &host, method, uri, headers, has_body) {
                 return whole(page.map(Answer::Client));
             }
+            if let Some(error) = pages::refusal(method, uri, has_body) {
+                return whole(api::refusal_of(error, pages::ALLOWED).map(Answer::Json));
+            }
             let answer = api::answer(&core, from, method, uri, has_body).await;
             whole(answer.map(Answer::Json))
         }

@@ -128,9 +128,37 @@ fn frames_come_from_the_content_origin_alone() {
         ("*.example.org", "'none'"),
         ("a;script-src", "'none'"),
         ("a,b", "'none'"),
+        ("127.1", "'none'"),
+        ("0x7f.1", "'none'"),
+        ("2130706433", "'none'"),
+        ("0x7f000001", "'none'"),
+        ("192.0.2.0Xa", "'none'"),
+        ("-", "'none'"),
+        ("-a.example.org", "'none'"),
+        ("a-.example.org", "'none'"),
+        ("1.example.org", "https://1.example.org:8443"),
+        ("a-1.0xample", "'none'"),
     ] {
         let response = page(Kind::Https, host, "/");
         assert_eq!(directives(&response)["frame-src"], [frames], "{host}");
+    }
+}
+
+/// A name is as long as the DNS has room for, and no longer.
+#[test]
+fn a_name_has_the_lengths_of_the_dns() {
+    let label = "a".repeat(63);
+    let name = format!("{label}.{label}.{label}.{}", &label[..61]);
+    assert_eq!(name.len(), 253);
+    for (host, is_name) in [
+        (label.clone(), true),
+        (format!("{label}a"), false),
+        (name.clone(), true),
+        (format!("{name}a"), false),
+    ] {
+        let response = page(Kind::Https, &host, "/");
+        let frames = directives(&response)["frame-src"].clone();
+        assert_eq!(frames != ["'none'"], is_name, "{}", host.len());
     }
 }
 
@@ -218,26 +246,28 @@ fn an_unknown_address_is_a_page_for_a_browser_alone() {
     }
 }
 
-/// A page and a file are read, whole and without a word more.
+/// A page and a file are read, whole. A page is that of its path, as the client itself has it; the name of a file
+/// has no query.
 #[test]
-fn nothing_but_a_plain_get_is_for_the_client() {
+fn nothing_but_a_plain_read_is_for_the_client() {
     let (host, headers) = (NAMED.parse().expect("a host"), HeaderMap::new());
     for target in ["/", ASSETS[0].path] {
         let uri: Uri = target.parse().expect("a target");
         let is_taken = |method: &Method, has_body| {
             answer(Kind::Https, &host, method, &uri, &headers, has_body).is_some()
         };
-        assert!(is_taken(&Method::GET, false));
-        assert!(!is_taken(&Method::GET, true));
-        for method in [Method::POST, Method::HEAD, Method::PUT, Method::DELETE] {
+        for method in [Method::GET, Method::HEAD] {
+            assert!(is_taken(&method, false), "{method}");
+            assert!(!is_taken(&method, true), "{method}");
+        }
+        for method in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
             assert!(!is_taken(&method, false), "{method}");
         }
         for query in ["?", "?a=1"] {
-            let target = format!("{target}{query}");
-            assert!(
-                asked(Kind::Https, NAMED, &target, None).is_none(),
-                "{target}"
-            );
+            let with_query = format!("{target}{query}");
+            let status = asked(Kind::Https, NAMED, &with_query, None).map(|got| got.status());
+            let expected = (target == "/").then_some(StatusCode::OK);
+            assert_eq!(status, expected, "{with_query}");
         }
     }
 }

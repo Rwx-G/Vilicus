@@ -331,6 +331,8 @@ systemctl reload-or-restart vilicus-gateway
   process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the setup of
   the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside
   meanwhile. It serves no certificate in this mode, that of the setup included: the setup goes through the proxy too.
+  The proxy has to pass on the `Host` header of the browser, port included: the pages name the origin of external
+  content after it. nginx does it with `proxy_set_header Host $http_host;`, Caddy by itself.
   In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
 
 ```

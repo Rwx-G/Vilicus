@@ -165,10 +165,10 @@ for (const browser of BROWSERS) {
         assert.equal(launched.version(), version);
       });
 
-      for (const path of [...Object.keys(pages), "/nothing/here"]) {
+      for (const path of [...Object.keys(pages), "/?a=1", "/nothing/here"]) {
         test(`AC4: ${path} of the Gateway breaks no rule of its policy`, async () => {
           const response = await page.goto(GATEWAY + path);
-          const isPage = Object.hasOwn(pages, path);
+          const isPage = Object.hasOwn(pages, path.split("?")[0]);
           assert.equal(response.status(), isPage ? 200 : 404);
           assert.match(response.headers()["content-security-policy"], /require-trusted-types-for 'script'/);
           // No Core runs beside this Gateway.

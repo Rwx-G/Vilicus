@@ -29,6 +29,12 @@ fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Respons
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
     assert_eq!(header(X_CONTENT_TYPE_OPTIONS), "nosniff");
+    assert_eq!(
+        header(CONTENT_SECURITY_POLICY),
+        "default-src 'none'; frame-ancestors 'none'"
+    );
+    let resource_policy = HeaderName::from_static("cross-origin-resource-policy");
+    assert_eq!(header(resource_policy), "same-origin");
     response
 }
 

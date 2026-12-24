@@ -6,8 +6,8 @@ Description=Vilicus AI process %i (not built in this version)
 # back that way once it was stopped. An instance stops and restarts with it.
 Requisite=vilicus-core.service
 # This has systemd make the directory of the instance, before it starts and for as long as it runs.
-Requires=vilicus-peer-directory@%n.service
-After=vilicus-core.service vilicus-peer-directory@%n.service
+Requires=vilicus-peer-directory@%N.service
+After=vilicus-core.service vilicus-peer-directory@%N.service
 # The Core has the units helper start instances by name: systemd must not keep one that failed for each.
 CollectMode=inactive-or-failed
 StartLimitIntervalSec=0

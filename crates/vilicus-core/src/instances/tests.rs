@@ -390,7 +390,7 @@ fn an_instance_that_is_not_served_is_stopped_without_being_asked() {
     host.units.run(unit);
     host.units.run(stranger.unit().as_str());
     // Of the same slice, and no instance.
-    let directory = "vilicus-peer-directory@vilicus-plugin@a.service.service";
+    let directory = "vilicus-peer-directory@vilicus-plugin@a.service";
     host.units.run(directory);
     let deadline = Instant::now() + Duration::from_secs(20);
     while host.runs(&stranger) || host.runs(&restarted) {

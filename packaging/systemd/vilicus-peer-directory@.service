@@ -1,12 +1,17 @@
 # The directory of one instance of an AI process or a plugin, /run/vilicus/peer/<unit>: the Core makes the socket
 # in it, and systemd mounts it into the instance. The instance requires this unit, which so comes before it and
-# goes after it.
+# goes after it, and has its name in its own, less the .service.
 #
 # It is there for the line RuntimeDirectory=, which has systemd itself make the directory, as root, and remove it.
 # The directory above is root's: the Core writes in this one, and can put nothing in its place (R57, D175).
 [Unit]
-Description=Vilicus directory of %i
+Description=Vilicus directory of %i.service
+# What bounds what the Core puts there.
+Requires=run-vilicus-peer.mount
+After=run-vilicus-peer.mount
+# It goes when its instance ends, and with a restart of its instance it is made anew: nothing is left there.
 StopWhenUnneeded=yes
+PartOf=%i.service
 CollectMode=inactive-or-failed
 StartLimitIntervalSec=0
 
@@ -17,12 +22,12 @@ Slice=vilicus-instances.slice
 # No User=: the directory is root's. The group writes in it, and the user of the instance, any other one, does
 # not. Who gets to it is what the directory above says.
 Group=vilicus-core
-RuntimeDirectory=vilicus/peer/%i
+RuntimeDirectory=vilicus/peer/%i.service
 RuntimeDirectoryMode=0775
 ExecStart=/usr/bin/true
 TimeoutStartSec=10
 TemporaryFileSystem=/run:ro
-BindPaths=/run/vilicus/peer/%i
+BindPaths=/run/vilicus/peer/%i.service
 ExecPaths=/usr/bin/true /usr/lib
 # The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
 UMask=0077

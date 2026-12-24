@@ -89,7 +89,7 @@ class FilesTest(unittest.TestCase):
     def test_an_added_line_is_found(self) -> None:
         for name in DECLARED:
             kind = name.rpartition(".")[2].capitalize()
-            section = kind if kind in ("Service", "Socket", "Slice") else "Install"
+            section = kind if kind in ("Service", "Socket", "Slice", "Mount") else "Install"
             for line in ("AmbientCapabilities=CAP_NET_ADMIN", "ExecStartPre=+/bin/true", "IPAddressAllow=localhost", "UnknownKey=1"):
                 with self.subTest(unit=name, line=line):
                     self.change(name, f"[{section}]\n", f"[{section}]\n{line}\n")
@@ -264,6 +264,7 @@ class RulesTest(unittest.TestCase):
             (PLUGIN, "BindPaths", ["/run/vilicus/core/peer/%n:/run/vilicus/peer"]),
             (PLUGIN, "RuntimeDirectory", ["vilicus/peer/%n"]),
             (cu.PEER_DIRECTORY, "RuntimeDirectory", ["vilicus/peer"]),
+            (cu.PEER_DIRECTORY, "BindPaths", ["/run/vilicus/peer"]),
             (cu.PEER_DIRECTORY, "RuntimeDirectoryMode", ["0777"]),
             (cu.PEER_DIRECTORY, "RuntimeDirectoryPreserve", ["yes"]),
             (cu.PEER_DIRECTORY, "User", ["vilicus-core"]),
@@ -394,6 +395,14 @@ class RulesTest(unittest.TestCase):
             (PLUGIN, "Requires", [], "Unit"),
             (PLUGIN, "After", [CORE], "Unit"),
             (cu.PEER_DIRECTORY, "StopWhenUnneeded", [], "Unit"),
+            (cu.PEER_DIRECTORY, "PartOf", [], "Unit"),
+            (cu.PEER_DIRECTORY, "Requires", [], "Unit"),
+            (cu.PEER_DIRECTORY, "After", [], "Unit"),
+            (cu.PEERS_MOUNT, "PartOf", [], "Unit"),
+            (cu.PEERS_MOUNT, "Where", ["/run/vilicus"], "Mount"),
+            (cu.PEERS_MOUNT, "Type", ["ramfs"], "Mount"),
+            (cu.PEERS_MOUNT, "ExecStart", ["/usr/bin/true"], "Service"),
+            (CORE, "After", ["vilicus.target"], "Unit"),
             (PLUGIN, "Wants", [CORE], "Unit"),
             (PLUGIN, "After", ["time-sync.target"], "Unit"),
             (cu.TARGET, "WantedBy", ["graphical.target"], "Install"),
@@ -426,6 +435,18 @@ class RulesTest(unittest.TestCase):
         ):
             with self.subTest(key=key, values=values):
                 self.assertTrue(self.broken(cu.INSTANCES, key, values, "Slice"))
+
+    def test_the_directories_of_the_instances_are_bounded_and_root_s(self) -> None:
+        options = DECLARED[cu.PEERS_MOUNT]["Mount", "Options"][0].split(",")
+        for option in options:
+            with self.subTest(without=option):
+                left = ",".join(other for other in options if other != option)
+                self.assertTrue(self.broken(cu.PEERS_MOUNT, "Options", [left], "Mount"))
+        for option in ("mode=0770", "gid=vilicus-egress", "nr_inodes=0", "nr_inodes=1000000", "size=50%", "exec"):
+            with self.subTest(option=option):
+                key = option.partition("=")[0]
+                others = [other for other in options if other.partition("=")[0] != key]
+                self.assertTrue(self.broken(cu.PEERS_MOUNT, "Options", [",".join([*others, option])], "Mount"))
 
     def test_a_socket_holds_what_its_rules_allow(self) -> None:
         gateway = "vilicus-gateway.socket"
@@ -572,18 +593,29 @@ class SystemdTest(unittest.TestCase):
         return show
 
     def test_what_systemd_loaded_is_compared_line_by_line(self) -> None:
-        for name in (CORE, cu.EGRESS, cu.PROBE, cu.WITNESS, cu.INSTANCES):
+        for name in (CORE, cu.EGRESS, cu.PROBE, cu.WITNESS, cu.INSTANCES, cu.PEERS_MOUNT):
             whole = self.shown(name)
             self.assertEqual(cu.loaded_violations(name, DECLARED[name], whole), [])
             for key in whole:
                 with self.subTest(unit=name, key=key):
                     self.assertTrue(cu.loaded_violations(name, DECLARED[name], {**whole, key: "changed"}))
 
+    def test_the_options_of_a_mount_are_read_as_the_kernel_shows_them(self) -> None:
+        name = cu.PEERS_MOUNT
+        shown = "rw,nosuid,nodev,noexec,relatime,size=1024k,nr_inodes=1024,mode=710,gid=998"
+        with mock.patch.object(cu, "group_id", lambda group: {"vilicus-core": "998"}[group]):
+            whole = {**self.shown(name), "Options": shown}
+            self.assertEqual(cu.loaded_violations(name, DECLARED[name], whole), [])
+            for change in (("size=1024k", "size=2048k"), (",nr_inodes=1024", ""), ("mode=710", "mode=770"), ("gid=998", "gid=0"), (",nodev", "")):
+                with self.subTest(change=change):
+                    changed = {**whole, "Options": shown.replace(*change)}
+                    self.assertTrue(cu.loaded_violations(name, DECLARED[name], changed))
+
     def test_an_instance_is_held_to_the_file_of_its_template(self) -> None:
         for unit, file in {
             CORE: CORE,
             "vilicus-plugin@tasks.service": "vilicus-plugin@.service",
-            "vilicus-peer-directory@vilicus-plugin@tasks.service.service": "vilicus-peer-directory@.service",
+            "vilicus-peer-directory@vilicus-plugin@tasks.service": "vilicus-peer-directory@.service",
         }.items():
             with self.subTest(unit):
                 self.assertEqual(cu.file_of(unit), file)

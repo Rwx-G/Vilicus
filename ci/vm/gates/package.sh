@@ -239,6 +239,7 @@ shows "chrony takes maxslewrate '5000'"
 is "the settings of the operator are kept" "$(sha256sum /etc/vilicus/vilicus.toml)" "$settings"
 is "the Core ended before the audit writer" "$(order)" "vilicus-core vilicus-audit"
 opens "after the upgrade"
+is "the directories of the instances have a mount of their own" "$(findmnt --noheadings --output FSTYPE $peers)" tmpfs
 test "$(main_pid $core)" != "$older" || failed "the older Core still runs"
 unchanged "after the upgrade" "$others" "${written[@]}"
 opens "before an upgrade that fails"
@@ -363,5 +364,9 @@ sudo test ! -e $data/core.db || failed "an instance"
 at_a_terminal "the package makes the instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" \
   -- "$work/apt" --reinstall "$deb"
 opens "the instance the package made"
+
+operator "a removal while it runs" remove vilicus
+is "nothing stays mounted" "$(findmnt --noheadings $peers || true)" ""
+is "nor in the memory of systemd" "$(systemctl list-units --all --no-legend --plain 'run-vilicus*')" ""
 
 is "nothing upgrades the package by itself" "$(grep -rl vilicus /etc/apt /etc/cron* 2>/dev/null | xargs)" ""

@@ -53,7 +53,7 @@ Lines = dict[tuple[str, str], list[str]]
 
 SECTION = re.compile(r"\[([A-Z][A-Za-z]*)\]")
 DIRECTIVE = re.compile(r"([A-Z][A-Za-z]*)=(.*)")
-UNIT_FILE = re.compile(r"vilicus-[a-z-]+@?\.(service|socket)|vilicus-[a-z-]+\.slice|vilicus\.target")
+UNIT_FILE = re.compile(r"vilicus-[a-z-]+@?\.(service|socket)|vilicus-[a-z-]+\.slice|vilicus\.target|run-vilicus-[a-z]+\.mount")
 # Any text: it grants nothing. crates/vilicus/tests/units.rs checks what it says of a role not built.
 FREE_KEYS = {("Unit", "Description")}
 UNIT_KEYS = frozenset({"lines", "profile", "replaces"})
@@ -74,6 +74,7 @@ PROBE = "vilicus-filter-probe.service"
 EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
 PEER_DIRECTORY = "vilicus-peer-directory@.service"
+PEERS_MOUNT = "run-vilicus-peer.mount"
 INSTANCES = "vilicus-instances.slice"
 TARGET = "vilicus.target"
 # What the loaded filter must refuse and allow (AC6).
@@ -212,8 +213,8 @@ ExecPaths=/usr/bin/vilicus /usr/lib
 INSTANCE = """
 [Unit]
 Requisite=vilicus-core.service
-Requires=vilicus-peer-directory@%n.service
-After=vilicus-core.service vilicus-peer-directory@%n.service
+Requires=vilicus-peer-directory@%N.service
+After=vilicus-core.service vilicus-peer-directory@%N.service
 CollectMode=inactive-or-failed
 [Service]
 Type=exec
@@ -273,9 +274,9 @@ WantedBy=multi-user.target
     # the audit writer.
     CORE: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
-Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
+Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount
 Requires=vilicus-filter-probe.service
-After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service vilicus-filter-probe.service time-sync.target
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-filter-probe.service time-sync.target
 [Service]
 Type=notify
 User=vilicus-core
@@ -361,22 +362,40 @@ ExecStart=/usr/bin/vilicus ai %i
 User=vp-%i
 ExecStart=/usr/lib/vilicus/plugins/%i
 """),
+    # What the Core puts in the directories below is systemd's to remove, so it has a bound (D175). Every option is
+    # asked for as it is: a mode, a group or a bound that is another needs a change here.
+    PEERS_MOUNT: ("""
+[Unit]
+DefaultDependencies=no
+Conflicts=umount.target
+Before=umount.target
+After=vilicus.target
+PartOf=vilicus.target
+[Mount]
+What=tmpfs
+Where=/run/vilicus/peer
+Type=tmpfs
+Options=mode=0710,uid=0,gid=vilicus-core,nr_inodes=1024,size=1M,nosuid,nodev,noexec
+""",),
     # The directory above is root's, so the Core puts nothing in the place of this one (R57, D175). No User=:
     # a directory of the Core's user would be one it can replace what is in, and give to others.
     PEER_DIRECTORY: (SERVICE, """
 [Unit]
+Requires=run-vilicus-peer.mount
+After=run-vilicus-peer.mount
 StopWhenUnneeded=yes
+PartOf=%i.service
 CollectMode=inactive-or-failed
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 Slice=vilicus-instances.slice
 Group=vilicus-core
-RuntimeDirectory=vilicus/peer/%i
+RuntimeDirectory=vilicus/peer/%i.service
 RuntimeDirectoryMode=0775
 ExecStart=/usr/bin/true
 TimeoutStartSec=*
-BindPaths=/run/vilicus/peer/%i
+BindPaths=/run/vilicus/peer/%i.service
 ExecPaths=/usr/bin/true /usr/lib
 """),
     INSTANCES: ("""
@@ -627,7 +646,7 @@ def check_security(directory: Path, names: list[str], run: Callable = run) -> li
 
 SECONDS = {"us": 1e-6, "ms": 1e-3, "s": 1, "min": 60, "h": 3600}
 # systemd adds dependencies of its own to these.
-GROWING = frozenset({"After", "Before", "Requires", "Wants"})
+GROWING = frozenset({"After", "Before", "Conflicts", "Requires", "Wants"})
 # Sets, which systemd prints in an order of its own.
 UNORDERED = frozenset({"IPAddressDeny", "RestrictAddressFamilies"})
 
@@ -651,6 +670,34 @@ def seconds(text: str) -> float:
     return sum(float(number) * SECONDS[unit] for number, unit in re.findall(r"([0-9.]+)(us|ms|s|min|h)\b", text))
 
 
+def mount_options(text: str) -> frozenset[str]:
+    """The options of a mount as the kernel names them, which systemd shows once it is there: a size in KiB, a mode
+    without its first zero, a group by its number, and no user where it is root."""
+    options = set()
+    for option in text.split(","):
+        key, _, value = option.partition("=")
+        if key == "size" and (found := re.fullmatch(r"([0-9]+)M", value)):
+            value = f"{int(found.group(1)) * 1024}k"
+        elif key == "mode":
+            value = value.lstrip("0")
+        elif key == "gid" and not value.isdigit():
+            value = group_id(value)
+        elif option == "uid=0":
+            continue
+        options.add(f"{key}={value}" if value else key)
+    return frozenset(options)
+
+
+def group_id(name: str) -> str:
+    """The number of the group on this host, or the name where it has none."""
+    try:
+        import grp
+
+        return str(grp.getgrnam(name).gr_gid)
+    except (ImportError, KeyError):
+        return name
+
+
 # What systemd adds to DeviceAllow= for ProtectClock=.
 CLOCK_DEVICE = "char-rtc r"
 
@@ -672,6 +719,8 @@ def shown(key: str, values: list[str]) -> tuple[str, object]:
             return key, " ".join(f"{path}:rbind" if ":" in path else f"{path}:{path.removeprefix('-')}:rbind" for path in value.split())
         case "DeviceAllow":
             return key, set(values)
+        case "Options":
+            return key, mount_options(value)
         case "ListenStream":
             return "Listen", f"{value} (Stream)"
         case "ExecStart" | "ExecStopPost":
@@ -685,6 +734,8 @@ def loaded(key: str, text: str) -> object:
         return seconds(text)
     if key == "DeviceAllow":
         return set(text.splitlines()) - {CLOCK_DEVICE}
+    if key == "Options":
+        return mount_options(text)
     if key in ("ExecStartEx", "ExecStopPostEx"):
         found = re.fullmatch(r"\{ path=(\S+) ; argv\[\]=(.*?) ; flags=(.*?) ; start_time=.*\}", text)
         return (found.group(2), found.group(3)) if found and found.group(2).split()[0] == found.group(1) else text
@@ -704,12 +755,13 @@ def loaded_violations(unit: str, declared: Lines, show: dict[str, str], ignored:
             violations.extend(f"units: {unit}: the loaded filter allows {call}" for call in sorted(REFUSED_CALLS & calls))
             violations.extend(f"units: {unit}: the loaded filter refuses {call}" for call in sorted(ALLOWED_CALLS - calls))
             continue
-        name, expected = shown(key, [value.replace("%n", unit).replace("%i", instance) for value in values])
+        name, expected = shown(key, [value.replace("%n", unit).replace("%N", unit.rpartition(".")[0]).replace("%i", instance) for value in values])
         if name not in show:
             violations.append(f"units: {unit}: systemd shows no {name}")
             continue
         actual = loaded(name, show[name])
-        same = expected <= actual if key in GROWING else expected == actual
+        # The kernel shows options of its own beside those of the mount, rw and relatime first.
+        same = expected <= actual if key in GROWING or key == "Options" else expected == actual
         if not same:
             violations.append(f"units: {unit}: {name} is loaded as {show[name]!r}, declared as {key}={' '.join(values)}")
     if show.get("LoadState") != "loaded" or show.get("NeedDaemonReload") != "no":

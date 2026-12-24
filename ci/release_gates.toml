@@ -234,8 +234,8 @@ command = 'bash ../files/ci/gates/socket_peers.sh'
 # Story 10.1, AC1 to AC6 and AC8.
 [gate.testbed-instances]
 target = "testbed"
-checks = "the Core has systemd start and stop a plugin and an AI process, greets the one and gives the other its tools over MCP, refuses MCP from anybody else and whoever breaks the protocol, and has the refusal of another unit in the audit log; no link of the Core's user has a directory of the host mounted in an instance; one slice bounds them all"
-timeout = 300
+checks = "the Core has systemd start and stop a plugin and an AI process, greets the one and gives the other its tools over MCP, refuses MCP from anybody else and whoever breaks the protocol, and has the refusal of another unit in the audit log; no link of the Core's user has a directory of the host mounted in an instance; one slice bounds them all, and one mount what the Core puts in their directories; nothing is left there over a restart, and what the Core did not start is stopped"
+timeout = 600
 command = 'bash ../files/ci/gates/instances.sh'
 
 # Stories 5.3 and 5.4 (AC3 and AC10), D166.

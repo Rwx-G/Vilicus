@@ -9,7 +9,10 @@
 #   log has it;
 # - AC6: the Core's user, which may put a link to /run or / in the place of nothing systemd mounts; the
 #   arrangement before D175, set up beside it, gives an instance what the link leads to;
-# - AC8: one slice bounds the tasks and the memory of all instances.
+# - AC8: one slice bounds the tasks and the memory of all instances, and one mount what the Core puts in their
+#   directories, which systemd removes itself;
+# - nothing is left in a directory over a restart of its instance or of the Core, and an instance that the Core which
+#   runs did not start is stopped.
 . "$(dirname "$0")/common.sh"
 . "$here/instance.sh"
 
@@ -99,6 +102,38 @@ wait_for "the audit log has the refusals" recorded
 sleep 1
 is "it has one for each socket" "$(entries)" $((before + 2))
 
+# --- Over a restart: a directory is new, and what this Core did not start is stopped
+times() { journal_of $core | grep -cE -- "$1" || true; }
+twice() { test "$(times "^vilicus core: $1: started\$")" = 2; }
+# The Core looks every half a minute.
+within_a_minute() {
+  local what=$1
+  shift
+  for _ in $(seq 120); do "$@" && { echo "ok: $what"; return 0; }; sleep 0.5; done
+  failed "$what"
+}
+ended() { test "$(systemctl is-active "$1")" = inactive; }
+leaves() { of_core touch "$peers/$1/left" || failed "the Core's user writes nothing for $1"; }
+stranger=vilicus-plugin@stranger.service
+override $stranger ExecStart= "ExecStart=/usr/bin/sleep 600"
+sudo systemctl start $stranger
+leaves $stranger
+sudo systemctl restart $stranger
+is "a restarted instance finds nothing" "$(sudo ls -A $peers/$stranger)" ""
+within_a_minute "the Core stops an instance it did not start" ended $stranger
+said $core "^vilicus core: $stranger: runs, and this Core does not serve it\$" || failed "it does not say so"
+is "and no other" "$(systemctl is-active $plugin $ai | xargs)" "active active"
+sudo systemctl start $stranger
+for unit in $plugin $ai $stranger; do leaves "$unit"; done
+sudo systemctl kill --signal=KILL $core
+for unit in $plugin $ai; do
+  within_a_minute "the next Core started $unit" twice "$unit"
+  is "with nothing of the last one" "$(sudo ls -A "$peers/$unit")" core.sock
+done
+within_a_minute "it stops the one nobody asked it for" ended $stranger
+is "and no other" "$(systemctl is-active $plugin $ai | xargs)" "active active"
+sudo rm -rf "${overrides:?}/$stranger.d"
+
 # --- AC1: stopped by the Core
 sudo touch $gate/stop
 wait_for "the Core stopped the plugin" said $core "^vilicus core: $plugin: stopped\$"
@@ -154,6 +189,42 @@ for target in /run /; do
 done
 sudo systemctl stop $shows
 sudo rm -rf "${overrides:?}/$shows.d"
+sudo systemctl daemon-reload
+
+# --- AC8: systemd removes a directory itself, whatever the Core's user put there. Without a bound 60000 levels took
+# 200 MB of its memory, which it kept, and as many descriptors.
+nest='import os, sys
+at = os.open(sys.argv[1], os.O_RDONLY)
+made = 0
+try:
+    while made < 5000:
+        os.mkdir("d", dir_fd=at)
+        above, at = at, os.open("d", os.O_RDONLY, dir_fd=at)
+        os.close(above)
+        made += 1
+except OSError as error:
+    print(error.strerror, end=" ")
+print("under 1024" if made < 1024 else made)'
+memory_of_systemd() { sed -n 's/^VmHWM:[^0-9]*\([0-9]*\) kB/\1/p' /proc/1/status; }
+deep=vilicus-plugin@deep.service
+override $deep ExecStart= "ExecStart=/usr/bin/sleep 600"
+sudo systemctl start $deep
+is "the mount" "$(findmnt --noheadings --output FSTYPE $peers)" tmpfs
+unit_holds $peers_mount
+before=$(memory_of_systemd)
+is "how deep the Core's user gets" "$(of_core python3 -c "$nest" $peers/$deep)" "No space left on device under 1024"
+sudo systemctl stop $deep
+wait_for "the directory is gone" gone "$peers/$deep"
+grown=$(($(memory_of_systemd) - before))
+test $grown -lt 8192 || failed "systemd took $grown kB"
+echo "ok: systemd took $grown kB to remove it"
+of_core mkdir $run/deep
+is "control: where nothing bounds it" "$(of_core python3 -c "$nest" $run/deep)" 5000
+sudo rm -rf $run/deep
+sudo systemctl start $deep
+is "the next one has room again" "$(systemctl is-active $deep) $(sudo ls -A $peers/$deep)" "active "
+sudo systemctl stop $deep
+sudo rm -rf "${overrides:?}/$deep.d"
 sudo systemctl daemon-reload
 
 # --- AC8: the kernel holds the declared bounds, and they are of all instances together

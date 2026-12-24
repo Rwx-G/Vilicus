@@ -72,13 +72,14 @@ fn the_directories_the_key_and_the_socket_are_where_the_core_looks() {
     assert_eq!(value(HELPER, "SocketUser"), value(UNIT, "User"));
 }
 
-/// Root makes the directory of the peers, and systemd the one of each, in which the group of the Core writes.
+/// The directory of the peers is root's, mounted or not, and systemd makes the one of each, in which the group of the
+/// Core writes.
 #[test]
 fn the_directories_of_the_peers_are_where_the_core_looks() {
     const MADE_BY: &str = "vilicus-peer-directory@.service";
     let group = value(UNIT, "Group");
     let made = format!("/run/{}", value(MADE_BY, "RuntimeDirectory"));
-    assert_eq!(made, format!("{PEERS_DIRECTORY}/%i"));
+    assert_eq!(made, format!("{PEERS_DIRECTORY}/%i.service"));
     assert_eq!(value(MADE_BY, "Group"), group);
     let above = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -93,6 +94,10 @@ fn the_directories_of_the_peers_are_where_the_core_looks() {
     let root = ["d", "/run/vilicus", "0755", "root", "root", "-"];
     let peers = ["d", PEERS_DIRECTORY, "0710", "root", &group, "-"];
     assert_eq!(above, [root, peers]);
+    let mount = "run-vilicus-peer.mount";
+    assert_eq!(value(mount, "Where"), PEERS_DIRECTORY);
+    let options = value(mount, "Options");
+    assert!(options.starts_with(&format!("mode=0710,uid=0,gid={group},")));
     for template in ["vilicus-ai@.service", "vilicus-plugin@.service"] {
         let mounted = format!("{PEERS_DIRECTORY}/%n:{PEERS_DIRECTORY}");
         assert_eq!(value(template, "BindPaths"), mounted, "{template}");

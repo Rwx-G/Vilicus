@@ -187,8 +187,8 @@ keeps that order too. `systemctl stop` with several names makes a job of each. A
 is told to stop while the Core has its connection takes nobody new, and serves the Core until it leaves, for 40 seconds
 at most: `systemctl stop vilicus-audit` alone can take as long.
 
-The target holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the sockets
-of the units helper. The AI processes and the plugins are not in it: the Core has them started, and they stop with
+The target holds the Core, the Gateway and its socket, the audit writer, the egress proxy, the sockets
+of the units helper and the mount for the directories of the instances. The AI processes and the plugins are not in it: the Core has them started, and they stop with
 the Core. `vilicus-clock-wait.service` runs once for each boot and has nothing to stop. A member that fails, or is
 restarted by name, leaves the others running: the audit writer can restart without locking every member.
 
@@ -205,13 +205,18 @@ shows `activating (auto-restart)`, not `failed`.
 
 ## AI processes and plugins
 
-The Core has systemd start each as an instance, `vilicus-ai@<role>-<member>-<provider>` or `vilicus-plugin@<name>`; the
-member is eight characters of its identifier. An instance has 64 MiB and 16 tasks, and all of them together what
+The Core has systemd start each as an instance: `vilicus-ai@<role>-<member>-<provider>`, where the member is eight
+characters of its identifier, `vilicus-ai@researcher-<task>`, or `vilicus-plugin@<name>`. An instance has 64 MiB and 16 tasks, and all of them together what
 `vilicus-instances.slice` gives: `systemctl status vilicus-instances.slice` shows them. When the slice is full, one
 more does not start, or the kernel ends one that wants more memory.
 
-`vilicus-peer-directory@<unit>` makes the directory where an instance finds the Core's socket, before the instance, and
-removes it afterwards. It runs nothing: do not start it by hand.
+`vilicus-peer-directory@<name>` makes the directory where an instance finds the Core's socket, before the instance, and
+removes it afterwards; a restart of the instance makes it anew. It runs nothing: do not start it by hand. All these
+directories are on `/run/vilicus/peer`, a small file system in memory that `run-vilicus-peer.mount` mounts before the
+Core starts. A Core that runs does not see a new one: after a stop of that unit by name, restart `vilicus.target`.
+
+Start and stop no instance by hand. A restart of the Core restarts the instances with it, and the Core stops, within half
+a minute, each one that it did not start itself, one that you restarted included.
 
 A plugin is an executable that root installs as `/usr/lib/vilicus/plugins/<name>`. What an instance must keep secret comes
 from the Core, over that socket: no file and no credential of systemd holds it.

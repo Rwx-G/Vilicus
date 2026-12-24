@@ -12,9 +12,10 @@ opt=/usr/lib/vilicus-gate
 overrides=/run/systemd/system
 core=vilicus-core.service
 run=/run/vilicus/core
-# Where systemd makes the directory of each instance, by a unit the instance requires.
+# Where systemd makes the directory of each instance, by a unit the instance requires, on a mount of its own.
 peers=/run/vilicus/peer
-directory_unit() { echo "vilicus-peer-directory@$1.service"; }
+peers_mount=run-vilicus-peer.mount
+directory_unit() { echo "vilicus-peer-directory@$1"; }
 
 failed() {
   echo "FAILED: $1"
@@ -51,7 +52,7 @@ unit_holds() {
 }
 
 reset_units() {
-  sudo systemctl stop vilicus.target 'vilicus-*' 2>/dev/null || true
+  sudo systemctl stop vilicus.target 'vilicus-*' $peers_mount 2>/dev/null || true
   sudo systemctl reset-failed 'vilicus-*' 2>/dev/null || true
   local file
   for file in "$overrides"/vilicus-*; do sudo rm -rf "$file"; done

@@ -9,8 +9,8 @@
 //! The directories of the peers are elsewhere, [`PEERS_DIRECTORY`], since systemd mounts each into its unit: a
 //! Core that could put a link in the place of one would choose what root mounts there (R57). That directory is
 //! root's, and nobody but root and the group of the Core gets through it. systemd makes one directory in it for
-//! an instance, before the instance starts, and removes it afterwards. The Core makes files there, and cannot
-//! replace the directory. It makes `core.sock` under another name first, as in `new/`: a move from one of its
+//! an instance, before the instance starts, and removes it afterwards. The Core makes files there, no more than the
+//! file system they are on holds, and cannot replace the directory. It makes `core.sock` under another name first, as in `new/`: a move from one of its
 //! mounts to the other is none the kernel does. The socket is open to every user, since a peer runs under
 //! another one: what keeps the others out is the directory of root.
 //!
@@ -39,7 +39,7 @@ use crate::log;
 /// The Core's runtime directory, `RuntimeDirectory=vilicus/core` of its unit (Story 5.4).
 pub const RUNTIME_DIRECTORY: &str = "/run/vilicus/core";
 
-/// The directory of the peers' directories, which `packaging/tmpfiles.d/vilicus.conf` has systemd make.
+/// The directory of the peers' directories, which `packaging/systemd/run-vilicus-peer.mount` has systemd mount.
 pub const PEERS_DIRECTORY: &str = "/run/vilicus/peer";
 
 /// The administration socket, in the runtime directory.

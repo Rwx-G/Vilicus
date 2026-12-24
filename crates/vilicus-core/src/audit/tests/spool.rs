@@ -450,12 +450,13 @@ fn a_long_replay_holds_nobody_up() {
     }
 }
 
-/// A client that asks again as soon as it is answered leaves no moment at which nothing is asked. The writer is
-/// found all the same once it is back, what waited goes first and in order, and the client is answered
-/// throughout, with room in the spool and with none.
+/// Clients that ask again as soon as they are answered leave no moment at which nothing is asked: with several,
+/// the request of one waits while another is answered. The writer is found all the same once it is back, what
+/// waited goes first and in order, and they are answered throughout, with room in the spool and with none.
 #[test]
 fn a_client_that_never_pauses_does_not_keep_the_replay_from_going_on() {
     const WAITING: u8 = 40;
+    const CLIENTS: usize = 8;
     for is_full in [false, true] {
         let paths = new_paths(&format!("trail-no-pause-{is_full}"));
         let clocks = SetClocks::at(noon());
@@ -469,27 +470,37 @@ fn a_client_that_never_pauses_does_not_keep_the_replay_from_going_on() {
         for number in 1..WAITING {
             core.append(number).expect("room");
         }
-        let (trail, tier) = (core.trail.clone(), Tier::ReversibleWrite);
         let (tell, told) = channel();
-        let client = core.runtime.spawn(async move {
-            loop {
-                // As a client that retries at once, whose refusals have their entries too.
-                let _ = trail.ready(tier, ORDINARY).await;
-                let kept = trail.append(&owed(200), ORDINARY).await;
-                if tell.send(kept).is_err() || kept == Ok(Kept::InLog) {
-                    return;
+        let ask = |client: usize| {
+            let (trail, tell) = (core.trail.clone(), tell.clone());
+            async move {
+                loop {
+                    // Half of them as a client that retries at once, whose refusals have their entries too.
+                    // The answers of these need nothing of the disk, and can all come at one moment.
+                    if client.is_multiple_of(2) {
+                        let _ = trail.ready(Tier::ReversibleWrite, ORDINARY).await;
+                    }
+                    let kept = trail.append(&owed(200), ORDINARY).await;
+                    if tell.send(kept).is_err() || kept == Ok(Kept::InLog) {
+                        return;
+                    }
                 }
             }
-        });
-        // It has asked several times, and goes on.
-        for _ in 0..5 {
+        };
+        let clients: Vec<_> = (0..CLIENTS)
+            .map(|client| core.runtime.spawn(ask(client)))
+            .collect();
+        // They have asked several times, and go on.
+        for _ in 0..5 * CLIENTS {
             let kept = told.recv_timeout(LONG).expect("answered");
             assert_eq!(kept.is_ok(), !is_full, "{kept:?}");
         }
         core.writer.set(Mode::Records);
-        // That the client has an entry in the log itself says that nothing waits any more.
-        let ran = async { tokio::time::timeout(LONG, client).await };
-        core.runtime.block_on(ran).expect("in time").expect("ran");
+        // That a client has an entry in the log itself says that nothing waits any more.
+        for client in clients {
+            let ran = async { tokio::time::timeout(LONG, client).await };
+            core.runtime.block_on(ran).expect("in time").expect("ran");
+        }
         for kept in told.try_iter() {
             let is_refused = is_full && kept == Err(Unrecorded::SpoolFull);
             assert!(kept.is_ok() || is_refused, "{kept:?}");

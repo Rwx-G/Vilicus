@@ -184,6 +184,7 @@ impl Link {
             // Those who ask while these are answered come after the next entries of the spool, which would
             // never go otherwise.
             let others = asked.len();
+            let begun = Instant::now();
             let mut answered = 0;
             for asked in next
                 .into_iter()
@@ -192,8 +193,9 @@ impl Link {
                 self.answer(asked).await;
                 answered += 1;
             }
-            // More than came, so that the spool empties while entries keep coming.
-            self.send_waiting(answered + 1).await;
+            // More than came, and in no less time, so that the spool empties while entries keep coming.
+            let time = begun.elapsed().max(self.bounds.again);
+            self.send_waiting(answered + 1, time).await;
         }
     }
 
@@ -485,9 +487,9 @@ impl Link {
         }
     }
 
-    /// Sends the first entries that wait, `most` at most, when it is time. A slow writer gets one: each of them
-    /// holds up whoever asks meanwhile.
-    async fn send_waiting(&mut self, most: usize) {
+    /// Sends the first entries that wait, `most` at most and for `time`, when they are due. A slow writer gets
+    /// one: each of them holds up whoever asks meanwhile.
+    async fn send_waiting(&mut self, most: usize, time: Duration) {
         if self.waiting() > 0 && self.connection.is_none() {
             self.advance_connection().await;
             if self.connection.is_none() {
@@ -503,10 +505,7 @@ impl Link {
         }
         let begun = Instant::now();
         for _ in 0..most {
-            if self.waiting() == 0
-                || !self.send_first().await
-                || begun.elapsed() >= self.bounds.again
-            {
+            if self.waiting() == 0 || !self.send_first().await || begun.elapsed() >= time {
                 return;
             }
         }
@@ -603,14 +602,8 @@ impl Link {
     }
 
     async fn connected(&mut self) -> io::Result<&mut Outgoing> {
-        if self
-            .connecting
-            .as_ref()
-            .is_some_and(JoinHandle::is_finished)
-        {
-            // One that failed says how the writer was then.
-            let _ = self.made_connection().await;
-        }
+        // One that was begun before and fails says how the writer was then.
+        let _ = self.made_connection().await;
         self.begin_connection();
         self.made_connection().await?;
         let none = || io::Error::other("there is no connection");

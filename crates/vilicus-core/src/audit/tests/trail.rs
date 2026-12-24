@@ -262,6 +262,25 @@ fn a_writer_that_was_away_is_well_as_soon_as_its_log_answers() {
         .expect("well");
 }
 
+/// A connection that was begun while the writer was away, and fails, says nothing of a writer that is back.
+#[test]
+fn a_connection_begun_before_the_writer_was_back_refuses_nothing() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+    writer.set(Mode::Refuses(AuditError::NotRecorded));
+    append(&runtime, &trail, 1).expect_err("refused");
+    writer.set(Mode::LeavesAtEntries);
+    assert_eq!(append(&runtime, &trail, 2), Err(Unrecorded::Away));
+    let (_, taken) = writer.connections();
+    writer.set(Mode::NeverGreets);
+    until(|| writer.connections().1 > taken);
+    let asked = runtime.spawn(async move { trail.append(&owed(3), Standing::Ordinary).await });
+    std::thread::sleep(Duration::from_millis(50));
+    writer.set(Mode::Records);
+    writer.hang_up();
+    assert_eq!(runtime.block_on(asked).expect("ran"), Ok(Kept::InLog));
+}
+
 /// A writer that ends at each entry, and answers each check, takes none: only one it takes says that it is well.
 #[test]
 fn a_writer_that_ends_at_an_entry_is_well_once_it_took_one() {

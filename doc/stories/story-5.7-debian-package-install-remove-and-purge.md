@@ -2,7 +2,7 @@
 title: 'Debian package install, remove and purge'
 epic: 5
 story: 7
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-1, FR-54, AD-22, AD-25, D96, D131]
@@ -125,7 +125,7 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 - *Not on `/dev/tty`.* apt gives its maintainer scripts a terminal of its own even when it has none itself, and a question there would wait for ever. The input stays the one apt has.
 - *An interrupt* is no signal while the script asks, but the end of a line that is no answer. As a signal it would also end the program a host gives dpkg to report to, as needrestart does on Debian's cloud image, and dpkg would then abort. apt keeps an interrupt for itself until dpkg ends: there, Enter is what declines.
 - *What was typed before* a question is thrown away: under `dpkg --purge` the terminal would otherwise hand it over.
-- *Before it asks, and again after the last answer*, it looks for what could make it erase something else or not all: a link in place of the data directory, a mount inside a directory, the lock the Core and `vilicus instance create` take, a process of one of the four users. It then fails, so that dpkg keeps the package as "to purge", and the purge can be run again. Another process that has a file of the data open is not looked for.
+- *Before it asks, and again after the last answer*, it looks for what could make it erase something else or not all: a link in place of the data directory, a mount inside a directory or on a key, the lock the Core and `vilicus instance create` take, a process of one of the four users. It then fails, so that dpkg keeps the package as "to purge", and the purge can be run again. Another process that has a file of the data open is not looked for.
 - *Mounts.* `rm --one-file-system` goes through a bind mount of the same file system. The script compares real paths, refuses when it cannot read what is mounted, and gives itself a view of the mounts of its own before it looks (`unshare`, of the essential package util-linux). What the host mounts after that is not in this view, so `rm` cannot reach it: at worst it is unmounted when its directory goes. What is left is root itself entering that view, or moving files into the directories meanwhile.
 - *Then* the keys go, the directories, what systemd still shows of units whose files are gone, and, if no file is left, the users with their groups. A file that cannot be removed makes the purge fail in the same way, and keeps the users, whose numbers the host could otherwise give to others.
 - *The settings.* `postrm remove`, which dpkg runs before it deletes them, copies them to `vilicus.toml.kept` when their digest is not the one dpkg has of the shipped file.
@@ -161,14 +161,16 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 
 ## Choices made without the owner
 
+The owner approved D170 with this purge on 2026-12-24, and two of these by name: nothing is erased without a terminal, and changed settings stay as a copy.
+
 - **Without a terminal nothing is erased.** This is our reading of the double confirmation: `DEBIAN_FRONTEND=noninteractive`, a tool that runs unattended or a `dpkg --purge` in a pipe cannot confirm anything. The purge ends well, and says what it kept.
 - **No answer can be given beforehand**, by debconf or in any other way, not even on purpose. Neither the documentation nor the refusal gives a command that erases: one line of `rm` cannot look for mounts.
 - **The two answers** are `yes`, then `erase everything`. `apt purge -y` still asks.
 - **The users are erased too**, though Debian packages often keep theirs: nothing of theirs is left on the host. One whose home or shell the operator changed stays, and is named.
 - **What stays:** chrony, the journal, the operator's own drop-ins and the key of the host of `systemd-creds`. The purge names what else stays: copies of a key, the credentials `vilicus-ai.*` and `vilicus-plugin.*`, which the operator made, what a link in place of a key leads to, what lies under a mount on the data directory, and a group another user has as its primary one.
-- **The copy of the settings**, `vilicus.toml.kept`: made at each removal of a changed file, not only at a purge, which the package cannot tell apart by then; never put back by itself, since a setting could be what the operator wanted to be rid of; erased by a confirmed purge.
+- **The copy of the settings**, `vilicus.toml.kept`: made at each removal of a changed file, not only at a purge, which the package cannot tell apart by then; never put back by itself, since a setting could be what the operator wanted to be rid of; erased by a confirmed purge. A later change that is removed in turn takes the place of the older copy; the README says so.
 - **A file system mounted on the data directory** is emptied only when `vilicus-core` owns its root, as after an installation on it. Any other one makes the purge refuse.
-- **No purge in a plain chroot**, where the script gets no view of the mounts of its own: it refuses and says to purge on the host.
+- **No purge in a plain chroot**, where the script gets no view of the mounts of its own: it refuses, and says to purge on the host or to end the purge, the household kept, with `DEBIAN_FRONTEND=noninteractive`.
 - **"Losing the key makes the rest unreadable" is true of `core.db` and the audit log only.** The files of a member open with that member's own secrets, with or without the instance key (`doc/key-management.md`, section 11). The documentation says it so.
 
 ## Open points
@@ -189,7 +191,7 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 
 ## Decision
 
-**D170** is recorded in `doc/decisions.md` as Proposed, with its risks, its threats and the edits it asks of the other documents. The story stays in `review` until the owner has read it.
+**D170** is Accepted: the owner approved it with the purge on 2026-12-24, and the story is done. What it found and does not build went to other stories, as recorded under Open points: AC8 of Story 12.4, AC5 of Story 13.4 and AC6 of Story 13.6.
 
 ## Review
 

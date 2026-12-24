@@ -3,9 +3,9 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
 
 use tokio::runtime::Runtime;
+use tokio::time::Instant;
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome};
 use vilicus_storage::{AUDIT_SPOOL_ENTRY_MAX_LEN, AUDIT_SPOOL_FILE_NAME, CORE_FILE_NAME};
 use vilicus_types::{ActionName, ErrorCode, Id, Tier};
@@ -17,6 +17,7 @@ use crate::audit::tests::{LONG, owed};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, create};
+use crate::execution::Threads;
 use crate::record::tests::noon;
 
 /// The size of the spool of a test.
@@ -67,7 +68,7 @@ struct Files {
 struct Opened<'a> {
     files: &'a Files,
     db: CoreDb,
-    closed: Receiver<()>,
+    threads: Threads,
 }
 
 impl Files {
@@ -87,21 +88,21 @@ impl Files {
     }
 
     fn open(&self, size: SpoolSize) -> Opened<'_> {
-        let (running, closed) = channel::<()>();
+        let threads = Threads::new();
         let clocks = Arc::<SetClocks>::clone(&self.clocks);
         let db = CoreDb::open(
             &self.paths,
             clocks,
             Arc::default(),
             size,
-            running,
+            &threads,
             &ParameterHashes::unkeyed(),
         )
         .expect("opened");
         Opened {
             files: self,
             db,
-            closed,
+            threads,
         }
     }
 
@@ -187,8 +188,9 @@ impl Opened<'_> {
 
     fn close(self) {
         self.db.stop();
-        let ended = self.closed.recv_timeout(LONG);
-        assert!(ended.is_err(), "it only ends");
+        let ended = async { self.threads.ended(Instant::now() + LONG).await };
+        self.files.runtime.block_on(ended);
+        assert_eq!(self.threads.left(), 0, "it is closed");
     }
 }
 

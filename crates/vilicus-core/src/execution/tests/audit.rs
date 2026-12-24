@@ -96,7 +96,9 @@ impl Core {
         let core_db = instance.execution.core_db_opening();
         let on = Arc::<SetClocks>::clone(&clocks);
         let alerts = Arc::new(Alerts::default());
-        core_db.open(&paths, on, &alerts, ()).expect("opened");
+        core_db
+            .open(&paths, on, &alerts, &Threads::new())
+            .expect("opened");
         let admin = AdminService::new(core_db, instance.execution.trail().clone());
         Self {
             instance,

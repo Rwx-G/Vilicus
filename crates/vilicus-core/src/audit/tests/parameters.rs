@@ -6,6 +6,7 @@ use super::*;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CoreDbUnavailable, create};
+use crate::execution::Threads;
 use crate::record::RecordError;
 use crate::record::tests::{content, noon, open_new};
 use crate::record::tests_call::{
@@ -72,7 +73,7 @@ fn the_key_does_not_wait_for_core_db() {
     let clocks = Arc::new(SetClocks::at(noon()));
     let open = |opening: &Opening| {
         let clocks = Arc::<SetClocks>::clone(&clocks);
-        opening.open(&paths, clocks, &Arc::new(Alerts::default()), ())
+        opening.open(&paths, clocks, &Arc::default(), &Threads::new())
     };
     let has_key = |opening: &Opening| {
         let entry = entry_of(&true, 1, opening.parameter_hashes());

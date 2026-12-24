@@ -28,7 +28,6 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time::Instant;
@@ -48,6 +47,7 @@ mod pool;
 mod progress;
 #[cfg(test)]
 mod tests;
+pub(crate) mod threads;
 mod writer;
 
 pub use action::{ActionError, Refusal};
@@ -59,6 +59,7 @@ pub use partition::{
 };
 pub use pool::{BlockingPool, DeriveError, PoolError};
 pub(crate) use progress::{InProgress, Progress};
+pub(crate) use threads::Threads;
 pub use writer::{Commits, FileWriter, OpenFile, ScopeFile, TimedWrite, WriteTiming, WriterError};
 
 /// Bytes of stack of every thread that may run a key operation or module code: the threads of the
@@ -106,8 +107,7 @@ pub struct Execution {
     alerts: Arc<Alerts>,
     core_db: Arc<Opening>,
     trail: Trail,
-    /// The threads that may hold a file or run a job: the pool's jobs, the writers, the deliveries.
-    threads: Progress,
+    threads: Threads,
 }
 
 impl fmt::Debug for Execution {
@@ -140,7 +140,7 @@ impl Execution {
             .enable_io()
             .enable_time()
             .build()?;
-        let threads = Progress::new();
+        let threads = Threads::new();
         let alerts = Arc::new(Alerts::default());
         let core_db = Arc::new(Opening::new(spool));
         let trail = Trail::start(
@@ -248,30 +248,36 @@ impl Execution {
         clocks: Arc<dyn Clocks>,
     ) -> Result<(), CoreDbUnavailable> {
         self.core_db
-            .open(paths, clocks, &self.alerts, self.threads.begin())
+            .open(paths, clocks, &self.alerts, &self.threads)
     }
 
     /// Has the deadlines looked at and the waiting alerts stored, or `core.db` opened when an attempt is
-    /// due, on the thread this returns. It waits for neither.
-    pub(crate) fn turn_core_db(&self) -> Option<JoinHandle<()>> {
+    /// due, on a thread of its own; true when such an attempt began. It waits for neither.
+    pub(crate) fn turn_core_db(&self) -> bool {
         match self.core_db() {
             Some(core_db) => {
                 core_db.tick();
-                None
+                false
             }
             None => self
                 .core_db
-                .retry(&self.alerts, || self.threads.begin(), &self.runtime),
+                .retry(&self.alerts, &self.threads, &self.runtime),
         }
     }
 
-    /// Waits until no thread holds a file or runs a job, at most until `deadline`.
+    /// Waits until no thread is left that may use a database and no job runs, at most until `deadline`.
     pub(crate) async fn threads_ended(&self, deadline: Instant) {
-        self.threads.none(deadline).await;
+        self.threads.ended(deadline).await;
     }
 
-    /// How many threads still hold a file or run a job.
-    pub(crate) fn threads_running(&self) -> usize {
-        self.threads.count()
+    /// How many threads that may use a database are left, and how many jobs.
+    pub(crate) fn threads_left(&self) -> usize {
+        self.threads.left()
+    }
+
+    /// How many threads and jobs are at work.
+    #[cfg(test)]
+    pub(crate) fn threads_at_work(&self) -> usize {
+        self.threads.at_work()
     }
 }

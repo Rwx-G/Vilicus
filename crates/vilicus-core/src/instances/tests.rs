@@ -360,6 +360,24 @@ fn an_instance_whose_socket_cannot_be_made_is_stopped() {
     assert!(!host.runs(&plugin));
 }
 
+/// The file system of the directories was unmounted and mounted again: this Core has the old one before it, and
+/// only a new Core sees the new one.
+#[test]
+fn an_instance_whose_directory_is_not_seen_says_how_to_go_on() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    let unit = plugin.unit().as_str();
+    // It runs, and has no directory here.
+    host.units.said().insert(unit.to_owned(), "active");
+    let listened = host.instances.changes.listen(&plugin);
+    let refused = NotStarted::Socket(listened.expect_err("no directory")).to_string();
+    let directory = host.core.peers.join(unit).display().to_string();
+    assert!(refused.contains(&directory), "{refused}");
+    assert!(
+        refused.contains("systemctl restart vilicus.target"),
+        "{refused}"
+    );
+}
+
 /// It crashed, and its directory went with it: the next start makes a socket where it then looks.
 #[test]
 fn an_instance_that_ended_by_itself_is_started_with_a_new_socket() {

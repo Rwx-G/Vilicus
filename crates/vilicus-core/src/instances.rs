@@ -234,6 +234,13 @@ impl fmt::Display for NotStarted {
             Self::Unknown => formatter.write_str("nobody says whether its name is free"),
             Self::MayRun => formatter.write_str("what had its name is not known to have ended"),
             Self::DoesNotRun => formatter.write_str("it did not run in time"),
+            // systemd makes the directory before the instance.
+            Self::Socket(SocketError::NoDirectory(path)) => write!(
+                formatter,
+                "its socket: the Core does not see {}. Unless the instance ended at once, the file system of \
+                 these directories was mounted after the Core started: systemctl restart vilicus.target",
+                path.display()
+            ),
             Self::Socket(error) => write!(formatter, "its socket: {error}"),
         }
     }

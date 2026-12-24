@@ -11,7 +11,7 @@ use super::*;
 use crate::alert::{Alert, InstanceAdminAlert};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
-use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolSize, create};
+use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolRefused, SpoolSize, create};
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
 use crate::recovery::RecoveryRefused;
@@ -89,10 +89,9 @@ impl Core {
         assert_eq!(self.append(0), Ok(Kept::Spooled));
     }
 
-    fn told(&self, alert: InstanceAdminAlert) -> usize {
-        let alert = Alert::from(alert);
-        let raised = self.alerts.raised();
-        raised.iter().filter(|raised| **raised == alert).count()
+    /// How many times the instance admin was told of `alert`.
+    fn told(&self, alert: InstanceAdminAlert) -> u32 {
+        self.alerts.times_of(&Alert::from(alert))
     }
 
     fn waiting(&self) -> u64 {
@@ -219,6 +218,89 @@ fn an_altered_entry_is_left_out_and_holds_nothing_back() {
     assert!(altered.is_security());
 }
 
+/// An entry that another version of the Core wrote is no altered one: it is given up with an alert that says so.
+#[test]
+fn an_entry_of_another_version_is_told_as_such() {
+    let core = Core::new("trail-version", SPOOLING);
+    core.lose_the_writer();
+    let core_db = core.core_db.get().expect("open");
+    core.runtime.block_on(core_db.spool_of_another_version());
+    core.append(2).expect("spooled");
+    core.writer.set(Mode::Records);
+    until(|| core.waiting() == 0);
+    assert_recorded(&core.writer, [0, 2]);
+    assert_eq!(core.told(InstanceAdminAlert::AuditEntryRefused), 1);
+    let alerts = core.runtime.block_on(core_db.alerts()).expect("read");
+    let altered = Alert::from(InstanceAdminAlert::AuditSpoolAltered);
+    assert!(alerts.iter().all(|one| one.alert != altered));
+}
+
+/// The review of Story 6.3, M2: everything was sent and `core.db` could not be told. Reads begin meanwhile, since
+/// the log takes entries, and the places are free once `core.db` is told, which whoever asks next brings about.
+#[test]
+fn a_spool_that_core_db_was_not_told_of_stops_nothing() {
+    let core = Core::new("trail-untold", SPOOLING);
+    core.lose_the_writer();
+    let core_db = core.core_db.get().expect("open");
+    core.runtime.block_on(core_db.leave_untold(true));
+    for number in 1..SMALL.entries {
+        core.append(u8::try_from(number).expect("small"))
+            .expect("room");
+    }
+    core.writer.set(Mode::Records);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    let answers = || TIERS.map(|tier| core.ready(tier, ORDINARY));
+    assert_eq!(answers(), [Ok(()); 4]);
+    core.runtime.block_on(core_db.leave_untold(false));
+    assert_eq!(answers(), [Ok(()); 4]);
+    core.lose_the_writer();
+    assert_eq!(answers()[..2], [Ok(()); 2], "there is room");
+}
+
+/// Tells the test below that it is the process whose keys are wiped.
+const WIPED: &str = "VILICUS_TEST_WIPED";
+
+/// A Core that stops has no key of the spool any more. What waits is neither read as altered nor passed over, and
+/// what the Core still records goes to a writer that is well. The wipe is that of the whole process: it has one of
+/// its own.
+#[test]
+fn a_core_that_stops_leaves_what_waits_and_sends_the_rest() {
+    if std::env::var_os(WIPED).is_none() {
+        let name = "audit::tests::spool::a_core_that_stops_leaves_what_waits_and_sends_the_rest";
+        let ran = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", "--nocapture", name])
+            .env(WIPED, "1")
+            .output()
+            .expect("ran");
+        let said = [ran.stdout, ran.stderr].map(|said| String::from_utf8_lossy(&said).into_owned());
+        assert!(ran.status.success(), "{said:?}");
+        assert!(said[0].contains("1 passed"), "{said:?}");
+        return;
+    }
+    // The spool is not sent meanwhile.
+    let bounds = Bounds {
+        reconnect: 100 * LONG,
+        ..SPOOLING
+    };
+    let core = Core::new("trail-wiped", bounds);
+    core.lose_the_writer();
+    for number in 1..=3 {
+        core.append(number).expect("spooled");
+    }
+    core.writer.set(Mode::Records);
+    vilicus_crypto::wipe_key_memory_before_abort();
+    let core_db = core.core_db.get().expect("open");
+    let page = core.runtime.block_on(core_db.spooled());
+    assert_eq!(page.err(), Some(SpoolRefused::Over));
+    for number in 4..=6 {
+        assert_eq!(core.append(number), Ok(Kept::InLog));
+    }
+    assert_recorded(&core.writer, 4..=6);
+    assert_eq!(core.waiting(), 4, "for the next Core");
+    // This process ends with the test: no thread may use the cryptography of a file by then.
+    core.end();
+}
+
 /// An entry that the writer refuses for good does not keep the next ones waiting.
 #[test]
 fn an_entry_in_conflict_is_given_up() {
@@ -283,6 +365,14 @@ fn what_may_begin_follows_the_tier() {
     until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
     assert_eq!(core.waiting(), 0, "nothing waits before it");
     assert_eq!(answers(), [Ok(()); 4]);
+    // Full another time, which is told again.
+    core.lose_the_writer();
+    for number in 1..SMALL.entries {
+        core.append(u8::try_from(number).expect("small"))
+            .expect("room");
+    }
+    assert_eq!(answers()[..2], [full; 2]);
+    assert_eq!(core.told(InstanceAdminAlert::AuditSpoolFull), 2);
     for refused in [
         Unrecorded::Away,
         Unrecorded::SpoolFull,
@@ -371,7 +461,7 @@ fn a_client_that_never_pauses_does_not_keep_the_replay_from_going_on() {
         let clocks = SetClocks::at(noon());
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
         let size = SpoolSize {
-            entries: if is_full { WAITING.into() } else { 100_000 },
+            entries: if is_full { WAITING.into() } else { 2_000 },
             reserve: 2,
         };
         let core = Core::of_size(paths, Writer::new(), SPOOLING, size);
@@ -398,7 +488,8 @@ fn a_client_that_never_pauses_does_not_keep_the_replay_from_going_on() {
         }
         core.writer.set(Mode::Records);
         // That the client has an entry in the log itself says that nothing waits any more.
-        core.runtime.block_on(client).expect("ran");
+        let ran = async { tokio::time::timeout(LONG, client).await };
+        core.runtime.block_on(ran).expect("in time").expect("ran");
         for kept in told.try_iter() {
             let is_refused = is_full && kept == Err(Unrecorded::SpoolFull);
             assert!(kept.is_ok() || is_refused, "{kept:?}");
@@ -454,6 +545,28 @@ fn what_needs_the_log_waits_for_what_waited() {
     assert_recorded(&core.writer, 0..4);
 }
 
+/// Nor does an entry that a file has go past those that wait, with a writer that is well.
+#[test]
+fn an_entry_of_a_file_goes_past_none_that_waits() {
+    let core = Core::new("trail-file-order", PATIENT);
+    core.writer.set(Mode::Refuses(AuditError::NotRecorded));
+    for number in 0..4 {
+        assert_eq!(core.append(number), Ok(Kept::Spooled));
+    }
+    core.writer.set(Mode::RecordsUpTo(2));
+    core.writer.wait_for(2);
+    let trail = core.trail.clone();
+    let asked = core
+        .runtime
+        .spawn(async move { trail.append_from_file(&owed(9)).await });
+    std::thread::sleep(Duration::from_millis(30));
+    core.writer.set(Mode::RecordsUpTo(3));
+    let refused = core.runtime.block_on(asked).expect("ran");
+    assert_eq!(refused, Err(Unrecorded::CatchingUp));
+    core.writer.set(Mode::Records);
+    assert_recorded(&core.writer, 0..4);
+}
+
 /// AC4: with the spool full, each action of the emergency set that exists goes on, and its entry waits in the
 /// reserve. A new authentication does not compile here until it says whether it is of the set.
 #[test]
@@ -505,7 +618,7 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
         for _ in 0..SMALL.reserve {
             assert_eq!(act(), is_emergency);
         }
-        let lost = usize::from(is_emergency);
+        let lost = u32::from(is_emergency);
         assert_eq!(core.told(InstanceAdminAlert::AuditEntryLost), lost);
         core.writer.set(Mode::Records);
         until(|| core.waiting() == 0);

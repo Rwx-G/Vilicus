@@ -28,7 +28,7 @@ use vilicus_types::{ClientFacingError, Id};
 
 use super::{Bounds, Kept, OwedEntry, Standing, Unrecorded};
 use crate::alert::{Alerts, InstanceAdminAlert};
-use crate::core_db::{Opening, SpoolRefused, SpoolState, Spooled};
+use crate::core_db::{NoEntry, Opening, SpoolRefused, SpoolState, Spooled};
 use crate::log;
 use crate::outgoing::Outgoing;
 use crate::sockets::race::{First, first};
@@ -319,6 +319,7 @@ impl Link {
         } else {
             Duration::ZERO
         };
+        let mut was_sent = false;
         let why = if self.backlog == Backlog::Unknown {
             // Asked again when that is known.
             return Err(Unrecorded::Away);
@@ -330,25 +331,30 @@ impl Link {
             // The entry is tried from the spool, where nobody waits for it.
             ailing.why
         } else {
+            was_sent = true;
             match self.exchange(Sent::Entry(owed.entry())).await {
                 Ok(()) => return Ok(Kept::InLog),
                 Err(error) if error.is_of_the_entry() => return Err(error),
                 Err(error) => error,
             }
         };
-        match (room, self.backlog) {
-            (Room::Spool(standing), Backlog::Known(_)) => self.spool(owed, standing, why).await,
-            _ => Err(why),
+        let (Room::Spool(standing), Backlog::Known(_)) = (room, self.backlog) else {
+            return Err(why);
+        };
+        let sent = Sent::Entry(owed.entry());
+        match self.spool(owed.clone(), standing).await {
+            Ok(()) => Ok(Kept::Spooled),
+            Err(SpoolRefused::Full) => Err(Unrecorded::SpoolFull),
+            // The Core stops: what waits is for the next one, and this entry for the log or for nothing.
+            Err(SpoolRefused::Over) if !was_sent && Instant::now() < until => {
+                self.exchange(sent).await.map(|()| Kept::InLog)
+            }
+            Err(_) => Err(why),
         }
     }
 
-    /// Has `owed` wait in the spool, `why` being the reason that it is not in the log.
-    async fn spool(
-        &mut self,
-        owed: OwedEntry,
-        standing: Standing,
-        why: Unrecorded,
-    ) -> Result<Kept, Unrecorded> {
+    /// Has `owed` wait in the spool.
+    async fn spool(&mut self, owed: OwedEntry, standing: Standing) -> Result<(), SpoolRefused> {
         let core_db = Arc::clone(&self.core_db);
         let spooled = match core_db.get() {
             Some(core_db) => {
@@ -361,17 +367,12 @@ impl Link {
             }
             None => Err(SpoolRefused::Unavailable),
         };
-        match spooled {
-            Err(SpoolRefused::Full) => {
-                self.say_full();
-                Err(Unrecorded::SpoolFull)
-            }
-            spooled => {
-                let is_kept = spooled.is_ok();
-                self.learn(spooled);
-                if is_kept { Ok(Kept::Spooled) } else { Err(why) }
-            }
+        if spooled == Err(SpoolRefused::Full) {
+            self.say_full();
+        } else {
+            self.learn(spooled);
         }
+        spooled.map(drop)
     }
 
     /// Whether what has `need` may begin.
@@ -464,7 +465,7 @@ impl Link {
     fn learn(&mut self, found: Result<SpoolState, SpoolRefused>) {
         self.backlog = match found {
             Ok(state) => Backlog::Known(state),
-            Err(SpoolRefused::Unavailable) => Backlog::None,
+            Err(SpoolRefused::Unavailable | SpoolRefused::Over) => Backlog::None,
             Err(SpoolRefused::Unknown | SpoolRefused::Full) => Backlog::Unknown,
         };
         match self.backlog {
@@ -533,14 +534,21 @@ impl Link {
         };
         let number = *number;
         match entry.clone() {
-            None => {
+            Err(NoEntry::Altered) => {
                 log::line(format_args!(
                     "audit: the entry {number} of the spool is not the one that was written there, and is \
                      given up"
                 ));
                 self.altered += 1;
             }
-            Some(owed) => {
+            Err(NoEntry::Unknown) => {
+                log::line(format_args!(
+                    "audit: the entry {number} of the spool is of no form this version knows, as another \
+                     version wrote it, and is given up"
+                ));
+                self.alerts.raise(InstanceAdminAlert::AuditEntryRefused);
+            }
+            Ok(owed) => {
                 let entry = owed.entry();
                 match self.record_waiting(entry).await {
                     Ok(()) => {}

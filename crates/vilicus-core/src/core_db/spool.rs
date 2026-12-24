@@ -32,7 +32,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use vilicus_crypto::{AuditSpoolKey, AuditSpoolPlace, CryptoError, os_random};
+use vilicus_crypto::{AuditSpoolKey, AuditSpoolPlace, CryptoError, KeyMemoryError, os_random};
 use vilicus_storage::{AuditSpoolFile, AuditSpoolIdentity, AuditSpoolRow, CoreStore};
 use vilicus_types::UtcMillis;
 
@@ -93,9 +93,10 @@ pub(crate) struct SpoolState {
 pub(crate) enum SpoolRefused {
     /// It has no room for this entry.
     Full,
-    /// There is none for now: `core.db` is not open, the file cannot be made, read or written, or the Core
-    /// stops and its key is wiped.
+    /// There is none for now: `core.db` is not open, or the file cannot be made, read or written.
     Unavailable,
+    /// There is none any more: the Core stops, and its key is wiped.
+    Over,
     /// Nobody knows how it stands: `core.db` has too much to do.
     Unknown,
 }
@@ -109,12 +110,29 @@ impl From<CoreDbError> for SpoolRefused {
     }
 }
 
+impl From<CryptoError> for SpoolRefused {
+    fn from(error: CryptoError) -> Self {
+        match error {
+            CryptoError::KeyMemory(KeyMemoryError::Wiped) => Self::Over,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+/// Why a place that waits has no entry to send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoEntry {
+    /// What the disk has there is not what was written.
+    Altered,
+    /// It is, and in no form this version knows: another version of the Core wrote it.
+    Unknown,
+}
+
 /// An entry that waits.
 #[derive(Debug)]
 pub(crate) struct Spooled {
     pub(crate) number: u64,
-    /// `None` when what the disk has under this number is not the entry that was written there.
-    pub(crate) entry: Option<OwedEntry>,
+    pub(crate) entry: Result<OwedEntry, NoEntry>,
 }
 
 /// The open spool.
@@ -143,6 +161,9 @@ pub(super) struct Spool {
     again: Duration,
     /// It failed last time: said once, not at each entry.
     is_failing: bool,
+    /// Has `core.db` refuse to be told of the spool.
+    #[cfg(test)]
+    is_untold: bool,
 }
 
 /// What failed, for the log.
@@ -174,6 +195,8 @@ impl Spool {
             ring: None,
             again: Duration::ZERO,
             is_failing: false,
+            #[cfg(test)]
+            is_untold: false,
         }
     }
 
@@ -182,7 +205,7 @@ impl Spool {
         spool: [u8; 16],
         number: u64,
         sealed: &[u8],
-    ) -> Result<Option<Vec<u8>>, Failed> {
+    ) -> Result<Option<Vec<u8>>, CryptoError> {
         let place = AuditSpoolPlace {
             spool,
             sequence: number,
@@ -190,7 +213,7 @@ impl Spool {
         match self.key.open(place, sealed) {
             Ok(entry) => Ok(Some(entry)),
             Err(CryptoError::Open) => Ok(None),
-            Err(error) => Err(format!("{error:?}").into()),
+            Err(error) => Err(error),
         }
     }
 
@@ -368,6 +391,10 @@ impl Spool {
     fn keep(&mut self, ring: &mut Ring, altered: u64, keeper: &mut KeeperParts<'_>) {
         let (row, now) = (ring.row, keeper.wall);
         let kept = keeper.store.transaction(|tables| {
+            #[cfg(test)]
+            if self.is_untold {
+                return Err(vilicus_storage::Error::NoTransaction);
+            }
             tables.set_audit_spool(row)?;
             tell_altered(tables, altered, now)
         });
@@ -401,11 +428,7 @@ impl Spool {
             sequence: number,
         };
         let stored = owed.to_stored().map_err(|_| SpoolRefused::Unavailable)?;
-        // Refused once the Core stops, which says so.
-        let sealed = self
-            .key
-            .seal(place, stored.as_bytes())
-            .map_err(|_| SpoolRefused::Unavailable)?;
+        let sealed = self.key.seal(place, stored.as_bytes())?;
         if let Err(error) = ring
             .file
             .write(slot_of(ring.row.slots, number), number, &sealed)
@@ -423,9 +446,9 @@ impl Spool {
         let mut page = Vec::new();
         for number in row.first..row.next.min(row.first + PAGE) {
             let entry = match ring.file.read(slot_of(row.slots, number)) {
-                Ok(Some((written, sealed))) if written == number => self
-                    .unsealed(row.spool, number, &sealed)
-                    .map_err(|_| SpoolRefused::Unavailable)?,
+                Ok(Some((written, sealed))) if written == number => {
+                    self.unsealed(row.spool, number, &sealed)?
+                }
                 Ok(_) => None,
                 Err(error) => {
                     // It would keep every other one waiting for as long as the disk is so.
@@ -435,7 +458,10 @@ impl Spool {
             };
             page.push(Spooled {
                 number,
-                entry: entry.as_deref().and_then(OwedEntry::from_stored),
+                entry: match entry {
+                    Some(stored) => OwedEntry::from_stored(&stored).ok_or(NoEntry::Unknown),
+                    None => Err(NoEntry::Altered),
+                },
             });
         }
         Ok(page)

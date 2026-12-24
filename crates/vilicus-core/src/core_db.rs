@@ -61,7 +61,7 @@ mod opening;
 mod spool;
 pub(crate) use opening::Opening;
 use spool::Spool;
-pub(crate) use spool::{SpoolRefused, SpoolSize, SpoolState, Spooled};
+pub(crate) use spool::{NoEntry, SpoolRefused, SpoolSize, SpoolState, Spooled};
 
 /// Jobs the writer keeps waiting beside the one it runs; a further caller waits for room.
 /// `[ASSUMPTION]`, as for a module file.

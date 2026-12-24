@@ -399,10 +399,11 @@ pub enum InstanceAdminAlert {
     /// The audit spool did not have an entry that waited in it, as it was written: it was altered or removed
     /// on the disk, or the disk lost it. It is missing in the audit log. Raised once for each.
     AuditSpoolAltered,
-    /// An action of the emergency set was done, and neither the audit writer nor the spool took its entry.
+    /// An action of the emergency set was done, and neither the audit writer nor the spool is known to have its
+    /// entry. A disk that was too slow may have it all the same.
     AuditEntryLost,
-    /// One entry is not recorded, and will not be: the log has another one under its id, or `core.db` keeps it
-    /// in no form this version knows.
+    /// One entry is not recorded, and will not be: the log has another one under its id, or `core.db` or the
+    /// spool has it in no form this version knows.
     AuditEntryRefused,
     /// Another audit log takes the entries than before. Nobody but an operator puts one in its place.
     AuditLogReplaced,
@@ -645,13 +646,13 @@ impl fmt::Display for InstanceAdminAlert {
                  missing in the audit log; the log of the Core says which",
             ),
             Self::AuditEntryLost => formatter.write_str(
-                "an unlock or another action of the emergency set was done and has no audit entry: neither \
-                 the audit writer nor the spool took it; the log of the Core says which",
+                "an unlock or another action of the emergency set was done, and may have no audit entry: \
+                 neither the audit writer nor the spool is known to have it; the log of the Core says which",
             ),
             Self::AuditEntryRefused => formatter.write_str(
                 "an audit entry the Core kept is not recorded, and will not be: the audit log holds another \
-                 one under its id, or core.db holds it in no form this version knows; the log of the Core \
-                 says which",
+                 one under its id, or core.db or the spool holds it in no form this version knows; the \
+                 log of the Core says which",
             ),
             Self::AuditLogReplaced => formatter.write_str(
                 "another audit log took the place of the last one: if nobody meant it, look for the old \

@@ -24,6 +24,35 @@ pub(crate) const SMALL: SpoolSize = SpoolSize {
     reserve: 2,
 };
 
+impl CoreDb {
+    /// Has `core.db` refuse, or not, to be told of the spool, as a disk that is full does.
+    pub(crate) async fn leave_untold(&self, is_untold: bool) {
+        let set = move |spool: &mut Spool, _: &mut Ring, _: &mut KeeperParts<'_>| {
+            spool.is_untold = is_untold;
+            Ok(())
+        };
+        self.with_spool(set).await.expect("open");
+    }
+
+    /// Has an entry wait that another version of the Core wrote.
+    pub(crate) async fn spool_of_another_version(&self) {
+        let append = |spool: &mut Spool, ring: &mut Ring, keeper: &mut KeeperParts<'_>| {
+            let number = ring.row.next;
+            let place = AuditSpoolPlace {
+                spool: ring.row.spool,
+                sequence: number,
+            };
+            let sealed = spool.key.seal(place, b"of another version")?;
+            let slot = slot_of(ring.row.slots, number);
+            ring.file.write(slot, number, &sealed).expect("written");
+            ring.row.next += 1;
+            spool.keep(ring, 0, keeper);
+            Ok(())
+        };
+        self.with_spool(append).await.expect("spooled");
+    }
+}
+
 /// Bytes of a slot of the file.
 const SLOT: usize = 2048;
 
@@ -134,7 +163,9 @@ impl Opened<'_> {
             u8::try_from(place.expect("one of the test's")).expect("small")
         };
         let page = self.page();
-        page.into_iter().map(|one| one.entry.map(number)).collect()
+        page.into_iter()
+            .map(|one| one.entry.ok().map(number))
+            .collect()
     }
 
     /// How many times the instance admin was told of an altered entry.
@@ -692,7 +723,7 @@ fn the_longest_entry_fits_a_slot() {
     let core = files.open(SMALL);
     let spooling = core.db.spool(owed.clone(), Standing::Ordinary);
     files.runtime.block_on(spooling).expect("spooled");
-    assert_eq!(core.page()[0].entry, Some(owed));
+    assert_eq!(core.page()[0].entry, Ok(owed));
 }
 
 /// Nothing of an entry can be read on the disk.

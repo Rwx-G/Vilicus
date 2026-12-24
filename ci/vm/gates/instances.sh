@@ -131,8 +131,8 @@ for target in /run /; do
   if of_core ln -s $target $peers/$shows; then failed "the Core's user puts a link before the start"; fi
   if of_core mkdir $peers/$shows; then failed "the Core's user makes the directory"; fi
   # It tries all along the starts too.
-  sudo -u vilicus-core -g vilicus-core bash -c "while test ! -e $gate/enough; do
-    rmdir $peers/$shows; mv -T $peers/$shows $peers/moved; ln -sfT $target $peers/$shows; done" 2>/dev/null &
+  sudo -u vilicus-core -g vilicus-core bash -c "while test -e $gate -a ! -e $gate/enough; do
+    rmdir $peers/$shows; mv -T $peers/$shows $peers/moved; ln -sfT $target $peers/$shows; done" >/dev/null 2>&1 &
   trying=$!
   for _ in $(seq 10); do is "a link to $target: what the instance finds" "$(finds)" ""; done
   # In its directory the Core writes, and what a link there leads to is looked for in the instance.

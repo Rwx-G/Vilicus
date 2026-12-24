@@ -10,6 +10,8 @@
 //! disk; until it comes the entry may or may not be there, and it is sent again **as it was**: the writer
 //! knows it by its id, and answers with the place it has.
 
+use core::time::Duration;
+
 use vilicus_types::{
     ActionName, AuditFlaw, ClientFacingError, ErrorCode, Id, MessageKey, Principal, RetryClass,
     SHA256_LEN, Taint, Tier, UtcMillis,
@@ -27,6 +29,13 @@ pub const AUDIT_ADMIN_PROTOCOL: &str = "vilicus.audit_admin";
 
 /// Bytes of an [`AuditHash`].
 pub const AUDIT_HASH_LEN: usize = 36;
+
+/// How long the writer goes on with one [`AuditAdminRequest::Check`]: whoever asks waits for longer.
+/// `[ASSUMPTION]`
+pub const AUDIT_CHECK_TIME: Duration = Duration::from_secs(2);
+
+/// How long a check keeps an entry waiting at a time: the Core waits for longer. `[ASSUMPTION]`
+pub const AUDIT_CHECK_HOLD: Duration = Duration::from_millis(50);
 
 /// Every message of the append socket after the handshake.
 pub type AuditMessage = Message<AuditRequest, AuditReply>;

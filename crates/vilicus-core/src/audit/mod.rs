@@ -43,7 +43,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_peer::thread::SocketThread;
-use vilicus_proto::audit::{AuditEntry, AuditError, AuditOutcome};
+use vilicus_proto::audit::{AUDIT_CHECK_HOLD, AuditEntry, AuditError, AuditOutcome};
 use vilicus_types::{ClientFacingError, ErrorCode, Id, MessageKey, RetryClass};
 
 use crate::alert::{Alerts, InstanceAdminAlert};
@@ -106,6 +106,10 @@ const _: () = assert!(
         < CLOSE_BOUND.as_secs()
         && 2 * Bounds::CORE.whole.as_secs() < CLOSE_BOUND.as_secs()
 );
+
+// A check of the chain, which holds the log for a moment at a time, does not make the writer look away: an entry
+// may miss a few of its pauses.
+const _: () = assert!(Bounds::CORE.append.as_millis() >= 20 * AUDIT_CHECK_HOLD.as_millis());
 
 /// Why an entry is not known to be in the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

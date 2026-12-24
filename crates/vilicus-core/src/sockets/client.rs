@@ -32,7 +32,7 @@ use vilicus_crypto::{CryptoError, SecretText, os_random};
 use vilicus_peer::identity::CGROUP_ROOT;
 use vilicus_peer::thread::is_passing;
 use vilicus_peer::{Evidence, ExpectedUnit, PeerUnit, UnitCgroups, Unverified};
-use vilicus_proto::audit::AUDIT_ADMIN_PROTOCOL;
+use vilicus_proto::audit::{AUDIT_ADMIN_PROTOCOL, AUDIT_CHECK_TIME};
 use vilicus_proto::frame::{self, IncomingFrame};
 use vilicus_proto::message::{
     ADMIN_PROTOCOL, FIRST_VERSION, Hello, HelloReply, Message, Request, RequestBody,
@@ -72,6 +72,8 @@ const WAITS: Waits = Waits {
 const _: () =
     assert!(WAITS.answer.as_secs() > Limits::CORE.frame.as_secs() + Limits::CORE.answer.as_secs());
 const _: () = assert!(WAITS.place.as_secs() > Limits::CORE.cgroup.as_secs());
+// So does a step of the check of the audit log, on a slow host too.
+const _: () = assert!(WAITS.answer.as_secs() >= 10 * AUDIT_CHECK_TIME.as_secs());
 
 /// A process of the instance that root asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

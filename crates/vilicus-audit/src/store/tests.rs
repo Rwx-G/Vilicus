@@ -2,7 +2,7 @@
 //! is answered when it is not open.
 
 use std::sync::Once;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash};
 use vilicus_proto::message::Message;
@@ -578,6 +578,60 @@ fn entries_are_recorded_during_a_check() {
     });
 }
 
+/// Whoever waits for the store has it at a pause of the check, not at its end. The Core waits for 3 seconds: this
+/// check would go on for 6, and leaves some twenty pauses to a busy host before the bound.
+#[test]
+fn a_check_leaves_the_store_to_others_between_two_turns() {
+    let store = Mutex::new(());
+    let is_enough = AtomicBool::new(false);
+    let turns = AtomicU32::new(0);
+    std::thread::scope(|scope| {
+        let checking = scope.spawn(|| {
+            in_turns(&store, Duration::from_secs(6), |()| {
+                turns.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(AUDIT_CHECK_HOLD);
+                Ok(if is_enough.load(Ordering::Relaxed) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            })
+        });
+        let waits: Vec<Duration> = (0..10)
+            .map(|_| {
+                // Not twice in the same pause.
+                let before = turns.load(Ordering::Relaxed);
+                while turns.load(Ordering::Relaxed) == before && !checking.is_finished() {
+                    std::thread::yield_now();
+                }
+                let begun = Instant::now();
+                drop(held(&store));
+                begun.elapsed()
+            })
+            .collect();
+        is_enough.store(true, Ordering::Relaxed);
+        assert_eq!(checking.join().expect("ran"), Ok(ControlFlow::Break(())));
+        let longest = waits.iter().max().expect("ten");
+        assert!(*longest < Duration::from_secs(1), "{waits:?}");
+    });
+}
+
+/// It ends with the turn in which its time is over.
+#[test]
+fn a_check_ends_when_its_time_is_over() {
+    let mut turns = 0;
+    let ended = in_turns(&Mutex::new(()), Duration::from_millis(100), |()| {
+        turns += 1;
+        std::thread::sleep(Duration::from_millis(30));
+        Ok(ControlFlow::<(), u32>::Continue(turns))
+    });
+    let Ok(ControlFlow::Continue(last)) = ended else {
+        panic!("{ended:?}")
+    };
+    assert_eq!(last, turns);
+    assert!((1..=4).contains(&turns), "{turns}");
+}
+
 /// D174 has the figures: how long the check of a million entries takes, and how long it keeps an entry waiting.
 /// The ignored tests run in CI too, in a debug build: a large log is for whoever asks for one.
 #[test]
@@ -607,7 +661,7 @@ fn how_long_a_large_log_takes() {
             let (begun, mut steps, mut longest) = (Instant::now(), 0, Duration::ZERO);
             loop {
                 let step_begun = Instant::now();
-                let answer = Store::check_chain(&store, step, CHECK_TIME).expect("checked");
+                let answer = Store::check_chain(&store, step, AUDIT_CHECK_TIME).expect("checked");
                 (steps, longest) = (steps + 1, longest.max(step_begun.elapsed()));
                 match answer {
                     AuditAdminReply::CheckedTo(place) => step.after = Some(place),

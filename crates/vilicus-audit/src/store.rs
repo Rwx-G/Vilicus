@@ -14,13 +14,14 @@
 //!
 //! # The check of the chain
 //!
-//! `vilicus audit verify` has the whole chain checked, open or closed, in steps of [`CHECK_TIME`] that the
-//! client asks for one after the other (D174). The store is held for [`CHECKED_AT_ONCE`] at a time, so that an
+//! `vilicus audit verify` has the whole chain checked, open or closed, in steps of [`AUDIT_CHECK_TIME`] that the
+//! client asks for one after the other (D174). The store is held for [`AUDIT_CHECK_HOLD`] at a time, so that an
 //! entry is recorded between two; what is added before the check reached the end is checked with the rest.
 //! A break found that way does not close the log: what the household does goes on being recorded, after it.
 
 use std::fs::{self, File};
 use std::io;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,8 +29,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vilicus_crypto::{AUDIT_HASH_LEN, AuditChainKey, AuditKey, CryptoError, DatabaseKey};
 use vilicus_proto::CanonicalBytes;
 use vilicus_proto::audit::{
-    AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditEntry, AuditError, AuditFinding,
-    AuditHash, AuditOpening, AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest,
+    AUDIT_CHECK_HOLD, AUDIT_CHECK_TIME, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
+    AuditEntry, AuditError, AuditFinding, AuditHash, AuditOpening, AuditPosition, AuditReceipt,
+    AuditRecord, AuditReply, AuditRequest,
 };
 use vilicus_proto::message::Request;
 use vilicus_proto::wire;
@@ -44,13 +46,8 @@ use crate::log;
 // The protocol states the length of the hash the crate of the keys makes.
 const _: () = assert!(AUDIT_HASH_LEN == vilicus_proto::audit::AUDIT_HASH_LEN);
 
-/// How long one step of a check goes on: well within what a client waits for an answer. `[ASSUMPTION]`
-const CHECK_TIME: Duration = Duration::from_secs(2);
-
-/// How long a check keeps an entry waiting. `[ASSUMPTION]`
-const CHECKED_AT_ONCE: Duration = Duration::from_millis(50);
-
-/// How long it then leaves the store to whoever waits for it.
+/// How long a check then leaves the store to whoever waits for it: without that it takes it again before they
+/// are awake, and an entry waits for the whole step.
 const LEFT_TO_OTHERS: Duration = Duration::from_millis(1);
 
 /// The keys of the log, both derived from the audit key, which is dropped.
@@ -303,13 +300,13 @@ impl Store {
     ) -> Result<AuditAdminReply, AuditError> {
         match request.body {
             AuditAdminRequest::Status => Self::held(store).status(),
-            AuditAdminRequest::Check(step) => Self::check_chain(store, step, CHECK_TIME),
+            AuditAdminRequest::Check(step) => Self::check_chain(store, step, AUDIT_CHECK_TIME),
         }
     }
 
     /// `store`, for this thread alone.
     pub(crate) fn held(store: &Mutex<Self>) -> MutexGuard<'_, Self> {
-        store.lock().unwrap_or_else(PoisonError::into_inner)
+        held(store)
     }
 
     fn status(&mut self) -> Result<AuditAdminReply, AuditError> {
@@ -326,42 +323,44 @@ impl Store {
         step: AuditCheckStep,
         time: Duration,
     ) -> Result<AuditAdminReply, AuditError> {
-        let begun = Instant::now();
         let noted = step.noted.as_ref().map(head);
         let mut after = step.after.as_ref().map(head);
-        loop {
-            let checked = Self::held(store).check_on(after.as_ref(), noted.as_ref())?;
-            let finding = match checked {
-                AuditChecked::To(place) if begun.elapsed() >= time => {
-                    return position(&place).map(AuditAdminReply::CheckedTo);
-                }
+        let ended = in_turns(store, time, |store| {
+            Ok(match store.check_on(after.as_ref(), noted.as_ref())? {
                 AuditChecked::To(place) => {
-                    after = Some(place);
-                    std::thread::sleep(LEFT_TO_OTHERS);
-                    continue;
+                    after = Some(place.clone());
+                    ControlFlow::Continue(place)
                 }
-                AuditChecked::Whole { opening, head } => AuditFinding::Whole {
+                AuditChecked::Whole { opening, head } => ControlFlow::Break(AuditFinding::Whole {
                     log: opening_of(&opening).ok_or(AuditError::NotChecked)?.log,
                     head: position(&head)?,
-                },
-                AuditChecked::Broken { sequence, flaw } => AuditFinding::Broken { sequence, flaw },
-            };
-            match &finding {
-                AuditFinding::Whole { log, head } => log::line(format_args!(
-                    "root had the chain checked: the log {log} is whole, entries={}",
-                    head.sequence
-                )),
-                AuditFinding::Broken { sequence, flaw } => log::line(format_args!(
-                    "root had the chain checked: it is broken at entry {sequence}: {flaw}. Keep {} as it is, \
-                     and find out what changed it",
-                    Self::held(store).directory.display()
-                )),
+                }),
+                AuditChecked::Broken { sequence, flaw } => {
+                    ControlFlow::Break(AuditFinding::Broken { sequence, flaw })
+                }
+            })
+        })?;
+        let finding = match ended {
+            ControlFlow::Continue(place) => {
+                return position(&place).map(AuditAdminReply::CheckedTo);
             }
-            return Ok(AuditAdminReply::Found(finding));
+            ControlFlow::Break(finding) => finding,
+        };
+        match &finding {
+            AuditFinding::Whole { log, head } => log::line(format_args!(
+                "root had the chain checked: the log {log} is whole, entries={}",
+                head.sequence
+            )),
+            AuditFinding::Broken { sequence, flaw } => log::line(format_args!(
+                "root had the chain checked: it is broken at entry {sequence}: {flaw}. Keep {} as it is, \
+                 and find out what changed it",
+                Self::held(store).directory.display()
+            )),
         }
+        Ok(AuditAdminReply::Found(finding))
     }
 
-    /// Checks the chain from `after` on for [`CHECKED_AT_ONCE`]. It opens no log that is closed, and begins
+    /// Checks the chain from `after` on for [`AUDIT_CHECK_HOLD`]. It opens no log that is closed, and begins
     /// none: it reads the files as they are.
     fn check_on(
         &mut self,
@@ -395,7 +394,7 @@ impl Store {
             is_record: &is_record,
             after,
             seen: &seen,
-            time: CHECKED_AT_ONCE,
+            time: AUDIT_CHECK_HOLD,
         };
         let checked = match &mut self.state {
             State::Open(open) => open.log.check_chain(&keys.database, &check),
@@ -422,6 +421,27 @@ impl Store {
                 Err(error) => log::line(format_args!("the log was not closed well: {error}")),
             }
         }
+    }
+}
+
+fn held<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Gives `turn` what is `shared` again and again, until it breaks with an answer or `time` is over, and leaves it
+/// to others between two turns. What the last turn gave.
+fn in_turns<T, Broken, Place>(
+    shared: &Mutex<T>,
+    time: Duration,
+    mut turn: impl FnMut(&mut T) -> Result<ControlFlow<Broken, Place>, AuditError>,
+) -> Result<ControlFlow<Broken, Place>, AuditError> {
+    let begun = Instant::now();
+    loop {
+        let gave = turn(&mut held(shared))?;
+        if gave.is_break() || begun.elapsed() >= time {
+            return Ok(gave);
+        }
+        std::thread::sleep(LEFT_TO_OTHERS);
     }
 }
 

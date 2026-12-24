@@ -281,6 +281,31 @@ fn one_address_has_its_share_of_the_places() {
     assert_eq!(shares.len(), 1, "who has no request is forgotten");
 }
 
+/// A request that gets no place in time, of its address or of all, did not leave: its outcome is not in doubt.
+#[test]
+fn a_request_without_a_place_was_not_sent() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let mut core = Core::at(fake.socket.clone(), ANSWER);
+    let peer = Arc::get_mut(&mut core.peer).expect("not shared yet");
+    peer.place = Duration::from_millis(50);
+    let from = Some([10, 0, 0, 10].into());
+    let share = core.peer.of_peers.of([10, 0, 0, 10].into());
+    runtime().block_on(async {
+        for (places, count) in [
+            (&share, REQUESTS_OF_ONE_PEER),
+            (&core.peer.of_clients, REQUESTS_AT_ONCE - 1),
+        ] {
+            let held = places.try_acquire_many(count.try_into().expect("few"));
+            let held = held.expect("all are free");
+            let error = core.ask(from, LOOK).await.expect_err("no place");
+            assert!(matches!(error, AskError::NotSent(_)), "{error}");
+            drop(held);
+            assert!(core.ask(from, LOOK).await.is_ok());
+        }
+    });
+    assert_eq!(fake.asked().len(), 2);
+}
+
 /// A request the Core never answers ends alone: those beside it get their answers, and the next ones go over
 /// another connection.
 #[test]

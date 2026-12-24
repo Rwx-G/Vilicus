@@ -224,6 +224,8 @@ struct Peer {
     of_peers: Shares,
     /// That of the question whom to serve, which waits for no client.
     of_the_gateway: Arc<Semaphore>,
+    /// How long a request waits for its place, and for its answer.
+    place: Duration,
     answer: Duration,
 }
 
@@ -240,6 +242,7 @@ impl Core {
                 of_clients: Arc::new(Semaphore::new(REQUESTS_AT_ONCE - 1)),
                 of_peers: Shares::default(),
                 of_the_gateway: Arc::new(Semaphore::new(1)),
+                place: PLACE,
                 answer,
             }),
             other_answers: Seldom::default(),
@@ -257,7 +260,7 @@ impl Core {
         ask: Ask,
     ) -> Result<GatewayReply, AskError> {
         // Without a place nothing left.
-        let places = timeout(PLACE, self.places(from, &ask.request))
+        let places = timeout(self.peer.place, self.places(from, &ask.request))
             .await
             .map_err(|_| AskError::no_time())?
             .map_err(AskError::NotSent)?;

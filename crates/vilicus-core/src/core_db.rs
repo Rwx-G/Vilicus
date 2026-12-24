@@ -492,22 +492,28 @@ fn head_of(place: &AuditPosition) -> AuditHead {
     }
 }
 
-/// Keeps `log` as the audit log that takes the entries, and tells the instance admin when another one did
-/// before.
+/// Keeps `log` as the audit log that takes the entries. When another one did before, the instance admin is told,
+/// and with how many entries that one left: put back later, it is compared with nothing. It gives that alert, for
+/// the log of the operator once it is committed.
 fn keep_audit_log(
     tables: &CoreTables<'_>,
     log: Id,
+    last_end: &AuditEnd,
     now: UtcMillis,
-) -> Result<(), vilicus_storage::Error> {
-    if tables
-        .replace_audit_log(log)?
-        .is_some_and(|before| before != log)
-    {
-        let alert = Alert::from(InstanceAdminAlert::AuditLogReplaced);
-        log::line(format_args!("{alert}"));
-        queue::raise(tables, &alert, 1, now)?;
-    }
-    Ok(())
+) -> Result<Option<Alert>, vilicus_storage::Error> {
+    let kept = tables.audit_end()?.map(|(log, end)| (log, end.sequence));
+    let Some(before) = tables.replace_audit_log(log)?.filter(|one| *one != log) else {
+        return Ok(None);
+    };
+    // The place in memory may be of that log too, and later than the one kept.
+    let last = last_end.get().map(|end| (end.log, end.position.sequence));
+    let ends = [kept, last].into_iter().flatten();
+    let entries_before = ends.filter(|(log, _)| *log == before).map(|(_, end)| end);
+    let alert = Alert::from(InstanceAdminAlert::AuditLogReplaced {
+        entries_before: entries_before.max(),
+    });
+    queue::raise(tables, &alert, 1, now)?;
+    Ok(Some(alert))
 }
 
 /// The last place of the audit log that its writer gave since the Core runs, for the next commit there is
@@ -520,11 +526,27 @@ impl AuditEnd {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(end);
     }
 
+    fn get(&self) -> Option<AuditReceipt> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps it with what `tables` writes. The place is the word of another process: one that cannot be kept for
+    /// what it is takes nothing else with it, and is not tried again.
     fn keep(&self, tables: &CoreTables<'_>) -> Result<(), vilicus_storage::Error> {
-        let end = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match end {
-            Some(end) => tables.advance_audit_end(end.log, &head_of(&end.position)),
-            None => Ok(()),
+        let Some(end) = self.get() else {
+            return Ok(());
+        };
+        match tables.advance_audit_end(end.log, &head_of(&end.position)) {
+            Err(error) if !error.is_environmental() => {
+                log::line(format_args!(
+                    "audit: the last place the writer gave, {}, is not kept: {error}",
+                    end.position.sequence
+                ));
+                let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                *last = last.filter(|last| *last != end);
+                Ok(())
+            }
+            kept => kept,
         }
     }
 }
@@ -985,9 +1007,14 @@ impl CoreDb {
     pub(crate) async fn note_audit_log(&self, log: Id) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
             let now = keeper.clocks.read().wall;
-            Ok(keeper
+            let last_end = &keeper.audit_end;
+            let replaced = keeper
                 .store
-                .transaction(|tables| keep_audit_log(tables, log, now))?)
+                .transaction(|tables| keep_audit_log(tables, log, last_end, now))?;
+            if let Some(alert) = replaced {
+                log::line(format_args!("{alert}"));
+            }
+            Ok(())
         })
         .await
     }
@@ -1028,16 +1055,24 @@ impl CoreDb {
     ) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
             let now = keeper.clocks.read().wall;
-            keeper.store.transaction(|tables| {
-                keep_audit_log(tables, end.log, now)?;
-                if let Some(seen) = lost {
-                    let found = end.position.sequence;
-                    let alert = Alert::from(InstanceAdminAlert::AuditEndLost { seen, found });
-                    log::line(format_args!("{alert}"));
-                    queue::raise(tables, &alert, 1, now)?;
+            let last_end = &keeper.audit_end;
+            let lost = lost.map(|entries_before| {
+                Alert::from(InstanceAdminAlert::AuditEndLost {
+                    entries_before,
+                    entries_now: end.position.sequence,
+                })
+            });
+            let replaced = keeper.store.transaction(|tables| {
+                let replaced = keep_audit_log(tables, end.log, last_end, now)?;
+                if let Some(alert) = &lost {
+                    queue::raise(tables, alert, 1, now)?;
                 }
-                tables.set_audit_end(end.log, &head_of(&end.position))
+                tables.set_audit_end(end.log, &head_of(&end.position))?;
+                Ok::<_, vilicus_storage::Error>(replaced)
             })?;
+            for alert in replaced.iter().chain(&lost) {
+                log::line(format_args!("{alert}"));
+            }
             // One that waited for a commit is of the end that was lost.
             keeper.audit_end.set(end);
             Ok(())

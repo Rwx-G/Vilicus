@@ -126,7 +126,7 @@ impl Parameter for SocketName {
     }
 }
 
-impl Parameter for Option<ModuleName> {
+impl<T: Parameter> Parameter for Option<T> {
     fn write(&self) -> String {
         self.as_ref().map(Parameter::write).unwrap_or_default()
     }
@@ -135,7 +135,7 @@ impl Parameter for Option<ModuleName> {
         if text.is_empty() {
             Some(None)
         } else {
-            ModuleName::read(text).map(Some)
+            T::read(text).map(Some)
         }
     }
 }
@@ -163,13 +163,15 @@ impl<'a> Reader<'a> {
 
 /// Parameters of one occurrence, its measures and the rows it is about: two alerts that differ by them
 /// alone are the same one, raised twice.
-const OF_OCCURRENCE: [&str; 6] = [
+const OF_OCCURRENCE: [&str; 8] = [
     "available",
     "required",
     "dead_letter",
     "event",
     "seq",
     "link",
+    "entries_before",
+    "entries_now",
 ];
 
 /// The stored form of the alerts of one audience, read and written from one list of their kinds and
@@ -238,8 +240,9 @@ stored! {
         AuditSpoolAltered = "audit_spool_altered" {},
         AuditEntryLost = "audit_entry_lost" {},
         AuditEntryRefused = "audit_entry_refused" {},
-        AuditLogReplaced = "audit_log_replaced" {},
-        AuditEndLost = "audit_end_lost" { seen, found },
+        AuditLogReplaced = "audit_log_replaced" { entries_before },
+        AuditEndLost = "audit_end_lost" { entries_before, entries_now },
+        AuditEndUnchecked = "audit_end_unchecked" {},
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -306,8 +309,9 @@ impl Alert {
                     | InstanceAdminAlert::AuditSpoolAltered
                     | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
-                    | InstanceAdminAlert::AuditLogReplaced
+                    | InstanceAdminAlert::AuditLogReplaced { .. }
                     | InstanceAdminAlert::AuditEndLost { .. }
+                    | InstanceAdminAlert::AuditEndUnchecked
             ),
         }
     }
@@ -317,6 +321,35 @@ impl Alert {
         let (one, other_form) = (self.stored_form(), other.stored_form());
         self.audience() == other.audience()
             && (one.kind, one.cause) == (other_form.kind, other_form.cause)
+    }
+
+    /// What one row tells of this alert and of `untold`, the same one raised before, which not everybody has yet.
+    /// That is this one, but for a loss of the audit log: a small one would hide a large one before it.
+    pub(super) fn over(self, untold: Self) -> Self {
+        use InstanceAdminAlert::{AuditEndLost, AuditLogReplaced};
+        let is_less = match (&self, &untold) {
+            (
+                Self::InstanceAdmin(AuditEndLost {
+                    entries_before,
+                    entries_now,
+                }),
+                Self::InstanceAdmin(AuditEndLost {
+                    entries_before: untold_before,
+                    entries_now: untold_now,
+                }),
+            ) => {
+                entries_before.saturating_sub(*entries_now)
+                    < untold_before.saturating_sub(*untold_now)
+            }
+            (
+                Self::InstanceAdmin(AuditLogReplaced { entries_before }),
+                Self::InstanceAdmin(AuditLogReplaced {
+                    entries_before: untold_before,
+                }),
+            ) => entries_before < untold_before,
+            _ => false,
+        };
+        if is_less { untold } else { self }
     }
 
     pub(super) fn stored_form(&self) -> StoredForm {

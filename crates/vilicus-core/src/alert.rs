@@ -406,15 +406,21 @@ pub enum InstanceAdminAlert {
     /// spool has it in no form this version knows.
     AuditEntryRefused,
     /// Another audit log takes the entries than before. Nobody but an operator puts one in its place.
-    AuditLogReplaced,
-    /// The audit log has not the last entry any more that the Core knew in it, as it was then: its end was cut, or
-    /// an older copy put back, while its writer was stopped.
+    AuditLogReplaced {
+        /// How many entries the one before had at least; `None` when that is not known.
+        entries_before: Option<u64>,
+    },
+    /// The audit log has not the last entry any more that the Core knew in it, as it was then: its end was cut or
+    /// an older copy put back while its writer was stopped, or the file is damaged there.
     AuditEndLost {
         /// How many entries it had then.
-        seen: u64,
+        entries_before: u64,
         /// How many it has now.
-        found: u64,
+        entries_now: u64,
     },
+    /// The audit writer has not said for a while whether the log still has the last entry known of it: a log whose
+    /// end was cut is not noticed until it does. It may record entries all the same.
+    AuditEndUnchecked,
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -662,15 +668,27 @@ impl fmt::Display for InstanceAdminAlert {
                  one under its id, or core.db or the spool holds it in no form this version knows; the \
                  log of the Core says which",
             ),
-            Self::AuditLogReplaced => formatter.write_str(
-                "another audit log took the place of the last one: if nobody meant it, look for the old \
-                 one in the backups",
-            ),
-            Self::AuditEndLost { seen, found } => write!(
+            Self::AuditLogReplaced { entries_before } => {
+                formatter.write_str("another audit log took the place of the last one")?;
+                if let Some(entries) = entries_before {
+                    write!(formatter, ", which had {entries} entries at least")?;
+                }
+                formatter.write_str(": if nobody meant it, look for the old one in the backups")
+            }
+            Self::AuditEndLost {
+                entries_before,
+                entries_now,
+            } => write!(
                 formatter,
-                "the audit log had {seen} entries, and it has not the last of them any more as it was: it has \
-                 {found} now. Its end was cut, or an older copy put back. It takes new entries all the same: if \
+                "the audit log had {entries_before} entries, and it has not the last of them any more as it was: \
+                 it has {entries_now} now. Its end was cut, an older copy put back, or the file is damaged; \
+                 `vilicus audit verify` tells the last from the others. It takes new entries all the same: if \
                  nobody meant it, keep a copy of it, and look for the last whole one in the backups"
+            ),
+            Self::AuditEndUnchecked => formatter.write_str(
+                "the audit writer does not say whether the audit log still has its last entries: if its end was \
+                 cut, that is not noticed until it does; see the logs of the Core and of vilicus-audit.service, \
+                 and run `vilicus audit verify`",
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

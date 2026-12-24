@@ -467,11 +467,16 @@ fn every_end_of_an_unlock_has_its_code() {
 /// How many alerts of `core_db` say that another log answers.
 fn replaced_told(runtime: &Runtime, core_db: &Opening) -> usize {
     let alerts = runtime.block_on(core_db.get().expect("open").alerts());
-    let replaced = Alert::from(InstanceAdminAlert::AuditLogReplaced);
     let alerts = alerts.expect("read");
+    let is_replaced = |alert: &Alert| {
+        matches!(
+            alert,
+            Alert::InstanceAdmin(InstanceAdminAlert::AuditLogReplaced { .. })
+        )
+    };
     alerts
         .iter()
-        .filter(|queued| queued.alert == replaced)
+        .filter(|queued| is_replaced(&queued.alert))
         .count()
 }
 

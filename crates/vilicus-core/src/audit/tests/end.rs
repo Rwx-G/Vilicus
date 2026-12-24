@@ -7,8 +7,8 @@ use std::path::Path;
 use super::spool::{Core, until};
 use super::*;
 use crate::alert::{Alert, InstanceAdminAlert};
-use crate::core_db::CorePaths;
 use crate::core_db::tests::new_paths;
+use crate::core_db::CorePaths;
 
 impl Core {
     fn alerts(&self) -> Vec<Alert> {
@@ -20,12 +20,21 @@ impl Core {
     /// What the instance admin was told of a lost end: how many entries there were, and are.
     fn ends_lost(&self) -> Vec<(u64, u64)> {
         let lost = |alert| match alert {
-            Alert::InstanceAdmin(InstanceAdminAlert::AuditEndLost { seen, found }) => {
-                Some((seen, found))
-            }
+            Alert::InstanceAdmin(InstanceAdminAlert::AuditEndLost {
+                entries_before,
+                entries_now,
+            }) => Some((entries_before, entries_now)),
             _ => None,
         };
         self.alerts().into_iter().filter_map(lost).collect()
+    }
+
+    /// How many times the only alert was raised.
+    fn times(&self) -> u32 {
+        let core_db = self.core_db.get().expect("open");
+        let alerts = self.runtime.block_on(core_db.alerts()).expect("read");
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        alerts[0].times
     }
 
     /// The place `core.db` has.
@@ -100,6 +109,11 @@ fn on_disk(core: &Core, label: &str) -> CorePaths {
     }
 }
 
+fn replaced(entries_before: u64) -> Alert {
+    let entries_before = Some(entries_before);
+    InstanceAdminAlert::AuditLogReplaced { entries_before }.into()
+}
+
 /// The writer has a log whose end was cut while it was stopped: that is told once, and entries are taken.
 #[test]
 fn a_cut_end_is_told_once_and_the_log_takes_entries() {
@@ -114,8 +128,10 @@ fn a_cut_end_is_told_once_and_the_log_takes_entries() {
     let core = Core::started(paths, writer);
     assert_eq!(core.ends_lost(), [(3, 1)], "nor by the next Core");
     // What it has now is known in its turn.
+    assert_eq!(core.times(), 1);
     core.restart_writer(|writer| writer.cut(2));
-    assert_eq!(core.ends_lost().len(), 2);
+    assert_eq!(core.times(), 2, "on the same alert");
+    assert_eq!(core.ends_lost().len(), 1);
 }
 
 /// The place that was lost waits for no commit any more: none brings it back.
@@ -244,16 +260,15 @@ fn an_entry_sent_again_does_not_take_the_place_back() {
 #[test]
 fn a_new_log_has_no_lost_end() {
     let core = core_with("end-new-log", 3);
-    let replaced = Alert::from(InstanceAdminAlert::AuditLogReplaced);
     core.restart_writer(|writer| writer.replace(id(2)));
-    assert_eq!(core.alerts(), std::slice::from_ref(&replaced));
+    // The place in `core.db` is the first one: nothing was committed since.
+    assert_eq!(core.alerts(), [replaced(3)]);
     let before = core.writer.compared();
     core.writer.replace(id(3));
     assert_eq!(core.append(5), Ok(Kept::InLog));
     core.wait_compared(before);
     assert_eq!(core.ends_lost(), []);
-    let told = core.alerts();
-    assert!(told.iter().all(|alert| *alert == replaced), "{told:?}");
+    assert_eq!(core.alerts(), [replaced(3)]);
     core.restart_writer(|writer| writer.cut(1));
     assert_eq!(core.ends_lost().len(), 1);
 }
@@ -294,4 +309,25 @@ fn a_comparison_without_an_answer_is_made_again() {
         until(|| !core.ends_lost().is_empty());
         assert_eq!(core.ends_lost(), [(2, 1)], "{mode:?}");
     }
+}
+
+/// Another log in between leaves nothing to compare the first one with: the alert of the one that left has its count,
+/// also through a restart of the Core.
+#[test]
+fn a_log_that_left_is_told_with_its_count() {
+    let core = core_with("end-log-left", 5);
+    let entries = core.writer.entries();
+    core.commit();
+    let (paths, writer) = core.end();
+    writer.replace(id(2));
+    let core = Core::started(paths, writer);
+    assert_eq!(core.alerts(), [replaced(5)]);
+    core.restart_writer(|writer| {
+        writer.replace(id(1));
+        for entry in &entries[..2] {
+            writer.plant(entry.clone());
+        }
+    });
+    assert_eq!(core.alerts(), [replaced(5)], "the first one again, cut");
+    assert_eq!(core.times(), 2);
 }

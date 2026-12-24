@@ -1071,3 +1071,60 @@ fn wrappers_refused_or_missing_at_the_start_are_told() {
         assert_eq!(told(core_db), refused);
     }
 }
+
+fn end_of_a_log(sequence: u64) -> AuditReceipt {
+    AuditReceipt {
+        log: ella(),
+        position: AuditPosition {
+            sequence,
+            hash: AuditHash([7; vilicus_proto::audit::AUDIT_HASH_LEN]),
+        },
+    }
+}
+
+/// The place that the audit writer gave goes with the save of everything else. One that has no place in `core.db`,
+/// which the socket refuses already, takes nothing with it.
+#[test]
+fn a_place_that_cannot_be_kept_fails_no_save() {
+    let core = Core::new("core-huge-place", BesideNewCoreDb::NewWrappers);
+    core.wait(core.db.note_audit_end(end_of_a_log(4), None))
+        .expect("kept");
+    core.db.audit_end_moved(end_of_a_log(u64::MAX));
+    core.alerts.raise(faulted());
+    core.pass(crate::deadlines::SAVE_INTERVAL);
+    assert_eq!(core.queued().len(), 1);
+    assert!(core.db.clock_trust().is_trusted());
+    core.db.audit_end_moved(end_of_a_log(u64::MAX));
+    core.wait(core.db.entry_recorded(noe())).expect("written");
+    let kept = core.wait(core.db.audit_end()).expect("read");
+    assert_eq!(kept, Some(end_of_a_log(4)));
+    core.db.audit_end_moved(end_of_a_log(5));
+    core.pass(crate::deadlines::SAVE_INTERVAL);
+    let kept = core.wait(core.db.audit_end()).expect("read");
+    assert_eq!(kept, Some(end_of_a_log(5)));
+}
+
+/// The log of the operator has the loss once it is committed, not at each attempt.
+#[test]
+fn a_lost_end_is_in_the_journal_once_it_is_written() {
+    const ENTRIES: u64 = 41_178;
+    let core = Core::new("core-lost-journal", BesideNewCoreDb::NewWrappers);
+    let note = |lost| core.wait(core.db.note_audit_end(end_of_a_log(4), lost));
+    note(None).expect("kept");
+    let said = || {
+        let lines = log::captured::lines();
+        let text = format!("had {ENTRIES} entries");
+        lines.iter().filter(|line| line.contains(&text)).count()
+    };
+    let mut other = store_of(&core.paths);
+    other
+        .transaction(|_| {
+            assert!(note(Some(ENTRIES)).is_err(), "locked");
+            Ok::<_, Error>(())
+        })
+        .expect("released");
+    drop(other);
+    assert_eq!(said(), 0);
+    note(Some(ENTRIES)).expect("written");
+    assert_eq!(said(), 1);
+}

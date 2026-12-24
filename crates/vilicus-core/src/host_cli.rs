@@ -9,8 +9,8 @@
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
 pub use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
 pub use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditFinding, AuditHash,
-    AuditPosition,
+    AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
+    AuditFinding, AuditHash, AuditPosition,
 };
 pub use vilicus_types::{AuditFlaw, DeadlineKind, Id, SuspensionCause, UtcMillis};
 

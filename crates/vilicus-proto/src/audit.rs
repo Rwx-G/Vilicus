@@ -365,10 +365,26 @@ impl Wire for AuditRequest {
     }
 }
 
+/// The highest sequence number there can be: the files that hold one, the log and `core.db`, have signed numbers.
+/// A peer that sends a higher one is refused here, before anything has to be written of it.
+pub const AUDIT_SEQUENCE_MAX: u64 = i64::MAX as u64;
+
+fn sequence(fields: &mut Fields<'_>, type_name: &'static str) -> Result<u64, DecodeError> {
+    let sequence = fields.required("sequence")?;
+    if sequence > AUDIT_SEQUENCE_MAX {
+        return Err(DecodeError::Invalid {
+            type_name,
+            reason: "a sequence number no log can have",
+        });
+    }
+    Ok(sequence)
+}
+
 /// A place of the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditPosition {
-    /// Its sequence number: how many entries the log held with it, the opening not counted.
+    /// Its sequence number: how many entries the log held with it, the opening not counted. At most
+    /// [`AUDIT_SEQUENCE_MAX`].
     pub sequence: u64,
     /// Its hash, which covers every record up to it.
     pub hash: AuditHash,
@@ -385,7 +401,7 @@ impl Wire for AuditPosition {
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let mut fields = Fields::open(value, "AuditPosition")?;
         let position = Self {
-            sequence: fields.required("sequence")?,
+            sequence: sequence(&mut fields, "AuditPosition")?,
             hash: fields.required("hash")?,
         };
         fields.finish()?;
@@ -544,7 +560,7 @@ impl Wire for AuditFinding {
                 head: fields.required("head")?,
             },
             "broken" => Self::Broken {
-                sequence: fields.required("sequence")?,
+                sequence: sequence(&mut fields, TYPE)?,
                 flaw: fields.required("flaw")?,
             },
             _ => return Err(read.unknown(TYPE)),
@@ -864,6 +880,45 @@ mod tests {
         };
         for finding in broken.chain([whole, not_as_noted]) {
             round_trips(&AuditAdminReply::Found(finding));
+        }
+    }
+
+    /// The Core keeps the places it is given in `core.db`, with everything else it saves: a number that has no place
+    /// there is refused on every way in.
+    #[test]
+    fn a_sequence_number_no_log_can_have_is_refused() {
+        fn read<T: Wire>(value: &T) -> bool {
+            let bytes = encode(value).expect("in the profile");
+            decode::<T>(&bytes).is_ok()
+        }
+        for (sequence, is_read) in [
+            (AUDIT_SEQUENCE_MAX, true),
+            (AUDIT_SEQUENCE_MAX + 1, false),
+            (u64::MAX, false),
+        ] {
+            let log = opening().log;
+            let place = AuditPosition {
+                sequence,
+                ..position()
+            };
+            let recorded = AuditReply::Recorded(AuditReceipt {
+                log,
+                position: place,
+            });
+            let compared = AuditReply::Compared(AuditCompared {
+                log,
+                end: place,
+                has_seen: true,
+            });
+            assert_eq!([read(&recorded), read(&compared)], [is_read; 2]);
+            assert_eq!(read(&AuditRequest::Compare(Some(place))), is_read);
+            assert_eq!(read(&AuditAdminReply::CheckedTo(place)), is_read);
+            let broken = AuditFinding::Broken {
+                sequence,
+                flaw: AuditFlaw::ALL[0],
+            };
+            assert_eq!(read(&broken), is_read);
+            assert_eq!(read(&AuditFinding::Whole { log, head: place }), is_read);
         }
     }
 

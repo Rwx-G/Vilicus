@@ -10,7 +10,7 @@ use vilicus_types::{ADULT_VETO_DELAY, DeadlineKind, Principal, SuspensionCause, 
 use super::*;
 use crate::alert::{AdultsAlert, Alert, Alerts};
 use crate::audit::Bounds;
-use crate::audit::tests::{Mode, PATIENT, SHORT, Writer, recording, trail_to};
+use crate::audit::tests::{Mode, PATIENT, SPOOLING, Writer, recording, trail_to};
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
@@ -278,7 +278,7 @@ fn every_command_has_its_entry() {
 #[test]
 fn no_command_changes_anything_while_the_audit_writer_is_away() {
     let (mut core, shown) = Core::suspended("admin-away");
-    core.wait_no_longer_than(SHORT);
+    core.wait_no_longer_than(SPOOLING);
     core.writer.set(Mode::Leaves);
     let acknowledge = AdminRequest::ClockAcknowledge {
         suspension: shown.id,
@@ -307,7 +307,7 @@ fn a_command_without_its_entry_says_that_it_was_done() {
         ("admin-unsaid", Mode::RecordsUnsaid),
     ] {
         let (mut core, shown) = Core::suspended(label);
-        core.wait_no_longer_than(SHORT);
+        core.wait_no_longer_than(SPOOLING);
         // The connection is there, and the writer well, until the entry comes.
         core.runtime
             .block_on(

@@ -176,7 +176,9 @@ fn a_second_core_opens_no_file_of_the_first() {
         prepare(runtime, execution, &paths, &directory, &stop, |_| Ok(()))
     };
     let _first = prepare(&first_runtime, &first, &directory).expect("started");
-    assert!(first.core_db().is_some());
+    // It makes its spool once core.db is open.
+    let spool = first.core_db().expect("open").spool_state();
+    first_runtime.block_on(spool).expect("a spool");
     let before = files_of(&paths);
     let second = |directory: &Path| {
         let (runtime, second) = started();

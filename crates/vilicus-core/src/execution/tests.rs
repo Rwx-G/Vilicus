@@ -34,8 +34,8 @@ use vilicus_types::{
 use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
-use crate::audit::tests::{Mode, PATIENT, SHORT, Writer, audited, owed};
-use crate::audit::{Audited, Bounds, OwedEntry, Standing, Unrecorded};
+use crate::audit::tests::{Mode, PATIENT, SHORT, SPOOLING, Writer, audited, owed};
+use crate::audit::{Audited, Bounds, OwedEntry, Unrecorded};
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
@@ -1703,19 +1703,73 @@ fn no_write_runs_while_the_audit_writer_is_away() {
         until(|| {
             instance
                 .runtime
-                .block_on(
-                    instance
-                        .execution
-                        .trail()
-                        .ready(Tier::ReversibleWrite, Standing::Ordinary),
-                )
+                .block_on(instance.act(&writers, "add", "now"))
                 .is_ok()
         });
-        instance
-            .runtime
-            .block_on(instance.act(&writers, "add", "now"))
-            .expect("done");
-        assert_eq!(instance.outcomes(1), [AuditOutcome::Done]);
+        let last = instance.writer.entries().pop().expect("an entry");
+        assert_eq!(last.outcome, AuditOutcome::Done);
+    }
+}
+
+/// Review M1: a writer that runs without a log it can write takes no entry, and answers. Not one write runs,
+/// the first after the start included.
+#[test]
+fn no_write_runs_while_the_writer_has_no_log() {
+    for error in [AuditError::NoKey, AuditError::NoLog, AuditError::Damaged] {
+        let instance = Instance::new("action-no-log");
+        let (writers, _) = instance.open();
+        instance.writer.set(Mode::Refuses(error));
+        for _ in 0..3 {
+            let act = instance.act(&writers, "add", "never");
+            let answer = instance.runtime.block_on(act);
+            let Err(ActionError::Unaudited {
+                outcome: Err(Refusal::Audit(refused)),
+                ..
+            }) = answer
+            else {
+                panic!("{answer:?}")
+            };
+            assert_eq!(refused, Unrecorded::Refused(error));
+        }
+        let kept = instance.runtime.block_on(titles(&writers, "tasks"));
+        assert!(kept.is_empty(), "{kept:?}");
+        // The log is put back: the check finds it, and nothing else has to happen first.
+        instance.writer.set(Mode::Records);
+        let act = instance.act(&writers, "add", "now");
+        instance.runtime.block_on(act).expect("done");
+    }
+}
+
+/// Review M1: a log that is there and takes an entry too slowly, or none, passes the check. The write that
+/// finds it has its entry owed, and no other begins until the log took an entry.
+#[test]
+fn one_write_at_most_runs_on_a_log_that_takes_no_entry() {
+    for ill in [
+        Mode::Slow(2 * SHORT.append),
+        Mode::Refuses(AuditError::NotRecorded),
+    ] {
+        let files = new_files(&scratch_dir("action-slow-log"), Partition::Household);
+        let instance = Instance::with(4, files, Writer::new(), SHORT);
+        let (writers, _) = instance.open();
+        instance.writer.set(ill);
+        for number in 0..5 {
+            let act = instance.act(&writers, "add", &format!("title {number}"));
+            let answer = instance.runtime.block_on(act);
+            assert!(
+                matches!(answer, Err(ActionError::Unaudited { .. })),
+                "{answer:?}"
+            );
+        }
+        let kept = instance.runtime.block_on(titles(&writers, "tasks"));
+        assert_eq!(kept, ["title 0"], "{ill:?}");
+        instance.writer.set(Mode::Records);
+        until(|| {
+            instance
+                .runtime
+                .block_on(instance.act(&writers, "add", "after"))
+                .is_ok()
+        });
+        until(|| instance.runtime.block_on(owed_in(&writers, "tasks")) == 0);
     }
 }
 
@@ -1723,7 +1777,7 @@ impl Instance {
     /// One with an open `core.db`, so with a spool, and a writer it does not wait for long.
     fn with_a_spool(label: &str) -> Self {
         let files = new_files(&scratch_dir(label), Partition::Household);
-        let instance = Self::with(4, files, Writer::new(), SHORT);
+        let instance = Self::with(4, files, Writer::new(), SPOOLING);
         let paths = new_paths(&format!("{label}-core"));
         let clocks = Arc::new(SetClocks::at(noon()));
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");

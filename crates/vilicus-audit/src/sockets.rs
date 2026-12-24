@@ -217,7 +217,7 @@ impl Writer {
             AUDIT_PROTOCOL,
             Some(CORE_UNIT),
             |store, request: Request<AuditRequest>| -> Result<AuditReply, _> {
-                store.append(request)
+                store.serve(request)
             },
         );
         let why = match first(evidence.end.come(), served).await {

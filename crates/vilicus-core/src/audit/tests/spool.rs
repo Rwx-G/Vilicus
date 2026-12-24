@@ -11,7 +11,7 @@ use super::*;
 use crate::alert::{Alert, InstanceAdminAlert};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
-use crate::core_db::{BesideNewCoreDb, CorePaths, create};
+use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolSize, create};
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
 use crate::recovery::RecoveryRefused;
@@ -39,8 +39,12 @@ impl Core {
     }
 
     fn on(paths: CorePaths, writer: Writer, bounds: Bounds) -> Self {
+        Self::of_size(paths, writer, bounds, SMALL)
+    }
+
+    fn of_size(paths: CorePaths, writer: Writer, bounds: Bounds, size: SpoolSize) -> Self {
         let runtime = runtime();
-        let core_db = Arc::new(Opening::default());
+        let core_db = Arc::new(Opening::new(size));
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), bounds);
         let (running, closed) = channel::<()>();
         let clocks = Arc::new(SetClocks::at(noon()));
@@ -164,7 +168,7 @@ fn what_waited_is_recorded_first_and_in_order() {
 #[test]
 fn what_waited_is_recorded_once_through_a_crash() {
     for ends in [Mode::Leaves, Mode::RecordsUnsaid, Mode::Records] {
-        let core = Core::new(&format!("trail-crash-{ends:?}").to_lowercase(), SHORT);
+        let core = Core::new(&format!("trail-crash-{ends:?}").to_lowercase(), SPOOLING);
         core.lose_the_writer();
         for number in 1..=3 {
             assert_eq!(core.append(number), Ok(Kept::Spooled));
@@ -187,7 +191,7 @@ fn what_waited_is_recorded_once_through_a_crash() {
 /// AC5: an entry altered on the disk is not recorded, the others are, and it is given up once.
 #[test]
 fn an_altered_entry_is_left_out_and_holds_nothing_back() {
-    let core = Core::new("trail-altered", SHORT);
+    let core = Core::new("trail-altered", SPOOLING);
     core.lose_the_writer();
     for number in 1..=3 {
         core.append(number).expect("spooled");
@@ -215,7 +219,7 @@ fn an_altered_entry_is_left_out_and_holds_nothing_back() {
 /// An entry that the writer refuses for good does not keep the next ones waiting.
 #[test]
 fn an_entry_in_conflict_is_given_up() {
-    let core = Core::new("trail-conflict", SHORT);
+    let core = Core::new("trail-conflict", SPOOLING);
     core.lose_the_writer();
     for number in 1..=2 {
         core.append(number).expect("spooled");
@@ -244,7 +248,7 @@ const TIERS: [Tier; 4] = [
 /// comes back; and that the emergency set always may.
 #[test]
 fn what_may_begin_follows_the_tier() {
-    let core = Core::new("trail-ready", SHORT);
+    let core = Core::new("trail-ready", SPOOLING);
     let answers = || TIERS.map(|tier| core.ready(tier, ORDINARY));
     let emergencies = || {
         for tier in TIERS {
@@ -324,7 +328,7 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             ORDINARY
         };
         assert_eq!(how.standing(), expected, "{how:?}");
-        let core = Core::new(&format!("trail-emergency-{how:?}").to_lowercase(), SHORT);
+        let core = Core::new(&format!("trail-emergency-{how:?}").to_lowercase(), SPOOLING);
         core.lose_the_writer();
         for number in 1..SMALL.entries {
             core.append(u8::try_from(number).expect("small"))
@@ -381,7 +385,7 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
 /// Wrong passphrases do not take the room of the unlocks.
 #[test]
 fn a_failed_unlock_does_not_take_the_reserve() {
-    let core = Core::new("trail-failed-unlocks", SHORT);
+    let core = Core::new("trail-failed-unlocks", SPOOLING);
     core.lose_the_writer();
     for _ in 0..SMALL.entries + SMALL.reserve + 2 {
         let wrong = Err::<(), _>(UnlockRefused::WrongPassphrase);
@@ -399,7 +403,7 @@ fn a_failed_unlock_does_not_take_the_reserve() {
 /// recorded.
 #[test]
 fn an_entry_that_a_file_has_waits_there() {
-    let core = Core::new("trail-from-file", SHORT);
+    let core = Core::new("trail-from-file", SPOOLING);
     core.lose_the_writer();
     let sent_again = || {
         let entry = owed(9);
@@ -419,27 +423,128 @@ fn an_entry_that_a_file_has_waits_there() {
 fn a_writer_that_hangs_does_not_hold_up_each_entry() {
     let bounds = Bounds {
         owed: LONG,
-        ..SHORT
+        ..SPOOLING
     };
     let core = Core::new("trail-hung", bounds);
     core.writer.set(Mode::Silent);
     let begun = Instant::now();
     assert_eq!(core.append(0), Ok(Kept::Spooled));
-    assert!(begun.elapsed() >= SHORT.append);
+    assert!(begun.elapsed() >= SPOOLING.append);
     let begun = Instant::now();
     for number in 1..=4 {
         assert_eq!(core.append(number), Ok(Kept::Spooled));
-        std::thread::sleep(SHORT.reconnect);
+        std::thread::sleep(SPOOLING.reconnect);
     }
-    assert!(begun.elapsed() < SHORT.append, "{:?}", begun.elapsed());
+    assert!(begun.elapsed() < SPOOLING.append, "{:?}", begun.elapsed());
     assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 1);
+}
+
+/// More entries than a slow but healthy writer records in the time that each may wait, behind others that
+/// wait in the spool or not: each is kept, once and on the one connection, and nobody is told that
+/// the writer is away.
+#[test]
+fn a_backlog_is_kept_and_is_no_fault_of_the_writer() {
+    const EACH: usize = 40;
+    let paths = new_paths("trail-backlog");
+    let clocks = SetClocks::at(noon());
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+    let size = SpoolSize {
+        entries: 200,
+        reserve: 2,
+    };
+    let core = Core::of_size(paths, Writer::new(), SPOOLING, size);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    let slowly = Mode::Slow(SPOOLING.append / 15);
+    let mut expected = 0;
+    for is_behind_a_spool in [false, true] {
+        let mut outages = 0;
+        if is_behind_a_spool {
+            core.writer.set(Mode::Refuses(AuditError::NotRecorded));
+            for _ in 0..EACH {
+                expected += 1;
+                let entry = u8::try_from(expected).expect("small");
+                assert_eq!(core.append(entry), Ok(Kept::Spooled));
+            }
+            outages = 1;
+        }
+        let taken = core.writer.connections().1;
+        core.writer.set(slowly);
+        let asked: Vec<_> = (0..EACH)
+            .map(|_| {
+                expected += 1;
+                let entry = owed(u8::try_from(expected).expect("small"));
+                let trail = core.trail.clone();
+                let appending = async move { trail.append(&entry, ORDINARY).await };
+                core.runtime.spawn(appending)
+            })
+            .collect();
+        for appending in asked {
+            let kept = core.runtime.block_on(appending).expect("ran");
+            assert!(kept.is_ok(), "{is_behind_a_spool}: {kept:?}");
+        }
+        until(|| core.waiting() == 0);
+        core.writer.wait_for(expected);
+        assert_eq!(core.writer.connections().1, taken, "{is_behind_a_spool}");
+        let away = core.told(InstanceAdminAlert::AuditWriterAway);
+        assert_eq!(away, outages, "{is_behind_a_spool}");
+        core.writer.set(Mode::Records);
+    }
+    let mut ids: Vec<_> = core
+        .writer
+        .entries()
+        .iter()
+        .map(|entry| entry.id.to_bytes())
+        .collect();
+    assert_eq!(ids.len(), expected, "each once");
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), expected);
+}
+
+/// Whoever asks may stop waiting for its turn. The entry has its place all the same, and nobody hears that the
+/// writer is away.
+#[test]
+fn an_entry_nobody_waits_for_any_more_is_kept() {
+    const COUNT: u8 = 40;
+    let paths = new_paths("trail-late");
+    let clocks = SetClocks::at(noon());
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+    let size = SpoolSize {
+        entries: 200,
+        reserve: 2,
+    };
+    let bounds = Bounds {
+        append: LONG,
+        ..SHORT
+    };
+    let core = Core::of_size(paths, Writer::new(), bounds, size);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    let taken = core.writer.connections().1;
+    core.writer.set(Mode::Slow(SHORT.whole / 15));
+    let asked: Vec<_> = (0..COUNT)
+        .map(|number| {
+            let trail = core.trail.clone();
+            let appending = async move { trail.append(&owed(number), ORDINARY).await };
+            core.runtime.spawn(appending)
+        })
+        .collect();
+    for appending in asked {
+        let kept = core.runtime.block_on(appending).expect("ran");
+        assert!(matches!(kept, Ok(_) | Err(Unrecorded::Busy)), "{kept:?}");
+    }
+    core.writer.set(Mode::Records);
+    core.writer.wait_for(COUNT.into());
+    until(|| core.waiting() == 0);
+    assert_eq!(core.writer.entries().len(), usize::from(COUNT));
+    assert_eq!(core.writer.connections().1, taken);
+    assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 0);
 }
 
 /// Without `core.db` there is no spool: a write that can be undone needs the log as well.
 #[test]
 fn no_core_db_is_no_spool() {
     let (runtime, writer) = (runtime(), Writer::new());
-    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SHORT);
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SPOOLING);
     writer.set(Mode::Leaves);
     let ready = runtime.block_on(trail.ready(Tier::ReversibleWrite, ORDINARY));
     assert_eq!(ready, Err(Unrecorded::Away));

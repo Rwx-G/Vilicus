@@ -46,7 +46,7 @@ use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, oneshot};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{AuditError, AuditOutcome};
 use vilicus_types::{ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, Tier};
@@ -80,10 +80,14 @@ const QUEUED: usize = 64;
 /// How long the trail waits.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds {
-    /// From the request to append an entry to its acknowledgement. `[ASSUMPTION]`.
+    /// For the writer, from when an entry is sent to its acknowledgement: one that takes longer is away.
+    /// `[ASSUMPTION]`.
     pub(crate) append: Duration,
-    /// What is left after that to have the entry wait in the spool. `[ASSUMPTION]`.
+    /// What is left of `whole` to have the entry wait in the spool. `[ASSUMPTION]`.
     pub(crate) spool: Duration,
+    /// For whoever asks, those before them included. What waited in vain says nothing of the writer.
+    /// `[ASSUMPTION]`.
+    pub(crate) whole: Duration,
     /// Time before the next attempt while that lasts.
     pub(crate) again: Duration,
     /// Time before the next one while nothing is asked.
@@ -97,18 +101,21 @@ impl Bounds {
     pub(crate) const CORE: Self = Self {
         append: Duration::from_secs(3),
         spool: Duration::from_secs(1),
+        whole: Duration::from_secs(4),
         again: Duration::from_millis(100),
         reconnect: Duration::from_secs(1),
         owed: Duration::from_secs(30),
     };
 }
 
-// A call that began just before SIGTERM still has its entry within the end of the process.
+// A call that runs at SIGTERM still has its entry within the end of the process; so has a refusal after the
+// check that refused it, which waits twice.
 const _: () = assert!(
-    vilicus_types::HANDLER_TIME_BUDGET.as_secs()
-        + Bounds::CORE.append.as_secs()
-        + Bounds::CORE.spool.as_secs()
+    vilicus_types::HANDLER_TIME_BUDGET.as_secs() + Bounds::CORE.whole.as_secs()
         < CLOSE_BOUND.as_secs()
+        && 2 * Bounds::CORE.whole.as_secs() < CLOSE_BOUND.as_secs()
+        && Bounds::CORE.append.as_secs() + Bounds::CORE.spool.as_secs()
+            <= Bounds::CORE.whole.as_secs()
 );
 
 /// Where an entry is on the disk.
@@ -124,6 +131,8 @@ pub(crate) enum Kept {
 pub enum Unrecorded {
     /// The writer did not answer in time. It may have the entry.
     Away,
+    /// Too many entries were before it. The writer may have it.
+    Busy,
     /// The writer answered with this.
     Refused(AuditError),
     /// The writer is back, and records the entries that waited for it first.
@@ -138,6 +147,7 @@ impl fmt::Display for Unrecorded {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Away => formatter.write_str("the audit writer does not answer"),
+            Self::Busy => formatter.write_str("too many entries wait for the audit writer"),
             Self::Refused(error) => write!(formatter, "the audit writer refused: {}", error.code()),
             Self::CatchingUp => {
                 formatter.write_str("the audit writer records the entries that waited for it first")
@@ -167,6 +177,7 @@ impl ClientFacingError for Unrecorded {
     fn code(&self) -> ErrorCode {
         match self {
             Self::Away => ErrorCode::from_static("audit.away"),
+            Self::Busy => ErrorCode::from_static("audit.busy"),
             Self::Refused(error) => error.code(),
             Self::CatchingUp => ErrorCode::from_static("audit.catching_up"),
             Self::SpoolFull => ErrorCode::from_static("audit.spool_full"),
@@ -177,6 +188,7 @@ impl ClientFacingError for Unrecorded {
     fn message_key(&self) -> MessageKey {
         match self {
             Self::Away => MessageKey::from_static("error.audit.away"),
+            Self::Busy => MessageKey::from_static("error.audit.busy"),
             Self::Refused(error) => error.message_key(),
             Self::CatchingUp => MessageKey::from_static("error.audit.catching_up"),
             Self::SpoolFull => MessageKey::from_static("error.audit.spool_full"),
@@ -251,7 +263,8 @@ impl Trail {
     }
 
     /// Whether something of `tier` and `standing` may begin now, as far as its entry goes: asked before it
-    /// does.
+    /// does. What needs the log has the writer look at it: it is there, it opens under its key, and nobody moved
+    /// its end. The entry sent next can still fail, on a disk that is full or slow for one.
     pub(crate) async fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {
         let need = match (standing, tier) {
             (Standing::Emergency, _) | (Standing::Ordinary, Tier::Read) => return Ok(()),
@@ -352,15 +365,18 @@ impl Trail {
     }
 
     async fn ask(&self, ask: Ask) -> Result<Kept, Unrecorded> {
-        let until = Instant::now() + self.0.bounds.append;
+        let whole = self.0.bounds.whole;
+        let until = Instant::now() + whole;
         let (reply, answer) = oneshot::channel();
         let asked = Asked { ask, until, reply };
-        let left = until.saturating_duration_since(Instant::now());
-        if self.0.link.send_timeout(asked, left).await.is_err() {
-            return Err(Unrecorded::Away);
+        if self.0.link.send_timeout(asked, whole).await.is_err() {
+            return Err(Unrecorded::Busy);
         }
-        // Dropped only with the runtime.
-        answer.await.unwrap_or(Err(Unrecorded::Away))
+        match timeout_at(until, answer).await {
+            // Dropped only with the runtime.
+            Ok(answer) => answer.unwrap_or(Err(Unrecorded::Away)),
+            Err(_) => Err(Unrecorded::Busy),
+        }
     }
 
     /// How long entries that could not be sent wait.

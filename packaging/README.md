@@ -97,11 +97,13 @@ This version makes no backup of its own, and a copy of a key that is sealed to a
 writer alone opens it, and only ever adds to it. `journalctl -u vilicus-audit` says when it records nothing, and why.
 It needs no restart of the Core once it records again.
 
-While the audit writer is stopped or records nothing, the Core refuses what cannot be undone and what only a person
-may do, and says so. The entries of the rest wait, encrypted, in `/var/lib/vilicus/audit-spool`, and are recorded in
-their order once the writer is back. That file has room for `audit_spool_size` of them. When it is full, every change
-is refused too, but a member can still unlock and lock. Without that file, or with one that was changed, the entries
-that waited there are lost: the Core tells the instance admin, and goes on. Leave it with the `core.db` it is beside.
+Before each command and each action that cannot be undone or that only a person may do, the Core asks the writer whether
+its log takes entries. It refuses them while the writer is stopped, or has no key, no log or a damaged one, and says so.
+The entries of the rest wait, encrypted, in `/var/lib/vilicus/audit-spool`, and are recorded in their order once the
+writer is back. That file has room for `audit_spool_size` of them. When it is full, every change is refused too, but a
+member can still unlock and lock. Without that file, or with one that was changed, the entries that waited there are
+lost: the Core tells the instance admin, and goes on. Leave it with the `core.db` it is beside. A disk that is full or
+too slow shows only as an entry is written: that one change stands, and its entry waits as well.
 
 - **To put a log back**, stop the writer first: it holds the files it opened, and one that is written over
   under it is at best refused. `audit.db-wal` holds the last entries until the writer stops well: keep it with the

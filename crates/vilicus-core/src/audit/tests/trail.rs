@@ -158,7 +158,9 @@ fn a_silent_writer_is_waited_for_within_the_bound() {
         })
         .collect();
     for waits in waiting {
-        assert_eq!(runtime.block_on(waits).expect("ran"), Err(Unrecorded::Away));
+        let answer = runtime.block_on(waits).expect("ran");
+        let is_said = matches!(answer, Err(Unrecorded::Away | Unrecorded::Busy));
+        assert!(is_said, "{answer:?}");
     }
     let took = begun.elapsed();
     assert!(took >= SHORT.append, "{took:?}");
@@ -171,6 +173,61 @@ fn a_silent_writer_is_waited_for_within_the_bound() {
     writer.set(Mode::Records);
     append(&runtime, &trail, 12).expect("recorded");
     until(|| writer.connections().0 == 1);
+}
+
+/// Appends `count` entries at once, and gives how many were recorded for whoever asked; the others are told
+/// that too many wait, and nothing worse of the writer.
+fn at_once(runtime: &Runtime, trail: &Trail, count: u8) -> usize {
+    let asking: Vec<_> = (0..count)
+        .map(|number| {
+            let trail = trail.clone();
+            runtime.spawn(async move { trail.append(&owed(number), Standing::Ordinary).await })
+        })
+        .collect();
+    let answers: Vec<_> = asking
+        .into_iter()
+        .map(|asked| runtime.block_on(asked).expect("ran"))
+        .collect();
+    for answer in &answers {
+        assert!(
+            matches!(answer, Ok(Kept::InLog) | Err(Unrecorded::Busy)),
+            "{answer:?}"
+        );
+    }
+    answers.iter().filter(|answer| answer.is_ok()).count()
+}
+
+/// Review M2: sixty entries at once wait longer together than the writer may take for one. A writer that
+/// takes each in time is not away: its connection stays, nobody is alerted, and all are recorded when who asks
+/// waits long enough.
+#[test]
+fn a_long_queue_is_no_illness_of_the_writer() {
+    for (each, whole, all) in [
+        (Duration::from_millis(20), LONG, true),
+        (Duration::from_millis(20), SHORT.whole, false),
+        // Slow, and within its time for each.
+        (Duration::from_millis(150), SHORT.whole, false),
+    ] {
+        let (runtime, writer) = (runtime(), Writer::new());
+        let bounds = Bounds {
+            append: Duration::from_secs(1),
+            whole,
+            ..PATIENT
+        };
+        let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
+        until(|| writer.connections() == (1, 1));
+        writer.set(Mode::Slow(each));
+        let recorded = at_once(&runtime, &trail, 60);
+        assert!(recorded > 0, "{each:?}");
+        assert_eq!(recorded == 60, all, "{recorded} at {each:?}");
+        writer.set(Mode::Records);
+        append(&runtime, &trail, 61).expect("recorded");
+        runtime
+            .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+            .expect("well");
+        assert_eq!(writer.connections(), (1, 1), "{each:?}");
+        assert_eq!(alerts.raised(), [], "{each:?}");
+    }
 }
 
 /// The entries of `core.db` are sent when the Core starts, that of `vilicus instance create` first, and once.

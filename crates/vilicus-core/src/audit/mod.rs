@@ -37,7 +37,8 @@
 //! tried again. When the writer leaves after that, an action that needs the log is answered with its outcome,
 //! which stands, and with the word that its entry is not known to be recorded.
 //!
-//! Without an open `core.db`, and once the Core stops, there is no spool, and every write needs the log.
+//! Without an open `core.db`, and once the Core stops, there is no spool, and whatever begins
+//! needs the log, but for the emergency set.
 
 use std::fmt;
 use std::io;

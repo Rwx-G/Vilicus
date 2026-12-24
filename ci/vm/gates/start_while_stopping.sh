@@ -16,6 +16,9 @@ round() {
   local stopped=$1
   sudo rm -rf --one-file-system /var/lib/vilicus/work
   sudo install -d -o vilicus-core -m 0700 /var/lib/vilicus/work
+  # Without an audit writer, the entry of the action has its place in the spool of a core.db.
+  sudo systemd-run --quiet --wait --pipe --property=User=vilicus-core --property=UMask=0077 \
+    --property=LimitMEMLOCK=64M $opt/vilicus-testbed core --create-core-db /var/lib/vilicus/work
   begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')
   sudo systemctl start vilicus.target
   sudo mkdir -p "$run/peer/$unit"

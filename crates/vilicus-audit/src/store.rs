@@ -297,7 +297,8 @@ impl Store {
         if let (Some(seen), false) = (&seen, has_seen) {
             log::line(format_args!(
                 "the Core knew this log with {} entries, and the last of them is not in it any more as it was, \
-                 entries={}: its end was cut, or an older copy put back",
+                 entries={}: its end was cut, an older copy put back, or the file is damaged. \
+                 `vilicus audit verify` tells the last from the others",
                 seen.sequence,
                 open.log.head().sequence
             ));

@@ -270,6 +270,19 @@ fn a_log_says_whether_it_has_a_place_it_gave() {
     assert_eq!(compare(&mut keyless, None), Err(AuditError::NoKey));
 }
 
+/// The files are looked at before anything is said of them, also when no place was given: the pages that this
+/// process has read are of the log that was there.
+#[test]
+fn a_log_moved_under_its_writer_is_not_compared() {
+    let (directory, mut store) = begun("compare-moved");
+    append(&mut store, 1).expect("recorded");
+    fs::rename(directory.join(AUDIT_FILE_NAME), directory.join("moved")).expect("moved");
+    let Message::Request(request) = AuditRequest::compare(id(9), None) else {
+        panic!("no request")
+    };
+    assert_eq!(store.serve(request), Err(AuditError::Damaged));
+}
+
 #[test]
 fn a_log_begins_with_a_permit_only_and_the_permit_is_used_up() {
     let directory = directory("permit");

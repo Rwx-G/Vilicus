@@ -81,7 +81,7 @@ impl Core {
             .block_on(self.trail.append(&owed(number), ORDINARY))
     }
 
-    fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {
+    pub(super) fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {
         self.runtime.block_on(self.trail.ready(tier, standing))
     }
 
@@ -93,7 +93,7 @@ impl Core {
     }
 
     /// How many times the instance admin was told of `alert`.
-    fn told(&self, alert: InstanceAdminAlert) -> u32 {
+    pub(super) fn told(&self, alert: InstanceAdminAlert) -> u32 {
         self.alerts.times_of(&Alert::from(alert))
     }
 

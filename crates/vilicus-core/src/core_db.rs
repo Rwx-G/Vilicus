@@ -922,6 +922,14 @@ impl CoreDb {
         self.run(|keeper| Ok(keeper.store.transaction(read)?)).await
     }
 
+    /// Has the writer of `core.db` do nothing else for `time`.
+    #[cfg(test)]
+    pub(crate) fn hold(&self, time: Duration) {
+        let queue = self.queue().expect("open");
+        let held = queue.try_send(Box::new(move |_| std::thread::sleep(time)));
+        assert!(held.is_ok(), "there is room");
+    }
+
     /// Whether a suspension lasts. It is said from the reading that showed the doubt, also when the
     /// suspension cannot be written.
     pub(crate) fn clock_trust(&self) -> ClockTrust {

@@ -3,12 +3,13 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Instant;
 
 use super::spool::{Core, until};
 use super::*;
 use crate::alert::{Alert, InstanceAdminAlert};
 use crate::core_db::tests::new_paths;
-use crate::core_db::CorePaths;
+use crate::core_db::{CorePaths, store_of};
 
 impl Core {
     fn alerts(&self) -> Vec<Alert> {
@@ -330,4 +331,159 @@ fn a_log_that_left_is_told_with_its_count() {
     });
     assert_eq!(core.alerts(), [replaced(5)], "the first one again, cut");
     assert_eq!(core.times(), 2);
+}
+
+/// A writer that takes a connection and answers nothing is away: an entry that comes as it is compared with waits in
+/// the spool, in the time there is for one.
+#[test]
+fn an_entry_behind_a_comparison_without_an_answer_waits_in_the_spool() {
+    let core = core_within(Bounds::CORE, "end-hung", 1);
+    core.writer.set(Mode::Silent);
+    let before = core.writer.compared();
+    core.writer.hang_up();
+    core.writer.wait_compared(before);
+    assert_eq!(core.append(2), Ok(Kept::Spooled));
+    assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 1);
+}
+
+/// A late comparison ends its connection, whose next answer would be that one, and the log is compared again with
+/// nothing else to ask.
+#[test]
+fn a_late_comparison_ends_its_connection_and_is_made_again() {
+    let core = core_within(SHORT, "end-late", 2);
+    core.writer.cut(1);
+    core.writer.set(Mode::SilentAtComparisons);
+    core.writer.hang_up();
+    until(|| core.told(InstanceAdminAlert::AuditWriterAway) > 0);
+    let (_, taken) = core.writer.connections();
+    until(|| core.writer.connections().1 > taken);
+    core.writer.set(Mode::Records);
+    until(|| !core.ends_lost().is_empty());
+    assert_eq!(core.ends_lost(), [(2, 1)]);
+    assert_eq!(core.append(3), Ok(Kept::InLog));
+}
+
+/// A writer that records and does not say how its log stands, whatever way it does not, is told after a while, and
+/// once until it says so.
+#[test]
+fn a_log_that_is_never_compared_is_told_once() {
+    let bounds = Bounds {
+        uncompared: Duration::from_millis(300),
+        ..PATIENT
+    };
+    for mode in [Mode::LeavesAtComparisons, Mode::RefusesComparisons] {
+        let core = core_within(bounds, "end-unchecked", 3);
+        core.writer.cut(1);
+        core.writer.set(mode);
+        core.writer.hang_up();
+        let before = core.writer.compared();
+        core.writer.wait_compared(before + 1);
+        core.append(4).expect("recorded");
+        let told = || core.told(InstanceAdminAlert::AuditEndUnchecked);
+        until(|| told() > 0);
+        core.writer.wait_compared(core.writer.compared() + 10);
+        assert_eq!(told(), 1, "{mode:?}");
+        core.writer.set(Mode::Records);
+        until(|| !core.ends_lost().is_empty());
+        assert_eq!(core.ends_lost()[0].0, 3, "the cut is found all the same");
+        // From then on it is told anew.
+        core.writer.set(mode);
+        core.writer.hang_up();
+        until(|| told() == 2);
+    }
+}
+
+/// It is not told of a writer that is only slow for a moment, nor of one that says how its log stands.
+#[test]
+fn a_comparison_that_fails_for_a_moment_is_not_told() {
+    let core = core_with("end-moment", 2);
+    let before = core.writer.compared();
+    core.writer.set(Mode::RefusesComparisons);
+    core.writer.hang_up();
+    core.writer.wait_compared(before + 2);
+    core.writer.set(Mode::Records);
+    until(|| core.writer.compared() > before + 2);
+    core.append(3).expect("recorded");
+    assert_eq!(core.alerts(), []);
+    assert_eq!(core.told(InstanceAdminAlert::AuditEndUnchecked), 0);
+}
+
+/// A `core.db` that cannot be written as the end is found lost: the alert comes once it can, and once.
+#[test]
+fn a_lost_end_that_cannot_be_written_is_told_later() {
+    let core = core_with("end-unwritable", 3);
+    core.commit();
+    let mut other = store_of(&core.paths);
+    other
+        .transaction(|_| {
+            core.writer.cut(1);
+            let before = core.writer.compared();
+            core.writer.hang_up();
+            // The second one is made after the first could not be written.
+            core.writer.wait_compared(before + 1);
+            Ok::<_, vilicus_storage::Error>(())
+        })
+        .expect("released");
+    drop(other);
+    until(|| !core.ends_lost().is_empty());
+    assert_eq!(core.ends_lost(), [(3, 1)]);
+    core.restart_writer(|_| {});
+    assert_eq!(core.times(), 1);
+}
+
+/// A `core.db` that takes its time holds up the comparison, and no entry that the log takes. What it was told of late
+/// is not told again.
+#[test]
+fn a_slow_core_db_holds_up_no_entry_at_a_comparison() {
+    const HELD: Duration = Duration::from_secs(2);
+    let bounds = Bounds {
+        spool: Duration::from_millis(100),
+        ..PATIENT
+    };
+    let core = core_within(bounds, "end-slow", 3);
+    core.commit();
+    let core_db = core.core_db.get().expect("open");
+    core.writer.cut(1);
+    let before = core.writer.compared();
+    core_db.hold(HELD);
+    let begun = Instant::now();
+    core.writer.hang_up();
+    core.writer.wait_compared(before);
+    assert_eq!(core.append(4), Ok(Kept::InLog));
+    assert!(begun.elapsed() < HELD, "{:?}", begun.elapsed());
+    until(|| !core.ends_lost().is_empty());
+    core.restart_writer(|_| {});
+    assert_eq!((core.ends_lost(), core.times()), (vec![(3, 1)], 1));
+
+    // The first comparison of a Core reads the place as well.
+    let (paths, writer) = core.end();
+    writer.set(Mode::NeverGreets);
+    let core = Core::on(paths, writer, bounds);
+    core.ready(Tier::Read, Standing::Ordinary).expect("room");
+    let core_db = core.core_db.get().expect("open");
+    let (_, taken) = core.writer.connections();
+    core_db.hold(HELD);
+    let begun = Instant::now();
+    core.writer.set(Mode::Records);
+    core.writer.hang_up();
+    until(|| core.writer.connections().1 > taken);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(core.append(5), Ok(Kept::InLog));
+    assert!(begun.elapsed() < HELD, "{:?}", begun.elapsed());
+}
+
+/// The number of a place is the word of the writer: one that no log can have is no answer, and `core.db` goes on
+/// being written.
+#[test]
+fn a_place_no_log_can_have_is_no_answer() {
+    let core = core_within(SPOOLING, "end-huge", 2);
+    core.commit();
+    core.writer.log().ahead = 1 << 63;
+    assert_eq!(core.append(3), Ok(Kept::Spooled));
+    core.commit();
+    assert_eq!(core.kept(), Some(2));
+    core.writer.log().ahead = 0;
+    until(|| core.waiting() == 0);
+    core.restart_writer(|_| {});
+    assert_eq!(core.ends_lost(), []);
 }

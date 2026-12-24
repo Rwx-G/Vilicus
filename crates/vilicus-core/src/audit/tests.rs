@@ -31,6 +31,7 @@ pub(crate) const PATIENT: Bounds = Bounds {
     again: Duration::from_millis(10),
     reconnect: Duration::from_millis(20),
     owed: Duration::from_millis(50),
+    uncompared: LONG,
 };
 
 /// For one that does not.
@@ -68,6 +69,12 @@ pub(crate) enum Mode {
     RecordsUpTo(usize),
     /// Records each entry after this time, and answers a check at once.
     Slow(Duration),
+    /// Records, and closes the connection when it is asked how the log stands.
+    LeavesAtComparisons,
+    /// Records, and refuses to say how the log stands.
+    RefusesComparisons,
+    /// Records, and does not say how the log stands: it keeps the connection until the Core ends it.
+    SilentAtComparisons,
 }
 
 struct Log {
@@ -83,6 +90,8 @@ struct Log {
     most: usize,
     /// How many times it was asked how it stands.
     compared: usize,
+    /// What is added to the sequence number of each place it gives.
+    ahead: u64,
 }
 
 impl Log {
@@ -96,14 +105,17 @@ impl Log {
         let mut hash = [0; AUDIT_HASH_LEN];
         hash[..8].copy_from_slice(&hasher.finish().to_be_bytes());
         AuditPosition {
-            sequence: sequence as u64,
+            sequence: self.ahead + sequence as u64,
             hash: AuditHash(hash),
         }
     }
 
     fn compare(&self, seen: Option<AuditPosition>) -> AuditCompared {
         let has = |seen: AuditPosition| {
-            let sequence = usize::try_from(seen.sequence).expect("few");
+            let Some(sequence) = seen.sequence.checked_sub(self.ahead) else {
+                return false;
+            };
+            let sequence = usize::try_from(sequence).expect("few");
             sequence <= self.entries.len() && self.position(sequence) == seen
         };
         AuditCompared {
@@ -134,6 +146,7 @@ impl Writer {
             taken: 0,
             most: 0,
             compared: 0,
+            ahead: 0,
         };
         let writer = Self {
             socket,
@@ -275,7 +288,19 @@ impl Writer {
                     body: body @ (AuditRequest::Check | AuditRequest::Compare(_)),
                     ..
                 }) => match self.checked(&body) {
-                    (Mode::Leaves, _) => return None,
+                    (Mode::Leaves, _) | (Mode::LeavesAtComparisons, AuditReply::Compared(_)) => {
+                        return None;
+                    }
+                    (Mode::RefusesComparisons, AuditReply::Compared(_)) => {
+                        Message::Response(Response {
+                            request_id,
+                            result: Err(AuditError::NotChecked.to_client_error()),
+                        })
+                    }
+                    (Mode::SilentAtComparisons, AuditReply::Compared(_)) => {
+                        let _ = std::io::copy(&mut client, &mut std::io::sink());
+                        return None;
+                    }
                     (Mode::Silent, _) => continue,
                     (
                         Mode::Refuses(
@@ -358,6 +383,9 @@ impl Writer {
             | Mode::RecordsUpTo(_)
             | Mode::Holds
             | Mode::NeverGreets
+            | Mode::LeavesAtComparisons
+            | Mode::RefusesComparisons
+            | Mode::SilentAtComparisons
             | Mode::Slow(_) => {}
         }
         let place = match log.entries.iter().position(|known| known.id == entry.id) {

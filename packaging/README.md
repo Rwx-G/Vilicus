@@ -163,10 +163,16 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   found last stays. A running writer sees a change of its files at the next
   entry or status, unless it falls within the moment an entry is written, or leaves the size and the change time as
   they were: root can do that through the clock or the disk.
-- **"It has not the last of them any more as it was"**: the end of the log was cut, or an older copy put back. Entries go
-  on being recorded, after the end it has now. If nobody meant it, copy the directory away as it is, and look in the
-  backups for the last log that has the entries. To put that one back shows the same alert again, for the entries that
-  were added to the short one.
+- **"It has not the last of them any more as it was"**: the end of the log was cut, an older copy put back, or the file
+  is damaged. Entries go on being recorded, after the end it has now. Copy the directory away as it is, and run
+  `vilicus audit verify`: it finds the entry of a damaged file that does not hold, and finds a log that was cut whole.
+  If nobody meant it, look in the backups for the last log that has the entries. To put that one back shows the same
+  alert again, for the entries that were added to the short one. A loss that comes before anybody had the alert is counted
+  on it, with the numbers of the largest one; the journal of the Core has each.
+- **"The audit writer does not say whether the audit log still has its last entries"**: for five minutes, no comparison of
+  the log with the place the Core keeps came to an end. Entries may be recorded all the same, and a log that was cut
+  meanwhile is not noticed. The journal of the Core has why the first attempt failed, and says when the log is
+  compared again.
 
 ## Removing
 

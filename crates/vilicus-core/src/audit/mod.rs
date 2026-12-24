@@ -98,6 +98,9 @@ pub(crate) struct Bounds {
     /// Time before entries that a file has and that could not be sent are tried again, and before the first
     /// one of the spool is, after a writer that took it and did not answer. `[ASSUMPTION]`.
     pub(crate) owed: Duration,
+    /// How long it may stay unknown whether the log has its last entry, before the instance admin is told: a
+    /// writer or a disk that is only slow for a moment is no alert. `[ASSUMPTION]`.
+    pub(crate) uncompared: Duration,
 }
 
 impl Bounds {
@@ -108,6 +111,7 @@ impl Bounds {
         again: Duration::from_millis(100),
         reconnect: Duration::from_secs(1),
         owed: Duration::from_secs(30),
+        uncompared: Duration::from_secs(5 * 60),
     };
 }
 

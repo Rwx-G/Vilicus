@@ -12,6 +12,7 @@ use vilicus_types::{ADULT_VETO_DELAY, AlertDeliveryState, Partition, SuspensionC
 pub(crate) use super::spool::tests::SMALL;
 use super::*;
 use crate::alert::InstanceAdminAlert;
+use crate::audit::ParameterHashes;
 use crate::audit::tests::owed;
 use crate::clock::testing::SetClocks;
 use crate::keys::tests::key_memory;
@@ -72,7 +73,15 @@ impl Core {
     fn on(paths: CorePaths, clocks: Arc<SetClocks>, alerts: Arc<Alerts>) -> Self {
         let (running, writer) = channel::<()>();
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
-        let db = CoreDb::open(&paths, on, Arc::clone(&alerts), SMALL, running).expect("opened");
+        let db = CoreDb::open(
+            &paths,
+            on,
+            Arc::clone(&alerts),
+            SMALL,
+            running,
+            &ParameterHashes::unkeyed(),
+        )
+        .expect("opened");
         Self {
             runtime: runtime(),
             paths,
@@ -142,7 +151,15 @@ fn faulted() -> InstanceAdminAlert {
 
 fn open_at(paths: &CorePaths) -> CoreDbUnavailable {
     let clocks = Arc::new(SetClocks::at(noon()));
-    CoreDb::open(paths, clocks, Arc::new(Alerts::default()), SMALL, ()).expect_err("refused")
+    CoreDb::open(
+        paths,
+        clocks,
+        Arc::new(Alerts::default()),
+        SMALL,
+        (),
+        &ParameterHashes::unkeyed(),
+    )
+    .expect_err("refused")
 }
 
 /// AC1: a `core.db` that is missing, damaged, empty or under another key is refused with its reason,

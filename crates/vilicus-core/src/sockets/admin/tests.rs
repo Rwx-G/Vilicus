@@ -13,7 +13,7 @@ use vilicus_types::{
 use super::*;
 use crate::alert::{AdultsAlert, Alert, Alerts};
 use crate::audit::Bounds;
-use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, trail_to};
+use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, hash_of, trail_to};
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
@@ -527,9 +527,11 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
             is_broken(AuditFlaw::Gone),
         ),
     ] {
-        assert_eq!(core.checked(finding), Ok(AdminReply::AuditCheckKept));
+        let request = AdminRequest::AuditChecked { finding };
+        assert_eq!(core.answer(request), Ok(AdminReply::AuditCheckKept));
         let entry = core.writer.entries().pop().expect("an entry");
         assert_eq!(entry.action.as_str(), "audit.verify");
+        assert_eq!(entry.parameters, hash_of(entry.id, &request));
         assert_eq!((entry.principal, entry.tier), (Principal::Cli, Tier::Read));
         assert_eq!(entry.outcome, outcome);
         assert_eq!(core.chain(), Some((noon(), kept)));
@@ -564,6 +566,12 @@ fn a_broken_log_does_not_lose_the_check_that_found_it() {
     let checks = entries
         .iter()
         .filter(|entry| entry.action.as_str() == "audit.verify");
+    for (sequence, entry) in checks.clone().enumerate() {
+        let sequence = sequence as u64;
+        let finding = Some(AuditFinding::Broken { sequence, flaw });
+        let request = AdminRequest::AuditChecked { finding };
+        assert_eq!(entry.parameters, hash_of(entry.id, &request), "{sequence}");
+    }
     assert_eq!(checks.count(), 6, "beside that of the creation");
     sending.abort();
 }

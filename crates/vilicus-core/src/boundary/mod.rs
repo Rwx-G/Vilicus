@@ -34,8 +34,11 @@ use vilicus_types::{Id, ModuleName, Rev};
 
 use crate::alert::InstanceAdminAlert;
 use crate::api::{ApiReads, Apis};
+use crate::audit::ParameterHashes;
 use crate::availability::{CallTicket, Fault, ModuleStates, ModuleUnavailable};
-use crate::record::{Call, CallResult, Invocation, RecordError, Stamper, run_call_reading};
+use crate::record::{
+    Call, CallResult, EntryOf, Invocation, RecordError, Stamper, run_call_reading,
+};
 
 thread_local! {
     /// True while the module's code of a call runs on this thread, outside the Core's record
@@ -228,8 +231,9 @@ impl Drop for Registered<'_> {
 }
 
 /// The boundary of AD-9: the availability states the calls are admitted by and faults are
-/// recorded in, whose clock the budgets run on, the time budget of one call, and what the typed
-/// API reads of the module's code are served from.
+/// recorded in, whose clock the budgets run on, the time budget of one call, what the typed API
+/// reads of the module's code are served from, and what makes the hash of the parameters in the
+/// audit entry of a call.
 #[derive(Clone, Copy)]
 pub struct Boundary<'a> {
     /// The availability states of the module files.
@@ -240,6 +244,8 @@ pub struct Boundary<'a> {
     /// The typed APIs the module's code reads other modules through (AD-5), each read gated by
     /// `states`; `None` refuses every read.
     pub apis: Option<Apis<'a>>,
+    /// What stands for the parameters of a call in its audit entry: that of the running Core.
+    pub hashes: &'a ParameterHashes,
 }
 
 impl Boundary<'_> {
@@ -282,41 +288,37 @@ impl Boundary<'_> {
             apis,
             states: self.states,
         });
-        let result = run_call_reading(
-            handle,
-            module,
-            call,
+        let made = EntryOf {
             invocation,
-            reads,
-            stamper,
-            |records| {
-                let deadline = self.states.start_budget(&ticket, self.budget);
-                let returned = {
-                    let _module = Mark::set(true);
-                    let mut port = CorePort {
-                        inner: records,
-                        core_panicked: &core_panicked,
-                    };
-                    catch_unwind(AssertUnwindSafe(|| body(&mut port)))
+            hashes: self.hashes,
+        };
+        let result = run_call_reading(handle, module, call, made, reads, stamper, |records| {
+            let deadline = self.states.start_budget(&ticket, self.budget);
+            let returned = {
+                let _module = Mark::set(true);
+                let mut port = CorePort {
+                    inner: records,
+                    core_panicked: &core_panicked,
                 };
-                let late = self.states.now() > deadline;
-                self.states.stop_budget(&ticket);
-                match returned {
-                    Err(payload) if core_panicked.get() => resume_unwind(payload),
-                    Err(payload) => {
-                        drop_module_payload(payload);
-                        fault = Some(Fault::Panicked);
-                        Err(WriteError::Failed)
-                    }
-                    Ok(_) if core_panicked.get() => resume_unwind(Box::new(CORE_PANIC_CAUGHT)),
-                    Ok(_) if late => {
-                        fault = Some(Fault::TimeBudget);
-                        Err(WriteError::Failed)
-                    }
-                    Ok(returned) => returned,
+                catch_unwind(AssertUnwindSafe(|| body(&mut port)))
+            };
+            let late = self.states.now() > deadline;
+            self.states.stop_budget(&ticket);
+            match returned {
+                Err(payload) if core_panicked.get() => resume_unwind(payload),
+                Err(payload) => {
+                    drop_module_payload(payload);
+                    fault = Some(Fault::Panicked);
+                    Err(WriteError::Failed)
                 }
-            },
-        );
+                Ok(_) if core_panicked.get() => resume_unwind(Box::new(CORE_PANIC_CAUGHT)),
+                Ok(_) if late => {
+                    fault = Some(Fault::TimeBudget);
+                    Err(WriteError::Failed)
+                }
+                Ok(returned) => returned,
+            }
+        });
         match (fault, result) {
             (Some(fault), _) => Err(HandlerError::Faulted {
                 fault,

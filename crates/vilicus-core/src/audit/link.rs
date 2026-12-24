@@ -352,17 +352,20 @@ impl Link {
         let is_tried_once = self
             .ailing
             .is_some_and(|ailing| ailing.why == Unrecorded::Away);
+        let mut before = None;
         loop {
             let error = match self.send(sent, until).await {
                 Ok(()) => return Ok(()),
                 Err(Failure::Answer(error)) => return Err(self.refused(error, sent)),
-                Err(Failure::Connection(error)) => error,
+                // The time ran out on a writer that left before: it is away, and says nothing of a slow log.
+                Err(Failure::Connection(error)) => before.unwrap_or(error),
             };
             if is_tried_once || Instant::now() + self.bounds.again >= until {
                 return Err(self.away(&error, sent));
             }
             // A late answer would be taken for that of the next entry.
             self.connection = None;
+            before = Some(error);
             sleep(self.bounds.again).await;
         }
     }

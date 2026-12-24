@@ -224,6 +224,48 @@ fn a_caller_that_left_is_refused() {
     assert_eq!(read_line(&connection, LONG), None);
 }
 
+const READER_VAR: &str = "VILICUS_UNITS_READS_ITS_INPUT";
+
+/// The helper of the test below: it reads the line of the connection given as its input.
+#[test]
+fn reader_process() {
+    if std::env::var_os(READER_VAR).is_none() {
+        return;
+    }
+    let connection = io::stdin().as_fd().try_clone_to_owned().expect("an input");
+    println!("reading");
+    let line = read_line(&UnixStream::from(connection), LONG);
+    println!("line: {line:?}");
+}
+
+/// A host that suspends a process and has it go on, a debugger or `systemctl freeze` for one, has a read with
+/// a time limit end with `EINTR`: the question is still to come.
+#[test]
+fn a_helper_that_was_stopped_and_goes_on_still_reads_its_question() {
+    use std::io::BufRead;
+    let (caller, connection) = UnixStream::pair().expect("a pair");
+    let mut reader = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args(["--exact", "tests::reader_process", "--nocapture"])
+        .env(READER_VAR, "1")
+        .stdin(std::os::fd::OwnedFd::from(connection))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("started");
+    let output = io::BufReader::new(reader.stdout.take().expect("piped"));
+    let mut lines = output.lines().map(|line| line.expect("UTF-8"));
+    assert!(lines.any(|line| line.ends_with("reading")));
+    let signals = "for signal in STOP CONT STOP CONT; do sleep 0.2; kill -s $signal $0; done";
+    let sent = std::process::Command::new("sh")
+        .args(["-c", signals, &reader.id().to_string()])
+        .status();
+    assert!(sent.expect("sh").success());
+    (&caller).write_all(b"cgroup a\n").expect("sent");
+    let read = lines.find(|line| line.starts_with("line: "));
+    let expected = format!("line: {:?}", Some(b"cgroup a".to_vec()));
+    assert_eq!(read, Some(expected));
+    assert!(reader.wait().expect("ended").success());
+}
+
 /// The log names the verb and the kind of the unit, never the instance the caller chose.
 #[test]
 fn what_is_logged_is_not_the_callers_text() {

@@ -234,7 +234,11 @@ fn read_line(mut connection: &UnixStream, bound: Duration) -> Option<Vec<u8>> {
         connection
             .set_read_timeout(Some(left.max(Duration::from_millis(1))))
             .ok()?;
-        let count = connection.read(buffer.get_mut(length..)?).ok()?;
+        let count = match connection.read(buffer.get_mut(length..)?) {
+            // A read with a time limit ends so once the process was stopped and goes on (signal(7)).
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            read => read.ok()?,
+        };
         if count == 0 {
             return None;
         }

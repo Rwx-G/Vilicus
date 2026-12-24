@@ -185,13 +185,13 @@ later, install the package again and purge it at a terminal. There is no command
 `--one-file-system` too, goes through a bind mount and empties the directory of the host that is mounted there.
 
 A purge refuses, and erases nothing, when `/var/lib/vilicus` is a link, when something is mounted inside a directory
-it would erase, or on a key, or cannot be ruled out, as in a chroot without `/proc`, while the lock of the data is held, by the Core
-or by `vilicus instance create`, or while a process of one of the four users runs. It does not look for another process
-that has a file of the data open, such as a backup run by root. It says what it found; set that right and run it
-again. It looks before the questions and once more after them. Then it erases in a view of the mounts of its own:
-something mounted in that last moment is unmounted by it, and not erased. The data may have a file system of their
-own, mounted on `/var/lib/vilicus` and owned by `vilicus-core`. It follows no link out of the directories. A file it
-cannot remove makes it fail: run it again as well.
+it would erase, or on a key, or cannot be ruled out, as in a chroot without `/proc`, while the lock of the data is
+held, by the Core or by `vilicus instance create`, or while a process of one of the four users runs. It does not look
+for another process that has a file of the data open, such as a backup run by root. It says what it found; set that
+right and run it again. It looks before the questions and once more after them. Then it erases in a view of the mounts
+of its own: something mounted in that last moment is unmounted by it, and not erased. The data may have a file system
+of their own, mounted on `/var/lib/vilicus` and owned by `vilicus-core`. It follows no link out of the directories. A
+file it cannot remove makes it fail: run it again as well.
 
 Where the system gives it no such view, as in a chroot or in a container without `CAP_SYS_ADMIN`, a purge at a terminal
 fails each time. Purge on the host itself, or end the purge and keep the household there with
@@ -201,8 +201,7 @@ What stays, and is named at the end:
 
 - what a key leads to, if you put a link in its place. The link goes, so a purge that fails names it too and the next
   one no longer can;
-- what lies under a file system mounted on
-  `/var/lib/vilicus`: look there yourself;
+- what lies under a file system mounted on `/var/lib/vilicus`: look there yourself;
 - every other `vilicus.*`, `vilicus-ai.*` and `vilicus-plugin.*` in the credential stores of systemd: a copy you made,
   or a credential you gave a unit;
 - a user of Vilicus whose home or shell you changed, and a group that is the primary group of another user. A user

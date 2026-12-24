@@ -492,11 +492,7 @@ fn not_served<B, R>(request_id: Id, why: NotServed) -> Message<B, R> {
 
 /// The bytes of `message`, when they fit a frame of the service's socket.
 fn encoded<S: Service>(message: &Message<S::Request, S::Reply>) -> Result<Vec<u8>, NotServed> {
-    let bytes = wire::encode(message).map_err(|_| NotServed::Unsendable)?;
-    if bytes.len() > S::KIND.max_message_len() as usize {
-        return Err(NotServed::Unsendable);
-    }
-    Ok(bytes)
+    frame::message_bytes(S::KIND, message).map_err(|_| NotServed::Unsendable)
 }
 
 /// A request in progress: its number, no other request of the connection having the same, and the task
@@ -590,6 +586,8 @@ impl NotServed {
 mod tests {
     use std::sync::mpsc;
 
+    use vilicus_proto::gateway::GatewayRequest;
+    use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL};
     use vilicus_types::UtcMillis;
 
     use super::*;
@@ -606,6 +604,39 @@ mod tests {
             .worker_threads(1)
             .build()
             .expect("runtime")
+    }
+
+    /// A service whose replies are lists, which it never gives.
+    struct Lists;
+
+    impl Service for Lists {
+        type Request = GatewayRequest;
+        type Reply = Vec<u16>;
+        const PROTOCOL: &'static str = PEER_PROTOCOL;
+        const VERSIONS: &'static [ProtocolVersion] = &[FIRST_VERSION];
+        const KIND: SocketKind = SocketKind::Control;
+
+        async fn handle(
+            &self,
+            _: &Arc<Connection>,
+            _: Request<GatewayRequest>,
+        ) -> Result<Vec<u16>, ClientError> {
+            Err(NotServed::Unsupported.to_client_error())
+        }
+    }
+
+    /// The other side refuses a frame of more data items than its kind takes, and ends the connection of all
+    /// its requests: such a reply is not sent, though its bytes would fit (Story 7.2).
+    #[test]
+    fn a_reply_of_too_many_items_is_not_sent() {
+        let reply = |items: usize| {
+            encoded::<Lists>(&Message::Response(Response {
+                request_id: id(),
+                result: Ok(vec![0; items]),
+            }))
+        };
+        assert!(reply(1000).is_ok());
+        assert_eq!(reply(Lists::KIND.max_items()), Err(NotServed::Unsendable));
     }
 
     /// The task of a cancelled request may end after another took its id. Here the test holds what the

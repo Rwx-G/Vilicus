@@ -24,6 +24,10 @@ trap cleanup EXIT
 neighbour() {
   local name=gate-$1 link=$2 ours=$3 theirs=$4
   sudo ip netns add "$name"
+  cable "$@"
+}
+cable() {
+  local name=gate-$1 link=$2 ours=$3 theirs=$4
   sudo ip link add "$link" type veth peer name far netns "$name"
   sudo ip address add "$ours" dev "$link"
   sudo ip link set "$link" up
@@ -96,22 +100,35 @@ hidden_key() { sudo journalctl --no-pager -o cat --since "$begun" -u 'vilicus-*'
 is "no key in the journal" "$(hidden_key)" 0
 
 # --- A neighbour on the network of another interface that took a private address, and what keeps it out
-sudo ip -n gate-public address add 10.9.9.9/32 dev far
-sudo ip route add 10.9.9.9/32 dev gate-public
+take_private_address() {
+  sudo ip -n gate-public address add 10.9.9.9/32 dev far
+  sudo ip route add 10.9.9.9/32 dev gate-public
+}
+take_private_address
 from_there() { ask_from public https://10.77.0.1:8444 --cacert "$work/temporary.pem" --interface 10.9.9.9; }
 is "the source address alone says who is private" "$(from_there)" 200
 for socket in $sockets; do
   sudo mkdir -p "$operator/$socket.d"
-  printf '%s\n' '[Socket]' 'RestrictNetworkInterfaces=~gate-public' | sudo tee "$operator/$socket.d/interfaces.conf" >/dev/null
+  printf '%s\n' '[Socket]' 'RestrictNetworkInterfaces=lo gate-home' | sudo tee "$operator/$socket.d/interfaces.conf" >/dev/null
 done
 sudo systemctl daemon-reload
 sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 wait_for "the setup has its certificate" serves 10.77.0.1:8444
 served 10.77.0.1:8444 >"$work/temporary.pem"
-is "an interface the operator excluded reaches nothing" "$(from_there)" 000
-is "and the others do" "$(ask_from home https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
+is "an interface the operator did not name reaches nothing" "$(from_there)" 000
+is "and one they named does" "$(ask_from home https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
+is "nor does the loopback fail" "$(here https://127.0.0.1:8444 -k)" 200
+# As the link of a provider that dials again: the rule holds the interfaces by their numbers, and this one is new.
+sudo ip link delete gate-public
+cable public gate-public 192.0.2.1/24 192.0.2.77/24
+take_private_address
+is "nor does it once it was made anew" "$(from_there)" 000
 for socket in $sockets; do sudo rm -r "$operator/$socket.d"; done
+sudo systemctl daemon-reload
+sudo systemctl restart vilicus.target
+wait_for "the setup has its certificate" serves 10.77.0.1:8444
+is "and it was the rule that kept it out" "$(from_there)" 200
 sudo ip route delete 10.9.9.9/32 dev gate-public
 
 # --- AC6: once the Core said for good that the setup ended, the port stays closed at each start

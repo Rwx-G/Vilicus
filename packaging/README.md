@@ -252,14 +252,19 @@ run without the first.
   left out, those of a container engine first, and `journalctl -u vilicus-gateway-addresses` has them.
 - **An interface that is not the household's.** Private is what the source address says, not where it comes from: whoever
   is on the network of any interface of the host can take a private address. On a host with an interface towards the
-  provider or another network, `wan0` for example, keep that interface out, in `interfaces.conf` in both
+  provider or another network, name those that may reach the Gateway, the loopback and `lan0` for example, in
+  `interfaces.conf` in both
   `/etc/systemd/system/vilicus-gateway.socket.d/` and `/etc/systemd/system/vilicus-gateway-setup.socket.d/`, before
   `systemctl daemon-reload` and `systemctl restart vilicus.target`:
 
 ```
 [Socket]
-RestrictNetworkInterfaces=~wan0
+RestrictNetworkInterfaces=lo lan0
 ```
+
+  Do not write it the other way round, `~wan0`: systemd turns the names into the numbers of the interfaces there are at
+  the start, so one that comes later, or is made again as the provider's link is when it dials, would be let in. For the
+  same reason `lan0` is shut out if it is made again, until `systemctl restart vilicus.target`.
 
 - **A new instance.** Until it has a certificate the Core makes a temporary one, for the addresses of the host, and
   prints where the setup page is and the SHA-256 fingerprint of that certificate: `journalctl -u vilicus-core`. The

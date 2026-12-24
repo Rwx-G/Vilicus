@@ -132,7 +132,7 @@ fn a_cut_end_is_told_once_and_the_log_takes_entries() {
     assert_eq!(core.times(), 1);
     core.restart_writer(|writer| writer.cut(2));
     assert_eq!(core.times(), 2, "on the same alert");
-    assert_eq!(core.ends_lost().len(), 1);
+    assert_eq!(core.ends_lost(), [(3, 1)], "the larger one");
 }
 
 /// The place that was lost waits for no commit any more: none brings it back.

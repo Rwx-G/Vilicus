@@ -324,23 +324,11 @@ impl Alert {
     }
 
     /// What one row tells of this alert and of `untold`, the same one raised before, which not everybody has yet.
-    /// That is this one, but for a loss of the audit log: a small one would hide a large one before it.
+    /// That is this one, but for an audit log that another one replaced: a small one would hide a large one before
+    /// it. For a lost end `core.db` keeps the largest itself, until it is acknowledged.
     pub(super) fn over(self, untold: Self) -> Self {
-        use InstanceAdminAlert::{AuditEndLost, AuditLogReplaced};
+        use InstanceAdminAlert::AuditLogReplaced;
         let is_less = match (&self, &untold) {
-            (
-                Self::InstanceAdmin(AuditEndLost {
-                    entries_before,
-                    entries_now,
-                }),
-                Self::InstanceAdmin(AuditEndLost {
-                    entries_before: untold_before,
-                    entries_now: untold_now,
-                }),
-            ) => {
-                entries_before.saturating_sub(*entries_now)
-                    < untold_before.saturating_sub(*untold_now)
-            }
             (
                 Self::InstanceAdmin(AuditLogReplaced { entries_before }),
                 Self::InstanceAdmin(AuditLogReplaced {

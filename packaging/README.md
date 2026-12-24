@@ -167,8 +167,10 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   is damaged. Entries go on being recorded, after the end it has now. Copy the directory away as it is, and run
   `vilicus audit verify`: it finds the entry of a damaged file that does not hold, and finds a log that was cut whole.
   If nobody meant it, look in the backups for the last log that has the entries. To put that one back shows the same
-  alert again, for the entries that were added to the short one. A loss that comes before anybody had the alert is counted
-  on it, with the numbers of the largest one; the journal of the Core has each.
+  alert again, for the entries that were added to the short one. The alert comes back each day, also after you received
+  it and after a restart, until `vilicus audit acknowledge` at a terminal: it shows how many entries there were and were
+  left, and when the Core saw it. Another loss before that is counted on the same alert, with the numbers of the largest
+  one; the journal of the Core has each. One after that is a new alert.
 - **"The audit writer does not say whether the audit log still has its last entries"**: for five minutes, no comparison of
   the log with the place the Core keeps came to an end. Entries may be recorded all the same, and a log that was cut
   meanwhile is not noticed. The journal of the Core has why the first attempt failed, and says when the log is
@@ -286,6 +288,9 @@ before you try again.
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
 suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
+
+`vilicus audit acknowledge` ends the alert that the audit log lost entries, which comes back until then. It shows the
+loss first. If the log loses entries again while the question waits, nothing is acknowledged: run the command again.
 
 A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, a check that
 found the chain of the audit log broken, or not as it was noted, with 3, and one whose caller may not open the

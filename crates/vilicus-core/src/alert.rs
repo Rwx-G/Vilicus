@@ -411,7 +411,8 @@ pub enum InstanceAdminAlert {
         entries_before: Option<u64>,
     },
     /// The audit log has not the last entry any more that the Core knew in it, as it was then: its end was cut or
-    /// an older copy put back while its writer was stopped, or the file is damaged there.
+    /// an older copy put back while its writer was stopped, or the file is damaged there. It is raised again until
+    /// root acknowledges it, with the largest of the losses that nobody acknowledged.
     AuditEndLost {
         /// How many entries it had then.
         entries_before: u64,
@@ -683,7 +684,8 @@ impl fmt::Display for InstanceAdminAlert {
                 "the audit log had {entries_before} entries, and it has not the last of them any more as it was: \
                  it has {entries_now} now. Its end was cut, an older copy put back, or the file is damaged; \
                  `vilicus audit verify` tells the last from the others. It takes new entries all the same: if \
-                 nobody meant it, keep a copy of it, and look for the last whole one in the backups"
+                 nobody meant it, keep a copy of it, and look for the last whole one in the backups. This is told \
+                 again each day until root runs `vilicus audit acknowledge`"
             ),
             Self::AuditEndUnchecked => formatter.write_str(
                 "the audit writer does not say whether the audit log still has its last entries: if its end was \

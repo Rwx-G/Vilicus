@@ -4,7 +4,7 @@
 //!
 //! There is one alert of a kind about one subject, such as a module's file: raised again, it is counted
 //! on it, with the last time and the last occurrence, so one faulty source takes one place however often
-//! it fails. Of losses of the audit log that nobody was told of, the largest is kept, not the last. Whoever has
+//! it fails. Of audit logs that were replaced and nobody was told of, the largest is kept, not the last. Whoever has
 //! received it is to receive it again, with its new count. Once every recipient had
 //! it, a repeat is addressed anew, to those the audience holds then.
 //!

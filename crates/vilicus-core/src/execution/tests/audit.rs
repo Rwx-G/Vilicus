@@ -12,7 +12,7 @@ use super::super::writer::RECORDED_AT_ONCE;
 use super::*;
 use crate::audit::{Audited, Authentication, Event as Recorded, Standing};
 use crate::clock::testing::SetClocks;
-use crate::core_db::tests::new_paths;
+use crate::core_db::tests::{end_of_a_log, new_paths};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::log::tests::leaked;
@@ -42,6 +42,8 @@ kinds!(
     ClockState,
     ClockAcknowledge,
     AuditCheck,
+    AuditLossState,
+    AuditLossAcknowledge,
     InstanceCreation,
     Unlock,
     Lock,
@@ -61,6 +63,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
+            Some(AdminRequest::AuditLossState) => Kind::AuditLossState,
+            Some(AdminRequest::AuditLossAcknowledge { .. }) => Kind::AuditLossAcknowledge,
             None => Kind::InstanceCreation,
         },
         Recorded::Authentication { how, .. } => match how {
@@ -165,6 +169,22 @@ impl Core {
                 self.wait(checked).expect("kept");
                 "audit.verify"
             }
+            Kind::AuditLossState => {
+                let asked = self.admin.answer(AdminRequest::AuditLossState);
+                self.wait(asked).expect("answered");
+                "audit.loss"
+            }
+            Kind::AuditLossAcknowledge => {
+                let core_db = self.instance.execution.core_db_opening();
+                let core_db = core_db.get().expect("open");
+                self.wait(core_db.note_audit_end(end_of_a_log(4), Some(9)))
+                    .expect("kept");
+                let loss = self.wait(core_db.audit_loss()).expect("read");
+                let mark = loss.expect("a loss").mark;
+                let acknowledge = AdminRequest::AuditLossAcknowledge { mark };
+                self.wait(self.admin.answer(acknowledge)).expect("done");
+                "audit.acknowledge"
+            }
             Kind::InstanceCreation => {
                 self.instance.execution.send_core_entries();
                 "instance.create"
@@ -210,6 +230,8 @@ fn each_kind_of_event_has_one_entry() {
             Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck
+            | Kind::AuditLossState
+            | Kind::AuditLossAcknowledge
             | Kind::InstanceCreation => Principal::Cli,
         };
         assert_eq!(entries[0].principal, principal, "{kind:?}");

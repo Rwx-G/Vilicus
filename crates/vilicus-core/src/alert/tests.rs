@@ -369,8 +369,9 @@ fn replaced(entries_before: Option<u64>) -> Alert {
     InstanceAdminAlert::AuditLogReplaced { entries_before }.into()
 }
 
-/// However often an audit log loses its end or is replaced, that is one row, which stays within the bound. It
-/// tells the largest loss nobody was told of, and after that the next one.
+/// However often an audit log loses its end or is replaced, that is one row, which stays within the bound. Of logs
+/// that were replaced it tells the largest nobody was told of, and after that the next one. The largest loss of an
+/// end is for `core.db` to keep.
 #[test]
 fn losses_of_the_audit_log_take_one_place_with_the_largest() {
     let (_, mut store) = new_store("alerts-audit-losses");
@@ -379,28 +380,22 @@ fn losses_of_the_audit_log_take_one_place_with_the_largest() {
         assert_eq!(queued.len(), 1);
         (queued[0].id, queued[0].alert.clone(), queued[0].times)
     };
-    for alert in [
-        end_lost(9, 8),
-        end_lost(500, 3),
-        end_lost(4, 3),
-        // An older copy that grew past the place that was lost.
-        end_lost(3, 700),
-    ] {
+    for alert in [end_lost(500, 3), end_lost(4, 3)] {
         raise(&mut store, &alert);
     }
-    let (id, alert, times) = told(&mut store);
-    assert_eq!((alert, times), (end_lost(500, 3), 4));
-    deliver(&mut store, id, ADMIN);
-    raise(&mut store, &end_lost(6, 5));
     let (_, alert, times) = told(&mut store);
-    assert_eq!((alert, times), (end_lost(6, 5), 5));
+    assert_eq!((alert, times), (end_lost(4, 3), 2));
 
     let (_, mut store) = new_store("alerts-audit-logs");
     for entries in [None, Some(5), Some(2), None] {
         raise(&mut store, &replaced(entries));
     }
-    let (_, alert, times) = told(&mut store);
+    let (id, alert, times) = told(&mut store);
     assert_eq!((alert, times), (replaced(Some(5)), 4));
+    deliver(&mut store, id, ADMIN);
+    raise(&mut store, &replaced(Some(3)));
+    let (_, alert, times) = told(&mut store);
+    assert_eq!((alert, times), (replaced(Some(3)), 5));
 }
 
 /// Review M4: an alert raised again is sent again to whoever has it, or is being sent it, and stays to be

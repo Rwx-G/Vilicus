@@ -1,6 +1,15 @@
-# The npm packages of web/, read by ci/check_web.py (Story 7.2, D179).
+# The npm packages of web/, read by ci/check_web.py (Story 7.2, D179; Story 7.3, D180).
 #
 # `[approved]` names each package web/package.json may ask for, with why: the owner approved each. What these
 # bring with them is in web/package-lock.json, and is held to the same licences.
+#
+# `[install_scripts]` names each locked package that has a script for npm to run as it installs it, with why it is
+# not needed: npm runs none here.
 [approved]
+esbuild = "bundles the client into crates/vilicus-gateway/client/ (owner approval 2026-12-24); runs in the build of web/ and the tests only"
+lit = "the components of the client, and its one Trusted Types policy (owner approval 2026-12-24); shipped to browsers"
+playwright = "drives the browsers of web/browser/ (owner approval 2026-12-24); runs in the tests only"
 typescript = "checks the types of the web client, the generated ones included (owner approval 2026-12-24); runs in the build and the tests only"
+
+[install_scripts]
+esbuild = "it puts the executable in the place of a small launcher; without it the launcher finds the executable of the package for the platform, which is locked with its hash"

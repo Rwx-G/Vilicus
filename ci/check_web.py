@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Supply-chain checks of the npm packages of web/ that need neither Node nor the network (Story 7.2, D179).
+"""Supply-chain checks of the npm packages of web/ that need neither Node nor the network (Story 7.2, D179;
+Story 7.3, D180).
 
 - web/package.json asks for approved packages only (`[approved]` of ci/web_packages.toml, each with a reason),
   each at one exact version, and every approved package is asked for.
 - web/package-lock.json, from which `npm ci` installs, asks for the same, and holds only packages of the npm
   registry, each with its SHA-512 and a licence of the `[licenses] allow` list of deny.toml, which is the one
   list of licences compatible with Apache-2.0 (D29).
+- A locked package with an install script is named in `[install_scripts]`, with why the script is not needed, and
+  every script of web/ has npm run none.
 
 The licence is the one the registry gave when the lockfile was written. Advisories and signatures need the
 network: web/check.sh asks npm for them.
@@ -30,6 +33,7 @@ EXACT_VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?")
 SHA512 = re.compile(r"sha512-[A-Za-z0-9+/]{86}==")
 REGISTRY = "https://registry.npmjs.org/"
 LOCKFILE_VERSION = 3
+NPM_INSTALL = re.compile(r"\bnpm (?:ci|i|install|add|update|rebuild|exec)\b|\bnpx\b")
 DEPENDENCY_TABLES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 # Fields of package.json that make npm take a package from elsewhere, or run something.
 REFUSED_FIELDS = ("overrides", "bundleDependencies", "bundledDependencies", "workspaces")
@@ -78,15 +82,37 @@ def check_lockfile(lockfile: dict, manifest: dict, licences: frozenset[str]) -> 
     return violations
 
 
+def check_install_scripts(lockfile: dict, explained: dict[str, str], scripts: dict[str, str]) -> list[str]:
+    """`scripts` are the shell scripts of web/, by their paths."""
+    with_script = {
+        path.rpartition("node_modules/")[2]
+        for path, package in lockfile.get("packages", {}).items()
+        if package.get("hasInstallScript")
+    }
+    violations = [f"package-lock.json: {name} has an install script, and [install_scripts] does not say why it is not needed" for name in sorted(with_script - explained.keys())]
+    violations += [f"ci/web_packages.toml: {name} is in [install_scripts] and has none" for name in sorted(explained.keys() - with_script)]
+    violations += [f"ci/web_packages.toml: {name} has no reason" for name, reason in sorted(explained.items()) if not reason.strip()]
+    for path, text in sorted(scripts.items()):
+        for line in text.splitlines():
+            if NPM_INSTALL.search(line) and "--ignore-scripts" not in line:
+                violations.append(f"{path}: npm would run the scripts of packages: {line.strip()}")
+    return violations
+
+
 def main() -> int:
     web = REPO_ROOT / "web"
     manifest = json.loads((web / "package.json").read_text(encoding="utf-8"))
     lockfile = json.loads((web / "package-lock.json").read_text(encoding="utf-8"))
-    approved = tomllib.loads((REPO_ROOT / "ci" / "web_packages.toml").read_text(encoding="utf-8"))["approved"]
+    packages = tomllib.loads((REPO_ROOT / "ci" / "web_packages.toml").read_text(encoding="utf-8"))
+    scripts = {
+        path.relative_to(REPO_ROOT).as_posix(): path.read_text(encoding="utf-8")
+        for path in [*web.glob("*.sh"), *web.glob("browser/*.sh"), *web.glob("browser/Dockerfile")]
+    }
     deny = tomllib.loads((REPO_ROOT / "deny.toml").read_text(encoding="utf-8"))
     violations = [
-        *check_manifest(manifest, approved),
+        *check_manifest(manifest, packages["approved"]),
         *check_lockfile(lockfile, manifest, frozenset(deny["licenses"]["allow"])),
+        *check_install_scripts(lockfile, packages["install_scripts"], scripts),
     ]
     for violation in violations:
         print(violation, file=sys.stderr)

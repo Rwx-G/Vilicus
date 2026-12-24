@@ -23,5 +23,10 @@ crates/vilicus-storage/sqlcipher/*.sh text eol=lf
 crates/vilicus-storage/sqlcipher/sqlite3.c linguist-vendored
 # The RFC 9180 vectors of the HPKE profile (Story 4.6), checked against their SHA256SUMS
 crates/vilicus-crypto/tests/data/** -text
+# The web client and the logo are bundled in a Linux container, and the bundle is compared byte for byte (Story 7.3)
+web/** text eol=lf
+doc/assets/*.svg text eol=lf
 # Printed by vilicus-proto and compared byte for byte by its tests (Story 7.2)
 web/**/*.generated.ts -text linguist-generated
+# Written by web/build.mjs (Story 7.3)
+crates/vilicus-gateway/client/** -text linguist-generated

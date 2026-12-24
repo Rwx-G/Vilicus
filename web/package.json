@@ -5,7 +5,12 @@
   "license": "Apache-2.0",
   "description": "Web client of Vilicus",
   "type": "module",
+  "dependencies": {
+    "lit": "3.3.3"
+  },
   "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1",
     "typescript": "7.1.2"
   }
 }

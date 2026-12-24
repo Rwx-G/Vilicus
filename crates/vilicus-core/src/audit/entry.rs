@@ -53,14 +53,34 @@ impl ParameterHashes {
     }
 
     /// What stands for `parameters` in the entry `entry`. Without a key, which a Core that cannot read its
-    /// instance key has not, the entry says that it has none: a plain hash would tell more than it may.
-    fn of(&self, entry: Id, parameters: Digest) -> ParametersHash {
-        self.0
-            .get()
-            .and_then(|key| key.hash(entry, &parameters.0).ok())
-            .map_or(ParametersHash::NONE, ParametersHash)
+    /// instance key has not, the entry says that it has none: a plain hash would tell more than it may. A key
+    /// that is there and fails, wiped before an abort, is an error: that Core could read its instance key.
+    fn of(&self, entry: Id, parameters: Digest) -> Result<ParametersHash, CryptoError> {
+        self.0.get().map_or(Ok(ParametersHash::NONE), |key| {
+            key.hash(entry, &parameters.0).map(ParametersHash)
+        })
     }
 }
+
+/// Why there is no entry of something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotMade {
+    /// It has no id.
+    Id(IdError),
+    /// The key of the parameters is there and fails.
+    Parameters(CryptoError),
+}
+
+impl fmt::Display for NotMade {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Id(error) => error.fmt(formatter),
+            Self::Parameters(error) => write!(formatter, "the hash of its parameters: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for NotMade {}
 
 /// What an entry says of an action beside who acts and how it ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,8 +173,8 @@ impl Event<'_> {
         at: UtcMillis,
         random: [u8; 10],
         hashes: &ParameterHashes,
-    ) -> Result<OwedEntry, IdError> {
-        let id = Id::new_v7(at, random)?;
+    ) -> Result<OwedEntry, NotMade> {
+        let id = Id::new_v7(at, random).map_err(NotMade::Id)?;
         let entry = match self {
             Self::Call {
                 call,
@@ -170,9 +190,9 @@ impl Event<'_> {
                 },
                 taint: call.session,
                 identifiers: changed(changes),
-                ..plain(id, at, audited, outcome, hashes)
+                ..plain(id, at, audited, outcome, hashes)?
             },
-            Self::Command { audited, outcome } => plain(id, at, audited, outcome, hashes),
+            Self::Command { audited, outcome } => plain(id, at, audited, outcome, hashes)?,
             Self::Authentication {
                 member,
                 how,
@@ -189,7 +209,9 @@ impl Event<'_> {
                 tier: Tier::HumanOnly,
                 identifiers: AuditIdentifiers::default(),
                 // What was typed is not a parameter.
-                parameters: hashes.of(id, Digest(vilicus_crypto::sha256(&[EMPTY_MAP]))),
+                parameters: hashes
+                    .of(id, Digest(vilicus_crypto::sha256(&[EMPTY_MAP])))
+                    .map_err(NotMade::Parameters)?,
                 taint: Taint::Trusted,
                 outcome,
             },
@@ -208,8 +230,11 @@ fn plain(
     audited: &Audited,
     outcome: AuditOutcome,
     hashes: &ParameterHashes,
-) -> AuditEntry {
-    AuditEntry {
+) -> Result<AuditEntry, NotMade> {
+    let parameters = hashes
+        .of(id, audited.parameters)
+        .map_err(NotMade::Parameters)?;
+    Ok(AuditEntry {
         id,
         at,
         principal: Principal::Cli,
@@ -220,10 +245,10 @@ fn plain(
         action: audited.action.clone(),
         tier: audited.tier,
         identifiers: AuditIdentifiers::default(),
-        parameters: hashes.of(id, audited.parameters),
+        parameters,
         taint: Taint::Trusted,
         outcome,
-    }
+    })
 }
 
 /// The records of `changes`, each once. The first [`AuditIdentifiers::MAX`] of them: the journal of the

@@ -117,7 +117,8 @@ pub enum Unrecorded {
     Refused(AuditError),
     /// The entry a file kept is of no form this version knows. The instance admin is told.
     Unreadable,
-    /// The entry could not be made: the clock of the host is before 1970, or it gives no random number.
+    /// The entry could not be made: the clock of the host is before 1970, it gives no random number, or the key
+    /// of the parameters is wiped as the process ends.
     NotMade,
 }
 

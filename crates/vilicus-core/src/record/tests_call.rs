@@ -759,6 +759,46 @@ impl Stamper for PanickingStamper {
     }
 }
 
+/// Tells the test below that it is the process whose keys are wiped.
+const WIPED: &str = "VILICUS_TEST_WIPED_KEYS";
+
+/// D176: a call that commits as a Core that panics has wiped its keys is rolled back. An entry that says "not
+/// hashed" would tell that this Core could not read its instance key. In a process of its own.
+#[test]
+fn a_call_whose_parameters_cannot_be_hashed_any_more_is_rolled_back() {
+    if std::env::var_os(WIPED).is_none() {
+        let ran = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", "--nocapture"])
+            .arg("record::tests_call::a_call_whose_parameters_cannot_be_hashed_any_more_is_rolled_back")
+            .env(WIPED, "1")
+            .output()
+            .expect("ran");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        return;
+    }
+    let module = notes_module();
+    let (_, handle) = open_new(module, "wiped");
+    let mut stamper = TestStamper::at(noon());
+    let by = own_action(ella());
+    let mut add = |is_wiped: bool| {
+        call(&handle, module, &by, &mut stamper, |records| {
+            if is_wiped {
+                vilicus_crypto::wipe_key_memory_before_abort();
+            }
+            records.insert("notes", &note("Pommes"), &[])
+        })
+    };
+    assert!(add(false).is_ok());
+    let before = content(&handle);
+    assert!(matches!(add(true), Err(RecordError::NoAuditEntry)));
+    assert_eq!(content(&handle), before);
+}
+
 /// Story 3.5 review, minor 5 (AD-9): a panic in the module's code or in the Core's, after a
 /// write of the call, rolls the call's transaction back as it unwinds: nothing of the call is
 /// visible on the handle, no transaction stays open, and the next call commits alone.

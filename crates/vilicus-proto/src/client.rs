@@ -1,6 +1,6 @@
 //! The client API: what a browser, and later an app, sends and gets (spine AD-14; D179).
 //!
-//! Each type is declared once, by [`client_type!`]. The declaration gives the Rust type, its [`Wire`] mapping
+//! Each type is declared once, by `client_type!`. The declaration gives the Rust type, its [`Wire`] mapping
 //! towards the Core, and its shape. The JSON is read and written by that shape alone, and the TypeScript is
 //! printed from it (`client/typescript.rs`), so none of the three can say something else than the others.
 //! [`ROUTES`] lists the requests, [`ApiError`] the errors.

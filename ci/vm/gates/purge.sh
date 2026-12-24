@@ -61,12 +61,13 @@ rest_of_the_host() {
   getent group | grep -v '^vilicus-' || true
 }
 files_of_nobody() { sudo find / -xdev \( -nouser -o -nogroup \) -print | sort | xargs; }
+# The smoke unit of the harness is no file of the package: a guest that ran `smoke` before has it.
 nothing_stays() {
   purged "$1"
-  is "$1: no file" "$(sudo find /etc /run /usr /var/lib -xdev \( -path /usr/lib/vilicus-gate -o -path /run/sudo -o -path /var/lib/cloud \) \
-    -prune -o \( -name 'vilicus-*' -o -name 'vilicus.*' -o -name vilicus \) -print | xargs)" ""
+  is "$1: no file" "$(sudo find /etc /run /usr /var/lib -xdev \( -path /usr/lib/vilicus-gate -o -path /run/sudo -o -path /var/lib/cloud \
+    -o -path /etc/systemd/system/vilicus-ci-smoke.service \) -prune -o \( -name 'vilicus-*' -o -name 'vilicus.*' -o -name vilicus \) -print | xargs)" ""
   is "$1: no user and no group" "$(getent passwd $users | xargs)$(getent group $users | xargs)" ""
-  is "$1: no unit" "$(systemctl list-units --all --plain --no-legend 'vilicus*' | xargs)" ""
+  is "$1: no unit" "$(systemctl list-units --all --plain --no-legend 'vilicus*' | grep -vw vilicus-ci-smoke.service | xargs)" ""
 }
 
 # common.sh enabled it, not the package.

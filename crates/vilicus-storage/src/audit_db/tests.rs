@@ -542,6 +542,76 @@ fn a_name_lost_during_an_addition_is_seen_before_the_answer() {
     }
 }
 
+/// Story 6.1, second review, N1: an older copy of the write-ahead log that has the name undoes the merge as the
+/// log is opened, which is why the error has it moved away first. Moved away, nothing is lost.
+#[test]
+fn an_older_wal_in_the_place_of_the_last_is_to_be_moved_away() {
+    for is_moved_away in [false, true] {
+        let (dir, mut log) = created(&format!("audit-older-wal-{is_moved_away}"));
+        let wal = dir.join(AUDIT_FILES[1]);
+        let older = dir.join("older");
+        for number in 1..=8 {
+            log.append(id(number), b"one").expect("added");
+            if number == 3 {
+                fs::copy(&wal, &older).expect("copied");
+            }
+        }
+        fs::rename(&older, &wal).expect("replaced");
+        let refused = log.append(id(9), b"nine").expect_err("replaced");
+        assert!(matches!(refused, Error::AuditWalReplaced { merged: true }));
+        assert!(refused.to_string().contains("move away"), "{refused}");
+        drop(log);
+        if is_moved_away {
+            fs::rename(&wal, &older).expect("moved");
+        }
+        let last = reopened(&dir).expect("opened").head().sequence;
+        assert_eq!(last, if is_moved_away { 8 } else { 3 });
+    }
+}
+
+/// Story 6.1, second review, N2: a look at the files that fails once, just after the record was committed, does
+/// not have the writer take its own write for another's. The record has its place when it is sent again.
+#[test]
+fn a_look_that_fails_after_an_addition_is_taken_again() {
+    struct Hiding(PathBuf);
+    impl AuditChain for Hiding {
+        fn link(&self, sequence: u64, previous: &[u8], entry: &[u8]) -> Result<Vec<u8>> {
+            if sequence == 1 {
+                // No directory has the name, so that no file in it can be looked at.
+                fs::rename(&self.0, self.0.with_extension("hidden"))?;
+                fs::write(&self.0, b"")?;
+            }
+            PlainChain.link(sequence, previous, entry)
+        }
+        fn verify(&self, hash: &[u8], sequence: u64, before: &[u8], entry: &[u8]) -> Result<bool> {
+            PlainChain.verify(hash, sequence, before, entry)
+        }
+    }
+    for is_replaced in [false, true] {
+        let dir = scratch_dir(&format!("audit-unseen-{is_replaced}"));
+        let hiding = Box::new(Hiding(dir.clone()));
+        let mut log = create_audit(&dir, &KEY, hiding, id(0), b"opening").expect("created");
+        let unseen = log.append(id(1), b"one");
+        assert!(matches!(unseen, Err(Error::Io(_))), "{unseen:?}");
+        fs::remove_file(&dir).expect("removed");
+        fs::rename(dir.with_extension("hidden"), &dir).expect("back");
+        if is_replaced {
+            fs::rename(dir.join(AUDIT_FILES[0]), dir.join("moved")).expect("moved");
+            fs::copy(dir.join("moved"), dir.join(AUDIT_FILES[0])).expect("copied");
+            assert!(matches!(log.check(), Err(Error::AuditLogMoved)));
+            continue;
+        }
+        log.check().expect("the same files");
+        assert_eq!(log.append(id(1), b"one").expect("there").sequence, 1);
+        assert_eq!(log.append(id(2), b"two").expect("added").sequence, 2);
+        // Seen again: what another process changes is found as ever.
+        next_tick();
+        let path = dir.join(AUDIT_FILES[0]);
+        fs::write(&path, fs::read(&path).expect("read")).expect("written over");
+        assert!(matches!(log.check(), Err(Error::AuditLogMoved)));
+    }
+}
+
 /// What the file alone cannot tell: a log whose end was cut while nobody had it open is one that ends
 /// there. `doc/decisions.md`, D171, states it.
 #[test]

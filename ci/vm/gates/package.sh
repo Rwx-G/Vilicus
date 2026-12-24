@@ -108,7 +108,7 @@ for delay in 0 0.05 0.1 0.15 0.2 0.25 0.3 0.35 0.4 0.5 0.55 0.6 0.65 0.7 1; do
   sudo test -e $sealed || continue
   opens "the instance of a command that was killed as it ended"
   sudo systemctl stop vilicus.target
-  sudo find $data $store \( -name 'core.db*' -o -name 'vilicus.*' -o -name 'audit.db*' -o -name new-log \) -delete
+  sudo find $data $store \( -name 'core.db*' -o -name 'vilicus.*' -o -name 'audit.db*' -o -name 'audit-spool*' -o -name new-log \) -delete
 done
 if sudo test -e $data/core.db; then
   # shellcheck disable=SC2086
@@ -277,7 +277,9 @@ operator "a reinstallation beside the audit log of another user" install --reins
 shows "$data/audit belongs to root: the audit writer cannot write there"
 unchanged "whose it is" "$before" $data/core.db
 sudo chown vilicus-audit: $data/audit
-whole=$(household $data/audit/audit.db)
+# The Core makes its spool anew for a core.db that does not know it, when no entry waits there.
+alike=("$data/audit/audit.db" "$data/audit-spool")
+whole=$(household "${alike[@]}")
 
 # A household that lost its core.db.
 sudo mv $data/core.db /root/gate-kept
@@ -295,9 +297,11 @@ sudo find $data -name wrappers.db -delete
 opens "the new core.db under the key that was there"
 sudo systemctl stop vilicus.target
 sudo mv /root/gate-kept $data/core.db
-unchanged "the first one is back" "$whole" $data/audit/audit.db
+unchanged "the first one is back" "$whole" "${alike[@]}"
 
 # --- AC3: remove, reinstall, purge
+opens "the first core.db again"
+sudo systemctl stop vilicus.target
 others=$(household "${written[@]}")
 opens "before the removal"
 begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')

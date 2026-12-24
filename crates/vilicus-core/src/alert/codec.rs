@@ -234,6 +234,9 @@ stored! {
         SocketStuck = "socket_stuck" { socket },
         EgressProxyAway = "egress_proxy_away" {},
         AuditWriterAway = "audit_writer_away" {},
+        AuditSpoolFull = "audit_spool_full" {},
+        AuditSpoolAltered = "audit_spool_altered" {},
+        AuditEntryLost = "audit_entry_lost" {},
         AuditEntryRefused = "audit_entry_refused" {},
         AuditLogReplaced = "audit_log_replaced" {},
         AlertsDropped = "alerts_dropped" {},
@@ -298,6 +301,9 @@ impl Alert {
                     | InstanceAdminAlert::IntruderRefused { .. }
                     | InstanceAdminAlert::SocketStuck { .. }
                     | InstanceAdminAlert::AuditWriterAway
+                    | InstanceAdminAlert::AuditSpoolFull
+                    | InstanceAdminAlert::AuditSpoolAltered
+                    | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
                     | InstanceAdminAlert::AuditLogReplaced
             ),

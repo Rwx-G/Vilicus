@@ -96,12 +96,15 @@ use crate::clock::HostClocks;
 use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
 use crate::egress::EgressProxy;
 use crate::execution::Execution;
+use crate::gateway::{self, GatewayService, Setup};
 use crate::handlers::Handlers;
 use crate::instance::CREATE_COMMAND;
 use crate::log;
 use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 use crate::sockets::admin::AdminService;
-use crate::sockets::{Limits, RUNTIME_DIRECTORY, SocketError, Sockets, Stop};
+use crate::sockets::{
+    Limits, PeerUnit, RUNTIME_DIRECTORY, SocketError, Sockets, Stop, units_helper,
+};
 
 /// Time between two turns of the main loop.
 pub const TICK: Duration = Duration::from_secs(1);
@@ -203,7 +206,16 @@ impl std::error::Error for StartError {}
 pub fn run(handlers: Handlers) -> Result<(), StartError> {
     let paths = CorePaths::installed();
     let initialise = vilicus_storage::initialise;
-    serve(handlers, paths, None, initialise, |_| Ok(()), |_, _| {})
+    serve(handlers, paths, None, initialise, listen_gateway, |_, _| {})
+}
+
+/// Makes the Gateway's socket. The setup of the instance lasts as long as this version runs: no story that
+/// ends it is built.
+fn listen_gateway(sockets: &Sockets) -> Result<(), SocketError> {
+    let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
+    let clocks = Arc::new(HostClocks::default());
+    let service = GatewayService::new(Arc::new(Setup::default()), clocks);
+    sockets.listen_peer(unit, Arc::new(units_helper()), Arc::new(service))
 }
 
 /// [`run`], with a storage library that cannot be initialised.
@@ -465,7 +477,8 @@ fn prepare(
         execution.alerts(),
     ));
     log::line(format_args!(
-        "this version is not finished: it opens no partition, and serves the host's CLI alone"
+        "this version is not finished: it opens no partition, and serves the host's CLI and the \
+         Gateway alone"
     ));
     if let Some(sockets) = &sockets {
         let admin = AdminService::new(execution.core_db_opening(), execution.trail().clone());

@@ -49,6 +49,7 @@ pub mod core_db;
 pub mod deadlines;
 pub mod egress;
 pub mod execution;
+pub mod gateway;
 pub mod handlers;
 pub mod host_cli;
 pub mod instance;

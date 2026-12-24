@@ -441,6 +441,62 @@ fn an_instance_that_is_not_served_is_stopped_without_being_asked() {
     assert!(host.units.said().contains_key(stranger.unit().as_str()));
 }
 
+/// It ignores the signal, or systemd is slow: what somebody waits for goes on meanwhile.
+#[test]
+fn a_stranger_that_does_not_end_holds_nobody_up() {
+    let not_done = Job {
+        is_done: false,
+        ..QUEUED
+    };
+    let bounds = Bounds {
+        stop: Duration::from_secs(20),
+        strangers: Duration::from_millis(50),
+        ..QUICK
+    };
+    let host = Host::within(QUEUED, not_done, bounds);
+    let (wanted, stranger) = (plugin(), plugin());
+    host.start(&stranger).expect("started");
+    let unit = stranger.unit().as_str();
+    let mut open = Client::connect(&host.core.path(unit));
+    open.greet(unit);
+    // The administrator restarts it.
+    host.units.end(unit);
+    host.units.run(unit);
+    let begun = Instant::now();
+    // It is asked for again at the next look.
+    let mut stops = 0;
+    while stops < 2 {
+        assert!(begun.elapsed() < bounds.stop / 2, "{stops} stops");
+        std::thread::sleep(QUICK.again);
+        stops += host.verbs().iter().filter(|verb| *verb == "stop").count();
+    }
+    host.start(&wanted).expect("started");
+    assert!(begun.elapsed() < bounds.stop / 2);
+    assert!(host.runs(&stranger));
+    assert!(open.is_closed(), "it reaches nothing of the Core");
+}
+
+/// The list of the units is older than the turn of the look.
+#[test]
+fn an_instance_that_ended_since_it_was_listed_is_not_stopped() {
+    let bounds = Bounds {
+        strangers: Duration::from_millis(50),
+        ..QUICK
+    };
+    let host = Host::within(QUEUED, QUEUED, bounds);
+    let unit = plugin().unit().to_string();
+    // The list has it, and systemd says that nothing of it runs.
+    list(&host.units.cgroups, &group_of(&unit), &[std::process::id()]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut asked = Vec::new();
+    while asked.len() < 3 {
+        assert!(Instant::now() < deadline, "{asked:?}");
+        std::thread::sleep(QUICK.again);
+        asked.extend(host.verbs());
+    }
+    assert!(asked.iter().all(|verb| verb == "cgroup"), "{asked:?}");
+}
+
 /// The slice holds what the Core looks for, by the unit files.
 #[test]
 fn the_core_looks_for_instances_where_the_templates_put_them() {

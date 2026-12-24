@@ -463,7 +463,8 @@ impl<T: Tools> Changes<T> {
         ended
     }
 
-    /// Stops the instances that run and are not served.
+    /// Has systemd stop the instances that run and are not served. It does not wait for their end, which would
+    /// hold up every other change: the next look finds what still runs, and tries again.
     async fn stop_strangers(&self) {
         for unit in self.sockets.units_in(SLICE) {
             let is_instance = |template| name_in(template, unit.as_str()).is_some();
@@ -473,14 +474,20 @@ impl<T: Tools> Changes<T> {
             // Taken for each, so that a change somebody waits for has its turn.
             let mut served = self.served.lock().await;
             // One that somebody restarted has another directory, and no socket in it.
-            if !(served.contains_key(&unit) && self.sockets.is_listening(&unit)) {
-                log::line(format_args!(
-                    "{unit}: runs, and this Core does not serve it"
-                ));
-                served.remove(&unit);
-                self.sockets.cut_off(&unit).await;
-                // Said by the log. The next look tries again.
-                let _ = self.end(&unit).await;
+            if served.contains_key(&unit) && self.sockets.is_listening(&unit) {
+                continue;
+            }
+            // It may have ended since it was listed.
+            if self.running(&unit).await == Some(Running::No) {
+                continue;
+            }
+            log::line(format_args!(
+                "{unit}: runs, and this Core does not serve it"
+            ));
+            served.remove(&unit);
+            self.sockets.cut_off(&unit).await;
+            if self.ask(Change::Stop, &unit).await == Changed::Refused {
+                log::line(format_args!("{unit}: not stopped: {}", NotStopped::Refused));
             }
         }
     }

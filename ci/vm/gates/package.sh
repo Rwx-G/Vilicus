@@ -331,6 +331,10 @@ whole=$(household)
 for step in "remove vilicus" "install $work/vilicus_0.0.0~older.deb" "install $deb" "install --reinstall $deb" \
   "purge vilicus" "install $deb"; do
   operator "$step" $step
+  # A writer stopped while it opens its log leaves an empty write-ahead log beside it.
+  case $step in
+    install*) wait_for "$step: the log is open" systemctl is-active --quiet vilicus-audit.service ;;
+  esac
   unchanged "not one file, core.db included" "$whole"
 done
 sudo systemctl unmask --runtime --quiet $core

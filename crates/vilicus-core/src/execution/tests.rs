@@ -25,7 +25,7 @@ use vilicus_module_api::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::audit::{AuditEntry, AuditError, AuditOutcome};
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
-use vilicus_storage::{KeyEpoch, ModuleFile, Partition};
+use vilicus_storage::{AuditIntent, CallKey, KeyEpoch, ModuleFile, Partition};
 use vilicus_types::{
     ARGON2ID_QUEUE_WAIT, AvailabilityState, CallId, ClientError, ClientFacingError, ErrorCode,
     HANDLER_TIME_BUDGET, Id, ModuleName, Principal, RetryClass, Source, Taint, UtcMillis,
@@ -1805,6 +1805,84 @@ fn an_entry_in_conflict_stays_and_holds_no_other_back() {
     let (writers, _) = instance.open();
     assert_eq!(instance.writer.wait_for(2)[1].id, owed[1].id);
     until(|| instance.runtime.block_on(owed_in(&writers, "tasks")) == 1);
+}
+
+/// A row that holds no entry is told to the instance admin, and does not hold the next ones back.
+#[test]
+fn an_entry_that_cannot_be_read_holds_no_other_back() {
+    let instance = Instance::new("action-unreadable");
+    let (writers, _) = instance.open();
+    let writer = writers.writer(&name("tasks")).expect("an open file");
+    let planted = instance.runtime.block_on(writer.run(|file| {
+        let call = own_action();
+        file.handle.execute_batch("BEGIN IMMEDIATE")?;
+        file.handle.append_audit_intent(&AuditIntent {
+            call: CallKey {
+                principal: call.principal,
+                source: &call.source,
+                call_id: invocation().call_id,
+            },
+            id: owed(1).entry().id,
+            action: "tasks.add",
+            entry: b"no entry",
+            created_at: noon(),
+        })?;
+        file.handle.execute_batch("COMMIT")
+    }));
+    planted.expect("ran").value.expect("planted");
+    instance.writer.set(Mode::Refuses(AuditError::NotRecorded));
+    let act = instance.act(&writers, "add", "after it");
+    let answer = instance.runtime.block_on(act);
+    assert!(matches!(answer, Err(ActionError::Unaudited { .. })));
+    instance.writer.set(Mode::Records);
+    assert_eq!(instance.writer.wait_for(1).len(), 1);
+    until(|| instance.runtime.block_on(owed_in(&writers, "tasks")) == 1);
+    let is_told = |alert: &Alert| {
+        matches!(
+            alert,
+            Alert::InstanceAdmin(InstanceAdminAlert::MalformedOutboxRow { .. })
+        )
+    };
+    assert!(instance.raised().iter().any(is_told));
+}
+
+/// A file whose writer has no time to say what it owes is asked again.
+#[test]
+fn the_entries_of_a_busy_file_are_sent_later() {
+    let instance = Instance::new("action-busy");
+    let (writers, _) = instance.open();
+    instance.writer.set(Mode::Refuses(AuditError::NotRecorded));
+    let act = instance.act(&writers, "add", "owed");
+    let answer = instance.runtime.block_on(act);
+    assert!(matches!(answer, Err(ActionError::Unaudited { .. })));
+    let writer = writers.writer(&name("tasks")).expect("an open file");
+    let (open, opened) = mpsc::channel::<()>();
+    let (started, has_started) = mpsc::channel();
+    let blocking = begun(
+        &instance.runtime,
+        writer.run(move |_| {
+            started.send(()).expect("the test waits");
+            opened.recv()
+        }),
+    );
+    has_started.recv_timeout(LONG).expect("the job runs");
+    let queued: Vec<_> = (0..QUEUED_JOBS)
+        .map(|_| begun(&instance.runtime, writer.run(|_| ())))
+        .collect();
+    // Asked meanwhile, again and again, the file has no room for longer than the wait for it.
+    for _ in 0..2 {
+        let refused = instance.runtime.block_on(writer.run(|_| ()));
+        assert_eq!(refused.expect_err("no room"), WriterError::Busy);
+    }
+    instance.writer.set(Mode::Records);
+    open.send(()).expect("the job waits");
+    let first = instance.runtime.block_on(blocking).expect("ran");
+    first.value.expect("opened");
+    for job in queued {
+        // One of them may have been the file's own question.
+        let _ = instance.runtime.block_on(job);
+    }
+    assert_eq!(instance.writer.wait_for(1).len(), 1);
 }
 
 /// AC2: the reaction to an event has its entry, under the event principal and the name of its consumer, once

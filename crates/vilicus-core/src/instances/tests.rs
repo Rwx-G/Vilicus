@@ -125,7 +125,15 @@ fn an_instance_is_served_from_its_start_to_its_stop() {
     let _ = host.verbs();
     host.start(&plugin).expect("it runs");
     assert_eq!(host.verbs(), ["cgroup"]);
+    // Another name of the socket stays when systemd removes the directory: the Core has to close it.
+    let kept = host.core.peers.join("kept.sock");
+    std::fs::hard_link(host.core.path(unit), &kept).expect("linked");
     host.stop(&plugin).expect("stopped");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while UnixStream::connect(&kept).is_ok() {
+        assert!(Instant::now() < deadline, "the socket stays open");
+        std::thread::sleep(QUICK.again);
+    }
     assert!(!host.runs(&plugin));
     assert!(host.connect(&plugin).is_err());
     assert!(!host.core.sockets.is_listening(plugin.unit()));

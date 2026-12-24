@@ -151,10 +151,12 @@ fn installed(label: &str) -> (PathBuf, CorePaths) {
     (scratch(), paths)
 }
 
+/// The files of the data directory but for the index SQLite shares between readers, where each marks what it reads.
 fn files_of(paths: &CorePaths) -> Vec<(PathBuf, Vec<u8>)> {
     let mut files: Vec<_> = std::fs::read_dir(&paths.data)
         .expect("read")
         .map(|entry| entry.expect("an entry").path())
+        .filter(|path| !path.to_string_lossy().ends_with("-shm"))
         .map(|path| (path.clone(), std::fs::read(path).expect("read")))
         .collect();
     files.sort();

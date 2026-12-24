@@ -13,6 +13,13 @@ id $user >/dev/null 2>&1 || sudo useradd --system $user
 at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
 sudo systemctl start vilicus.target
 
+# Starts everything again. This gate does so more often than the five times in ten seconds that systemd allows the
+# sockets of the units helper, without which the writer knows no Core: the count begins anew each time.
+starts() {
+  sudo systemctl reset-failed 'vilicus-*'
+  sudo systemctl start vilicus.target
+  wait_for "the Core runs" systemctl is-active --quiet $core
+}
 entries() { sudo $opt/vilicus-testbed audit --status /run/vilicus/audit/admin/admin.sock | sed -n 's/^audit: log .* at //p'; }
 has() { test "$(entries)" = "$1"; }
 # The Core sends what it owes every 30 seconds.
@@ -68,8 +75,7 @@ owed "the entry comes once the writer is back" 3
 # --- An older copy, put back while the writer was stopped (R68)
 sudo systemctl stop vilicus.target $audit
 sudo cp -p $logs/audit.db "$kept/older"
-sudo systemctl start vilicus.target
-wait_for "the Core runs" systemctl is-active --quiet $core
+starts
 verifies "one" 0
 verifies "two" 0
 verifies "three" 0
@@ -84,11 +90,11 @@ compare "the log has what was noted" 0 "It still has entry 5 as it was noted."
 sudo systemctl stop vilicus.target $audit
 sudo cp -p $logs/audit.db "$kept/whole"
 sudo cp -p "$kept/older" $logs/audit.db
-sudo systemctl start vilicus.target
-wait_for "the Core runs" systemctl is-active --quiet $core
+starts
 verifies "the older copy holds by itself" 0
 is "with the count it had" "$(count)" 3
-compare "the note shows it" 3 "whole up to entry 3, and it ends before entry 5"
+# The last check added its own entry.
+compare "the note shows it" 3 "whole up to entry 4, and it ends before entry 5"
 is "the Core has it recorded" "$(entries)" 5
 
 # --- AC2, AC3: a page that was changed. No log takes the entry: the Core keeps it.
@@ -96,15 +102,14 @@ sudo systemctl stop vilicus.target $audit
 sudo cp -p "$kept/whole" $logs/audit.db
 sudo dd if=/dev/urandom of=$logs/audit.db bs=4096 count=1 conv=notrunc status=none
 damaged=$(sudo sha256sum $logs/audit.db)
-sudo systemctl start vilicus.target
-wait_for "the Core runs" systemctl is-active --quiet $core
+starts
 verifies "a damaged log" 3
 shows "THE CHAIN OF THE AUDIT LOG IS BROKEN at entry 0"
 shows "The audit log does not have it yet"
 is "the log is as it was" "$(sudo sha256sum $logs/audit.db)" "$damaged"
 sudo systemctl stop vilicus.target $audit
 sudo cp -p "$kept/whole" $logs/audit.db
-sudo systemctl start vilicus.target
+starts
 # The copy has seven, the last one of the first comparison.
 owed "the entry of the broken log is recorded once a log takes it" 8
 verifies "the log that was put back" 0
@@ -116,13 +121,12 @@ sudo find $logs -name 'audit.db*' -exec mv -t "$kept/away" {} +
 verifies "a log taken away under the writer" 3
 shows "audit.db is not there, and it was"
 sudo systemctl stop vilicus.target $audit
-sudo systemctl start vilicus.target
-wait_for "the Core runs" systemctl is-active --quiet $core
+starts
 verifies "no log, and nobody knows of one" 1
 shows "there is no audit log"
 compare "a note knows of one" 3 "audit.db is not there, and it was"
 sudo systemctl stop vilicus.target $audit
 sudo find "$kept/away" -name 'audit.db*' -exec mv -t $logs {} +
-sudo systemctl start vilicus.target
+starts
 # Nine with the last check, and the three that no log took.
 owed "the entries of the checks without a log are recorded" 12

@@ -13,8 +13,9 @@
 //!
 //! No role of this version starts an instance: the release gates do, with the test doubles.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use tokio::sync::Mutex;
@@ -33,6 +34,13 @@ pub const MAX_NAME_LEN: usize = 28;
 
 /// Longest name of a provider in that of an instance: what the longest role and a member leave.
 pub const MAX_PROVIDER_LEN: usize = 8;
+
+/// The templates of the instances.
+const AI: &str = "vilicus-ai@";
+const PLUGIN: &str = "vilicus-plugin@";
+
+/// The cgroup that holds those of all instances, `Slice=` of the templates.
+const SLICE: &str = "vilicus.slice/vilicus-instances.slice";
 
 /// Characters that stand for a member.
 const MEMBER_LEN: usize = 8;
@@ -122,20 +130,19 @@ impl Instance {
     /// task its last 80, of which 74 are. Two members of a household have the same ones with a probability of one in
     /// 10^12, and the name then belongs to the one that was started first.
     pub fn ai(process: AiProcess) -> Option<Self> {
-        Self::named("vilicus-ai@", &process.name(), Kind::Ai(process))
+        Self::named(AI, &process.name(), Kind::Ai(process))
     }
 
     /// The plugin `name`, `vilicus-plugin@<name>.service`; `None` for a name the units helper refuses.
     pub fn plugin(name: &str) -> Option<Self> {
-        Self::named("vilicus-plugin@", name, Kind::Plugin)
+        Self::named(PLUGIN, name, Kind::Plugin)
     }
 
     fn named(template: &str, name: &str, kind: Kind) -> Option<Self> {
-        let is_name = name.len() <= MAX_NAME_LEN
-            && name.bytes().next().is_some_and(is_plain)
-            && name.bytes().all(|byte| is_plain(byte) || byte == b'-');
-        let unit = PeerUnit::parse(&format!("{template}{name}.service"))?;
-        is_name.then_some(Self { unit, kind })
+        let unit = format!("{template}{name}.service");
+        name_in(template, &unit)?;
+        let unit = PeerUnit::parse(&unit)?;
+        Some(Self { unit, kind })
     }
 
     /// Its unit.
@@ -148,6 +155,16 @@ impl fmt::Display for Instance {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.unit.fmt(formatter)
     }
+}
+
+/// The name of the instance in that of its unit; `None` for a unit that is none of `template` the units helper
+/// takes.
+fn name_in<'a>(template: &str, unit: &'a str) -> Option<&'a str> {
+    let name = unit.strip_prefix(template)?.strip_suffix(".service")?;
+    let is_name = name.len() <= MAX_NAME_LEN
+        && name.bytes().next().is_some_and(is_plain)
+        && name.bytes().all(|byte| is_plain(byte) || byte == b'-');
+    is_name.then_some(name)
 }
 
 fn is_plain(byte: u8) -> bool {
@@ -176,6 +193,8 @@ struct Bounds {
     stop: Duration,
     /// Time between two questions whether it runs.
     again: Duration,
+    /// Time between two looks for instances that run and are not served.
+    strangers: Duration,
 }
 
 impl Bounds {
@@ -185,6 +204,7 @@ impl Bounds {
         start: Duration::from_secs(10),
         stop: Duration::from_secs(15),
         again: Duration::from_millis(500),
+        strangers: Duration::from_secs(30),
     };
 }
 
@@ -194,6 +214,12 @@ impl Bounds {
 pub enum NotStarted {
     /// The units helper refused it: nothing was done.
     Refused,
+    /// Its name is that of another instance, which runs: nothing was done. Neither is ever given the other's process.
+    NameTaken,
+    /// Nobody could say whether something runs under its name: nothing was done.
+    Unknown,
+    /// What ran under its name before may run still. It has no socket.
+    MayRun,
     /// It did not run in time. systemd was asked to stop it, in case it does later.
     DoesNotRun,
     /// It ran, and its socket could not be made. systemd was asked to stop it.
@@ -204,6 +230,9 @@ impl fmt::Display for NotStarted {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused => formatter.write_str("the units helper refused to start it"),
+            Self::NameTaken => formatter.write_str("another instance has its name"),
+            Self::Unknown => formatter.write_str("nobody says whether its name is free"),
+            Self::MayRun => formatter.write_str("what had its name is not known to have ended"),
             Self::DoesNotRun => formatter.write_str("it did not run in time"),
             Self::Socket(error) => write!(formatter, "its socket: {error}"),
         }
@@ -212,12 +241,14 @@ impl fmt::Display for NotStarted {
 
 impl std::error::Error for NotStarted {}
 
-/// Why an instance is not known to have ended. It has no socket any more.
+/// Why an instance is not known to have ended. It has no socket any more, unless its name is another's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NotStopped {
     /// The units helper refused it: systemd did nothing.
     Refused,
+    /// Its name is that of another instance, which runs: nothing was done.
+    NameTaken,
     /// It runs, or nobody could say that it ended in time.
     MayRun,
 }
@@ -226,6 +257,7 @@ impl fmt::Display for NotStopped {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Refused => "the units helper refused to stop it",
+            Self::NameTaken => "another instance has its name",
             Self::MayRun => "it is not known to have ended",
         })
     }
@@ -234,11 +266,20 @@ impl fmt::Display for NotStopped {
 impl std::error::Error for NotStopped {}
 
 /// Starts and stops the instances, one change at a time, each with its socket.
+///
+/// What it serves is what it started, as the instance it was started as. Anything else that runs under the name of
+/// an instance is stopped, as soon as it is seen: what an earlier Core left, what somebody else started, and what did
+/// not end when it was told to. An instance that lost its Core would run on with nobody to talk to.
 pub struct Instances<T> {
+    changes: Arc<Changes<T>>,
+}
+
+struct Changes<T> {
     sockets: Arc<Sockets>,
     helper: Arc<UnitsHelper>,
     tools: Arc<T>,
-    changing: Mutex<()>,
+    /// The instances that are served. Locked for as long as a change lasts.
+    served: Mutex<HashMap<PeerUnit, Instance>>,
     bounds: Bounds,
 }
 
@@ -254,25 +295,63 @@ impl<T: Tools> Instances<T> {
         tools: Arc<T>,
         bounds: Bounds,
     ) -> Self {
-        Self {
+        let runtime = sockets.runtime().clone();
+        let changes = Arc::new(Changes {
             sockets,
             helper,
             tools,
-            changing: Mutex::new(()),
+            served: Mutex::default(),
             bounds,
-        }
+        });
+        runtime.spawn(stop_strangers(Arc::downgrade(&changes)));
+        Self { changes }
     }
 
     /// Has systemd start `instance`, and makes its socket. When this returns it ran and can connect; it may
-    /// have ended since. One that runs already, under an earlier Core for one, is taken as it is.
+    /// have ended since. One that is served already is left as it is.
     pub async fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
-        let _changing = self.changing.lock().await;
-        let unit = &instance.unit;
-        if self.sockets.is_listening(unit) && self.running(unit).await == Some(Running::Yes) {
-            return Ok(());
+        self.changes.start(instance).await
+    }
+
+    /// Cuts `instance` off, its open connections included, then has systemd stop it. So it reaches nothing of the
+    /// Core from then on, also when nobody can say that it ended.
+    pub async fn stop(&self, instance: &Instance) -> Result<(), NotStopped> {
+        self.changes.stop(instance).await
+    }
+}
+
+impl<T: Tools> Changes<T> {
+    async fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
+        let mut served = self.served.lock().await;
+        let started = self.start_in(&mut served, instance).await;
+        if let Err(error) = &started {
+            log::line(format_args!("{instance}: not started: {error}"));
         }
-        // That of an instance which ended by itself, in a directory that is gone.
+        started
+    }
+
+    async fn start_in(
+        &self,
+        served: &mut HashMap<PeerUnit, Instance>,
+        instance: &Instance,
+    ) -> Result<(), NotStarted> {
+        let unit = &instance.unit;
+        let running = self.running(unit).await.ok_or(NotStarted::Unknown)?;
+        if running != Running::No {
+            match served.get(unit) {
+                Some(other) if other != instance => return Err(NotStarted::NameTaken),
+                Some(_) if running == Running::Yes && self.sockets.is_listening(unit) => {
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        // Of one that ended by itself, the socket. Of anything else that has the name, all.
+        served.remove(unit);
         self.sockets.cut_off(unit).await;
+        if running != Running::No {
+            self.end(unit).await.map_err(|_| NotStarted::MayRun)?;
+        }
         if self.ask(Change::Start, unit).await == Changed::Refused {
             return Err(NotStarted::Refused);
         }
@@ -281,34 +360,62 @@ impl<T: Tools> Instances<T> {
         } else {
             Err(NotStarted::DoesNotRun)
         };
-        match &started {
-            Ok(()) => log::line(format_args!("{unit}: started")),
-            Err(error) => {
-                log::line(format_args!("{unit}: not started: {error}"));
-                self.ask(Change::Stop, unit).await;
-            }
+        if started.is_ok() {
+            served.insert(unit.clone(), instance.clone());
+            log::line(format_args!("{unit}: started"));
+        } else {
+            self.ask(Change::Stop, unit).await;
         }
         started
     }
 
-    /// Cuts `instance` off, its open connections included, then has systemd stop it. So it reaches nothing of the
-    /// Core from then on, also when nobody can say that it ended.
-    pub async fn stop(&self, instance: &Instance) -> Result<(), NotStopped> {
-        let _changing = self.changing.lock().await;
+    async fn stop(&self, instance: &Instance) -> Result<(), NotStopped> {
+        let mut served = self.served.lock().await;
         let unit = &instance.unit;
+        if served.get(unit).is_some_and(|other| other != instance) {
+            return Err(NotStopped::NameTaken);
+        }
+        served.remove(unit);
         self.sockets.cut_off(unit).await;
-        let stopped = if self.ask(Change::Stop, unit).await == Changed::Refused {
+        self.end(unit).await
+    }
+
+    /// Has systemd stop `unit`, which was cut off.
+    async fn end(&self, unit: &PeerUnit) -> Result<(), NotStopped> {
+        let ended = if self.ask(Change::Stop, unit).await == Changed::Refused {
             Err(NotStopped::Refused)
         } else if self.becomes(unit, Running::No, self.bounds.stop).await {
             Ok(())
         } else {
             Err(NotStopped::MayRun)
         };
-        match &stopped {
+        match &ended {
             Ok(()) => log::line(format_args!("{unit}: stopped")),
             Err(error) => log::line(format_args!("{unit}: not stopped: {error}")),
         }
-        stopped
+        ended
+    }
+
+    /// Stops the instances that run and are not served.
+    async fn stop_strangers(&self) {
+        for unit in self.sockets.units_in(SLICE) {
+            let is_instance = |template| name_in(template, unit.as_str()).is_some();
+            if !is_instance(AI) && !is_instance(PLUGIN) {
+                continue;
+            }
+            // Taken for each, so that a change somebody waits for has its turn.
+            let mut served = self.served.lock().await;
+            // One that somebody restarted has another directory, and no socket in it.
+            if !(served.contains_key(&unit) && self.sockets.is_listening(&unit)) {
+                log::line(format_args!(
+                    "{unit}: runs, and this Core does not serve it"
+                ));
+                served.remove(&unit);
+                self.sockets.cut_off(&unit).await;
+                // Said by the log. The next look tries again.
+                let _ = self.end(&unit).await;
+            }
+        }
     }
 
     fn listen(&self, instance: &Instance) -> Result<(), SocketError> {
@@ -347,6 +454,16 @@ impl<T: Tools> Instances<T> {
             sleep(self.bounds.again).await;
         }
         true
+    }
+}
+
+/// Stops what runs and is not served, at once and again and again, for as long as somebody has the instances.
+async fn stop_strangers<T: Tools>(changes: Weak<Changes<T>>) {
+    while let Some(changes) = changes.upgrade() {
+        changes.stop_strangers().await;
+        let pause = changes.bounds.strangers;
+        drop(changes);
+        sleep(pause).await;
     }
 }
 

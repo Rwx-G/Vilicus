@@ -23,6 +23,7 @@ const QUICK: Bounds = Bounds {
     start: Duration::from_millis(400),
     stop: Duration::from_millis(400),
     again: Duration::from_millis(10),
+    strangers: Duration::from_secs(3600),
 };
 
 fn plugin() -> Instance {
@@ -72,6 +73,17 @@ struct Units {
     peers: PathBuf,
     cgroups: PathBuf,
     said: Arc<StdMutex<HashMap<String, &'static str>>>,
+    /// What the helper says of the next one that runs.
+    word: Word,
+}
+
+#[derive(Clone)]
+struct Word(Arc<StdMutex<&'static str>>);
+
+impl Word {
+    fn set(&self, word: &'static str) {
+        *self.0.lock().expect("word") = word;
+    }
 }
 
 impl Units {
@@ -82,7 +94,8 @@ impl Units {
         }
         make_peer(&self.peers, unit);
         list(&self.cgroups, &group_of(unit), &[std::process::id()]);
-        self.said().insert(unit.to_owned(), "active");
+        let word = *self.word.0.lock().expect("word");
+        self.said().insert(unit.to_owned(), word);
     }
 
     /// Has `unit` end, if it is there.
@@ -111,11 +124,16 @@ struct Host {
 
 impl Host {
     fn new(start: Job, stop: Job) -> Self {
+        Self::within(start, stop, QUICK)
+    }
+
+    fn within(start: Job, stop: Job, bounds: Bounds) -> Self {
         let core = Core::new(LIMITS);
         let units = Units {
             peers: core.peers.clone(),
             cgroups: core.cgroups.clone(),
             said: Arc::default(),
+            word: Word(Arc::new(StdMutex::new("active"))),
         };
         let systemd = units.clone();
         let helper = Helper::answering(move |line, connection| {
@@ -142,7 +160,7 @@ impl Host {
             let _ = connection.write_all(said.as_bytes());
         });
         let sockets = Arc::clone(&core.sockets);
-        let instances = Instances::within(sockets, helper.client(), Arc::new(NoTools), QUICK);
+        let instances = Instances::within(sockets, helper.client(), Arc::new(NoTools), bounds);
         Self {
             core,
             helper,
@@ -184,7 +202,7 @@ impl Host {
 fn an_instance_is_served_from_its_start_to_its_stop() {
     let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
     host.start(&plugin).expect("started");
-    assert_eq!(host.verbs(), ["start", "cgroup"]);
+    assert_eq!(host.verbs(), ["cgroup", "start", "cgroup"]);
     let unit = plugin.unit().as_str();
     let mut client = Client::connect(&host.core.path(unit));
     client.hello(unit, PEER_PROTOCOL);
@@ -237,7 +255,7 @@ fn a_queued_job_is_not_an_instance_that_runs() {
     assert!(matches!(host.start(&plugin), Err(NotStarted::DoesNotRun)));
     assert!(host.connect(&plugin).is_err());
     let verbs = host.verbs();
-    assert_eq!(verbs.first().map(String::as_str), Some("start"));
+    assert_eq!(verbs[..3], ["cgroup", "start", "cgroup"]);
     assert_eq!(verbs.last().map(String::as_str), Some("stop"));
 }
 
@@ -274,7 +292,8 @@ fn what_the_helper_refuses_was_not_done() {
     };
     let (host, plugin) = (Host::new(refused, QUEUED), plugin());
     assert!(matches!(host.start(&plugin), Err(NotStarted::Refused)));
-    assert_eq!(host.verbs(), ["start"], "nothing to wait for or to stop");
+    let verbs = host.verbs();
+    assert_eq!(verbs, ["cgroup", "start"], "nothing to wait for or to stop");
 }
 
 /// systemd refuses a start while the unit ends (`--job-mode=fail`), and it has its cgroup until its last process is
@@ -285,10 +304,29 @@ fn an_instance_that_ends_is_none_that_was_started() {
         said: "failed\n",
         is_done: false,
     };
-    let (host, plugin) = (Host::new(refused_by_systemd, QUEUED), plugin());
-    let unit = plugin.unit().as_str();
-    host.units.run(unit);
-    host.units.said().insert(unit.to_owned(), "changing");
+    let not_done = Job {
+        is_done: false,
+        ..QUEUED
+    };
+    for (stop, expected) in [
+        (not_done, NotStarted::MayRun),
+        (QUEUED, NotStarted::DoesNotRun),
+    ] {
+        let (host, plugin) = (Host::new(refused_by_systemd, stop), plugin());
+        let unit = plugin.unit().as_str();
+        host.units.run(unit);
+        host.units.said().insert(unit.to_owned(), "changing");
+        let started = host.start(&plugin).expect_err("it ends");
+        assert_eq!(started.to_string(), expected.to_string());
+        assert!(host.connect(&plugin).is_err());
+    }
+}
+
+/// The start itself finds it ending: a job of systemd, and a cgroup, and no instance.
+#[test]
+fn an_instance_that_only_ever_changes_did_not_start() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    host.units.word.set("changing");
     assert!(matches!(host.start(&plugin), Err(NotStarted::DoesNotRun)));
     assert!(host.connect(&plugin).is_err());
 }
@@ -317,13 +355,102 @@ fn an_instance_that_ended_by_itself_is_started_with_a_new_socket() {
     host.connect(&plugin).expect("a socket");
 }
 
-/// The one before it, killed for one, had started it: systemd has nothing to do, and the socket is made.
+/// The one before it, killed for one, had started it, for whom nobody knows, and may have left anything in its
+/// directory: it is stopped, and one of this Core takes its place.
 #[test]
-fn an_instance_an_earlier_core_started_is_taken_as_it_is() {
+fn an_instance_an_earlier_core_started_is_replaced() {
     let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
-    host.units.run(plugin.unit().as_str());
-    host.start(&plugin).expect("taken");
+    let unit = plugin.unit().as_str();
+    host.units.run(unit);
+    let left = host.core.peers.join(unit).join("left");
+    std::fs::write(&left, "").expect("written");
+    host.start(&plugin).expect("started");
+    let verbs = host.verbs();
+    let place = |verb| verbs.iter().position(|asked| asked == verb).expect(verb);
+    assert!(place("stop") < place("start"), "{verbs:?}");
+    assert!(!left.exists());
     host.connect(&plugin).expect("a socket");
+}
+
+/// Nobody may ever ask for it by its name.
+#[test]
+fn an_instance_that_is_not_served_is_stopped_without_being_asked() {
+    let bounds = Bounds {
+        strangers: Duration::from_millis(50),
+        ..QUICK
+    };
+    let host = Host::within(QUEUED, QUEUED, bounds);
+    let (served, stranger, restarted) = (plugin(), plugin(), plugin());
+    host.start(&served).expect("started");
+    host.start(&restarted).expect("started");
+    // The administrator restarts it: it has another directory.
+    let unit = restarted.unit().as_str();
+    host.units.end(unit);
+    host.units.run(unit);
+    host.units.run(stranger.unit().as_str());
+    // Of the same slice, and no instance.
+    let directory = "vilicus-peer-directory@vilicus-plugin@a.service.service";
+    host.units.run(directory);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while host.runs(&stranger) || host.runs(&restarted) {
+        assert!(Instant::now() < deadline, "it still runs");
+        std::thread::sleep(QUICK.again);
+    }
+    std::thread::sleep(bounds.strangers * 4);
+    assert!(host.runs(&served));
+    host.connect(&served).expect("a socket");
+    assert!(host.units.said().contains_key(directory));
+    // Nor are they looked for once nobody has the instances.
+    drop(host.instances);
+    std::thread::sleep(bounds.strangers * 2);
+    host.units.run(stranger.unit().as_str());
+    std::thread::sleep(bounds.strangers * 4);
+    assert!(host.units.said().contains_key(stranger.unit().as_str()));
+}
+
+/// The slice holds what the Core looks for, by the unit files.
+#[test]
+fn the_core_looks_for_instances_where_the_templates_put_them() {
+    for template in [AI, PLUGIN] {
+        let slice = format!("Slice={}", SLICE.rsplit('/').next().expect("a slice"));
+        assert!(text_of(template).lines().any(|line| line == slice));
+    }
+}
+
+/// The name has a part of the id of the member only. Two that share it never share a process.
+#[test]
+fn two_instances_of_one_name_never_share_a_process() {
+    let id = |first| Id::new_v7(UtcMillis::UNIX_EPOCH, [first, 0, 0, 0, 0, 1, 2, 3, 4, 5]);
+    let of = |first| ai(AiRole::Planner, id(first).expect("in range"), "local");
+    let (first, second) = (of(1), of(2));
+    assert_eq!(first.unit(), second.unit());
+    let host = Host::new(QUEUED, QUEUED);
+    host.start(&first).expect("started");
+    assert!(matches!(host.start(&second), Err(NotStarted::NameTaken)));
+    assert_eq!(host.stop(&second), Err(NotStopped::NameTaken));
+    assert!(host.runs(&first));
+    host.connect(&first).expect("it is still served");
+    host.start(&first).expect("it is still the first one's");
+    host.stop(&first).expect("stopped");
+    host.start(&second).expect("the name is free");
+    assert!(matches!(host.start(&first), Err(NotStarted::NameTaken)));
+    // It is free too once the instance ended by itself.
+    host.units.end(second.unit().as_str());
+    host.start(&first).expect("started");
+}
+
+/// The helper is away: what runs is left alone, and served as before.
+#[test]
+fn a_start_does_nothing_while_nobody_says_what_runs() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    host.start(&plugin).expect("started");
+    host.units
+        .said()
+        .insert(plugin.unit().to_string(), "failed");
+    let _ = host.verbs();
+    assert!(matches!(host.start(&plugin), Err(NotStarted::Unknown)));
+    assert_eq!(host.verbs(), ["cgroup"]);
+    host.connect(&plugin).expect("it is still served");
 }
 
 fn ai(role: AiRole, member: Id, provider: &str) -> Instance {
@@ -396,15 +523,17 @@ fn every_name_of_an_instance_fits() {
     }
 }
 
+/// The unit file of `template`.
+fn text_of(template: &str) -> String {
+    let units = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/systemd");
+    std::fs::read_to_string(format!("{units}/{template}.service")).expect("read")
+}
+
 /// The templates say how long systemd takes at most.
 #[test]
 fn the_core_waits_for_longer_than_systemd_takes_to_stop_an_instance() {
-    for template in ["ai", "plugin"] {
-        let file = format!(
-            "{}/../../packaging/systemd/vilicus-{template}@.service",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let file = std::fs::read_to_string(file).expect("read");
+    for template in [AI, PLUGIN] {
+        let file = text_of(template);
         let seconds = file
             .lines()
             .find_map(|line| line.strip_prefix("TimeoutStopSec="))

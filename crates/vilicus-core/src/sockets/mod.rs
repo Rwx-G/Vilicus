@@ -267,6 +267,21 @@ impl Sockets {
         }
     }
 
+    /// The runtime they are served on.
+    pub(crate) fn runtime(&self) -> &Handle {
+        &self.runtime
+    }
+
+    /// The units that have a cgroup in that of `slice`, a path below the root of the cgroups. None when nothing of
+    /// `slice` runs. Reads the memory of the kernel, never a disk.
+    pub(crate) fn units_in(&self, slice: &str) -> Vec<PeerUnit> {
+        let Ok(entries) = std::fs::read_dir(self.cgroup_root.join(slice)) else {
+            return Vec::new();
+        };
+        let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+        names.filter_map(|name| PeerUnit::parse(&name)).collect()
+    }
+
     /// Makes the administration socket and serves it to root with `service`.
     pub fn listen_admin<S: Service>(&self, service: Arc<S>) -> Result<(), SocketError> {
         self.serve(

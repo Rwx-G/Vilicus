@@ -610,7 +610,7 @@ function isInstanceState(value) {
   return hasFields(value) && typeof value["bootstrap_complete"] === "boolean";
 }
 function isApiError(value) {
-  return hasFields(value) && ["code", "message_key", "retry_class"].every((name) => typeof value[name] === "string");
+  return hasFields(value) && typeof value["code"] === "string" && typeof value["message_key"] === "string" && typeof value["retry_class"] === "string";
 }
 function hasFields(value) {
   return typeof value === "object" && value !== null;
@@ -619,7 +619,7 @@ function hasFields(value) {
 // src/text.ts
 var texts = {
   "name": "Vilicus",
-  "page.needs_script": "Vilicus needs JavaScript. Allow it for this address, then load the page again.",
+  "page.loading": "Vilicus is loading. If nothing else appears, load the page again. It needs JavaScript and a current browser.",
   "page.home": "Home",
   "page.not_found": "Page not found",
   "not_found.explanation": "Nothing is at this address.",
@@ -814,17 +814,26 @@ var Shell = class extends i4 {
   }
   connectedCallback() {
     super.connectedCallback();
-    addEventListener("popstate", this.showPage);
-    addEventListener("online", this.ask);
-    void this.ask();
+    addEventListener("popstate", this.arrive);
+    addEventListener("online", this.wake);
+    addEventListener("visibilitychange", this.wake);
+    this.wake();
   }
   disconnectedCallback() {
     super.disconnectedCallback();
-    removeEventListener("popstate", this.showPage);
-    removeEventListener("online", this.ask);
+    removeEventListener("popstate", this.arrive);
+    removeEventListener("online", this.wake);
+    removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
   }
-  ask = async () => {
+  /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
+  wake = () => {
+    const isOpen = this.instance === asking || this.instance.again === "by_itself";
+    if (isOpen && this.page === "home" && !document.hidden) {
+      void this.ask();
+    }
+  };
+  async ask() {
     if (this.isAsking) {
       return;
     }
@@ -832,20 +841,33 @@ var Shell = class extends i4 {
     this.isAsking = true;
     this.instance = viewOf(await read(routes.instance, isInstanceState));
     this.isAsking = false;
-    this.isTrying = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
-      this.next = setTimeout(this.ask, AGAIN_MS);
+      this.next = setTimeout(this.wake, AGAIN_MS);
     }
-  };
+    if (this.isTrying) {
+      this.isTrying = false;
+      await this.updateComplete;
+      if (!this.shadowRoot?.activeElement) {
+        this.focusTitle();
+      }
+    }
+  }
   tryAgain = () => {
     this.isTrying = true;
     void this.ask();
   };
-  showPage = () => {
+  /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
+  arrive = async () => {
     this.page = pageAt(location.pathname);
+    this.wake();
+    await this.updateComplete;
+    this.focusTitle();
   };
+  focusTitle() {
+    this.renderRoot.querySelector("h1")?.focus();
+  }
   /** Follows a link to a page of the client without loading the document again. */
-  follow = async (event) => {
+  follow = (event) => {
     const link = event.composedPath().find((target) => target instanceof HTMLAnchorElement);
     const isPlain = event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
     if (!link || link.origin !== location.origin || link.target !== "" || !isPlain) {
@@ -855,9 +877,7 @@ var Shell = class extends i4 {
     if (link.href !== location.href) {
       history.pushState(null, "", link.href);
     }
-    this.showPage();
-    await this.updateComplete;
-    this.renderRoot.querySelector("h1")?.focus();
+    void this.arrive();
   };
   updated() {
     const title = this.page === "home" ? this.instance.title : "page.not_found";
@@ -879,14 +899,15 @@ var Shell = class extends i4 {
   }
   home() {
     const { title, explanation, again } = this.instance;
+    const next = this.isTrying ? "action.again.busy" : again === "by_itself" ? "instance.asks_again" : null;
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
+        ${next === null ? A : b2`<p class="quiet">${text(next)}</p>`}
       </div>
-      ${again === "by_itself" ? b2`<p class="quiet">${text("instance.asks_again")}</p>` : A}
       ${again === "never" ? A : b2`<button type="button" @click=${this.tryAgain}>
-            ${text(this.isTrying ? "action.again.busy" : "action.again")}
+            ${text("action.again")}
           </button>`}
     `;
   }

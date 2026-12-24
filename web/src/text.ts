@@ -6,7 +6,8 @@ import type { ApiError, ErrorMessageKey } from "./api/client-api.generated.ts";
  */
 const texts = {
   "name": "Vilicus",
-  "page.needs_script": "Vilicus needs JavaScript. Allow it for this address, then load the page again.",
+  "page.loading":
+    "Vilicus is loading. If nothing else appears, load the page again. It needs JavaScript and a current browser.",
   "page.home": "Home",
   "page.not_found": "Page not found",
   "not_found.explanation": "Nothing is at this address.",

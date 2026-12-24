@@ -46,7 +46,9 @@ export function isInstanceState(value: unknown): value is InstanceState {
 function isApiError(value: unknown): value is ApiError {
   return (
     hasFields(value) &&
-    ["code", "message_key", "retry_class"].every((name) => typeof value[name] === "string")
+    typeof value["code"] === "string" &&
+    typeof value["message_key"] === "string" &&
+    typeof value["retry_class"] === "string"
   );
 }
 

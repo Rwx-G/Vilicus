@@ -9,14 +9,14 @@ const DOCUMENT: &str = include_str!("index.html");
 /// What the document asks for.
 pub(crate) const ASSETS: &[Asset] = &[
     Asset {
-        path: "/assets/client-IQEZA2PG.css",
+        path: "/assets/client-K4TKINI6.css",
         content_type: "text/css; charset=utf-8",
-        bytes: include_bytes!("assets/client-IQEZA2PG.css"),
+        bytes: include_bytes!("assets/client-K4TKINI6.css"),
     },
     Asset {
-        path: "/assets/client-KY46ZTT4.js",
+        path: "/assets/client-NJPMII22.js",
         content_type: "text/javascript; charset=utf-8",
-        bytes: include_bytes!("assets/client-KY46ZTT4.js"),
+        bytes: include_bytes!("assets/client-NJPMII22.js"),
     },
     Asset {
         path: "/assets/icon-MIBFA6RL.svg",

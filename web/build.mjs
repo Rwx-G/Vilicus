@@ -78,7 +78,7 @@ export async function client(entries = ENTRIES) {
   };
   const values = {
     name: text("name"),
-    needs_script: text("page.needs_script"),
+    loading: text("page.loading"),
     icon: only(/icon-.*\.svg$/),
     styles: only(/\.css$/),
     script: only(/\.js$/),

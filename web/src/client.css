@@ -22,7 +22,8 @@ body {
   font: 1.0625rem / 1.55 system-ui, sans-serif;
 }
 
-noscript {
+/* The document says that the client loads: what the component shows then takes the place of it. */
+vilicus-shell:not(:defined) {
   display: block;
   padding: 2rem var(--margin);
 }

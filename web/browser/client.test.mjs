@@ -55,6 +55,8 @@ let content;
 /** What the Core of `ANSWERED` says, and how often it was asked. */
 let answer;
 let asked = 0;
+/** Whether the script of the client does not come. */
+let isScriptGone = false;
 
 before(async () => {
   const built = await bundle([{ in: "browser/probes.ts", out: "probes" }]);
@@ -71,7 +73,7 @@ before(async () => {
   content = await witness(8443, { "/leaves": html(`<script>location = "https://${NAME}:9444/left";</script>`) });
   await proxy(9443, (path, given) => {
     if (path !== routes.instance.path) {
-      return given;
+      return isScriptGone && isModule(path) ? null : given;
     }
     asked += 1;
     return answer;
@@ -172,10 +174,63 @@ for (const browser of BROWSERS) {
           await title(isPage ? "instance.unavailable" : "page.not_found").waitFor();
           assert.equal(await page.getByRole("img").or(page.locator("img")).evaluate((image) => image.naturalWidth > 0), true);
           assert.equal(await page.locator("body").evaluate((body) => getComputedStyle(body).marginTop), "0px");
+          const isShown = (shell) => {
+            const range = document.createRange();
+            range.selectNodeContents(shell);
+            return shell.textContent !== "" && range.getClientRects().length > 0;
+          };
+          assert.equal(await page.locator("vilicus-shell").evaluate(isShown), false, "what stands in for the client");
           await assertClean();
           await assertNothingKept();
         });
       }
+
+      test("a client that does not load says so", async () => {
+        isScriptGone = true;
+        try {
+          await page.goto(`${ANSWERED}/`);
+          await page.getByText(text("page.loading")).waitFor();
+        } finally {
+          isScriptGone = false;
+        }
+        // The stock Firefox has no switch for it here.
+        if (engine === chromium) {
+          await open({ javaScriptEnabled: false });
+          await page.goto(`${ANSWERED}/`);
+          await page.getByText(text("page.loading")).waitFor();
+        }
+      });
+
+      test("the state is asked for where somebody sees it, and nowhere else", async () => {
+        answer = refusal("core.stopping", "retryable");
+        await context.addInitScript(() => {
+          globalThis.isHidden = true;
+          Object.defineProperty(document, "hidden", { get: () => globalThis.isHidden });
+        });
+        const show = (isHidden) => page.evaluate((isHidden) => {
+          globalThis.isHidden = isHidden;
+          document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+        }, isHidden);
+        const before = asked;
+        await page.goto(`${ANSWERED}/nothing`);
+        await title("page.not_found").waitFor();
+        await show(false);
+        await page.waitForTimeout(500);
+        assert.equal(asked, before, "on a page that shows nothing of it");
+        await page.goto(`${ANSWERED}/`);
+        await title("instance.asking").waitFor();
+        await page.waitForTimeout(500);
+        assert.equal(asked, before, "on a page nobody sees");
+        await show(false);
+        await title("instance.unavailable").waitFor();
+        assert.equal(asked, before + 1);
+        await show(true);
+        await page.waitForTimeout(AGAIN_MS + 1000);
+        assert.equal(asked, before + 1, "on a page nobody sees any more");
+        await show(false);
+        await page.waitForTimeout(500);
+        assert.equal(asked, before + 2);
+      });
 
       test("each state of the instance is told, and none breaks a rule", async () => {
         const cases = [
@@ -218,10 +273,17 @@ for (const browser of BROWSERS) {
         await page.keyboard.press("Tab");
         assert.deepEqual(await focused(), ["button", "solid", "3px"]);
         const before = asked;
+        answer = refusal("core.stopping", "retryable");
+        await page.keyboard.press("Enter");
+        await page.getByText(text("error.core.stopping")).waitFor();
+        await page.getByText(text("instance.asks_again")).waitFor();
+        assert.equal((await focused())[0], "button");
         answer = json(200, { bootstrap_complete: true });
         await page.keyboard.press("Enter");
         await title("instance.signed_out").waitFor();
-        assert.equal(asked, before + 1);
+        assert.equal(asked, before + 2);
+        // The button is gone: a reader goes on from the title, and not from the top of the page.
+        await page.waitForFunction(() => document.activeElement.shadowRoot?.activeElement?.localName === "h1");
         await assertClean();
       });
 
@@ -236,8 +298,10 @@ for (const browser of BROWSERS) {
         await title("instance.signed_out").waitFor();
         assert.equal(new URL(page.url()).pathname, "/");
         assert.equal(await page.evaluate(() => document.activeElement.shadowRoot.activeElement.localName), "h1");
+        await page.getByRole("link", { name: text("name") }).focus();
         await page.goBack();
         await title("page.not_found").waitFor();
+        await page.waitForFunction(() => document.activeElement.shadowRoot?.activeElement?.localName === "h1");
         assert.equal(await page.evaluate(() => globalThis.isSame), true);
         await assertClean();
       });

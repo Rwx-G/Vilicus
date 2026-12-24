@@ -108,19 +108,29 @@ class Shell extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    addEventListener("popstate", this.showPage);
-    addEventListener("online", this.ask);
-    void this.ask();
+    addEventListener("popstate", this.arrive);
+    addEventListener("online", this.wake);
+    addEventListener("visibilitychange", this.wake);
+    this.wake();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    removeEventListener("popstate", this.showPage);
-    removeEventListener("online", this.ask);
+    removeEventListener("popstate", this.arrive);
+    removeEventListener("online", this.wake);
+    removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
   }
 
-  private readonly ask = async (): Promise<void> => {
+  /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
+  private readonly wake = (): void => {
+    const isOpen = this.instance === asking || this.instance.again === "by_itself";
+    if (isOpen && this.page === "home" && !document.hidden) {
+      void this.ask();
+    }
+  };
+
+  private async ask(): Promise<void> {
     if (this.isAsking) {
       return;
     }
@@ -128,23 +138,38 @@ class Shell extends LitElement {
     this.isAsking = true;
     this.instance = viewOf(await read(routes.instance, isInstanceState));
     this.isAsking = false;
-    this.isTrying = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
-      this.next = setTimeout(this.ask, AGAIN_MS);
+      this.next = setTimeout(this.wake, AGAIN_MS);
     }
-  };
+    if (this.isTrying) {
+      this.isTrying = false;
+      await this.updateComplete;
+      // The button may be gone, and the focus with it.
+      if (!this.shadowRoot?.activeElement) {
+        this.focusTitle();
+      }
+    }
+  }
 
   private readonly tryAgain = (): void => {
     this.isTrying = true;
     void this.ask();
   };
 
-  private readonly showPage = (): void => {
+  /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
+  private readonly arrive = async (): Promise<void> => {
     this.page = pageAt(location.pathname);
+    this.wake();
+    await this.updateComplete;
+    this.focusTitle();
   };
 
+  private focusTitle(): void {
+    this.renderRoot.querySelector("h1")?.focus();
+  }
+
   /** Follows a link to a page of the client without loading the document again. */
-  private readonly follow = async (event: MouseEvent): Promise<void> => {
+  private readonly follow = (event: MouseEvent): void => {
     const link = event.composedPath().find((target) => target instanceof HTMLAnchorElement);
     const isPlain =
       event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
@@ -155,10 +180,7 @@ class Shell extends LitElement {
     if (link.href !== location.href) {
       history.pushState(null, "", link.href);
     }
-    this.showPage();
-    await this.updateComplete;
-    // As after a load: a reader starts at the title of the page, not where the link was.
-    this.renderRoot.querySelector("h1")?.focus();
+    void this.arrive();
   };
 
   protected override updated(): void {
@@ -183,16 +205,17 @@ class Shell extends LitElement {
 
   private home(): TemplateResult {
     const { title, explanation, again } = this.instance;
+    const next = this.isTrying ? "action.again.busy" : again === "by_itself" ? "instance.asks_again" : null;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
+        ${next === null ? nothing : html`<p class="quiet">${text(next)}</p>`}
       </div>
-      ${again === "by_itself" ? html`<p class="quiet">${text("instance.asks_again")}</p>` : nothing}
       ${again === "never"
         ? nothing
         : html`<button type="button" @click=${this.tryAgain}>
-            ${text(this.isTrying ? "action.again.busy" : "action.again")}
+            ${text("action.again")}
           </button>`}
     `;
   }

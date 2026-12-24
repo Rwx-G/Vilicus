@@ -19,7 +19,7 @@ body {
   color: var(--ink);
   font: 1.0625rem / 1.55 system-ui, sans-serif;
 }
-noscript {
+vilicus-shell:not(:defined) {
   display: block;
   padding: 2rem var(--margin);
 }

@@ -52,6 +52,8 @@ mod stuck;
 pub(crate) mod tests;
 
 pub use client::{AdminClient, AskError, Server, explain};
+#[cfg(test)]
+pub(crate) use connection::not_served_errors;
 pub use connection::{Connection, Peer, Service};
 pub use directory::{RUNTIME_DIRECTORY, SocketError};
 pub use race::Stop;

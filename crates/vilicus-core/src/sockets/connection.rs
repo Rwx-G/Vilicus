@@ -176,6 +176,19 @@ impl ClientFacingError for NotServed {
     }
 }
 
+/// Every [`NotServed`] as a peer gets it, for the test that the client API declares each. The match stops
+/// compiling when a reason is added, beside the list that must have it too.
+#[cfg(test)]
+pub(crate) fn not_served_errors() -> Vec<ClientError> {
+    use NotServed::{Busy, NoAnswer, Stopping, Unsendable, Unsupported};
+    [Stopping, Busy, NoAnswer, Unsendable, Unsupported]
+        .into_iter()
+        .map(|reason| match reason {
+            Stopping | Busy | NoAnswer | Unsendable | Unsupported => reason.to_client_error(),
+        })
+        .collect()
+}
+
 /// Serves `stream` until it ends; `Err` when the Core ends it for a fault of the peer. `process` is that
 /// of the peer, when the connection may not outlive it.
 pub(super) async fn serve<S: Service>(

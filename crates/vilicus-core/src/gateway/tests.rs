@@ -1,6 +1,7 @@
 //! Story 7.1: the temporary certificate as the Gateway gets it (AC4, AC6), over the socket of its unit
 //! alone (AC5).
 
+use vilicus_proto::client::{ApiError, Method, ROUTES};
 use vilicus_proto::message::{Message, Response};
 use vilicus_types::{Id, UtcMillis, sha256_hex};
 
@@ -228,4 +229,65 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     let refused = ask(moved).expect_err("too soon");
     assert_eq!(refused.code.as_str(), "gateway.too_soon");
     assert_eq!(refused.retry_class, RetryClass::Retryable);
+}
+
+/// What [`kept`] reads, the temporary certificate by its addresses, its time and its bytes.
+type Kept = (bool, bool, Option<(Vec<IpAddr>, Duration, Vec<u8>)>);
+
+/// All that the service of the Gateway can change. A field added to either type does not compile here until it
+/// is among what is compared.
+fn kept(service: &GatewayService) -> Kept {
+    let GatewayService { setup, clocks: _ } = service;
+    let Setup { state } = &**setup;
+    let state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let State {
+        bootstrap_complete,
+        certificate_installed,
+        temporary,
+    } = &*state;
+    let temporary = temporary.as_ref().map(|temporary| {
+        let certificate = temporary.certificate.certificate().to_vec();
+        (temporary.addresses.clone(), temporary.issued, certificate)
+    });
+    (*bootstrap_complete, *certificate_installed, temporary)
+}
+
+/// Story 7.2, AC4: every GET of the client API, called on the socket of the Gateway, leaves the Core as it was.
+#[test]
+fn no_get_of_the_client_api_changes_anything() {
+    let core = Core::new(LIMITS);
+    let clocks = Arc::new(crate::clock::HostClocks::default());
+    let service = Arc::new(GatewayService::new(Arc::new(setup()), clocks));
+    made(service.setup.listeners(&[at("10.0.2.23")], reading(0)));
+    let unit = PeerUnit::parse(UNIT).expect("a unit");
+    let mut client = core.client_of(unit, Arc::clone(&service));
+    client.greet(UNIT);
+    let before = kept(&service);
+    assert!(before.2.is_some(), "there is something to change");
+    let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [8; 10]).expect("an id");
+    let gets = ROUTES.iter().filter(|route| route.method == Method::Get);
+    let mut called = 0;
+    for route in gets {
+        let request = Request::read(id, (route.request)()).expect("a request that reads");
+        client.send(&Message::<_, GatewayReply>::Request(request));
+        let Message::Response(Response { result, .. }) =
+            client.receive::<Message<GatewayRequest, GatewayReply>>()
+        else {
+            panic!("no response to {}", route.path);
+        };
+        let reply = result.expect("answered");
+        assert!((route.answer)(&reply).is_some(), "{}", route.path);
+        assert_eq!(kept(&service), before, "{} changed something", route.path);
+        called += 1;
+    }
+    assert!(called > 0);
+}
+
+/// Story 7.2, AC3: what the Core answers a request it did not serve is declared in the client API.
+#[test]
+fn a_request_that_is_not_served_is_told_with_a_declared_error() {
+    for refused in crate::sockets::not_served_errors() {
+        let declared = ApiError::of_core(&refused);
+        assert_eq!(declared.to_client_error(), refused);
+    }
 }

@@ -271,8 +271,10 @@ fn a_connection_begun_before_the_writer_was_back_refuses_nothing() {
     append(&runtime, &trail, 1).expect_err("refused");
     writer.set(Mode::LeavesAtEntries);
     assert_eq!(append(&runtime, &trail, 2), Err(Unrecorded::Away));
-    let (_, taken) = writer.connections();
     writer.set(Mode::NeverGreets);
+    // One that was made just before is greeted: the next is not.
+    let (_, taken) = writer.connections();
+    writer.hang_up();
     until(|| writer.connections().1 > taken);
     let asked = runtime.spawn(async move { trail.append(&owed(3), Standing::Ordinary).await });
     std::thread::sleep(Duration::from_millis(50));

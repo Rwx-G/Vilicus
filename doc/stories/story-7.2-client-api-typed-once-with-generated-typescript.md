@@ -55,27 +55,33 @@ So that the front end and the Core can never drift on request shapes.
 | `crates/vilicus-proto/src/client.rs` | The table of the forms, the macro, the types |
 | `client/shape.rs`, `client/json.rs` | The shapes, and the JSON read and written by them |
 | `client/error.rs` | `ApiError`: every error a client can get |
-| `client/route.rs` | `ROUTES`: every request a client can make |
+| `client/route.rs`, `client/call.rs` | `ROUTES`: every request a client can make, and the envelope of those that change something |
+| `client/compatibility.md` | What a client does with what it does not know: in the documentation and in the TypeScript |
+| `client/sample.rs` | A record with every form, for the tests and the fuzz target; the feature `testing`, which no release has |
 | `client/typescript.rs`, `client/tests.rs` | The printer and the vectors, compiled for the tests alone |
 | `web/src/api/client-api.generated.ts` | What is printed |
-| `web/src/api/values.ts` | 64-bit integers and bytes in JavaScript, the one hand-written part |
+| `web/src/api/values.ts` | Ids, instants, 64-bit integers and bytes in JavaScript, the one hand-written part |
 | `web/check.sh`, `ci/check_web.py` | The types and the tests in Node; the npm packages |
 
-**A type cannot be declared elsewhere.** The traits behind `to_json` are in a private module, so a type of another crate has no JSON. `serde_json` is a dependency of `vilicus-proto` alone, and of the tests of others.
+**A type cannot be declared elsewhere.** The traits behind `to_json` are in a private module, so a type of another crate has no JSON, nor has text or a list alone. `serde_json` is a dependency of `vilicus-proto` alone, and of the tests of others.
 
-**An error cannot carry a detail.** The body of an answer is a `ClientJson`, which only `vilicus-proto` makes, from a declared type or from `ApiError`, whose variants have no field.
+**An error cannot carry a detail.** The body of every answer of the Gateway is a `ClientJson` until hyper takes it. Only `vilicus-proto` makes one, from a declared type or from `ApiError`, whose variants have no field. What is no HTTP hyper refuses itself, with 400 or 431 and no body.
+
+**A call.** A request that may change something is `{"call_id", "body"}`. The table of routes takes its body as a type, so the envelope is asked for by all such routes and refused by the others. No route changes anything yet: the tests declare one, and the Gateway passes on the id with a request of the tests.
+
+**An outcome is in doubt** only when the request may change something, a byte of it left, and no answer came.
 
 **The forms** are in the documentation of `client.rs` and in D179. In short: numbers that JavaScript holds, other integers as text, one text for each value, no `null`, and a refusal for everything not declared or given twice.
 
 **The generated files are compared by `cargo test`,** so AC2 needs no job, no Node and no network. `VILICUS_WRITE_GENERATED=1` writes them again. Node has a job of its own, which checks that the printed types compile, that they refuse what they should, and that JavaScript writes the same JSON.
 
-**The fuzz target `client_json`** reads each form from bytes. The scan that looks for decoders without a target now leaves out modules in files of their own that are for the tests alone.
+**The fuzz target `client_json`** reads the sample, a choice, a call and `InstanceState`, from seeds that are JSON. The scan that looks for decoders without a target now leaves out modules in files of their own that are for the tests alone.
 
 ## Deviations
 
 - *AD-14, Kotlin.* Not printed: there is no Android client. The shapes have all it needs.
 - *AC3, "any request the Core refuses".* A refusal of the Core that is not declared in `ApiError` reaches the client as `gateway.unexpected_reply`, or as `gateway.outcome_unknown` where the request may have had an effect. Its code is in the journal of the Gateway. A story that adds an error of the Core for clients declares it.
-- *AC4, "calls it".* The Gateway's test calls each GET as a client does, against a Core that notes what it is asked. The Core's test sends the request of each GET on the Gateway's socket, and compares all its service can change before and after. No one test goes from HTTP to the state of the Core.
+- *AC4, "calls it".* The Gateway's test calls each GET as a client does, against a Core that notes what it is asked. The Core's test sends the request of each GET on the Gateway's socket, and compares all its service holds before and after. No one test goes from HTTP to the state of the Core, and none would see a GET that wrote to a file or to `core.db`: the service reaches neither today.
 
 ## Choices made without the owner
 
@@ -90,6 +96,9 @@ All are provisional until the owner has read them.
 | Text that is not NFC is refused | Normalized by the Gateway | A client calls `normalize()`. What a member saw is what is stored |
 | The routes are declared in `vilicus-proto` | In the Gateway | The crate has names of HTTP. The Core, the clients and the tests read one table |
 | TypeScript in this story | In 7.3 | A job with Node now. Without it, nothing showed that the printed file compiles |
+| A call id beside the body, in one envelope (asked by the review, Proposed in D179) | A header; a field of each type | Each body is one level deeper. A header would need D122 amended, and a field can be forgotten |
+| An outcome in doubt for a request that reads is `gateway.core_unavailable` | The Core's own code | The client loses a detail, and may try again |
+| A frame is checked before it is sent, by walking it once more | An estimate from the JSON | A second walk of at most 1 MiB. No estimate can be wrong and cost the connection of all |
 | Our own base64url, 40 lines | `base64ct`, approved for this epic | The brief of this story did not list it. It is no cryptography, and is tested on RFC 4648; Story 7.6 may replace it |
 
 ## Open points
@@ -97,8 +106,35 @@ All are provisional until the owner has read them.
 - **For the owner:** the choices above.
 - **Merge with Story 7.1:** its last fixes give `api::answer` the address of the client. The conflict is in that call and in those of the tests; `doc/architecture.md` and `doc/threat-model.md` conflict where both add rows.
 - **7.3:** the TypeScript types say nothing at run time. Whether the client checks the answers it gets is decided there. The spine still names Vite, and the owner approved esbuild.
-- **7.6 and 7.7:** no route takes a body yet, so `from_json` is called by tests alone. The first such route gives `client_routes!` the type of its body, bounds its size and answers a refusal with a declared error.
+- **For the owner, costly to undo once a client exists:** the envelope of a call, D179 item 6.
+- **7.6, bodies:** the Gateway reads no body yet, so a route that changes something would refuse each call (`gateway.body_invalid`). The first one has the Gateway read the body, with a bound on its size and on how many are read at once: a text costs up to 70 times its size in memory.
+- **7.6, secrets:** a token or a recovery code needs a type of its own. `Debug` and refusals show nothing, but the text, the JSON value, the CBOR value and what `serde_json` holds are freed without being wiped. Nothing of it fitted simply here.
+- **7.6, WebAuthn:** a field can be named `type` now. Names in camelCase and negative integers have no form yet.
+- **7.6, AC4:** the first route that reads `core.db` gives a request that does not write a connection that cannot, and compares the file.
+- **7.7:** each signed request, a GET included, will advance a counter and the time of the last activity. AC4 and AD-14 need that exception written down there.
+- **The Core recognises no `call_id` of a client yet:** AD-28's deduplication comes with the first call. Until then nothing may promise that a call can be sent again.
 - **7.8:** `ROUTES` has no form for a stream.
+
+## Review
+
+An independent review of `1386f5bf` found twelve points. All were right. Each change of behaviour has a test that fails without it.
+
+| Finding | What was done | Test |
+|---|---|---|
+| 1. An answer written outside the declarations | `Response<ClientJson>` to the edge of hyper; `to_json` takes declared types alone | the documentation test of `ClientType`; `nothing_of_mcp_is_answered_over_http`, over the real listener |
+| 2. Outcome in doubt where it is not | `AskError::NotSent`; a request that reads is never in doubt | `a_request_is_in_doubt_once_a_byte_of_it_left`, `the_outcome_is_unknown_only_of_a_change_that_may_have_been_served`, `a_request_that_reads_is_never_of_unknown_outcome` |
+| 3. JSON that ends the shared connection | Room for the envelope, and the frame checked before it is sent, by the Core too | `a_request_that_is_too_large_costs_nobody_else`, `the_most_values_a_client_may_send_fit_the_frame_to_the_core`, `a_reply_of_too_many_items_is_not_sent` |
+| 4. No place for a `call_id` | The envelope | `a_call_has_its_id_beside_its_body`, `a_call_id_is_asked_of_what_changes_something_and_of_nothing_else`, `the_id_of_a_call_reaches_the_core` |
+| 5. Refusals of hyper | The texts say it. A declared error would need a second parser | None: it is a rule for clients |
+| 6. What AC4 sees | Not widened: its limit is stated | `no_get_of_the_client_api_changes_anything`, as before |
+| 7. Contents printed | `Debug` without contents, refusals without names; wiping left to 7.6 | `nothing_a_value_holds_is_printed` |
+| 8. Loose TypeScript | A type for each form | the `@ts-expect-error` cases, `web/test/api.test.mjs` |
+| 9. The count of a choice | The comment says what differs | None: the behaviour is kept |
+| 10. A query is ignored | Refused, `gateway.query_refused` | `a_query_that_no_route_declares_is_refused` |
+| 11. Lines without end | `Seldom`, for each of the two | `another_answer_leaves_a_change_in_doubt_and_is_told_seldom`, `an_undeclared_refusal_is_told_seldom_and_a_declared_one_never` |
+| 12. Fuzzing, names of fields | The sample and its seeds; `r#type` is `type` | `the_seeds_of_the_json_are_read_as_each_of_its_types`, `a_raw_name_is_written_plain` |
+
+Found beside them: a request that waited behind one that left in part was written after it, on a connection that had ended. It is not sent now.
 
 ## Decision
 
@@ -108,18 +144,18 @@ All are provisional until the owner has read them.
 
 | Criterion | Status | Evidence |
 |---|---|---|
-| AC1 | **Pass** | `the_generated_files_are_current`; three documentation tests that must not compile: a type without a shape, an error that is not declared, a body made by hand. The forms: `the_json_of_each_form_is_the_documented_one`, `what_no_type_has_is_refused` (53 texts), `what_is_written_is_read_back_and_crosses_the_wire`, `a_number_past_the_safe_ones_is_no_json_of_this_api`, and `web/test/api.test.mjs` on the same vectors. |
+| AC1 | **Pass** | `the_generated_files_are_current`; three documentation tests that must not compile: text in the place of a type, an error that is not declared, a body made by hand. The forms: `the_json_of_each_form_is_the_documented_one`, `what_no_type_has_is_refused`, `what_is_written_is_read_back_and_crosses_the_wire`, `a_number_past_the_safe_ones_is_no_json_of_this_api`, and `web/test/api.test.mjs` on the same vectors. |
 | AC2 | **Pass** | `the_generated_files_are_current` fails after a change of a field or of a doc comment, seen by mutation. It is in `cargo test --workspace`, which the job `build-and-test` runs. |
-| AC3 | **Pass** | `an_error_has_a_code_a_message_key_and_a_retry_class`, `an_error_that_is_not_declared_is_told_as_one_that_is`, `what_goes_wrong_is_told_with_a_code_and_a_retry_class`, `no_answer_to_a_request_that_changes_something_leaves_its_outcome_unknown`, `a_request_that_is_not_served_is_told_with_a_declared_error`. |
-| AC4 | **Pass**, in two halves (Deviations) | `no_get_of_the_client_api_changes_anything` in the Core, whose comparison does not compile when its state gains a field; `a_get_asks_the_core_for_nothing_that_writes` in the Gateway; a GET declared as changing something does not compile. |
-| I24 | **Pass** for the Gateway | `no_route_serves_mcp_and_all_are_versioned`, `no_route_takes_a_message_of_mcp`. |
+| AC3 | **Pass** | `an_error_has_a_code_a_message_key_and_a_retry_class`, `an_error_that_is_not_declared_is_told_as_one_that_is`, `what_goes_wrong_is_told_with_a_code_and_a_retry_class`, `the_outcome_is_unknown_only_of_a_change_that_may_have_been_served`, `a_request_that_is_not_served_is_told_with_a_declared_error`. |
+| AC4 | **Pass**, in two halves (Deviations) | `no_get_of_the_client_api_changes_anything` in the Core, whose comparison does not compile when its state gains a field, and sees nothing else; `a_get_asks_the_core_for_nothing_that_writes` in the Gateway; a GET declared as changing something does not compile. |
+| I24 | **Pass** for the Gateway | `no_route_serves_mcp_and_all_are_versioned`, `no_route_takes_a_message_of_mcp`, `nothing_of_mcp_is_answered_over_http`. |
 
-**Gates,** on `674a2c49`, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1728 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`, `web/check.sh` (no advisory, registry signatures verified), `cargo deny`, `cargo vet`, `cargo audit` (no advisory), the argon2id and HPKE oracles, and `ci/key_memory.py` (169 checks passed; the one of `coredumpctl` skipped, for want of it on this host). With the pinned nightly: `check_fuzz_coverage.py`, and `ci/fuzz.py` for 60 seconds on each of the ten targets, without a finding. The one commit of code after it changes a comment; the tests of `vilicus-proto` and `cargo doc` pass on it.
+**Gates,** on `68c5a4bd`, the last commit of code, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1747 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`, `web/check.sh` (no advisory, registry signatures verified), `cargo deny`, `cargo vet`, `cargo audit` (no advisory), the argon2id and HPKE oracles, and `ci/key_memory.py` (169 checks passed; the one of `coredumpctl` skipped, for want of it on this host). With the pinned nightly: `check_fuzz_coverage.py`, and `ci/fuzz.py` for 60 seconds on each of the ten targets, without a finding. The one commit of code after it corrects a link in a comment, which `cargo doc` refused; the tests of `vilicus-proto` and `cargo doc` pass on it.
 
-**Each commit** up to `674a2c49` was linted, tested on the crates it touches and those that use them, and checked alone, and passes.
+**Each commit** after the review was linted, built, tested on the whole workspace and checked alone, and passes. So did each before it, tested on the crates it touches and those that use them.
 
-**Mutations.** 36, of the reader, the writer, the errors, the routes, the Gateway, the Core, the fuzz scan and `values.ts`. Three survived at first: a number between 2^63 and 2^64 read as another, the names of fields left out of the count of values, and one character of the other base64 alphabet. Each has a vector now, and all are refused.
+**Mutations.** 36 before the review, and 33 of its fixes, in Rust and in `values.ts`. One of the 33 survived at first, a field too many in the CBOR of a call; it has a case now, and all are refused.
 
 **The fuzz job** has ten targets, so its limit goes from 230 to 255 minutes, which a test of `ci/` asks for.
 
-**Not run:** the release gate of the Gateway in the VM. Of what it looks at, the answer of `GET /api/v1/instance` alone passes through the code changed here, and a test holds that text; run it after the merge with the last fixes of Story 7.1. Nor the jobs on GitHub's runners, since nothing was pushed, nor a real browser.
+**Not run:** the release gate of the Gateway in the VM, which runs after the merge with Story 7.1. Nor the jobs on GitHub's runners, since nothing was pushed, nor a real browser. No test carries a call from HTTP to the Core, since no route changes anything.

@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::runtime::Builder;
-use vilicus_proto::gateway::{InstanceState, ListenerState};
+use vilicus_proto::client::InstanceState;
+use vilicus_proto::gateway::ListenerState;
 use vilicus_proto::message::RequestBody;
 
 use super::*;

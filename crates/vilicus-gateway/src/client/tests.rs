@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::runtime::{Builder, Runtime};
-use vilicus_proto::gateway::InstanceState;
+use vilicus_proto::client::InstanceState;
 use vilicus_types::{ErrorCode, MessageKey, RetryClass};
 
 use super::*;

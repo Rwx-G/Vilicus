@@ -47,7 +47,7 @@ fn proto_sources() -> Vec<Source> {
     }
     files.sort();
     assert!(!files.is_empty(), "no source under {}", root.display());
-    files
+    let sources: Vec<(Source, Vec<String>)> = files
         .iter()
         .map(|path| {
             let relative = path.strip_prefix(&root).expect("under the root");
@@ -60,11 +60,34 @@ fn proto_sources() -> Vec<Source> {
                 segments.pop();
             }
             let code = std::fs::read_to_string(path).expect("a source file");
-            Source {
-                module: segments.join("::"),
-                text: scanned(&code),
-            }
+            let module = segments.join("::");
+            let for_tests = modules_for_tests(&code)
+                .iter()
+                .map(|name| qualified(&module, name))
+                .collect();
+            let text = scanned(&code);
+            (Source { module, text }, for_tests)
         })
+        .collect();
+    let for_tests: BTreeSet<String> = sources
+        .iter()
+        .flat_map(|(_, for_tests)| for_tests.clone())
+        .collect();
+    sources
+        .into_iter()
+        .map(|(source, _)| source)
+        .filter(|source| !for_tests.contains(&source.module))
+        .collect()
+}
+
+/// The modules in files of their own that `code` declares for its tests alone.
+fn modules_for_tests(code: &str) -> Vec<String> {
+    let code = without_comments(code);
+    code.split("#[cfg(test)]")
+        .skip(1)
+        .filter_map(|after| after.trim_start().strip_prefix("mod "))
+        .filter(|item| item[identifier(item).len()..].starts_with(';'))
+        .map(|item| identifier(item).to_owned())
         .collect()
 }
 
@@ -502,6 +525,12 @@ fn the_scan_finds_decoders_however_they_are_written() {
     }
     let (functions, _) = scan("extra", "pub fn nested(bytes: &[u8]) {}");
     assert!(functions.contains("extra::nested"));
+}
+
+#[test]
+fn a_file_is_left_out_only_when_its_module_is_for_tests() {
+    let code = "mod shipped;\n#[cfg(test)]\nmod tests;\n#[cfg(test)] mod printer;\n#[cfg(test)]\nmod inline {}\n#[cfg(test)]\nuse a::b;\nmod last;\n// #[cfg(test)]\nmod commented;";
+    assert_eq!(modules_for_tests(code), ["tests", "printer"]);
 }
 
 #[test]

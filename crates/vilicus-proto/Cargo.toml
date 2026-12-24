@@ -14,10 +14,12 @@ workspace = true
 [dependencies]
 vilicus-types.workspace = true
 minicbor.workspace = true
+# The JSON of the client API (Story 7.2): the only crate that reads or writes it. serde_json also reads and
+# writes the E19 vectors, in examples/gen_vectors.rs and tests/canonical_vectors.rs.
+serde.workspace = true
+serde_json.workspace = true
 unicode-normalization.workspace = true
 
-# Test data only: the E19 vector generator (examples/gen_vectors.rs) and the vector replay
-# (tests/canonical_vectors.rs). Neither reaches a release artefact.
+# Test data only: the hashes of the E19 vectors. Not in a release artefact through this crate.
 [dev-dependencies]
-serde_json.workspace = true
 aws-lc-rs.workspace = true

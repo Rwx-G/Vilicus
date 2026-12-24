@@ -23,21 +23,21 @@ use vilicus_proto::audit::{
     AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt, AuditRecord,
     AuditReply, AuditRequest, ParametersHash,
 };
+use vilicus_proto::client::{ClientType, InstanceState, from_json, to_json};
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
     PrivateDestination, TunnelBudget,
 };
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
-    GatewayReply, GatewayRequest, InstanceState, ListenerAddress, ListenerState,
-    TemporaryCertificate,
+    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, TemporaryCertificate,
 };
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
-use vilicus_proto::wire::{self, DecodeError, Wire};
+use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
     ActionName, AuditFlaw, ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass, Id,
@@ -230,6 +230,13 @@ pub const TARGETS: &[Target] = &[
         kind: SocketKind::Control,
         decoders: CLOSED_TYPES,
         check: closed_types,
+    },
+    Target {
+        name: "client_json",
+        input: Input::Message,
+        kind: SocketKind::Control,
+        decoders: &["client::from_json"],
+        check: client_json,
     },
     // No decoder of vilicus-proto: the other parser of the product that reads bytes a stranger chose, the
     // egress proxy's reader of DNS answers (Story 5.5, D168). Its input is no longer than a frame.
@@ -785,6 +792,32 @@ fn decode_as<T: Wire + core::fmt::Debug>(value: &Cbor, data: &[u8]) {
     }
 }
 
+/// Reads the JSON a client sent as `T`: an accepted one has one text, which is read as the same value.
+fn json_as<T: ClientType + PartialEq + core::fmt::Debug>(data: &[u8]) {
+    if let Ok(read) = from_json::<T>(data) {
+        let written = to_json(&read);
+        assert_eq!(
+            from_json(written.as_str().as_bytes()),
+            Ok(read),
+            "{written:?}"
+        );
+    }
+}
+
+/// The JSON of the client API: a record, and a list of each form a value has.
+fn client_json(data: &[u8]) {
+    json_as::<InstanceState>(data);
+    json_as::<Vec<InstanceState>>(data);
+    json_as::<Vec<bool>>(data);
+    json_as::<Vec<u16>>(data);
+    json_as::<Vec<u64>>(data);
+    json_as::<Vec<String>>(data);
+    json_as::<Vec<Id>>(data);
+    json_as::<Vec<UtcMillis>>(data);
+    json_as::<Vec<ByteString>>(data);
+    json_as::<Vec<RetryClass>>(data);
+}
+
 /// Declares the types of the `closed_types` target and its check from one list, so that the
 /// names it reports are the types it decodes.
 macro_rules! closed_types {
@@ -856,6 +889,7 @@ closed_types!(
     ListenerState,
     TemporaryCertificate,
     InstanceState,
+    ByteString,
     bool,
     u16,
     u64,

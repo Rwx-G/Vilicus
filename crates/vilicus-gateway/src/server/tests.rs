@@ -552,7 +552,7 @@ fn slow_core(wait: Duration) -> FakeCore {
             GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
             GatewayRequest::Instance => {
                 std::thread::sleep(wait);
-                GatewayReply::Instance(vilicus_proto::gateway::InstanceState {
+                GatewayReply::Instance(vilicus_proto::client::InstanceState {
                     bootstrap_complete: false,
                 })
             }

@@ -9,7 +9,9 @@
 //! compares with what the browser shows. It is held in memory alone, for as long as [`Setup`] says, and
 //! dropped by [`Setup::certificate_installed`]: nothing of it is stored, so nothing has to be erased.
 //!
-//! In this version no command ends the setup: Stories 8.2 and 8.3 do, and keep what they did.
+//! In this version no command ends the setup: Stories 8.2 and 8.3 do, and keep what they did. The socket unit of
+//! the setup listener does not start where the file its condition names is there, which Story 8.3 has the Core
+//! make (`packaging/systemd/vilicus-gateway-setup.socket`).
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,7 +24,9 @@ use vilicus_proto::gateway::{
     TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
-use vilicus_types::{ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass};
+use vilicus_types::{
+    ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, is_private_address,
+};
 
 use crate::clock::{ClockReading, Clocks};
 use crate::log;
@@ -35,9 +39,15 @@ pub(crate) const UNIT: &str = "vilicus-gateway.service";
 /// the Gateway that asks. `[ASSUMPTION]`.
 const ISSUE_AGAIN: Duration = Duration::from_secs(10);
 
+/// The most addresses told in the line about a temporary certificate: one is enough to find the setup page.
+const PLACES_TOLD: usize = 8;
+
 /// Why the Gateway got no answer. Nothing changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GatewayRefused {
+    /// It says that the setup listener is at an address that is not private, where none ever is: the operator
+    /// would read in the Core's log that the setup page is there.
+    NotPrivate,
     /// The addresses changed again too soon after the last certificate.
     TooSoon,
     /// The key memory, or aws-lc-rs, gave no certificate.
@@ -47,6 +57,7 @@ enum GatewayRefused {
 impl ClientFacingError for GatewayRefused {
     fn code(&self) -> ErrorCode {
         ErrorCode::from_static(match self {
+            Self::NotPrivate => "gateway.not_private",
             Self::TooSoon => "gateway.too_soon",
             Self::NoCertificate => "gateway.no_certificate",
         })
@@ -54,13 +65,17 @@ impl ClientFacingError for GatewayRefused {
 
     fn message_key(&self) -> MessageKey {
         MessageKey::from_static(match self {
+            Self::NotPrivate => "error.gateway.not_private",
             Self::TooSoon => "error.gateway.too_soon",
             Self::NoCertificate => "error.gateway.no_certificate",
         })
     }
 
     fn retry_class(&self) -> RetryClass {
-        RetryClass::Retryable
+        match self {
+            Self::NotPrivate => RetryClass::NotRetryable,
+            Self::TooSoon | Self::NoCertificate => RetryClass::Retryable,
+        }
     }
 }
 
@@ -113,6 +128,12 @@ impl Setup {
         setup: &[ListenerAddress],
         now: ClockReading,
     ) -> Result<ListenerState, GatewayRefused> {
+        if !setup
+            .iter()
+            .all(|listener| is_private_address(listener.address))
+        {
+            return Err(GatewayRefused::NotPrivate);
+        }
         let mut state = self.state();
         let temporary = if state.certificate_installed || setup.is_empty() {
             None
@@ -181,17 +202,27 @@ fn names(setup: &[ListenerAddress]) -> Vec<IpAddr> {
     names
 }
 
-/// Tells the operator where the setup page is and how to know that it is this host's.
+/// Tells the operator where the setup page is and how to know that it is this host's. Another device reaches it
+/// at the addresses that are not the loopback's, which come first.
 fn tell(setup: &[ListenerAddress], certificate: &SetupCertificate) {
-    let places: Vec<String> = setup
+    let (loopback, others): (Vec<&ListenerAddress>, Vec<_>) = setup
         .iter()
+        .partition(|listener| listener.address.is_loopback());
+    let places: Vec<String> = others
+        .into_iter()
+        .chain(loopback)
+        .take(PLACES_TOLD)
         .map(|listener| {
             let place = std::net::SocketAddr::from((listener.address, listener.port));
             format!("https://{place}/")
         })
         .collect();
+    let more = match setup.len().saturating_sub(PLACES_TOLD) {
+        0 => String::new(),
+        more => format!(" and {more} more addresses of this host"),
+    };
     log::line(format_args!(
-        "this instance has no certificate yet. Its setup page is at {}, with a temporary certificate whose \
+        "this instance has no certificate yet. Its setup page is at {}{more}, with a temporary certificate whose \
          SHA-256 fingerprint is {}. A browser warns of it: compare the fingerprint it shows before you go on",
         places.join(" "),
         Fingerprint(certificate.fingerprint())

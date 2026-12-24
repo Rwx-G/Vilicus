@@ -5,6 +5,9 @@
 deb=$(echo "$package"/vilicus_*.deb)
 users="vilicus-core vilicus-gateway vilicus-audit vilicus-egress"
 aside=$(sudo mktemp -d /root/gate-purge-XXXXXX)
+of_the_gateway="vilicus.tls-certificate vilicus.tls-key"
+sockets_of_the_operator=/etc/systemd/system/vilicus-gateway.socket.d
+generated=/run/systemd/system/vilicus-gateway.socket.d
 cleanup() {
   sudo pkill -u vilicus-core sleep 2>/dev/null || true
   sudo chattr -i $data/fixed 2>/dev/null || true
@@ -12,6 +15,7 @@ cleanup() {
   for path in $sealed $data/mounted "$data/l'album de l'été" $data; do sudo umount "$path" 2>/dev/null || true; done
   if sudo test -L $data; then sudo unlink $data; fi
   sudo find /etc/credstore $store -name '*vilicus*' -delete
+  sudo rm -rf "$sockets_of_the_operator"
   sudo userdel gate-shares 2>/dev/null || true
   sudo usermod --shell /usr/sbin/nologin vilicus-egress 2>/dev/null || true
   reset_units
@@ -259,6 +263,13 @@ sudo touch $sealed.new $store/vilicus.audit-key.new
 echo "a copy" | sudo install -D -m 0600 /dev/stdin /etc/credstore/vilicus.instance-key
 sudo touch "$store/vilicus.instance-key (old)" $store/vilicus-ai.gate $store/vilicus-plugin.gate
 echo "another's" | sudo tee $store/gate.other >/dev/null
+# Story 7.1: what the Core makes as the setup ends, what the operator gives the Gateway, and what was made for its
+# sockets as the target started.
+sudo touch $data/setup-ended
+for name in $of_the_gateway; do echo "of the operator" | sudo install -m 0600 /dev/stdin "/etc/credstore/$name"; done
+sudo mkdir -p "$sockets_of_the_operator"
+echo '[Socket]' | sudo tee "$sockets_of_the_operator/interfaces.conf" >/dev/null
+sudo test -s "$generated/addresses.conf" || failed "no drop-in was made for the sockets of the Gateway"
 sudo touch $data/fixed
 sudo chattr +i $data/fixed
 before=$(rest_of_the_host)
@@ -277,15 +288,20 @@ echo "a copy" | sudo install -m 0600 /dev/stdin /etc/credstore/vilicus.instance-
 sudo chattr -i $data/fixed
 # shellcheck disable=SC2086
 at_a_terminal "the purge that ends it" 0 "${erases[@]}" expect "/etc/credstore/vilicus.instance-key stays" \
+  expect "/etc/credstore/vilicus.tls-certificate stays" expect "/etc/credstore/vilicus.tls-key stays" \
   expect "$store/vilicus.instance-key (old) stays" expect "$store/vilicus-ai.gate stays" expect "$store/vilicus-plugin.gate stays" $as_dpkg
 sudo test -e "$aside/key" || failed "what a link led to went"
 sudo find $store -name 'vilicus*' -delete
-sudo test -s /etc/credstore/vilicus.instance-key || failed "a file of the operator went"
-sudo find /etc/credstore -name vilicus.instance-key -delete
-nothing_stays "after both"
+for name in vilicus.instance-key $of_the_gateway; do
+  sudo test -s "/etc/credstore/$name" || failed "a file of the operator went: $name"
+done
+sudo test -s "$sockets_of_the_operator/interfaces.conf" || failed "a drop-in of the operator went"
+sudo find /etc/credstore -name 'vilicus.*' -delete
 now=$(rest_of_the_host)
 test "$before" = "$now" || failed "the host changed: $(diff <(echo "$before") <(echo "$now") || true)"
 echo "ok: the rest of the host is as it was"
+sudo rm -r "$sockets_of_the_operator"
+nothing_stays "after both"
 
 # --- The host is as one that never had it, and the package on it too
 an_instance

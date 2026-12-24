@@ -119,14 +119,21 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
-After=vilicus.target vilicus-core.service
+Requires=vilicus-gateway.socket
+Wants=vilicus-gateway-setup.socket
+After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
-Type=exec
+Type=notify
 User=vilicus-gateway
 Group=vilicus-gateway
 ExecStart=/usr/bin/vilicus gateway
+ImportCredential=vilicus.tls-certificate
+ImportCredential=vilicus.tls-key
+BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+BindReadOnlyPaths=/run/systemd/notify
+LimitNOFILE=2048
 Restart=on-failure
 RestartSec=1
 RestartSteps=5
@@ -142,13 +149,65 @@ WantedBy=vilicus.target
 [unit."vilicus-gateway.socket"]
 lines = '''
 [Unit]
-After=vilicus.target
+DefaultDependencies=no
+Requires=sysinit.target
+Wants=vilicus-gateway-addresses.service
+After=sysinit.target vilicus.target vilicus-gateway-addresses.service
+Conflicts=shutdown.target
+Before=shutdown.target
 PartOf=vilicus.target
 [Socket]
 ListenStream=127.0.0.1:443
+FileDescriptorName=https
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
 [Install]
 WantedBy=vilicus.target
 '''
+
+[unit."vilicus-gateway-setup.socket"]
+lines = '''
+[Unit]
+DefaultDependencies=no
+Requires=sysinit.target
+Wants=vilicus-gateway-addresses.service
+After=sysinit.target vilicus.target vilicus-gateway-addresses.service
+Conflicts=shutdown.target
+Before=shutdown.target
+PartOf=vilicus.target
+ConditionPathExists=!/var/lib/vilicus/setup-ended
+[Socket]
+Service=vilicus-gateway.service
+ListenStream=127.0.0.1:8444
+FileDescriptorName=setup
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
+[Install]
+WantedBy=vilicus.target
+'''
+
+[unit."vilicus-gateway-addresses.service"]
+profile = "service"
+lines = '''
+[Unit]
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vilicus gateway-addresses
+ExecStartPost=/usr/bin/systemctl daemon-reload
+TimeoutStartSec=30
+BindPaths=/run/systemd/system
+BindReadOnlyPaths=/run/systemd/private
+PrivateNetwork=no
+ExecPaths=/usr/bin/vilicus /usr/bin/systemctl /usr/lib
+MemoryMax=32M
+TasksMax=8
+'''
+
+[unit."vilicus-gateway-addresses.service".replaces]
+PrivateNetwork = "it reads the addresses of the host, and may open no socket on them (RestrictAddressFamilies=)"
 
 [unit."vilicus-audit.service"]
 profile = "service"

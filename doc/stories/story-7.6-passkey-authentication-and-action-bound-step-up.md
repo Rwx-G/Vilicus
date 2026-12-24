@@ -67,6 +67,13 @@ So that one assertion can never be spent on a different action, a second executi
 **Then** it accepts only the instance name as RP ID and `https://<instance name>` as origin (WebAuthn Level 3), so a credential or an assertion made on `localhost` or on an IP address is refused server side, whatever the browser did (Story 1.4: on `localhost` both Chrome and Firefox run the ceremony over the temporary certificate)
 **And** a test presents a ceremony from a `localhost` origin and from an IP origin and finds both refused.
 
+**AC10 (Story 7.1, D177)**
+**Given** a page of another site whose name was made to lead to the private address of the instance (DNS rebinding)
+**When** it sends a request that carries its own name as `Host`
+**Then** the Gateway refuses it on every route: once the instance has its name, `Host` is that name; before that, it is an address the setup listener has. Story 7.1 refuses a request with no `Host`, several, or a malformed one, and does not look at which it is
+**And** this holds from the first route that tells more than whether the instance is set up, or that changes anything: a story that adds such a route before this one brings the check with it
+**And** a test sends another name, on the listener of a reverse proxy too, and finds it refused.
+
 **Decision tasks:**
 - [x] Settled by FR-50: TOTP enrolment is not reachable in V0.1, and the refusal tests stay; only the E2 login fallback of D117, where TOTP temporarily becomes the primary second factor, adds its surface.
 - [ ] Settle whether Firefox with a real authenticator accepts an allow list of two credentials: its WebDriver virtual authenticator refused every such list, immediately, while Chrome's accepted them (Story 1.4, settled task 8; gate E24-2). `doc/research-notes.md` section 4 holds it as **open**, blocking the E24 gate of V0.1; step 5 of Story 1.4's manual procedure (a second passkey for the same user on another authenticator, then a login naming both) is the test.

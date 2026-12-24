@@ -60,6 +60,13 @@ So that every passkey is bound to the name members will keep using.
 **Then** a peer on that address is refused by the wizard like any non-private peer (FR-4, Story 7.1 AC7) until the operator names the overlay interface at the host with `vilicus instance listen` (Story 11.2 AC5); the overlay's IPv6 unique local addresses are private already
 **And** the option's text states, as PRD FR-65 does, that every household device joins the overlay network, that on Android the overlay client and the WireGuard tunnel of FR-86 compete for the single VPN slot, and that the operator names the overlay interface so its addresses count as private.
 
+**AC9 (Story 7.1, D177)**
+**Given** either certificate source of AC1 is chosen and validated
+**When** the setup ends
+**Then** the Core stores it, tells the Gateway (`Setup::certificate_installed`), and makes the empty file `/var/lib/vilicus/setup-ended`, on which `vilicus-gateway-setup.socket` has a condition: port 8444 is not opened again at any start of the target, nor for a moment before the Core answers
+**And** at each of its starts the Core gives `Setup` what it stored, the end of the bootstrap (Story 8.2) too, and makes the file again if it is missing
+**And** the VM gate shows port 8444 closed after a restart of the target and after the Gateway was killed. Until that file exists, a Gateway that starts again after the end ends the listener again.
+
 **Dependencies:**
 - Story 8.2 (bootstrap token)
 - Story 8.1 (notification stage for expiry alerts)

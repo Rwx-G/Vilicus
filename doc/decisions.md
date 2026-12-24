@@ -30,7 +30,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D24 | Mail and calendar: IMAP/SMTP and CalDAV first; OAuth only bring-your-own-client | Accepted |
 | D25 | Groceries: list first, cart prepared by an unofficial plugin, human validation | Accepted, cart tier settled by D44 |
 | D26 | Front-end framework: Lit web components built with Vite | Accepted, amended by D139 |
-| D27 | Transport: hybrid key exchange, no post-quantum claim | Accepted |
+| D27 | Transport: hybrid key exchange, no post-quantum claim | Accepted, amended by D177 |
 | D28 | Supply chain controls | Accepted, exceptions in D61, D123 and D129, amended by D153 |
 | D29 | License: Apache-2.0 | Accepted |
 | D30 | Messaging plugins are outbound only, for notifications | Superseded by D42 |
@@ -140,8 +140,8 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D134 | Domain fronting: SNI check, IP-range fallback not adopted, Host-header fronting a named risk | Accepted, amended by D168 |
 | D135 | No acknowledgement token in the push payload; push server reachable off the household network | Accepted |
 | D136 | E32 result in emulation and execution model parameters | Accepted |
-| D137 | Overlay network addresses: private only on a named overlay interface | Accepted |
-| D138 | Temporary certificate names IP addresses only; relying party checks the instance name | Accepted |
+| D137 | Overlay network addresses: private only on a named overlay interface | Accepted, amended by D177 |
+| D138 | Temporary certificate names IP addresses only; relying party checks the instance name | Accepted, amended by D177 |
 | D139 | External content sanitized with `ammonia`, then rendered on the port-based separate origin | Accepted |
 | D140 | Crate graph read by reachability; `unsafe` confined to four named crates | Accepted, amended by D143, D149, D154, D155, D166, D168, D169 and D171 |
 | D141 | The testbed starts the test doubles instead of linking them | Accepted |
@@ -170,15 +170,16 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D164 | Core process, its settings file and its execution model | Accepted |
 | D165 | Core metadata, durable deadlines and the alert queue | Accepted, amended by D166, D167, D169, D170 and D176 |
 | D166 | The Core's sockets, the units helper and the alerts of the sockets | Accepted, amended by D167, D168, D169 and D171 |
-| D167 | The shipped units, their profile and the clock of the host | Accepted, amended by D168, D170 and D171 |
+| D167 | The shipped units, their profile and the clock of the host | Accepted, amended by D168, D170, D171 and D177 |
 | D168 | The egress proxy, its DNS client and the check of the address filter | Accepted |
 | D169 | The host's CLI: its prompt, its check of the Core and the frame of a secret | Accepted, amended by D172 |
-| D170 | The Debian package and the command that creates an instance | Accepted, amended by D171 and D172 |
+| D170 | The Debian package and the command that creates an instance | Accepted, amended by D171, D172 and D177 |
 | D171 | The audit writer: its chain, its log and its stop | Accepted, amended by D172 and D173 |
 | D172 | The Core's way to the audit log | Accepted, amended by D173 and D176 |
 | D173 | The audit spool and the emergency set | Accepted |
 | D174 | The check of the audit chain from the host | Accepted |
 | D176 | What stands for parameters in the audit log | Accepted |
+| D177 | The Gateway: its listeners, its TLS and its certificates | Accepted |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -286,7 +287,7 @@ Context: one responsive front end with a strict CSP (nonces, Trusted Types). Dec
 
 ## D27. Transport: hybrid key exchange, no post-quantum claim
 
-Decision: TLS 1.3 with X25519MLKEM768 through rustls with aws-lc-rs where the client supports it, tested by real handshake on each client; AES-256 at rest with Argon2id-derived keys; versioned algorithm identifiers. No post-quantum signatures in v1 (no public CA issues them, WebAuthn support is in drafts) and no extra application-layer encryption (young libraries, recent advisories). The documents never say "post-quantum" or "quantum-safe" as a property of the product. Clarified by E3 (story 1.16): the server takes the first group in the client's list that it also supports, so the hybrid exchange is used when the client prefers it (lists it before any other group the server supports); a client that lists a classical group first gets that classical group.
+Decision: TLS 1.3 with X25519MLKEM768 through rustls with aws-lc-rs where the client supports it, tested by real handshake on each client; AES-256 at rest with Argon2id-derived keys; versioned algorithm identifiers. No post-quantum signatures in v1 (no public CA issues them, WebAuthn support is in drafts) and no extra application-layer encryption (young libraries, recent advisories). The documents never say "post-quantum" or "quantum-safe" as a property of the product. Clarified by E3 (story 1.16) and Story 7.1 (D177, point 3): the server uses the hybrid exchange whenever the client lists it, wherever in its list; a client without it gets X25519 or secp256r1, the first of them it lists, and one that has neither is refused (secp384r1 is not offered).
 
 ## D28. Supply chain controls
 
@@ -1032,3 +1033,27 @@ Amends AD-13, AD-17, D154, D165 and D172.
 Alternatives: a random salt for each entry, kept beside the record, would be one more thing to store and to lose, and a refusal has no record. The audit key would let the writer guess. Leaving the hash out would lose the evidence.
 
 Limits: a log written before this decision has plain hashes, and nothing tells them apart. No version was released with them.
+
+## D177. The Gateway: its listeners, its TLS and its certificates
+
+Amends D27, D137, D138, D167 and D170, and AD-14, AD-22 and AD-55. Depends on D125, D164 and D172.
+
+**1. Sockets from systemd, known by their names.** Decision: the Gateway opens no socket and has no address family but `AF_UNIX`. systemd passes it each listener with the `FileDescriptorName=` of its unit, which says what it is for: `https`, `setup`, `overlay` or `proxy`. It does not start without one, with one of another name, or with one whose address its kind never has. The service requires `vilicus-gateway.socket`, so it neither starts without it nor outlives it. Consequences: what the Gateway serves is read in the unit files, and changed there.
+
+**2. Private addresses are listed, not filtered.** Context: FR-6 has the Gateway listen on private interfaces alone, and the package cannot know those of a host. Decision: the shipped units listen on the loopback. At each start of `vilicus.target`, once the network of the host is up, `vilicus-gateway-addresses.service` writes a drop-in for each under `/run/systemd/system`, with every private address the host then has. A file of the same name under `/etc/systemd/system` takes its place: that is where the operator's exposure goes (Story 11.2). The units also have the address rules, so the kernel drops a peer that is not private whatever the listener. One list in `vilicus-types` says what is private, for the Gateway and for the Core, which tells the operator of a setup page at no other address; tests hold the units to it. Of more than 256 addresses the first are served and the journal has the others: loopback, then those of the interfaces the default route leaves by, then the rest. IPv6 link-local addresses are private and not listened on, since no browser opens one. Consequences: a wildcard listener with a filter would follow every change of address, and one lost filter would open it to the world; this way a change of address needs a restart of the target (R87). Private is the source address of a peer, not its network: an operator with an interface towards somebody else names those that may reach the Gateway with `RestrictNetworkInterfaces=lo lan0` on both socket units (R90). systemd turns the names into numbers at the start, so a list of those that may not would let in one that is made later. The oneshot unit runs as root, since units are root's; it reads the kernel's tables and nothing else.
+
+**3. TLS.** Decision (the owner, 2026-12-24): TLS 1.3 alone, by rustls with aws-lc-rs, with X25519MLKEM768, X25519 and secp256r1, and the group is the one rustls chooses. Context: D27 says that it is the first of the client's list, as rustls 0.23.45 did. rustls 0.23.49 ranks the groups that both sides have: the hybrid one first, then secp384r1, then the others in the client's order. With secp384r1 in the list, a client that offers it beside X25519, without the hybrid group, would pay a second round trip. Consequences: a client that has the hybrid group gets it wherever it lists it; one that lacks it gets the first it lists of the two others; one that has P-384 alone cannot connect. To follow the client's order for the hybrid group would take code of our own before the handshake, to get a weaker group. Tests pin the choice, so that another version of rustls that chooses otherwise is seen.
+
+**4. The certificate of the instance.** Decision: the two credentials `vilicus.tls-certificate`, with its chain, and `vilicus.tls-key`, in PEM, read once as the Gateway starts. The unit has no `ExecReload=`, so `systemctl reload-or-restart` restarts it, and systemd reads both files again. Half a pair, or one that does not go together, keeps the Gateway from starting: the command of the renewal hook then fails. Without either, port 443 closes each connection. Consequences: a renewal cuts the open connections, not the sessions, which the Core holds; a bad renewal stops the Gateway, seen at once, where the old certificate would have hidden it until it expired.
+
+**5. The temporary certificate.** Decision: the Core makes it, in memory alone: ECDSA P-256, self-signed, valid 30 days, with the addresses of the setup listener and of the loopback as its only names. Its DER is written in `vilicus-crypto`, whose only primitive for it is that of aws-lc-rs: no certificate library is added. The Core gives the certificate and its key to the Gateway on request, over the Gateway's own socket, and prints the fingerprint. It makes another when the addresses change or a day before it ends. It is served on a listener of its own, port 8444 (`[ASSUMPTION]`), and nowhere else. Once the instance certificate is installed (Story 8.3) the Core drops it, and the Gateway shuts the listener down for systemd too: the port refuses connections, the open ones end, and a Gateway that starts later leaves the ended socket as it is. So that this holds over restarts of the target, the socket unit does not start where `/var/lib/vilicus/setup-ended` exists, which the Core makes as it ends the setup (Story 8.3). Consequences: a browser never sees the two certificates on one origin; unwiped copies of a key that protects the setup alone (R86).
+
+**6. Who is taken.** Decision: until the bootstrap completed the Gateway refuses a peer that is not private, on every listener, whatever the unit lets through, and an absent Core counts as "not completed". An address in 100.64.0.0/10 is taken on an `overlay` listener alone, before and after. The unit of an overlay is made by one function, from the interface and the address, with `BindToDevice=`; Story 11.2 installs it. Consequences: after the bootstrap, who may connect is the matter of the socket unit alone.
+
+**7. Behind a reverse proxy.** Decision: a `proxy` listener speaks plain HTTP, must be on the loopback, takes peers of the loopback alone, and serves no certificate. There is no setup listener beside it: the Gateway ends one that systemd passes, and the README has the operator mask its unit. The operator sets it with a drop-in that `packaging/README.md` gives. Consequences: any process of the host can connect there (R88); a Unix socket with a group for the proxy would close that, and is left for when somebody needs it.
+
+**8. The API.** Decision: `/api/v1/`, from one constant table of routes. Each names the typed request of the Core it becomes and how the reply is written as JSON. A request names one host, once, a name or an address with a port or none, or gets 400; which hosts are the instance's is checked from the first route that tells more (Story 7.6, AC10). An error has a code, a message key and a retry class, and nothing else. hyper serves HTTP/1.1 alone, without a framework: axum would bring some fifteen packages for a table. No route takes a body yet. Consequences: a test reads the table to show that no route is the MCP server's; the story that takes a body sets its limits.
+
+**9. Limits.** Decision: 8 requests at once to the Core over one connection, as many as it takes, one of them the Gateway's own; a client that leaves ends none of them, and its place is free once the Core answered. Of the seven places of clients one address has three at most (`[ASSUMPTION]`), so that a device that asks and leaves does not hold them all. 256 connections, each with its place from the moment it is accepted, 32 for each IPv4 address or IPv6 network of 64 bits, 10 seconds for a handshake, 15 for a head, 32 KiB and 64 headers for a head, 10 minutes for a connection (`[ASSUMPTION]` for each). Consequences: Story 7.8, whose streams last, revises the last one (R89).
+
+**10. Locked and never compiled.** Context: `Cargo.lock` holds each optional dependency that a feature of a package names, `ring` below rustls-webpki among them, though nothing enables it. Decision: such a package may be locked and vendored if `ci/primitive_sources.toml` names it with a reason, and `ci/check_supply_chain.py` fails if any build of the workspace, for any target it is built for, would compile it. Consequences: a primitive outside aws-lc-rs cannot come in through a feature that a version switches on.

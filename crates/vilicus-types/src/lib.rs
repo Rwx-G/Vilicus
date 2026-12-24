@@ -95,6 +95,7 @@ mod id;
 mod label;
 mod limits;
 mod name;
+mod network;
 mod partition;
 mod principal;
 mod rev;
@@ -141,6 +142,10 @@ pub use limits::{
     UNLOCK_WINDOW_MAX,
 };
 pub use name::NameError;
+pub use network::{
+    AddressPrefix, PRIVATE_ADDRESSES, SHARED_ADDRESSES, is_in_prefix, is_private_address,
+    is_shared_address,
+};
 pub use partition::Partition;
 pub use principal::Principal;
 pub use rev::Rev;

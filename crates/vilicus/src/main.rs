@@ -13,6 +13,10 @@ use std::process::ExitCode;
 
 use cli::{Command, End};
 
+// The Gateway asks the Core for no more at once than it takes on a connection.
+const _: () =
+    assert!(vilicus_gateway::REQUESTS_AT_ONCE <= vilicus_core::sockets::Limits::CORE.requests);
+
 /// Runs what the command line names. The Core sets its key memory up before anything else
 /// ([`vilicus_core::process::run`]), so nothing here starts a thread or reads anything.
 fn main() -> ExitCode {
@@ -26,6 +30,7 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Gateway) => vilicus_gateway::run(),
+        Some(Command::GatewayAddresses) => vilicus_gateway::socket_units::run(),
         Some(Command::Audit) => vilicus_audit::run(),
         Some(Command::Egress) => vilicus_egress::run(),
         Some(Command::Ended(holder, end)) => {

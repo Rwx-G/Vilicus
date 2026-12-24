@@ -1,0 +1,726 @@
+//! Story 7.1, AC4, AC5, AC6 and AC8, over real sockets: a Core that says what each test wants, and clients of
+//! the loopback.
+
+use std::io::{Read, Write};
+use std::net::TcpListener as StdListener;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::SeqCst;
+use std::time::Instant;
+
+use tokio::runtime::{Builder, Runtime};
+
+use super::*;
+use crate::address::tests::ip;
+use crate::client::{REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER};
+use crate::test_support::{
+    Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, loopback, scratch,
+    wait_until,
+};
+
+const INSTANCE: &str = "/api/v1/instance";
+
+/// Limits that no test of something else meets, with a Core asked often.
+const LIMITS: Limits = Limits {
+    ask_again: Duration::from_millis(20),
+    ..Limits::GATEWAY
+};
+
+fn runtime() -> Runtime {
+    Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime")
+}
+
+/// A Gateway at work, with a socket of each kind asked for, on the loopback.
+struct Gateway {
+    _runtime: Runtime,
+    addresses: Vec<SocketAddr>,
+    /// The sockets as systemd keeps them.
+    _of_systemd: Vec<StdListener>,
+}
+
+impl Gateway {
+    fn new(kinds: &[Kind], instance: Option<&Certificate>, core: PathBuf, limits: Limits) -> Self {
+        let (runtime, sockets) = (runtime(), kinds.iter().map(|_| loopback()));
+        let (sockets, addresses): (Vec<_>, Vec<_>) = sockets.unzip();
+        let of_systemd = sockets.iter().map(|one| one.try_clone().expect("cloned"));
+        let of_systemd = of_systemd.collect();
+        let listeners = sockets.into_iter().zip(&addresses).zip(kinds);
+        let listeners = listeners.map(|((socket, address), kind)| Listener {
+            kind: *kind,
+            address: *address,
+            socket,
+        });
+        start(
+            runtime.handle(),
+            listeners.collect(),
+            instance.map(Certificate::config),
+            Core::at(core, SOON),
+            limits,
+        )
+        .expect("started");
+        Self {
+            _runtime: runtime,
+            addresses,
+            _of_systemd: of_systemd,
+        }
+    }
+
+    /// One that serves HTTPS alone, for a Core that is away.
+    fn https(certificate: &Certificate, limits: Limits) -> Self {
+        let nowhere = scratch().join("none.sock");
+        Self::new(&[Kind::Https], Some(certificate), nowhere, limits)
+    }
+
+    fn tcp(&self) -> TcpStreamOfTest {
+        let stream = std::net::TcpStream::connect(self.addresses[0]).expect("connected");
+        stream.set_read_timeout(Some(SOON)).expect("a timeout");
+        stream
+    }
+}
+
+type TcpStreamOfTest = std::net::TcpStream;
+
+fn fetch(address: SocketAddr, certificate: &Certificate) -> io::Result<Got> {
+    get(
+        &mut connect(address, certificate, Offer::default())?,
+        INSTANCE,
+    )
+}
+
+/// Whether the server ended `stream`: an end, or a reset.
+fn is_ended(stream: &mut impl Read) -> bool {
+    match stream.read(&mut [0; 64]) {
+        Ok(count) => count == 0,
+        Err(error) => !matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ),
+    }
+}
+
+fn with_temporary(certificate: &Certificate) -> ListenerState {
+    ListenerState {
+        bootstrap_complete: false,
+        temporary: Some(certificate.temporary()),
+    }
+}
+
+/// AC5: from HTTPS to the Core and back.
+#[test]
+fn a_request_over_https_is_answered_by_the_core() {
+    let certificate = Certificate::of_loopback();
+    let core = FakeCore::new(NOT_SET_UP);
+    let gateway = Gateway::new(
+        &[Kind::Https],
+        Some(&certificate),
+        core.socket.clone(),
+        LIMITS,
+    );
+    let got = fetch(gateway.addresses[0], &certificate).expect("answered");
+    assert_eq!(got.status(), "200", "{}", got.head);
+    assert_eq!(got.body, r#"{"bootstrap_complete":false}"#);
+}
+
+/// Several requests go one after the other over one connection.
+#[test]
+fn a_connection_serves_more_than_one_request() {
+    let certificate = Certificate::of_loopback();
+    let core = FakeCore::new(NOT_SET_UP);
+    let gateway = Gateway::new(
+        &[Kind::Https],
+        Some(&certificate),
+        core.socket.clone(),
+        LIMITS,
+    );
+    let mut stream =
+        connect(gateway.addresses[0], &certificate, Offer::default()).expect("connected");
+    let one = format!("GET {INSTANCE} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    stream.write_all(one.as_bytes()).expect("written");
+    let mut first = Vec::new();
+    while !first.ends_with(b"}") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).expect("read");
+        first.push(byte[0]);
+    }
+    assert_eq!(
+        get(&mut stream, INSTANCE).expect("answered").status(),
+        "200"
+    );
+}
+
+/// AC4 and AC6: the setup listener has the temporary certificate of the Core, which was told where it
+/// listens; 443 has none to serve and closes.
+#[test]
+fn a_new_instance_is_reached_with_the_temporary_certificate_alone() {
+    let temporary = Certificate::of_loopback();
+    let core = FakeCore::new(with_temporary(&temporary));
+    let gateway = Gateway::new(
+        &[Kind::Setup, Kind::Https],
+        None,
+        core.socket.clone(),
+        LIMITS,
+    );
+    let [setup, https] = gateway.addresses[..] else {
+        panic!("two listeners");
+    };
+    wait_until("the certificate is served", || {
+        fetch(setup, &temporary).is_ok_and(|got| got.status() == "200")
+    });
+    assert!(fetch(https, &temporary).is_err());
+    let asked = GatewayRequest::Listeners {
+        setup: vec![ListenerAddress {
+            address: setup.ip(),
+            port: setup.port(),
+        }],
+    };
+    assert!(core.asked().contains(&asked), "{:?}", core.asked());
+
+    // The Core made another one.
+    let next = Certificate::of_loopback();
+    core.set(with_temporary(&next));
+    wait_until("the next one is served", || fetch(setup, &next).is_ok());
+    assert!(fetch(setup, &temporary).is_err());
+}
+
+/// AC6: with the instance certificate in place, the port of the setup refuses connections though systemd holds
+/// its socket, those open are closed, and the Core is asked no more once the bootstrap completed.
+#[test]
+fn the_setup_listener_ends_with_the_instance_certificate() {
+    let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
+    let core = FakeCore::new(with_temporary(&temporary));
+    let gateway = Gateway::new(
+        &[Kind::Setup, Kind::Https],
+        Some(&instance),
+        core.socket.clone(),
+        LIMITS,
+    );
+    let [setup, https] = gateway.addresses[..] else {
+        panic!("two listeners");
+    };
+    wait_until("the certificate is served", || {
+        fetch(setup, &temporary).is_ok()
+    });
+    let mut open = connect(setup, &temporary, Offer::default()).expect("connected");
+    core.set(ListenerState {
+        bootstrap_complete: true,
+        temporary: None,
+    });
+    wait_until("the port refuses", || {
+        std::net::TcpStream::connect(setup)
+            .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
+    });
+    assert!(is_ended(&mut open));
+    assert!(fetch(https, &instance).is_ok());
+
+    std::thread::sleep(LIMITS.ask_again * 5);
+    let asked = |core: &FakeCore| {
+        let asked = core.asked();
+        let is_question = |one: &&GatewayRequest| matches!(one, GatewayRequest::Listeners { .. });
+        asked.iter().filter(is_question).count()
+    };
+    let before = asked(&core);
+    std::thread::sleep(LIMITS.ask_again * 10);
+    assert_eq!(asked(&core), before);
+}
+
+/// AC2: behind a reverse proxy, plain HTTP, and no certificate for anybody.
+#[test]
+fn the_listener_of_a_reverse_proxy_speaks_plain_http() {
+    let instance = Certificate::of_loopback();
+    let core = FakeCore::new(NOT_SET_UP);
+    let gateway = Gateway::new(&[Kind::Proxy], Some(&instance), core.socket.clone(), LIMITS);
+    let got = get(&mut gateway.tcp(), INSTANCE).expect("answered");
+    assert_eq!(got.status(), "200");
+    assert!(connect(gateway.addresses[0], &instance, Offer::default()).is_err());
+}
+
+/// AC2: behind a reverse proxy nobody is served a certificate, that of the setup included, though its socket was
+/// passed. The Core is not told of that listener, so it makes no certificate for it.
+#[test]
+fn there_is_no_setup_listener_behind_a_reverse_proxy() {
+    let core = FakeCore::new(with_temporary(&Certificate::of_loopback()));
+    let kinds = [Kind::Setup, Kind::Proxy];
+    let gateway = Gateway::new(&kinds, None, core.socket.clone(), LIMITS);
+    let [setup, proxy] = gateway.addresses[..] else {
+        panic!("two listeners");
+    };
+    wait_until("the port of the setup refuses", || {
+        std::net::TcpStream::connect(setup)
+            .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
+    });
+    let mut client = std::net::TcpStream::connect(proxy).expect("connected");
+    assert_eq!(
+        get(&mut client, INSTANCE).expect("answered").status(),
+        "200"
+    );
+    wait_until("the Core is asked", || core.asked().len() > 3);
+    for asked in core.asked() {
+        assert!(
+            matches!(&asked, GatewayRequest::Instance)
+                || asked == GatewayRequest::Listeners { setup: Vec::new() },
+            "{asked:?}"
+        );
+    }
+}
+
+/// A listener that nobody uses holds no place: there may be more of them than places.
+#[test]
+fn listeners_without_clients_hold_no_place() {
+    let certificate = Certificate::of_loopback();
+    let limits = Limits {
+        connections: 1,
+        ..LIMITS
+    };
+    let nowhere = scratch().join("none.sock");
+    let gateway = Gateway::new(&[Kind::Https; 4], Some(&certificate), nowhere, limits);
+    for address in &gateway.addresses {
+        assert!(fetch(*address, &certificate).is_ok(), "{address}");
+    }
+}
+
+/// The reverse proxy has one address for all the clients it speaks for.
+#[test]
+fn the_reverse_proxy_has_no_limit_of_one_peer() {
+    let core = FakeCore::new(NOT_SET_UP);
+    let limits = Limits {
+        of_one_peer: 1,
+        ..LIMITS
+    };
+    let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), limits);
+    let _open = [gateway.tcp(), gateway.tcp()];
+    let got = get(&mut gateway.tcp(), INSTANCE).expect("answered");
+    assert_eq!(got.status(), "200");
+}
+
+/// After the setup ended, a Gateway that starts again is passed the socket that is shut: it leaves it at that.
+#[test]
+fn a_listener_that_ended_before_is_left_and_told_once() {
+    let runtime = runtime();
+    let (socket, address) = loopback();
+    listener::end(&socket).expect("ended");
+    listener::end(&socket).expect("ended before");
+    let nowhere = Core::at(scratch().join("none.sock"), SOON);
+    let listeners = vec![Listener {
+        kind: Kind::Setup,
+        address,
+        socket,
+    }];
+    start(runtime.handle(), listeners, None, nowhere, LIMITS).expect("started");
+    let told = || log::captured::with(&address.to_string());
+    wait_until("it is told", || !told().is_empty());
+    std::thread::sleep(ACCEPT_AGAIN * 3);
+    assert_eq!(
+        told(),
+        [format!(
+            "vilicus gateway: the setup listener on {address} is closed\n"
+        )]
+    );
+}
+
+/// When the kernel has no descriptor left, the Gateway waits before it asks again, and tells it seldom.
+#[test]
+fn a_kernel_that_hands_over_nothing_is_not_asked_without_end() {
+    let shared = shared(true, LIMITS);
+    let asked = AtomicUsize::new(0);
+    let next = || {
+        asked.fetch_add(1, SeqCst);
+        // EMFILE
+        std::future::ready(Err(io::Error::from_raw_os_error(24)))
+    };
+    let address = SocketAddr::from(([10, 9, 8, 7], 443));
+    runtime().block_on(async {
+        let accepting = accept(Kind::Https, address, next, &shared);
+        assert!(timeout(ACCEPT_AGAIN * 5, accepting).await.is_err());
+    });
+    let asked = asked.into_inner();
+    assert!((2..=6).contains(&asked), "{asked}");
+    assert_eq!(log::captured::with("10.9.8.7:443").len(), 1);
+}
+
+/// What the Core said last holds, also that the bootstrap is not completed after all: a Core that was restarted
+/// may know less.
+#[test]
+fn what_the_core_says_last_holds() {
+    let (tell, known) = watch::channel(Known::default());
+    let mut setup = Vec::new();
+    for bootstrap_complete in [true, false, true] {
+        let state = ListenerState {
+            bootstrap_complete,
+            temporary: None,
+        };
+        learn(state, &mut setup, &tell).expect("learned");
+        assert_eq!(known.borrow().bootstrap_complete, bootstrap_complete);
+        // It had no setup listener that could end.
+        assert!(!known.borrow().setup_has_ended);
+    }
+}
+
+/// What every connection of the tests below shares, with no Core.
+fn shared(bootstrap_complete: bool, limits: Limits) -> Arc<Shared> {
+    let known = Known {
+        bootstrap_complete,
+        ..Known::default()
+    };
+    Arc::new(Shared {
+        core: Arc::new(Core::at(scratch().join("none.sock"), SOON)),
+        instance: Some(Certificate::of_loopback().config()),
+        known: watch::channel(known).1,
+        places: places(limits.connections, limits.of_one_peer),
+        not_accepted: Seldom::default(),
+        limits,
+    })
+}
+
+fn places(connections: usize, of_one_peer: usize) -> Arc<Places> {
+    Arc::new(Places {
+        all: Arc::new(Semaphore::new(connections)),
+        of_peers: Mutex::default(),
+        of_one_peer,
+    })
+}
+
+/// AC4: whatever the socket unit let through, a public peer is closed until the bootstrap completed, and so is
+/// one of the shared address space for ever.
+#[test]
+fn a_peer_the_listener_does_not_take_is_closed() {
+    let runtime = runtime();
+    let result = |kind, peer: &str, bootstrap_complete| {
+        let shared = shared(bootstrap_complete, LIMITS);
+        let (listener, address) = loopback();
+        let mut client = std::net::TcpStream::connect(address).expect("connected");
+        client
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .expect("a timeout");
+        let (stream, _) = listener.accept().expect("accepted");
+        stream.set_nonblocking(true).expect("set");
+        let _entered = runtime.enter();
+        let stream = TcpStream::from_std(stream).expect("a stream");
+        let one = Arc::clone(&shared.places.all)
+            .try_acquire_owned()
+            .expect("one");
+        let is_let_in = let_in(kind, stream, ip(peer), one, &shared).is_ok();
+        // One let in waits for its handshake.
+        assert_eq!(is_ended(&mut client), !is_let_in, "{kind:?} {peer}");
+        is_let_in
+    };
+    assert!(!result(Kind::Https, "192.0.2.10", false));
+    assert!(result(Kind::Https, "192.0.2.10", true));
+    assert!(result(Kind::Https, "10.0.0.10", false));
+    assert!(!result(Kind::Https, "100.64.0.7", true));
+    assert!(result(Kind::Overlay, "100.64.0.7", false));
+    // No temporary certificate is known here.
+    assert!(!result(Kind::Setup, "10.0.0.10", false));
+}
+
+/// With the Core away the API says so, and private peers alone are served, as before the bootstrap.
+#[test]
+fn a_core_that_is_away_is_told_to_the_client() {
+    let certificate = Certificate::of_loopback();
+    let gateway = Gateway::https(&certificate, LIMITS);
+    let got = fetch(gateway.addresses[0], &certificate).expect("answered");
+    assert_eq!(got.status(), "503");
+    assert!(
+        got.body.contains("gateway.core_unavailable"),
+        "{}",
+        got.body
+    );
+    assert!(!Known::default().bootstrap_complete);
+}
+
+#[test]
+fn a_peer_has_so_many_places_and_gives_them_back() {
+    let places = places(8, 2);
+    let place = |peer: &str| {
+        let one = Arc::clone(&places.all).try_acquire_owned().expect("one");
+        places.of(Some(ip(peer)), one)
+    };
+    let (first, second) = (place("fd00::1"), place("fd00::2"));
+    assert!(first.is_some() && second.is_some());
+    // The same network of 64 bits is one device's, for all anybody can tell.
+    assert!(place("fd00::3").is_none());
+    let other = place("fd00:0:0:1::1");
+    assert!(other.is_some());
+    assert!(place("10.0.0.1").is_some() && place("10.0.0.2").is_some());
+    drop(first);
+    assert!(place("fd00::3").is_some());
+    drop((second, other));
+    assert!(places.of_peers.lock().expect("the places").is_empty());
+    assert_eq!(places.all.available_permits(), 8);
+}
+
+/// A peer with all its connections open gets no other until one ends.
+#[test]
+fn the_connections_of_one_peer_have_a_limit() {
+    let certificate = Certificate::of_loopback();
+    let limits = Limits {
+        of_one_peer: 2,
+        ..LIMITS
+    };
+    let gateway = Gateway::https(&certificate, limits);
+    let connect = || connect(gateway.addresses[0], &certificate, Offer::default());
+    let open = [connect().expect("first"), connect().expect("second")];
+    assert!(connect().is_err());
+    drop(open);
+    wait_until("a place is given back", || connect().is_ok());
+}
+
+/// More connections than that wait to be accepted, and are served as others end.
+#[test]
+fn all_connections_together_have_a_limit() {
+    let certificate = Certificate::of_loopback();
+    let limits = Limits {
+        connections: 1,
+        ..LIMITS
+    };
+    let gateway = Gateway::https(&certificate, limits);
+    let address = gateway.addresses[0];
+    let open = connect(address, &certificate, Offer::default()).expect("the first");
+    let (sender, waiting) = std::sync::mpsc::channel();
+    let trusted = certificate.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send(connect(address, &trusted, Offer::default()).is_ok());
+    });
+    assert!(waiting.recv_timeout(Duration::from_millis(300)).is_err());
+    drop(open);
+    assert_eq!(waiting.recv_timeout(SOON), Ok(true));
+}
+
+/// How long the server took to end a connection that `client` made.
+fn ended_after(mut client: impl Read) -> Duration {
+    let start = Instant::now();
+    assert!(is_ended(&mut client));
+    start.elapsed()
+}
+
+const SHORT: Duration = Duration::from_millis(300);
+
+#[test]
+fn a_client_that_ends_no_handshake_is_closed() {
+    let limits = Limits {
+        handshake: SHORT,
+        ..LIMITS
+    };
+    let gateway = Gateway::https(&Certificate::of_loopback(), limits);
+    assert!(ended_after(gateway.tcp()) < SOON);
+}
+
+fn with_http(change: impl Fn(&mut HttpLimits)) -> Limits {
+    let mut limits = LIMITS;
+    change(&mut limits.http);
+    limits
+}
+
+/// A head that never ends, and a connection that asks for nothing.
+#[test]
+fn a_client_that_sends_no_whole_head_is_closed() {
+    let certificate = Certificate::of_loopback();
+    let gateway = Gateway::https(&certificate, with_http(|http| http.head = SHORT));
+    for sent in ["", "GET / HTTP/1.1\r\nHost: exam"] {
+        let stream = connect(gateway.addresses[0], &certificate, Offer::default());
+        let mut stream = stream.expect("connected");
+        stream.write_all(sent.as_bytes()).expect("written");
+        let start = Instant::now();
+        // It may be told so first.
+        let _ = stream.read_to_end(&mut Vec::new());
+        assert!(start.elapsed() < SOON, "{sent}");
+    }
+}
+
+/// A connection ends after its life, though its client goes on asking.
+#[test]
+fn a_connection_ends_after_its_life() {
+    let certificate = Certificate::of_loopback();
+    let gateway = Gateway::https(&certificate, with_http(|http| http.life = SHORT));
+    let stream = connect(gateway.addresses[0], &certificate, Offer::default());
+    let mut stream = stream.expect("connected");
+    let start = Instant::now();
+    let one = format!("GET {INSTANCE} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    let mut buffer = [0; 4096];
+    while stream.write_all(one.as_bytes()).is_ok() && stream.read(&mut buffer).is_ok_and(|n| n > 0)
+    {
+        assert!(start.elapsed() < SOON, "it never ends");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(start.elapsed() >= SHORT);
+}
+
+/// A Core that answers after `wait`.
+fn slow_core(wait: Duration) -> FakeCore {
+    FakeCore::answering(move |request| {
+        Some(Ok(match request {
+            GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
+            GatewayRequest::Instance => {
+                std::thread::sleep(wait);
+                GatewayReply::Instance(vilicus_proto::gateway::InstanceState {
+                    bootstrap_complete: false,
+                })
+            }
+        }))
+    })
+}
+
+/// A connection whose life ends under an answer gives it first, and then no other; for so long, and no longer.
+#[test]
+fn the_answer_in_progress_ends_a_connection() {
+    let wait = SHORT * 3;
+    for (end, status) in [(SOON, Some("200")), (SHORT, None)] {
+        let core = slow_core(wait);
+        let limits = with_http(|http| {
+            http.life = SHORT;
+            http.end = end;
+        });
+        let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), limits);
+        let start = Instant::now();
+        let request = format!("GET {INSTANCE} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        // The client did not ask that the connection end.
+        let got = exchange(&mut gateway.tcp(), &request);
+        assert_eq!(got.as_ref().ok().map(Got::status), status, "{got:?}");
+        let took = start.elapsed();
+        assert!(took >= SHORT && took < SOON, "{took:?}");
+        assert_eq!(took >= wait, status.is_some(), "{took:?}");
+    }
+}
+
+/// The connections of one device share its part of the requests to the Core; those of a reverse proxy, which has
+/// one address for all its clients, do not.
+#[test]
+fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
+    let certificate = Certificate::of_loopback();
+    for (kind, expected) in [
+        (Kind::Https, REQUESTS_OF_ONE_PEER),
+        (Kind::Proxy, REQUESTS_AT_ONCE - 1),
+    ] {
+        let now = AtomicUsize::new(0);
+        let most = Arc::new(AtomicUsize::new(0));
+        let highest = Arc::clone(&most);
+        let core = FakeCore::answering(move |request| {
+            Some(Ok(match request {
+                GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
+                GatewayRequest::Instance => {
+                    highest.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                    std::thread::sleep(SHORT);
+                    now.fetch_sub(1, SeqCst);
+                    GatewayReply::Instance(vilicus_proto::gateway::InstanceState {
+                        bootstrap_complete: false,
+                    })
+                }
+            }))
+        });
+        let instance = (kind == Kind::Https).then_some(&certificate);
+        let gateway = Gateway::new(&[kind], instance, core.socket.clone(), LIMITS);
+        let address = gateway.addresses[0];
+        std::thread::scope(|scope| {
+            for _ in 0..REQUESTS_AT_ONCE * 2 {
+                scope.spawn(|| match kind {
+                    Kind::Proxy => get(&mut gateway.tcp(), INSTANCE)
+                        .map(drop)
+                        .expect("answered"),
+                    _ => fetch(address, &certificate).map(drop).expect("answered"),
+                });
+            }
+        });
+        assert_eq!(most.load(SeqCst), expected, "{kind:?}");
+    }
+}
+
+/// RFC 9112, 3.2: which host a request is for is said once.
+#[test]
+fn a_request_without_one_host_is_refused() {
+    let core = FakeCore::new(NOT_SET_UP);
+    let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
+    for (hosts, status) in [
+        ("", "400"),
+        ("Host: example.com\r\nHost: example.com\r\n", "400"),
+        ("Host:\r\n", "400"),
+        ("Host: user@example.com\r\n", "400"),
+        ("Host: example.com/path\r\n", "400"),
+        ("Host: a:x\r\n", "400"),
+        ("Host: a:99999\r\n", "400"),
+        ("Host: a:+80\r\n", "400"),
+        ("Host: :80\r\n", "400"),
+        ("Host: a,b\r\n", "400"),
+        ("Host: [::x]\r\n", "400"),
+        ("Host: example.com:8080\r\n", "200"),
+        ("Host: [::1]:8080\r\n", "200"),
+    ] {
+        let request = format!("GET {INSTANCE} HTTP/1.1\r\n{hosts}Connection: close\r\n\r\n");
+        let got = exchange(&mut gateway.tcp(), &request).expect("answered");
+        assert_eq!(got.status(), status, "{hosts:?}");
+        assert_eq!(got.body.contains("gateway.bad_host"), status == "400");
+    }
+    let questions = core.asked();
+    let relayed = questions
+        .iter()
+        .filter(|asked| **asked == GatewayRequest::Instance);
+    assert_eq!(relayed.count(), 2);
+}
+
+/// What is too long, or has a body, is refused before the Core hears of it.
+#[test]
+fn a_request_that_is_too_large_is_refused() {
+    let certificate = Certificate::of_loopback();
+    let core = FakeCore::new(NOT_SET_UP);
+    let gateway = Gateway::new(
+        &[Kind::Https],
+        Some(&certificate),
+        core.socket.clone(),
+        LIMITS,
+    );
+    let http = LIMITS.http;
+    let head = format!("GET {INSTANCE} HTTP/1.1\r\nHost: example.com\r\n");
+    let (headers, long) = ("X-A: b\r\n".repeat(http.headers), "a".repeat(http.head_len));
+    for (request, status) in [
+        (format!("{head}{headers}\r\n"), "431"),
+        (format!("{head}X-Long: {long}\r\n\r\n"), "431"),
+        (
+            format!("{head}Connection: close\r\nContent-Length: 2\r\n\r\n{{}}"),
+            "413",
+        ),
+        (
+            format!("{head}Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+            "413",
+        ),
+        ("NOT HTTP\r\n\r\n".to_owned(), "400"),
+    ] {
+        let stream = connect(gateway.addresses[0], &certificate, Offer::default());
+        let got = exchange(&mut stream.expect("connected"), &request).expect("answered");
+        assert_eq!(got.status(), status, "{}", got.head);
+    }
+    assert!(!core.asked().contains(&GatewayRequest::Instance));
+}
+
+/// A problem with the Core is told once, not at each question, and again once it came back.
+#[test]
+fn what_the_core_does_not_say_is_told_once() {
+    let refuses = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let still = Arc::clone(&refuses);
+    let core = FakeCore::answering(move |_| {
+        Some(if still.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(vilicus_types::ClientError {
+                code: vilicus_types::ErrorCode::from_static("test.told_once"),
+                message_key: vilicus_types::MessageKey::from_static("error.test"),
+                retry_class: vilicus_types::RetryClass::Retryable,
+            })
+        } else {
+            Ok(GatewayReply::Listeners(NOT_SET_UP))
+        })
+    });
+    let (tell, _known) = watch::channel(Known::default());
+    let asked = Arc::new(Core::at(core.socket.clone(), SOON));
+    let runtime = runtime();
+    runtime.spawn(follow(asked, Vec::new(), tell, Duration::from_millis(5)));
+    let after = |more: usize| {
+        let before = core.asked().len();
+        wait_until("it is asked", || core.asked().len() > before + more);
+        log::captured::with("test.told_once").len()
+    };
+    assert_eq!(after(10), 1);
+    refuses.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(after(2), 1);
+    refuses.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(after(10), 2);
+}

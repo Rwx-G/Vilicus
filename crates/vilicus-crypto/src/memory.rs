@@ -92,6 +92,7 @@ const INSTANCE_KEYS: &[Role] = &[
     Role::CoreRowsKey,
     Role::AuditParametersKey,
     Role::AuditSpoolKey,
+    Role::SetupCertificateKey,
 ];
 
 /// The keys of the one enrollment the instance may hold until its token is spent: the key of the

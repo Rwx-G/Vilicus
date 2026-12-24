@@ -1,0 +1,28 @@
+# Where an instance without a certificate is set up, with a temporary one (D138). The Gateway ends it for good
+# once the instance has its own: the port then refuses connections. Its addresses are those of
+# vilicus-gateway.socket.
+[Unit]
+Description=Vilicus Gateway socket for the setup of the instance
+# Without the usual dependencies, which put a socket before basic.target: the addresses of the host are known
+# later.
+DefaultDependencies=no
+Requires=sysinit.target
+Wants=vilicus-gateway-addresses.service
+After=sysinit.target vilicus.target vilicus-gateway-addresses.service
+Conflicts=shutdown.target
+Before=shutdown.target
+PartOf=vilicus.target
+# The Core makes this file once the setup ended (Story 8.3): the port is then not opened again at any start.
+ConditionPathExists=!/var/lib/vilicus/setup-ended
+
+[Socket]
+Service=vilicus-gateway.service
+ListenStream=127.0.0.1:8444
+FileDescriptorName=setup
+# The private addresses, and no other: the kernel drops what comes from elsewhere before the Gateway sees it. The
+# list is that of crates/vilicus-types/src/network.rs.
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
+
+[Install]
+WantedBy=vilicus.target

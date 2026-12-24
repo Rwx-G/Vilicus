@@ -16,6 +16,8 @@ pub enum CryptoError {
     SecretTooLong,
     /// AES-256-GCM, or HPKE for a wrap to a public key, refused to seal.
     Seal,
+    /// ECDSA refused to sign.
+    Sign,
     /// The wrapper did not open: a wrong key, another context, or a wrapper whose bytes were
     /// changed. AES-256-GCM does not tell these apart, and neither does this error, for HPKE
     /// wrappers too.
@@ -125,6 +127,7 @@ impl fmt::Display for CryptoError {
             Self::Random => formatter.write_str("the CSPRNG failed"),
             Self::SecretTooLong => formatter.write_str("the secret is too long"),
             Self::Seal => formatter.write_str("the wrap could not be sealed"),
+            Self::Sign => formatter.write_str("the signature could not be made"),
             Self::Open => formatter.write_str("the wrapper did not open"),
             Self::Derive => formatter.write_str("the key could not be derived"),
             Self::ContextPartTooLong { len } => {

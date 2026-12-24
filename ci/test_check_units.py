@@ -329,6 +329,10 @@ class RulesTest(unittest.TestCase):
             (PLUGIN, "ReadWritePaths", ["/var/lib/vilicus"]),
             (PLUGIN, "LoadCredential", ["secret:vilicus.instance-key"]),
             (GATEWAY, "BindPaths", ["/run/vilicus/core"]),
+            (GATEWAY, "PrivateNetwork", ["no"]),
+            (GATEWAY, "RestrictAddressFamilies", ["AF_UNIX AF_INET"]),
+            ("vilicus-gateway-addresses.service", "RestrictAddressFamilies", ["AF_UNIX AF_INET"]),
+            ("vilicus-gateway-addresses.service", "ExecStartPost", ["/usr/bin/systemctl start x"]),
             (GATEWAY, "RuntimeDirectory", ["vilicus/core"]),
             (GATEWAY, "BindReadOnlyPaths", ["/run/vilicus"]),
             (GATEWAY, "ReadWritePaths", ["/var/lib/vilicus"]),
@@ -379,6 +383,9 @@ class RulesTest(unittest.TestCase):
             (cu.WITNESS, "PartOf", [], "Unit"),
             (CLOCK_WAIT, "Before", [], "Unit"),
             (GATEWAY, "StartLimitIntervalSec", [], "Unit"),
+            (GATEWAY, "Requires", [], "Unit"),
+            (cu.GATEWAY_SOCKET, "DefaultDependencies", [], "Unit"),
+            (cu.GATEWAY_SOCKET, "After", [f"sysinit.target {cu.TARGET}"], "Unit"),
             (cu.TARGET, "WantedBy", [], "Install"),
             (PLUGIN, "Requisite", [], "Unit"),
             (PLUGIN, "Requires", [CORE], "Unit"),
@@ -406,7 +413,15 @@ class RulesTest(unittest.TestCase):
             (cu.EGRESS_HELPER_SOCKET, "SocketMode", "0666"),
             (cu.EGRESS_HELPER_SOCKET, "ListenStream", "/run/vilicus/units/units.sock"),
             (gateway, "ListenStream", "0.0.0.0:443"),
-            (gateway, "IPAddressAllow", "localhost"),
+            (gateway, "ListenStream", "[::]:443"),
+            (gateway, "IPAddressAllow", "any"),
+            (gateway, "IPAddressAllow", f"{cu.PRIVATE_ADDRESSES} 100.64.0.0/10"),
+            (gateway, "IPAddressDeny", ""),
+            (gateway, "FileDescriptorName", "proxy"),
+            (gateway, "BindToDevice", "eth0"),
+            (cu.SETUP_SOCKET, "IPAddressAllow", "any"),
+            (cu.SETUP_SOCKET, "ListenStream", "0.0.0.0:8444"),
+            (cu.SETUP_SOCKET, "Service", "vilicus-core.service"),
             (gateway, "ExecStartPre", "/bin/sh -c x"),
         ):
             with self.subTest(unit=name, key=key, value=value):
@@ -516,12 +531,17 @@ class SystemdTest(unittest.TestCase):
             elif key == "SystemCallErrorNumber":
                 value = "1"
             elif key in ("BindPaths", "BindReadOnlyPaths"):
-                value = " ".join(f"{path}:{path.removeprefix('-')}:rbind" for path in value.split())
+                paths = value.replace("%n", name).split()
+                value = " ".join(f"{path}:rbind" if ":" in path else f"{path}:{path.removeprefix('-')}:rbind" for path in paths)
             elif key.endswith("Sec"):
                 key, value = f"{key[:-3]}USec", f"{value}s"
             elif found := re.fullmatch(r"([0-9]+)M", value):
                 value = str(int(found.group(1)) * 1024 * 1024)
-            elif key in ("ExecStart", "ExecStopPost"):
+            elif key == "ListenStream":
+                key, value = "Listen", f"{value} (Stream)"
+            elif key == "Service":
+                key = "Triggers"
+            elif key in ("ExecStart", "ExecStartPost", "ExecStopPost"):
                 flags = "ignore-failure" if value.startswith("-") else ""
                 value = value.removeprefix("-")
                 key, value = f"{key}Ex", f"{{ path={value.split()[0]} ; argv[]={value} ; flags={flags} ; start_time=[n/a] ; pid=0 }}"
@@ -533,12 +553,63 @@ class SystemdTest(unittest.TestCase):
         return show
 
     def test_what_systemd_loaded_is_compared_line_by_line(self) -> None:
-        for name in (CORE, cu.EGRESS, cu.PROBE, cu.WITNESS):
+        gateway = (GATEWAY, cu.GATEWAY_SOCKET, cu.SETUP_SOCKET, "vilicus-gateway-addresses.service")
+        for name in (CORE, cu.EGRESS, cu.PROBE, cu.WITNESS, *gateway):
             whole = self.shown(name)
             self.assertEqual(cu.loaded_violations(name, DECLARED[name], whole), [])
             for key in whole:
                 with self.subTest(unit=name, key=key):
                     self.assertTrue(cu.loaded_violations(name, DECLARED[name], {**whole, key: "changed"}))
+
+    def test_the_sockets_of_the_gateway_may_have_private_addresses_only(self) -> None:
+        """Story 7.1, AC3: what the drop-in of vilicus-gateway-addresses.service may say."""
+        for name, port in ((cu.GATEWAY_SOCKET, 443), (cu.SETUP_SOCKET, 8444)):
+            own = f"127.0.0.1:{port} (Stream)"
+            drop_in = f"/run/systemd/system/{name}.d/addresses.conf"
+
+            def violations(listens: list[str], drop_in: str = drop_in, name: str = name) -> list[str]:
+                show = {**self.shown(name), "Listen": "\n".join(listens), "DropInPaths": drop_in}
+                return cu.loaded_violations(name, DECLARED[name], show)
+
+            private = [f"10.0.0.10:{port} (Stream)", f"[::1]:{port} (Stream)", f"[fd00::10]:{port} (Stream)"]
+            self.assertEqual(violations([own, *private]), [])
+            for other in (
+                f"0.0.0.0:{port} (Stream)",
+                f"[::]:{port} (Stream)",
+                f"192.0.2.10:{port} (Stream)",
+                f"100.64.0.7:{port} (Stream)",
+                f"[2001:db8::10]:{port} (Stream)",
+                f"{port} (Stream)",
+                "10.0.0.10:80 (Stream)",
+                f"10.0.0.10:{port} (Datagram)",
+                "/run/x (Stream)",
+            ):
+                with self.subTest(unit=name, other=other):
+                    self.assertTrue(violations([own, other]))
+            self.assertTrue(violations(private))
+            for changed in (f"/etc/systemd/system/{name}.d/addresses.conf", f"{drop_in} /etc/systemd/system/{name}.d/x.conf"):
+                self.assertTrue(violations([own], changed))
+        self.assertTrue(cu.loaded_violations(CORE, DECLARED[CORE], {**self.shown(CORE), "DropInPaths": cu.generated_drop_in(CORE)}))
+
+    def test_the_condition_systemd_loaded_is_read_from_the_bus(self) -> None:
+        def condition(answer: str) -> str:
+            def run(command: list[str]) -> subprocess.CompletedProcess:
+                return subprocess.CompletedProcess(command, 0, 'o "/a/unit"\n' if command[1] == "call" else answer, "")
+
+            return cu.path_condition(cu.SETUP_SOCKET, run)
+
+        [declared] = DECLARED[cu.SETUP_SOCKET][("Unit", "ConditionPathExists")]
+        path = declared.removeprefix("!")
+        self.assertEqual(condition(f'a(sbbsi) 1 "ConditionPathExists" false true "{path}" 0\n'), declared)
+        for other in (
+            "a(sbbsi) 0\n",
+            f'a(sbbsi) 1 "ConditionPathExists" false false "{path}" 0\n',
+            f'a(sbbsi) 1 "ConditionPathExists" true true "{path}" 0\n',
+            f'a(sbbsi) 1 "ConditionPathIsDirectory" false true "{path}" 0\n',
+            f'a(sbbsi) 2 "ConditionPathExists" false true "{path}" 0 "ConditionPathExists" false true "/x" 0\n',
+        ):
+            with self.subTest(other):
+                self.assertNotEqual(condition(other), declared)
 
     def test_the_loaded_filter_is_read_call_by_call(self) -> None:
         name = "vilicus-core.service"

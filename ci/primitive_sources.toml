@@ -3,7 +3,7 @@
 # ci/check_supply_chain.py, which prints this list with each entry's record and fails when:
 # - a package of the tree that its publisher classifies as cryptographic (crates.io category
 #   `cryptography`, or keyword `crypto` or `cryptography`) is neither a source here, nor a
-#   `[not_primitive]` entry, nor reached only through present sources that bring their own
+#   `[not_primitive]` or `[never_compiled]` entry, nor reached only through present sources that bring their own
 #   primitive crates (`brings_primitives`): every path from a workspace member to that package,
 #   by package id, goes through one of those sources, which may share it;
 # - a source is in the tree at another version than its `version`, or with a feature of its
@@ -16,7 +16,9 @@
 # - a source other than aws-lc-rs and aws-lc-sys, the audited sources of D28 and spine AD-18,
 #   names no `exception`; an `exception` names a decision that is neither one of the exceptions
 #   D28's row of doc/decisions.md lists nor recorded in the table as amending one; or one of
-#   D28's exceptions has no source here.
+#   D28's exceptions has no source here;
+# - a `[never_compiled]` package (D177) is compiled by any build of the workspace, whatever its
+#   features and its platform, or has left Cargo.lock.
 # A source or a `[not_primitive]` entry may be absent from the tree: the list also records what
 # is approved for code to come. The classification is the publishers'; a primitive crate that
 # declares neither is caught by review (the pull request checklist), not by this check.
@@ -77,5 +79,25 @@ reason = "wipes memory with volatile writes (spine AD-4); implements no cryptogr
 [not_primitive.zeroize_derive]
 reason = "the derive macro of zeroize, run at build time; implements no cryptographic primitive"
 
+[not_primitive.rustls]
+reason = "the TLS protocol of the Gateway (D27); each primitive it uses comes from its provider, which is aws-lc-rs: the feature that would bring another is off"
+
+[not_primitive.tokio-rustls]
+reason = "runs rustls over tokio's streams; implements no cryptographic primitive"
+
+[not_primitive.rustls-webpki]
+reason = "reads and checks X.509 certificates for rustls; its signature algorithms are those of aws-lc-rs"
+
+[not_primitive.rustls-pki-types]
+reason = "the types of keys and certificates that rustls takes, and the reader of their PEM form; implements no cryptographic primitive"
+
+[not_primitive.subtle]
+reason = "comparisons and choices in constant time, which hpke's crates and rustls use; implements no cryptographic primitive"
+
 [not_primitive.base64ct]
 reason = "constant-time Base64, an encoding that argon2 uses for PHC strings; implements no cryptographic primitive"
+
+# Packages that Cargo.lock and vendor/ hold and that nothing compiles (D177). Cargo locks an optional
+# dependency as soon as a feature names it, `ring?/alloc` here, even where nothing enables it.
+[never_compiled.ring]
+reason = "an optional dependency of rustls-webpki, whose `std` feature names it without enabling it; rustls uses aws-lc-rs alone"

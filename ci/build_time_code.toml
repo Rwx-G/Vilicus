@@ -18,12 +18,12 @@ quote = "dependency of serde_derive; build script runs `rustc --version` and pri
 libc = "dependency of vilicus-storage (Story 3.7), vilicus-crypto and vilicus-core (Story 5.1), and of cc's jobserver; build script runs `rustc --version` and prints cfg flags for the target; no network, no file written"
 getrandom = "dependency of jobserver, which cc uses; build script reads CARGO_CFG_SANITIZE and prints one cfg flag; no network, no file written"
 # Dev-dependencies of vilicus-proto (Story 2.5): the E19 vector generator and its tests; aws-lc-rs
-# is also one of vilicus-core (Story 3.6), for the E17 file inspection tests. serde_json and zmij
-# reach no release artefact (ci/check_packaging.py); aws-lc-rs and aws-lc-sys do since Story 3.7,
-# as a dependency of vilicus-crypto, the Core's hashing (spine Stack).
-serde_json = "dev-dependency of vilicus-proto, reads and writes the E19 vector files; build script prints cfg flags from the target architecture and pointer width and writes two private modules to OUT_DIR; no network, no file outside OUT_DIR"
+# is also one of vilicus-core (Story 3.6), for the E17 file inspection tests. All of them reach the
+# release too: aws-lc-rs and aws-lc-sys since Story 3.7, as a dependency of vilicus-crypto, the Core's
+# hashing (spine Stack), serde_json and zmij since Story 7.1, for the JSON of the client API.
+serde_json = "dependency of vilicus-gateway, the JSON of the client API (Story 7.1); dev-dependency of vilicus-proto, reads and writes the E19 vector files; build script prints cfg flags from the target architecture and pointer width and writes two private modules to OUT_DIR; no network, no file outside OUT_DIR"
 zmij = "dependency of serde_json; build script runs `rustc --version` and prints cfg flags; no network, no file written"
-aws-lc-rs = "dependency of vilicus-crypto, SHA-256 of each migration checked against its frozen hash (Story 3.7); dev-dependency of vilicus-proto, SHA-256 of the E19 vector files, and of vilicus-core, AES-256-CBC decryption of module file pages in the E17 inspection tests (spine Stack, the version rustls 0.23.46 pulls); build script reads its features and target and prints cfg flags; no network, no file written"
+aws-lc-rs = "dependency of vilicus-crypto, SHA-256 of each migration checked against its frozen hash (Story 3.7); dev-dependency of vilicus-proto, SHA-256 of the E19 vector files, and of vilicus-core, AES-256-CBC decryption of module file pages in the E17 inspection tests (spine Stack, the version rustls pulls); build script reads its features and target and prints cfg flags; no network, no file written"
 aws-lc-sys = "dependency of aws-lc-rs; build script compiles the bundled AWS-LC C and assembly sources with cc into OUT_DIR and links them, with pregenerated bindings (no bindgen) and no cmake on Linux. It would link a system AWS-LC instead if one is found or AWS_LC_SYS_SYSTEM_DIR is set; none is in the pinned rust:1.99-trixie image (Story 2.5); no network"
 # The fuzzing runtime of vilicus-fuzz (Story 2.7, owner approval), behind its `libfuzzer` feature,
 # which only the nightly `fuzz` job enables. Never in a release artefact.
@@ -37,3 +37,16 @@ zeroize_derive = "procedural macro of zeroize's `zeroize_derive` feature, which 
 # vendored amalgamation of crates/vilicus-storage/sqlcipher/ (D143).
 libsqlite3-sys = "dependency of rusqlite with its `sqlcipher` and `bundled_bindings` features (no `bundled`): the build script copies the prebuilt bindings of its sqlcipher/ directory to OUT_DIR, probes pkg-config for a `sqlcipher` library (none in the pinned image or on the CI runner) and prints `rustc-link-lib=dylib=sqlcipher`, which resolves to the archive vilicus-storage builds; it compiles nothing, and it ships no SQLCipher source of its own; no network"
 vilicus-storage = "first-party build script (build.rs): compiles crates/vilicus-storage/sqlcipher/sqlite3.c, checked against its SHA256SUMS by ci/check_sqlcipher_source.py, with the system C compiler (CC or cc) and a fixed list of defines into OUT_DIR, archives it with ar (AR or ar) as libsqlcipher.a and links it whole with the system libcrypto; reads no CFLAGS and no LIBSQLITE3_FLAGS; no network"
+# hyper 1.13.1 of the Gateway (Story 7.1).
+httparse = "dependency of hyper; build script runs `rustc --version`, reads the target's CPU features and prints cfg flags for its vector code; no network, no file written"
+# rustls 0.23.49 of the Gateway (Story 7.1, D27), and what Cargo.lock holds with it and nothing compiles.
+rustls = "build script prints one cfg flag on a nightly compiler, and only with its `read_buf` feature, which is off; no network, no file written"
+ring = "never compiled: no feature of the workspace enables it, which ci/check_supply_chain.py checks (ci/primitive_sources.toml, D177)"
+windows_aarch64_gnullvm = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_aarch64_msvc = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_i686_gnu = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_i686_gnullvm = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_i686_msvc = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_x86_64_gnu = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_x86_64_gnullvm = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_x86_64_msvc = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"

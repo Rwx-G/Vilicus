@@ -28,6 +28,10 @@ use vilicus_proto::egress::{
     PrivateDestination, TunnelBudget,
 };
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
+use vilicus_proto::gateway::{
+    GatewayReply, GatewayRequest, InstanceState, ListenerAddress, ListenerState,
+    TemporaryCertificate,
+};
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
@@ -846,6 +850,12 @@ closed_types!(
     AuditCheckStep,
     AuditFinding,
     AuditFlaw,
+    GatewayRequest,
+    GatewayReply,
+    ListenerAddress,
+    ListenerState,
+    TemporaryCertificate,
+    InstanceState,
     bool,
     u16,
     u64,

@@ -27,6 +27,8 @@ use host::{Failure, Host, Session};
 pub(crate) enum Command<'a> {
     Core,
     Gateway,
+    /// What a unit runs before the sockets of the Gateway start.
+    GatewayAddresses,
     Audit,
     Egress,
     /// What a unit that takes a key runs once its process ended.
@@ -109,7 +111,7 @@ Runs one process of the instance. The systemd units start them; each role is a p
 
 Roles:
   core      the Core: keys, module files and the action pipeline
-  gateway   the Gateway: TLS and the web client (not built in this version)
+  gateway   the Gateway: TLS and the relay of the clients to the Core
   audit     the audit writer: the audit log, its key, and nothing else
   egress    the egress proxy
 
@@ -156,6 +158,7 @@ pub(crate) fn parse(
         "audit" if arguments.peek().is_none() => Command::Audit,
         "egress" => Command::Egress,
         // For the unit files alone, so the usage does not name them.
+        "gateway-addresses" => Command::GatewayAddresses,
         "core-ended" => Command::Ended(KeyHolder::Core, end(&arguments.next()?)),
         "audit-ended" => Command::Ended(KeyHolder::Audit, end(&arguments.next()?)),
         "--help" => Command::Help,
@@ -237,6 +240,17 @@ mod tests {
             assert_eq!(parsed(&[word]), None);
             assert_eq!(parsed(&[word, "243", "more"]), None);
         }
+    }
+
+    /// It is for a unit, and an operator who runs it would only see a refusal.
+    #[test]
+    fn the_word_of_the_addresses_is_not_in_the_usage() {
+        assert_eq!(
+            parsed(&["gateway-addresses"]),
+            Some(Command::GatewayAddresses)
+        );
+        assert_eq!(parsed(&["gateway-addresses", "more"]), None);
+        assert!(!usage(COMMANDS).contains("gateway-addresses"));
     }
 
     /// Each unit names its own key, and the section the texts send the operator to is there.

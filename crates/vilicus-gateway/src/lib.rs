@@ -1,21 +1,28 @@
 //! The Vilicus Gateway: TLS termination, the static web client and the relay of client requests
 //! to the Core over its Unix socket.
 //!
-//! An untrusted adapter that holds no key and decides nothing the Core does not re-check; it
+//! An untrusted adapter that holds no key of the household and decides nothing the Core does not re-check; it
 //! sees the Core through `vilicus-proto` only (`doc/architecture-spine.md`, AD-1, AD-3 and
-//! AD-19). Unsafe code is allowed here only to take the socket-activated listener (D140), per
+//! AD-19). Unsafe code is allowed here only to take the socket-activated listeners (D140), per
 //! block and with a `// SAFETY:` comment.
+//!
+//! systemd opens its sockets and passes them ([`run`]); the process has no address family but Unix sockets.
+//! [`socket_units`] says what those sockets listen on.
 
-use std::io::Write;
+mod activation;
+mod address;
+mod api;
+mod client;
+mod http;
+mod listener;
+mod log;
+mod process;
+mod server;
+pub mod socket_units;
+mod tls;
 
-/// Runs the Gateway role: for now it says that the role is not built, and waits to be stopped.
-pub fn run() -> ! {
-    // A closed standard error loses the message and nothing else.
-    let _ = writeln!(
-        std::io::stderr(),
-        "vilicus gateway: the Gateway is not built in this version: it opens no socket and serves nobody"
-    );
-    loop {
-        std::thread::park();
-    }
-}
+#[cfg(test)]
+mod test_support;
+
+pub use client::REQUESTS_AT_ONCE;
+pub use process::run;

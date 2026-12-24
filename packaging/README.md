@@ -203,7 +203,7 @@ What stays, and is named at the end:
   one no longer can;
 - what lies under a file system mounted on `/var/lib/vilicus`: look there yourself;
 - every other `vilicus.*`, `vilicus-ai.*` and `vilicus-plugin.*` in the credential stores of systemd: a copy you made,
-  or a credential you gave a unit;
+  or a credential you gave a unit, the certificate of the instance and its key (`vilicus.tls-*`) among them;
 - a user of Vilicus whose home or shell you changed, and a group that is the primary group of another user. A user
   `vilicus-*` you had made yourself before the first installation, with `/` as its home and `nologin` as its shell,
   cannot be told from one of the package, and is erased.
@@ -233,10 +233,7 @@ polkit rule is shipped.
 
 ## Units without a process
 
-The Gateway is a placeholder in this version: the process does nothing but say so. The package does not enable it or
-its socket before it exists (Story 7.1), so that nothing shows as running that serves nobody. The audit writer runs, and
-the Core sends it nothing yet (Story 6.2). Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run. Each of
-these units says it in its `Description=`.
+Neither `vilicus-ai@` nor `vilicus-plugin@` has anything to run in this version. Each says it in its `Description=`.
 
 ## Stopping and starting
 
@@ -247,7 +244,7 @@ keeps that order too. `systemctl stop` with several names makes a job of each. A
 is told to stop while the Core has its connection takes nobody new, and serves the Core until it leaves, for 40 seconds
 at most: `systemctl stop vilicus-audit` alone can take as long.
 
-The target holds the Core, the Gateway and its socket, the audit writer, the egress proxy and the sockets
+The target holds the Core, the Gateway and its sockets, the audit writer, the egress proxy and the sockets
 of the units helper. The AI processes and the plugins are not in it: the Core has them started, and they stop with
 the Core. `vilicus-clock-wait.service` runs once for each boot and has nothing to stop. A member that fails, or is
 restarted by name, leaves the others running: the audit writer can restart without locking every member.
@@ -286,6 +283,72 @@ that is declined at its question for instance, has no entry of its own.
 
 If a command that asked for a secret is killed with `SIGKILL`, the terminal may stay without echo: `stty echo`
 brings it back.
+
+## Where Vilicus listens
+
+The Gateway makes no socket. systemd opens those of `vilicus-gateway.socket` (port 443, for browsers and apps) and
+`vilicus-gateway-setup.socket` (port 8444, for the setup of a new instance) and hands them over; the Gateway does not
+run without the first.
+
+- **Addresses.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
+  host and has both listen on every private address the host then has: loopback, 10.0.0.0/8, 172.16.0.0/12,
+  192.168.0.0/16, 169.254.0.0/16 and fc00::/7. A public address gets none, and the kernel drops what comes from one.
+  After the host got another address: `systemctl restart vilicus.target`, which locks every member. A fixed address, or
+  one the router reserves for this host (a DHCP reservation), avoids it. Of more than 256 addresses the last ones are
+  left out, those of a container engine first, and `journalctl -u vilicus-gateway-addresses` has them.
+- **An interface that is not the household's.** Private is what the source address says, not where it comes from: whoever
+  is on the network of any interface of the host can take a private address. On a host with an interface towards the
+  provider or another network, name those that may reach the Gateway, the loopback and `lan0` for example, in
+  `interfaces.conf` in both
+  `/etc/systemd/system/vilicus-gateway.socket.d/` and `/etc/systemd/system/vilicus-gateway-setup.socket.d/`, before
+  `systemctl daemon-reload` and `systemctl restart vilicus.target`:
+
+```
+[Socket]
+RestrictNetworkInterfaces=lo lan0
+```
+
+  Do not write it the other way round, `~wan0`: systemd turns the names into the numbers of the interfaces there are at
+  the start, so one that comes later, or is made again as the provider's link is when it dials, would be let in. For the
+  same reason `lan0` is shut out if it is made again, until `systemctl restart vilicus.target`.
+
+- **A new instance.** Until it has a certificate the Core makes a temporary one, for the addresses of the host, and
+  prints where the setup page is and the SHA-256 fingerprint of that certificate: `journalctl -u vilicus-core`. The
+  browser warns of it. Compare the two before you go on. Port 443 closes every connection meanwhile.
+- **The certificate** is the operator's, and an external tool renews it. As root, with the chain and the key in PEM:
+
+```
+install -d -m 0700 /etc/credstore
+install -m 0600 fullchain.pem /etc/credstore/vilicus.tls-certificate
+install -m 0600 privkey.pem /etc/credstore/vilicus.tls-key
+systemctl reload-or-restart vilicus-gateway
+```
+
+  These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
+  one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
+  `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
+- **Behind a reverse proxy of the same host**, which ends TLS, the Gateway speaks plain HTTP to it on the loopback. Any
+  process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the setup of
+  the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside
+  meanwhile. It serves no certificate in this mode, that of the setup included: the setup goes through the proxy too.
+  In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
+
+```
+[Socket]
+ListenStream=
+ListenStream=127.0.0.1:8080
+FileDescriptorName=proxy
+IPAddressAllow=
+IPAddressAllow=localhost
+```
+
+  Then, so that port 8444 is not opened at all:
+
+```
+systemctl mask --now vilicus-gateway-setup.socket
+systemctl daemon-reload
+systemctl restart vilicus.target
+```
 
 ## The address filter is required
 

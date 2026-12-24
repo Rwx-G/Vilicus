@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use vilicus_crypto::{
     AUDIT_SPOOL_ID_LEN, AuditKey, AuditSpoolPlace, CryptoError, InstanceKey, Kdf, KekDerivation,
     Label, PartitionRoot, PublicKeyWrapper, RecoverySecret, SecretText, SymmetricKey, WrapParams,
@@ -146,6 +148,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "audit-parameters" => audit_parameters(material, core),
         "audit-spool" => audit_spool(material, core),
         "audit-chain" => audit_chain(material, core),
+        "setup-certificate" => setup_certificate(&file, core),
         "set-mac" => set_mac(&file, core),
         "hpke-wrap" => hpke_wrap(&file, material, core),
         "hpke-open" => hpke_open(&file, material, core),
@@ -649,6 +652,41 @@ fn audit_chain(material_path: &Path, core: bool) -> Result<()> {
         std::hint::black_box(&tag);
         pause("LIVE");
         drop((audit, prk, chain_key, mac_key, tag));
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
+/// Story 7.1: a temporary certificate is made with a planted key, whose private key is then lent as the Core
+/// lends it to encode it for the Gateway. The default shape builds the aws-lc-rs key pair from the same bytes
+/// and keeps it until the drop.
+fn setup_certificate(file: &File, core: bool) -> Result<()> {
+    let now = UtcMillis::from_millis(1_793_577_600_000)?;
+    if core {
+        let key = material::planted(file, material::SETUP_KEY)?;
+        let made = measured("setup-certificate", || {
+            testing::setup_certificate(key, &[[127, 0, 0, 1].into()], now)
+        })?;
+        measured("setup-key-lent", || made.with_private_key(<[u8]>::len))?;
+        pause("LIVE");
+        drop(made);
+    } else {
+        let key = planted_plain(file, material::SETUP_KEY, "setup-key")?;
+        let encoded = [
+            &[0x30, 0x31, 0x02, 0x01, 0x01, 0x04, 0x20][..],
+            &key[32..],
+            &[
+                0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+            ],
+        ]
+        .concat();
+        let pair = EcdsaKeyPair::from_private_key_der(&ECDSA_P256_SHA256_ASN1_SIGNING, &encoded)?;
+        let signature = pair
+            .sign(&SystemRandom::new(), b"a certificate")
+            .map_err(|_| "no signature")?;
+        std::hint::black_box(&signature);
+        pause("LIVE");
+        drop((key, encoded, pair));
     }
     pause("DROPPED");
     Ok(())

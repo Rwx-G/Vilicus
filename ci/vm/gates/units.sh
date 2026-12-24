@@ -9,7 +9,8 @@ is "systemd finds nothing else to say of the unit files" \
   "$(echo "$verified" | grep -E 'vilicus' | grep -vc 'Command /usr/lib/vilicus/plugins/.* is not executable' || true)" 0
 static="core gateway audit egress"
 sudo systemctl start vilicus.target
-for name in $static units.socket units-egress.socket units-audit.socket; do wait_for "vilicus-$name" systemctl is-active --quiet vilicus-$name; done
+sockets="gateway.socket gateway-setup.socket units.socket units-egress.socket units-audit.socket"
+for name in $static $sockets; do wait_for "vilicus-$name" systemctl is-active --quiet vilicus-$name; done
 # systemd shows the watchdog of a unit that runs only.
 python3 "$files/ci/check_units.py" --loaded --security || failed "the profile"
 users=
@@ -21,17 +22,20 @@ for name in $static; do
   users="$users $(id -u "$user")"
 done
 is "each under a user of its own" "$(echo $users | tr ' ' '\n' | sort -u | wc -l)" 4
-wait_for "the Gateway says it is not built" said vilicus-gateway "is not built in this version"
+wait_for "the Gateway is ready" said vilicus-gateway "ready, with no instance certificate"
 is "the helper's socket runs" "$(systemctl is-active vilicus-units.socket)" active
 is "root's directory, the Core's socket" "$(sudo stat -c '%a %U' /run/vilicus/units /run/vilicus/units/units.sock | xargs)" \
   "755 root 600 vilicus-core"
 
 sudo systemctl stop vilicus-gateway
-sudo systemctl start vilicus-gateway.socket
 is "the Gateway does not run before somebody connects" "$(systemctl is-active vilicus-gateway || true)" inactive
 python3 -c 'import socket; socket.create_connection(("127.0.0.1", 443)).close()'
 wait_for "a connection starts the Gateway" systemctl is-active --quiet vilicus-gateway
 echo "ok: a connection starts the Gateway"
+sudo systemctl stop vilicus-gateway.socket
+is "the Gateway stops with its socket" "$(systemctl is-active vilicus-gateway || true)" inactive
+sudo systemctl start vilicus-gateway
+is "and has it started with it" "$(systemctl is-active vilicus-gateway vilicus-gateway.socket | xargs)" "active active"
 
 for template in ai plugin; do
   unit=vilicus-$template@none.service
@@ -43,7 +47,7 @@ done
 
 sudo systemctl start vilicus-gateway
 sudo systemctl stop vilicus.target
-for name in $static units.socket units-egress.socket units-audit.socket; do
+for name in $static $sockets; do
   is "vilicus-$name stopped with the target" "$(systemctl is-active vilicus-$name || true)" inactive
 done
 

@@ -14,6 +14,7 @@
 //! - [`admin`]: the commands of the host's CLI.
 //! - [`secret`]: the frame that carries a passphrase.
 //! - [`egress`]: what the Core tells the egress proxy.
+//! - [`gateway`]: what the Gateway asks the Core.
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
 //! - [`canonical`]: the bytes that are hashed or signed.
 //!
@@ -39,6 +40,7 @@ pub mod audit;
 pub mod canonical;
 pub mod egress;
 pub mod frame;
+pub mod gateway;
 pub mod message;
 pub mod profile;
 pub mod secret;

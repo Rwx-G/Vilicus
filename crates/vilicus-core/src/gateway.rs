@@ -1,0 +1,281 @@
+//! What the Core answers the Gateway (spine AD-14, AD-22, AD-55, D138; Story 7.1): whom it may serve, the
+//! temporary certificate of the setup listener, and the requests it relays.
+//!
+//! # The setup of an instance
+//!
+//! Until the instance certificate is installed, the Gateway serves a listener of its own with a certificate
+//! the Core makes ([`SetupCertificate`]). It names the addresses that listener has, so another one is made when
+//! they change, and before it ends. Each is told in the Core's log with its fingerprint, which the operator
+//! compares with what the browser shows. It is held in memory alone, for as long as [`Setup`] says, and
+//! dropped by [`Setup::certificate_installed`]: nothing of it is stored, so nothing has to be erased.
+//!
+//! In this version no command ends the setup: Stories 8.2 and 8.3 do, and keep what they did. The socket unit of
+//! the setup listener does not start where the file its condition names is there, which Story 8.3 has the Core
+//! make (`packaging/systemd/vilicus-gateway-setup.socket`).
+
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use vilicus_crypto::{CryptoError, SetupCertificate};
+use vilicus_proto::SocketKind;
+use vilicus_proto::gateway::{
+    GatewayReply, GatewayRequest, InstanceState, ListenerAddress, ListenerState,
+    TemporaryCertificate,
+};
+use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
+use vilicus_types::{
+    ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, is_private_address,
+};
+
+use crate::clock::{ClockReading, Clocks};
+use crate::log;
+use crate::sockets::{Connection, Service};
+
+/// The Gateway's unit.
+pub(crate) const UNIT: &str = "vilicus-gateway.service";
+
+/// The least time between two temporary certificates: each one is a line in the log and a key drawn, and it is
+/// the Gateway that asks. `[ASSUMPTION]`.
+const ISSUE_AGAIN: Duration = Duration::from_secs(10);
+
+/// The most addresses told in the line about a temporary certificate: one is enough to find the setup page.
+const PLACES_TOLD: usize = 8;
+
+/// Why the Gateway got no answer. Nothing changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GatewayRefused {
+    /// It says that the setup listener is at an address that is not private, where none ever is: the operator
+    /// would read in the Core's log that the setup page is there.
+    NotPrivate,
+    /// The addresses changed again too soon after the last certificate.
+    TooSoon,
+    /// The key memory, or aws-lc-rs, gave no certificate.
+    NoCertificate,
+}
+
+impl ClientFacingError for GatewayRefused {
+    fn code(&self) -> ErrorCode {
+        ErrorCode::from_static(match self {
+            Self::NotPrivate => "gateway.not_private",
+            Self::TooSoon => "gateway.too_soon",
+            Self::NoCertificate => "gateway.no_certificate",
+        })
+    }
+
+    fn message_key(&self) -> MessageKey {
+        MessageKey::from_static(match self {
+            Self::NotPrivate => "error.gateway.not_private",
+            Self::TooSoon => "error.gateway.too_soon",
+            Self::NoCertificate => "error.gateway.no_certificate",
+        })
+    }
+
+    fn retry_class(&self) -> RetryClass {
+        match self {
+            Self::NotPrivate => RetryClass::NotRetryable,
+            Self::TooSoon | Self::NoCertificate => RetryClass::Retryable,
+        }
+    }
+}
+
+/// How far the setup of the instance is.
+#[derive(Default)]
+pub struct Setup {
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    bootstrap_complete: bool,
+    certificate_installed: bool,
+    temporary: Option<Temporary>,
+}
+
+struct Temporary {
+    addresses: Vec<IpAddr>,
+    issued: Duration,
+    certificate: SetupCertificate,
+}
+
+impl Setup {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The instance has its first administrator (Story 8.2): the Gateway takes other peers than private ones,
+    /// where the operator exposed it.
+    pub fn bootstrap_completed(&self) {
+        self.state().bootstrap_complete = true;
+    }
+
+    /// The instance certificate is installed (Story 8.3): the temporary one is dropped, its key wiped, and none
+    /// is made any more. The Gateway ends the setup listener as it learns of it.
+    pub fn certificate_installed(&self) {
+        let mut state = self.state();
+        state.certificate_installed = true;
+        state.temporary = None;
+    }
+
+    fn instance(&self) -> InstanceState {
+        InstanceState {
+            bootstrap_complete: self.state().bootstrap_complete,
+        }
+    }
+
+    fn listeners(
+        &self,
+        setup: &[ListenerAddress],
+        now: ClockReading,
+    ) -> Result<ListenerState, GatewayRefused> {
+        if !setup
+            .iter()
+            .all(|listener| is_private_address(listener.address))
+        {
+            return Err(GatewayRefused::NotPrivate);
+        }
+        let mut state = self.state();
+        let temporary = if state.certificate_installed || setup.is_empty() {
+            None
+        } else {
+            Some(temporary(&mut state.temporary, setup, now)?)
+        };
+        Ok(ListenerState {
+            bootstrap_complete: state.bootstrap_complete,
+            temporary,
+        })
+    }
+}
+
+/// The certificate `held` has for the addresses of `setup`, or a new one that takes its place.
+fn temporary(
+    held: &mut Option<Temporary>,
+    setup: &[ListenerAddress],
+    now: ClockReading,
+) -> Result<TemporaryCertificate, GatewayRefused> {
+    let addresses = names(setup);
+    let serves = |held: &Temporary| {
+        held.addresses == addresses && held.certificate.is_valid_for_a_day(now.wall)
+    };
+    let made = match held.take() {
+        Some(made) if serves(&made) => made,
+        Some(made) if now.monotonic.saturating_sub(made.issued) < ISSUE_AGAIN => {
+            *held = Some(made);
+            return Err(GatewayRefused::TooSoon);
+        }
+        _ => {
+            let certificate = SetupCertificate::issue(&addresses, now.wall).map_err(not_made)?;
+            tell(setup, &certificate);
+            Temporary {
+                addresses,
+                issued: now.monotonic,
+                certificate,
+            }
+        }
+    };
+    let made = &held.insert(made).certificate;
+    Ok(TemporaryCertificate {
+        certificate: made.certificate().to_vec(),
+        private_key: made.with_private_key(<[u8]>::to_vec).map_err(not_made)?,
+    })
+}
+
+fn not_made(error: CryptoError) -> GatewayRefused {
+    log::line(format_args!("no temporary certificate: {error}"));
+    GatewayRefused::NoCertificate
+}
+
+/// What the certificate names: each address of the setup listener once, and the loopback ones whatever it
+/// listens on (D138).
+fn names(setup: &[ListenerAddress]) -> Vec<IpAddr> {
+    let loopback = [
+        IpAddr::from([127, 0, 0, 1]),
+        [0, 0, 0, 0, 0, 0, 0, 1_u16].into(),
+    ];
+    let mut names: Vec<IpAddr> = setup
+        .iter()
+        .map(|listener| listener.address)
+        .chain(loopback)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// Tells the operator where the setup page is and how to know that it is this host's. Another device reaches it
+/// at the addresses that are not the loopback's, which come first.
+fn tell(setup: &[ListenerAddress], certificate: &SetupCertificate) {
+    let (loopback, others): (Vec<&ListenerAddress>, Vec<_>) = setup
+        .iter()
+        .partition(|listener| listener.address.is_loopback());
+    let places: Vec<String> = others
+        .into_iter()
+        .chain(loopback)
+        .take(PLACES_TOLD)
+        .map(|listener| {
+            let place = std::net::SocketAddr::from((listener.address, listener.port));
+            format!("https://{place}/")
+        })
+        .collect();
+    let more = match setup.len().saturating_sub(PLACES_TOLD) {
+        0 => String::new(),
+        more => format!(" and {more} more addresses of this host"),
+    };
+    log::line(format_args!(
+        "this instance has no certificate yet. Its setup page is at {}{more}, with a temporary certificate whose \
+         SHA-256 fingerprint is {}. A browser warns of it: compare the fingerprint it shows before you go on",
+        places.join(" "),
+        Fingerprint(certificate.fingerprint())
+    ));
+}
+
+/// A digest as browsers show it.
+struct Fingerprint([u8; vilicus_types::SHA256_LEN]);
+
+impl std::fmt::Display for Fingerprint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, byte) in self.0.iter().enumerate() {
+            let separator = if index == 0 { "" } else { ":" };
+            write!(formatter, "{separator}{byte:02X}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The service of the Gateway's socket.
+pub(crate) struct GatewayService {
+    setup: Arc<Setup>,
+    clocks: Arc<dyn Clocks>,
+}
+
+impl GatewayService {
+    pub(crate) fn new(setup: Arc<Setup>, clocks: Arc<dyn Clocks>) -> Self {
+        Self { setup, clocks }
+    }
+}
+
+impl Service for GatewayService {
+    type Request = GatewayRequest;
+    type Reply = GatewayReply;
+    const PROTOCOL: &'static str = PEER_PROTOCOL;
+    const VERSIONS: &'static [ProtocolVersion] = &[FIRST_VERSION];
+    const KIND: SocketKind = SocketKind::Control;
+
+    async fn handle(
+        &self,
+        _: &Arc<Connection>,
+        request: Request<GatewayRequest>,
+    ) -> Result<GatewayReply, ClientError> {
+        match request.body {
+            GatewayRequest::Listeners { setup } => self
+                .setup
+                .listeners(&setup, self.clocks.read())
+                .map(GatewayReply::Listeners)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Instance => Ok(GatewayReply::Instance(self.setup.instance())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

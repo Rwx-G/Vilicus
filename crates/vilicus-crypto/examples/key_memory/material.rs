@@ -51,7 +51,10 @@ pub const MEMBER_KEY: Field = Field(320);
 pub const EPHEMERAL_SEED: Field = Field(352);
 /// An enrollment token, the first 16 bytes of its field (Story 4.7).
 pub const TOKEN: Field = Field(384);
-const FILE_LEN: usize = 416;
+/// The private key of a temporary certificate, a P-256 scalar (Story 7.1): random bytes, which are one but
+/// once in about 2^32.
+pub const SETUP_KEY: Field = Field(416);
+const FILE_LEN: usize = 448;
 const SECRET_LEN: usize = 32;
 
 /// The label and context of the derivation the subject runs.

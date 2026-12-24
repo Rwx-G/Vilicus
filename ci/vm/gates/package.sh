@@ -68,7 +68,7 @@ is "the settings of the operator" "$(stat -c '%U %a' /etc/vilicus /etc/vilicus/v
 is "the data directory" "$(sudo stat -c '%U %G %a' $data $data/audit | xargs)" \
   "vilicus-core vilicus-core 711 vilicus-audit vilicus-audit 700"
 is "nothing else in it" "$(sudo ls -A $data)" audit
-for name in core audit egress; do
+for name in core gateway audit egress; do
   wait_for "vilicus-$name runs" systemctl is-active --quiet vilicus-$name
   is "vilicus-$name runs under its user" "$(ps -o user:32= -p "$(main_pid vilicus-$name)")" vilicus-$name
 done
@@ -76,8 +76,7 @@ for name in core gateway audit egress; do
   is "vilicus-$name has no shell and no home" "$(getent passwd vilicus-$name | cut -d: -f 6-)" "/:/usr/sbin/nologin"
 done
 is "what starts with the host" "$(systemctl list-unit-files --state=enabled --no-legend 'vilicus*' | awk '{ print $1 }' | sort | xargs)" \
-  "vilicus-audit.service vilicus-core.service vilicus-egress.service vilicus-units-audit.socket vilicus-units-egress.socket vilicus-units.socket vilicus.target"
-is "the Gateway does not" "$(systemctl is-active vilicus-gateway.service vilicus-gateway.socket | xargs)" "inactive inactive"
+  "vilicus-audit.service vilicus-core.service vilicus-egress.service vilicus-gateway-setup.socket vilicus-gateway.service vilicus-gateway.socket vilicus-units-audit.socket vilicus-units-egress.socket vilicus-units.socket vilicus.target"
 wait_for "the Core names the command" said $core 'run `vilicus instance create`'
 is "only the Core runs under its user" "$(ps -o pid= -u vilicus-core | xargs)" "$(main_pid $core)"
 

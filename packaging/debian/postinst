@@ -30,10 +30,10 @@ getent passwd | cut -d: -f1 | { grep -E '^v[ap]-' || true; } | while read -r nam
     "Rename that user." >&2
 done
 
-# As debhelper does it: a unit the administrator masked is an error it shows, and stays masked. The Gateway and
-# its socket wait for Story 7.1, which builds it.
+# As debhelper does it: a unit the administrator masked is an error it shows, and stays masked.
 for unit in vilicus.target vilicus-core.service vilicus-audit.service vilicus-egress.service \
-  vilicus-units.socket vilicus-units-egress.socket vilicus-units-audit.socket; do
+  vilicus-gateway.service vilicus-gateway.socket vilicus-gateway-setup.socket vilicus-units.socket vilicus-units-egress.socket \
+  vilicus-units-audit.socket; do
   deb-systemd-helper unmask $unit >/dev/null || true
   if deb-systemd-helper --quiet was-enabled $unit; then
     deb-systemd-helper enable $unit >/dev/null || true

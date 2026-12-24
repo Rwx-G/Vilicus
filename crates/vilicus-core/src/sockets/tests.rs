@@ -265,6 +265,17 @@ impl Core {
         self.directory.join("peer").join(unit).join("core.sock")
     }
 
+    /// A client in this process, which is one of `unit`, whose socket `service` answers.
+    pub(crate) fn client_of<S: Service>(&self, unit: PeerUnit, service: Arc<S>) -> Client {
+        self.list(GROUP, &[std::process::id()]);
+        let path = self.path(unit.as_str());
+        let cgroups = Said::new(|| Ok(GROUP.to_owned()));
+        self.sockets
+            .listen_peer(unit, cgroups, service)
+            .expect("listening");
+        Client::connect(&path)
+    }
+
     fn connect(&self) -> Client {
         Client::connect(&self.path(&self.unit))
     }

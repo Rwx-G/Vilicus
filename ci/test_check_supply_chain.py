@@ -520,6 +520,50 @@ class PrimitiveSourceTest(unittest.TestCase):
         self.assertIn("blake2", argon2)
 
 
+class NeverCompiledTest(unittest.TestCase):
+    """D177: a package the lockfile holds and no build compiles."""
+
+    def setUp(self) -> None:
+        self.tree = Tree()
+        tls = self.tree.add("tls", "1.0.0")
+        self.other = self.tree.add("other-primitives", "0.17.0")
+        self.tree.packages[self.other]["categories"] = ["cryptography"]
+        self.tree.depend(tls, self.other)
+        self.config = {"never_compiled": {"other-primitives": {"reason": "nobody enables it"}}}
+        self.compiled = {("tls", "1.0.0")}
+
+    def check(self) -> list[str]:
+        metadata = self.tree.metadata()
+        never_compiled = sc.check_never_compiled(metadata, self.config, self.compiled)[0]
+        return [*never_compiled, *sc.check_primitive_sources(metadata, self.config, {})[0]]
+
+    def test_a_package_no_build_compiles_passes_and_is_listed(self) -> None:
+        self.assertEqual(self.check(), [])
+        listing = sc.check_never_compiled(self.tree.metadata(), self.config, self.compiled)[1]
+        self.assertEqual(listing, ["never compiled: other-primitives 0.17.0: nobody enables it"])
+
+    def test_each_departure_fails(self) -> None:
+        def stale() -> None:
+            self.config["never_compiled"]["gone"] = {"reason": "x"}
+
+        for label, change, expected in (
+            ("compiled", lambda: self.compiled.add(("other-primitives", "0.17.0")), "other-primitives 0.17.0 is compiled by a build"),
+            ("not named", self.config_without_entries, "other-primitives 0.17.0 is classified as cryptographic"),
+            ("no reason", lambda: self.config["never_compiled"]["other-primitives"].clear(), "other-primitives gives no reason"),
+            ("stale", stale, "gone is not in Cargo.lock"),
+            ("nothing listed as compiled", lambda: self.compiled.clear(), "are not those of the tree"),
+        ):
+            with self.subTest(label):
+                self.setUp()
+                change()
+                violations = self.check()
+                self.assertEqual(len(violations), 1, violations)
+                self.assertIn(expected, violations[0])
+
+    def config_without_entries(self) -> None:
+        self.config = {}
+
+
 class VendorTest(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
@@ -584,6 +628,37 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("macro 0.1.0 has a procedural macro (proc-macro target)", violations[0])
         self.assertIn("with-build 0.1.0 has a build script (custom-build target)", violations[1])
         self.assertEqual(sc.check_build_time_code(metadata, {"macro": "test", "with-build": "test"}), [])
+
+
+@unittest.skipUnless(shutil.which("cargo"), "cargo is needed for the end-to-end test")
+class CompiledPackagesTest(unittest.TestCase):
+    """What `cargo tree` says of an optional dependency, as `cargo metadata` shows it (D177)."""
+
+    def tree(self, root: Path, top_features: str) -> tuple[set[str], set[str]]:
+        manifests = {
+            "top": f'[features]\nextra = []\n[target."cfg(windows)".dependencies]\nmiddle = {{ path = "../middle", features = [{top_features}] }}\n',
+            "middle": '[features]\nstd = ["leaf?/std"]\nleaf = ["dep:leaf"]\n[dependencies]\nleaf = { path = "../leaf", optional = true }\n',
+            "leaf": "[features]\nstd = []\n",
+        }
+        (root / "ci").mkdir()
+        (root / sc.VENDORED_CONFIG_FILE).write_text("", encoding="utf-8")
+        (root / "Cargo.toml").write_text('[workspace]\nresolver = "3"\nmembers = ["top"]\nexclude = ["middle", "leaf"]\n', encoding="utf-8")
+        for name, rest in manifests.items():
+            (root / name / "src").mkdir(parents=True)
+            (root / name / "src" / "lib.rs").write_text("", encoding="utf-8")
+            text = f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n{rest}'
+            (root / name / "Cargo.toml").write_text(text, encoding="utf-8")
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True, capture_output=True)
+        locked = {package["name"] for package in sc.cargo_metadata(root)["packages"]}
+        return locked, {name for name, _ in sc.compiled_packages(root)}
+
+    def test_a_dependency_nobody_enables_is_locked_and_not_compiled(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(self.tree(Path(temp), '"std"'), ({"top", "middle", "leaf"}, {"top", "middle"}))
+
+    def test_one_enabled_for_another_platform_alone_is_compiled(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(self.tree(Path(temp), '"std", "leaf"'), ({"top", "middle", "leaf"}, {"top", "middle", "leaf"}))
 
 
 def stack_versions() -> dict[str, str]:

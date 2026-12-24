@@ -213,3 +213,4 @@ forbid_attribute = ["vilicus-mod-*", "vilicus-plugin-*", "vilicus-double-*"]
 vilicus-crypto = "src/memory"
 vilicus-storage = "src/ffi"
 vilicus-peer = "src/pidfd"
+vilicus-gateway = "src/activation"

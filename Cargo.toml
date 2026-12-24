@@ -66,8 +66,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 # form (D130).
 minicbor = { version = "=2.3.1", default-features = false, features = ["alloc"] }
 unicode-normalization = { version = "=0.1.25", default-features = false }
-# serde_json is a dev-dependency of vilicus-proto only (Story 2.5, owner approval), reading and
-# writing the E19 vector files. aws-lc-rs is the version rustls 0.23.46 resolves to (spine Stack),
+# serde_json reads and writes the E19 vector files, as a dev-dependency of vilicus-proto (Story 2.5, owner
+# approval), and since Story 7.1 writes the JSON of the client API in the Gateway (AD-14, owner approval
+# 2026-12-24). aws-lc-rs is the version rustls resolves to (spine Stack),
 # with only its `aws-lc-sys` backend: a dev-dependency of vilicus-proto and vilicus-core for their
 # tests, and since Story 3.7 a dependency of vilicus-crypto, through which the Core hashes at run
 # time (AD-3).
@@ -117,3 +118,13 @@ sd-notify = { version = "=0.5.0", default-features = false }
 # with the place of each key. It brings serde_spanned, toml_datetime, toml_parser and winnow. `std`
 # stays off: it would lock and vendor four more crates that nothing compiles.
 toml = { version = "=1.2.3", default-features = false, features = ["parse"] }
+# TLS of the Gateway (Story 7.1, D27, spine Stack; owner approval 2026-12-24), pinned exactly. Without
+# `tls12`, TLS 1.2 is not compiled. `aws_lc_rs` is the one provider, and `prefer-post-quantum` is what
+# rustls calls the order of its key exchange groups that puts X25519MLKEM768 first. Cargo.lock also gets
+# `ring` and what comes with it, through an optional dependency of rustls-webpki: no build compiles them,
+# which ci/check_supply_chain.py checks (D177).
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
+# HTTP/1.1 of the Gateway (Story 7.1; owner approval 2026-12-24), pinned exactly: `server` and `http1`
+# alone, without hyper-util, http-body-util or a framework over it.
+hyper = { version = "=1.13.1", default-features = false, features = ["server", "http1"] }

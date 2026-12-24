@@ -757,11 +757,16 @@ fn a_host_short_of_descriptors_is_survived() {
     }
     let (harness, _core) = Harness::ruled();
     harness.resolver.script("allowed.test", PUBLIC);
+    // Kept for one more connection: without it the proxy may take the last descriptor, and then no
+    // connection waits that it could fail to accept.
+    let spare = std::fs::File::open("/dev/null").expect("a descriptor");
     let mut held = Vec::new();
     while let Ok(stream) = UnixStream::connect(harness.socket(PLUGIN)) {
         held.push(stream);
         assert!(held.len() < 64, "the limit is not there");
     }
+    drop(spare);
+    held.extend(UnixStream::connect(harness.socket(PLUGIN)));
     let refused = "event=accept-error error=Os { code: 24";
     eventually("out of descriptors", || !captured::with(refused).is_empty());
     drop(held);

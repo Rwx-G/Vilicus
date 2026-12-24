@@ -297,9 +297,10 @@ impl Spool {
                 adopted.unread += 1;
             }
         }
-        if adopted.row.is_some() {
-            // Each is found missing in its turn.
+        if let Some(row) = &mut adopted.row {
+            // Each is found missing in its turn. One from before the ring went round was put there again.
             adopted.unread = 0;
+            row.first = row.first.max(row.next.saturating_sub(u64::from(slots)));
         }
         Ok(adopted)
     }

@@ -227,7 +227,7 @@ impl Link {
         room: Room,
         until: Instant,
     ) -> Result<Kept, Unrecorded> {
-        self.look(until + self.bounds.spool).await;
+        self.look(until).await;
         let why = match (self.backlog, room) {
             // Asked again when that is known.
             (Backlog::Unknown, _) => return Err(Unrecorded::Away),
@@ -243,9 +243,7 @@ impl Link {
             },
         };
         match (room, self.backlog) {
-            (Room::Spool(standing), Backlog::Known(_)) => {
-                self.spool(owed, standing, until, why).await
-            }
+            (Room::Spool(standing), Backlog::Known(_)) => self.spool(owed, standing, why).await,
             _ => Err(why),
         }
     }
@@ -255,14 +253,15 @@ impl Link {
         &mut self,
         owed: OwedEntry,
         standing: Standing,
-        until: Instant,
         why: Unrecorded,
     ) -> Result<Kept, Unrecorded> {
         let core_db = Arc::clone(&self.core_db);
         let spooled = match core_db.get() {
             Some(core_db) => {
-                let spooling = core_db.spool(owed, standing);
-                let spooled = timeout_at(until + self.bounds.spool, spooling).await;
+                // From now, not from when it was asked: an entry that waited behind others for the writer
+                // still has its place.
+                let until = Instant::now() + self.bounds.spool;
+                let spooled = timeout_at(until, core_db.spool(owed, standing)).await;
                 // It may be written all the same.
                 spooled.unwrap_or(Err(SpoolRefused::Unknown))
             }
@@ -283,7 +282,7 @@ impl Link {
 
     /// Whether what has `need` may begin.
     async fn present(&mut self, need: Need, until: Instant) -> Result<Kept, Unrecorded> {
-        self.look(until + self.bounds.spool).await;
+        self.look(until).await;
         let has_room = match self.backlog {
             Backlog::Unknown => return Err(Unrecorded::Away),
             Backlog::None => None,
@@ -355,11 +354,12 @@ impl Link {
         }
     }
 
-    /// Learns how the spool stands, when that is not known.
+    /// Learns how the spool stands, when that is not known, by `until` or a little later.
     async fn look(&mut self, until: Instant) {
         if matches!(self.backlog, Backlog::Known(_)) {
             return;
         }
+        let until = until.max(Instant::now()) + self.bounds.spool;
         let core_db = Arc::clone(&self.core_db);
         let found = match core_db.get() {
             Some(core_db) => timeout_at(until, core_db.spool_state())
@@ -404,7 +404,7 @@ impl Link {
             return;
         }
         if !is_known {
-            self.look(Instant::now() + self.bounds.append).await;
+            self.look(Instant::now()).await;
         }
         for _ in 0..SENT_BETWEEN {
             if self.waiting() == 0 || !self.send_first().await {

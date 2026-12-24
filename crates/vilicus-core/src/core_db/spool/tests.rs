@@ -375,6 +375,33 @@ fn the_file_outlives_its_core_db() {
     assert_eq!(core.told(), 8);
 }
 
+/// An entry from long ago put back in its slot does not have a new `core.db` look for all that came since.
+#[test]
+fn an_adopted_file_has_no_more_entries_than_slots() {
+    let files = Files::new("spool-adopted-old");
+    let core = files.open(SMALL);
+    core.spool(1).expect("spooled");
+    core.close();
+    let old = files.bytes()[SLOT..2 * SLOT].to_vec();
+    let core = files.open(SMALL);
+    core.pass(1, 0);
+    for number in 2..=20 {
+        core.spool(number).expect("spooled");
+        core.pass(u64::from(number), 0);
+    }
+    core.close();
+    let mut bytes = files.bytes();
+    bytes[SLOT..2 * SLOT].copy_from_slice(&old);
+    files.put(&bytes);
+    fs::remove_file(files.path(CORE_FILE_NAME)).expect("removed");
+    let beside = BesideNewCoreDb::ExistingWrappers;
+    create(&files.paths, &utc(), beside, &*files.clocks).expect("created");
+    let core = files.open(SMALL);
+    // The number 16, of the entry 17, is the one that was written over.
+    let expected = (13..=20).map(|number| (number != 17).then_some(number));
+    assert_eq!(core.waiting(), expected.collect::<Vec<_>>());
+}
+
 /// AC2: a smaller setting loses nothing: it refuses until fewer wait. The file takes its new size once it is
 /// empty, whichever way the setting went.
 #[test]

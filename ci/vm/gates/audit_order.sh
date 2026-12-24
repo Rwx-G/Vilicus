@@ -100,7 +100,23 @@ is "the entry is recorded once" "$(counted)" $((entries + 1))
 # The Core connects again by itself, and records on.
 at_a_terminal "a command after the restart" 1 expect "the security delays are not suspended" -- /usr/bin/vilicus clock acknowledge
 is "the command has its entry" "$(counted)" $((entries + 2))
-# While the writer is down no command runs, and the operator is told where to look.
+# Story 6.3, AC1: while the writer is down the entry of a command that changes nothing waits in the spool, also
+# through a restart of the Core, and each is recorded once the writer is back.
 override $audit Type=exec WatchdogSec=0 ExecStart= "ExecStart=$opt/python3 $opt/unit_probe.py listen @vilicus-gate-audit"
 sudo systemctl restart $audit
-at_a_terminal "a command without the audit writer" 1 expect "The audit writer records nothing now" -- /usr/bin/vilicus clock acknowledge
+spool=/var/lib/vilicus/audit-spool
+without_the_writer() { at_a_terminal "$1" 1 expect "the security delays are not suspended" -- /usr/bin/vilicus clock acknowledge; }
+without_the_writer "a command without the audit writer"
+without_the_writer "another"
+said $core 'the audit writer does not record' || failed "the instance admin is not told"
+is "the spool is the Core's" "$(sudo stat -c '%U %G %a' $spool)" "vilicus-core vilicus-core 600"
+if sudo grep -aq 'clock\.' $spool; then failed "an entry is in clear"; fi
+sudo systemctl restart $core
+wait_for "the Core runs again without the writer" systemctl is-active --quiet $core
+without_the_writer "a command of the next Core"
+override $audit
+sudo systemctl restart $audit
+all_recorded() { test "$(counted)" = $((entries + 5)); }
+wait_for "what waited is recorded" all_recorded
+at_a_terminal "a command with the writer back" 1 expect "the security delays are not suspended" -- /usr/bin/vilicus clock acknowledge
+is "its entry comes after them, and none twice" "$(counted)" $((entries + 6))

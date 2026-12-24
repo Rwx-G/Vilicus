@@ -188,8 +188,9 @@ async fn act(
     let module = ModuleName::from_static(REFERENCE.name);
     let asked = (own_action, invocation);
     let acting = execution.act(ActionTimer::start(), writers, &module, asked, job);
-    if let Err(error) = acting.await {
-        println!("not answered: {error}");
+    match acting.await {
+        Ok(_) => println!("answered"),
+        Err(error) => println!("not answered: {error}"),
     }
 }
 

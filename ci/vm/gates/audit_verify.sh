@@ -36,6 +36,8 @@ verifies() {
   is "$1" "$status" "$2"
 }
 shows() { echo "$shown" | grep -qF -- "$1" || failed "it does not show '$1'"; echo "ok: it shows '$1'"; }
+# How often the Core said that the log lost the last entry it knew in it.
+ends_lost() { is "$1" "$(journal_of $core | grep -c "the audit log had [0-9]* entries, and it has not the last")" "$2"; }
 count() { echo "$shown" | sed -n 's/^  Entry count: //p'; }
 hash() { echo "$shown" | sed -n 's/^  Head hash:   //p'; }
 
@@ -88,10 +90,12 @@ compare() {
     expect "$3" -- /usr/bin/vilicus audit compare
 }
 compare "the log has what was noted" 0 "It still has entry 5 as it was noted."
+ends_lost "nothing is lost for the Core, though it and the writer were stopped" 0
 sudo systemctl stop vilicus.target $audit
 sudo cp -p $logs/audit.db "$kept/whole"
 sudo cp -p "$kept/older" $logs/audit.db
 starts
+wait_for "the Core notices it by itself" said $core 'the audit log had 7 entries, .*: it has 3 now'
 verifies "the older copy holds by itself" 0
 is "with the count it had" "$(count)" 3
 # The last check added its own entry.
@@ -115,6 +119,7 @@ starts
 owed "the entry of the broken log is recorded once a log takes it" 8
 verifies "the log that was put back" 0
 is "its entry count" "$(count)" 8
+ends_lost "the Core told of the older copy once, and of the log that took its place" 2
 
 # --- The log is taken away: a break for the writer that had it open, and after a restart for a note alone
 sudo mkdir "$kept/away"
@@ -131,3 +136,4 @@ sudo find "$kept/away" -name 'audit.db*' -exec mv -t $logs {} +
 starts
 # Nine with the last check, and the three that no log took.
 owed "the entries of the checks without a log are recorded" 12
+ends_lost "a log that was away and is put back has lost nothing" 2

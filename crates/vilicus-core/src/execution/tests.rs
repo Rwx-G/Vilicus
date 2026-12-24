@@ -339,7 +339,7 @@ fn pool(count: usize) -> (Runtime, BlockingPool) {
         .enable_time()
         .build()
         .expect("runtime");
-    let pool = BlockingPool::new(runtime.handle().clone(), permits(count), Progress::new());
+    let pool = BlockingPool::new(runtime.handle().clone(), permits(count), Threads::new());
     (runtime, pool)
 }
 
@@ -1284,7 +1284,7 @@ fn the_end_of_the_process_closes_every_partition() {
     instance
         .runtime
         .block_on(instance.execution.threads_ended(ended));
-    assert_eq!(instance.execution.threads_running(), 0);
+    assert_eq!(instance.execution.threads_left(), 0);
     assert!(matches!(
         instance.begin(),
         Err(OpenPartitionError::Pool(PoolError::Stopping))
@@ -1514,7 +1514,7 @@ fn the_end_waits_for_the_audit_entry_of_an_action() {
     instance.writer.wait_sent(1);
     let mut stop = begun(&instance.runtime, instance.execution.stop(LONG));
     // Every file is closed long before, and the end still waits.
-    until(|| instance.execution.threads_running() == 0);
+    until(|| instance.execution.threads_at_work() == 0);
     let late = instance
         .runtime
         .spawn(instance.act(&writers, "add", "too late"));
@@ -1796,7 +1796,7 @@ impl Instance {
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
         let core_db = instance.execution.core_db_opening();
         core_db
-            .open(&paths, clocks, instance.execution.alerts(), ())
+            .open(&paths, clocks, instance.execution.alerts(), &Threads::new())
             .expect("opened");
         instance
     }

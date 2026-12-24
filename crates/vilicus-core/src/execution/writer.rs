@@ -24,8 +24,7 @@ use vilicus_storage::{
 };
 use vilicus_types::{HANDLER_TIME_BUDGET, Id, ModuleName};
 
-use super::progress::InProgress;
-use super::{THREAD_STACK, commit_clock};
+use super::{Threads, commit_clock};
 use crate::api::{ApiFiles, Apis};
 use crate::availability::ModuleStates;
 use crate::boundary::Boundary;
@@ -169,28 +168,23 @@ pub struct FileWriter {
 impl FileWriter {
     /// Starts the writer of `handle`'s file, which owns `handle` from now on. Its calls read the
     /// files of `scope` through the typed APIs of `registry`'s modules. `states` counts the
-    /// handle's connection already, and is told when the thread closed it; `running` counts the
-    /// thread until then.
+    /// handle's connection already, and is told when the thread, one of `threads`, closed it.
     pub(super) fn spawn(
         handle: Handle<Write>,
         scope: Vec<ScopeFile>,
         registry: Registry,
         states: Arc<ModuleStates>,
-        running: InProgress,
+        threads: &Threads,
     ) -> io::Result<Self> {
         let file = handle.file().clone();
         let (queue, jobs) = mpsc::channel(QUEUED_JOBS);
         let (report, closed) = oneshot::channel();
         let recorded = Recorded::default();
         let of_thread = Arc::clone(&recorded);
-        std::thread::Builder::new()
-            .name(format!("writer-{}", file.module()))
-            .stack_size(THREAD_STACK)
-            .spawn(move || {
-                let _running = running;
-                // Nobody may be waiting for the report any more.
-                let _ = report.send(serve(handle, scope, registry, &states, jobs, &of_thread));
-            })?;
+        threads.spawn(format!("writer-{}", file.module()), move || {
+            // Nobody may be waiting for the report any more.
+            let _ = report.send(serve(handle, scope, registry, &states, jobs, &of_thread));
+        })?;
         Ok(Self {
             file,
             queue: Mutex::new(Some(queue)),

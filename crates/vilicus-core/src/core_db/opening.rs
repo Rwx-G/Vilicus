@@ -15,7 +15,6 @@
 use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::runtime::Handle;
@@ -23,7 +22,7 @@ use tokio::runtime::Handle;
 use super::{CoreDb, CoreDbUnavailable, CorePaths, SpoolSize, check_wrappers};
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::clock::Clocks;
-use crate::execution::THREAD_STACK;
+use crate::execution::Threads;
 use crate::log;
 
 /// The wait before the first new attempt.
@@ -100,7 +99,7 @@ impl Opening {
         paths: &CorePaths,
         clocks: Arc<dyn Clocks>,
         alerts: &Arc<Alerts>,
-        running: impl Send + 'static,
+        threads: &Threads,
     ) -> Result<(), CoreDbUnavailable> {
         {
             let mut state = self.state();
@@ -110,7 +109,7 @@ impl Opening {
             *state = State::Trying;
         }
         let paths = paths.clone();
-        self.attempt(Attempt { paths, clocks }, RETRY_WAIT_FIRST, alerts, running)
+        self.attempt(Attempt { paths, clocks }, RETRY_WAIT_FIRST, alerts, threads)
             .map(drop)
     }
 
@@ -121,12 +120,12 @@ impl Opening {
         attempt: Attempt,
         wait: Duration,
         alerts: &Arc<Alerts>,
-        running: impl Send + 'static,
+        threads: &Threads,
     ) -> Result<bool, CoreDbUnavailable> {
         let clocks = Arc::clone(&attempt.clocks);
         let opened = self.lock(&attempt.paths.data).and_then(|()| {
             let alerts = Arc::clone(alerts);
-            CoreDb::open(&attempt.paths, clocks, alerts, self.spool, running)
+            CoreDb::open(&attempt.paths, clocks, alerts, self.spool, threads)
         });
         let mut state = self.state();
         if matches!(*state, State::Stopped) {
@@ -170,56 +169,51 @@ impl Opening {
         Ok(())
     }
 
-    /// Tries again when an attempt is due, on a thread that holds what `running` gives; returns it.
-    pub(crate) fn retry<R: Send + 'static>(
+    /// Tries again when an attempt is due, on one of `threads`; true when it is.
+    pub(crate) fn retry(
         self: &Arc<Self>,
         alerts: &Arc<Alerts>,
-        running: impl Fn() -> R,
+        threads: &Threads,
         runtime: &Handle,
-    ) -> Option<JoinHandle<()>> {
+    ) -> bool {
         let mut state = self.state();
         let State::Waiting { attempt, wait, due } = &mut *state else {
-            return None;
+            return false;
         };
         let now = attempt.clocks.read().monotonic;
         if now < *due {
-            return None;
+            return false;
         }
         let next = wait.saturating_mul(2).min(RETRY_WAIT_MAX);
         let (again, opening) = (attempt.clone(), Arc::clone(self));
-        let (alerts, guards) = (Arc::clone(alerts), (running(), running()));
+        let (alerts, of_writer) = (Arc::clone(alerts), threads.clone());
         let (data, runtime) = (attempt.paths.data.clone(), runtime.clone());
-        let started = std::thread::Builder::new()
-            .name("core-db-open".to_owned())
-            .stack_size(THREAD_STACK)
-            .spawn(move || {
-                let (of_thread, of_writer) = guards;
-                match opening.attempt(again, next, &alerts, of_writer) {
-                    Ok(false) => {}
-                    Ok(true) => {
-                        log::line(format_args!("core.db is open"));
-                        alerts.raise(InstanceAdminAlert::CoreDbOpenedLate);
-                        // Looked at as the Core started, without what `core.db` knows of it (D162).
-                        runtime.block_on(check_wrappers(&data, opening.get(), &alerts));
-                    }
-                    Err(reason) if reason.may_pass() => {
-                        log::line(format_args!("core.db is still not open: {reason}"));
-                    }
-                    Err(reason) => log::line(format_args!(
-                        "core.db is not open and is not tried again: {reason}"
-                    )),
+        let started = threads.spawn("core-db-open".to_owned(), move || {
+            match opening.attempt(again, next, &alerts, &of_writer) {
+                Ok(false) => {}
+                Ok(true) => {
+                    log::line(format_args!("core.db is open"));
+                    alerts.raise(InstanceAdminAlert::CoreDbOpenedLate);
+                    // Looked at as the Core started, without what `core.db` knows of it (D162).
+                    runtime.block_on(check_wrappers(&data, opening.get(), &alerts));
                 }
-                drop(of_thread);
-            });
+                Err(reason) if reason.may_pass() => {
+                    log::line(format_args!("core.db is still not open: {reason}"));
+                }
+                Err(reason) => log::line(format_args!(
+                    "core.db is not open and is not tried again: {reason}"
+                )),
+            }
+        });
         match started {
-            Ok(thread) => {
+            Ok(()) => {
                 *state = State::Trying;
-                Some(thread)
+                true
             }
             Err(_) => {
                 *wait = next;
                 *due = now.saturating_add(next);
-                None
+                false
             }
         }
     }
@@ -235,9 +229,10 @@ impl Opening {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use tokio::time::Instant;
 
     use super::*;
+    use crate::audit::tests::LONG;
     use crate::clock::testing::SetClocks;
     use crate::core_db::tests::{new_paths, utc};
     use crate::core_db::{BesideNewCoreDb, create, store_of};
@@ -251,18 +246,16 @@ mod tests {
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
         let opening = Opening::default();
         opening.stop();
-        let (running, writer) = channel::<()>();
+        let threads = Threads::new();
         let attempt = Attempt { paths, clocks };
         let is_open = opening
-            .attempt(attempt, RETRY_WAIT_FIRST, &Arc::default(), running)
+            .attempt(attempt, RETRY_WAIT_FIRST, &Arc::default(), &threads)
             .expect("opened");
         assert!(!is_open);
         assert!(opening.get().is_none());
-        assert_eq!(
-            writer.recv_timeout(Duration::from_secs(30)),
-            Err(RecvTimeoutError::Disconnected),
-            "its writer ended"
-        );
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        runtime.block_on(async { threads.ended(Instant::now() + LONG).await });
+        assert_eq!(threads.left(), 0, "its writer ended");
     }
 
     /// Second review: such an attempt tells nobody that the file is open.
@@ -273,9 +266,9 @@ mod tests {
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
         let (opening, alerts) = (Arc::new(Opening::default()), Arc::new(Alerts::default()));
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (running, writer) = channel::<()>();
+        let threads = Threads::new();
         let mut other = store_of(&paths);
-        let attempt = other.transaction(|_| {
+        let began = other.transaction(|_| {
             // The attempt waits for the lock this transaction holds, until after the stop.
             *opening.state() = State::Waiting {
                 attempt: Attempt {
@@ -285,16 +278,14 @@ mod tests {
                 wait: RETRY_WAIT_FIRST,
                 due: Duration::ZERO,
             };
-            let attempt = opening.retry(&alerts, || running.clone(), runtime.handle());
+            let began = opening.retry(&alerts, &threads, runtime.handle());
             opening.stop();
-            Ok::<_, vilicus_storage::Error>(attempt.expect("due"))
+            Ok::<_, vilicus_storage::Error>(began)
         });
-        drop((other, running));
-        attempt.expect("released").join().expect("ended");
-        assert_eq!(
-            writer.recv_timeout(Duration::from_secs(30)),
-            Err(RecvTimeoutError::Disconnected)
-        );
+        drop(other);
+        assert!(began.expect("released"), "due");
+        runtime.block_on(async { threads.ended(Instant::now() + LONG).await });
+        assert_eq!(threads.left(), 0);
         assert!(alerts.raised().is_empty());
         let stored = store_of(&paths).transaction(|tables| tables.alerts());
         assert!(stored.expect("read").is_empty());

@@ -11,6 +11,7 @@ use crate::alert::{Alert, InstanceAdminAlert};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
+use crate::execution::Threads;
 use crate::record::tests::noon;
 use crate::sockets::tests::runtime;
 
@@ -35,7 +36,7 @@ fn core_db(runtime: &Runtime, label: &str) -> Arc<Opening> {
     create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
     let core_db = Arc::new(Opening::default());
     core_db
-        .open(&paths, clocks, &Arc::new(Alerts::default()), ())
+        .open(&paths, clocks, &Arc::default(), &Threads::new())
         .expect("opened");
     assert_eq!(owed_by_core(runtime, &core_db), 1, "its creation");
     core_db

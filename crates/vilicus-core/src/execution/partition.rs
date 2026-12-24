@@ -36,9 +36,9 @@ use vilicus_proto::audit::AuditError;
 use vilicus_storage::Partition;
 use vilicus_types::{HANDLER_TIME_BUDGET, ModuleName};
 
-use super::progress::{InProgress, Progress};
+use super::progress::InProgress;
 use super::writer::Readers;
-use super::{Execution, FileWriter, PoolError, ScopeFile, THREAD_STACK, WriterError};
+use super::{Execution, FileWriter, PoolError, ScopeFile, Threads, WriterError};
 use crate::alert::{Alerts, DeclaredName, InstanceAdminAlert};
 use crate::api::Apis;
 use crate::audit::{OwedEntry, Trail, Unrecorded};
@@ -715,7 +715,7 @@ fn open(
     life: Opening,
     opening: PartitionOpening,
     handlers: Handlers,
-    threads: &Progress,
+    threads: &Threads,
     runtime: Handle,
 ) {
     let PartitionOpening {
@@ -727,16 +727,12 @@ fn open(
         stamper,
     } = opening;
     let (next, given) = mpsc::channel::<Delivering>();
-    let (running, writers_running) = (threads.begin(), threads.clone());
-    let started = std::thread::Builder::new()
-        .name("delivery".to_owned())
-        .stack_size(THREAD_STACK)
-        .spawn(move || {
-            let _running = running;
-            if let Ok(delivering) = given.recv() {
-                deliver(delivering, handlers, &writers_running, &runtime);
-            }
-        });
+    let of_writers = threads.clone();
+    let started = threads.spawn("delivery".to_owned(), move || {
+        if let Ok(delivering) = given.recv() {
+            deliver(delivering, handlers, &of_writers, &runtime);
+        }
+    });
     if let Err(error) = started {
         return life.fail(OpenPartitionError::Thread(error));
     }
@@ -774,7 +770,7 @@ fn open(
 
 /// The second step of an opening, on its own thread: delivers the outboxes, starts the writers and
 /// has the partition serve, or closes everything when it was locked meanwhile.
-fn deliver(delivering: Delivering, handlers: Handlers, threads: &Progress, runtime: &Handle) {
+fn deliver(delivering: Delivering, handlers: Handlers, threads: &Threads, runtime: &Handle) {
     let Delivering {
         mut life,
         open,
@@ -833,7 +829,7 @@ fn deliver(delivering: Delivering, handlers: Handlers, threads: &Progress, runti
             scope.clone(),
             registry,
             Arc::clone(&states),
-            threads.begin(),
+            threads,
         ) {
             Ok(writer) => writers.writers.push(writer),
             Err(error) => {

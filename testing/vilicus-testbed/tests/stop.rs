@@ -285,7 +285,7 @@ fn a_call_running_at_sigterm_commits_after_the_keys_are_wiped() {
     }
 }
 
-/// The exit handlers of SQLCipher would free what the running call uses, so none runs: the process
+/// The exit handler of OpenSSL would free what the running call uses, so none runs: the process
 /// aborts, within its bound of 16 seconds, after its limit on core files was seen at zero.
 #[test]
 fn a_call_that_never_ends_has_the_core_abort_without_a_core_file() {

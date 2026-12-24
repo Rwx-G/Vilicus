@@ -1,6 +1,7 @@
 //! The trail over a writer that comes, goes, refuses and is replaced.
 
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Instant;
 
 use tokio::runtime::Runtime;
@@ -244,6 +245,34 @@ fn the_entries_of_core_db_are_sent_once() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action.as_str(), "instance.create");
     assert_eq!(entries[0].outcome, AuditOutcome::Done);
+}
+
+/// Review L1: an unlock whose caller leaves has its entry, and the end of the process waits for it.
+#[test]
+fn an_unlock_is_recorded_to_its_end() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+    append(&runtime, &trail, 1).expect("recorded");
+    writer.set(Mode::Holds);
+    runtime.block_on(async {
+        let member = id(3);
+        let mut unlocking = std::pin::pin!(trail.unlocked(member, Ok(7)));
+        let polled = std::future::poll_fn(|context| Poll::Ready(unlocking.as_mut().poll(context)));
+        assert!(polled.await.is_pending());
+    });
+    writer.wait_sent(2);
+    let ending = trail.clone();
+    let end = runtime.spawn(async move {
+        ending
+            .actions()
+            .none(tokio::time::Instant::now() + LONG)
+            .await
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!end.is_finished(), "the entry is not acknowledged");
+    writer.set(Mode::Records);
+    assert!(runtime.block_on(end).expect("ran"));
+    assert_eq!(writer.entries()[1].action.as_str(), "member.unlock");
 }
 
 /// A log put in the place of another is told to the instance admin, also when the Core was started again

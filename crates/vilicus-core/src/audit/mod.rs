@@ -248,16 +248,21 @@ impl Trail {
             how,
             outcome,
         };
-        // Said by the log when it fails.
-        let _ = self.record(event).await;
+        let Ok(owed) = made(event) else { return };
+        // To its end when whoever unlocks leaves, and before that of the process.
+        let (trail, running) = (self.clone(), self.begin());
+        let recording = tokio::spawn(async move {
+            let _running = running;
+            // Said by the log when it fails.
+            let _ = trail.append(&owed).await;
+        });
+        // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
+        let _ = recording.await;
     }
 
     /// Records what happened: returns once its entry is in the log.
     pub(crate) async fn record(&self, event: Event<'_>) -> Result<(), Unrecorded> {
-        let owed = entry_now(event).inspect_err(|error| {
-            log::line(format_args!("audit: {error}"));
-        })?;
-        self.append(&owed).await
+        self.append(&made(event)?).await
     }
 
     /// Returns once `owed` is in the log, since now or since an earlier attempt.
@@ -326,6 +331,11 @@ impl Trail {
         }
         Ok(())
     }
+}
+
+/// [`entry_now`], which the log of the Core tells of when there is none.
+fn made(event: Event<'_>) -> Result<OwedEntry, Unrecorded> {
+    entry_now(event).inspect_err(|error| log::line(format_args!("audit: {error}")))
 }
 
 /// The entry of `event`, which happened now, on the clock and the generator of the host.

@@ -511,6 +511,54 @@ fn an_altered_entry_hides_none_that_core_db_does_not_know() {
     assert_eq!(core.waiting(), [Some(1), None, Some(3), Some(4), Some(5)]);
 }
 
+/// A first slot that names another spool takes nothing from the entries, which say themselves whose they are:
+/// none is told as altered, at no start.
+#[test]
+fn an_altered_id_of_the_spool_loses_no_entry() {
+    let files = Files::new("spool-id-altered");
+    let core = files.open(SMALL);
+    for number in 1..=4 {
+        core.spool(number).expect("spooled");
+    }
+    core.close();
+    let mut bytes = files.bytes();
+    bytes[16] ^= 1;
+    files.put(&bytes);
+    for _ in 0..2 {
+        let core = files.open(SMALL);
+        assert_eq!(core.waiting(), some(1..=4));
+        assert_eq!(core.told(), 0);
+        core.close();
+    }
+}
+
+/// With the first slot altered, an entry that does not open is counted once: in its turn when it waits, and as the
+/// spool is opened when nothing else says that there was one.
+#[test]
+fn an_altered_id_of_the_spool_hides_no_altered_entry() {
+    let files = Files::new("spool-id-and-entries");
+    let core = files.open(SMALL);
+    core.spool(1).expect("spooled");
+    let older = files.core_db_once_closed(core);
+    let core = files.open(SMALL);
+    for number in 2..=5 {
+        core.spool(number).expect("spooled");
+    }
+    core.close();
+    files.put_core_db(&older);
+    let mut bytes = files.bytes();
+    bytes[16] ^= 1;
+    // The second, and the last, which that core.db does not know.
+    bytes[2 * SLOT + 60] ^= 1;
+    bytes[5 * SLOT + 60] ^= 1;
+    files.put(&bytes);
+    let core = files.open(SMALL);
+    assert_eq!(core.waiting(), [Some(1), None, Some(3), Some(4)]);
+    assert_eq!(core.told(), 1, "the last");
+    core.pass(4, 1);
+    assert_eq!(core.told(), 2);
+}
+
 /// A file that is no spool any more is never replaced without a word: with a new `core.db`, which knows of no
 /// entry, and with one that has none waiting.
 #[test]

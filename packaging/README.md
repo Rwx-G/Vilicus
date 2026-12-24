@@ -101,12 +101,12 @@ Before each command and each action that cannot be undone or that only a person 
 its log takes entries. It refuses them while the writer is stopped, or has no key, no log or a damaged one, and says so.
 The entries of the rest wait, encrypted, in `/var/lib/vilicus/audit-spool`, and are recorded in their order once the
 writer is back. That file has room for `audit_spool_size` of them. Reads and refused requests take four fifths of it at
-most, and reads are refused beyond; once it is full, everything else is refused too, but a member can still unlock and
-lock. Without that file, or with one that was changed, the entries that waited there are lost: the Core tells the
-instance admin, and goes on. An older `core.db` put back beside it loses none of them, so leave the file there; put
-back together, an older `core.db` and an older file lose what came since, and nothing tells. A disk that is full or too
-slow, or a writer that ends at each entry, shows only as an entry is sent: what began before the Core found out
-stands, and its entry waits as well.
+most, and reads are refused beyond, but for `vilicus audit verify`; once it is full, everything else is refused too, but
+a member can still unlock and lock. Without that file, or with one that was changed, the entries that waited there are
+lost: the Core tells the instance admin, and goes on. An older `core.db` put back beside it loses none of them, so leave
+the file there; put back together, an older `core.db` and an older file lose what came since, and nothing tells. A disk
+that is full or too slow, or a writer that ends at each entry, shows only as an entry is sent: what began before the
+Core found out stands, and its entry waits as well.
 
 - **An entry that the writer neither takes nor refuses**, such as one it ends at each time, keeps all others waiting:
   the journal of the Core says that the writer does not answer, and never that it records again, while that of the

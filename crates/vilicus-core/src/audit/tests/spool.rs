@@ -289,6 +289,74 @@ fn what_may_begin_follows_the_tier() {
     }
 }
 
+/// Nobody waits for the entries of the spool while a slow writer takes them: many who ask at once are all answered
+/// in their time, with a spool that has room and with a full one, and an unlock has its place there.
+#[test]
+fn a_long_replay_holds_nobody_up() {
+    const ASKED: u8 = 16;
+    for is_full in [false, true] {
+        let paths = new_paths(&format!("trail-replay-{is_full}"));
+        let clocks = SetClocks::at(noon());
+        create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+        let waiting = 100;
+        let size = SpoolSize {
+            entries: if is_full { waiting } else { 2 * waiting },
+            reserve: 2,
+        };
+        let bounds = Bounds {
+            append: Duration::from_secs(2),
+            spool: Duration::from_secs(2),
+            whole: Duration::from_secs(4),
+            ..PATIENT
+        };
+        let core = Core::of_size(paths, Writer::new(), bounds, size);
+        core.writer.set(Mode::Refuses(AuditError::NotRecorded));
+        for number in 0..waiting {
+            let kept = core.append(u8::try_from(number).expect("small"));
+            assert_eq!(kept, Ok(Kept::Spooled));
+        }
+        let sent = core.writer.sent();
+        core.writer.set(Mode::Slow(Duration::from_millis(700)));
+        core.writer.wait_sent(sent + 1);
+        let asked: Vec<_> = (0..ASKED)
+            .map(|number| {
+                let trail = core.trail.clone();
+                let entry = owed(200 + number);
+                core.runtime
+                    .spawn(async move { trail.append(&entry, ORDINARY).await })
+            })
+            .collect();
+        let kept = core
+            .runtime
+            .block_on(core.trail.record(Event::Authentication {
+                member: ella(),
+                how: Authentication::Unlock,
+                outcome: AuditOutcome::Done,
+            }));
+        assert_eq!(kept, Ok(Kept::Spooled));
+        let mut kept = 0;
+        for appending in asked {
+            match core.runtime.block_on(appending).expect("ran") {
+                Ok(Kept::Spooled) => kept += 1,
+                // Some find the room of the entries that were recorded meanwhile.
+                Err(Unrecorded::SpoolFull) if is_full => {}
+                other => panic!("{is_full}: {other:?}"),
+            }
+        }
+        // One that comes after them, while the round that follows so many is under way.
+        std::thread::sleep(Duration::from_millis(100));
+        match core.append(250) {
+            Ok(Kept::Spooled) => kept += 1,
+            Err(Unrecorded::SpoolFull) if is_full => {}
+            other => panic!("{is_full}: {other:?}"),
+        }
+        assert!(core.waiting() > 0, "the replay goes on");
+        core.writer.set(Mode::Records);
+        until(|| core.waiting() == 0);
+        assert_eq!(core.writer.entries().len(), waiting as usize + 1 + kept);
+    }
+}
+
 /// While the writer records what waited, a new action that needs the log waits for that.
 #[test]
 fn what_needs_the_log_waits_for_what_waited() {

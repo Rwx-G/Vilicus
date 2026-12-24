@@ -6,8 +6,8 @@
 //!
 //! The same task has every entry that cannot be recorded wait in the spool of `core.db`
 //! ([`CoreDb::spool`](crate::core_db::CoreDb::spool)), and sends those that wait. So the order is held in one
-//! place: while one waits, a new one goes behind it and never past it. Between two that it sends, it answers
-//! whoever asks.
+//! place: while one waits, a new one goes behind it and never past it. Whoever asks does not wait for the others:
+//! all who do are answered before more of the spool is sent.
 
 use std::collections::VecDeque;
 use std::io;
@@ -31,10 +31,6 @@ use crate::core_db::{Opening, SpoolRefused, SpoolState, Spooled};
 use crate::log;
 use crate::outgoing::Outgoing;
 use crate::sockets::race::{First, first};
-
-/// Entries of the spool sent between two that are asked for: more than one, so that it empties while entries
-/// keep coming.
-const SENT_BETWEEN: usize = 2;
 
 pub(super) enum Ask {
     /// Record this entry, or have it wait in the spool as its room allows.
@@ -177,16 +173,29 @@ impl Link {
                     First::B(()) => None,
                 }
             };
-            if let Some(Asked { ask, until, reply }) = next {
-                let answer = match ask {
-                    Ask::Append(owed, room) => self.append(owed, room, until).await,
-                    Ask::Presence(need) => self.present(need, until).await,
-                };
-                // Whoever asked may have left.
-                let _ = reply.send(answer);
+            // Those who ask while these are answered come after the next entries of the spool, which would
+            // never go otherwise.
+            let others = asked.len();
+            let mut answered = 0;
+            for asked in next
+                .into_iter()
+                .chain((0..others).map_while(|_| asked.try_recv().ok()))
+            {
+                self.answer(asked).await;
+                answered += 1;
             }
-            self.send_waiting().await;
+            // More than came, so that the spool empties while entries keep coming.
+            self.send_waiting(answered + 1).await;
         }
+    }
+
+    async fn answer(&mut self, Asked { ask, until, reply }: Asked) {
+        let answer = match ask {
+            Ask::Append(owed, room) => self.append(owed, room, until).await,
+            Ask::Presence(need) => self.present(need, until).await,
+        };
+        // Whoever asked may have left.
+        let _ = reply.send(answer);
     }
 
     fn waiting(&self) -> u64 {
@@ -409,8 +418,9 @@ impl Link {
         }
     }
 
-    /// Sends the first entries that wait, when it is time.
-    async fn send_waiting(&mut self) {
+    /// Sends the first entries that wait, `most` at most, when it is time. A slow writer gets one: each of them
+    /// holds up whoever asks meanwhile.
+    async fn send_waiting(&mut self, most: usize) {
         let is_known = matches!(self.backlog, Backlog::Known(_));
         if (!is_known || self.ailing.is_some()) && Instant::now() < self.due {
             return;
@@ -422,8 +432,12 @@ impl Link {
         if !is_known {
             self.look(Instant::now()).await;
         }
-        for _ in 0..SENT_BETWEEN {
-            if self.waiting() == 0 || !self.send_first().await {
+        let begun = Instant::now();
+        for _ in 0..most {
+            if self.waiting() == 0
+                || !self.send_first().await
+                || begun.elapsed() >= self.bounds.again
+            {
                 return;
             }
         }

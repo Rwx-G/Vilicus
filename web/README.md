@@ -12,12 +12,14 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
 | `src/text.ts` | Every text |
-| `src/client.css`, `src/index.html` | The colours and the document. The Gateway puts the nonce in it |
+| `src/client.css`, `src/index.html` | The colours and the document |
 | `src/api/request.ts` | A request, and the check of its answer |
 | `src/api/client-api.generated.ts` | The requests, answers and errors, printed by `vilicus-proto`. Never edited or formatted by hand |
 | `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
 | `build.mjs` | Writes the bundle, `crates/vilicus-gateway/client/`, which is committed as it is built and never edited. It is in that crate because a shipped crate compiles its own files alone (D102) |
-| `lint.mjs` | What the client may not use, above all the ways from a string to HTML |
+| `lint.mjs` | What the client may use of the platform and of Lit. The rest is refused, above all the ways from a string to HTML |
+| `words.mjs` | What a script is made of, to hold the bundle to its sources without the word of esbuild |
+| `LICENSE-LIT.txt` | The licence of Lit, which the package ships |
 | `test/` | The tests that need no browser |
 | `test/samples.generated.ts` | Vectors printed by the tests of `vilicus-proto`, which replay them too |
 | `test/older-client.ts` | How a client handles an error it does not know, and what the compiler refuses when it does not |

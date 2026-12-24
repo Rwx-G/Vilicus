@@ -16,17 +16,17 @@ const TYPES = {
   ".js": "text/javascript; charset=utf-8",
   ".svg": "image/svg+xml",
 };
-/** What may be in the bundle: the client, the logo and Lit. A test or another package would be refused. */
-const BUNDLED = /^(src\/|\.\.\/doc\/assets\/|node_modules\/(lit|lit-html|lit-element|@lit\/reactive-element)\/)/;
-
-/** Bundles `entries` as the client is. Nothing is minified, so that a change of the bundle can be read. */
+/**
+ * Bundles `entries` as the client is. Nothing is minified here, so that a change of the client can be read in the
+ * bundle; the modules of Lit are minified as they are published. web/test/bundle.test.mjs holds the result to its
+ * sources.
+ */
 export async function bundle(entries) {
   const result = await build({
     absWorkingDir: WEB,
     entryPoints: entries,
     bundle: true,
     write: false,
-    metafile: true,
     format: "esm",
     target: "esnext",
     legalComments: "inline",
@@ -53,10 +53,6 @@ const ENTRIES = [
 /** The files of the client, by their path in that directory. */
 export async function client(entries = ENTRIES) {
   const result = await bundle(entries);
-  const others = Object.keys(result.metafile.inputs).filter((path) => !BUNDLED.test(path));
-  if (others.length > 0) {
-    throw new Error(`the bundle has what is not the client: ${others.join(", ")}`);
-  }
   const files = new Map();
   for (const { path, contents } of result.outputFiles) {
     // Git on Windows may leave a file with line ends that no other checkout has, and the bundle would be another.

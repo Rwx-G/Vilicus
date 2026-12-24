@@ -40,7 +40,7 @@ in_container "${IMAGE}" sh -euc '
 in_container --network none "${IMAGE}" sh -euc '
     mkdir web
     cp -r /repo/doc doc
-    for each in build.mjs lint.mjs tsconfig.json package.json src test browser; do cp -r "/repo/web/$each" web; done
+    for each in build.mjs lint.mjs words.mjs LICENSE-LIT.txt tsconfig.json package.json src test browser; do cp -r "/repo/web/$each" web; done
     mv node_modules web
     cd web
     node_modules/.bin/tsc --project .

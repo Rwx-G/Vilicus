@@ -111,5 +111,14 @@ class InstallScripts(unittest.TestCase):
             self.assertEqual(len(cw.check_install_scripts(LOCKFILE, {}, {"web/check.sh": line})), 1, line)
 
 
+class Bundle(unittest.TestCase):
+    def test_its_changes_are_shown_in_a_pull_request(self) -> None:
+        attributes = (cw.REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+        lines = [line.split() for line in attributes.splitlines() if line.startswith("crates/vilicus-gateway/")]
+        self.assertTrue(lines)
+        for _, *given in lines:
+            self.assertFalse({"linguist-generated", "linguist-generated=true", "-diff", "binary"} & set(given), given)
+
+
 if __name__ == "__main__":
     unittest.main()

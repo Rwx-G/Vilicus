@@ -1,9 +1,7 @@
-// Story 7.3: what the client makes of an answer, and what its bundle is.
+// Story 7.3: what the client makes of an answer and of an address.
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { bundle, client } from "../build.mjs";
 import { isInstanceState } from "../src/api/request.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
@@ -50,37 +48,5 @@ test("a path that no page has is that of none", () => {
   }
   for (const path of ["/nothing", "", "//", "toString", "/index.html"]) {
     assert.equal(pageAt(path), "not_found", path);
-  }
-});
-
-test("AC6: Lit makes its policy before a line of the client runs, and nothing else makes one", async () => {
-  const files = await client();
-  const scripts = [...files.keys()].filter((path) => path.endsWith(".js"));
-  assert.equal(scripts.length, 1);
-  const script = new TextDecoder().decode(files.get(scripts[0]));
-  const policies = [...script.matchAll(/createPolicy\(\s*(?:"([^"]*)")?/g)];
-  assert.deepEqual(policies.map(([, name]) => name), ["lit-html"]);
-  const ofClient = script.search(/^\/\/ (src|\.\.\/doc)\//m);
-  assert.ok(ofClient > policies[0].index);
-  const document = files.get("index.html").toString();
-  assert.equal(document.match(/<script/g).length, 1);
-  assert.match(document, /<script type="module" src="[^"]+"><\/script>/);
-  // With the nonce of the policy, this script could import a module of any origin.
-  assert.doesNotMatch(document, /nonce/i);
-});
-
-test("the bundle holds nothing but the client, the logo and Lit", async () => {
-  const { metafile } = await bundle([{ in: "test/older-client.ts", out: "other" }]);
-  assert.ok("test/older-client.ts" in metafile.inputs);
-  await assert.rejects(client([{ in: "test/older-client.ts", out: "other" }]), /what is not the client: test\/older/);
-});
-
-test("a source with the line ends of Windows is refused, as its bundle would be another", async () => {
-  const path = new URL("../src/line-ends.svg", import.meta.url);
-  writeFileSync(path, "<svg>\r\n</svg>\r\n");
-  try {
-    await assert.rejects(client([{ in: "src/line-ends.svg", out: "icon" }]), /has a carriage return/);
-  } finally {
-    rmSync(path);
   }
 });

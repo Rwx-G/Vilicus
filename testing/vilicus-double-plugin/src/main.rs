@@ -187,7 +187,13 @@ fn once(socket: &str, unit: &str, protocol: &str) {
 }
 
 fn leave_a_child(socket: &str, unit: &str) -> ! {
-    let stream = served(socket, unit, PEER_PROTOCOL).expect("served");
+    // The Core makes the socket once this process runs.
+    let stream = loop {
+        match served(socket, unit, PEER_PROTOCOL) {
+            Ok(stream) => break stream,
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
     let child = Command::new(std::env::current_exe().expect("this executable"))
         .arg("wait-for-the-end")
         .stdin(OwnedFd::from(stream))

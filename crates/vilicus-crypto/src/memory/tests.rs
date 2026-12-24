@@ -13,6 +13,7 @@ use crate::argon2id::{CheckedCost, admit_derivation, derive_into};
 use crate::backup_key::BackupCost;
 use crate::backup_key::tests::BACKUP_SECRET;
 use crate::derive::derive_key;
+use crate::hierarchy::DERIVATIONS;
 use crate::hierarchy::sealed::{HoldsKey, token};
 use crate::memory::working_memory_wiped;
 use crate::test_support::{key_memory, written_secrets};
@@ -69,6 +70,23 @@ fn fill_class<const N: usize>(pool: &'static Pool, class: usize, planned: usize)
 fn the_pool_locks_its_stated_length_in_whole_pages() {
     let page = page_size().expect("known");
     assert_eq!(private_pool().len, KEY_POOL_LEN.next_multiple_of(page));
+}
+
+/// Each key the instance key gives is planned once in the pool, for as long as the Core runs, or is said here to
+/// live no longer than one operation. A key that comes from no other, such as one drawn at random, is not
+/// found by this.
+#[test]
+fn each_key_of_the_instance_is_planned_or_transient() {
+    // The key of `core.db` goes once the file is open, that of a backup's seals once it is sealed.
+    let transient = [Role::CoreMetadataKey, Role::BackupCommitmentKey];
+    let derived = DERIVATIONS
+        .iter()
+        .filter(|derivation| derivation.parent == Role::InstanceKey)
+        .map(|derivation| derivation.child);
+    let expected: Vec<_> = std::iter::once(Role::InstanceKey)
+        .chain(derived.filter(|child| !transient.contains(child)))
+        .collect();
+    assert_eq!(INSTANCE_KEYS, expected);
 }
 
 #[test]

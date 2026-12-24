@@ -38,7 +38,7 @@ impl SocketKind {
     }
 
     /// Most data items a message of this socket kind may hold, counted as
-    /// [`profile::decode_with_max_items`](crate::profile::decode_with_max_items) counts them.
+    /// [`profile::decode_with_max_items`] counts them.
     /// `[ASSUMPTION]` of Story 2.5, no document fixes them: 65 536 for control and 262 144 for
     /// data, which keep the decoding of a worst-case frame within the peak memory Story 2.5
     /// measured (its Result).

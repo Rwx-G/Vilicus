@@ -140,9 +140,17 @@ The review of `9e9aef81` had eight findings. All are settled; each has a test th
 | 7. The identity of an AI process is lost | `AiProcess` goes to whoever serves the connection. The tier and the taint of a call are criteria of Stories 10.2 and 10.3 |
 | 8. A start whose caller goes away is not undone | Each change runs in a task of its own, and such a start is stopped |
 
+A second look at `10b9ff58` found three more points, all low:
+
+| Point | What became of it |
+|---|---|
+| The Core can end with a double free (Seen on the way) | Older than this story: the branch `fix/join-database-threads` |
+| A Core that no longer sees the directories, mounted again after it started, does not say how to go on | The error says to restart `vilicus.target` |
+| The look for instances the Core did not start can stop one that has ended since, and one that does not end holds up every other start and stop | The state is asked again under the lock, and the look does not wait for the end: the next one does what is left |
+
 ## Choices made without the owner
 
-All are proposals until the owner has read them. The MCP server of our own is not among them: the owner decided it.
+The owner accepted D175 on 2026-12-24, with 1024 MiB and 256 tasks for all instances, no network before Story 10.11 and the stop of what a Core did not start. The owner had already decided on the MCP server of our own. The other choices are proposals until the owner has read them.
 
 | Choice | Alternatives | What each costs |
 |---|---|---|
@@ -161,7 +169,7 @@ All are proposals until the owner has read them. The MCP server of our own is no
 
 ## Open points
 
-- **For the owner:** the choices above, the values of the slice first.
+- **For the owner:** the choices above that D175 does not hold.
 - **10.2:** nothing gives a plugin a command yet; `PeerGreeting` answers `Ping` alone. The capability token of a call has no place in the closed `_meta` yet: 10.2 adds it.
 - **AD-53:** the version of MCP that the Claude connector speaks, and the keys it adds to `_meta`, are to be checked against the closed types before it is built.
 - **10.11:** the message that carries a secret, the directory with the one socket of the proxy, the rules of an instance and the review of its allowlist.
@@ -192,7 +200,7 @@ All commands ran on 2026-12-24, from LF exports, in `rust:1.99-trixie@sha256:e25
 
 **In the VM.** Two rounds of every release gate and the smoke test, each in a fresh guest. With a software TPM all 23 passed. Without one all passed but `package-keys-are-sealed-to-the-tpm`, which needs one and says so. A first pair of rounds, on `39efb9de`, had two more failures: `testbed-socket-peers` in both, since the Core of that gate made a socket once and a plugin that is started again now has a new directory, and `package-installs-upgrades-and-goes` in one (Open points). `package-units-hold-their-profile` stops and starts the target seven times in a row and finds no socket failed, with a control where one socket keeps a limit and does fail. Earlier rounds of this story had failed for faults of the tests: a double that did not wait for its socket, an `ln` that put its link in the directory of the instance, where the Core may write, and a wait that a line of an earlier stop ended.
 
-**Mutations.** 66, each refused by a test or a check: 37 on the first version, and 29 on what the review changed. Two of the last were refused only once their tests were made stronger: a start that takes an ending instance for a running one, and an entry sent again at once after one that was lost.
+**Mutations.** 71, each refused by a test or a check: 37 on the first version, 29 on what the review changed and 5 on what its second look did. Three were refused only once their tests were made stronger: a start that takes an ending instance for a running one, an entry sent again at once after one that was lost, and a look that leaves the connections of what it stops open.
 
 **Seen on the way.** In two of about twenty runs of a part of the tests of `vilicus-core`, the test process wrote `double free or corruption` after its last test, and exited 0. Its likely cause gives the same message when it is held up on purpose: a thread that used a database frees the state of OpenSSL's random generator in a destructor, which runs after the thread's work, and an exit handler of OpenSSL frees the same state. A test that drops a Core waits for neither. The Core itself could meet it as it ended, which the branch `fix/join-database-threads` settles. It did not come back in 42 runs without the new tests, nor in 100 of the test that had ended last. One test of Story 6.3, `a_long_replay_holds_nobody_up`, failed twice where three copies of the tests ran at once: its bounds are short.
 
@@ -200,4 +208,4 @@ All commands ran on 2026-12-24, from LF exports, in `rust:1.99-trixie@sha256:e25
 
 ## Decision
 
-**D175** is drafted as Proposed, but for its point 8, which the owner decided, with R82, R83 and T92, the closure of R57 and the edits it asks of the other documents. The story stays in `review` until the owner has read it.
+**D175** is accepted. Its text goes with R82, R83 and T92, the closure of R57 and the edits it asks of the other documents. The story stays in `review` until it is merged.

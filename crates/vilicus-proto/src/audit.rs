@@ -283,13 +283,28 @@ impl Wire for AuditRecord {
 pub enum AuditRequest {
     /// Record this entry after the last one.
     Append(Box<AuditEntry>),
+    /// Open the log if it is not, and say which one takes entries, or why none does: asked before something
+    /// that must not happen without its entry. `Ping` is answered by a writer without a log, too.
+    Check,
 }
 
 impl RequestBody for AuditRequest {
     fn writes(&self) -> bool {
         match self {
             Self::Append(_) => true,
+            Self::Check => false,
         }
+    }
+}
+
+impl AuditRequest {
+    /// The message that asks for [`Check`](Self::Check).
+    pub fn check(request_id: Id) -> AuditMessage {
+        Message::Request(Request {
+            request_id,
+            call_id: None,
+            body: Self::Check,
+        })
     }
 }
 
@@ -297,6 +312,7 @@ impl Wire for AuditRequest {
     fn to_cbor(&self) -> Cbor {
         match self {
             Self::Append(entry) => wire::tagged("append", entry.to_cbor()),
+            Self::Check => Cbor::from("check"),
         }
     }
 
@@ -306,6 +322,7 @@ impl Wire for AuditRequest {
         match read.name {
             "append" => AuditEntry::from_cbor(read.payload(TYPE)?)
                 .map(|entry| Self::Append(Box::new(entry))),
+            "check" => read.no_payload(TYPE).map(|()| Self::Check),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -372,12 +389,16 @@ impl Wire for AuditReceipt {
 pub enum AuditReply {
     /// The entry is on disk, at this place: since now, or since the first time it was sent.
     Recorded(AuditReceipt),
+    /// The log of this id is open under its key, and its end is where the writer left it. The next entry may
+    /// still not be taken: a disk can fail or be full at any moment.
+    Ready(Id),
 }
 
 impl Wire for AuditReply {
     fn to_cbor(&self) -> Cbor {
         match self {
             Self::Recorded(receipt) => wire::tagged("recorded", receipt.to_cbor()),
+            Self::Ready(log) => wire::tagged("ready", log.to_cbor()),
         }
     }
 
@@ -386,6 +407,7 @@ impl Wire for AuditReply {
         let read = wire::variant(value, TYPE)?;
         match read.name {
             "recorded" => AuditReceipt::from_cbor(read.payload(TYPE)?).map(Self::Recorded),
+            "ready" => Id::from_cbor(read.payload(TYPE)?).map(Self::Ready),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -718,6 +740,8 @@ mod tests {
             log: opening().log,
             position: position(),
         }));
+        round_trips(&AuditRequest::check(id(9)));
+        round_trips(&AuditReply::Ready(opening().log));
         round_trips(&AuditAdminRequest::Status.message(id(9)));
         round_trips(&AuditAdminReply::Status {
             opening: opening(),

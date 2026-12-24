@@ -8,7 +8,7 @@ use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditHash, AuditMessage, AuditPosition, AuditReceipt,
     AuditReply, AuditRequest,
 };
-use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
+use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{SocketKind, frame};
 use vilicus_types::{ActionName, Tier};
 
@@ -23,6 +23,7 @@ pub(crate) const LONG: Duration = Duration::from_secs(30);
 /// For a writer that answers, or that the test makes answer.
 pub(crate) const PATIENT: Bounds = Bounds {
     append: LONG,
+    whole: LONG,
     again: Duration::from_millis(10),
     reconnect: Duration::from_millis(20),
     owed: Duration::from_millis(50),
@@ -31,6 +32,7 @@ pub(crate) const PATIENT: Bounds = Bounds {
 /// For one that does not.
 pub(crate) const SHORT: Bounds = Bounds {
     append: Duration::from_millis(400),
+    whole: Duration::from_millis(600),
     ..PATIENT
 };
 
@@ -47,6 +49,8 @@ pub(crate) enum Mode {
     RecordsUnsaid,
     /// Waits until the test sets another mode.
     Holds,
+    /// Records each entry after this time, and answers a check at once.
+    Slow(Duration),
 }
 
 struct Log {
@@ -140,6 +144,11 @@ impl Writer {
         self.wait(|log| log.entries.len() >= count).entries.clone()
     }
 
+    /// How many entries were sent.
+    pub(crate) fn sent(&self) -> usize {
+        self.log().sent
+    }
+
     /// Returns once `count` entries were sent.
     pub(crate) fn wait_sent(&self, count: usize) {
         drop(self.wait(|log| log.sent >= count));
@@ -200,21 +209,37 @@ impl Writer {
         loop {
             let asked: AuditMessage = frame::read_message(&mut client, KIND).ok()?;
             let answer: AuditMessage = match asked {
-                Message::Ping => match self.log().mode {
-                    Mode::Leaves => return None,
-                    Mode::Silent => continue,
-                    _ => Message::Pong,
+                Message::Ping => Message::Pong,
+                Message::Request(Request {
+                    request_id,
+                    body: AuditRequest::Check,
+                    ..
+                }) => match self.checked() {
+                    (Mode::Leaves, _) => return None,
+                    (Mode::Silent, _) => continue,
+                    (
+                        Mode::Refuses(
+                            error @ (AuditError::NoKey | AuditError::NoLog | AuditError::Damaged),
+                        ),
+                        _,
+                    ) => Message::Response(Response {
+                        request_id,
+                        result: Err(error.to_client_error()),
+                    }),
+                    (_, log) => Message::Response(Response {
+                        request_id,
+                        result: Ok(AuditReply::Ready(log)),
+                    }),
                 },
-                Message::Request(request) => {
-                    let AuditRequest::Append(entry) = request.body;
-                    assert_eq!(
-                        request.call_id,
-                        Some(entry.id),
-                        "the call id is the entry's"
-                    );
+                Message::Request(Request {
+                    request_id,
+                    call_id,
+                    body: AuditRequest::Append(entry),
+                }) => {
+                    assert_eq!(call_id, Some(entry.id), "the call id is the entry's");
                     match self.append(*entry) {
                         Some(result) => Message::Response(Response {
-                            request_id: request.request_id,
+                            request_id,
                             result: result.map_err(|error| error.to_client_error()),
                         }),
                         None if self.log().mode == Mode::Silent => continue,
@@ -227,15 +252,26 @@ impl Writer {
         }
     }
 
+    /// What a check looks at.
+    fn checked(&self) -> (Mode, Id) {
+        let log = self.log();
+        (log.mode, log.id)
+    }
+
     /// What it answers to `entry`; nothing when it does not.
     fn append(&self, entry: AuditEntry) -> Option<Result<AuditReply, AuditError>> {
         self.log().sent += 1;
         self.log.1.notify_all();
+        let slow = match self.log().mode {
+            Mode::Slow(time) => time,
+            _ => Duration::ZERO,
+        };
+        std::thread::sleep(slow);
         let mut log = self.wait(|log| log.mode != Mode::Holds);
         match log.mode {
             Mode::Refuses(error) => return Some(Err(error)),
             Mode::Silent | Mode::Leaves => return None,
-            Mode::Records | Mode::RecordsUnsaid | Mode::Holds => {}
+            Mode::Records | Mode::RecordsUnsaid | Mode::Holds | Mode::Slow(_) => {}
         }
         let place = match log.entries.iter().position(|known| known.id == entry.id) {
             Some(place) if log.entries[place] != entry => return Some(Err(AuditError::Conflict)),

@@ -19,11 +19,11 @@ use vilicus_types::{
 };
 
 use super::connection::{Connection, Service};
-use crate::audit::{Audited, Event, OwedEntry, Trail, Unrecorded, entry_now};
+use crate::audit::{Audited, Event, OwedEntry, Trail, Unrecorded, entry_now, outcome};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 
-/// Why a command was refused. Nothing changed, but for [`DoneUnrecorded`](Self::DoneUnrecorded).
+/// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AdminRefused {
     /// `core.db` is not open.
@@ -41,6 +41,8 @@ pub(crate) enum AdminRefused {
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` has it, and it is sent
     /// again.
     DoneUnrecorded,
+    /// It was done, and the audit log has another entry under the id of its own, which is never recorded.
+    DoneConflict,
 }
 
 impl From<Unrecorded> for AdminRefused {
@@ -71,6 +73,7 @@ impl ClientFacingError for AdminRefused {
             Self::DoubtedAgain => "admin.doubted_again",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
+            Self::DoneConflict => "admin.done_conflict",
         })
     }
 
@@ -83,6 +86,7 @@ impl ClientFacingError for AdminRefused {
             Self::DoubtedAgain => "error.admin.doubted_again",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
+            Self::DoneConflict => "error.admin.done_conflict",
         })
     }
 
@@ -91,7 +95,7 @@ impl ClientFacingError for AdminRefused {
             Self::CoreDbNotOpen | Self::Busy | Self::CoreDbFailed | Self::NotRecorded => {
                 RetryClass::Retryable
             }
-            Self::NotSuspended | Self::DoubtedAgain | Self::DoneUnrecorded => {
+            Self::NotSuspended | Self::DoubtedAgain | Self::DoneUnrecorded | Self::DoneConflict => {
                 RetryClass::NotRetryable
             }
         }
@@ -120,9 +124,16 @@ impl AdminService {
         let answered = self.run(request, &audited).await;
         let outcome = match answered {
             Ok((reply, Some(owed))) => {
-                if self.trail.append(&owed).await.is_err() {
-                    self.trail.owes_core_entry();
-                    return Err(AdminRefused::DoneUnrecorded);
+                match self.trail.append(&owed).await {
+                    Ok(()) => {}
+                    // Sent again it is refused again: `core.db` keeps it, and the instance admin is told.
+                    Err(Unrecorded::Refused(AuditError::Conflict)) => {
+                        return Err(AdminRefused::DoneConflict);
+                    }
+                    Err(_) => {
+                        self.trail.owes_core_entry();
+                        return Err(AdminRefused::DoneUnrecorded);
+                    }
                 }
                 if let Some(core_db) = self.core_db.get()
                     && core_db.entry_recorded(owed.entry().id).await.is_err()
@@ -133,7 +144,7 @@ impl AdminService {
                 return Ok(reply);
             }
             Ok((_, None)) => AuditOutcome::Done,
-            Err(ref refused) => AuditOutcome::Refused(refused.code()),
+            Err(refused) => outcome::of_command(refused),
         };
         let audited = &audited;
         let recorded = self.trail.record(Event::Command { audited, outcome }).await;
@@ -316,7 +327,7 @@ impl Service for PeerGreeting {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 7] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 8] = [
     AdminRefused::CoreDbNotOpen,
     AdminRefused::Busy,
     AdminRefused::CoreDbFailed,
@@ -324,6 +335,7 @@ pub(super) const ALL_REFUSED: [AdminRefused; 7] = [
     AdminRefused::DoubtedAgain,
     AdminRefused::NotRecorded,
     AdminRefused::DoneUnrecorded,
+    AdminRefused::DoneConflict,
 ];
 
 #[cfg(test)]

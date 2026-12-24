@@ -320,11 +320,14 @@ fn the_purge_checkpoint_waits_for_a_reader_and_completes_once_it_ends() {
     for completes in [true, false] {
         let (file, mut handle) = open_in(module, Partition::Household, "retention-reader");
         let (end, ended) = mpsc::channel::<()>();
+        let (left, has_left) = mpsc::channel::<()>();
         if completes {
             let busy = end.clone();
             handle.observe_checkpoint_retries(Box::new(move |_| {
-                // The reader waits for the first; later sends find no receiver.
+                // The reader waits for the first, and is gone before the next attempt, however slow the host:
+                // the attempts are few. Later sends find nobody.
                 let _ = busy.send(());
+                let _ = has_left.recv();
             }));
         }
         let start = noon();
@@ -344,6 +347,7 @@ fn the_purge_checkpoint_waits_for_a_reader_and_completes_once_it_ends() {
             ended.recv().expect("released");
             reader.execute_batch("COMMIT").expect("end the snapshot");
             reader.close().expect("close the reader");
+            drop(left);
         });
         started.recv().expect("the reader holds its snapshot");
         let now = UtcMillis::from_millis(start.as_millis() + 31 * DAY).expect("in range");

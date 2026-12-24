@@ -1,6 +1,7 @@
 //! Story 5.6, AC6: what `vilicus clock acknowledge` asks of the Core, on clocks the test sets.
 
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
@@ -12,7 +13,7 @@ use vilicus_types::{
 use super::*;
 use crate::alert::{AdultsAlert, Alert, Alerts};
 use crate::audit::Bounds;
-use crate::audit::tests::{Mode, PATIENT, SHORT, Writer, recording, trail_to};
+use crate::audit::tests::{LONG, Mode, PATIENT, SHORT, Writer, recording, trail_to};
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
@@ -20,6 +21,7 @@ use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
+use crate::sockets::Peer;
 use crate::sockets::tests::runtime;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -230,7 +232,7 @@ impl Core {
     fn owed(&self) -> usize {
         let owed = self.runtime.block_on(self.db().owed_entries());
         // That of the creation, which nothing sends here, is one.
-        owed.expect("read").len() - 1
+        owed.expect("read").0.len() - 1
     }
 
     fn suspended(label: &str) -> (Self, Suspension) {
@@ -273,6 +275,96 @@ fn every_command_has_its_entry() {
     }
     assert_ne!(entries[0].parameters, entries[1].parameters);
     assert_eq!(core.owed(), 0);
+}
+
+/// D172, point 8, through the service of the socket: a CLI that leaves as soon as it asked has its command run to
+/// the entry and the row of the entry removed.
+#[test]
+fn a_command_whose_cli_left_runs_to_its_entry() {
+    let (core, shown) = Core::suspended("admin-left");
+    let request = Request {
+        request_id: ella(),
+        call_id: None,
+        body: AdminRequest::ClockAcknowledge {
+            suspension: shown.id,
+            last_doubt: shown.last_doubt,
+        },
+    };
+    core.runtime.block_on(async {
+        let connection = Arc::new(Connection::new(Peer::Root));
+        let mut asked = std::pin::pin!(core.service.handle(&connection, request));
+        let polled = std::future::poll_fn(|context| Poll::Ready(asked.as_mut().poll(context)));
+        assert!(polled.await.is_pending());
+    });
+    let entries = core.writer.wait_for(1);
+    assert_eq!(entries[0].outcome, AuditOutcome::Done);
+    assert_eq!(core.acknowledged_by_the_instance_admin(), 1);
+    let ended = core
+        .service
+        .trail
+        .actions()
+        .none(tokio::time::Instant::now() + LONG);
+    assert!(core.runtime.block_on(ended));
+    assert_eq!(core.owed(), 0);
+}
+
+/// The end of the process waits for a command whose entry the writer has not answered yet.
+#[test]
+fn the_end_waits_for_a_running_command() {
+    let (core, _) = Core::suspended("admin-stop");
+    core.writer.set(Mode::Holds);
+    let (service, sent) = (core.service.clone(), core.writer.sent());
+    let asked = core.runtime.spawn(async move {
+        let connection = Arc::new(Connection::new(Peer::Root));
+        let request = Request {
+            request_id: ella(),
+            call_id: None,
+            body: AdminRequest::ClockState,
+        };
+        service.handle(&connection, request).await
+    });
+    core.writer.wait_sent(sent + 1);
+    let trail = core.service.trail.clone();
+    let end = core.runtime.spawn(async move {
+        trail
+            .actions()
+            .none(tokio::time::Instant::now() + LONG)
+            .await
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!end.is_finished(), "the entry is not acknowledged");
+    core.writer.set(Mode::Records);
+    assert!(core.runtime.block_on(end).expect("ran"));
+    let answer = core.runtime.block_on(asked).expect("ran");
+    assert!(matches!(answer, Ok(AdminReply::ClockState(_))));
+    assert_eq!(core.writer.entries().len(), 1);
+}
+
+/// Another entry under the id of a command's own is never "sent again until it is there".
+#[test]
+fn a_command_whose_entry_is_in_conflict_says_so() {
+    let (core, shown) = Core::suspended("admin-conflict");
+    core.writer.set(Mode::Refuses(AuditError::Conflict));
+    let answer = core.answer(AdminRequest::ClockAcknowledge {
+        suspension: shown.id,
+        last_doubt: shown.last_doubt,
+    });
+    assert_eq!(answer, Err(AdminRefused::DoneConflict));
+    assert_eq!(core.acknowledged_by_the_instance_admin(), 1);
+    assert_eq!(core.owed(), 1, "it is kept");
+}
+
+/// A failure of `core.db` is no refusal, in the words of the log as for a module's file.
+#[test]
+fn a_command_that_failed_is_recorded_as_failed() {
+    for refused in ALL_REFUSED {
+        let outcome = outcome::of_command(refused);
+        let expected = match refused {
+            AdminRefused::CoreDbFailed => AuditOutcome::Failed(refused.code()),
+            _ => AuditOutcome::Refused(refused.code()),
+        };
+        assert_eq!(outcome, expected);
+    }
 }
 
 /// While the writer is away nothing is acknowledged; the state is not shown without its entry either.

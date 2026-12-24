@@ -27,24 +27,26 @@
 //! # A writer that does not answer
 //!
 //! There is no spool yet (Story 6.3), which is a spool that is always full, and `doc/architecture.md`
-//! section 17 says what is done then. The writer is asked whether it is there before a write runs
-//! ([`Trail::ready`]). When it is not, nothing runs and the refusal may be tried again. When it leaves after
-//! that, the caller is told so with the outcome of the call, which stands. An unlock goes on without it.
+//! section 17 says what is done then. The writer is asked whether its log takes entries before a write runs
+//! ([`Trail::ready`]). When it does not, nothing runs and the refusal may be tried again. When the entry is
+//! not taken after all, the caller is told so with the outcome of the call, which stands, and no other write
+//! begins until the log took an entry. An unlock goes on without it.
 
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, oneshot};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{AuditEntry, AuditError, AuditOutcome};
 use vilicus_types::{ClientFacingError, ErrorCode, Id, MessageKey, RetryClass};
 
-use crate::alert::Alerts;
+use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::clock::{Clocks, HostClocks};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::execution::{InProgress, Progress};
@@ -73,8 +75,12 @@ const QUEUED: usize = 64;
 /// How long the trail waits.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds {
-    /// From the request to append an entry to its acknowledgement. `[ASSUMPTION]`.
+    /// For the writer, from when an entry is sent to its acknowledgement: one that takes longer is away.
+    /// `[ASSUMPTION]`.
     pub(crate) append: Duration,
+    /// For whoever asks, those before them included. What waited in vain says nothing of the writer.
+    /// `[ASSUMPTION]`.
+    pub(crate) whole: Duration,
     /// Time before the next attempt while that lasts.
     pub(crate) again: Duration,
     /// Time before the next one while nothing is asked.
@@ -86,16 +92,19 @@ pub(crate) struct Bounds {
 impl Bounds {
     pub(crate) const CORE: Self = Self {
         append: Duration::from_secs(3),
+        whole: Duration::from_secs(4),
         again: Duration::from_millis(100),
         reconnect: Duration::from_secs(1),
         owed: Duration::from_secs(30),
     };
 }
 
-// A call that began just before SIGTERM still has its entry within the end of the process.
+// A call that runs at SIGTERM still has its entry within the end of the process; so has a refusal after the
+// check that refused it, which waits twice.
 const _: () = assert!(
-    vilicus_types::HANDLER_TIME_BUDGET.as_secs() + Bounds::CORE.append.as_secs()
+    vilicus_types::HANDLER_TIME_BUDGET.as_secs() + Bounds::CORE.whole.as_secs()
         < CLOSE_BOUND.as_secs()
+        && 2 * Bounds::CORE.whole.as_secs() < CLOSE_BOUND.as_secs()
 );
 
 /// Why an entry is not known to be in the log.
@@ -103,8 +112,12 @@ const _: () = assert!(
 pub enum Unrecorded {
     /// The writer did not answer in time. It may have the entry.
     Away,
+    /// Too many entries were before it. The writer may have it.
+    Busy,
     /// The writer answered with this.
     Refused(AuditError),
+    /// The entry a file kept is of no form this version knows. The instance admin is told.
+    Unreadable,
     /// The entry could not be made: the clock of the host is before 1970, or it gives no random number.
     NotMade,
 }
@@ -113,7 +126,9 @@ impl fmt::Display for Unrecorded {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Away => formatter.write_str("the audit writer does not answer"),
+            Self::Busy => formatter.write_str("too many entries wait for the audit writer"),
             Self::Refused(error) => write!(formatter, "the audit writer refused: {}", error.code()),
+            Self::Unreadable => formatter.write_str("the audit entry kept with it cannot be read"),
             Self::NotMade => formatter.write_str("no audit entry could be made"),
         }
     }
@@ -126,7 +141,9 @@ impl ClientFacingError for Unrecorded {
     fn code(&self) -> ErrorCode {
         match self {
             Self::Away => ErrorCode::from_static("audit.away"),
+            Self::Busy => ErrorCode::from_static("audit.busy"),
             Self::Refused(error) => error.code(),
+            Self::Unreadable => ErrorCode::from_static("audit.unreadable"),
             Self::NotMade => ErrorCode::from_static("audit.not_made"),
         }
     }
@@ -134,7 +151,9 @@ impl ClientFacingError for Unrecorded {
     fn message_key(&self) -> MessageKey {
         match self {
             Self::Away => MessageKey::from_static("error.audit.away"),
+            Self::Busy => MessageKey::from_static("error.audit.busy"),
             Self::Refused(error) => error.message_key(),
+            Self::Unreadable => MessageKey::from_static("error.audit.unreadable"),
             Self::NotMade => MessageKey::from_static("error.audit.not_made"),
         }
     }
@@ -152,6 +171,9 @@ pub struct Trail(Arc<Shared>);
 struct Shared {
     link: mpsc::Sender<Asked>,
     core_db: Arc<Opening>,
+    alerts: Arc<Alerts>,
+    /// The instance admin knows of entries of `core.db` that cannot be read.
+    is_unreadable_told: AtomicBool,
     /// What the end of the process waits for, within [`CLOSE_BOUND`].
     actions: Progress,
     /// Told when an entry `core.db` holds could not be sent.
@@ -176,11 +198,19 @@ impl Trail {
     ) -> io::Result<Self> {
         let (link, asked) = mpsc::channel(QUEUED);
         let thread = SocketThread::start()?;
-        let serving = Link::new(socket, thread, alerts, Arc::clone(&core_db), bounds);
+        let serving = Link::new(
+            socket,
+            thread,
+            Arc::clone(&alerts),
+            Arc::clone(&core_db),
+            bounds,
+        );
         runtime.spawn(serving.serve(asked));
         Ok(Self(Arc::new(Shared {
             link,
             core_db,
+            alerts,
+            is_unreadable_told: AtomicBool::new(false),
             actions: Progress::new(),
             owed: Notify::new(),
             bounds,
@@ -197,9 +227,12 @@ impl Trail {
         self.0.actions.begin()
     }
 
-    /// Whether an entry could be recorded now, asked before what must not happen without one.
+    /// Whether the log takes entries, asked before what must not happen without one. The writer looks at its
+    /// log to answer: it is there, it opens under its key, and nobody moved its end. The entry sent next can
+    /// still fail, on a disk that is full or slow for one: it is then owed, and what comes after is refused
+    /// until the log took an entry.
     pub(crate) async fn ready(&self) -> Result<(), Unrecorded> {
-        self.ask(Ask::Presence).await
+        self.ask(Ask::Check).await
     }
 
     /// Records how the unlock of `member` ended, and gives `unlock` back. A member unlocks also while the
@@ -232,16 +265,21 @@ impl Trail {
             how,
             outcome,
         };
-        // Said by the log when it fails.
-        let _ = self.record(event).await;
+        let Ok(owed) = made(event) else { return };
+        // To its end when whoever unlocks leaves, and before that of the process.
+        let (trail, running) = (self.clone(), self.begin());
+        let recording = tokio::spawn(async move {
+            let _running = running;
+            // Said by the log when it fails.
+            let _ = trail.append(&owed).await;
+        });
+        // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
+        let _ = recording.await;
     }
 
     /// Records what happened: returns once its entry is in the log.
     pub(crate) async fn record(&self, event: Event<'_>) -> Result<(), Unrecorded> {
-        let owed = entry_now(event).inspect_err(|error| {
-            log::line(format_args!("audit: {error}"));
-        })?;
-        self.append(&owed).await
+        self.append(&made(event)?).await
     }
 
     /// Returns once `owed` is in the log, since now or since an earlier attempt.
@@ -259,15 +297,18 @@ impl Trail {
     }
 
     async fn ask(&self, ask: Ask) -> Result<(), Unrecorded> {
-        let until = Instant::now() + self.0.bounds.append;
+        let whole = self.0.bounds.whole;
+        let until = Instant::now() + whole;
         let (reply, answer) = oneshot::channel();
         let asked = Asked { ask, until, reply };
-        let left = until.saturating_duration_since(Instant::now());
-        if self.0.link.send_timeout(asked, left).await.is_err() {
-            return Err(Unrecorded::Away);
+        if self.0.link.send_timeout(asked, whole).await.is_err() {
+            return Err(Unrecorded::Busy);
         }
-        // Dropped only with the runtime.
-        answer.await.unwrap_or(Err(Unrecorded::Away))
+        match timeout_at(until, answer).await {
+            // Dropped only with the runtime.
+            Ok(answer) => answer.unwrap_or(Err(Unrecorded::Away)),
+            Err(_) => Err(Unrecorded::Busy),
+        }
     }
 
     /// How long entries that could not be sent wait.
@@ -297,7 +338,15 @@ impl Trail {
     }
 
     async fn send_entries_of(&self, core_db: &CoreDb) -> Result<(), CoreDbError> {
-        for owed in core_db.owed_entries().await? {
+        let (owed, unreadable) = core_db.owed_entries().await?;
+        if unreadable > 0 && !self.0.is_unreadable_told.swap(true, Ordering::Relaxed) {
+            log::line(format_args!(
+                "core.db: {unreadable} audit entries are of no form this version knows: they stay there, and \
+                 are not sent"
+            ));
+            self.0.alerts.raise(InstanceAdminAlert::AuditEntryRefused);
+        }
+        for owed in owed {
             match self.append(&owed).await {
                 Ok(()) => core_db.entry_recorded(owed.entry().id).await?,
                 // The writer keeps the one it has, whatever is asked: the next ones are not held back.
@@ -307,6 +356,11 @@ impl Trail {
         }
         Ok(())
     }
+}
+
+/// [`entry_now`], which the log of the Core tells of when there is none.
+fn made(event: Event<'_>) -> Result<OwedEntry, Unrecorded> {
+    entry_now(event).inspect_err(|error| log::line(format_args!("audit: {error}")))
 }
 
 /// The entry of `event`, which happened now, on the clock and the generator of the host.

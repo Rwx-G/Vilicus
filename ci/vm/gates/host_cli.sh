@@ -108,6 +108,22 @@ if said=$(sudo /usr/bin/vilicus clock acknowledge </dev/null 2>&1); then failed 
 echo "$said" | grep -q "there is no terminal to ask on" || failed "without a terminal: $said"
 echo "ok: it is not acknowledged without a terminal"
 runs "it is not acknowledged without a confirmation" 1 expect "Type yes to go on: " send 'no\n' expect "Nothing was changed"
+# The log is lost while the operator reads: the writer runs again without one, and answers. Nothing is acknowledged.
+log=/var/lib/vilicus/audit
+restart_writer() {
+  sudo systemctl kill -s KILL $audit
+  "$@"
+  sudo systemctl reset-failed $audit
+  sudo systemctl start $audit
+}
+lose() { sudo sh -c "mkdir $log/lost && mv $log/audit.db* $log/lost/"; }
+put_back() { sudo sh -c "rm -f $log/audit.db*; mv $log/lost/* $log/ && rmdir $log/lost"; }
+(sleep 10; restart_writer lose) &
+runs "without an audit log nothing is acknowledged" 1 expect "Type yes to go on: " sleep 30 send 'yes\n' \
+  expect "The audit writer records nothing now"
+wait
+said $audit 'No log is begun by itself' || failed "the writer does not miss its log"
+restart_writer put_back
 recorded=$(entries)
 shown=$(runs "the suspension shown is acknowledged" 0 expect "Cause: the clock of this host jumped" \
   expect "Pending security delays" expect "veto a change of rights" expect "Type yes to go on: " \

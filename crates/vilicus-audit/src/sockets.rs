@@ -221,7 +221,7 @@ impl Writer {
             Some(CORE_UNIT),
             None,
             |store, request: Request<AuditRequest>| -> Result<AuditReply, _> {
-                Store::held(store).append(request)
+                Store::held(store).serve(request)
             },
         );
         let why = match first(evidence.end.come(), served).await {

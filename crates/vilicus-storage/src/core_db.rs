@@ -1276,22 +1276,22 @@ impl CoreTables<'_> {
     /// Stores `end` as the last place known of `log`, wherever the one before was. Nothing changes when another
     /// log acknowledges entries.
     pub fn set_audit_end(&self, log: Id, end: &AuditHead) -> Result<()> {
-        self.write_audit_end(log, end, i64::MAX)
+        self.write_audit_end(log, end, None)
     }
 
     /// As [`set_audit_end`](Self::set_audit_end), when `end` is after the last place known: an entry sent again
     /// is acknowledged at the place it has.
     pub fn advance_audit_end(&self, log: Id, end: &AuditHead) -> Result<()> {
         let sequence = signed(end.sequence, malformed("audit_log", "sequence"))?;
-        self.write_audit_end(log, end, sequence)
+        self.write_audit_end(log, end, Some(sequence))
     }
 
-    /// Stores `end` when the last place known of `log` is before `before`, or there is none.
-    fn write_audit_end(&self, log: Id, end: &AuditHead, before: i64) -> Result<()> {
+    /// Stores `end`, when the last place known of `log` is before `before` if there is one.
+    fn write_audit_end(&self, log: Id, end: &AuditHead, before: Option<i64>) -> Result<()> {
         let sequence = signed(end.sequence, malformed("audit_log", "sequence"))?;
         self.change(
             "UPDATE audit_log SET sequence = ?2, hash = ?3
-             WHERE log = ?1 AND (sequence IS NULL OR sequence < ?4)",
+             WHERE log = ?1 AND (sequence IS NULL OR ?4 IS NULL OR sequence < ?4)",
             rusqlite::params![log.to_bytes(), sequence, end.hash, before],
         )
         .map(drop)

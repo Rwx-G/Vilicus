@@ -718,6 +718,15 @@ fn the_end_of_the_audit_log_is_kept() {
         assert_eq!(tables.audit_end()?, Some((subject(1), head(5, 2))));
         tables.set_audit_end(subject(1), &head(3, 4))?;
         assert_eq!(tables.audit_end()?, Some((subject(1), head(3, 4))));
+        // Also from the last number there is, which no place is after.
+        let last = AuditHead {
+            sequence: i64::MAX as u64,
+            ..head(0, 5)
+        };
+        tables.advance_audit_end(subject(1), &last)?;
+        assert_eq!(tables.audit_end()?, Some((subject(1), last)));
+        tables.set_audit_end(subject(1), &head(3, 4))?;
+        assert_eq!(tables.audit_end()?, Some((subject(1), head(3, 4))));
         tables.replace_audit_log(subject(2))?;
         assert_eq!(tables.audit_end()?, None, "of another log");
         Ok(())

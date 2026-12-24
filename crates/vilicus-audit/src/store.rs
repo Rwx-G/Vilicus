@@ -335,6 +335,12 @@ impl Store {
                     log: opening_of(&opening).ok_or(AuditError::NotChecked)?.log,
                     head: position(&head)?,
                 }),
+                AuditChecked::NotAsNoted { opening, head } => {
+                    ControlFlow::Break(AuditFinding::NotAsNoted {
+                        log: opening_of(&opening).ok_or(AuditError::NotChecked)?.log,
+                        head: position(&head)?,
+                    })
+                }
                 AuditChecked::Broken { sequence, flaw } => {
                     ControlFlow::Break(AuditFinding::Broken { sequence, flaw })
                 }
@@ -349,6 +355,11 @@ impl Store {
         match &finding {
             AuditFinding::Whole { log, head } => log::line(format_args!(
                 "root had the chain checked: the log {log} is whole, entries={}",
+                head.sequence
+            )),
+            AuditFinding::NotAsNoted { log, head } => log::line(format_args!(
+                "root had the chain checked: the log {log} is whole, entries={}, and has not the place that was \
+                 noted",
                 head.sequence
             )),
             AuditFinding::Broken { sequence, flaw } => log::line(format_args!(
@@ -387,13 +398,13 @@ impl Store {
             State::Open(open) => Some(open.log.head().clone()),
             _ => self.lost_end.clone(),
         };
-        let seen: Vec<AuditHead> = end.into_iter().chain(noted.cloned()).collect();
         let chain = Chain(Arc::clone(&keys.chain));
         let check = AuditCheck {
             chain: &chain,
             is_record: &is_record,
             after,
-            seen: &seen,
+            seen: end.as_slice(),
+            noted,
             time: AUDIT_CHECK_HOLD,
         };
         let checked = match &mut self.state {

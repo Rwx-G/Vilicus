@@ -597,6 +597,7 @@ fn checked_after(
         is_record: &|_, _, entry| entry != b"no record",
         after,
         seen,
+        noted: None,
         time,
     };
     check_audit(dir, &KEY, &check)
@@ -799,6 +800,42 @@ fn a_chain_written_again_shows_against_a_place_seen_before() {
     assert_eq!(found.expect("checked"), broken(3, AuditFlaw::Rewritten));
 }
 
+/// A place that was noted is compared with a chain that holds, and never hides one that does not.
+#[test]
+fn a_note_is_compared_once_the_chain_holds() {
+    let (dir, places) = closed_log("check-note", 5);
+    let compared = |noted: &AuditHead| {
+        let check = AuditCheck {
+            chain: &PlainChain,
+            is_record: &|_, _, _| true,
+            after: None,
+            seen: &[],
+            noted: Some(noted),
+            time: LONG,
+        };
+        check_audit(&dir, &KEY, &check).expect("checked")
+    };
+    let (opening, head) = (b"opening".to_vec(), places[5].clone());
+    let whole = AuditChecked::Whole {
+        opening: opening.clone(),
+        head: head.clone(),
+    };
+    for noted in &places {
+        assert_eq!(compared(noted), whole);
+    }
+    let other = AuditChecked::NotAsNoted { opening, head };
+    for sequence in [0, 2, 6, u64::MAX] {
+        let hash = places[3].hash.clone();
+        assert_eq!(compared(&AuditHead { sequence, hash }), other);
+    }
+    edited(&dir, "UPDATE entries SET entry = x'00' WHERE sequence = 4");
+    let mistyped = AuditHead {
+        sequence: 2,
+        hash: places[3].hash.clone(),
+    };
+    assert_eq!(compared(&mistyped), broken(4, AuditFlaw::Hash));
+}
+
 /// Pages SQLCipher refuses, each in turn: the first record that cannot be read, or none where the page holds
 /// no record. The key of another log finds nothing.
 #[test]
@@ -818,7 +855,9 @@ fn a_damaged_page_is_reported_at_the_first_record_on_it() {
             }
             // A page of the index of the ids.
             AuditChecked::Whole { head, .. } => assert_eq!(head.sequence, 400, "page {page}"),
-            other @ AuditChecked::To(_) => panic!("{other:?}"),
+            other @ (AuditChecked::To(_) | AuditChecked::NotAsNoted { .. }) => {
+                panic!("{other:?}")
+            }
         }
         assert!(fs::read(&path).expect("read") == damaged);
     }
@@ -833,6 +872,7 @@ fn a_damaged_page_is_reported_at_the_first_record_on_it() {
         is_record: &|_, _, _| true,
         after: None,
         seen: &[],
+        noted: None,
         time: LONG,
     };
     let found = check_audit(&dir, &OTHER_KEY, &check).expect("checked");
@@ -909,6 +949,7 @@ fn a_log_that_is_not_there_is_no_broken_chain() {
         is_record: &|_, _, _| true,
         after: None,
         seen: &[],
+        noted: None,
         time: LONG,
     };
     let unkeyed = check_audit(&dir, &Withheld, &check);
@@ -927,6 +968,7 @@ fn an_open_log_is_checked_while_it_grows() {
             is_record: &|_, _, _| true,
             after,
             seen: std::slice::from_ref(&head),
+            noted: None,
             time: Duration::ZERO,
         };
         log.check_chain(&KEY, &check).expect("checked")
@@ -957,6 +999,7 @@ fn a_break_in_the_middle_does_not_stop_the_log() {
             is_record: &|_, _, _| true,
             after: None,
             seen: &[],
+            noted: None,
             time: LONG,
         };
         match log.check_chain(&KEY, &check).expect("checked") {
@@ -1000,6 +1043,7 @@ fn a_step_ends_within_its_time() {
             },
             after: None,
             seen: &[],
+            noted: None,
             time,
         };
         check_audit(&dir, &KEY, &check).expect("checked")
@@ -1038,6 +1082,7 @@ fn a_write_during_a_check_is_no_change_of_the_log_itself() {
             },
             after: None,
             seen: &[],
+            noted: None,
             time: LONG,
         };
         log.check_chain(&KEY, &check)

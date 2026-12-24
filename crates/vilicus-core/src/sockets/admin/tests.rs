@@ -446,7 +446,7 @@ impl Core {
 }
 
 /// AC3: the Core keeps how the chain stood, and the check has its entry with what came of it. One that could
-/// not be made has its entry, and takes nothing back.
+/// not be made, or a note that does not match, has its entry, and takes nothing back.
 #[test]
 fn a_check_of_the_chain_is_kept_with_its_entry() {
     let core = Core::new("admin-check");
@@ -459,8 +459,17 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
         sequence: 7,
         hash: vec![9; AUDIT_HASH_LEN],
     };
+    let AuditFinding::Whole { log, head } = whole(9) else {
+        panic!("another finding")
+    };
+    let not_as_noted = AuditFinding::NotAsNoted { log, head };
     for (finding, outcome, kept) in [
         (Some(whole(7)), AuditOutcome::Done, is_whole.clone()),
+        (
+            Some(not_as_noted),
+            failed("audit.note_differs"),
+            is_whole.clone(),
+        ),
         (None, failed("audit.not_checked"), is_whole),
         (
             broken(AuditFlaw::Hash),
@@ -470,6 +479,11 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
         (
             None,
             failed("audit.not_checked"),
+            is_broken(AuditFlaw::Hash),
+        ),
+        (
+            Some(not_as_noted),
+            failed("audit.note_differs"),
             is_broken(AuditFlaw::Hash),
         ),
         (
@@ -486,7 +500,7 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
         assert_eq!(core.chain(), Some((noon(), kept)));
         assert_eq!(core.owed(), 0);
     }
-    assert_eq!(core.writer.entries().len(), 5);
+    assert_eq!(core.writer.entries().len(), 7);
 }
 
 /// AC3: a broken log takes nothing. The Core keeps what was found all the same, and the entry waits in

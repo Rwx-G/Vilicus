@@ -571,6 +571,8 @@ pub struct AuditCheck<'a> {
     pub after: Option<&'a AuditHead>,
     /// Places the chain was seen to have. One before `after` is that step's to compare.
     pub seen: &'a [AuditHead],
+    /// A place a human noted, which may be mistyped: it is compared once the chain is known to hold.
+    pub noted: Option<&'a AuditHead>,
     /// How long to go on: a step ends with the first record it reads past that, and reads one at least. The time
     /// SQLCipher takes to open the file is not in it.
     pub time: Duration,
@@ -583,6 +585,13 @@ pub enum AuditChecked {
     To(AuditHead),
     /// The chain holds up to its last record, which is this one, in a log of this opening.
     Whole {
+        /// The content of the first record.
+        opening: Vec<u8>,
+        /// The last record.
+        head: AuditHead,
+    },
+    /// As [`Whole`](Self::Whole), and the record that was noted is not there, or has another hash.
+    NotAsNoted {
         /// The content of the first record.
         opening: Vec<u8>,
         /// The last record.
@@ -690,17 +699,27 @@ fn walk(connection: &Connection, check: &AuditCheck<'_>) -> Result<AuditChecked>
         let flaw = AuditFlaw::Missing;
         return Ok(AuditChecked::Broken { sequence: 0, flaw });
     };
-    match stored(connection, 0) {
-        Ok(first) => Ok(AuditChecked::Whole {
-            opening: first.entry,
-            head,
-        }),
-        Err(Error::AuditChainBroken { .. }) => Ok(AuditChecked::Broken {
-            sequence: 0,
-            flaw: AuditFlaw::Missing,
-        }),
-        Err(error) => or_unreadable(error, 0),
-    }
+    let opening = match stored(connection, 0) {
+        Ok(first) => first.entry,
+        Err(Error::AuditChainBroken { .. }) => {
+            let flaw = AuditFlaw::Missing;
+            return Ok(AuditChecked::Broken { sequence: 0, flaw });
+        }
+        Err(error) => return or_unreadable(error, 0),
+    };
+    let is_as_noted = match check.noted {
+        Some(noted) => match stored(connection, noted.sequence) {
+            Ok(there) => there.hash == noted.hash,
+            Err(Error::AuditChainBroken { .. }) => false,
+            Err(error) => return or_unreadable(error, noted.sequence),
+        },
+        None => true,
+    };
+    Ok(if is_as_noted {
+        AuditChecked::Whole { opening, head }
+    } else {
+        AuditChecked::NotAsNoted { opening, head }
+    })
 }
 
 /// The number of the record after `last`.

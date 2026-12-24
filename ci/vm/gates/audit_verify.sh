@@ -84,7 +84,7 @@ sudo systemctl start vilicus.target
 wait_for "the Core runs" systemctl is-active --quiet $core
 verifies "the older copy holds by itself" 0
 is "with the count it had" "$(count)" 3
-compare "the note shows it" 3 "BROKEN at entry 5: the log ends before it"
+compare "the note shows it" 3 "whole up to entry 3, and it ends before entry 5"
 is "the Core has it recorded" "$(entries)" 5
 
 # --- AC2, AC3: a page that was changed. No log takes the entry: the Core keeps it.

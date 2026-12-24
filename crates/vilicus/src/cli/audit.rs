@@ -67,6 +67,14 @@ fn check(host: &mut dyn Host, noted: Option<AuditPosition>) -> Result<(), Failur
             flaw,
             unkept: kept.err().map(Box::new),
         }),
+        (Ok(AuditFinding::NotAsNoted { head, .. }), kept) => match noted {
+            Some(noted) => Err(Failure::NotAsNoted {
+                noted: noted.sequence,
+                head: head.sequence,
+                unkept: kept.err().map(Box::new),
+            }),
+            None => Err(Failure::OtherAnswer(Server::AuditWriter)),
+        },
         (Ok(AuditFinding::Whole { .. }), Ok(())) => shown,
         (Ok(AuditFinding::Whole { .. }), Err(unkept)) => {
             shown.and(Err(Failure::NotKept(None, Box::new(unkept))))
@@ -301,6 +309,37 @@ mod tests {
         reasons.sort();
         reasons.dedup();
         assert_eq!(reasons.len(), 2 * AuditFlaw::ALL.len());
+    }
+
+    /// The chain holds and is not the one of the note: that may be a slip of whoever typed it, which is said
+    /// first. The Core is told, and has it apart from a break.
+    #[test]
+    fn a_note_that_does_not_match_is_said_as_one() {
+        for (noted, what) in [
+            (120, "it ends before entry 120."),
+            (40, "entry 40 has another hash."),
+            (41, "entry 41 has another hash."),
+        ] {
+            for core in [None, Some(not_running(Server::Core))] {
+                let is_kept = core.is_none();
+                let finding = AuditFinding::NotAsNoted {
+                    log: log(),
+                    head: place(41),
+                };
+                let mut host = Scripted::finding(finding);
+                host.core = core;
+                host.typed = vec!["a7".repeat(AUDIT_HASH_LEN), noted.to_string()];
+                let failure = compare(&mut host).expect_err("another log");
+                assert_eq!(failure.status(), 3);
+                let said = failure.to_string();
+                for part in [what, "whole up to entry 41", "whether the note was typed"] {
+                    assert!(said.contains(part), "{said}");
+                }
+                assert!(!said.contains("BROKEN"), "{said}");
+                assert_eq!(said.contains("What became of this result"), !is_kept);
+                assert_eq!(host.told, [Some(finding)]);
+            }
+        }
     }
 
     /// The Core is told of a check that could not be made, and it is no broken chain.

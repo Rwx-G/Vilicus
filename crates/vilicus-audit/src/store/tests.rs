@@ -454,24 +454,25 @@ fn a_whole_chain_is_found_whole() {
     append(&mut Store::held(&store), 5).expect("recorded");
 }
 
-/// AC2 is `vilicus-storage`'s (`audit_db`): here, what the writer gives it finds the changes too.
+/// A note that does not match is no break: it may be mistyped.
 #[test]
-fn a_place_that_is_not_in_the_chain_is_found() {
-    let (directory, _, places) = closed_with("check-noted", 3);
+fn a_noted_place_that_is_not_in_the_chain_is_said() {
+    let (directory, opening, places) = closed_with("check-noted", 3);
     let store = store(&directory);
     let far = AuditPosition {
         sequence: 9,
         ..places[3]
     };
-    assert_eq!(check_chain(&store, Some(far)), broken(4, AuditFlaw::Cut));
+    let not_as_noted = Ok(AuditFinding::NotAsNoted {
+        log: opening.log,
+        head: places[3],
+    });
+    assert_eq!(check_chain(&store, Some(far)), not_as_noted);
     let other = AuditPosition {
         sequence: 2,
         ..places[3]
     };
-    assert_eq!(
-        check_chain(&store, Some(other)),
-        broken(2, AuditFlaw::Rewritten)
-    );
+    assert_eq!(check_chain(&store, Some(other)), not_as_noted);
 }
 
 /// The log is damaged for the writer: root sees where, and it stays closed.
@@ -566,7 +567,7 @@ fn entries_are_recorded_during_a_check() {
         let checking = scope.spawn(|| {
             let sequence_of = |_| match check_chain(&store, None).expect("checked") {
                 AuditFinding::Whole { head, .. } => head.sequence,
-                other @ AuditFinding::Broken { .. } => panic!("{other:?}"),
+                other => panic!("{other:?}"),
             };
             (0..10).map(sequence_of).collect::<Vec<_>>()
         });

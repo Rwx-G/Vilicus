@@ -433,10 +433,18 @@ pub enum AuditFinding {
         /// Its last record when the check reached it.
         head: AuditPosition,
     },
+    /// As [`Whole`](Self::Whole), and [`AuditCheckStep::noted`] is no place of the chain: the note was mistyped, or
+    /// this is not the log it was taken from any more.
+    NotAsNoted {
+        /// The [`AuditOpening::log`] of the log.
+        log: Id,
+        /// Its last record when the check reached it.
+        head: AuditPosition,
+    },
     /// Every record before `sequence` holds, and this one does not. None after it was looked at.
     Broken {
         /// The earliest record that does not hold. For [`AuditFlaw::Rewritten`] it, or one before it, is
-        /// another one than was seen there.
+        /// another one than its writer had there.
         sequence: u64,
         /// Why.
         flaw: AuditFlaw,
@@ -445,11 +453,12 @@ pub enum AuditFinding {
 
 impl Wire for AuditFinding {
     fn to_cbor(&self) -> Cbor {
+        let chain = |log: &Id, head: &AuditPosition| {
+            wire::record([("log", log.to_cbor()), ("head", head.to_cbor())])
+        };
         match self {
-            Self::Whole { log, head } => wire::tagged(
-                "whole",
-                wire::record([("log", log.to_cbor()), ("head", head.to_cbor())]),
-            ),
+            Self::Whole { log, head } => wire::tagged("whole", chain(log, head)),
+            Self::NotAsNoted { log, head } => wire::tagged("not_as_noted", chain(log, head)),
             Self::Broken { sequence, flaw } => wire::tagged(
                 "broken",
                 wire::record([("sequence", sequence.to_cbor()), ("flaw", flaw.to_cbor())]),
@@ -463,6 +472,10 @@ impl Wire for AuditFinding {
         let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
         let finding = match read.name {
             "whole" => Self::Whole {
+                log: fields.required("log")?,
+                head: fields.required("head")?,
+            },
+            "not_as_noted" => Self::NotAsNoted {
                 log: fields.required("log")?,
                 head: fields.required("head")?,
             },
@@ -483,7 +496,7 @@ impl Wire for AuditFinding {
 pub struct AuditCheckStep {
     /// The [`AuditAdminReply::CheckedTo`] of the step before; `None` begins at the opening.
     pub after: Option<AuditPosition>,
-    /// A place the chain was seen to have, that it must still have. The same in every step of a check.
+    /// A place a human noted, which the chain must still have. The same in every step of a check.
     pub noted: Option<AuditPosition>,
 }
 
@@ -773,7 +786,11 @@ mod tests {
             log: opening().log,
             head: position(),
         };
-        for finding in broken.chain([whole]) {
+        let not_as_noted = AuditFinding::NotAsNoted {
+            log: opening().log,
+            head: position(),
+        };
+        for finding in broken.chain([whole, not_as_noted]) {
             round_trips(&AuditAdminReply::Found(finding));
         }
     }

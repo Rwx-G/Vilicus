@@ -37,6 +37,15 @@ pub(crate) enum Failure {
         /// Why the Core does not have the result.
         unkept: Option<Box<Failure>>,
     },
+    /// The chain of the audit log holds, up to entry `head`, and has not the entry `noted` as it was noted.
+    NotAsNoted {
+        /// The number that was noted.
+        noted: u64,
+        /// The last entry.
+        head: u64,
+        /// Why the Core does not have the result.
+        unkept: Option<Box<Failure>>,
+    },
     /// The check of the audit log ended, or could not be made, for the first reason, and the Core does not
     /// have that either, for the second one.
     NotKept(Option<Box<Failure>>, Box<Failure>),
@@ -73,10 +82,15 @@ impl fmt::Display for Failure {
                 unkept,
             } => {
                 broken(*sequence, *flaw, formatter)?;
-                match unkept {
-                    Some(why) => write!(formatter, "\n{NOT_KEPT} {why}"),
-                    None => Ok(()),
-                }
+                and_unkept(unkept.as_deref(), formatter)
+            }
+            Self::NotAsNoted {
+                noted,
+                head,
+                unkept,
+            } => {
+                not_as_noted(*noted, *head, formatter)?;
+                and_unkept(unkept.as_deref(), formatter)
             }
             Self::NotKept(Some(why), unkept) => write!(formatter, "{why}\n{NOT_KEPT} {unkept}"),
             Self::NotKept(None, unkept) => write!(formatter, "the chain is as shown. {NOT_KEPT} {unkept}"),
@@ -94,6 +108,31 @@ impl fmt::Display for Failure {
 
 const NOT_KEPT: &str = "What became of this result at the Core:";
 
+fn and_unkept(unkept: Option<&Failure>, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match unkept {
+        Some(why) => write!(formatter, "\n{NOT_KEPT} {why}"),
+        None => Ok(()),
+    }
+}
+
+fn not_as_noted(noted: u64, head: u64, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+        formatter,
+        "THE AUDIT LOG IS NOT AS IT WAS NOTED. Its chain is whole up to entry {head}, and "
+    )?;
+    if noted > head {
+        write!(formatter, "it ends before entry {noted}")?;
+    } else {
+        write!(formatter, "entry {noted} has another hash")?;
+    }
+    formatter.write_str(
+        ". Look first whether the note was typed as it was taken, and run the command again if it was not. If \
+         it was, the end of the log was cut, or an older copy or another log was put in its place. Then copy \
+         /var/lib/vilicus/audit away before anything else, and find out what changed it: see \"The audit log\" in \
+         /usr/share/doc/vilicus/README.md.",
+    )
+}
+
 fn broken(sequence: u64, flaw: AuditFlaw, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     let what = match flaw {
         AuditFlaw::Missing => "it is not there",
@@ -102,8 +141,8 @@ fn broken(sequence: u64, flaw: AuditFlaw, formatter: &mut fmt::Formatter<'_>) ->
         }
         AuditFlaw::Hash => "it, or its hash, is not what the audit writer wrote",
         AuditFlaw::Content => "it is no entry this version knows, or not the one its place names",
-        AuditFlaw::Cut => "the log ends before it, and went on once",
-        AuditFlaw::Rewritten => "it, or one before it, is another one than was seen",
+        AuditFlaw::Cut => "the log ends before it, and the audit writer had it go on",
+        AuditFlaw::Rewritten => "it, or one before it, is another one than the audit writer had",
     };
     write!(
         formatter,
@@ -117,7 +156,7 @@ impl Failure {
     /// The status the command ends with.
     pub(crate) fn status(&self) -> u8 {
         match self {
-            Self::Broken { .. } => 3,
+            Self::Broken { .. } | Self::NotAsNoted { .. } => 3,
             Self::Asked(_, AskError::Path(error))
                 if error.kind() == io::ErrorKind::PermissionDenied =>
             {

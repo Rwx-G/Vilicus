@@ -56,15 +56,15 @@ closed_set! {
         Hash => "hash",
         /// The hash holds, and what it covers is no entry this version knows, or not the one its row names.
         Content => "content",
-        /// The log ends before the entry, though it was seen to go on.
+        /// The log ends before the entry, though its writer had it go on.
         Cut => "cut",
-        /// The entry holds, with another hash than it was seen with: it, or one before it, was written again.
+        /// The entry holds, with another hash than its writer gave it: it, or one before it, was written again.
         Rewritten => "rewritten",
     }
 }
 
 impl AuditFlaw {
-    /// Whether the log holds by itself, and is only not the one that was seen before.
+    /// Whether the log holds by itself, and is only not the one its writer had.
     pub const fn is_against_an_earlier_place(self) -> bool {
         match self {
             Self::Cut | Self::Rewritten => true,

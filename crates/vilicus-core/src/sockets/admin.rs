@@ -200,6 +200,9 @@ impl AdminService {
             AdminRequest::AuditChecked { finding } => {
                 let outcome = match &finding {
                     Some(AuditFinding::Whole { .. }) => AuditOutcome::Done,
+                    Some(AuditFinding::NotAsNoted { .. }) => {
+                        AuditOutcome::Failed(ErrorCode::from_static("audit.note_differs"))
+                    }
                     Some(AuditFinding::Broken { flaw, .. })
                         if flaw.is_against_an_earlier_place() =>
                     {
@@ -211,16 +214,18 @@ impl AdminService {
                     None => AuditOutcome::Failed(AuditError::NotChecked.code()),
                 };
                 let owed = entry_now(Event::Command { audited, outcome })?;
-                let found = finding.map(|finding| match finding {
-                    AuditFinding::Whole { log, head } => AuditCheckResult::Whole {
+                let found = match finding {
+                    Some(AuditFinding::Whole { log, head }) => Some(AuditCheckResult::Whole {
                         log,
                         sequence: head.sequence,
                         hash: head.hash.0.to_vec(),
-                    },
-                    AuditFinding::Broken { sequence, flaw } => {
-                        AuditCheckResult::Broken { sequence, flaw }
+                    }),
+                    Some(AuditFinding::Broken { sequence, flaw }) => {
+                        Some(AuditCheckResult::Broken { sequence, flaw })
                     }
-                });
+                    // A note may be mistyped, so it says nothing of how the chain stands.
+                    Some(AuditFinding::NotAsNoted { .. }) | None => None,
+                };
                 core_db.note_audit_check(found, owed.clone()).await?;
                 Ok((AdminReply::AuditCheckKept, Some(owed)))
             }

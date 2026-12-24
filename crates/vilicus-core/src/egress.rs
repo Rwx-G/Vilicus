@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::egress::{
@@ -78,6 +78,7 @@ impl EgressProxy {
         let watched = Watched {
             socket,
             thread: SocketThread::start()?,
+            places: Arc::new(Semaphore::new(1)),
             alerts,
             bounds,
         };
@@ -114,6 +115,8 @@ struct Watched {
     socket: PathBuf,
     /// Reads and closes the connections.
     thread: Arc<SocketThread>,
+    /// One: there is one connection at a time.
+    places: Arc<Semaphore>,
     alerts: Arc<Alerts>,
     bounds: Bounds,
 }
@@ -161,8 +164,8 @@ impl Watched {
     }
 
     async fn connect(&self) -> io::Result<Proxy> {
-        let answer = self.bounds.answer;
-        Outgoing::connect(&self.socket, EGRESS_PROTOCOL, &self.thread, answer)
+        let (thread, places, answer) = (&self.thread, &self.places, self.bounds.answer);
+        Outgoing::connect(&self.socket, EGRESS_PROTOCOL, thread, places, answer)
             .await
             .map(Proxy)
     }

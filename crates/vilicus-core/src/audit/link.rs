@@ -8,7 +8,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{
@@ -55,6 +55,8 @@ impl From<io::Error> for Failure {
 pub(super) struct Link {
     socket: PathBuf,
     thread: Arc<SocketThread>,
+    /// One: the writer has few, and may still hold the last connection.
+    places: Arc<Semaphore>,
     alerts: Arc<Alerts>,
     core_db: Arc<Opening>,
     bounds: Bounds,
@@ -78,6 +80,7 @@ impl Link {
         Self {
             socket,
             thread,
+            places: Arc::new(Semaphore::new(1)),
             alerts,
             core_db,
             bounds,
@@ -138,8 +141,7 @@ impl Link {
                 Ok(Err(Failure::Connection(error))) => error,
                 Err(late) => late.into(),
             };
-            // Closed before the next is opened: the writer has few places. A late answer would be taken for
-            // that of the next entry, too.
+            // A late answer would be taken for that of the next entry.
             self.connection = None;
             if is_tried_once || Instant::now() + self.bounds.again >= until {
                 self.ail(Unrecorded::Away, format_args!("{error}"));
@@ -161,7 +163,8 @@ impl Link {
             Some(connection) => connection,
             None => {
                 let answer = self.bounds.append;
-                Outgoing::connect(&self.socket, AUDIT_PROTOCOL, &self.thread, answer).await?
+                let (thread, places) = (&self.thread, &self.places);
+                Outgoing::connect(&self.socket, AUDIT_PROTOCOL, thread, places, answer).await?
             }
         };
         Ok(self.connection.insert(connection))

@@ -96,6 +96,7 @@ impl Writer {
                     let number = serving.took(copy);
                     serving.serve(client);
                     serving.log().open.retain(|(open, _)| *open != number);
+                    serving.log.1.notify_all();
                 });
             }
         });
@@ -158,13 +159,20 @@ impl Writer {
         let mut log = self.log();
         log.taken += 1;
         let number = log.taken;
+        // The thread of a connection that the Core closed may not have seen it yet. One that is still open
+        // after this wait was not closed.
+        let (mut log, _) = self
+            .log
+            .1
+            .wait_timeout_while(log, Duration::from_secs(5), |log| !log.open.is_empty())
+            .unwrap_or_else(PoisonError::into_inner);
         log.open.push((number, client));
         log.most = log.most.max(log.open.len());
         number
     }
 
     /// How many connections are open, and how many ever were.
-    fn connections(&self) -> (usize, usize) {
+    pub(crate) fn connections(&self) -> (usize, usize) {
         let log = self.log();
         (log.open.len(), log.taken)
     }

@@ -38,21 +38,23 @@ pub(crate) struct Outgoing {
 }
 
 impl Outgoing {
-    /// Connects to `socket`, whose protocol is `protocol`. `thread` reads and closes the connection.
+    /// Connects to `socket`, whose protocol is `protocol`. `thread` reads and closes the connection, which has
+    /// a place of `places` until it is closed: with one place, the last one is closed before the next is made,
+    /// also where whoever made it gave up.
     pub(crate) async fn connect(
         socket: &Path,
         protocol: &str,
         thread: &Arc<SocketThread>,
+        places: &Arc<Semaphore>,
         answer: Duration,
     ) -> io::Result<Self> {
+        let place = timeout(answer, Arc::clone(places).acquire_owned()).await?;
+        let place = place.map_err(io::Error::other)?;
         let owner = owner_of(socket)?;
         let stream = timeout(answer, UnixStream::connect(socket)).await??;
         if stream.peer_cred()?.uid() != owner {
             return Err(io::Error::other("another user listens there"));
         }
-        let place = Arc::new(Semaphore::new(1))
-            .try_acquire_owned()
-            .map_err(io::Error::other)?;
         let connection = Self {
             stream: ClientStream::new(stream, place, Arc::clone(thread)),
             answer,
@@ -159,6 +161,41 @@ mod tests {
         }
     }
 
+    async fn connect(
+        writer: &Writer,
+        thread: &Arc<SocketThread>,
+        places: &Arc<Semaphore>,
+    ) -> Outgoing {
+        let short = Duration::from_secs(5);
+        Outgoing::connect(&writer.socket, AUDIT_PROTOCOL, thread, places, short)
+            .await
+            .expect("connected")
+    }
+
+    /// A connection that was given up holds its place until its thread closed it, and the next is made then.
+    #[test]
+    fn the_last_connection_is_closed_before_the_next_is_made() {
+        let (runtime, writer) = (runtime(), Writer::new());
+        let thread = SocketThread::start().expect("started");
+        let places = Arc::new(Semaphore::new(1));
+        runtime.block_on(async {
+            let last = connect(&writer, &thread, &places).await;
+            let (go_on, held) = mpsc::channel();
+            drop(ClosedThere::new(Holds(held), Arc::clone(&thread)));
+            drop(last);
+            let next = tokio::spawn({
+                let (writer, thread, places) =
+                    (writer.clone(), Arc::clone(&thread), Arc::clone(&places));
+                async move { connect(&writer, &thread, &places).await }
+            });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(writer.connections(), (1, 1));
+            go_on.send(()).expect("held");
+            next.await.expect("connected");
+            assert_eq!(writer.connections().1, 2);
+        });
+    }
+
     /// The wait for the end of an idle connection is given up when something is asked. It then takes nothing
     /// of the answer, however late its thread comes to it.
     #[test]
@@ -166,9 +203,7 @@ mod tests {
         let (runtime, writer) = (runtime(), Writer::new());
         let thread = SocketThread::start().expect("started");
         runtime.block_on(async {
-            let short = Duration::from_secs(5);
-            let connecting = Outgoing::connect(&writer.socket, AUDIT_PROTOCOL, &thread, short);
-            let connection = connecting.await.expect("connected");
+            let connection = connect(&writer, &thread, &Arc::new(Semaphore::new(1))).await;
             let (go_on, held) = mpsc::channel();
             drop(ClosedThere::new(Holds(held), Arc::clone(&thread)));
             {

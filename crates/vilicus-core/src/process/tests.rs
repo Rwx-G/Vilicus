@@ -11,7 +11,7 @@ use tokio::runtime::Runtime;
 use vilicus_types::{ModuleName, Partition};
 
 use super::*;
-use crate::audit::tests::{PATIENT, Writer, recording};
+use crate::audit::tests::{Mode, PATIENT, Writer, recording};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{self, BesideNewCoreDb};
@@ -25,11 +25,15 @@ use crate::sockets::tests::{runtime, scratch};
 const WATCHDOG_OF_TESTS: Duration = Duration::from_millis(500);
 
 fn started() -> (Runtime, Execution) {
+    started_with(&Writer::new())
+}
+
+fn started_with(writer: &Writer) -> (Runtime, Execution) {
     let registry = Registry::new(&[]).expect("no module");
     let handlers = Handlers::new(registry, &[]).expect("no code");
     let cores = NonZeroUsize::new(2).expect("two");
     let states = Arc::new(ModuleStates::new());
-    Execution::start(handlers, states, cores, Writer::new().socket, PATIENT).expect("started")
+    Execution::start(handlers, states, cores, writer.socket.clone(), PATIENT).expect("started")
 }
 
 // The sockets at the start (Story 5.3)
@@ -154,7 +158,10 @@ fn files_of(paths: &CorePaths) -> Vec<(PathBuf, Vec<u8>)> {
 #[test]
 fn a_second_core_opens_no_file_of_the_first() {
     let (directory, paths) = installed("second-core");
-    let (first_runtime, first) = started();
+    // The first changes its own files once an entry of theirs is recorded: none is.
+    let writer = Writer::new();
+    writer.set(Mode::Silent);
+    let (first_runtime, first) = started_with(&writer);
     let prepare = |runtime: &Runtime, execution: &Execution, directory: &Path| {
         let stop = Stop::default();
         let directory = optional(directory);

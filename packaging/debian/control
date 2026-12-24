@@ -12,4 +12,4 @@ Description: self-hosted, encrypted household orchestrator
  services around it, each under a user of its own, and asks at a terminal for
  what a new instance needs.
  .
- This version is not finished: it has no web interface and no assistant yet.
+ This version is not finished: it has no web client and no assistant yet.

@@ -32,6 +32,7 @@ if sys.version_info < (3, 11):
     sys.exit(f"ci/check_units.py needs Python 3.11 or later (tomllib); this is {sys.version.split()[0]}")
 
 import argparse
+import ipaddress
 import math
 import re
 import subprocess
@@ -73,6 +74,8 @@ WITNESS = "vilicus-filter-witness.service"
 PROBE = "vilicus-filter-probe.service"
 EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
+GATEWAY_SOCKET = "vilicus-gateway.socket"
+SETUP_SOCKET = "vilicus-gateway-setup.socket"
 TARGET = "vilicus.target"
 # What the loaded filter must refuse and allow (AC6).
 REFUSED_CALLS = frozenset({"io_uring_setup", "io_uring_enter", "io_uring_register", "mount", "setuid"})
@@ -260,6 +263,21 @@ SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
 LimitNOFILE=*
 """
 
+# The sockets on the private addresses of the host (FR-6): those that vilicus-gateway-addresses.service finds.
+PRIVATE_ADDRESSES = "127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10"
+PRIVATE = f"""
+[Unit]
+DefaultDependencies=no
+Requires=sysinit.target
+Wants=vilicus-gateway-addresses.service
+After=sysinit.target vilicus.target vilicus-gateway-addresses.service
+Conflicts=shutdown.target
+Before=shutdown.target
+[Socket]
+IPAddressDeny=any
+IPAddressAllow={PRIVATE_ADDRESSES}
+"""
+
 # Each unit: the shared tables it takes, and its own lines, which replace those of the profile.
 UNITS: dict[str, tuple[str, ...]] = {
     TARGET: ("""
@@ -295,20 +313,48 @@ LimitMEMLOCK=*
 """),
     "vilicus-gateway.service": (SERVICE, MEMBER, RESTARTED, """
 [Unit]
-After=vilicus.target vilicus-core.service
+Requires=vilicus-gateway.socket
+Wants=vilicus-gateway-setup.socket
+After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket
 [Service]
-Type=exec
+Type=notify
 User=vilicus-gateway
 Group=vilicus-gateway
 ExecStart=/usr/bin/vilicus gateway
+ImportCredential=vilicus.tls-certificate
+ImportCredential=vilicus.tls-key
+BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+BindReadOnlyPaths=/run/systemd/notify
 PrivateUsers=yes
+LimitNOFILE=*
 """),
-    # The loopback alone until Story 7.1.
-    "vilicus-gateway.socket": (MEMBER, """
-[Unit]
-After=vilicus.target
+    # The files say the loopback alone; the drop-ins of vilicus-gateway-addresses.service say the rest.
+    GATEWAY_SOCKET: (MEMBER, PRIVATE, """
 [Socket]
 ListenStream=127.0.0.1:443
+FileDescriptorName=https
+"""),
+    SETUP_SOCKET: (MEMBER, PRIVATE, """
+[Socket]
+Service=vilicus-gateway.service
+ListenStream=127.0.0.1:8444
+FileDescriptorName=setup
+"""),
+    # No User=: it writes units, and systemd obeys root alone (D166).
+    "vilicus-gateway-addresses.service": (SERVICE, """
+[Unit]
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vilicus gateway-addresses
+ExecStartPost=/usr/bin/systemctl daemon-reload
+TimeoutStartSec=*
+BindPaths=/run/systemd/system
+BindReadOnlyPaths=/run/systemd/private
+PrivateNetwork=no
+ExecPaths=/usr/bin/vilicus /usr/bin/systemctl /usr/lib
 """),
     AUDIT: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
@@ -598,9 +644,9 @@ def check_security(directory: Path, names: list[str], run: Callable = run) -> li
 
 SECONDS = {"us": 1e-6, "ms": 1e-3, "s": 1, "min": 60, "h": 3600}
 # systemd adds dependencies of its own to these.
-GROWING = frozenset({"After", "Before", "Requires", "Wants"})
+GROWING = frozenset({"After", "Before", "Conflicts", "Requires", "Wants"})
 # Sets, which systemd prints in an order of its own.
-UNORDERED = frozenset({"IPAddressDeny", "RestrictAddressFamilies"})
+UNORDERED = frozenset({"IPAddressAllow", "IPAddressDeny", "ImportCredential", "RestrictAddressFamilies"})
 
 
 # What the names of IPAddressDeny= stand for (systemd.resource-control(5)).
@@ -610,6 +656,30 @@ ADDRESSES = {
     "link-local": {"169.254.0.0/16", "fe80::/64"},
     "multicast": {"224.0.0.0/4", "ff00::/8"},
 }
+
+
+def generated_drop_in(unit: str) -> str:
+    """What vilicus-gateway-addresses.service writes for `unit`, one of the sockets on private addresses."""
+    return f"/run/systemd/system/{unit}.d/addresses.conf"
+
+
+def private_listen_violations(unit: str, text: str, declared: str) -> list[str]:
+    """Where `unit` listens on another port than `declared` says, or on an address that is not private."""
+    networks = [ipaddress.ip_network(network) for network in PRIVATE_ADDRESSES.split()]
+    port = declared.rpartition(":")[2]
+    violations = []
+    for listen in text.splitlines():
+        found = re.fullmatch(r"\[?([0-9a-f.:]+?)\]?:([0-9]+) \(Stream\)", listen)
+        try:
+            address = ipaddress.ip_address(found.group(1)) if found else None
+        except ValueError:
+            address = None
+        private = address is not None and any(address in network for network in networks if network.version == address.version)
+        if not private or found.group(2) != port:
+            violations.append(f"units: {unit}: listens on {listen!r}, which is not port {port} of a private address")
+    if f"{declared} (Stream)" not in text.splitlines():
+        violations.append(f"units: {unit}: does not listen on {declared}")
+    return violations
 
 
 def seconds(text: str) -> float:
@@ -645,7 +715,9 @@ def shown(key: str, values: list[str]) -> tuple[str, object]:
             return key, set(values)
         case "ListenStream":
             return "Listen", f"{value} (Stream)"
-        case "ExecStart" | "ExecStopPost":
+        case "Service":
+            return "Triggers", value
+        case "ExecStart" | "ExecStartPost" | "ExecStopPost":
             command = value.removeprefix("-")
             return f"{key}Ex", (command, "ignore-failure" if value.startswith("-") else "")
     return key, set(value.split()) if key in UNORDERED or key in GROWING else value
@@ -656,7 +728,7 @@ def loaded(key: str, text: str) -> object:
         return seconds(text)
     if key == "DeviceAllow":
         return set(text.splitlines()) - {CLOCK_DEVICE}
-    if key in ("ExecStartEx", "ExecStopPostEx"):
+    if key in ("ExecStartEx", "ExecStartPostEx", "ExecStopPostEx"):
         found = re.fullmatch(r"\{ path=(\S+) ; argv\[\]=(.*?) ; flags=(.*?) ; start_time=.*\}", text)
         return (found.group(2), found.group(3)) if found and found.group(2).split()[0] == found.group(1) else text
     return set(text.split()) if key in UNORDERED or key in GROWING else text
@@ -679,6 +751,9 @@ def loaded_violations(unit: str, declared: Lines, show: dict[str, str], ignored:
         if name not in show:
             violations.append(f"units: {unit}: systemd shows no {name}")
             continue
+        if key == "ListenStream" and unit in (GATEWAY_SOCKET, SETUP_SOCKET):
+            violations.extend(private_listen_violations(unit, show[name], *values))
+            continue
         actual = loaded(name, show[name])
         same = expected <= actual if key in GROWING else expected == actual
         if not same:
@@ -687,7 +762,8 @@ def loaded_violations(unit: str, declared: Lines, show: dict[str, str], ignored:
         violations.append(f"units: {unit}: not loaded, or changed on the disk since")
     if show.get("Delegate", "no") != "no":
         violations.append(f"units: {unit}: Delegate= is set")
-    if show.get("DropInPaths") and not ignored:
+    generated = generated_drop_in(unit) if unit in (GATEWAY_SOCKET, SETUP_SOCKET) else ""
+    if show.get("DropInPaths") not in (None, "", generated) and not ignored:
         violations.append(f"units: {unit}: changed by {show['DropInPaths']}")
     return violations
 

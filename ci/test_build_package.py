@@ -21,8 +21,6 @@ import check_packaging as cp
 SCRIPTS = {name: (bp.DEBIAN / name).read_text(encoding="utf-8") for name in bp.MAINTAINER_SCRIPTS}
 UNITS = {path.name: path.read_text(encoding="utf-8") for path in (bp.PACKAGING / "systemd").iterdir()}
 ARTEFACTS = bp.load(cp.ARTEFACTS_FILE)
-# Without a process yet, and started by nothing in the package (AC7).
-NOT_ENABLED = {"vilicus-gateway.service", "vilicus-gateway.socket"}
 
 
 def commands(script: str) -> str:
@@ -74,7 +72,7 @@ class MaintainerScriptsTest(unittest.TestCase):
     def test_the_units_that_have_something_to_run_are_enabled(self) -> None:
         installable = {name for name, text in UNITS.items() if "\n[Install]\n" in text}
         loop = re.search(r"for unit in (.*); do", commands(SCRIPTS["postinst"]))
-        self.assertEqual(set(loop.group(1).split()), installable - NOT_ENABLED)
+        self.assertEqual(set(loop.group(1).split()), installable)
         purged = re.search(r"deb-systemd-helper purge (.*) >", commands(SCRIPTS["postrm"]))
         self.assertEqual(set(purged.group(1).split()), installable)
 

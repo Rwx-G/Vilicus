@@ -959,9 +959,12 @@ version = "0.0.0"
 dependencies = [
  "hyper",
  "rustls",
+ "sd-notify",
  "serde_json",
+ "tokio",
  "tokio-rustls",
  "vilicus-proto",
+ "vilicus-types",
 ]
 
 [[package]]

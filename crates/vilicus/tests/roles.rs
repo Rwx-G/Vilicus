@@ -144,29 +144,18 @@ impl Drop for Role {
     }
 }
 
-/// AC1: a role whose story is not built runs alone, opens no socket, and says it is not built.
+/// Story 7.1, AC8: without the sockets of systemd the Gateway serves nobody and says so.
 #[test]
-fn a_role_that_is_not_built_says_so_and_opens_no_socket() {
-    for role in ["gateway"] {
-        let mut running = Role::start(vilicus().arg(role));
-        let message = running.first_message();
-        assert!(
-            message.starts_with(&format!("vilicus {role}: ")),
-            "{message}"
-        );
-        assert!(message.contains("is not built in this version"));
-        assert!(running.is_running(), "{role}");
-        let descriptors = format!("/proc/{}/fd", running.child.id());
-        for descriptor in std::fs::read_dir(descriptors).expect("descriptors") {
-            let target = std::fs::read_link(descriptor.expect("one").path()).expect("a link");
-            assert!(!target.to_string_lossy().starts_with("socket:"), "{role}");
-        }
-        let threads = format!("/proc/{}/task", running.child.id());
-        assert_eq!(std::fs::read_dir(threads).expect("threads").count(), 1);
-        running.terminate();
-        let (_, more) = running.ended();
-        assert!(more.is_empty(), "{more}");
-    }
+fn the_gateway_does_not_run_without_its_sockets() {
+    let mut role = Role::start(vilicus().arg("gateway"));
+    let message = role.first_message();
+    assert!(
+        message.starts_with("vilicus gateway: not started: systemd passed no socket"),
+        "{message}"
+    );
+    let (status, more) = role.ended();
+    assert_eq!(status.code(), Some(1));
+    assert!(more.is_empty(), "{more}");
 }
 
 /// Outside its unit the audit writer has neither a key nor a directory to listen in: it says both, and records

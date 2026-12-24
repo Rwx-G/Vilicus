@@ -26,6 +26,7 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Gateway) => vilicus_gateway::run(),
+        Some(Command::GatewayAddresses) => vilicus_gateway::socket_units::run(),
         Some(Command::Audit) => vilicus_audit::run(),
         Some(Command::Egress) => vilicus_egress::run(),
         Some(Command::Ended(holder, end)) => {

@@ -1,12 +1,24 @@
-# Where browsers reach the Gateway. Story 7.1 sets the private addresses of the host, and enables it: until
-# there is a Gateway a client would connect and wait for ever.
+# Where browsers and apps reach the Gateway. It listens on the loopback here, and on every private address of the
+# host once vilicus-gateway-addresses.service has made its drop-in.
 [Unit]
-Description=Vilicus Gateway socket (the Gateway is not built in this version)
-After=vilicus.target
+Description=Vilicus Gateway socket
+# Without the usual dependencies, which put a socket before basic.target: the addresses of the host are known
+# later.
+DefaultDependencies=no
+Requires=sysinit.target
+Wants=vilicus-gateway-addresses.service
+After=sysinit.target vilicus.target vilicus-gateway-addresses.service
+Conflicts=shutdown.target
+Before=shutdown.target
 PartOf=vilicus.target
 
 [Socket]
 ListenStream=127.0.0.1:443
+FileDescriptorName=https
+# The private addresses, and no other: the kernel drops what comes from elsewhere before the Gateway sees it. The
+# list is that of crates/vilicus-gateway/src/address.rs.
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
 
 [Install]
 WantedBy=vilicus.target

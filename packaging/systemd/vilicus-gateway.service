@@ -1,26 +1,38 @@
-# The Gateway. This version has none: the process says so and serves nobody. Story 7.1 builds it and adds
-# its certificate, its socket of the Core (BindPaths= of /run/vilicus/core/peer/%n) and Type=notify.
+# The Gateway: TLS towards browsers and apps, and the relay of their requests to the Core.
 [Unit]
-Description=Vilicus Gateway (not built in this version)
-After=vilicus.target vilicus-core.service
+Description=Vilicus Gateway
+# It has no other way to the network than the sockets it is given, so it neither runs without them nor outlives
+# them. That of the setup may be gone: the Gateway ends it once the instance has its certificate.
+Requires=vilicus-gateway.socket
+Wants=vilicus-gateway-setup.socket
+After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=exec
+Type=notify
 User=vilicus-gateway
 Group=vilicus-gateway
 ExecStart=/usr/bin/vilicus gateway
+# The certificate of the instance with its chain, and its private key, in PEM, once there are any. There is no
+# ExecReload=: `systemctl reload-or-restart` then restarts it, which has systemd read both again.
+ImportCredential=vilicus.tls-certificate
+ImportCredential=vilicus.tls-key
 # It is started again for as long as it fails, each time later, up to half a minute: a full disk or a
 # directory not mounted yet must not leave it down once they are gone. The journal has every failure.
 Restart=on-failure
 RestartSec=1
 RestartSteps=5
 RestartMaxDelaySec=30
+# Of /run it sees the directory where the Core has a socket for it, and the one it tells systemd its state on.
 TemporaryFileSystem=/run:ro
+BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+BindReadOnlyPaths=/run/systemd/notify
 ExecPaths=/usr/bin/vilicus /usr/lib
-# It makes no socket: systemd passes it the one of vilicus-gateway.socket, which these settings do not
-# touch.
+# Two for each connection it may have, with room for the rest.
+LimitNOFILE=1024
+# It makes no socket: systemd passes it those of the socket units, whose own address rules hold for them, and
+# not those below.
 # The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
 UMask=0077
 KillMode=control-group

@@ -1,0 +1,405 @@
+//! What the tests of the Gateway share: certificates made at run time, a Core that answers what a test says,
+//! and a client.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivateSec1KeyDer, ServerName};
+use rustls::{
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig, SignatureScheme, StreamOwned,
+    SupportedProtocolVersion,
+};
+use vilicus_proto::SocketKind;
+use vilicus_proto::frame::{read_message, write_message};
+use vilicus_proto::gateway::{
+    GatewayMessage, GatewayReply, GatewayRequest, InstanceState, ListenerState,
+    TemporaryCertificate,
+};
+use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
+use vilicus_types::ClientError;
+
+/// How long a test waits for what must come.
+pub(crate) const SOON: Duration = Duration::from_secs(10);
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// A new directory of this test process.
+pub(crate) fn scratch() -> PathBuf {
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("gateway-{}-{number}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir(&path).expect("made");
+    path
+}
+
+/// A unit file of the package.
+pub(crate) fn unit(name: &str) -> String {
+    let units = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/systemd");
+    fs::read_to_string(Path::new(units).join(name)).expect("a unit of the package")
+}
+
+/// Tries `check` until it holds.
+pub(crate) fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !check() {
+        assert!(start.elapsed() < SOON, "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// One DER element.
+fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let body = parts.concat();
+    let mut out = vec![tag];
+    match u8::try_from(body.len()) {
+        Ok(len) if len < 0x80 => out.push(len),
+        Ok(len) => out.extend([0x81, len]),
+        Err(_) => {
+            let len = u16::try_from(body.len()).expect("short").to_be_bytes();
+            out.push(0x82);
+            out.extend(len);
+        }
+    }
+    out.extend(body);
+    out
+}
+
+const SEQUENCE: u8 = 0x30;
+
+/// A self-signed certificate of P-256, and its key as RFC 5915 has it: the shape of the Core's temporary one.
+#[derive(Clone)]
+pub(crate) struct Certificate {
+    pub(crate) der: Vec<u8>,
+    pub(crate) key: Vec<u8>,
+}
+
+impl Certificate {
+    /// One for `addresses`.
+    pub(crate) fn for_addresses(addresses: &[IpAddr]) -> Self {
+        let provider = aws_lc_rs::default_provider();
+        let mut scalar = [0; 32];
+        provider.secure_random.fill(&mut scalar).expect("random");
+        // Below the order of the curve, whatever the rest.
+        scalar[0] &= 0x7f;
+        let p256 = der(0x06, &[&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]]);
+        let key = der(
+            SEQUENCE,
+            &[
+                &der(0x02, &[&[1]]),
+                &der(0x04, &[&scalar]),
+                &der(0xa0, &[&p256]),
+            ],
+        );
+        let signing = provider
+            .key_provider
+            .load_private_key(PrivateSec1KeyDer::from(key.clone()).into())
+            .expect("a key");
+        let public_key = signing.public_key().expect("its public key");
+        let ecdsa_sha256 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+        let algorithm = der(SEQUENCE, &[&der(0x06, &[&ecdsa_sha256])]);
+        let common_name = der(
+            SEQUENCE,
+            &[&der(0x06, &[&[0x55, 0x04, 0x03]]), &der(0x0c, &[b"a test"])],
+        );
+        let name = der(SEQUENCE, &[&der(0x31, &[&common_name])]);
+        let names: Vec<Vec<u8>> = addresses
+            .iter()
+            .map(|address| match address {
+                IpAddr::V4(address) => der(0x87, &[&address.octets()]),
+                IpAddr::V6(address) => der(0x87, &[&address.octets()]),
+            })
+            .collect();
+        let alternative = der(
+            SEQUENCE,
+            &[
+                &der(0x06, &[&[0x55, 0x1d, 0x11]]),
+                &der(0x04, &[&der(SEQUENCE, &[&names.concat()])]),
+            ],
+        );
+        let body = der(
+            SEQUENCE,
+            &[
+                &der(0xa0, &[&der(0x02, &[&[2]])]),
+                &der(0x02, &[&[1]]),
+                &algorithm,
+                &name,
+                &der(
+                    SEQUENCE,
+                    &[
+                        &der(0x17, &[b"200101000000Z"]),
+                        &der(0x17, &[b"491231235959Z"]),
+                    ],
+                ),
+                &name,
+                &public_key,
+                &der(0xa3, &[&der(SEQUENCE, &[&alternative])]),
+            ],
+        );
+        let signer = signing
+            .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
+            .expect("a signer");
+        let signature = signer.sign(&body).expect("signed");
+        let der = der(
+            SEQUENCE,
+            &[&body, &algorithm, &der(0x03, &[&[0], &signature])],
+        );
+        Self { der, key }
+    }
+
+    /// One for the loopback addresses the tests listen on.
+    pub(crate) fn of_loopback() -> Self {
+        Self::for_addresses(&[[127, 0, 0, 1].into()])
+    }
+
+    /// Writes it as the two credentials of the unit in `directory`.
+    pub(crate) fn install(&self, directory: &Path) {
+        fs::write(
+            directory.join(crate::tls::CERTIFICATE),
+            pem("CERTIFICATE", &self.der),
+        )
+        .expect("written");
+        fs::write(
+            directory.join(crate::tls::PRIVATE_KEY),
+            pem("EC PRIVATE KEY", &self.key),
+        )
+        .expect("written");
+    }
+
+    pub(crate) fn temporary(&self) -> TemporaryCertificate {
+        TemporaryCertificate {
+            certificate: self.der.clone(),
+            private_key: self.key.clone(),
+        }
+    }
+
+    /// TLS of a server that has it, as the Gateway makes it.
+    pub(crate) fn config(&self) -> Arc<ServerConfig> {
+        crate::tls::of_setup(self.temporary()).expect("a configuration")
+    }
+}
+
+pub(crate) fn pem(label: &str, der: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = format!("-----BEGIN {label}-----\n");
+    for (index, three) in der.chunks(3).enumerate() {
+        if index % 16 == 0 && index > 0 {
+            text.push('\n');
+        }
+        let mut bits = [0; 4];
+        bits[1..=three.len()].copy_from_slice(three);
+        let bits = u32::from_be_bytes(bits);
+        for digit in 0..4 {
+            let value = (bits >> (18 - 6 * digit)) & 0x3f;
+            text.push(if digit <= three.len() {
+                char::from(DIGITS[usize::try_from(value).expect("6 bits")])
+            } else {
+                '='
+            });
+        }
+    }
+    text + &format!("\n-----END {label}-----\n")
+}
+
+/// What the Core of a test answers.
+pub(crate) type Answer = Result<GatewayReply, ClientError>;
+
+/// A Core on a socket of its own, whose state the test changes.
+pub(crate) struct FakeCore {
+    pub(crate) socket: PathBuf,
+    pub(crate) state: Arc<Mutex<ListenerState>>,
+    pub(crate) asked: Arc<Mutex<Vec<GatewayRequest>>>,
+    pub(crate) hellos: Arc<Mutex<Vec<Hello>>>,
+}
+
+impl FakeCore {
+    /// One that answers with its state.
+    pub(crate) fn new(state: ListenerState) -> Self {
+        let state = Arc::new(Mutex::new(state));
+        let held = Arc::clone(&state);
+        let mut core = Self::answering(move |request| {
+            let state = held.lock().expect("the state").clone();
+            Some(Ok(match request {
+                GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state),
+                GatewayRequest::Instance => GatewayReply::Instance(InstanceState {
+                    bootstrap_complete: state.bootstrap_complete,
+                }),
+            }))
+        });
+        core.state = state;
+        core
+    }
+
+    /// One that answers with `answer`; `None` closes the connection.
+    pub(crate) fn answering(
+        answer: impl Fn(&GatewayRequest) -> Option<Answer> + Send + Sync + 'static,
+    ) -> Self {
+        let socket = scratch().join("core.sock");
+        let listener = UnixListener::bind(&socket).expect("bound");
+        let asked: Arc<Mutex<Vec<GatewayRequest>>> = Arc::default();
+        let hellos: Arc<Mutex<Vec<Hello>>> = Arc::default();
+        let (all, greeted, answer) = (Arc::clone(&asked), Arc::clone(&hellos), Arc::new(answer));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (all, greeted) = (Arc::clone(&all), Arc::clone(&greeted));
+                let answer = Arc::clone(&answer);
+                std::thread::spawn(move || {
+                    let stream = stream.expect("a connection");
+                    serve(stream, &all, &greeted, |request| answer(request));
+                });
+            }
+        });
+        Self {
+            socket,
+            state: Arc::new(Mutex::new(NOT_SET_UP)),
+            asked,
+            hellos,
+        }
+    }
+
+    pub(crate) fn set(&self, state: ListenerState) {
+        *self.state.lock().expect("the state") = state;
+    }
+
+    pub(crate) fn asked(&self) -> Vec<GatewayRequest> {
+        self.asked.lock().expect("what was asked").clone()
+    }
+}
+
+/// The state of an instance that nobody set up, before the Core made a certificate.
+pub(crate) const NOT_SET_UP: ListenerState = ListenerState {
+    bootstrap_complete: false,
+    temporary: None,
+};
+
+fn serve(
+    mut stream: UnixStream,
+    asked: &Mutex<Vec<GatewayRequest>>,
+    hellos: &Mutex<Vec<Hello>>,
+    answer: impl Fn(&GatewayRequest) -> Option<Answer>,
+) {
+    let kind = SocketKind::Control;
+    let hello: Hello = read_message(&mut stream, kind).expect("a hello");
+    hellos.lock().expect("the hellos").push(hello);
+    write_message(&mut stream, kind, &HelloReply::Accepted(FIRST_VERSION)).expect("greeted");
+    while let Ok(message) = read_message::<GatewayMessage>(&mut stream, kind) {
+        let Message::Request(request) = message else {
+            panic!("no request");
+        };
+        asked
+            .lock()
+            .expect("what was asked")
+            .push(request.body.clone());
+        let Some(result) = answer(&request.body) else {
+            return;
+        };
+        let response = GatewayMessage::Response(Response {
+            request_id: request.request_id,
+            result,
+        });
+        if write_message(&mut stream, kind, &response).is_err() {
+            return;
+        }
+    }
+}
+
+/// A listener of a kernel's choice of port on loopback.
+pub(crate) fn loopback() -> (TcpListener, SocketAddr) {
+    let socket = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let address = socket.local_addr().expect("its address");
+    (socket, address)
+}
+
+/// What a client offers.
+pub(crate) struct Offer {
+    pub(crate) groups: Vec<&'static dyn SupportedKxGroup>,
+    pub(crate) versions: Vec<&'static SupportedProtocolVersion>,
+}
+
+impl Default for Offer {
+    /// What rustls offers with nothing said, in TLS 1.3.
+    fn default() -> Self {
+        Self {
+            groups: aws_lc_rs::default_provider().kx_groups,
+            versions: vec![&rustls::version::TLS13],
+        }
+    }
+}
+
+pub(crate) type TlsStream = StreamOwned<ClientConnection, TcpStream>;
+
+/// Connects to `server` with TLS, trusting `trusted` alone, and ends the handshake.
+pub(crate) fn connect(
+    server: SocketAddr,
+    trusted: &Certificate,
+    offer: Offer,
+) -> io::Result<TlsStream> {
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(trusted.der.clone()))
+        .expect("a certificate");
+    let provider = CryptoProvider {
+        kx_groups: offer.groups,
+        ..aws_lc_rs::default_provider()
+    };
+    let config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&offer.versions)
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = ServerName::from(server.ip());
+    let mut client = ClientConnection::new(Arc::new(config), name).expect("a client");
+    let mut stream = TcpStream::connect(server)?;
+    stream.set_read_timeout(Some(SOON))?;
+    while client.is_handshaking() {
+        client.complete_io(&mut stream)?;
+    }
+    Ok(StreamOwned::new(client, stream))
+}
+
+/// The answer to a request, as text: the head and the body.
+#[derive(Debug)]
+pub(crate) struct Got {
+    pub(crate) head: String,
+    pub(crate) body: String,
+}
+
+impl Got {
+    pub(crate) fn status(&self) -> &str {
+        self.head.split(' ').nth(1).unwrap_or_default()
+    }
+}
+
+/// Asks for `path` and reads until the server closes.
+pub(crate) fn get(stream: &mut (impl Read + Write), path: &str) -> io::Result<Got> {
+    exchange(
+        stream,
+        &format!("GET {path} HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+/// Writes `request` and reads until the server closes.
+pub(crate) fn exchange(stream: &mut (impl Read + Write), request: &str) -> io::Result<Got> {
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    let (head, body) = answer
+        .split_once("\r\n\r\n")
+        .ok_or(io::ErrorKind::UnexpectedEof)?;
+    Ok(Got {
+        head: head.to_owned(),
+        body: body.to_owned(),
+    })
+}
+
+/// The key of `certificate` for rustls.
+pub(crate) fn private_key(certificate: &Certificate) -> PrivateKeyDer<'static> {
+    PrivateSec1KeyDer::from(certificate.key.clone()).into()
+}

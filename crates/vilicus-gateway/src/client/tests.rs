@@ -172,8 +172,13 @@ async fn asked(fake: &FakeCore, count: usize) {
 /// gives its place back once the Core answered.
 #[test]
 fn a_client_that_leaves_costs_nobody_else() {
-    let fake = FakeCore::answering(|_| {
+    let now = AtomicUsize::new(0);
+    let most = Arc::new(AtomicUsize::new(0));
+    let highest = Arc::clone(&most);
+    let fake = FakeCore::answering(move |_| {
+        highest.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(100));
+        now.fetch_sub(1, Ordering::SeqCst);
         Some(Ok(INSTANCE))
     });
     let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
@@ -189,6 +194,7 @@ fn a_client_that_leaves_costs_nobody_else() {
         assert!(other.await.expect("ran").is_ok());
         assert!(core.ask(GatewayRequest::Instance).await.is_ok());
     });
+    assert!(most.load(Ordering::SeqCst) < REQUESTS_AT_ONCE);
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
 }
 

@@ -129,6 +129,12 @@ impl Link {
     }
 
     async fn answer(&mut self, ask: &Ask, until: Instant) -> Result<(), Unrecorded> {
+        if Instant::now() >= until {
+            // Nobody waits for it any more, and the writer was not asked.
+            return Err(self.ailing.map_or(Unrecorded::Busy, |ailing| ailing.why));
+        }
+        // The writer has its whole time, however long the entry waited here.
+        let until = Instant::now() + self.bounds.append;
         let is_append = matches!(ask, Ask::Append(_));
         if let Some(ailing) = self.ailing
             && ailing.is_until_an_entry

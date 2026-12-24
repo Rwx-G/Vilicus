@@ -23,6 +23,7 @@ pub(crate) const LONG: Duration = Duration::from_secs(30);
 /// For a writer that answers, or that the test makes answer.
 pub(crate) const PATIENT: Bounds = Bounds {
     append: LONG,
+    whole: LONG,
     again: Duration::from_millis(10),
     reconnect: Duration::from_millis(20),
     owed: Duration::from_millis(50),
@@ -31,6 +32,7 @@ pub(crate) const PATIENT: Bounds = Bounds {
 /// For one that does not.
 pub(crate) const SHORT: Bounds = Bounds {
     append: Duration::from_millis(400),
+    whole: Duration::from_millis(600),
     ..PATIENT
 };
 

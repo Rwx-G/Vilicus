@@ -271,8 +271,8 @@ command = 'bash ../files/ci/gates/audit_order.sh'
 # Story 6.4, AC1 to AC3.
 [gate.testbed-audit-verify]
 target = "testbed"
-checks = "root has the shipped audit writer check the whole chain with the shipped CLI: a whole log, a damaged one, a stopped writer and a caller who is not root end with four statuses, the Core records each check that root made, also after the log took nothing, and an entry count and head hash noted before show an older copy that was put back, which the Core tells of by itself and again after a day, until root acknowledges it at a terminal"
-timeout = 480
+checks = "root has the shipped audit writer check the whole chain with the shipped CLI: a whole log, a damaged one, a stopped writer and a caller who is not root end with four statuses, the Core records each check that root made, also after the log took nothing, and an entry count and head hash noted before show an older copy that was put back, which the Core tells of by itself and again after a day, until root acknowledges it at a terminal, as it does a new log that root permitted"
+timeout = 540
 command = 'bash ../files/ci/gates/audit_verify.sh'
 
 # Story 5.6, AC1, AC4, AC6 and AC7. It moves the clock of the guest by a day, and back.

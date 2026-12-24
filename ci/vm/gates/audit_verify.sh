@@ -150,7 +150,7 @@ trap 'reset_units; back' EXIT
 test "$chrony" != active || sudo systemctl stop chrony
 moved=86400
 sudo date --set="+$moved seconds" >/dev/null
-wait_for "the loss is told again after a day" said $core '^vilicus core: not acknowledged yet: .*the audit log had 7 entries, .*: it has 3 now'
+wait_for "the loss is told again after a day" said $core '^vilicus core: not acknowledged yet: .*the audit log had 5 entries, .*: it has [78] now'
 starts
 held=$(entries)
 status=0
@@ -164,18 +164,33 @@ echo "$said" | grep -q "there is no terminal to ask on" || failed "without a ter
 # The Core has core.db open, since it knew the loss.
 ends_lost "a start does not tell it again" 3
 back
-# The loss that is acknowledged is the larger of the two, and each step of root has its entry.
+# The larger of the two losses is that of the copy that grew: the whole log took its place, and it is not known how
+# many of its five entries went. Each step of root has its entry.
 of_root="-- /usr/bin/vilicus audit acknowledge"
 # shellcheck disable=SC2086
 at_a_terminal "nor without a confirmation" 1 expect "Type yes to go on: " send 'no\n' expect "Nothing was changed" $of_root
 is "the loss was shown twice" "$(entries)" $((held + 2))
 # shellcheck disable=SC2086
-at_a_terminal "the loss shown is acknowledged" 0 expect "Entries it had:             7" \
-  expect "Entries it had after that:  3" expect "2 times" expect "Type yes to go on: " send 'yes\n' \
+at_a_terminal "the loss shown is acknowledged" 0 expect "Entries it had:             5" \
+  expect "it is not known how many are gone" expect "2 losses" expect "Type yes to go on: " send 'yes\n' \
   expect "Acknowledged." $of_root
 is "with an entry for what was shown and one for the acknowledgement" "$(entries)" $((held + 4))
-wait_for "the journal of the Core has it" said $core 'the instance admin acknowledged that the audit log, which had 7 entries, had 3 left'
+wait_for "the journal of the Core has it" said $core 'the instance admin acknowledged that the audit log lost entries$'
 starts
 # shellcheck disable=SC2086
 at_a_terminal "it is acknowledged once" 1 expect "no loss of the audit log that waits to be acknowledged" $of_root
 ends_lost "the acknowledged loss is told no more" 3
+
+# --- D178: a new log, which root permits, waits for the acknowledgement as well, and is said to be what to expect.
+sudo systemctl stop vilicus.target $audit
+held=$(sudo mktemp -d -p "$kept")
+sudo find $logs -name 'audit.db*' -exec mv -t "$held" {} +
+sudo install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null $logs/new-log
+starts
+wait_for "the Core tells of the new log" said $core 'root began a new log with the permit .new-log.; if nobody did'
+# shellcheck disable=SC2086
+at_a_terminal "the new log is acknowledged" 0 expect "Another audit log took the place of the last one" \
+  expect "this is what to expect" expect "Type yes to go on: " send 'yes\n' expect "Acknowledged." $of_root
+# shellcheck disable=SC2086
+at_a_terminal "once as well" 1 expect "no loss of the audit log that waits to be acknowledged" $of_root
+ends_lost "a new log is no lost end" 3

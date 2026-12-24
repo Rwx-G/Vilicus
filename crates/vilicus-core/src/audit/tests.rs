@@ -1,6 +1,7 @@
 //! Story 6.2: the way of an entry to the audit log. The writer here is a thread of the test, which does as the
 //! test says; the product writer and the Core meet in the release gate.
 
+use std::io::Read as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -53,6 +54,8 @@ pub(crate) enum Mode {
     Silent,
     /// Closes the connection on whatever it is asked.
     Leaves,
+    /// Takes connections, and does not answer their first word.
+    NeverGreets,
     /// Closes it on each entry, and answers a check.
     LeavesAtEntries,
     /// Records the entry, and closes the connection in the place of the answer.
@@ -217,6 +220,11 @@ impl Writer {
         if self.log().mode == Mode::Leaves {
             return None;
         }
+        if self.log().mode == Mode::NeverGreets {
+            // Until the Core gives it up.
+            let _ = client.read(&mut [0]);
+            return None;
+        }
         let accepted = HelloReply::Accepted(FIRST_VERSION);
         frame::write_message(&mut client, KIND, &accepted).ok()?;
         loop {
@@ -292,6 +300,7 @@ impl Writer {
             | Mode::RecordsUnsaid
             | Mode::RecordsUpTo(_)
             | Mode::Holds
+            | Mode::NeverGreets
             | Mode::Slow(_) => {}
         }
         let place = match log.entries.iter().position(|known| known.id == entry.id) {

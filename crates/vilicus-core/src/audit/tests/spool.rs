@@ -357,6 +357,76 @@ fn a_long_replay_holds_nobody_up() {
     }
 }
 
+/// A client that asks again as soon as it is answered leaves no moment at which nothing is asked. The writer is
+/// found all the same once it is back, what waited goes first and in order, and the client is answered
+/// throughout, with room in the spool and with none.
+#[test]
+fn a_client_that_never_pauses_does_not_keep_the_replay_from_going_on() {
+    const WAITING: u8 = 40;
+    for is_full in [false, true] {
+        let paths = new_paths(&format!("trail-no-pause-{is_full}"));
+        let clocks = SetClocks::at(noon());
+        create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+        let size = SpoolSize {
+            entries: if is_full { WAITING.into() } else { 100_000 },
+            reserve: 2,
+        };
+        let core = Core::of_size(paths, Writer::new(), SPOOLING, size);
+        core.lose_the_writer();
+        for number in 1..WAITING {
+            core.append(number).expect("room");
+        }
+        let (trail, tier) = (core.trail.clone(), Tier::ReversibleWrite);
+        let (tell, told) = channel();
+        let client = core.runtime.spawn(async move {
+            loop {
+                // As a client that retries at once, whose refusals have their entries too.
+                let _ = trail.ready(tier, ORDINARY).await;
+                let kept = trail.append(&owed(200), ORDINARY).await;
+                if tell.send(kept).is_err() || kept == Ok(Kept::InLog) {
+                    return;
+                }
+            }
+        });
+        // It has asked several times, and goes on.
+        for _ in 0..5 {
+            let kept = told.recv_timeout(LONG).expect("answered");
+            assert_eq!(kept.is_ok(), !is_full, "{kept:?}");
+        }
+        core.writer.set(Mode::Records);
+        // That the client has an entry in the log itself says that nothing waits any more.
+        core.runtime.block_on(client).expect("ran");
+        for kept in told.try_iter() {
+            let is_refused = is_full && kept == Err(Unrecorded::SpoolFull);
+            assert!(kept.is_ok() || is_refused, "{kept:?}");
+        }
+        assert_recorded(&core.writer, (0..WAITING).chain([200]));
+    }
+}
+
+/// A writer that takes connections and does not greet holds up nobody who does not need it, however long the
+/// Core waits for its word.
+#[test]
+fn a_connection_that_is_being_made_holds_nobody_up() {
+    let core = Core::new("trail-no-greeting", PATIENT);
+    core.writer.set(Mode::Refuses(AuditError::NotRecorded));
+    assert_eq!(core.append(0), Ok(Kept::Spooled));
+    let (_, taken) = core.writer.connections();
+    core.writer.set(Mode::NeverGreets);
+    core.writer.hang_up();
+    until(|| core.writer.connections().1 > taken);
+    let begun = Instant::now();
+    for number in 1..=4 {
+        assert_eq!(core.append(number), Ok(Kept::Spooled));
+        assert_eq!(core.ready(Tier::ReversibleWrite, ORDINARY), Ok(()));
+    }
+    assert!(
+        begun.elapsed() < PATIENT.append / 2,
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
 /// While the writer records what waited, a new action that needs the log waits for that.
 #[test]
 fn what_needs_the_log_waits_for_what_waited() {
@@ -538,20 +608,18 @@ fn a_writer_that_left_is_tried_again_soon() {
 #[test]
 fn a_writer_that_hangs_does_not_hold_up_each_entry() {
     let bounds = Bounds {
-        owed: LONG,
+        owed: 100 * LONG,
         ..SPOOLING
     };
     let core = Core::new("trail-hung", bounds);
     core.writer.set(Mode::Silent);
-    let begun = Instant::now();
     assert_eq!(core.append(0), Ok(Kept::Spooled));
-    assert!(begun.elapsed() >= SPOOLING.append);
-    let begun = Instant::now();
+    let sent = core.writer.sent();
     for number in 1..=4 {
         assert_eq!(core.append(number), Ok(Kept::Spooled));
         std::thread::sleep(SPOOLING.reconnect);
     }
-    assert!(begun.elapsed() < SPOOLING.append, "{:?}", begun.elapsed());
+    assert_eq!(core.writer.sent(), sent, "nobody waited for it again");
     assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 1);
 }
 

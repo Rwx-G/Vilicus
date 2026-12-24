@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{
@@ -117,6 +118,9 @@ pub(super) struct Link {
     core_db: Arc<Opening>,
     bounds: Bounds,
     connection: Option<Outgoing>,
+    /// The next one, which a task of its own makes: that needs no moment at which nothing is asked, and holds up
+    /// nobody who does not need it.
+    connecting: Option<JoinHandle<io::Result<Outgoing>>>,
     /// When one is made again, while there is none.
     reconnect_at: Instant,
     /// Why the writer does not record, as it was last found.
@@ -150,6 +154,7 @@ impl Link {
             core_db,
             bounds,
             connection: None,
+            connecting: None,
             reconnect_at: Instant::now(),
             ailing: None,
             backlog: Backlog::Unknown,
@@ -208,9 +213,9 @@ impl Link {
         }
     }
 
-    /// Entries wait, and nothing says that the writer does not take them.
+    /// Entries wait, there is a connection, and nothing says that the writer does not take them.
     fn is_sending(&self) -> bool {
-        self.waiting() > 0 && self.ailing.is_none()
+        self.waiting() > 0 && self.ailing.is_none() && self.connection.is_some()
     }
 
     /// Has a connection open while nothing is asked: a writer told to stop ends at once when it has none,
@@ -238,10 +243,60 @@ impl Link {
             self.reconnect_at = Instant::now() + self.bounds.reconnect;
             return;
         }
-        sleep_until(self.reconnect_at).await;
-        self.reconnect_at = Instant::now() + self.bounds.reconnect;
-        // One that fails is said by the entry that needs it. One that is made says nothing of the log.
-        let _ = self.connected().await;
+        if self.connecting.is_none() {
+            sleep_until(self.reconnect_at).await;
+            self.begin_connection();
+        }
+        self.end_connection().await;
+    }
+
+    /// Has a task make the connection, when there is none and none is being made.
+    fn begin_connection(&mut self) {
+        if self.connection.is_some() || self.connecting.is_some() {
+            return;
+        }
+        let (socket, answer) = (self.socket.clone(), self.bounds.append);
+        let (thread, places) = (Arc::clone(&self.thread), Arc::clone(&self.places));
+        self.connecting = Some(tokio::spawn(async move {
+            Outgoing::connect(&socket, AUDIT_PROTOCOL, &thread, &places, answer).await
+        }));
+    }
+
+    /// Waits for the connection that is being made. Given up, it goes on.
+    async fn made_connection(&mut self) -> io::Result<()> {
+        let Some(connecting) = &mut self.connecting else {
+            return Ok(());
+        };
+        let made = connecting.await;
+        self.connecting = None;
+        // A task ends otherwise only with the runtime, or by a panic, which aborts (D131).
+        self.connection = Some(made.map_err(io::Error::other).flatten().inspect_err(|_| {
+            self.reconnect_at = Instant::now() + self.bounds.reconnect;
+        })?);
+        Ok(())
+    }
+
+    /// The same, for no entry in particular. One that fails is said by the entry that needs it, or by those that
+    /// wait. One that is made says nothing of the log.
+    async fn end_connection(&mut self) {
+        if let Err(error) = self.made_connection().await
+            && self.waiting() > 0
+        {
+            let ailing = Ailing {
+                why: Unrecorded::Away,
+                is_until_an_entry: false,
+            };
+            self.ail(ailing, format_args!("{error}"));
+        }
+    }
+
+    /// Takes the next step to a connection, and waits for nothing.
+    async fn advance_connection(&mut self) {
+        match &self.connecting {
+            Some(connecting) if connecting.is_finished() => self.end_connection().await,
+            None if Instant::now() >= self.reconnect_at => self.begin_connection(),
+            _ => {}
+        }
     }
 
     /// Why the writer does not record, or `else_` when nothing says that it does not.
@@ -433,12 +488,14 @@ impl Link {
     /// Sends the first entries that wait, `most` at most, when it is time. A slow writer gets one: each of them
     /// holds up whoever asks meanwhile.
     async fn send_waiting(&mut self, most: usize) {
+        if self.waiting() > 0 && self.connection.is_none() {
+            self.advance_connection().await;
+            if self.connection.is_none() {
+                return;
+            }
+        }
         let is_known = matches!(self.backlog, Backlog::Known(_));
         if (!is_known || self.ailing.is_some()) && Instant::now() < self.due {
-            return;
-        }
-        if self.ailing.is_some() && self.connection.is_none() && self.waiting() > 0 {
-            // It is made while nobody waits for it.
             return;
         }
         if !is_known {
@@ -539,15 +596,18 @@ impl Link {
     }
 
     async fn connected(&mut self) -> io::Result<&mut Outgoing> {
-        let connection = match self.connection.take() {
-            Some(connection) => connection,
-            None => {
-                let answer = self.bounds.append;
-                let (thread, places) = (&self.thread, &self.places);
-                Outgoing::connect(&self.socket, AUDIT_PROTOCOL, thread, places, answer).await?
-            }
-        };
-        Ok(self.connection.insert(connection))
+        if self
+            .connecting
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
+            // One that failed says how the writer was then.
+            let _ = self.made_connection().await;
+        }
+        self.begin_connection();
+        self.made_connection().await?;
+        let none = || io::Error::other("there is no connection");
+        self.connection.as_mut().ok_or_else(none)
     }
 
     /// The log that has the entry, or that takes the next.

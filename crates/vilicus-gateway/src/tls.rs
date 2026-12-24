@@ -68,13 +68,13 @@ impl fmt::Display for CertificateError {
     }
 }
 
-/// The primitives and the groups (D27). A client that has the hybrid group gets it, wherever it lists it, and
+/// The groups (D27). Without secp384r1, which rustls ranks above X25519: a client that offers both would pay a
+/// second round trip (D177). A client that has the hybrid group gets it, wherever it lists it, and
 /// one that has not connects with another: rustls ranks the groups both have by its own measure.
 const GROUPS: &[&dyn SupportedKxGroup] = &[
     kx_group::X25519MLKEM768,
     kx_group::X25519,
     kx_group::SECP256R1,
-    kx_group::SECP384R1,
 ];
 
 fn provider() -> CryptoProvider {

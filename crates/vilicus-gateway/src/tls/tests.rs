@@ -75,22 +75,20 @@ fn the_groups_are_those_of_d27_in_its_order() {
         [
             NamedGroup::X25519MLKEM768,
             NamedGroup::X25519,
-            NamedGroup::secp256r1,
-            NamedGroup::secp384r1
+            NamedGroup::secp256r1
         ]
     );
 }
 
 /// rustls 0.23.49 ranks the groups both sides have, where 0.23.45 took the first of the client (the spike of
-/// E3): the hybrid one before all, then secp384r1. The order of the client counts between equals. Another
+/// E3): the hybrid one before all, and X25519 and secp256r1 alike. The order of the client counts between equals. Another
 /// version may choose otherwise, and this says so.
 #[test]
 fn the_group_is_chosen_by_rank_and_then_by_the_order_of_the_client() {
     let (hybrid, x25519) = (kx_group::X25519MLKEM768, kx_group::X25519);
-    let (p256, p384) = (kx_group::SECP256R1, kx_group::SECP384R1);
+    let p256 = kx_group::SECP256R1;
     for (offered, expected) in [
         (vec![x25519, hybrid], hybrid),
-        (vec![x25519, p256, p384], p384),
         (vec![x25519, p256], x25519),
         (vec![p256, x25519], p256),
     ] {
@@ -100,15 +98,39 @@ fn the_group_is_chosen_by_rank_and_then_by_the_order_of_the_client() {
 }
 
 #[test]
-fn a_client_with_no_group_of_the_gateway_is_refused() {
+fn a_client_that_has_p384_alone_is_refused() {
     let certificate = Certificate::of_loopback();
     let (address, server) = serve_one(certificate.config());
     let offer = Offer {
-        groups: vec![kx_group::MLKEM768],
+        groups: vec![kx_group::SECP384R1],
         ..Offer::default()
     };
     assert!(connect(address, &certificate, offer).is_err());
-    assert!(server.join().expect("served").is_err());
+    let refused = server.join().expect("served").expect_err("no handshake");
+    let refused = refused.downcast::<rustls::Error>().expect("of rustls");
+    assert_eq!(
+        refused,
+        rustls::Error::PeerIncompatible(rustls::PeerIncompatible::NoKxGroupsInCommon)
+    );
+}
+
+/// A client sends its share for the first group it lists. The Gateway takes that one of the three such a client
+/// has, and asks for no other with a second round trip.
+#[test]
+fn a_classical_client_that_has_p384_too_needs_one_round_trip() {
+    let certificate = Certificate::of_loopback();
+    let (address, server) = serve_one(certificate.config());
+    let offer = Offer {
+        groups: vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
+        ..Offer::default()
+    };
+    let client = connect(address, &certificate, offer).expect("connected");
+    assert_eq!(
+        client.conn.handshake_kind(),
+        Some(rustls::HandshakeKind::Full)
+    );
+    let agreed = server.join().expect("served").expect("a handshake");
+    assert_eq!(agreed, Some(NamedGroup::X25519));
 }
 
 /// The Gateway speaks HTTP/1.1 alone, and says so to a client that asks.

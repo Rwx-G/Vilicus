@@ -73,6 +73,9 @@ python3 "$files/ci/check_units.py" --loaded $sockets vilicus-gateway.service vil
 # --- AC4 and AC6: an instance that is not set up
 fingerprint_of() { openssl x509 -noout -fingerprint -sha256 | cut -d= -f2; }
 served() { openssl s_client -connect "$1" -showcerts </dev/null 2>/dev/null | openssl x509; }
+# The Gateway is ready before the Core gave it the temporary certificate.
+serves() { served "$1" >/dev/null 2>&1; }
+wait_for "the setup has its certificate" serves 10.77.0.1:8444
 served 10.77.0.1:8444 >"$work/temporary.pem"
 fingerprint=$(fingerprint_of <"$work/temporary.pem")
 test -n "$fingerprint" || failed "no temporary certificate"
@@ -104,6 +107,7 @@ done
 sudo systemctl daemon-reload
 sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
+wait_for "the setup has its certificate" serves 10.77.0.1:8444
 served 10.77.0.1:8444 >"$work/temporary.pem"
 is "an interface the operator excluded reaches nothing" "$(from_there)" 000
 is "and the others do" "$(ask_from home https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
@@ -157,7 +161,9 @@ group() {
     | sed -nE 's/^Negotiated TLS1.3 group: //p; s/^Peer Temp Key: (ECDH, )?([^,]+),.*/\2/p' | sed 's/prime256v1/secp256r1/'
 }
 is "a client of OpenSSL gets the hybrid group" "$(group)" X25519MLKEM768
-for one in X25519 secp256r1 secp384r1; do is "one that has $one alone connects" "$(group -groups $one)" $one; done
+for one in X25519 secp256r1; do is "one that has $one alone connects" "$(group -groups $one)" $one; done
+is "one that has secp384r1 alone does not" "$(group -groups secp384r1)" ""
+is "one that has it beside others gets the group of its share" "$(group -groups X25519:secp256r1:secp384r1)" X25519
 if openssl s_client -connect 10.77.0.1:443 -tls1_2 </dev/null >"$work/old" 2>&1; then failed "TLS 1.2 is accepted"; fi
 grep -q "alert protocol version" "$work/old" || failed "TLS 1.2 is refused otherwise: $(cat "$work/old")"
 echo "ok: TLS 1.2 is refused"

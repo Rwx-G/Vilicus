@@ -798,12 +798,14 @@ fn the_last_check_of_the_audit_chain_is_kept() {
 fn audit_loss(mark: u64) -> AuditLossRow {
     AuditLossRow {
         mark,
-        entries_before: 9,
+        is_replaced: mark % 2 == 1,
+        entries_before: (mark > 1).then_some(9),
         entries_now: 4,
         times: 3,
         first_seen_at: at(5),
         last_seen_at: at(6),
         told_at: at(7),
+        told_times: 2,
     }
 }
 
@@ -814,14 +816,16 @@ fn a_loss_of_the_audit_log_is_kept_until_it_is_removed() {
     let (dir, mut store) = created("core-audit-loss");
     within(&mut store, |tables| {
         assert_eq!(tables.audit_loss()?, None);
-        tables.set_audit_loss(&audit_loss(1))?;
-        tables.set_audit_loss(&audit_loss(2))?;
+        for loss in [1, 2, 3, 4].map(audit_loss) {
+            tables.set_audit_loss(&loss)?;
+            assert_eq!(tables.audit_loss()?, Some(loss));
+        }
         tables.replace_audit_log(subject(1)).map(drop)
     });
     store.close().expect("closed");
     let mut store = open_core(&dir, &KEY, seal()).expect("opened");
     within(&mut store, |tables| {
-        assert_eq!(tables.audit_loss()?, Some(audit_loss(2)));
+        assert_eq!(tables.audit_loss()?, Some(audit_loss(4)));
         tables.remove_audit_loss()?;
         assert_eq!(tables.audit_loss()?, None);
         assert!(tables.remove_audit_loss().is_err(), "there is none");

@@ -369,33 +369,22 @@ fn replaced(entries_before: Option<u64>) -> Alert {
     InstanceAdminAlert::AuditLogReplaced { entries_before }.into()
 }
 
-/// However often an audit log loses its end or is replaced, that is one row, which stays within the bound. Of logs
-/// that were replaced it tells the largest nobody was told of, and after that the next one. The largest loss of an
-/// end is for `core.db` to keep.
+/// However often an audit log loses its end or is replaced, that is one row, which stays within the bound. Which of
+/// the losses it tells is for `core.db` to say.
 #[test]
-fn losses_of_the_audit_log_take_one_place_with_the_largest() {
-    let (_, mut store) = new_store("alerts-audit-losses");
-    let told = |store: &mut CoreStore| {
-        let queued = all(store);
+fn losses_of_the_audit_log_take_one_place() {
+    for (label, first, last) in [
+        ("alerts-audit-losses", end_lost(500, 3), end_lost(4, 3)),
+        ("alerts-audit-logs", replaced(Some(5)), replaced(None)),
+    ] {
+        let (_, mut store) = new_store(label);
+        for alert in [&first, &last] {
+            raise(&mut store, alert);
+        }
+        let queued = all(&mut store);
         assert_eq!(queued.len(), 1);
-        (queued[0].id, queued[0].alert.clone(), queued[0].times)
-    };
-    for alert in [end_lost(500, 3), end_lost(4, 3)] {
-        raise(&mut store, &alert);
+        assert_eq!((&queued[0].alert, queued[0].times), (&last, 2));
     }
-    let (_, alert, times) = told(&mut store);
-    assert_eq!((alert, times), (end_lost(4, 3), 2));
-
-    let (_, mut store) = new_store("alerts-audit-logs");
-    for entries in [None, Some(5), Some(2), None] {
-        raise(&mut store, &replaced(entries));
-    }
-    let (id, alert, times) = told(&mut store);
-    assert_eq!((alert, times), (replaced(Some(5)), 4));
-    deliver(&mut store, id, ADMIN);
-    raise(&mut store, &replaced(Some(3)));
-    let (_, alert, times) = told(&mut store);
-    assert_eq!((alert, times), (replaced(Some(3)), 5));
 }
 
 /// Review M4: an alert raised again is sent again to whoever has it, or is being sent it, and stays to be

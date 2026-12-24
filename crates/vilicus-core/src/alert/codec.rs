@@ -323,23 +323,6 @@ impl Alert {
             && (one.kind, one.cause) == (other_form.kind, other_form.cause)
     }
 
-    /// What one row tells of this alert and of `untold`, the same one raised before, which not everybody has yet.
-    /// That is this one, but for an audit log that another one replaced: a small one would hide a large one before
-    /// it. For a lost end `core.db` keeps the largest itself, until it is acknowledged.
-    pub(super) fn over(self, untold: Self) -> Self {
-        use InstanceAdminAlert::AuditLogReplaced;
-        let is_less = match (&self, &untold) {
-            (
-                Self::InstanceAdmin(AuditLogReplaced { entries_before }),
-                Self::InstanceAdmin(AuditLogReplaced {
-                    entries_before: untold_before,
-                }),
-            ) => entries_before < untold_before,
-            _ => false,
-        };
-        if is_less { untold } else { self }
-    }
-
     pub(super) fn stored_form(&self) -> StoredForm {
         let (kind, parameters) = match self {
             Self::EveryAdult(alert) => alert.write(),

@@ -186,6 +186,15 @@ impl Writer {
         log.entries.clear();
     }
 
+    /// The place of its last entry.
+    pub(crate) fn end(&self) -> AuditReceipt {
+        let log = self.log();
+        AuditReceipt {
+            log: log.id,
+            position: log.position(log.entries.len()),
+        }
+    }
+
     /// Leaves the log with its first `count` entries, as an older copy of it.
     fn cut(&self, count: usize) {
         self.log().entries.truncate(count);

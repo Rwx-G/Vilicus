@@ -40,7 +40,7 @@ pub(crate) enum AdminRefused {
     DoubtedAgain,
     /// No loss of the audit log waits to be acknowledged.
     NothingLost,
-    /// The audit log lost entries again since the operator was shown its loss.
+    /// The audit log lost entries again since the operator was shown its loss, and the Core does not know them apart.
     LostAgain,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
@@ -262,8 +262,9 @@ impl AdminService {
                 Ok((AdminReply::AuditCheckKept, Some(owed)))
             }
             AdminRequest::AuditLossState => {
-                let loss = core_db.audit_loss().await?.map(|row| AuditLoss {
+                let loss = core_db.show_audit_loss().await?.map(|row| AuditLoss {
                     mark: row.mark,
+                    is_replaced: row.is_replaced,
                     entries_before: row.entries_before,
                     entries_now: row.entries_now,
                     times: u64::from(row.times),
@@ -278,8 +279,9 @@ impl AdminService {
                     standing,
                     outcome: AuditOutcome::Done,
                 })?;
-                core_db.acknowledge_audit_loss(mark, owed.clone()).await?;
-                Ok((AdminReply::AuditLossAcknowledged, Some(owed)))
+                let is_lost_again = core_db.acknowledge_audit_loss(mark, owed.clone()).await?;
+                let reply = AdminReply::AuditLossAcknowledged { is_lost_again };
+                Ok((reply, Some(owed)))
             }
         }
     }

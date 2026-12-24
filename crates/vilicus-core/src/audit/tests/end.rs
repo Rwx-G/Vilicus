@@ -38,6 +38,13 @@ impl Core {
         alerts[0].times
     }
 
+    /// How many losses wait to be acknowledged.
+    fn losses(&self) -> u32 {
+        let core_db = self.core_db.get().expect("open");
+        let loss = self.runtime.block_on(core_db.show_audit_loss());
+        loss.expect("read").map_or(0, |loss| loss.times)
+    }
+
     /// The place `core.db` has.
     fn kept(&self) -> Option<u64> {
         let core_db = self.core_db.get().expect("open");
@@ -144,10 +151,10 @@ fn a_cut_end_is_told_once_and_the_log_takes_entries() {
     let core = Core::started(paths, writer);
     assert_eq!(core.ends_lost(), [(3, 1)], "nor by the next Core");
     // What it has now is known in its turn.
-    assert_eq!(core.times(), 1);
+    assert_eq!((core.times(), core.losses()), (1, 1));
     core.restart_writer(|writer| writer.cut(2));
-    assert_eq!(core.times(), 2, "on the same alert");
-    assert_eq!(core.ends_lost(), [(3, 1)], "the larger one");
+    assert_eq!(core.losses(), 2);
+    assert_eq!(core.times(), 1, "told once an hour at most");
 }
 
 /// The place that was lost waits for no commit any more: none brings it back.
@@ -285,8 +292,9 @@ fn a_new_log_has_no_lost_end() {
     core.wait_compared(before);
     assert_eq!(core.ends_lost(), []);
     assert_eq!(core.alerts(), [replaced(3)]);
+    assert_eq!(core.losses(), 2);
     core.restart_writer(|writer| writer.cut(1));
-    assert_eq!(core.ends_lost().len(), 1);
+    assert_eq!(core.losses(), 3);
 }
 
 /// A backup put back whole has both of one moment. That is the case that nobody can tell from both having been
@@ -345,11 +353,11 @@ fn a_log_that_left_is_told_with_its_count() {
         }
     });
     assert_eq!(core.alerts(), [replaced(5)], "the first one again, cut");
-    assert_eq!(core.times(), 2);
+    assert_eq!(core.losses(), 2);
 }
 
-/// A writer that takes a connection and answers nothing is away: an entry that comes as it is compared with waits in
-/// the spool, in the time there is for one.
+/// A writer that takes a connection and answers nothing: an entry that comes as it is compared with waits in the
+/// spool, in the time there is for one. It is the entry that says that the writer is away, once it was tried.
 #[test]
 fn an_entry_behind_a_comparison_without_an_answer_waits_in_the_spool() {
     let core = core_within(Bounds::CORE, "end-hung", 1);

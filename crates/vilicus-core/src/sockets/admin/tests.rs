@@ -5,7 +5,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
-use vilicus_proto::audit::{AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition};
+use vilicus_proto::audit::{
+    AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
+};
 use vilicus_types::{
     ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, Principal, SuspensionCause, UtcMillis,
 };
@@ -583,8 +585,16 @@ fn a_broken_log_does_not_lose_the_check_that_found_it() {
 
 impl Core {
     fn lose(&self, before: u64, now: u64) {
-        let noted = self.db().note_audit_end(end_of_a_log(now), Some(before));
-        self.runtime.block_on(noted).expect("kept");
+        let real = self.writer.end();
+        let short = AuditReceipt {
+            log: real.log,
+            ..end_of_a_log(now)
+        };
+        // The end that the writer has is the one known after it: a comparison finds no other loss.
+        for (end, lost) in [(short, Some(before)), (real, None)] {
+            let noted = self.db().note_audit_end(end, lost);
+            self.runtime.block_on(noted).expect("kept");
+        }
     }
 
     fn loss(&self) -> Option<AuditLoss> {
@@ -610,27 +620,34 @@ fn a_loss_is_shown_and_acknowledged_with_its_entry() {
     let shown = core.loss().expect("lost");
     core.clocks.pass(HOUR);
     core.lose(5, 4);
-    let refused = core.acknowledge_loss(shown.mark);
+    let refused = core.acknowledge_loss(shown.mark ^ 1);
     assert_eq!(refused, Err(AdminRefused::LostAgain));
+    let done = |is_lost_again| Ok(AdminReply::AuditLossAcknowledged { is_lost_again });
+    assert_eq!(core.acknowledge_loss(shown.mark), done(true));
     let now = core.loss().expect("lost");
-    let expected = AuditLoss {
-        mark: now.mark,
-        entries_before: 9,
-        entries_now: 4,
-        times: 2,
-        first_seen_at: noon(),
-        last_seen_at: after(noon(), HOUR_MILLIS),
-    };
-    assert_eq!(now, expected);
+    for (loss, entries_before, seen_at) in
+        [(&shown, 9, noon()), (&now, 5, after(noon(), HOUR_MILLIS))]
+    {
+        let expected = AuditLoss {
+            mark: loss.mark,
+            is_replaced: false,
+            entries_before: Some(entries_before),
+            entries_now: 4,
+            times: 1,
+            first_seen_at: seen_at,
+            last_seen_at: seen_at,
+        };
+        assert_eq!(*loss, expected);
+    }
     core.writer.forget("audit.loss");
-    let done = core.acknowledge_loss(now.mark);
-    assert_eq!(done, Ok(AdminReply::AuditLossAcknowledged));
+    assert_eq!(core.acknowledge_loss(now.mark), done(false));
     let entries = core.writer.entries();
     let outcomes: Vec<_> = entries.iter().map(|entry| entry.outcome.clone()).collect();
     let refused = |why: AdminRefused| AuditOutcome::Refused(why.code());
     let expected = [
         refused(AdminRefused::NothingLost),
         refused(AdminRefused::LostAgain),
+        AuditOutcome::Done,
         AuditOutcome::Done,
     ];
     assert_eq!(outcomes, expected);

@@ -4,8 +4,7 @@
 //!
 //! There is one alert of a kind about one subject, such as a module's file: raised again, it is counted
 //! on it, with the last time and the last occurrence, so one faulty source takes one place however often
-//! it fails. Of audit logs that were replaced and nobody was told of, the largest is kept, not the last. Whoever has
-//! received it is to receive it again, with its new count. Once every recipient had
+//! it fails. Whoever has received it is to receive it again, with its new count. Once every recipient had
 //! it, a repeat is addressed anew, to those the audience holds then.
 //!
 //! # Deliveries
@@ -122,12 +121,7 @@ pub(crate) fn raise(
         is_security: alert.is_security(),
     };
     if let Some(same) = tables.alert_like(&new)? {
-        let untold = Alert::from_stored(same.audience, &same.kind, &same.parameters);
-        let told = match untold.filter(|_| !is_delivered(&same)) {
-            Some(untold) => alert.clone().over(untold),
-            None => alert.clone(),
-        };
-        return repeat(tables, &same, &told.stored_form().parameters, times, at);
+        return repeat(tables, &same, new.parameters, times, at);
     }
     // The count of the lost ones needs no room: it would take that of another.
     let is_full = *alert != InstanceAdminAlert::AlertsDropped.into()

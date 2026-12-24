@@ -405,7 +405,8 @@ pub enum InstanceAdminAlert {
     /// One entry is not recorded, and will not be: the log has another one under its id, or `core.db` or the
     /// spool has it in no form this version knows.
     AuditEntryRefused,
-    /// Another audit log takes the entries than before. Nobody but an operator puts one in its place.
+    /// Another audit log takes the entries than before. Nobody but an operator puts one in its place. It is raised
+    /// again as a lost end is, until root acknowledges it.
     AuditLogReplaced {
         /// How many entries the one before had at least; `None` when that is not known.
         entries_before: Option<u64>,
@@ -674,7 +675,11 @@ impl fmt::Display for InstanceAdminAlert {
                 if let Some(entries) = entries_before {
                     write!(formatter, ", which had {entries} entries at least")?;
                 }
-                formatter.write_str(": if nobody meant it, look for the old one in the backups")
+                formatter.write_str(
+                    ": that is what to expect once root began a new log with the permit `new-log`; if nobody did, \
+                     look for the old one in the backups. This is told again each day until root runs \
+                     `vilicus audit acknowledge`",
+                )
             }
             Self::AuditEndLost {
                 entries_before,

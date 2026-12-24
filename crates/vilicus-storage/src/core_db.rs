@@ -185,12 +185,14 @@ const SCHEMA: &str = "
     CREATE TABLE audit_loss (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         mark INTEGER NOT NULL CHECK (mark >= 0),
-        entries_before INTEGER NOT NULL CHECK (entries_before >= 0),
+        is_replaced INTEGER NOT NULL CHECK (is_replaced IN (0, 1)),
+        entries_before INTEGER CHECK (entries_before >= 0),
         entries_now INTEGER NOT NULL CHECK (entries_now >= 0),
         times INTEGER NOT NULL CHECK (times >= 1),
         first_seen_at INTEGER NOT NULL,
         last_seen_at INTEGER NOT NULL,
-        told_at INTEGER NOT NULL
+        told_at INTEGER NOT NULL,
+        told_times INTEGER NOT NULL CHECK (told_times BETWEEN 0 AND times)
     ) STRICT;
 ";
 
@@ -407,9 +409,11 @@ pub enum AuditCheckResult {
 pub struct AuditLossRow {
     /// A random number that each further loss changes: an acknowledgement names it, and covers what was shown alone.
     pub mark: u64,
-    /// How many entries the log had, at the largest of these losses.
-    pub entries_before: u64,
-    /// How many it had after that one.
+    /// The largest of these losses is that of a whole log, whose place another one took.
+    pub is_replaced: bool,
+    /// How many entries the log had at that loss; `None` when that is not known.
+    pub entries_before: Option<u64>,
+    /// How many of its own it had after it.
     pub entries_now: u64,
     /// How many losses were seen since the last acknowledgement.
     pub times: u32,
@@ -419,6 +423,8 @@ pub struct AuditLossRow {
     pub last_seen_at: UtcMillis,
     /// When the instance admin was last told of them.
     pub told_at: UtcMillis,
+    /// How many of them there were then; 0 when that is still to come.
+    pub told_times: u32,
 }
 
 /// What computes and checks the MAC of the rows that must agree, under a key this crate never holds.
@@ -1363,18 +1369,24 @@ impl CoreTables<'_> {
     pub fn audit_loss(&self) -> Result<Option<AuditLossRow>> {
         let column = |column| malformed("audit_loss", column);
         let mut found = self.rows(
-            "SELECT mark, entries_before, entries_now, times, first_seen_at, last_seen_at, told_at
+            "SELECT mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at,
+                    told_at, told_times
              FROM audit_loss",
             [],
             |row| {
                 Ok(AuditLossRow {
                     mark: unsigned(row.get(0)?, column("mark"))?,
-                    entries_before: unsigned(row.get(1)?, column("entries_before"))?,
-                    entries_now: unsigned(row.get(2)?, column("entries_now"))?,
-                    times: row.get(3)?,
-                    first_seen_at: instant(row.get(4)?, column("first_seen_at"))?,
-                    last_seen_at: instant(row.get(5)?, column("last_seen_at"))?,
-                    told_at: instant(row.get(6)?, column("told_at"))?,
+                    is_replaced: row.get(1)?,
+                    entries_before: row
+                        .get::<_, Option<i64>>(2)?
+                        .map(|count| unsigned(count, column("entries_before")))
+                        .transpose()?,
+                    entries_now: unsigned(row.get(3)?, column("entries_now"))?,
+                    times: row.get(4)?,
+                    first_seen_at: instant(row.get(5)?, column("first_seen_at"))?,
+                    last_seen_at: instant(row.get(6)?, column("last_seen_at"))?,
+                    told_at: instant(row.get(7)?, column("told_at"))?,
+                    told_times: row.get(8)?,
                 })
             },
         )?;
@@ -1386,16 +1398,21 @@ impl CoreTables<'_> {
         let column = |column| malformed("audit_loss", column);
         self.change_one(
             "INSERT OR REPLACE INTO audit_loss
-             (id, mark, entries_before, entries_now, times, first_seen_at, last_seen_at, told_at)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (id, mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at,
+              told_at, told_times)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 signed(loss.mark, column("mark"))?,
-                signed(loss.entries_before, column("entries_before"))?,
+                loss.is_replaced,
+                loss.entries_before
+                    .map(|count| signed(count, column("entries_before")))
+                    .transpose()?,
                 signed(loss.entries_now, column("entries_now"))?,
                 loss.times,
                 loss.first_seen_at.as_millis(),
                 loss.last_seen_at.as_millis(),
                 loss.told_at.as_millis(),
+                loss.told_times,
             ],
         )
     }

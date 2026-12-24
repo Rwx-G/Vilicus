@@ -135,7 +135,8 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
 ```
 
   The writer removes that file as it begins the log, and also when it finds an `audit.db`. `vilicus instance create`
-  leaves it for a new instance.
+  leaves it for a new instance. The Core tells the instance admin that another log took the place of the last one, which
+  is what to expect here, and tells it again each day until `vilicus audit acknowledge`, as below.
 - **The log does not open, or is not as the writer left it.** The writer leaves the files as they are and records
   nothing until it is started again. Copy the directory away before you change anything. While it runs, the writer
   takes any change by another process for damage, also of a mode, an owner or a hard link, and SQLite run by root
@@ -169,8 +170,9 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   If nobody meant it, look in the backups for the last log that has the entries. To put that one back shows the same
   alert again, for the entries that were added to the short one. The alert comes back each day, also after you received
   it and after a restart, until `vilicus audit acknowledge` at a terminal: it shows how many entries there were and were
-  left, and when the Core saw it. Another loss before that is counted on the same alert, with the numbers of the largest
-  one; the journal of the Core has each. One after that is a new alert.
+  left, and when the Core saw it. Another loss before that waits with the first one, and is told within the hour, with
+  the numbers of the largest; the journal of the Core has each. The largest is a whole log that another one replaced,
+  then an older copy that grew since, of which nobody knows how many entries are gone. One after that is a new alert.
 - **"The audit writer does not say whether the audit log still has its last entries"**: for five minutes, no comparison of
   the log with the place the Core keeps came to an end. Entries may be recorded all the same, and a log that was cut
   meanwhile is not noticed. The journal of the Core has why the first attempt failed, and says when the log is
@@ -289,8 +291,10 @@ before you try again.
 suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
-`vilicus audit acknowledge` ends the alert that the audit log lost entries, which comes back until then. It shows the
-loss first. If the log loses entries again while the question waits, nothing is acknowledged: run the command again.
+`vilicus audit acknowledge` ends the alert that the audit log lost entries, or that another log took its place, which
+comes back until then. It shows the loss first, and covers what it showed: when the log loses entries again while the
+question waits, the command says so, and that loss waits for an acknowledgement of its own. If the Core restarts
+meanwhile as well, nothing is acknowledged. Either way, run the command again.
 
 A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, a check that
 found the chain of the audit log broken, or not as it was noted, with 3, and one whose caller may not open the

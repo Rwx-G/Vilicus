@@ -18,6 +18,7 @@ use vilicus_types::{Id, ModuleName, Partition};
 
 use crate::audit_chain::AuditChainKey;
 use crate::audit_parameters::AuditParametersKey;
+use crate::audit_spool::AuditSpoolKey;
 use crate::core_rows::CoreRowsKey;
 use crate::derive::Label;
 use crate::error::CryptoError;
@@ -77,6 +78,8 @@ pub enum Role {
     CoreRowsKey,
     /// The key of the parameters in audit entries, derived from the instance key (D176).
     AuditParametersKey,
+    /// The key that seals the entries of the Core's audit spool, derived from the instance key.
+    AuditSpoolKey,
     /// The SQLCipher key of `audit.db`, derived from the audit key (D114).
     AuditDatabaseKey,
     /// The key of the audit log's hash chain, derived from the audit key (D22).
@@ -123,6 +126,7 @@ impl Role {
             | (Self::CoreMetadataKey, Self::CoreMetadataKey)
             | (Self::CoreRowsKey, Self::CoreRowsKey)
             | (Self::AuditParametersKey, Self::AuditParametersKey)
+            | (Self::AuditSpoolKey, Self::AuditSpoolKey)
             | (Self::AuditDatabaseKey, Self::AuditDatabaseKey)
             | (Self::AuditChainKey, Self::AuditChainKey)
             | (Self::WrapperSetKey, Self::WrapperSetKey)
@@ -189,6 +193,13 @@ pub(crate) const AUDIT_PARAMETERS_KEY: Derivation = Derivation {
     label: crate::label!("vilicus/v1/audit/parameters-mac"),
     parent: Role::InstanceKey,
     child: Role::AuditParametersKey,
+};
+
+/// The key that seals the entries of the Core's audit spool, from the instance key.
+pub(crate) const AUDIT_SPOOL_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/core/audit-spool"),
+    parent: Role::InstanceKey,
+    child: Role::AuditSpoolKey,
 };
 
 /// The key of `audit.db`, from the audit key (D114).
@@ -314,11 +325,12 @@ pub(crate) const AUDIT_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
         reason = "the registry is read by the tests; the build checks each entry"
     )
 )]
-pub(crate) const DERIVATIONS: [Derivation; 19] = [
+pub(crate) const DERIVATIONS: [Derivation; 20] = [
     HOME_PARTITION_ROOT,
     CORE_METADATA_KEY,
     CORE_ROWS_KEY,
     AUDIT_PARAMETERS_KEY,
+    AUDIT_SPOOL_KEY,
     AUDIT_DATABASE_KEY,
     AUDIT_CHAIN_KEY,
     PERSONAL_FILE_KEY,
@@ -547,6 +559,11 @@ impl InstanceKey {
     pub fn audit_parameters_key(&self) -> Result<AuditParametersKey, CryptoError> {
         let key = derive_child!(self, Self, AUDIT_PARAMETERS_KEY, &[])?;
         Ok(AuditParametersKey::from_key(key.keep_through_stop()?))
+    }
+
+    /// The key that seals the entries of the Core's audit spool, `vilicus/v1/core/audit-spool`.
+    pub fn audit_spool_key(&self) -> Result<AuditSpoolKey, CryptoError> {
+        derive_child!(self, Self, AUDIT_SPOOL_KEY, &[]).map(AuditSpoolKey::from_key)
     }
 
     #[cfg(any(test, feature = "testing"))]

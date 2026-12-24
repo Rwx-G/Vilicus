@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use tokio::runtime::Handle;
 
-use super::{CoreDb, CoreDbUnavailable, CorePaths, check_wrappers};
+use super::{CoreDb, CoreDbUnavailable, CorePaths, SpoolSize, check_wrappers};
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::audit::ParameterHashes;
 use crate::clock::Clocks;
@@ -59,6 +59,8 @@ enum State {
 
 /// `core.db`, open or not yet.
 pub(crate) struct Opening {
+    /// Of the audit spool beside it.
+    spool: SpoolSize,
     /// The data directory, locked for as long as this lives.
     data: OnceLock<File>,
     open: OnceLock<CoreDb>,
@@ -67,18 +69,25 @@ pub(crate) struct Opening {
     state: Mutex<State>,
 }
 
+#[cfg(test)]
 impl Default for Opening {
     fn default() -> Self {
+        Self::new(super::spool::tests::SMALL)
+    }
+}
+
+impl Opening {
+    /// Nothing is open. The audit spool will take as many entries as `spool` says.
+    pub(crate) fn new(spool: SpoolSize) -> Self {
         Self {
+            spool,
             data: OnceLock::new(),
             open: OnceLock::new(),
             hashes: ParameterHashes::unkeyed(),
             state: Mutex::default(),
         }
     }
-}
 
-impl Opening {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -126,7 +135,14 @@ impl Opening {
         let clocks = Arc::clone(&attempt.clocks);
         let opened = self.lock(&attempt.paths.data).and_then(|()| {
             let alerts = Arc::clone(alerts);
-            CoreDb::open(&attempt.paths, clocks, alerts, running, &self.hashes)
+            CoreDb::open(
+                &attempt.paths,
+                clocks,
+                alerts,
+                self.spool,
+                running,
+                &self.hashes,
+            )
         });
         let mut state = self.state();
         if matches!(*state, State::Stopped) {

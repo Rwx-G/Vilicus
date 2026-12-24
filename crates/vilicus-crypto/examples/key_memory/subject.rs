@@ -22,8 +22,9 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac;
 use vilicus_crypto::{
-    AuditKey, CryptoError, InstanceKey, Kdf, KekDerivation, Label, PartitionRoot, PublicKeyWrapper,
-    RecoverySecret, SecretText, SymmetricKey, WrapParams, Wrapper, label, testing,
+    AUDIT_SPOOL_ID_LEN, AuditKey, AuditSpoolPlace, CryptoError, InstanceKey, Kdf, KekDerivation,
+    Label, PartitionRoot, PublicKeyWrapper, RecoverySecret, SecretText, SymmetricKey, WrapParams,
+    Wrapper, label, testing,
 };
 use vilicus_types::{Id, ModuleName, UtcMillis};
 use zeroize::Zeroize;
@@ -143,6 +144,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "new-credential" => new_credential(&file, core),
         "core-rows-mac" => core_rows_mac(material, core),
         "audit-parameters" => audit_parameters(material, core),
+        "audit-spool" => audit_spool(material, core),
         "audit-chain" => audit_chain(material, core),
         "set-mac" => set_mac(&file, core),
         "hpke-wrap" => hpke_wrap(&file, material, core),
@@ -569,6 +571,52 @@ fn audit_parameters(material_path: &Path, core: bool) -> Result<()> {
         std::hint::black_box(&tag);
         pause("LIVE");
         drop((instance, prk, parameters_key, mac_key, tag));
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
+/// Story 6.3: the instance key read from its credential derives the key of the audit spool, which seals an
+/// entry and opens it. The default shape derives the same key on aws-lc-rs directly and keeps its
+/// AES-256-GCM key object until the drop.
+fn audit_spool(material_path: &Path, core: bool) -> Result<()> {
+    let credential = material::credential_path(material_path);
+    let [entry, _] = SET_RECORDS;
+    if core {
+        let instance = InstanceKey::from_credential(&credential, 1)?;
+        let spool_key = measured("spool-key", || instance.audit_spool_key())?;
+        let place = AuditSpoolPlace {
+            spool: [1; AUDIT_SPOOL_ID_LEN],
+            sequence: 1,
+        };
+        let sealed = measured("spool-seal", || spool_key.seal(place, entry))?;
+        measured("spool-open", || spool_key.open(place, &sealed))?;
+        pause("LIVE");
+        drop((instance, spool_key));
+    } else {
+        let read = std::fs::read(&credential)?;
+        let mut instance = vec![0_u8; 64];
+        instance[32..].copy_from_slice(&read);
+        drop(read);
+        say(&format!(
+            "PLANTED instance {:x}",
+            instance[32..].as_ptr().addr()
+        ));
+        let info = material::hkdf_info("vilicus/v1/core/audit-spool", &[]);
+        let (prk, spool_key) = asis_derive(&instance[32..], &info)?;
+        let unbound = UnboundKey::new(&AES_256_GCM, &spool_key).map_err(material::other)?;
+        let key = LessSafeKey::new(unbound);
+        let mut sealed = entry.to_vec();
+        let tag = key
+            .seal_in_place_separate_tag(
+                Nonce::assume_unique_for_key(NONCE),
+                Aad::from(CONTEXT),
+                &mut sealed,
+            )
+            .map_err(material::other)?;
+        std::hint::black_box(&tag);
+        pause("LIVE");
+        drop((instance, prk, spool_key, key, sealed));
     }
     pause("DROPPED");
     Ok(())

@@ -11,15 +11,15 @@ use std::sync::Arc;
 
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
-use vilicus_proto::audit::{AuditError, AuditOutcome};
+use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
-use vilicus_storage::{Acknowledger, SuspensionId};
+use vilicus_storage::{Acknowledger, AuditCheckResult, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
 };
 
 use super::connection::{Connection, Service};
-use crate::audit::{Audited, Event, OwedEntry, Trail, Unrecorded, outcome};
+use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 
@@ -36,10 +36,10 @@ pub(crate) enum AdminRefused {
     NotSuspended,
     /// The clocks came in doubt again, or the Core was restarted, since the operator was shown them.
     DoubtedAgain,
-    /// The audit writer records nothing now, and no command runs without its entry.
+    /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
-    /// It was done, and its audit entry is not known to be recorded yet. `core.db` has it, and it is sent
-    /// again.
+    /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
+    /// is sent again.
     DoneUnrecorded,
     /// It was done, and the audit log has another entry under the id of its own, which is never recorded.
     DoneConflict,
@@ -120,12 +120,12 @@ impl AdminService {
 
     /// Answers `request` once its entry is recorded.
     pub(crate) async fn answer(&self, request: AdminRequest) -> Result<AdminReply, AdminRefused> {
-        let audited = audited(&request).ok_or(AdminRefused::NotRecorded)?;
-        let answered = self.run(request, &audited).await;
+        let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
+        let answered = self.run(request, &audited, standing).await;
         let outcome = match answered {
             Ok((reply, Some(owed))) => {
-                match self.trail.append(&owed).await {
-                    Ok(()) => {}
+                let kept = match self.trail.append(&owed, standing).await {
+                    Ok(kept) => kept,
                     // Sent again it is refused again: `core.db` keeps it, and the instance admin is told.
                     Err(Unrecorded::Refused(AuditError::Conflict)) => {
                         return Err(AdminRefused::DoneConflict);
@@ -134,20 +134,28 @@ impl AdminService {
                         self.trail.owes_core_entry();
                         return Err(AdminRefused::DoneUnrecorded);
                     }
-                }
+                };
                 if let Some(core_db) = self.core_db.get()
                     && core_db.entry_recorded(owed.entry().id).await.is_err()
                 {
                     // It is sent again, and recorded once.
                     self.trail.owes_core_entry();
                 }
-                return Ok(reply);
+                return match (kept, standing) {
+                    (Kept::Spooled, Standing::Ordinary) => Err(AdminRefused::DoneUnrecorded),
+                    (Kept::Spooled, Standing::Emergency) | (Kept::InLog, _) => Ok(reply),
+                };
             }
             Ok((_, None)) => AuditOutcome::Done,
             Err(refused) => outcome::of_command(refused),
         };
         let audited = &audited;
-        let recorded = self.trail.record(Event::Command { audited, outcome }).await;
+        let event = Event::Command {
+            audited,
+            standing,
+            outcome,
+        };
+        let recorded = self.trail.record(event).await;
         // A refusal is one whether or not its entry is recorded, which the log says.
         let (reply, _) = answered?;
         recorded?;
@@ -158,11 +166,15 @@ impl AdminService {
         &self,
         request: AdminRequest,
         audited: &Audited,
+        standing: Standing,
     ) -> Result<Answered, AdminRefused> {
-        if audited.tier() != Tier::Read {
-            self.trail.ready().await?;
-        }
+        // First: without it there is no spool either, and the writer is not what the operator has to see to.
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
+        // What a check of the log found is kept whatever the log and the spool take: a broken chain is when it
+        // matters. Its entry stays in `core.db` when the spool has no room for it.
+        if !matches!(request, AdminRequest::AuditChecked { .. }) {
+            self.trail.ready(audited.tier(), standing).await?;
+        }
         match request {
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
@@ -185,6 +197,7 @@ impl AdminService {
             } => {
                 let owed = self.trail.made(Event::Command {
                     audited,
+                    standing,
                     outcome: AuditOutcome::Done,
                 })?;
                 let id = SuspensionId::from_i64(suspension);
@@ -197,17 +210,57 @@ impl AdminService {
                 };
                 Ok((reply, Some(owed)))
             }
+            AdminRequest::AuditChecked { finding } => {
+                let outcome = match &finding {
+                    Some(AuditFinding::Whole { .. }) => AuditOutcome::Done,
+                    Some(AuditFinding::NotAsNoted { .. }) => {
+                        AuditOutcome::Failed(ErrorCode::from_static("audit.note_differs"))
+                    }
+                    Some(AuditFinding::Broken { flaw, .. })
+                        if flaw.is_against_an_earlier_place() =>
+                    {
+                        AuditOutcome::Failed(ErrorCode::from_static("audit.chain_changed"))
+                    }
+                    Some(AuditFinding::Broken { .. }) => {
+                        AuditOutcome::Failed(ErrorCode::from_static("audit.chain_broken"))
+                    }
+                    None => AuditOutcome::Failed(AuditError::NotChecked.code()),
+                };
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome,
+                })?;
+                let found = match finding {
+                    Some(AuditFinding::Whole { log, head }) => Some(AuditCheckResult::Whole {
+                        log,
+                        sequence: head.sequence,
+                        hash: head.hash.0.to_vec(),
+                    }),
+                    Some(AuditFinding::Broken { sequence, flaw }) => {
+                        Some(AuditCheckResult::Broken { sequence, flaw })
+                    }
+                    // A note may be mistyped, so it says nothing of how the chain stands.
+                    Some(AuditFinding::NotAsNoted { .. }) | None => None,
+                };
+                core_db.note_audit_check(found, owed.clone()).await?;
+                Ok((AdminReply::AuditCheckKept, Some(owed)))
+            }
         }
     }
 }
 
-/// What the entry of `request` says. A secret that comes with a command is no part of its request.
-fn audited(request: &AdminRequest) -> Option<Audited> {
-    let (action, tier) = match request {
-        AdminRequest::ClockState => ("clock.state", Tier::Read),
-        AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly),
+/// What the entry of `request` says, and whether the command is of the emergency set. A secret that comes with
+/// a command is no part of its request.
+fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
+    use Standing::Ordinary;
+    let (action, tier, standing) = match request {
+        AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
+        AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
+        AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
     };
-    Audited::new(ActionName::from_static(action), tier, request).ok()
+    let audited = Audited::new(ActionName::from_static(action), tier, request).ok()?;
+    Some((audited, standing))
 }
 
 /// The security delays among `deadlines` that are not over.

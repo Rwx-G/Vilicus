@@ -49,8 +49,8 @@ impl CallLength {
 }
 
 /// Runs the Core over new files in `directory`, with one call running, until SIGTERM. Its entry goes to the
-/// audit writer that listens on `audit`. Without one the call is a read, by its tier: a host that may have no audit
-/// writer lets no other begin.
+/// audit writer that listens on `audit`. Without one the call is a read, by its tier, whose entry has its place in
+/// the spool of the `core.db` in `directory`.
 pub(crate) fn run(
     directory: &str,
     length: CallLength,
@@ -190,8 +190,9 @@ async fn act(
     let module = ModuleName::from_static(REFERENCE.name);
     let asked = (own_action, invocation);
     let acting = execution.act(ActionTimer::start(), writers, &module, asked, job);
-    if let Err(error) = acting.await {
-        println!("not answered: {error}");
+    match acting.await {
+        Ok(_) => println!("answered"),
+        Err(error) => println!("not answered: {error}"),
     }
 }
 

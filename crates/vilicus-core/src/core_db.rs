@@ -17,7 +17,8 @@
 //! wait are stored and the deadlines looked at, in one commit. What cannot be written changes nothing:
 //! no deadline ends, and the next turn tries again. Every other operation waits a bounded time to be
 //! begun, then is refused as [`CoreDbError::Busy`] and never runs; an alert is not one, and waits in
-//! memory instead ([`Alerts`]).
+//! memory instead ([`Alerts`]). The same thread has the audit entries that wait for the audit writer
+//! ([`spool`]).
 //!
 //! It is the last to stop, so that the alerts of the end are stored, and then saves the uptime. The key
 //! its transactions need outlives the wipe of SIGTERM until then (`vilicus_crypto::CoreRowsKey`).
@@ -36,8 +37,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_storage::{
-    Acknowledger, AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal,
-    SuspensionId, SuspensionRow, WrapperCounterRow,
+    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, CoreStore, CoreTables,
+    DeadlineId, FileKeying, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, HANDLER_TIME_BUDGET, Id, RuntimePolicyKey, Tier, TimeZoneName,
@@ -46,7 +47,7 @@ use vilicus_types::{
 
 use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
-use crate::audit::{Audited, Event, OwedEntry, ParameterHashes};
+use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing};
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
@@ -57,7 +58,10 @@ use crate::log;
 use crate::member_keys::LastConfirmedVersion;
 
 mod opening;
+mod spool;
 pub(crate) use opening::Opening;
+use spool::Spool;
+pub(crate) use spool::{NoEntry, SpoolRefused, SpoolSize, SpoolState, Spooled};
 
 /// Jobs the writer keeps waiting beside the one it runs; a further caller waits for room.
 /// `[ASSUMPTION]`, as for a module file.
@@ -254,6 +258,7 @@ fn creation_entry(
         Audited::new(INSTANCE_CREATED, Tier::HumanOnly, &zone).map_err(io::Error::other)?;
     let event = Event::Command {
         audited: &audited,
+        standing: Standing::Ordinary,
         outcome: AuditOutcome::Done,
     };
     event.entry(now, random, hashes).map_err(io::Error::other)
@@ -284,9 +289,13 @@ pub(crate) fn create(
     beside: BesideNewCoreDb,
     clocks: &dyn Clocks,
 ) -> Result<(), CoreDbUnavailable> {
-    let instance = InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)
-        .map_err(CoreDbUnavailable::NoInstanceKey)?;
-    create_under(instance, &paths.data, time_zone, beside, clocks)
+    create_under(
+        instance_key_at(paths)?,
+        &paths.data,
+        time_zone,
+        beside,
+        clocks,
+    )
 }
 
 /// The file of `paths`, opened outside a Core.
@@ -485,6 +494,7 @@ struct Keeper {
     suspended: Arc<AtomicBool>,
     /// The last turn failed: said once, not at each turn.
     is_failing: bool,
+    spool: Spool,
 }
 
 impl Keeper {
@@ -494,6 +504,7 @@ impl Keeper {
         clocks: Arc<dyn Clocks>,
         alerts: Arc<Alerts>,
         suspended: Arc<AtomicBool>,
+        spool: Spool,
     ) -> Result<Self, vilicus_storage::Error> {
         let now = clocks.read();
         let (clock, interrupted, unknown) = store.transaction(|tables| {
@@ -522,6 +533,7 @@ impl Keeper {
             alerts,
             suspended,
             is_failing: false,
+            spool,
         };
         keeper.try_turn(true)?;
         Ok(keeper)
@@ -586,6 +598,7 @@ impl Keeper {
                 self.is_failing = true;
             }
         }
+        self.settle_spool();
     }
 
     /// The clocks as they stand now, once what they show was written.
@@ -723,6 +736,7 @@ impl CoreDb {
         paths: &CorePaths,
         clocks: Arc<dyn Clocks>,
         alerts: Arc<Alerts>,
+        spool: SpoolSize,
         running: impl Send + 'static,
         hashes: &ParameterHashes,
     ) -> Result<Self, CoreDbUnavailable> {
@@ -731,11 +745,14 @@ impl CoreDb {
         hashes
             .key_from(&instance)
             .map_err(CoreDbUnavailable::NoInstanceKey)?;
+        let spool_key = instance.audit_spool_key();
+        let spool_key = spool_key.map_err(CoreDbUnavailable::NoInstanceKey)?;
+        let spool = Spool::new(paths.data.clone(), spool_key, spool);
         let (key, seal) = keys_of(instance)?;
         let store = vilicus_storage::open_core(&paths.data, &key, seal)?;
         let suspended = Arc::new(AtomicBool::new(true));
-        let mut keeper =
-            Keeper::resume(store, clocks, Arc::clone(&alerts), Arc::clone(&suspended))?;
+        let of_keeper = (Arc::clone(&alerts), Arc::clone(&suspended));
+        let mut keeper = Keeper::resume(store, clocks, of_keeper.0, of_keeper.1, spool)?;
         let (queue, mut jobs) = mpsc::channel::<Job>(QUEUED_JOBS);
         std::thread::Builder::new()
             .name("core-db".to_owned())
@@ -919,6 +936,35 @@ impl CoreDb {
             })?)
         })
         .await
+    }
+
+    /// Keeps what a check of the audit chain found in the place of what the last one did; `None`, the chain
+    /// could not be checked, leaves that. `owed`, the audit entry of the check, is kept with it, as with
+    /// [`acknowledge_suspension`](Self::acknowledge_suspension).
+    pub(crate) async fn note_audit_check(
+        &self,
+        found: Option<AuditCheckResult>,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let checked_at = keeper.clocks.read().wall;
+            Ok(keeper.store.transaction(|tables| {
+                if let Some(result) = &found {
+                    tables.set_audit_check(&AuditCheckRow {
+                        checked_at,
+                        result: result.clone(),
+                    })?;
+                }
+                keep_entry(tables, &owed)
+            })?)
+        })
+        .await
+    }
+
+    /// How the audit chain stood when `vilicus audit verify` last had it checked, and when; `None` before the
+    /// first time. For the health of the instance (Story 11.1).
+    pub async fn audit_check(&self) -> Result<Option<AuditCheckRow>, CoreDbError> {
+        self.read(|tables| tables.audit_check()).await
     }
 
     /// Starts a durable deadline. It is kept once this returns.

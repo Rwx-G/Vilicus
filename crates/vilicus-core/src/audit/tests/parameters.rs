@@ -19,6 +19,7 @@ fn entry_of(parameters: &impl Wire, number: u8, hashes: &ParameterHashes) -> Aud
     let audited = Audited::new(ACT, Tier::ReversibleWrite, parameters).expect("hashed");
     let event = Event::Command {
         audited: &audited,
+        standing: Standing::Ordinary,
         outcome: AuditOutcome::Done,
     };
     let owed = event.entry(noon(), [number; 10], hashes).expect("made");

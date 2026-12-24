@@ -207,6 +207,7 @@ unit=vilicus-gate-endless
 sudo install -D -m 0755 ./vilicus-testbed /opt/vilicus-gate/vilicus-testbed
 sudo systemd-run --unit=$unit --property=Type=notify --property=DynamicUser=yes \
   --property=RuntimeDirectory=$unit --property=Restart=on-failure --property=TimeoutStopSec=30 \
+  --property="ExecStartPre=/opt/vilicus-gate/vilicus-testbed core --create-core-db /run/$unit" \
   /opt/vilicus-gate/vilicus-testbed core --stop-during-an-endless-call /run/$unit
 for _ in $(seq 30); do
   sudo journalctl --no-pager --unit=$unit | grep -qF "the call runs" && break
@@ -255,10 +256,17 @@ command = 'bash ../files/ci/gates/audit_writer.sh'
 # Story 5.4, AC8, and Story 6.1, AC6.
 [gate.testbed-audit-writer-stops-last]
 target = "testbed"
-checks = "when the target, the host or the operator stops the Core and the audit writer during an action, its entry is recorded, also when the audit writer is told to stop first; it alone fails and restarts without the Core, which records on, and does nothing while it is down"
+checks = "when the target, the host or the operator stops the Core and the audit writer during an action, its entry is recorded, also when the audit writer is told to stop first; it alone fails and restarts without the Core, which records on, and while it is down has its entries wait through a restart"
 # The writer told to stop alone waits for the Core, twice.
 timeout = 300
 command = 'bash ../files/ci/gates/audit_order.sh'
+
+# Story 6.4, AC1 to AC3.
+[gate.testbed-audit-verify]
+target = "testbed"
+checks = "root has the shipped audit writer check the whole chain with the shipped CLI: a whole log, a damaged one, a stopped writer and a caller who is not root end with four statuses, the Core records each check that root made, also after the log took nothing, and an entry count and head hash noted before show an older copy that was put back"
+timeout = 420
+command = 'bash ../files/ci/gates/audit_verify.sh'
 
 # Story 5.6, AC1, AC4, AC6 and AC7. It moves the clock of the guest by a day, and back.
 [gate.testbed-host-cli]

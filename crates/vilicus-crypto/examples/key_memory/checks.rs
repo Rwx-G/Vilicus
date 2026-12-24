@@ -368,6 +368,13 @@ const AUDIT_INTERMEDIATES: [(&str, &str); 4] = [
     ("audit-extract-inner", HKDF_INTERMEDIATES[3].1),
 ];
 const NO_CONTROL_AUDIT_CHAIN: &[(&str, &str)] = &AUDIT_INTERMEDIATES;
+const NO_CONTROL_AUDIT_SPOOL: &[(&str, &str)] = &[
+    ("spool-key-gcm-h", RAW_GHASH.1),
+    INSTANCE_INTERMEDIATES[0],
+    INSTANCE_INTERMEDIATES[1],
+    INSTANCE_INTERMEDIATES[2],
+    INSTANCE_INTERMEDIATES[3],
+];
 const NO_CONTROL_FILE_KEY: &[(&str, &str)] = &ROOT_INTERMEDIATES;
 const NO_CONTROL_INSTANCE_KEY: &[(&str, &str)] = &INSTANCE_INTERMEDIATES;
 const NO_CONTROL_SET_MAC: &[(&str, &str)] = &HK_INTERMEDIATES;
@@ -615,6 +622,17 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 varying: &[],
             }
         }
+        "audit-spool" => PathPatterns {
+            held: vec!["instance", "spool-key"],
+            all: [
+                vec![secret_pattern(m, "instance", INSTANCE)],
+                material::aead_key("spool-key", &m.spool_key(path)?)?,
+                material::hkdf_intermediates("instance", &m.get(INSTANCE)),
+            ]
+            .concat(),
+            no_control: NO_CONTROL_AUDIT_SPOOL,
+            varying: &[],
+        },
         "audit-chain" => {
             let chain_key = m.chain_key(path)?;
             let (ipad, opad) = material::hmac_states(&chain_key);
@@ -808,6 +826,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "new-credential",
         "core-rows-mac",
         "audit-parameters",
+        "audit-spool",
         "audit-chain",
         "set-mac",
         "hpke-wrap",

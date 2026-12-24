@@ -65,8 +65,10 @@ for unit in vilicus-gateway vilicus-audit vilicus-egress vilicus-ai@probe vilicu
 done
 begun=$(date '+%Y-%m-%d %H:%M:%S')
 
-if said=$(sudo -u $user /usr/bin/vilicus clock acknowledge 2>&1); then failed "a user of the host: $said"; fi
+status=0
+said=$(sudo -u $user /usr/bin/vilicus clock acknowledge 2>&1) || status=$?
 echo "$said"
+is "the status of a user of the host" "$status" 4
 echo "$said" | grep -q "root" || failed "a user of the host is not told why: $said"
 echo "ok: a user of the host is refused"
 runs "without core.db" 1 expect "core.db"
@@ -118,12 +120,16 @@ restart_writer() {
 }
 lose() { sudo sh -c "mkdir $log/lost && mv $log/audit.db* $log/lost/"; }
 put_back() { sudo sh -c "rm -f $log/audit.db*; mv $log/lost/* $log/ && rmdir $log/lost"; }
+held=$(entries)
 (sleep 10; restart_writer lose) &
 runs "without an audit log nothing is acknowledged" 1 expect "Type yes to go on: " sleep 30 send 'yes\n' \
   expect "The audit writer records nothing now"
 wait
 said $audit 'No log is begun by itself' || failed "the writer does not miss its log"
 restart_writer put_back
+# Story 6.3: the entry of the refusal waited in the spool.
+all_recorded() { test "$(entries)" = $((held + 2)); }
+wait_for "the state shown and the refusal have an entry each" all_recorded
 recorded=$(entries)
 shown=$(runs "the suspension shown is acknowledged" 0 expect "Cause: the clock of this host jumped" \
   expect "Pending security delays" expect "veto a change of rights" expect "Type yes to go on: " \

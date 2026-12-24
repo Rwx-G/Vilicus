@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Instant;
 
+use vilicus_proto::audit::AuditError;
 use vilicus_proto::message::ProtocolVersion;
 use vilicus_proto::wire::DecodeError;
 use vilicus_proto::{Cbor, SocketKind};
@@ -149,7 +150,13 @@ fn in_the_unit() -> Arc<Said> {
 
 /// The client of `core`.
 fn client(core: &Core, path: &Path, place: Duration) -> AdminClient {
-    AdminClient::at(path.to_owned(), in_the_unit(), core.cgroups.clone(), place)
+    AdminClient::at(
+        Server::Core,
+        path.to_owned(),
+        in_the_unit(),
+        core.cgroups.clone(),
+        place,
+    )
 }
 
 fn admin() -> AdminService {
@@ -196,10 +203,10 @@ fn a_socket_of_another_process_is_refused_before_a_byte_is_sent() {
     let path = directory.join("admin.sock");
     let sent = impostor(&path);
     list(&cgroups, GROUP, &[1]);
-    let client = AdminClient::at(path, in_the_unit(), cgroups, PLACE);
+    let client = AdminClient::at(Server::Core, path, in_the_unit(), cgroups, PLACE);
     let refused = client.ask_with_secret::<_, String>(unlock(), &secret(TYPED));
     assert!(
-        matches!(refused, Err(AskError::NotTheCore(Refusal::OtherUnit))),
+        matches!(refused, Err(AskError::OtherListener(Refusal::OtherUnit))),
         "{refused:?}"
     );
     assert_eq!(sent.recv_timeout(PLACE).expect("it accepted"), 0);
@@ -217,8 +224,8 @@ fn nobody_is_trusted_while_systemd_does_not_say_the_cgroup() {
         let sent = impostor(&path);
         list(&cgroups, GROUP, &[std::process::id()]);
         let said = Said::new(move || said.clone().map_err(io::Error::from));
-        let refused = clock_state(&AdminClient::at(path, said, cgroups, PLACE));
-        assert!(matches!(refused, Err(AskError::NotTheCore(found)) if found == refusal));
+        let refused = clock_state(&AdminClient::at(Server::Core, path, said, cgroups, PLACE));
+        assert!(matches!(refused, Err(AskError::OtherListener(found)) if found == refusal));
         assert_eq!(sent.recv_timeout(PLACE).expect("it accepted"), 0);
     }
 }
@@ -249,6 +256,7 @@ fn what_is_no_socket_is_refused() {
     let path = directory.join("admin.sock");
     let ask = || {
         clock_state(&AdminClient::at(
+            Server::Core,
             path.clone(),
             in_the_unit(),
             cgroups.clone(),
@@ -304,9 +312,9 @@ fn a_listener_that_exits_during_the_check_is_refused_before_a_byte_is_sent() {
         listener.wait()?;
         Ok(GROUP.to_owned())
     });
-    let refused = clock_state(&AdminClient::at(path, cgroup, cgroups, PLACE));
+    let refused = clock_state(&AdminClient::at(Server::Core, path, cgroup, cgroups, PLACE));
     assert!(
-        matches!(refused, Err(AskError::NotTheCore(Refusal::PeerExited))),
+        matches!(refused, Err(AskError::OtherListener(Refusal::PeerExited))),
         "{refused:?}"
     );
     assert_eq!(said.next().expect("a line").expect("text"), "0");
@@ -366,9 +374,15 @@ fn a_connection_closed_during_the_greeting_is_said() {
         let _ = io::Read::read(&mut stream, &mut [0; 1]);
     });
     list(&cgroups, GROUP, &[std::process::id()]);
-    let refused = clock_state(&AdminClient::at(path, in_the_unit(), cgroups, PLACE));
+    let refused = clock_state(&AdminClient::at(
+        Server::Core,
+        path,
+        in_the_unit(),
+        cgroups,
+        PLACE,
+    ));
     assert!(matches!(refused, Err(AskError::Closed)), "{refused:?}");
-    let said = AskError::Closed.to_string();
+    let said = AskError::Closed.told_of(Server::Core).to_string();
     assert!(said.contains("it may be stopping"), "{said}");
 }
 
@@ -392,7 +406,13 @@ fn a_full_queue_is_said_within_a_bound() {
     });
     while full.recv_timeout(Duration::from_millis(500)).is_ok() {}
     let bound = Duration::from_secs(1);
-    let refused = clock_state(&AdminClient::at(path, in_the_unit(), cgroups, bound));
+    let refused = clock_state(&AdminClient::at(
+        Server::Core,
+        path,
+        in_the_unit(),
+        cgroups,
+        bound,
+    ));
     assert!(matches!(refused, Err(AskError::NoPlace)), "{refused:?}");
 }
 
@@ -499,16 +519,64 @@ fn every_error_has_words_of_the_cli() {
     let refused = ALL_REFUSED.map(|refused| refused.to_client_error());
     for error in not_served.into_iter().chain(refused) {
         assert_ne!(explain(&error.code), unknown, "{}", error.code);
-        let said = AskError::Refused(error.clone()).to_string();
+        let refused = AskError::Refused(error.clone());
+        let said = refused.told_of(Server::Core).to_string();
         assert!(!said.contains(error.code.as_str()), "{said}");
         let is_unknown = error.retry_class == RetryClass::UnknownOutcome;
         assert_eq!(said.contains("is not known"), is_unknown, "{said}");
     }
     // Review L4: a Core that runs since before an upgrade closes on a command it does not know.
-    let no_answer = AskError::NoAnswer.to_string();
-    assert!(no_answer.contains("If the Core was upgraded, restart it first."));
+    let no_answer = AskError::NoAnswer.told_of(Server::Core).to_string();
+    assert!(no_answer.contains("If Vilicus was upgraded, restart the Core first."));
+    assert!(no_answer.contains(UNKNOWN_OUTCOME));
     let doubted = explain(&ErrorCode::from_static("admin.doubted_again"));
     assert!(doubted.contains("or the Core was restarted"), "{doubted}");
     let denied = AskError::Path(io::ErrorKind::PermissionDenied.into());
-    assert!(denied.to_string().contains("Only root"));
+    assert!(
+        denied
+            .told_of(Server::Core)
+            .to_string()
+            .contains("Only root")
+    );
+}
+
+/// Story 6.4: the errors a check of the chain is answered with have words too, and none names the Core.
+#[test]
+fn what_is_said_of_the_audit_writer_is_about_it() {
+    let unknown = explain(&ErrorCode::from_static("other.reason"));
+    let answered = [AuditError::NoKey, AuditError::NoLog, AuditError::NotChecked];
+    let refused = answered.map(|error| AskError::Refused(error.to_client_error()));
+    let gone = || io::Error::from(io::ErrorKind::NotFound);
+    let others = [
+        AskError::Path(gone()),
+        AskError::NotASocket,
+        AskError::NobodyListens(gone()),
+        AskError::OtherListener(Refusal::OtherUnit),
+        AskError::NoPlace,
+        AskError::Closed,
+        AskError::OtherVersion,
+        AskError::NoAnswer,
+    ];
+    for error in refused.iter().chain(&others) {
+        let said = error.told_of(Server::AuditWriter).to_string();
+        assert!(!said.contains("Core") && said != unknown, "{said}");
+        assert!(said.contains("audit"), "{said}");
+    }
+}
+
+/// The audit writer's socket, unit and protocol are its own: the Core's socket is not taken for it.
+#[test]
+fn the_audit_writer_is_asked_in_its_own_protocol() {
+    let of = |server| AdminClient::installed(server, in_the_unit());
+    let (core_client, writer) = (of(Server::Core), of(Server::AuditWriter));
+    assert_ne!(core_client.socket, writer.socket);
+    assert_eq!(writer.unit.as_str(), "vilicus-audit.service");
+
+    let (core, path) = core(admin(), LIMITS);
+    let mut client = client(&core, &path, PLACE);
+    client.server = Server::AuditWriter;
+    let step = vilicus_proto::audit::AuditCheckStep::default();
+    let asked = vilicus_proto::audit::AuditAdminRequest::Check(step);
+    let answer = client.ask::<_, vilicus_proto::audit::AuditAdminReply>(asked);
+    assert!(matches!(answer, Err(AskError::OtherVersion)), "{answer:?}");
 }

@@ -5,16 +5,18 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
-use vilicus_proto::audit::{AuditEntry, AuditError};
-use vilicus_types::{ADULT_VETO_DELAY, DeadlineKind, Principal, SuspensionCause, UtcMillis};
+use vilicus_proto::audit::{AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition};
+use vilicus_types::{
+    ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, Principal, SuspensionCause, UtcMillis,
+};
 
 use super::*;
 use crate::alert::{AdultsAlert, Alert, Alerts};
 use crate::audit::Bounds;
-use crate::audit::tests::{LONG, Mode, PATIENT, SHORT, Writer, recording, trail_to};
+use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, hash_of, trail_to};
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
-use crate::core_db::tests::{new_paths, utc};
+use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::record::tests::noon;
@@ -35,10 +37,14 @@ struct Core {
 
 impl Core {
     fn new(label: &str) -> Self {
+        Self::over(label, Opening::default())
+    }
+
+    fn over(label: &str, core_db: Opening) -> Self {
         let paths = new_paths(label);
         let clocks = Arc::new(SetClocks::at(noon()));
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
-        let core_db = Arc::new(Opening::default());
+        let core_db = Arc::new(core_db);
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
         core_db
             .open(&paths, on, &Arc::new(Alerts::default()), ())
@@ -213,9 +219,23 @@ fn a_clock_that_moved_again_is_not_acknowledged_unseen() {
 #[test]
 fn nothing_is_asked_of_a_core_db_that_is_not_open() {
     let runtime = runtime();
-    let service = AdminService::new(Arc::default(), recording(runtime.handle()));
-    let refused = runtime.block_on(service.answer(AdminRequest::ClockState));
-    assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen));
+    let writer = Writer::new();
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SPOOLING);
+    let service = AdminService::new(Arc::default(), trail);
+    // The operator is sent to core.db, also while the audit writer is away.
+    for mode in [Mode::Records, Mode::Leaves] {
+        writer.set(mode);
+        for request in [
+            AdminRequest::ClockState,
+            AdminRequest::ClockAcknowledge {
+                suspension: 1,
+                last_doubt: 1,
+            },
+        ] {
+            let refused = runtime.block_on(service.answer(request));
+            assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen), "{mode:?}");
+        }
+    }
 }
 
 // The audit entry of a command (Story 6.2, AC3 and AC5)
@@ -365,11 +385,12 @@ fn a_command_that_failed_is_recorded_as_failed() {
     }
 }
 
-/// While the writer is away nothing is acknowledged; the state is not shown without its entry either.
+/// While the writer is away nothing is acknowledged, a person's own action as it is, and the refusal may be tried
+/// again; the state is shown, and both have their entries once the writer is back (Story 6.3, AC3).
 #[test]
 fn no_command_changes_anything_while_the_audit_writer_is_away() {
     let (mut core, shown) = Core::suspended("admin-away");
-    core.wait_no_longer_than(SHORT);
+    core.wait_no_longer_than(SPOOLING);
     core.writer.set(Mode::Leaves);
     let acknowledge = AdminRequest::ClockAcknowledge {
         suspension: shown.id,
@@ -378,13 +399,19 @@ fn no_command_changes_anything_while_the_audit_writer_is_away() {
     let refused = AdminRefused::NotRecorded;
     assert_eq!(core.answer(acknowledge), Err(refused));
     assert_eq!(refused.retry_class(), RetryClass::Retryable);
-    assert_eq!(core.answer(AdminRequest::ClockState), Err(refused));
+    core.answer(AdminRequest::ClockState).expect("shown");
     assert_eq!(core.acknowledged_by_the_instance_admin(), 0);
     assert_eq!(core.owed(), 0);
+    let before = core.writer.entries().len();
+    core.writer.set(Mode::Records);
+    let entries = core.writer.wait_for(before + 2).split_off(before);
+    let refused = AuditOutcome::Refused(refused.code());
+    let outcomes: Vec<_> = entries.iter().map(|entry| entry.outcome.clone()).collect();
+    assert_eq!(outcomes, [refused, AuditOutcome::Done]);
 }
 
 /// One that took effect and whose entry is not known to be recorded says so, and never that nothing changed;
-/// `core.db` holds the entry, which is sent and recorded once.
+/// the spool holds the entry, which is sent and recorded once.
 #[test]
 fn a_command_without_its_entry_says_that_it_was_done() {
     for (label, fails) in [
@@ -392,10 +419,14 @@ fn a_command_without_its_entry_says_that_it_was_done() {
         ("admin-unsaid", Mode::RecordsUnsaid),
     ] {
         let (mut core, shown) = Core::suspended(label);
-        core.wait_no_longer_than(SHORT);
+        core.wait_no_longer_than(SPOOLING);
         // The connection is there, and the writer well, until the entry comes.
         core.runtime
-            .block_on(core.service.trail.ready())
+            .block_on(
+                core.service
+                    .trail
+                    .ready(Tier::HumanOnly, Standing::Ordinary),
+            )
             .expect("ready");
         core.writer.set(fails);
         let answer = core.answer(AdminRequest::ClockAcknowledge {
@@ -408,7 +439,7 @@ fn a_command_without_its_entry_says_that_it_was_done() {
             RetryClass::NotRetryable
         );
         assert_eq!(core.acknowledged_by_the_instance_admin(), 1);
-        assert_eq!(core.owed(), 1);
+        assert_eq!(core.owed(), 0, "it waits in the spool, and nowhere else");
         core.writer.set(Mode::Records);
         let sending = core
             .runtime
@@ -417,4 +448,130 @@ fn a_command_without_its_entry_says_that_it_was_done() {
         assert_eq!(entries.len(), 2, "with that of the creation: {entries:?}");
         sending.abort();
     }
+}
+
+// Story 6.4: what a check of the audit chain found
+
+fn whole(sequence: u64) -> AuditFinding {
+    AuditFinding::Whole {
+        log: ella(),
+        head: AuditPosition {
+            sequence,
+            hash: AuditHash([9; AUDIT_HASH_LEN]),
+        },
+    }
+}
+
+impl Core {
+    fn checked(&self, finding: Option<AuditFinding>) -> Result<AdminReply, AdminRefused> {
+        self.answer(AdminRequest::AuditChecked { finding })
+    }
+
+    /// What the Core says of the chain.
+    fn chain(&self) -> Option<(UtcMillis, AuditCheckResult)> {
+        let kept = self.runtime.block_on(self.db().audit_check());
+        kept.expect("read").map(|row| (row.checked_at, row.result))
+    }
+}
+
+/// AC3: the Core keeps how the chain stood, and the check has its entry with what came of it. One that could
+/// not be made, or a note that does not match, has its entry, and takes nothing back.
+#[test]
+fn a_check_of_the_chain_is_kept_with_its_entry() {
+    let core = Core::new("admin-check");
+    assert_eq!(core.chain(), None);
+    let failed = |code| AuditOutcome::Failed(ErrorCode::from_static(code));
+    let broken = |flaw| Some(AuditFinding::Broken { sequence: 4, flaw });
+    let is_broken = |flaw| AuditCheckResult::Broken { sequence: 4, flaw };
+    let is_whole = AuditCheckResult::Whole {
+        log: ella(),
+        sequence: 7,
+        hash: vec![9; AUDIT_HASH_LEN],
+    };
+    let AuditFinding::Whole { log, head } = whole(9) else {
+        panic!("another finding")
+    };
+    let not_as_noted = AuditFinding::NotAsNoted { log, head };
+    for (finding, outcome, kept) in [
+        (Some(whole(7)), AuditOutcome::Done, is_whole.clone()),
+        (
+            Some(not_as_noted),
+            failed("audit.note_differs"),
+            is_whole.clone(),
+        ),
+        (None, failed("audit.not_checked"), is_whole.clone()),
+        (
+            broken(AuditFlaw::Hash),
+            failed("audit.chain_broken"),
+            is_broken(AuditFlaw::Hash),
+        ),
+        (
+            None,
+            failed("audit.not_checked"),
+            is_broken(AuditFlaw::Hash),
+        ),
+        (
+            Some(not_as_noted),
+            failed("audit.note_differs"),
+            is_broken(AuditFlaw::Hash),
+        ),
+        (
+            broken(AuditFlaw::Cut),
+            failed("audit.chain_changed"),
+            is_broken(AuditFlaw::Cut),
+        ),
+        (Some(whole(7)), AuditOutcome::Done, is_whole),
+        (
+            broken(AuditFlaw::Gone),
+            failed("audit.chain_changed"),
+            is_broken(AuditFlaw::Gone),
+        ),
+    ] {
+        let request = AdminRequest::AuditChecked { finding };
+        assert_eq!(core.answer(request), Ok(AdminReply::AuditCheckKept));
+        let entry = core.writer.entries().pop().expect("an entry");
+        assert_eq!(entry.action.as_str(), "audit.verify");
+        assert_eq!(entry.parameters, hash_of(entry.id, &request));
+        assert_eq!((entry.principal, entry.tier), (Principal::Cli, Tier::Read));
+        assert_eq!(entry.outcome, outcome);
+        assert_eq!(core.chain(), Some((noon(), kept)));
+        assert_eq!(core.owed(), 0);
+    }
+    assert_eq!(core.writer.entries().len(), 9);
+}
+
+/// AC3: a broken log takes nothing. The Core keeps what was found all the same. The entries wait in the spool
+/// until a log takes them, and in `core.db` once the spool has no room for one.
+#[test]
+fn a_broken_log_does_not_lose_the_check_that_found_it() {
+    let mut core = Core::over("admin-check-refused", Opening::new(SMALL));
+    core.wait_no_longer_than(SPOOLING);
+    core.writer.set(Mode::Refuses(AuditError::Damaged));
+    let flaw = AuditFlaw::Unreadable;
+    // Four fifths of six have a place there.
+    for (sequence, owed) in [0, 0, 0, 0, 1, 2].into_iter().enumerate() {
+        let sequence = sequence as u64;
+        let finding = AuditFinding::Broken { sequence, flaw };
+        let answer = core.checked(Some(finding));
+        assert_eq!(answer, Err(AdminRefused::DoneUnrecorded));
+        let kept = AuditCheckResult::Broken { sequence, flaw };
+        assert_eq!(core.chain(), Some((noon(), kept)));
+        assert_eq!(core.owed(), owed, "{sequence}");
+    }
+    core.writer.set(Mode::Records);
+    let sending = core
+        .runtime
+        .spawn(core.service.trail.clone().send_core_entries());
+    let entries = core.writer.wait_for(7);
+    let checks = entries
+        .iter()
+        .filter(|entry| entry.action.as_str() == "audit.verify");
+    for (sequence, entry) in checks.clone().enumerate() {
+        let sequence = sequence as u64;
+        let finding = Some(AuditFinding::Broken { sequence, flaw });
+        let request = AdminRequest::AuditChecked { finding };
+        assert_eq!(entry.parameters, hash_of(entry.id, &request), "{sequence}");
+    }
+    assert_eq!(checks.count(), 6, "beside that of the creation");
+    sending.abort();
 }

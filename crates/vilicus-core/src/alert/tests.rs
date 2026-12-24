@@ -127,6 +127,9 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::CoreDbOpenedLate.into(),
         InstanceAdminAlert::EgressProxyAway.into(),
         InstanceAdminAlert::AuditWriterAway.into(),
+        InstanceAdminAlert::AuditSpoolFull.into(),
+        InstanceAdminAlert::AuditSpoolAltered.into(),
+        InstanceAdminAlert::AuditEntryLost.into(),
         InstanceAdminAlert::AuditEntryRefused.into(),
         InstanceAdminAlert::AuditLogReplaced.into(),
         InstanceAdminAlert::AlertsDropped.into(),
@@ -259,6 +262,9 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_and_a_loss_are_about_secur
             alert,
             Alert::InstanceAdmin(
                 InstanceAdminAlert::AuditWriterAway
+                    | InstanceAdminAlert::AuditSpoolFull
+                    | InstanceAdminAlert::AuditSpoolAltered
+                    | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
                     | InstanceAdminAlert::AuditLogReplaced
             )

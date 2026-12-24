@@ -211,7 +211,7 @@ async fn send_entries_of(writer: &FileWriter, trail: &Trail, alerts: &Alerts) ->
                 ));
                 continue;
             };
-            match trail.append(&owed).await {
+            match trail.append_from_file(&owed).await {
                 Ok(()) => writer.recorded(row.id),
                 // It stays, and does not hold the next ones back.
                 Err(Unrecorded::Refused(AuditError::Conflict)) => {}

@@ -155,12 +155,18 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
 - **The disk is full.** An entry is refused until there is space again; nothing needs a restart.
 - **What the chain does not show.** Whoever can read the audit key, root on this host first, can write another log.
   Nor does the file show that its end was cut, or that an older copy was put back, while the writer was stopped. Only a
-  hash kept elsewhere shows it, and this version sends none by itself: note the entry count and the head hash that
+  hash kept elsewhere shows it. The Core keeps one in `core.db`, and tells the instance admin when the log has it no
+  more. That misses the entries of about the last minute before a crash of the Core, and `core.db` and the log put back
+  together. Nothing leaves this host by itself: note the entry count and the head hash that
   `vilicus audit verify` shows, off this host, and `vilicus audit compare` asks for them and checks that the log still
   has that entry. One that does not match may be mistyped: the command says that first, and what `vilicus audit verify`
   found last stays. A running writer sees a change of its files at the next
   entry or status, unless it falls within the moment an entry is written, or leaves the size and the change time as
   they were: root can do that through the clock or the disk.
+- **"It has not the last of them any more as it was"**: the end of the log was cut, or an older copy put back. Entries go
+  on being recorded, after the end it has now. If nobody meant it, copy the directory away as it is, and look in the
+  backups for the last log that has the entries. To put that one back shows the same alert again, for the entries that
+  were added to the short one.
 
 ## Removing
 

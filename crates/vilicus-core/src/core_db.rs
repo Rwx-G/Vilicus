@@ -35,10 +35,10 @@ use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
-use vilicus_proto::audit::AuditOutcome;
+use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
-    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, CoreStore, CoreTables,
-    DeadlineId, FileKeying, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
+    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead, CoreStore,
+    CoreTables, DeadlineId, FileKeying, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, HANDLER_TIME_BUDGET, Id, RuntimePolicyKey, Tier, TimeZoneName,
@@ -477,6 +477,50 @@ fn first_doubt() -> io::Result<u64> {
     Ok(u64::from_ne_bytes(random) >> 1)
 }
 
+fn head_of(place: &AuditPosition) -> AuditHead {
+    AuditHead {
+        sequence: place.sequence,
+        hash: place.hash.0.to_vec(),
+    }
+}
+
+/// Keeps `log` as the audit log that takes the entries, and tells the instance admin when another one did
+/// before.
+fn keep_audit_log(
+    tables: &CoreTables<'_>,
+    log: Id,
+    now: UtcMillis,
+) -> Result<(), vilicus_storage::Error> {
+    if tables
+        .replace_audit_log(log)?
+        .is_some_and(|before| before != log)
+    {
+        let alert = Alert::from(InstanceAdminAlert::AuditLogReplaced);
+        log::line(format_args!("{alert}"));
+        queue::raise(tables, &alert, 1, now)?;
+    }
+    Ok(())
+}
+
+/// The last place of the audit log that its writer gave since the Core runs, for the next commit there is
+/// ([`CoreDb::audit_end_moved`]).
+#[derive(Clone, Debug, Default)]
+struct AuditEnd(Arc<Mutex<Option<AuditReceipt>>>);
+
+impl AuditEnd {
+    fn set(&self, end: AuditReceipt) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(end);
+    }
+
+    fn keep(&self, tables: &CoreTables<'_>) -> Result<(), vilicus_storage::Error> {
+        let end = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match end {
+            Some(end) => tables.advance_audit_end(end.log, &head_of(&end.position)),
+            None => Ok(()),
+        }
+    }
+}
+
 /// What the writer thread owns.
 struct Keeper {
     store: CoreStore,
@@ -487,6 +531,7 @@ struct Keeper {
     /// The last turn failed: said once, not at each turn.
     is_failing: bool,
     spool: Spool,
+    audit_end: AuditEnd,
 }
 
 impl Keeper {
@@ -526,6 +571,7 @@ impl Keeper {
             suspended,
             is_failing: false,
             spool,
+            audit_end: AuditEnd::default(),
         };
         keeper.try_turn(true)?;
         Ok(keeper)
@@ -550,6 +596,7 @@ impl Keeper {
             time,
             alerts,
             suspended,
+            audit_end,
             ..
         } = self;
         let turn = alerts.drain(|waiting| {
@@ -561,6 +608,9 @@ impl Keeper {
                 if turn.suspended {
                     // Before the commit, which may fail.
                     suspended.store(true, Ordering::SeqCst);
+                }
+                if turn.saved.is_some() {
+                    audit_end.keep(tables)?;
                 }
                 Ok::<_, vilicus_storage::Error>(turn)
             })
@@ -719,6 +769,7 @@ pub struct CoreDb {
     /// Held from the intent of a write of `wrappers.db` to its end, and by a cross-check.
     wrapper_writes: Arc<tokio::sync::Mutex<()>>,
     suspended: Arc<AtomicBool>,
+    audit_end: AuditEnd,
 }
 
 impl CoreDb {
@@ -740,6 +791,7 @@ impl CoreDb {
         let suspended = Arc::new(AtomicBool::new(true));
         let of_keeper = (Arc::clone(&alerts), Arc::clone(&suspended));
         let mut keeper = Keeper::resume(store, clocks, of_keeper.0, of_keeper.1, spool)?;
+        let audit_end = keeper.audit_end.clone();
         let (queue, mut jobs) = mpsc::channel::<Job>(QUEUED_JOBS);
         std::thread::Builder::new()
             .name("core-db".to_owned())
@@ -773,6 +825,7 @@ impl CoreDb {
             begun_within: HANDLER_TIME_BUDGET,
             wrapper_writes: Arc::default(),
             suspended,
+            audit_end,
         })
     }
 
@@ -902,25 +955,79 @@ impl CoreDb {
 
     /// Forgets the audit entry `id`: the audit log has it.
     pub(crate) async fn entry_recorded(&self, id: Id) -> Result<(), CoreDbError> {
-        self.read(move |tables| tables.remove_audit_entry(id)).await
+        self.run(move |keeper| {
+            let Keeper {
+                store, audit_end, ..
+            } = keeper;
+            Ok(store.transaction(|tables| {
+                audit_end.keep(tables)?;
+                tables.remove_audit_entry(id)
+            })?)
+        })
+        .await
     }
 
     /// Keeps `log` as the audit log that takes the entries, and tells the instance admin when another one
     /// did before.
     pub(crate) async fn note_audit_log(&self, log: Id) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
-            let now = keeper.clocks.read();
-            Ok(keeper.store.transaction(|tables| {
-                if tables
-                    .replace_audit_log(log)?
-                    .is_some_and(|before| before != log)
-                {
-                    let alert = Alert::from(InstanceAdminAlert::AuditLogReplaced);
+            let now = keeper.clocks.read().wall;
+            Ok(keeper
+                .store
+                .transaction(|tables| keep_audit_log(tables, log, now))?)
+        })
+        .await
+    }
+
+    /// The last place known of the audit log (R68). It may be behind what the writer acknowledged, never ahead of
+    /// it.
+    pub(crate) async fn audit_end(&self) -> Result<Option<AuditReceipt>, CoreDbError> {
+        self.read(|tables| {
+            let Some((log, AuditHead { sequence, hash })) = tables.audit_end()? else {
+                return Ok(None);
+            };
+            let hash = hash.try_into().map(AuditHash);
+            let hash = hash.map_err(|_| vilicus_storage::Error::MalformedCoreRow {
+                table: "audit_log",
+                column: "hash",
+            })?;
+            let position = AuditPosition { sequence, hash };
+            Ok(Some(AuditReceipt { log, position }))
+        })
+        .await
+    }
+
+    /// Has `end`, the last place the audit writer acknowledged, kept with a commit that is made anyway: that of
+    /// the next entry owed, of the next save of the clocks, at the latest [`SAVE_INTERVAL`] and a turn from
+    /// now, or of the end of the Core. A crash before it leaves an earlier place, which the log has too.
+    ///
+    /// [`SAVE_INTERVAL`]: crate::deadlines::SAVE_INTERVAL
+    pub(crate) fn audit_end_moved(&self, end: AuditReceipt) {
+        self.audit_end.set(end);
+    }
+
+    /// Keeps `end`, how the audit log stands, in the place of what was known. `lost` is how many entries it had,
+    /// when it has not the last of them any more: the instance admin is told in the same commit, so once.
+    pub(crate) async fn note_audit_end(
+        &self,
+        end: AuditReceipt,
+        lost: Option<u64>,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let now = keeper.clocks.read().wall;
+            keeper.store.transaction(|tables| {
+                keep_audit_log(tables, end.log, now)?;
+                if let Some(seen) = lost {
+                    let found = end.position.sequence;
+                    let alert = Alert::from(InstanceAdminAlert::AuditEndLost { seen, found });
                     log::line(format_args!("{alert}"));
-                    queue::raise(tables, &alert, 1, now.wall)?;
+                    queue::raise(tables, &alert, 1, now)?;
                 }
-                Ok::<_, vilicus_storage::Error>(())
-            })?)
+                tables.set_audit_end(end.log, &head_of(&end.position))
+            })?;
+            // One that waited for a commit is of the end that was lost.
+            keeper.audit_end.set(end);
+            Ok(())
         })
         .await
     }

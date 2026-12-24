@@ -23,25 +23,25 @@ const ORDINARY: Standing = Standing::Ordinary;
 const READS: u64 = 4;
 
 /// A trail with an open `core.db`, to a writer of the test.
-struct Core {
-    runtime: Runtime,
-    paths: CorePaths,
-    core_db: Arc<Opening>,
+pub(super) struct Core {
+    pub(super) runtime: Runtime,
+    pub(super) paths: CorePaths,
+    pub(super) core_db: Arc<Opening>,
     closed: Receiver<()>,
-    writer: Writer,
+    pub(super) writer: Writer,
     trail: Trail,
     alerts: Arc<Alerts>,
 }
 
 impl Core {
-    fn new(label: &str, bounds: Bounds) -> Self {
+    pub(super) fn new(label: &str, bounds: Bounds) -> Self {
         let paths = new_paths(label);
         let clocks = SetClocks::at(noon());
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
         Self::on(paths, Writer::new(), bounds)
     }
 
-    fn on(paths: CorePaths, writer: Writer, bounds: Bounds) -> Self {
+    pub(super) fn on(paths: CorePaths, writer: Writer, bounds: Bounds) -> Self {
         Self::of_size(paths, writer, bounds, SMALL)
     }
 
@@ -66,14 +66,14 @@ impl Core {
     }
 
     /// Ends the Core as a crash of its process would, `core.db` closed or not.
-    fn end(self) -> (CorePaths, Writer) {
+    pub(super) fn end(self) -> (CorePaths, Writer) {
         self.runtime.shutdown_background();
         self.core_db.stop();
         assert!(self.closed.recv_timeout(LONG).is_err(), "it only ends");
         (self.paths, self.writer)
     }
 
-    fn append(&self, number: u8) -> Result<Kept, Unrecorded> {
+    pub(super) fn append(&self, number: u8) -> Result<Kept, Unrecorded> {
         self.runtime
             .block_on(self.trail.append(&owed(number), ORDINARY))
     }
@@ -83,7 +83,7 @@ impl Core {
     }
 
     /// The writer is away, and the Core knows.
-    fn lose_the_writer(&self) {
+    pub(super) fn lose_the_writer(&self) {
         self.writer.set(Mode::Leaves);
         self.writer.hang_up();
         assert_eq!(self.append(0), Ok(Kept::Spooled));
@@ -94,14 +94,14 @@ impl Core {
         self.alerts.times_of(&Alert::from(alert))
     }
 
-    fn waiting(&self) -> u64 {
+    pub(super) fn waiting(&self) -> u64 {
         let core_db = self.core_db.get().expect("open");
         let state = self.runtime.block_on(core_db.spool_state());
         state.expect("a spool").waiting
     }
 }
 
-fn until(condition: impl Fn() -> bool) {
+pub(super) fn until(condition: impl Fn() -> bool) {
     let deadline = Instant::now() + LONG;
     while !condition() {
         assert!(Instant::now() < deadline, "it never came true");

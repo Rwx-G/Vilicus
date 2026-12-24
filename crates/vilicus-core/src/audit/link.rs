@@ -8,6 +8,10 @@
 //! ([`CoreDb::spool`](crate::core_db::CoreDb::spool)), and sends those that wait. So the order is held in one
 //! place: while one waits, a new one goes behind it and never past it. Whoever asks does not wait for the others:
 //! all who do are answered before more of the spool is sent.
+//!
+//! On each connection it asks the writer once whether the log still has the last entry known of it (R68), from
+//! before the one or the other started again. A log that has not is told to the instance admin, once, and takes
+//! entries all the same: what it was cannot be brought back by refusing the household everything.
 
 use std::collections::VecDeque;
 use std::io;
@@ -21,7 +25,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{
-    AUDIT_PROTOCOL, AuditEntry, AuditError, AuditMessage, AuditReply, AuditRequest,
+    AUDIT_PROTOCOL, AuditEntry, AuditError, AuditMessage, AuditPosition, AuditReceipt, AuditReply,
+    AuditRequest,
 };
 use vilicus_proto::message::Message;
 use vilicus_types::{ClientFacingError, Id};
@@ -93,6 +98,8 @@ enum Sent<'a> {
     Entry(&'a AuditEntry),
     /// Whether its log takes entries.
     Check,
+    /// How its log stands beside this place.
+    Compare(Option<AuditPosition>),
 }
 
 /// Why an entry was not acknowledged.
@@ -136,6 +143,13 @@ pub(super) struct Link {
     is_full: bool,
     /// The log `core.db` was told of.
     noted: Arc<Mutex<Option<Id>>>,
+    /// The log that was compared on this connection with what was known of it.
+    compared: Option<Id>,
+    /// When it may be, if it was not.
+    compare_at: Instant,
+    /// The last place known of the log, since a comparison: before one, a place acknowledged now would hide that
+    /// an earlier one is gone.
+    seen: Option<AuditReceipt>,
 }
 
 impl Link {
@@ -163,6 +177,9 @@ impl Link {
             due: Instant::now(),
             is_full: false,
             noted: Arc::default(),
+            compared: None,
+            compare_at: Instant::now(),
+            seen: None,
         }
     }
 
@@ -196,6 +213,7 @@ impl Link {
             // More than came, and in no less time, so that the spool empties while entries keep coming.
             let time = begun.elapsed().max(self.bounds.again);
             self.send_waiting(answered + 1, time).await;
+            self.compare().await;
         }
     }
 
@@ -221,7 +239,8 @@ impl Link {
     }
 
     /// Has a connection open while nothing is asked: a writer told to stop ends at once when it has none,
-    /// before the last entries of the Core. Returns when that changed something, or when the spool is due.
+    /// before the last entries of the Core. Returns when that changed something, or when the spool or the
+    /// comparison is due.
     async fn keep(&mut self) {
         let due = match self.backlog {
             Backlog::Known(state) if state.waiting == 0 => None,
@@ -229,6 +248,8 @@ impl Link {
             _ if self.connection.is_none() => None,
             _ => Some(self.due),
         };
+        let compare = self.is_to_compare().then_some(self.compare_at);
+        let due = due.into_iter().chain(compare).min();
         let spool = async {
             match due {
                 Some(due) => sleep_until(due).await,
@@ -275,6 +296,7 @@ impl Link {
         self.connection = Some(made.map_err(io::Error::other).flatten().inspect_err(|_| {
             self.reconnect_at = Instant::now() + self.bounds.reconnect;
         })?);
+        self.compared = None;
         Ok(())
     }
 
@@ -430,7 +452,7 @@ impl Link {
         let mut before = None;
         loop {
             let error = match self.send(sent, until, &mut was_sent).await {
-                Ok(()) => return Ok(()),
+                Ok(_) => return Ok(()),
                 Err(Failure::Answer(error)) => return Err(self.refused(error, sent)),
                 // The time ran out on a writer that left before: it is away, and says nothing of a slow log.
                 Err(Failure::Connection(error)) => before.unwrap_or(error),
@@ -581,7 +603,7 @@ impl Link {
         let until = Instant::now() + self.bounds.append;
         let mut was_sent = false;
         match self.send(sent, until, &mut was_sent).await {
-            Ok(()) => Ok(()),
+            Ok(_) => Ok(()),
             Err(Failure::Answer(error)) => Err(self.refused(error, sent)),
             Err(Failure::Connection(error)) => Err(self.away(&error, sent, was_sent)),
         }
@@ -593,11 +615,105 @@ impl Link {
         sent: Sent<'_>,
         until: Instant,
         was_sent: &mut bool,
-    ) -> Result<(), Failure> {
+    ) -> Result<AuditReply, Failure> {
         let answered = timeout_at(until, self.answer_to(sent, was_sent)).await;
-        let log = answered.map_err(io::Error::from)??;
+        let reply = answered.map_err(io::Error::from)??;
         self.works();
+        let log = match reply {
+            AuditReply::Recorded(receipt) => receipt.log,
+            AuditReply::Ready(log) => log,
+            AuditReply::Compared(compared) => compared.log,
+        };
         self.note(log);
+        if self.compared.is_some_and(|compared| compared != log) {
+            // One was begun under this connection.
+            self.compared = None;
+            self.compare_at = Instant::now();
+        }
+        if let AuditReply::Recorded(receipt) = reply {
+            self.acknowledged(receipt);
+        }
+        Ok(reply)
+    }
+
+    /// Has the place of an entry the writer acknowledged kept as the last one known, when it is.
+    fn acknowledged(&mut self, receipt: AuditReceipt) {
+        // One that was sent again has an earlier place.
+        let is_later = self
+            .seen
+            .is_none_or(|seen| seen.position.sequence < receipt.position.sequence);
+        if self.compared.is_some() && is_later {
+            self.saw(receipt);
+        }
+    }
+
+    fn saw(&mut self, end: AuditReceipt) {
+        self.seen = Some(end);
+        if let Some(core_db) = self.core_db.get() {
+            core_db.audit_end_moved(end);
+        }
+    }
+
+    fn is_to_compare(&self) -> bool {
+        self.connection.is_some() && self.compared.is_none() && self.ailing.is_none()
+    }
+
+    /// Compares the log with the last place known of it, when that is due. One that cannot be compared is not said
+    /// to be anything: it is asked again.
+    async fn compare(&mut self) {
+        if !self.is_to_compare() || Instant::now() < self.compare_at {
+            return;
+        }
+        let wait = match self.compare_now().await {
+            Ok(()) => Duration::ZERO,
+            Err(wait) => wait,
+        };
+        self.compare_at = Instant::now() + wait;
+    }
+
+    /// One attempt, or how long to wait before the next.
+    async fn compare_now(&mut self) -> Result<(), Duration> {
+        let Bounds {
+            reconnect, owed, ..
+        } = self.bounds;
+        let core_db = Arc::clone(&self.core_db);
+        let core_db = core_db.get().ok_or(reconnect)?;
+        let untold = |error| {
+            log::line(format_args!(
+                "audit: the end of the log is not compared with what core.db has of it: {error}"
+            ));
+            owed
+        };
+        let seen = match self.seen {
+            Some(seen) => Some(seen),
+            None => core_db.audit_end().await.map_err(untold)?,
+        };
+        let sent = Sent::Compare(seen.map(|seen| seen.position));
+        let until = Instant::now() + self.bounds.spool;
+        let compared = match self.send(sent, until, &mut false).await {
+            Ok(AuditReply::Compared(compared)) => compared,
+            Ok(_) | Err(Failure::Answer(_)) => return Err(owed),
+            Err(Failure::Connection(error)) => {
+                // A late answer would be taken for that of the next entry.
+                self.connection = None;
+                self.reconnect_at = Instant::now() + reconnect;
+                let is_late = error.kind() == io::ErrorKind::TimedOut;
+                return Err(if is_late { owed } else { reconnect });
+            }
+        };
+        let end = AuditReceipt {
+            log: compared.log,
+            position: compared.end,
+        };
+        match seen.filter(|seen| seen.log == end.log) {
+            Some(_) if compared.has_seen => self.saw(end),
+            known => {
+                let lost = known.map(|known| known.position.sequence);
+                core_db.note_audit_end(end, lost).await.map_err(untold)?;
+                self.seen = Some(end);
+            }
+        }
+        self.compared = Some(end.log);
         Ok(())
     }
 
@@ -610,21 +726,27 @@ impl Link {
         self.connection.as_mut().ok_or_else(none)
     }
 
-    /// The log that has the entry, or that takes the next.
-    async fn answer_to(&mut self, sent: Sent<'_>, was_sent: &mut bool) -> Result<Id, Failure> {
+    /// The answer that is one to what was sent.
+    async fn answer_to(
+        &mut self,
+        sent: Sent<'_>,
+        was_sent: &mut bool,
+    ) -> Result<AuditReply, Failure> {
         let connection = self.connected().await?;
         let id = connection.next_request()?;
         let message = match sent {
             Sent::Entry(entry) => entry.clone().message(id),
             Sent::Check => AuditRequest::check(id),
+            Sent::Compare(seen) => AuditRequest::compare(id, seen),
         };
         *was_sent = true;
         let answer: AuditMessage = connection.exchange(&message).await?;
         match answer {
             Message::Response(response) if response.request_id == id => {
                 match (sent, response.result) {
-                    (Sent::Entry(_), Ok(AuditReply::Recorded(receipt))) => return Ok(receipt.log),
-                    (Sent::Check, Ok(AuditReply::Ready(log))) => return Ok(log),
+                    (Sent::Entry(_), Ok(reply @ AuditReply::Recorded(_)))
+                    | (Sent::Check, Ok(reply @ AuditReply::Ready(_)))
+                    | (Sent::Compare(_), Ok(reply @ AuditReply::Compared(_))) => return Ok(reply),
                     (_, Ok(_)) => {}
                     (_, Err(error)) => {
                         let mut known = AuditError::ALL.iter().copied();

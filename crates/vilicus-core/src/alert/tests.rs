@@ -132,6 +132,7 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::AuditEntryLost.into(),
         InstanceAdminAlert::AuditEntryRefused.into(),
         InstanceAdminAlert::AuditLogReplaced.into(),
+        InstanceAdminAlert::AuditEndLost { seen: 9, found: 4 }.into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
     let unit = PeerUnit::parse("vilicus-ai@assistant-1-local.service").expect("a unit");
@@ -267,6 +268,7 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_and_a_loss_are_about_secur
                     | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
                     | InstanceAdminAlert::AuditLogReplaced
+                    | InstanceAdminAlert::AuditEndLost { .. }
             )
         );
         let is_security = told_to_adults || counts_losses || of_a_socket || of_the_audit_log;

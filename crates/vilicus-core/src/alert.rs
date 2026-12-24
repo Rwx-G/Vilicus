@@ -407,6 +407,14 @@ pub enum InstanceAdminAlert {
     AuditEntryRefused,
     /// Another audit log takes the entries than before. Nobody but an operator puts one in its place.
     AuditLogReplaced,
+    /// The audit log has not the last entry any more that the Core knew in it, as it was then: its end was cut, or
+    /// an older copy put back, while its writer was stopped.
+    AuditEndLost {
+        /// How many entries it had then.
+        seen: u64,
+        /// How many it has now.
+        found: u64,
+    },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -657,6 +665,12 @@ impl fmt::Display for InstanceAdminAlert {
             Self::AuditLogReplaced => formatter.write_str(
                 "another audit log took the place of the last one: if nobody meant it, look for the old \
                  one in the backups",
+            ),
+            Self::AuditEndLost { seen, found } => write!(
+                formatter,
+                "the audit log had {seen} entries, and it has not the last of them any more as it was: it has \
+                 {found} now. Its end was cut, or an older copy put back. It takes new entries all the same: if \
+                 nobody meant it, keep a copy of it, and look for the last whole one in the backups"
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

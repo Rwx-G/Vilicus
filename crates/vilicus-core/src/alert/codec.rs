@@ -239,6 +239,7 @@ stored! {
         AuditEntryLost = "audit_entry_lost" {},
         AuditEntryRefused = "audit_entry_refused" {},
         AuditLogReplaced = "audit_log_replaced" {},
+        AuditEndLost = "audit_end_lost" { seen, found },
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -306,6 +307,7 @@ impl Alert {
                     | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
                     | InstanceAdminAlert::AuditLogReplaced
+                    | InstanceAdminAlert::AuditEndLost { .. }
             ),
         }
     }

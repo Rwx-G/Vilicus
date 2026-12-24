@@ -598,7 +598,7 @@ def check(directory: Path, config: dict, architecture: str, reference: Lines) ->
     documented = documented_directives(architecture)
     rules = [broken for name, lines in declarations.units.items() for broken in rule_violations(name, lines, documented, reference)]
     missing = [f"units: {name} has a table in ci/check_units.py and is not declared" for name in UNITS if name not in declarations.units]
-    pairs = [(HELPER_SOCKET, HELPER), (EGRESS_HELPER_SOCKET, EGRESS_HELPER)]
+    pairs = [(HELPER_SOCKET, HELPER), (EGRESS_HELPER_SOCKET, EGRESS_HELPER), (AUDIT_HELPER_SOCKET, AUDIT_HELPER)]
     floods = [broken for pair in pairs for broken in flood_violations(declarations.units, *pair)]
     return [*declarations.violations, *missing, *rules, *users_violations(declarations.units), *floods, *check_files(directory, declarations.units)]
 

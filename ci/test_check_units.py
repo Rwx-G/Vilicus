@@ -471,8 +471,8 @@ class RulesTest(unittest.TestCase):
             units[helper]["Service", "RuntimeMaxSec"] = ["long"]
             self.assertIn("no usable limits", cu.flood_violations(units, socket, helper)[0])
 
-    def test_the_whole_check_bounds_both_sockets_of_the_helper(self) -> None:
-        for name in (cu.HELPER_SOCKET, cu.EGRESS_HELPER_SOCKET):
+    def test_the_whole_check_bounds_every_socket_of_the_helper(self) -> None:
+        for name in (cu.HELPER_SOCKET, cu.EGRESS_HELPER_SOCKET, cu.AUDIT_HELPER_SOCKET):
             config = copy.deepcopy(CONFIG)
             lines = config["unit"][name]["lines"]
             config["unit"][name]["lines"] = lines.replace("MaxConnections=128", "MaxConnections=80")

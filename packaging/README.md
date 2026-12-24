@@ -95,8 +95,13 @@ This version makes no backup of its own, and a copy of a key that is sealed to a
 
 `/var/lib/vilicus/audit/audit.db` holds one entry for each action, chained by hashes under the audit key. The audit
 writer alone opens it, and only ever adds to it. `journalctl -u vilicus-audit` says when it records nothing, and why.
-The Core changes nothing that is not recorded: while the audit writer is stopped or records nothing, the Core refuses
-every change and every command, and says so. It needs no restart once the writer records again.
+It needs no restart of the Core once it records again.
+
+While the audit writer is stopped or records nothing, the Core refuses what cannot be undone and what only a person
+may do, and says so. The entries of the rest wait, encrypted, in `/var/lib/vilicus/audit-spool`, and are recorded in
+their order once the writer is back. That file has room for `audit_spool_size` of them. When it is full, every change
+is refused too, but a member can still unlock and lock. Without that file, or with one that was changed, the entries
+that waited there are lost: the Core tells the instance admin, and goes on. Leave it with the `core.db` it is beside.
 
 - **To put a log back**, stop the writer first: it holds the files it opened, and one that is written over
   under it is at best refused. `audit.db-wal` holds the last entries until the writer stops well: keep it with the
@@ -126,6 +131,8 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   takes any change by another process for damage, also of a mode, an owner or a hard link, and SQLite run by root
   changes one as it opens the log: copy the files and look at the copy. In one case the writer writes: when
   `audit.db-wal` alone was removed or replaced, its entries go into `audit.db`, and a restart goes on from them.
+  Before that restart, move away an `audit.db-wal` that was put in its place: with an older one there, the log would
+  go back to it.
 - **The disk is full.** An entry is refused until there is space again; nothing needs a restart.
 - **What the chain does not show.** Whoever can read the audit key, root on this host first, can write another log.
   Nor does the file show that its end was cut, or that an older copy was put back, while the writer was stopped. Only a

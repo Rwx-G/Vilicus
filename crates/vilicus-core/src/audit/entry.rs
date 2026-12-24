@@ -65,6 +65,17 @@ pub(crate) enum Standing {
     Emergency,
 }
 
+/// The part of the spool an entry may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Share {
+    /// That of what changed nothing: a read, and what was refused or failed.
+    NoEffect,
+    /// All that the operator set.
+    Write,
+    /// That and the reserve.
+    Emergency,
+}
+
 /// How a member came in or went out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Authentication {
@@ -236,6 +247,16 @@ impl OwedEntry {
     /// The entry.
     pub(crate) fn entry(&self) -> &AuditEntry {
         &self.0
+    }
+
+    /// The part of the spool it may take, `standing` being that of what it is about.
+    pub(crate) fn share(&self, standing: Standing) -> Share {
+        match (&self.0.outcome, standing, self.0.tier) {
+            (AuditOutcome::Refused(_) | AuditOutcome::Failed(_), ..)
+            | (_, Standing::Ordinary, Tier::Read) => Share::NoEffect,
+            (_, Standing::Emergency, _) => Share::Emergency,
+            (_, Standing::Ordinary, _) => Share::Write,
+        }
     }
 
     /// The entry as a file keeps it.

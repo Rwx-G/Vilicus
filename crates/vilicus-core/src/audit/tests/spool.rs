@@ -19,6 +19,9 @@ use crate::sockets::tests::runtime;
 
 const ORDINARY: Standing = Standing::Ordinary;
 
+/// How many entries of what changes nothing wait in a [`SMALL`] spool.
+const READS: u64 = 4;
+
 /// A trail with an open `core.db`, to a writer of the test.
 struct Core {
     runtime: Runtime,
@@ -530,11 +533,40 @@ fn a_failed_unlock_does_not_take_the_reserve() {
         let unlocked = core.runtime.block_on(core.trail.unlocked(ella(), wrong));
         assert!(unlocked.is_err());
     }
-    assert_eq!(core.waiting(), u64::from(SMALL.entries));
+    // Nor that of the writes.
+    assert_eq!(core.waiting(), READS);
+    let room = [Tier::Read, Tier::ReversibleWrite].map(|tier| core.ready(tier, ORDINARY));
+    assert_eq!(room, [Err(Unrecorded::SpoolFull), Ok(())]);
+    for number in 1..=2 {
+        assert_eq!(core.append(number), Ok(Kept::Spooled));
+    }
+    assert_eq!(core.append(3), Err(Unrecorded::SpoolFull));
     let unlocked = core.runtime.block_on(core.trail.unlocked(ella(), Ok(())));
     assert!(unlocked.is_ok());
     assert_eq!(core.waiting(), u64::from(SMALL.entries) + 1);
     assert_eq!(core.told(InstanceAdminAlert::AuditEntryLost), 0);
+    assert_eq!(core.told(InstanceAdminAlert::AuditSpoolFull), 1, "once");
+}
+
+/// Reads take no room while the log takes entries: they begin without any. Once it does not, they are refused.
+#[test]
+fn a_read_needs_no_room_while_the_log_takes_entries() {
+    let paths = new_paths("trail-no-room");
+    let clocks = SetClocks::at(noon());
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+    let none = SpoolSize {
+        entries: 0,
+        reserve: 2,
+    };
+    let core = Core::of_size(paths, Writer::new(), SPOOLING, none);
+    until(|| core.ready(Tier::Read, ORDINARY).is_ok());
+    assert_eq!(core.append(1), Ok(Kept::InLog));
+    core.writer.set(Mode::Leaves);
+    core.writer.hang_up();
+    let refused = core.ready(Tier::Read, ORDINARY);
+    assert_eq!(refused, Err(Unrecorded::SpoolFull));
+    core.writer.set(Mode::Records);
+    until(|| core.ready(Tier::Read, ORDINARY).is_ok());
 }
 
 /// An entry that a file has goes past none that waits, takes no room of the spool, and is not taken for

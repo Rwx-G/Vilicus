@@ -164,6 +164,7 @@ fn entries_wait_in_their_order_through_a_restart() {
     let empty = SpoolState {
         waiting: 0,
         has_room: true,
+        has_room_for_reads: true,
     };
     assert_eq!(core.state(), Ok(empty));
     for number in 1..=3 {
@@ -206,6 +207,46 @@ fn a_full_spool_refuses_and_keeps_its_reserve() {
     assert!(core.pass(3, 0).has_room);
     core.spool(9).expect("room");
     assert_eq!(core.waiting(), some(4..=9));
+}
+
+/// The entries of reads, and of what was refused or failed, have a part of the operator's room. No number of them
+/// stops a write, whatever else waits.
+#[test]
+fn what_changes_nothing_takes_its_part_only() {
+    let files = Files::new("spool-share");
+    let core = files.open(SMALL);
+    let code = ErrorCode::from_static("test.refused");
+    let entries = [
+        (Tier::Read, AuditOutcome::Done),
+        (Tier::ReversibleWrite, AuditOutcome::Refused(code.clone())),
+        (Tier::HumanOnly, AuditOutcome::Failed(code)),
+        (Tier::Read, AuditOutcome::Unknown),
+    ];
+    let spool = |number: u8| {
+        let (tier, outcome) = entries[usize::from(number) % entries.len()].clone();
+        let entry = AuditEntry {
+            tier,
+            outcome,
+            ..owed(number).entry().clone()
+        };
+        let stored = vilicus_proto::CanonicalBytes::encode(&entry).expect("encoded");
+        let entry = OwedEntry::from_stored(stored.as_bytes()).expect("decoded");
+        files
+            .runtime
+            .block_on(core.db.spool(entry, Standing::Ordinary))
+    };
+    // Four fifths of six.
+    for number in 0..4 {
+        let state = spool(number).expect("room");
+        assert!(state.has_room);
+        assert_eq!(state.has_room_for_reads, number < 3);
+    }
+    for number in 4..8 {
+        assert_eq!(spool(number), Err(SpoolRefused::Full), "{number}");
+    }
+    assert!(core.spool(8).expect("room").has_room);
+    assert!(!core.spool(9).expect("room").has_room);
+    assert_eq!(core.spool(10), Err(SpoolRefused::Full));
 }
 
 /// The ring goes round many times.
@@ -727,6 +768,7 @@ fn a_spool_that_core_db_could_not_be_told_of_is_free_again() {
     let stuck = SpoolState {
         waiting: 0,
         has_room: false,
+        has_room_for_reads: false,
     };
     assert_eq!(state(&mut keeper), stuck);
     disk.fill(false);

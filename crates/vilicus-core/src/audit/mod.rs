@@ -33,9 +33,10 @@
 //! What must not happen without a place for its entry asks before it begins ([`Trail::ready`]): what cannot be
 //! undone and what only a person may do need the log itself, and nothing waiting before it; a write that can be
 //! undone needs the log or room in the spool, and so does a read, or its entry would stay in the file it
-//! read with no bound on how many do; the emergency set ([`Standing`]) needs neither. A refusal may be
-//! tried again. When the writer leaves after that, an action that needs the log is answered with its outcome,
-//! which stands, and with the word that its entry is not known to be recorded.
+//! read with no bound on how many do. Reads, and what is refused or fails, take a part of that room only
+//! ([`Share`]), so that no client that repeats them stops a write. The emergency set ([`Standing`]) needs
+//! neither. A refusal may be tried again. When the writer leaves after that, an action that needs the log is
+//! answered with its outcome, which stands, and with the word that its entry is not known to be recorded.
 //!
 //! Without an open `core.db`, and once the Core stops, there is no spool, and whatever begins
 //! needs the log, but for the emergency set.
@@ -71,7 +72,7 @@ pub(crate) mod outcome;
 pub(crate) mod tests;
 
 pub use entry::{Audited, OwedEntry};
-pub(crate) use entry::{Authentication, Event, Standing};
+pub(crate) use entry::{Authentication, Event, Share, Standing};
 use link::{Ask, Asked, Link, Need, Room};
 
 /// The writer's socket for entries, in the directory systemd makes for its unit.

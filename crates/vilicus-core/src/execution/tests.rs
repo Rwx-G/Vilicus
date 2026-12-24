@@ -1858,8 +1858,8 @@ fn a_write_runs_or_not_by_its_tier_while_the_audit_writer_is_away() {
         other => panic!("{other:?}"),
     };
     let mut done = Vec::new();
-    // Each round leaves the entry of a write and those of two refusals.
-    for title in ["first", "second"] {
+    // Each round leaves the entry of a write and those of two refusals, while these have room: they stop no write.
+    for title in ["first", "second", "third", "fourth"] {
         act(Tier::ReversibleWrite, title).expect("done");
         done.push(title);
         for tier in [Tier::Irreversible, Tier::HumanOnly] {
@@ -1867,7 +1867,7 @@ fn a_write_runs_or_not_by_its_tier_while_the_audit_writer_is_away() {
         }
     }
     assert_eq!(instance.runtime.block_on(owed_in(&writers, "tasks")), 0);
-    assert_eq!(instance.spooled(), 2 * 3);
+    assert_eq!(instance.spooled(), 4 + 2);
     assert_eq!(
         refused(act(Tier::ReversibleWrite, "never")),
         Unrecorded::SpoolFull
@@ -1880,8 +1880,8 @@ fn a_write_runs_or_not_by_its_tier_while_the_audit_writer_is_away() {
     assert_eq!(instance.runtime.block_on(titles(&writers, "tasks")), done);
     instance.writer.set(Mode::Records);
     until(|| instance.spooled() == 0);
-    act(Tier::ReversibleWrite, "third").expect("done");
-    until(|| act(Tier::HumanOnly, "fourth").is_ok());
+    act(Tier::ReversibleWrite, "fifth").expect("done");
+    until(|| act(Tier::HumanOnly, "sixth").is_ok());
     let outcomes: Vec<_> = instance
         .writer
         .entries()
@@ -1890,8 +1890,8 @@ fn a_write_runs_or_not_by_its_tier_while_the_audit_writer_is_away() {
         .collect();
     let away = AuditOutcome::Refused(Unrecorded::Away.code());
     let round = [AuditOutcome::Done, away.clone(), away];
-    assert_eq!(outcomes[..6], [round.clone(), round].concat());
-    assert_eq!(outcomes[6], AuditOutcome::Done);
+    assert_eq!(outcomes[..3], round);
+    assert_eq!(outcomes[3..7], [const { AuditOutcome::Done }; 4]);
     assert_eq!(outcomes.last(), Some(&AuditOutcome::Done));
 }
 

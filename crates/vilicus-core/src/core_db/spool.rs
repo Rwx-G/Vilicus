@@ -38,11 +38,15 @@ use vilicus_types::UtcMillis;
 
 use super::{CoreDb, CoreDbError, Keeper};
 use crate::alert::{Alert, Alerts, InstanceAdminAlert, queue};
-use crate::audit::{OwedEntry, Standing};
+use crate::audit::{OwedEntry, Share, Standing};
 use crate::log;
 
 /// Entries the spool takes beyond the operator's setting, for the emergency set alone. `[ASSUMPTION]`.
 const EMERGENCY_RESERVE: u32 = 1_000;
+
+/// The part of the operator's setting that entries of what changed nothing take at most: a client that repeats
+/// reads, or requests that are refused, never stops a write. `[ASSUMPTION]`.
+const NO_EFFECT_SHARE: (u64, u64) = (4, 5);
 
 /// Entries read at once, and passed over in one commit.
 const PAGE: u64 = 64;
@@ -78,8 +82,10 @@ impl SpoolSize {
 pub(crate) struct SpoolState {
     /// How many entries wait.
     pub(crate) waiting: u64,
-    /// Whether it takes another one that is not of the emergency set.
+    /// Whether it takes another one of a write.
     pub(crate) has_room: bool,
+    /// Whether it takes another one of what changes nothing.
+    pub(crate) has_room_for_reads: bool,
 }
 
 /// Why the spool did not do what was asked.
@@ -304,23 +310,26 @@ impl Spool {
         })
     }
 
-    /// The most entries that may wait when one of `standing` comes.
-    fn limit(&self, row: &AuditSpoolRow, standing: Standing) -> u64 {
-        u64::from(match standing {
-            // The file has the size of an earlier setting until it is empty.
-            Standing::Ordinary => self
-                .size
-                .entries
-                .min(row.slots.saturating_sub(self.size.reserve)),
-            Standing::Emergency => row.slots,
-        })
+    /// The most entries that may wait when one of `share` comes.
+    fn limit(&self, row: &AuditSpoolRow, share: Share) -> u64 {
+        // The file has the size of an earlier setting until it is empty.
+        let of_the_file = row.slots.saturating_sub(self.size.reserve);
+        let setting = u64::from(self.size.entries.min(of_the_file));
+        let (part, whole) = NO_EFFECT_SHARE;
+        match share {
+            Share::NoEffect => setting * part / whole,
+            Share::Write => setting,
+            Share::Emergency => row.slots.into(),
+        }
     }
 
     fn state(&self, ring: &Ring) -> SpoolState {
         let row = &ring.row;
+        let has_room = |share| row.next - ring.kept_first() < self.limit(row, share);
         SpoolState {
             waiting: waiting_of(row),
-            has_room: row.next - ring.kept_first() < self.limit(row, Standing::Ordinary),
+            has_room: has_room(Share::Write),
+            has_room_for_reads: has_room(Share::NoEffect),
         }
     }
 
@@ -384,7 +393,7 @@ impl Spool {
         keeper: &mut KeeperParts<'_>,
     ) -> Result<(), SpoolRefused> {
         let number = ring.row.next;
-        if number - ring.kept_first() >= self.limit(&ring.row, standing) {
+        if number - ring.kept_first() >= self.limit(&ring.row, owed.share(standing)) {
             return Err(SpoolRefused::Full);
         }
         let place = AuditSpoolPlace {

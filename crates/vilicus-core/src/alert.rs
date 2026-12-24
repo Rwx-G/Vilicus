@@ -392,8 +392,9 @@ pub enum InstanceAdminAlert {
     /// The audit writer does not record: what may go on without it does, with its entries in the spool, and
     /// the rest is refused until it does (AD-17).
     AuditWriterAway,
-    /// The audit spool is full: everything but the emergency set is refused until the audit writer records
-    /// again, and the entries of what is refused meanwhile are not kept.
+    /// The audit spool has no room for the entries of reads, or none for any but those of the emergency set:
+    /// these actions are refused until the audit writer records again, and the entries of what is refused
+    /// meanwhile are not kept.
     AuditSpoolFull,
     /// The audit spool did not have an entry that waited in it, as it was written: it was altered or removed
     /// on the disk, or the disk lost it. It is missing in the audit log. Raised once for each.
@@ -635,8 +636,9 @@ impl fmt::Display for InstanceAdminAlert {
                  vilicus-audit.service",
             ),
             Self::AuditSpoolFull => formatter.write_str(
-                "the audit writer still does not record and the spool of its entries is full: everything \
-                 but an unlock and a lock is refused until it does; see the log of vilicus-audit.service",
+                "the audit writer still does not record and the spool of its entries fills up: reads are \
+                 refused until it does, and once the spool is full everything but an unlock and a lock is; \
+                 see the log of vilicus-audit.service",
             ),
             Self::AuditSpoolAltered => formatter.write_str(
                 "an entry that waited for the audit writer was altered or removed on the disk, and is \

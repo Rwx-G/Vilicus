@@ -132,7 +132,7 @@ pub(super) struct Link {
     altered: u64,
     /// When the spool is looked at again, or its first entry tried again, whichever is awaited.
     due: Instant,
-    /// The spool had no room: said once, until it has.
+    /// The spool had no room for an entry: said once, until it has some for any.
     is_full: bool,
     /// The log `core.db` was told of.
     noted: Arc<Mutex<Option<Id>>>,
@@ -380,6 +380,7 @@ impl Link {
         let has_room = match self.backlog {
             Backlog::Unknown => return Err(Unrecorded::Away),
             Backlog::None => None,
+            Backlog::Known(state) if need == Need::RoomOrLog => Some(state.has_room_for_reads),
             Backlog::Known(state) => Some(state.has_room),
         };
         if (need, has_room) == (Need::RoomOrLog, Some(true)) {
@@ -445,7 +446,7 @@ impl Link {
     /// waits and that has no room is one that `core.db` could not be told of, which may be over.
     async fn look(&mut self, until: Instant) {
         if let Backlog::Known(state) = self.backlog
-            && (state.waiting > 0 || state.has_room)
+            && (state.waiting > 0 || state.has_room_for_reads)
         {
             return;
         }
@@ -467,7 +468,7 @@ impl Link {
             Err(SpoolRefused::Unknown | SpoolRefused::Full) => Backlog::Unknown,
         };
         match self.backlog {
-            Backlog::Known(state) => self.is_full &= !state.has_room,
+            Backlog::Known(state) => self.is_full &= !state.has_room_for_reads,
             Backlog::Unknown | Backlog::None => {
                 self.page.clear();
                 self.altered = 0;

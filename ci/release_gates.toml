@@ -255,8 +255,9 @@ command = 'bash ../files/ci/gates/audit_writer.sh'
 # Story 5.4, AC8, and Story 6.1, AC6.
 [gate.testbed-audit-writer-stops-last]
 target = "testbed"
-checks = "when the target, the host or the operator stops the Core and the audit writer during an action, its entry is recorded, also when the audit writer is told to stop first; it alone fails and restarts without the Core"
-timeout = 120
+checks = "when the target, the host or the operator stops the Core and the audit writer during an action, its entry is recorded, also when the audit writer is told to stop first; it alone fails and restarts without the Core, which records on, and does nothing while it is down"
+# The writer told to stop alone waits for the Core, twice.
+timeout = 300
 command = 'bash ../files/ci/gates/audit_order.sh'
 
 # Story 5.6, AC1, AC4, AC6 and AC7. It moves the clock of the guest by a day, and back.

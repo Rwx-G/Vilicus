@@ -109,6 +109,10 @@ for unit in $core vilicus-gateway.service $audit vilicus-plugin@a.service vilicu
   done
 done
 is "the Core still runs" "$(systemctl is-active $core)" active
+# Story 6.2: it is the shipped Core, which sent the entry of the new instance.
+one_entry="${begun_log% 0} 2"
+recorded() { test "$(status)" = "$one_entry"; }
+wait_for "the shipped Core adds its entry" recorded
 for user in vilicus-core vilicus-egress vilicus-gate-user; do
   is "$user" "$(ask_audit $user "cgroup $core")" "Permission denied"
 done

@@ -12,16 +12,18 @@ admin=$run/admin/admin.sock
 probe=$opt/unit_probe.py
 user=vilicus-gate-user
 key=/etc/credstore/vilicus.instance-key
+audit_key=/etc/credstore/vilicus.audit-key
+audit=vilicus-audit.service
 id $user >/dev/null 2>&1 || sudo useradd --system $user
 chrony=$(systemctl is-active chrony || true)
 moved=0
 cleanup() {
   reset_units
-  sudo rm -f $key
+  sudo rm -f $key $audit_key
   # Back by what the gate added, and then the time daemon's.
   test $moved = 0 || sudo date --set="-$moved seconds" >/dev/null
   test "$chrony" != active || sudo systemctl start chrony
-  sudo rm -rf --one-file-system /var/lib/vilicus/core.db* /var/lib/vilicus/instance-key
+  sudo rm -rf --one-file-system /var/lib/vilicus/core.db* /var/lib/vilicus/instance-key /var/lib/vilicus/audit
 }
 trap cleanup EXIT
 
@@ -77,6 +79,15 @@ sudo systemd-run --quiet --wait --pipe --property=User=vilicus-core --property=U
 sudo install -d -m 0700 /etc/credstore
 sudo mv /var/lib/vilicus/instance-key $key
 sudo chown root:root $key
+# An audit log of its own (Story 6.2): the Core does nothing that is not recorded.
+head -c 32 /dev/urandom | sudo tee $audit_key >/dev/null
+sudo chmod 0600 $audit_key
+sudo install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/audit/new-log
+# The shipped writer again, after the probe.
+sudo systemctl stop $audit
+sudo rm -rf "$overrides/$audit.d"
+sudo systemctl daemon-reload
+entries() { sudo $opt/vilicus-testbed audit --status /run/vilicus/audit/admin/admin.sock | sed -n 's/^audit: log .* at //p'; }
 override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --pending-delay"
 sudo systemctl start $core
 wait_for "a delay" said $core '^a delay is pending: true$'
@@ -97,10 +108,12 @@ if said=$(sudo /usr/bin/vilicus clock acknowledge </dev/null 2>&1); then failed 
 echo "$said" | grep -q "there is no terminal to ask on" || failed "without a terminal: $said"
 echo "ok: it is not acknowledged without a terminal"
 runs "it is not acknowledged without a confirmation" 1 expect "Type yes to go on: " send 'no\n' expect "Nothing was changed"
+recorded=$(entries)
 shown=$(runs "the suspension shown is acknowledged" 0 expect "Cause: the clock of this host jumped" \
   expect "Pending security delays" expect "veto a change of rights" expect "Type yes to go on: " \
   sleep 65 send 'yes\n' expect "Acknowledged." expect "veto a change of rights")
 echo "$shown"
+is "the state and the acknowledgement have an entry each" "$(entries)" $((recorded + 2))
 veto=$(echo "$shown" | tr -d '\r' | sed -n 's/^  \([^ ]*\)  the time any adult has to veto.*/\1/p')
 test "$(echo "$veto" | wc -l)" = 2 || failed "the ends: $veto"
 before=$(date -d "$(echo "$veto" | head -1)" +%s)

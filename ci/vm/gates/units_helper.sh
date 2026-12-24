@@ -29,7 +29,7 @@ stop $unit" "$(head -c 60000 /dev/zero | tr '\0' a)"; do
 done
 systemctl is-active --quiet $unit || failed "a request stopped a unit"
 # Every other unit of Vilicus, and one of the host: none is stopped, and none started.
-stopped="vilicus-gateway.socket vilicus-clock-wait.service"
+stopped="vilicus-gateway-setup.socket vilicus-clock-wait.service"
 running="vilicus-core.service vilicus-gateway.service vilicus-audit.service vilicus-egress.service vilicus-units.socket ssh.service"
 sudo systemctl start $running
 sudo systemctl stop $stopped

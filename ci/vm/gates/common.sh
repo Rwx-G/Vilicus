@@ -71,8 +71,6 @@ install_shipped() {
   sudo install -m 0644 -t "$opt" "$here/unit_probe.py"
   # Python itself, for a unit that may not execute /usr/bin.
   sudo install -m 0755 "$(readlink -f /usr/bin/python3)" "$opt/python3"
-  # The package leaves the Gateway out until Story 7.1; the gates hold its sandbox all the same.
-  sudo systemctl enable --quiet vilicus-gateway
   reset_units
 }
 

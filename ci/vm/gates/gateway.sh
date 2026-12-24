@@ -1,0 +1,177 @@
+# Story 7.1 on the shipped units: where the Gateway listens, whom it takes, and with which certificate. The hosts it
+# is reached from are network namespaces, each at the end of a cable of its own.
+. "$(dirname "$0")/common.sh"
+
+work=$(mktemp -d)
+sockets="vilicus-gateway.socket vilicus-gateway-setup.socket"
+operator=/etc/systemd/system
+cleanup() {
+  local name
+  reset_units
+  for name in home public overlay; do sudo ip netns delete "gate-$name" 2>/dev/null || true; done
+  for name in gate-home gate-public tailscale0 gate-lone; do sudo ip link delete "$name" 2>/dev/null || true; done
+  sudo rm -rf "$work" "$operator"/vilicus-gateway*.d "$operator/vilicus-gateway-overlay.socket" \
+    "$operator/vilicus.target.wants/vilicus-gateway-overlay.socket" \
+    /etc/credstore/vilicus.tls-certificate /etc/credstore/vilicus.tls-key
+  sudo systemctl daemon-reload
+}
+trap cleanup EXIT
+
+# A host `name` with `theirs`, on a cable whose end here is the interface `link` with `ours`.
+neighbour() {
+  local name=gate-$1 link=$2 ours=$3 theirs=$4
+  sudo ip netns add "$name"
+  sudo ip link add "$link" type veth peer name far netns "$name"
+  sudo ip address add "$ours" dev "$link"
+  sudo ip link set "$link" up
+  sudo ip -n "$name" address add "$theirs" dev far
+  sudo ip -n "$name" link set far up
+  sudo ip -n "$name" route add default dev far
+}
+neighbour home gate-home 10.77.0.1/24 10.77.0.2/24
+neighbour public gate-public 192.0.2.1/24 192.0.2.77/24
+neighbour overlay tailscale0 100.64.0.7/24 100.64.0.8/24
+# A unique local address, and one of the shared space that no overlay unit names.
+sudo ip link add gate-lone type dummy
+sudo ip address add fd00:77::1/64 dev gate-lone nodad
+sudo ip address add 100.64.9.1/32 dev gate-lone
+sudo ip link set gate-lone up
+
+# The status of a request for the state of the instance, from the host `1` to `2`, with more options of curl.
+ask_from() {
+  local from=$1 url=$2/api/v1/instance
+  shift 2
+  sudo ip netns exec "gate-$from" curl -s --max-time 4 -o "$work/body" -w '%{http_code}' "$@" "$url" || true
+}
+here() { curl -s --max-time 4 -o "$work/body" -w '%{http_code}' "${@:2}" "$1/api/v1/instance" || true; }
+listens() { sudo ss -Hltn "sport = :$1" | awk '{ print $4 }' | sort | xargs; }
+# The private addresses of the host as iproute2 has them, link-local IPv6 and the temporary ones left out.
+private() {
+  ip -j address show | python3 -c '
+import ipaddress, json, sys
+kept = [ipaddress.ip_network(n) for n in "127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7".split()]
+for link in json.load(sys.stdin):
+    for info in link["addr_info"]:
+        address = ipaddress.ip_address(info["local"])
+        if not info.get("temporary") and any(address in n for n in kept if n.version == address.version):
+            print(f"[{address}]:'"$1"'" if address.version == 6 else f"{address}:'"$1"'")' | sort | xargs
+}
+
+# --- AC3 and AC8: the addresses
+sudo systemctl start vilicus.target
+wait_for "the Gateway is ready" said vilicus-gateway "ready, with no instance certificate"
+for port in 443 8444; do is "port $port is on every private address and no other" "$(listens $port)" "$(private $port)"; done
+private 443 | grep -q "10.77.0.1:443" || failed "the gate has no private address"
+private 443 | grep -qF "[fd00:77::1]:443" || failed "the gate has no unique local address"
+is "systemd found no cycle" "$(sudo journalctl --no-pager -o cat --since "$begun" -t systemd | grep -c 'ordering cycle' || true)" 0
+# shellcheck disable=SC2086
+python3 "$files/ci/check_units.py" --loaded $sockets vilicus-gateway.service vilicus-gateway-addresses.service || failed "the profile"
+
+# --- AC4 and AC6: an instance that is not set up
+fingerprint_of() { openssl x509 -noout -fingerprint -sha256 | cut -d= -f2; }
+served() { openssl s_client -connect "$1" -showcerts </dev/null 2>/dev/null | openssl x509; }
+served 10.77.0.1:8444 >"$work/temporary.pem"
+fingerprint=$(fingerprint_of <"$work/temporary.pem")
+test -n "$fingerprint" || failed "no temporary certificate"
+said $core "$fingerprint" || failed "the Core did not print $fingerprint"
+echo "ok: the Core printed the fingerprint of the temporary certificate"
+names=$(openssl x509 -noout -ext subjectAltName <"$work/temporary.pem" | tail -n +2 | tr -d ' ' | tr ',' '\n')
+is "its names are addresses" "$(echo "$names" | grep -vc '^IPAddress:' || true)" 0
+is "one for each" "$(echo "$names" | wc -l)" "$(private 8444 | wc -w)"
+for address in 127.0.0.1 10.77.0.1 '[::1]' '[fd00:77::1]'; do
+  is "curl trusts it for $address" "$(here "https://$address:8444" --cacert "$work/temporary.pem")" 200
+done
+is "and gets the state of the instance" "$(cat "$work/body")" '{"bootstrap_complete":false}'
+is "a private peer reaches the setup" "$(ask_from home https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
+is "443 has no certificate to serve" "$(here https://10.77.0.1 -k)" 000
+is "a public peer does not reach the setup" "$(ask_from public https://10.77.0.1:8444 -k)" 000
+hidden_key() { sudo journalctl --no-pager -o cat --since "$begun" -u 'vilicus-*' | grep -c 'PRIVATE KEY' || true; }
+is "no key in the journal" "$(hidden_key)" 0
+
+# --- AC1 and AC2: the certificate of the operator
+certificate() {
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=$1" \
+    -addext "subjectAltName=IP:10.77.0.1,IP:127.0.0.1,IP:100.64.0.7,IP:192.0.2.1" -keyout "$work/$1.key" -out "$work/$1.pem" 2>/dev/null
+}
+install_certificate() {
+  sudo install -d -m 0700 /etc/credstore
+  sudo install -m 0600 "$work/$1.pem" /etc/credstore/vilicus.tls-certificate
+  sudo install -m 0600 "$work/$2.key" /etc/credstore/vilicus.tls-key
+}
+certificate first
+certificate second
+install_certificate first first
+sudo systemctl reload-or-restart vilicus-gateway
+is "the certificate of the instance is served" "$(ask_from home https://10.77.0.1 --cacert "$work/first.pem")" 200
+is "and not on the port of the setup" "$(here https://10.77.0.1:8444 --cacert "$work/first.pem")" 000
+install_certificate second second
+is "not before the hook of the renewal" "$(here https://10.77.0.1 --cacert "$work/first.pem")" 200
+sudo systemctl reload-or-restart vilicus-gateway
+is "the renewed one is served after it" "$(here https://10.77.0.1 --cacert "$work/second.pem")" 200
+is "and the former is not" "$(here https://10.77.0.1 --cacert "$work/first.pem")" 000
+install_certificate first second
+if sudo systemctl reload-or-restart vilicus-gateway 2>/dev/null; then failed "a key of another certificate is taken"; fi
+wait_for "the reason is told" said vilicus-gateway "not started: the credentials .* are refused"
+echo "ok: the hook of a renewal that went wrong fails"
+install_certificate second second
+sudo systemctl restart vilicus-gateway
+is "and the next one is served" "$(here https://10.77.0.1 --cacert "$work/second.pem")" 200
+
+group() { openssl s_client -connect 10.77.0.1:443 "$@" </dev/null 2>/dev/null | sed -n 's/^Negotiated TLS1.3 group: //p'; }
+is "a client of OpenSSL gets the hybrid group" "$(group)" X25519MLKEM768
+for one in X25519 secp256r1 secp384r1; do is "one that has $one alone connects" "$(group -groups $one)" $one; done
+if openssl s_client -connect 10.77.0.1:443 -tls1_2 </dev/null >"$work/old" 2>&1; then failed "TLS 1.2 is accepted"; fi
+grep -q "alert protocol version" "$work/old" || failed "TLS 1.2 is refused otherwise: $(cat "$work/old")"
+echo "ok: TLS 1.2 is refused"
+
+# --- AC4: a public peer, refused by the kernel, and by the Gateway where the kernel would let it in
+is "the kernel refuses a public peer" "$(ask_from public https://10.77.0.1 -k)" 000
+if said vilicus-gateway "refused a connection from 192.0.2.77"; then failed "the Gateway saw a peer the kernel should refuse"; fi
+sudo mkdir -p "$operator/vilicus-gateway.socket.d"
+printf '%s\n' '[Socket]' ListenStream= ListenStream=0.0.0.0:443 IPAddressDeny= IPAddressAllow= \
+  | sudo tee "$operator/vilicus-gateway.socket.d/addresses.conf" >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart vilicus.target
+wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
+is "the file of the operator takes the place of the generated one" "$(listens 443)" "0.0.0.0:443"
+wait_for "a private peer is served there" test "$(ask_from home https://10.77.0.1 --cacert "$work/second.pem")" = 200
+is "the Gateway refuses a public peer before the bootstrap" "$(ask_from public https://192.0.2.1 -k)" 000
+said vilicus-gateway "https: refused a connection from 192.0.2.77" || failed "it was not the Gateway"
+# It tells one of them every ten seconds.
+sleep 10
+is "and one of the shared address space" "$(ask_from overlay https://100.64.0.7 -k)" 000
+said vilicus-gateway "https: refused a connection from 100.64.0.8" || failed "it was not the Gateway"
+sudo rm -r "$operator/vilicus-gateway.socket.d"
+
+# --- AC7: the interface of an overlay network, named by the operator
+sudo systemctl daemon-reload
+sudo systemctl restart vilicus.target
+wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
+is "an overlay is not served by default" "$(listens 443 | grep -c '100\.64\.' || true) $(ask_from overlay https://100.64.0.7 -k)" "0 000"
+sudo install -m 0644 "$here/vilicus-gateway-overlay.socket" "$operator/"
+sudo systemctl daemon-reload
+sudo systemctl enable --quiet vilicus-gateway-overlay.socket
+sudo systemctl restart vilicus.target
+wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
+is "its socket is bound to the interface" "$(sudo ss -Hltn 'sport = :443' | awk '{ print $4 }' | grep -F 100.64.)" "100.64.0.7%tailscale0:443"
+is "a peer of the overlay is served" "$(ask_from overlay https://100.64.0.7 --cacert "$work/second.pem")" 200
+is "nobody else has that address, through another interface" "$(ask_from home https://100.64.0.7 -k)" 000
+is "and that peer is served nowhere else" "$(ask_from overlay https://10.77.0.1 -k)" 000
+sudo systemctl disable --quiet vilicus-gateway-overlay.socket
+
+# --- AC2: behind a reverse proxy, as packaging/README.md says it
+sudo mkdir -p "$operator/vilicus-gateway.socket.d"
+printf '%s\n' '[Socket]' ListenStream= ListenStream=127.0.0.1:8080 FileDescriptorName=proxy IPAddressAllow= IPAddressAllow=localhost \
+  | sudo tee "$operator/vilicus-gateway.socket.d/addresses.conf" >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart vilicus.target
+wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
+is "the proxy is served in plain HTTP" "$(here http://127.0.0.1:8080)" 200
+is "with no certificate" "$(here https://127.0.0.1:8080 -k) $(listens 443)" "000 "
+is "and nobody else is" "$(ask_from home http://10.77.0.1:8080)" 000
+printf '%s\n' '[Socket]' ListenStream= ListenStream=10.77.0.1:8080 FileDescriptorName=proxy \
+  | sudo tee "$operator/vilicus-gateway.socket.d/addresses.conf" >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart vilicus.target
+wait_for "a proxy socket off the loopback is refused" said vilicus-gateway "not started: the proxy socket listens on 10.77.0.1:8080"
+echo "ok: a proxy socket off the loopback is refused"

@@ -332,14 +332,13 @@ pub(crate) fn instance_key() -> InstanceKey {
 }
 
 /// The hashes of a Core that has [`instance_key`].
-pub(crate) fn keyed_hashes() -> ParameterHashes {
+pub(crate) fn keyed_hashes() -> &'static ParameterHashes {
     static KEYED: OnceLock<ParameterHashes> = OnceLock::new();
-    let keyed = KEYED.get_or_init(|| {
-        let hashes = ParameterHashes::default();
+    KEYED.get_or_init(|| {
+        let hashes = ParameterHashes::unkeyed();
         hashes.key_from(&instance_key()).expect("keyed");
         hashes
-    });
-    keyed.clone()
+    })
 }
 
 /// What stands for `parameters` in the entry `entry` of a Core that has [`instance_key`], as whoever holds that
@@ -369,7 +368,7 @@ pub(crate) fn owed(number: u8) -> OwedEntry {
         outcome: AuditOutcome::Done,
     };
     event
-        .entry(crate::record::tests::noon(), [number; 10], &keyed_hashes())
+        .entry(crate::record::tests::noon(), [number; 10], keyed_hashes())
         .expect("made")
 }
 

@@ -25,8 +25,7 @@ use vilicus_types::{
 
 use super::{Boundary, HandlerError, in_module_code};
 use crate::alert::InstanceAdminAlert;
-use crate::audit::ParameterHashes;
-use crate::audit::tests::audited;
+use crate::audit::tests::{audited, keyed_hashes};
 use crate::availability::{Fault, ModuleStates, MonotonicClock, Stage, StageRefused};
 use crate::handlers::{Handlers, HandlersError};
 use crate::record::tests::{KEY, create_sql, noon, raw_connection, raw_rows, scratch_dir};
@@ -320,6 +319,7 @@ impl Fixture {
             states: &self.states,
             budget: BUDGET,
             apis: None,
+            hashes: keyed_hashes(),
         }
     }
 
@@ -571,9 +571,6 @@ fn the_thread_is_marked_in_the_modules_code_only() {
         fn id_random(&mut self) -> [u8; 10] {
             self.inner.id_random()
         }
-        fn parameter_hashes(&self) -> ParameterHashes {
-            self.inner.parameter_hashes()
-        }
     }
     let fixture = Fixture::new("mark");
     let module = fixture.registry.modules()[0];
@@ -625,9 +622,6 @@ fn a_panic_of_the_core_is_never_taken_for_the_modules() {
         }
         fn id_random(&mut self) -> [u8; 10] {
             self.inner.id_random()
-        }
-        fn parameter_hashes(&self) -> ParameterHashes {
-            self.inner.parameter_hashes()
         }
     }
     let fixture = Fixture::new("core-panic");
@@ -858,6 +852,7 @@ fn a_call_still_running_past_its_deadline_is_expired_by_the_supervisor() {
                 states: states_of_the_handler,
                 budget: BUDGET,
                 apis: None,
+                hashes: keyed_hashes(),
             };
             let result = boundary.run(
                 &tasks,
@@ -1116,9 +1111,6 @@ fn a_panic_of_the_core_the_module_catches_still_rolls_the_call_back() {
         fn id_random(&mut self) -> [u8; 10] {
             self.inner.id_random()
         }
-        fn parameter_hashes(&self) -> ParameterHashes {
-            self.inner.parameter_hashes()
-        }
     }
     let fixture = Fixture::new("core-panic-caught");
     let module = fixture.registry.modules()[0];
@@ -1183,9 +1175,6 @@ fn the_cores_time_before_the_modules_code_is_not_charged_to_it() {
         }
         fn id_random(&mut self) -> [u8; 10] {
             self.inner.id_random()
-        }
-        fn parameter_hashes(&self) -> ParameterHashes {
-            self.inner.parameter_hashes()
         }
     }
     let fixture = Fixture::new("slow-core");

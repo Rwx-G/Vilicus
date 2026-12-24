@@ -102,7 +102,7 @@ fn a_conflict_is_not_taken_for_recorded() {
         audited: &audited.expect("hashed"),
         outcome: AuditOutcome::Done,
     };
-    let other = event.entry(noon(), [1; 10], &keyed_hashes()).expect("made");
+    let other = event.entry(noon(), [1; 10], keyed_hashes()).expect("made");
     assert_eq!(other.entry().id, owed(1).entry().id);
     let refused = runtime.block_on(trail.append(&other));
     assert_eq!(refused, Err(Unrecorded::Refused(AuditError::Conflict)));

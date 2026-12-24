@@ -217,7 +217,7 @@ impl Trail {
     }
 
     /// What stands for the parameters of an action in its entry.
-    pub fn parameter_hashes(&self) -> &ParameterHashes {
+    pub(crate) fn parameter_hashes(&self) -> &ParameterHashes {
         self.0.core_db.parameter_hashes()
     }
 

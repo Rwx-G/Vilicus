@@ -35,15 +35,15 @@ use super::{
     Link, LinkOutcome, LinkTable, MAX_DELIVERY_ATTEMPTS, deliver_outbox, purge_expired_outbox,
 };
 use crate::alert::{DeclaredName, InstanceAdminAlert};
-use crate::audit::tests::audited;
+use crate::audit::tests::{audited, keyed_hashes};
 use crate::availability::{Fault, ModuleStates, MonotonicClock, Stage};
 use crate::boundary::Boundary;
 use crate::handlers::Handlers;
 use crate::record::tests::{KEY, create_sql, noon, raw_connection, raw_rows, scratch_dir};
-use crate::record::tests_call::{TestStamper, ella, member_id, noe};
+use crate::record::tests_call::{TestStamper, ella, member_id, noe, run_call};
 use crate::record::{
     Authority, Call, CallResult, Consumed, Invocation, RecordError, RecordProvenance, Stamper,
-    decode_inputs, run_call,
+    decode_inputs,
 };
 use crate::registry::{Registry, frozen, frozen_migrations};
 
@@ -250,6 +250,7 @@ impl Files {
             states: &self.states,
             budget: HANDLER_TIME_BUDGET,
             apis: None,
+            hashes: keyed_hashes(),
         }
     }
 
@@ -1873,9 +1874,6 @@ fn a_panic_of_the_core_is_not_counted_as_a_consumers_failure() {
         }
         fn id_random(&mut self) -> [u8; 10] {
             self.inner.id_random()
-        }
-        fn parameter_hashes(&self) -> crate::audit::ParameterHashes {
-            self.inner.parameter_hashes()
         }
     }
     let (registry, files, mut stamper) = standard("core-panic");

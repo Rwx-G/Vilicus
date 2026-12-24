@@ -19,10 +19,9 @@ use super::envelope::data_types_text;
 use super::tests::{content, module, noon, open_new, rows, text};
 use super::{
     Authority, Call, CallOutcome, CallResult, Consumed, EventDelivery, Invocation, RecordChange,
-    RecordError, RecordProvenance, Stamper, check_stored_rows, insert, run_call,
+    RecordError, RecordProvenance, Stamper, check_stored_rows, insert,
 };
-use crate::audit::ParameterHashes;
-use crate::audit::tests::audited;
+use crate::audit::tests::{audited, keyed_hashes};
 
 const NOTE_FIELDS: &[Field] = &[
     Field {
@@ -119,10 +118,6 @@ impl Stamper for TestStamper {
         let mut random = [0; 10];
         random[6..].copy_from_slice(&self.issued.to_be_bytes());
         random
-    }
-
-    fn parameter_hashes(&self) -> ParameterHashes {
-        ParameterHashes::default()
     }
 }
 
@@ -234,6 +229,19 @@ pub(super) fn new_invocation(call: &Call) -> Invocation {
             consumer: "notes",
         }),
     }
+}
+
+/// [`run_call`](super::run_call) of a Core that has the instance key of the tests.
+pub(crate) fn run_call<T>(
+    handle: &Handle<Write>,
+    module: &'static ModuleDeclaration,
+    call: &Call,
+    invocation: &Invocation,
+    stamper: &mut dyn Stamper,
+    body: impl FnOnce(&mut dyn Records) -> Result<T, WriteError>,
+) -> Result<CallResult<T>, RecordError> {
+    let hashes = keyed_hashes();
+    super::run_call(handle, module, call, invocation, hashes, stamper, body)
 }
 
 /// Runs `body` as one call, under a call id of its own, and returns its outcome.
@@ -748,10 +756,6 @@ impl Stamper for PanickingStamper {
 
     fn id_random(&mut self) -> [u8; 10] {
         self.0.id_random()
-    }
-
-    fn parameter_hashes(&self) -> ParameterHashes {
-        self.0.parameter_hashes()
     }
 }
 

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vilicus_core::alert::InstanceAdminAlert;
-use vilicus_core::audit::{Audited, ParameterHashes};
+use vilicus_core::audit::Audited;
 use vilicus_core::boundary::HandlerError;
 use vilicus_core::bus::{Link, LinkTable};
 use vilicus_core::execution::{
@@ -98,7 +98,7 @@ pub(crate) fn unlock(directory: &str, audit: &str) -> Result<(), StartError> {
         let writers = opened(&execution, member, files).await;
         println!("unlocked");
         if are_new {
-            let mut stamps = Stamps::of(&execution, 300);
+            let mut stamps = Stamps(300);
             let write = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
                 add(file, call, invocation, &mut stamps, || {})
             };
@@ -125,21 +125,21 @@ async fn opened(execution: &Execution, member: Id, files: Vec<ScopeFile>) -> Arc
         household: Vec::new(),
         rekey: Box::new(NothingToRekey),
         links: Box::new(NoLinks),
-        stamper: Box::new(Stamps::of(execution, 100)),
+        stamper: Box::new(Stamps(100)),
     };
     let begun = execution.open_partition(opening).expect("begun");
     begun.finished().await.expect("opened").0
 }
 
 async fn call(execution: Arc<Execution>, directory: PathBuf, length: CallLength, tier: Tier) {
-    let mut stamps = Stamps::of(&execution, 0);
+    let mut stamps = Stamps(0);
     let member = Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch");
     let files: Vec<_> = modules()
         .map(|module| create_keyed_file(&directory, module, member).expect("created"))
         .collect();
     let writers = opened(&execution, member, files.clone()).await;
     let alerts = Arc::clone(execution.alerts());
-    let mut stamps = Stamps::of(&execution, 300);
+    let mut stamps = Stamps(300);
     let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
         let result = add(file, call, invocation, &mut stamps, || {
             println!("the call runs");
@@ -168,7 +168,7 @@ async fn act(
     + Send
     + 'static,
 ) {
-    let mut stamps = Stamps::of(execution, 200);
+    let mut stamps = Stamps(200);
     let action = ActionName::from_static("testbed.act");
     let invocation = Invocation {
         audited: Audited::new(action, tier, &"kept".to_owned()).expect("hashed"),
@@ -225,14 +225,7 @@ impl LinkTable for NoLinks {
     }
 }
 
-struct Stamps(u32, ParameterHashes);
-
-impl Stamps {
-    /// Those of the running Core, whose ids begin after `first`.
-    fn of(execution: &Execution, first: u32) -> Self {
-        Self(first, execution.trail().parameter_hashes().clone())
-    }
-}
+struct Stamps(u32);
 
 impl Stamper for Stamps {
     fn now(&mut self) -> UtcMillis {
@@ -245,9 +238,5 @@ impl Stamper for Stamps {
         let mut random = [0x3c; 10];
         random[6..].copy_from_slice(&self.0.to_be_bytes());
         random
-    }
-
-    fn parameter_hashes(&self) -> ParameterHashes {
-        self.1.clone()
     }
 }

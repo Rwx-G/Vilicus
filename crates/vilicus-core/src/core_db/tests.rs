@@ -77,7 +77,7 @@ impl Core {
             on,
             Arc::clone(&alerts),
             running,
-            &ParameterHashes::default(),
+            &ParameterHashes::unkeyed(),
         )
         .expect("opened");
         Self {
@@ -150,7 +150,7 @@ fn faulted() -> InstanceAdminAlert {
 fn open_at(paths: &CorePaths) -> CoreDbUnavailable {
     let clocks = Arc::new(SetClocks::at(noon()));
     let alerts = Arc::new(Alerts::default());
-    CoreDb::open(paths, clocks, alerts, (), &ParameterHashes::default()).expect_err("refused")
+    CoreDb::open(paths, clocks, alerts, (), &ParameterHashes::unkeyed()).expect_err("refused")
 }
 
 /// AC1: a `core.db` that is missing, damaged, empty or under another key is refused with its reason,

@@ -18,6 +18,7 @@ use vilicus_core::registry::{FileToMigrate, Registry};
 use vilicus_core::startup::{BringUpReport, Delivery, NothingToRekey, PartitionFiles, bring_up};
 use vilicus_core::testing::{
     CallKey, KeyEpoch, ModuleFile, Partition, StorageError, create_module_file,
+    unkeyed_parameter_hashes,
 };
 use vilicus_module_api::Value;
 use vilicus_types::{
@@ -61,10 +62,6 @@ impl Stamper for TestStamper {
         let mut random = [0; 10];
         random[6..].copy_from_slice(&self.issued.to_be_bytes());
         random
-    }
-
-    fn parameter_hashes(&self) -> ParameterHashes {
-        ParameterHashes::default()
     }
 }
 
@@ -126,6 +123,8 @@ pub(crate) struct House {
     directory: PathBuf,
     pub(crate) states: ModuleStates,
     stamper: RefCell<TestStamper>,
+    /// No Core runs here.
+    hashes: ParameterHashes,
     pub(crate) links: RefCell<Links>,
     partitions: Vec<(Generation, PartitionFiles)>,
 }
@@ -151,6 +150,7 @@ impl House {
             directory,
             states: ModuleStates::with_clock(Arc::new(StillClock)),
             stamper: RefCell::new(TestStamper { issued: 0 }),
+            hashes: unkeyed_parameter_hashes(),
             links: RefCell::new(Links::default()),
             partitions: Vec::new(),
         }
@@ -192,6 +192,7 @@ impl House {
         let boundary = Boundary {
             states: &self.states,
             budget: HANDLER_TIME_BUDGET,
+            hashes: &self.hashes,
             apis: Some(Apis {
                 registry: *registry,
                 files: household,
@@ -264,6 +265,7 @@ impl House {
         body(&Boundary {
             states: &self.states,
             budget: HANDLER_TIME_BUDGET,
+            hashes: &self.hashes,
             apis: Some(Apis {
                 registry: *registry,
                 files: &files,

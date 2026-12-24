@@ -58,7 +58,6 @@ enum State {
 }
 
 /// `core.db`, open or not yet.
-#[derive(Default)]
 pub(crate) struct Opening {
     /// The data directory, locked for as long as this lives.
     data: OnceLock<File>,
@@ -66,6 +65,17 @@ pub(crate) struct Opening {
     /// Made under a key of the instance key, which the first attempt that reads it gives, open or not.
     hashes: ParameterHashes,
     state: Mutex<State>,
+}
+
+impl Default for Opening {
+    fn default() -> Self {
+        Self {
+            data: OnceLock::new(),
+            open: OnceLock::new(),
+            hashes: ParameterHashes::unkeyed(),
+            state: Mutex::default(),
+        }
+    }
 }
 
 impl Opening {

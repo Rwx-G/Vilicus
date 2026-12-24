@@ -35,9 +35,9 @@ use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
 use crate::audit::tests::{
-    Mode, PATIENT, SHORT, Writer, audited, hash_of, hash_of_none, instance_key, keyed_hashes, owed,
+    Mode, PATIENT, SHORT, Writer, audited, hash_of, hash_of_none, instance_key, owed,
 };
-use crate::audit::{Bounds, OwedEntry, ParameterHashes, Unrecorded};
+use crate::audit::{Bounds, OwedEntry, Unrecorded};
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
@@ -601,10 +601,6 @@ impl Stamper for UniqueIds {
 
     fn id_random(&mut self) -> [u8; 10] {
         unique_random()
-    }
-
-    fn parameter_hashes(&self) -> ParameterHashes {
-        keyed_hashes()
     }
 }
 

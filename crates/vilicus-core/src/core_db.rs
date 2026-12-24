@@ -224,7 +224,7 @@ pub(crate) fn create_under(
     beside: BesideNewCoreDb,
     clocks: &dyn Clocks,
 ) -> Result<(), CoreDbUnavailable> {
-    let hashes = ParameterHashes::default();
+    let hashes = ParameterHashes::unkeyed();
     hashes
         .key_from(&instance)
         .map_err(CoreDbUnavailable::NoInstanceKey)?;

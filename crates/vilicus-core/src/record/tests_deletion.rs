@@ -14,9 +14,8 @@ use vilicus_types::{HOME_JOURNAL_RETENTION, Id, ModuleName, UNDO_JOURNAL_RETENTI
 use super::inspect::{Inspected, Needles, Rng, inspect};
 use super::journal::encode_row;
 use super::tests::{KEY, KEY_BYTES, module, noon, raw_connection, registry_of, scratch_dir};
-use super::tests_call::{ella, own_action};
-use super::{CallResult, Invocation, Stamper, journal_retention, purge_expired_journal, run_call};
-use crate::audit::ParameterHashes;
+use super::tests_call::{ella, own_action, run_call};
+use super::{CallResult, Invocation, Stamper, journal_retention, purge_expired_journal};
 use crate::audit::tests::audited;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
@@ -117,10 +116,6 @@ impl Stamper for Clock {
 
     fn id_random(&mut self) -> [u8; 10] {
         self.rng.random_10()
-    }
-
-    fn parameter_hashes(&self) -> ParameterHashes {
-        ParameterHashes::default()
     }
 }
 

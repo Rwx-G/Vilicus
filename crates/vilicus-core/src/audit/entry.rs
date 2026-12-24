@@ -26,8 +26,8 @@ impl fmt::Debug for Digest {
 }
 
 /// What makes the hash that stands for parameters in an entry (D176), once the Core has read its instance key.
-/// Each clone is the same one.
-#[derive(Clone, Default)]
+/// Each clone is the same one. The execution has that of the Core, and gives it to each call of module code.
+#[derive(Clone)]
 pub struct ParameterHashes(Arc<OnceLock<AuditParametersKey>>);
 
 impl fmt::Debug for ParameterHashes {
@@ -39,6 +39,11 @@ impl fmt::Debug for ParameterHashes {
 }
 
 impl ParameterHashes {
+    /// Those of a Core that has not read its instance key, and may never.
+    pub(crate) fn unkeyed() -> Self {
+        Self(Arc::new(OnceLock::new()))
+    }
+
     /// Makes them under a key of `instance` from now on. The first one stays: a process has one instance key.
     pub(crate) fn key_from(&self, instance: &InstanceKey) -> Result<(), CryptoError> {
         if self.0.get().is_none() {

@@ -25,7 +25,7 @@ fn entry_of(parameters: &impl Wire, number: u8, hashes: &ParameterHashes) -> Aud
 #[test]
 fn an_entry_has_a_hash_only_the_key_of_the_core_makes() {
     let title = "Buy bread".to_owned();
-    let entry = entry_of(&title, 1, &keyed_hashes());
+    let entry = entry_of(&title, 1, keyed_hashes());
     assert_eq!(entry.parameters, hash_of(entry.id, &title));
     assert_ne!(entry.parameters, hash_of(entry.id, &"Buy milk".to_owned()));
     let canonical = CanonicalBytes::encode(&title).expect("encoded");
@@ -37,14 +37,14 @@ fn an_entry_has_a_hash_only_the_key_of_the_core_makes() {
 #[test]
 fn equal_parameters_do_not_look_alike() {
     let hashes = keyed_hashes();
-    let [first, second] = [1, 2].map(|number| entry_of(&7_u64, number, &hashes));
+    let [first, second] = [1, 2].map(|number| entry_of(&7_u64, number, hashes));
     assert_ne!(first.parameters, second.parameters);
 }
 
 /// Without the key of the Core an entry says so. It never has a hash that anybody can try values against.
 #[test]
 fn without_a_key_an_entry_says_nothing_of_the_parameters() {
-    let entry = entry_of(&true, 1, &ParameterHashes::default());
+    let entry = entry_of(&true, 1, &ParameterHashes::unkeyed());
     assert_eq!(entry.parameters, ParametersHash::NONE);
 }
 

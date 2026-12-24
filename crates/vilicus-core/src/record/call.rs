@@ -112,15 +112,12 @@ pub enum Authority {
 
 /// The clock and random source the Core stamps a write with: the time of the write, and the
 /// random bits of a new record's UUIDv7. The Core's durable clock (AD-30) and its random source
-/// supply them; a test supplies fixed ones. With them comes what its audit entry says of its parameters.
+/// supply them; a test supplies fixed ones.
 pub trait Stamper {
     /// The time of a write.
     fn now(&mut self) -> UtcMillis;
     /// The random bits of a new id, as [`Id::new_v7`] takes them.
     fn id_random(&mut self) -> [u8; 10];
-    /// What stands for parameters in an audit entry: that of the running Core
-    /// ([`Trail::parameter_hashes`](crate::audit::Trail::parameter_hashes)).
-    fn parameter_hashes(&self) -> ParameterHashes;
 }
 
 /// What one call is beside who makes it: the id its caller gave it, the hash of its request, for a
@@ -140,6 +137,14 @@ pub struct Invocation {
     pub delivery: Option<EventDelivery>,
     /// The action its audit entry names, on every principal's call.
     pub audited: Audited,
+}
+
+/// What the audit entry of a call is made of beside the call: its invocation, and what makes the hash of its
+/// parameters.
+#[derive(Clone, Copy)]
+pub(crate) struct EntryOf<'a> {
+    pub(crate) invocation: &'a Invocation,
+    pub(crate) hashes: &'a ParameterHashes,
 }
 
 /// The delivery of one event to one consumer (AD-10, AD-27): the consumer records the event id
@@ -254,16 +259,18 @@ pub struct EarlierCall {
 ///
 /// The call serves no typed API read: each [`Records::read`] of `body` is
 /// [`RecordError::UnknownQuery`]. The boundary of AD-9 runs module code with the reads its
-/// [`Boundary`](crate::boundary::Boundary) serves.
+/// [`Boundary`](crate::boundary::Boundary) serves. `hashes` makes what stands for the parameters in the entry.
 pub fn run_call<T>(
     handle: &Handle<Write>,
     module: &'static ModuleDeclaration,
     call: &Call,
     invocation: &Invocation,
+    hashes: &ParameterHashes,
     stamper: &mut dyn Stamper,
     body: impl FnOnce(&mut dyn Records) -> Result<T, WriteError>,
 ) -> Result<CallResult<T>, RecordError> {
-    run_call_reading(handle, module, call, invocation, None, stamper, body)
+    let made = EntryOf { invocation, hashes };
+    run_call_reading(handle, module, call, made, None, stamper, body)
 }
 
 /// [`run_call`], with the typed API reads of `body` served from `reads` (AD-5): each record a read
@@ -272,7 +279,7 @@ pub(crate) fn run_call_reading<T>(
     handle: &Handle<Write>,
     module: &'static ModuleDeclaration,
     call: &Call,
-    invocation: &Invocation,
+    EntryOf { invocation, hashes }: EntryOf<'_>,
     reads: Option<ApiReads<'_>>,
     stamper: &mut dyn Stamper,
     body: impl FnOnce(&mut dyn Records) -> Result<T, WriteError>,
@@ -312,7 +319,7 @@ pub(crate) fn run_call_reading<T>(
         let stamps = Stamps {
             at: started,
             random: records.stamper.id_random(),
-            hashes: records.stamper.parameter_hashes(),
+            hashes,
         };
         let CallRecords {
             changes,
@@ -327,7 +334,7 @@ pub(crate) fn run_call_reading<T>(
                 if let Some(delivery) = invocation.delivery {
                     handle.record_consumed(delivery.event, delivery.consumer, started)?;
                 }
-                let entry = leave_entry(handle, call, invocation, &changes, &stamps)?;
+                let entry = leave_entry(handle, call, invocation, &changes, stamps)?;
                 Ok(CallResult::Committed(CallOutcome {
                     value,
                     changes,
@@ -340,10 +347,10 @@ pub(crate) fn run_call_reading<T>(
 }
 
 /// What the Core stamps the audit entry of a call with.
-struct Stamps {
+struct Stamps<'a> {
     at: UtcMillis,
     random: [u8; 10],
-    hashes: ParameterHashes,
+    hashes: &'a ParameterHashes,
 }
 
 /// Writes the audit entry of `call`, which changed `changes`, into the call's own transaction.
@@ -352,7 +359,7 @@ fn leave_entry(
     call: &Call,
     invocation: &Invocation,
     changes: &[RecordChange],
-    stamps: &Stamps,
+    stamps: Stamps<'_>,
 ) -> Result<OwedEntry, RecordError> {
     let event = Event::Call {
         call,
@@ -361,7 +368,7 @@ fn leave_entry(
         outcome: AuditOutcome::Done,
     };
     let owed = event
-        .entry(stamps.at, stamps.random, &stamps.hashes)
+        .entry(stamps.at, stamps.random, stamps.hashes)
         .map_err(|_| RecordError::NoAuditEntry)?;
     keep_entry(handle, call, invocation, &owed)?;
     Ok(owed)
@@ -394,7 +401,7 @@ fn keep_entry(
 pub(crate) fn leave_refusal(
     handle: &Handle<Write>,
     call: &Call,
-    invocation: &Invocation,
+    EntryOf { invocation, hashes }: EntryOf<'_>,
     outcome: AuditOutcome,
     stamper: &mut dyn Stamper,
 ) -> Result<(), RecordError> {
@@ -404,9 +411,8 @@ pub(crate) fn leave_refusal(
         changes: &[],
         outcome,
     };
-    let hashes = stamper.parameter_hashes();
     let owed = event
-        .entry(stamper.now(), stamper.id_random(), &hashes)
+        .entry(stamper.now(), stamper.id_random(), hashes)
         .map_err(|_| RecordError::NoAuditEntry)?;
     in_write_transaction(handle, || keep_entry(handle, call, invocation, &owed))
 }

@@ -91,6 +91,9 @@ struct Ailing {
     /// entry. It may answer a check well meanwhile, so only an entry it takes ends this. The refusal made of
     /// it is one. Where there is a spool, that entry is the first that waits in it.
     is_until_an_entry: bool,
+    /// The operator and the instance admin know. A comparison that is late says nothing of how entries are recorded,
+    /// so that is not said of it: they wait in the spool meanwhile, and one that fails says it.
+    is_told: bool,
 }
 
 /// What the writer is sent.
@@ -332,6 +335,7 @@ impl Link {
             let ailing = Ailing {
                 why: Unrecorded::Away,
                 is_until_an_entry: false,
+                is_told: true,
             };
             self.ail(ailing, format_args!("{error}"));
         }
@@ -803,8 +807,14 @@ impl Link {
             }
             Err(Failure::Connection(error)) => {
                 let wait = if error.kind() == io::ErrorKind::TimedOut {
-                    // It would hold up the next entry for as long again, and longer.
-                    self.away(&error, sent, was_sent);
+                    // Nobody waits for this connection to end. The entries go on well before the next attempt, or a
+                    // writer that is always late here would record none.
+                    self.ailing.get_or_insert(Ailing {
+                        why: Unrecorded::Away,
+                        is_until_an_entry: false,
+                        is_told: false,
+                    });
+                    self.due = Instant::now() + reconnect;
                     owed
                 } else {
                     reconnect
@@ -889,7 +899,7 @@ impl Link {
     }
 
     fn works(&mut self) {
-        if self.ailing.take().is_some() {
+        if self.ailing.take().is_some_and(|ailing| ailing.is_told) {
             log::line(format_args!("audit: the writer records again"));
         }
     }
@@ -909,6 +919,7 @@ impl Link {
                     // The others are of a log that is not open, which a check tells as well.
                     is_until_an_entry: is_entry
                         && matches!(error, AuditError::NotRecorded | AuditError::NotChecked),
+                    is_told: true,
                 };
                 self.ail(ailing, format_args!("its log says more"));
             }
@@ -928,6 +939,7 @@ impl Link {
         let ailing = Ailing {
             why: Unrecorded::Away,
             is_until_an_entry: was_sent && matches!(sent, Sent::Entry(_)),
+            is_told: true,
         };
         self.ail(ailing, format_args!("{error}"));
         if had_connection && is_late {
@@ -943,7 +955,7 @@ impl Link {
         let before = self.ailing;
         ailing.is_until_an_entry |= before.is_some_and(|before| before.is_until_an_entry);
         self.ailing = Some(ailing);
-        if before.is_none() {
+        if before.is_none_or(|before| !before.is_told) {
             log::line(format_args!("audit: {}: {detail}", ailing.why));
             self.alerts.raise(InstanceAdminAlert::AuditWriterAway);
         }

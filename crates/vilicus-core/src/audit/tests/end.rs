@@ -366,25 +366,73 @@ fn an_entry_behind_a_comparison_without_an_answer_waits_in_the_spool() {
     core.writer.hang_up();
     core.writer.wait_compared(before);
     assert_eq!(core.append(2), Ok(Kept::Spooled));
-    assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 1);
+    let away = || core.told(InstanceAdminAlert::AuditWriterAway);
+    assert_eq!(away(), 0);
+    until(|| away() == 1);
 }
 
 /// A late comparison ends its connection, whose next answer would be that one, and the log is compared again with
-/// nothing else to ask.
+/// nothing else to ask. One slow moment, with no entry that failed, is no writer that does not record.
 #[test]
 fn a_late_comparison_ends_its_connection_and_is_made_again() {
     let core = core_within(SOON, "end-late", 2);
     core.wait_known(2);
     core.writer.cut(1);
     core.writer.set(Mode::SilentAtComparisons);
-    core.writer.hang_up();
-    until(|| core.told(InstanceAdminAlert::AuditWriterAway) > 0);
     let (_, taken) = core.writer.connections();
-    until(|| core.writer.connections().1 > taken);
+    core.writer.hang_up();
+    until(|| core.writer.connections().1 >= taken + 2);
     core.writer.set(Mode::Records);
     until(|| !core.ends_lost().is_empty());
     assert_eq!(core.ends_lost(), [(2, 1)]);
     assert_eq!(core.append(3), Ok(Kept::InLog));
+    assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 0);
+}
+
+/// The review of D178, R2-1: a writer that records and is late at each comparison goes on recording, well before the
+/// next one, and what needs the log begins in between.
+#[test]
+fn a_writer_that_is_always_late_to_compare_records_all_the_same() {
+    let bounds = Bounds {
+        owed: Duration::from_secs(2),
+        uncompared: Duration::from_secs(3),
+        ..SOON
+    };
+    let core = core_within(bounds, "end-always-late", 0);
+    core.writer.set(Mode::SilentAtComparisons);
+    let before = core.writer.compared();
+    core.writer.hang_up();
+    let mut appended = 0;
+    while core.writer.compared() < before + 3 {
+        appended += 1;
+        core.append(appended).expect("recorded, or there is room");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    until(|| core.waiting() == 0);
+    until(|| core.ready(Tier::HumanOnly, Standing::Ordinary).is_ok());
+    assert_eq!(core.writer.entries().len(), usize::from(appended));
+    assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 0);
+    until(|| core.told(InstanceAdminAlert::AuditEndUnchecked) == 1);
+}
+
+/// A writer found to answer nothing gets the first entry that waits, once that is due, and nothing else before it.
+#[test]
+fn a_writer_that_is_away_is_not_compared_with_before_what_waits() {
+    let bounds = Bounds {
+        append: Duration::from_secs(2),
+        owed: 100 * LONG,
+        ..PATIENT
+    };
+    let core = core_within(bounds, "end-behind", 0);
+    core.writer.set(Mode::Stuck);
+    let refused = core.ready(Tier::HumanOnly, Standing::Ordinary);
+    assert_eq!(refused, Err(Unrecorded::Away));
+    assert_eq!(core.append(1), Ok(Kept::Spooled));
+    let before = core.writer.compared();
+    core.writer.set(Mode::Records);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(core.writer.connections().0, 1);
+    assert_eq!((core.writer.compared(), core.waiting()), (before, 1));
 }
 
 /// A writer that records and does not say how its log stands, whatever way it does not, is told after a while, and
@@ -415,6 +463,23 @@ fn a_log_that_is_never_compared_is_told_once() {
         core.writer.hang_up();
         until(|| told() == 2);
     }
+}
+
+/// It is told when it is due, with nothing asked and the next attempt far away.
+#[test]
+fn a_log_that_is_not_compared_is_told_while_nothing_is_asked() {
+    let bounds = Bounds {
+        uncompared: Duration::from_millis(300),
+        owed: 100 * LONG,
+        ..PATIENT
+    };
+    let core = core_within(bounds, "end-unchecked-idle", 1);
+    core.writer.set(Mode::RefusesComparisons);
+    let before = core.writer.compared();
+    core.writer.hang_up();
+    core.writer.wait_compared(before);
+    until(|| core.told(InstanceAdminAlert::AuditEndUnchecked) == 1);
+    assert_eq!(core.writer.compared(), before + 1);
 }
 
 /// It is not told of a writer that is only slow for a moment, nor of one that says how its log stands.

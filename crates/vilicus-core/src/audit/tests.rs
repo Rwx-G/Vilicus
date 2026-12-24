@@ -59,6 +59,8 @@ pub(crate) enum Mode {
     Leaves,
     /// Takes connections, and does not answer their first word.
     NeverGreets,
+    /// Answers nothing on the connections it has, and greets the next one once the test sets another mode.
+    Stuck,
     /// Closes it on each entry, and answers a check.
     LeavesAtEntries,
     /// Records the entry, and closes the connection in the place of the answer.
@@ -286,6 +288,7 @@ impl Writer {
             let _ = client.read(&mut [0]);
             return None;
         }
+        drop(self.wait(|log| log.mode != Mode::Stuck));
         let accepted = HelloReply::Accepted(FIRST_VERSION);
         frame::write_message(&mut client, KIND, &accepted).ok()?;
         loop {
@@ -310,7 +313,7 @@ impl Writer {
                         let _ = std::io::copy(&mut client, &mut std::io::sink());
                         return None;
                     }
-                    (Mode::Silent, _) => continue,
+                    (Mode::Silent | Mode::Stuck, _) => continue,
                     (
                         Mode::Refuses(
                             error @ (AuditError::NoKey | AuditError::NoLog | AuditError::Damaged),
@@ -386,7 +389,7 @@ impl Writer {
         });
         match log.mode {
             Mode::Refuses(error) => return Some(Err(error)),
-            Mode::Silent | Mode::Leaves | Mode::LeavesAtEntries => return None,
+            Mode::Silent | Mode::Stuck | Mode::Leaves | Mode::LeavesAtEntries => return None,
             Mode::Records
             | Mode::RecordsUnsaid
             | Mode::RecordsUpTo(_)

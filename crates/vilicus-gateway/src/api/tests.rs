@@ -226,6 +226,7 @@ fn what_goes_wrong_is_told_with_a_code_and_a_retry_class() {
 #[test]
 fn the_outcome_is_unknown_only_of_a_change_that_may_have_been_served() {
     let core = core(scratch().join("none.sock"));
+    let (reading, change) = (unanswered("/a/read", false), unanswered("/a/write", true));
     let not_sent = || AskError::NotSent(io::ErrorKind::NotFound.into());
     let away = || AskError::Away(io::ErrorKind::UnexpectedEof.into());
     let no_answer = || AskError::Refused(ApiError::NoAnswer.to_client_error());
@@ -247,14 +248,37 @@ fn the_outcome_is_unknown_only_of_a_change_that_may_have_been_served() {
             ApiError::BodyTooLarge,
             ApiError::BodyTooLarge,
         ),
+    ] {
+        assert_eq!(told(&core, &error, &reading), of_a_reading, "{error}");
+        assert_eq!(told(&core, &error, &change), of_a_change, "{error}");
+    }
+}
+
+/// What fails again each time is not told as worth another try, and the operator hears of it, seldom.
+#[test]
+fn a_fault_that_lasts_is_not_told_as_retryable() {
+    let unsendable = || AskError::Refused(ApiError::Unsendable.to_client_error());
+    let unaskable = || AskError::Unaskable("it cannot be asked".to_owned());
+    for (error, path, of_a_change) in [
+        (unsendable(), "/a/fault/unsendable", ApiError::Unsendable),
+        (unaskable(), "/a/fault/unaskable", ApiError::UnexpectedReply),
         (
             AskError::OtherVersion,
-            ApiError::UnexpectedReply,
+            "/a/fault/version",
             ApiError::UnexpectedReply,
         ),
     ] {
-        assert_eq!(told(&core, &error, false), of_a_reading, "{error}");
-        assert_eq!(told(&core, &error, true), of_a_change, "{error}");
+        let core = core(scratch().join("none.sock"));
+        for _ in 0..3 {
+            assert_eq!(told(&core, &error, &unanswered(path, true)), of_a_change);
+            let of_a_reading = told(&core, &error, &unanswered(path, false));
+            assert_eq!(
+                of_a_reading.retry_class(),
+                RetryClass::NotRetryable,
+                "{path}"
+            );
+        }
+        assert_eq!(log::captured::with(path).len(), 1, "{path}");
     }
 }
 
@@ -298,14 +322,11 @@ fn an_undeclared_refusal_is_told_seldom_and_a_declared_one_never() {
     let core = core(scratch().join("none.sock"));
     let undeclared = refused("test.told_seldom", "error.test", RetryClass::NotRetryable);
     for changes_state in [true, false, true] {
+        let route = unanswered("/a/refused", changes_state);
         for error in ApiError::ALL {
-            told(
-                &core,
-                &AskError::Refused(error.to_client_error()),
-                changes_state,
-            );
+            told(&core, &AskError::Refused(error.to_client_error()), &route);
         }
-        told(&core, &AskError::Refused(undeclared.clone()), changes_state);
+        told(&core, &AskError::Refused(undeclared.clone()), &route);
     }
     let lines = log::captured::with("test.told_seldom");
     assert_eq!(lines.len(), 1, "{lines:?}");

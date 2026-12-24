@@ -20,7 +20,7 @@ use rustls::crypto::aws_lc_rs;
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{Mutex, Semaphore, oneshot};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_proto::client::Ask;
 use vilicus_proto::frame::{self, FrameError, IncomingFrame};
 use vilicus_proto::gateway::{GatewayMessage, GatewayReply, GatewayRequest};
@@ -57,6 +57,8 @@ pub(crate) enum AskError {
     NotSent(io::Error),
     /// The request does not fit a frame, so nothing of it left.
     TooLarge,
+    /// No message can be made of the request, now or later: a fault of this program. Nothing of it left.
+    Unaskable(String),
     /// The connection ended before the answer, with a part of the request sent or all of it.
     Away(io::Error),
     /// It did not answer in time, or take the whole request.
@@ -72,6 +74,7 @@ impl fmt::Display for AskError {
         match self {
             Self::NotSent(error) => write!(formatter, "the Core is away: {error}"),
             Self::TooLarge => formatter.write_str("the request is too large for the Core"),
+            Self::Unaskable(why) => write!(formatter, "the Core cannot be asked: {why}"),
             Self::Away(error) => write!(formatter, "the Core left before its answer: {error}"),
             Self::Late => formatter.write_str("the Core did not answer in time"),
             Self::OtherVersion => {
@@ -87,7 +90,7 @@ impl From<FrameError> for AskError {
         if error.is_of_size() {
             Self::TooLarge
         } else {
-            Self::NotSent(io::Error::other(error))
+            Self::Unaskable(error.to_string())
         }
     }
 }
@@ -148,6 +151,37 @@ struct Connection {
     waiting: Arc<Waiting>,
 }
 
+impl Connection {
+    /// Writes `message` whole within `time`. When it leaves in part the connection has ended before another
+    /// message can have its turn, which the Core would take for the rest of this one.
+    async fn send(&self, message: &[u8], time: Duration) -> Result<(), AskError> {
+        let deadline = Instant::now() + time;
+        // Held to the end of this function.
+        let write = timeout_at(deadline, self.write.lock())
+            .await
+            .map_err(|_| AskError::no_time())?;
+        if self.waiting.has_ended() {
+            return Err(AskError::NotSent(ended()));
+        }
+        let has_begun = AtomicBool::new(false);
+        let sent = timeout_at(deadline, send(&write, message, &has_begun)).await;
+        let has_begun = has_begun.into_inner();
+        let error = match sent {
+            Ok(Ok(())) => return Ok(()),
+            Err(_) if !has_begun => return Err(AskError::no_time()),
+            Err(_) => AskError::Late,
+            Ok(Err(error)) if has_begun => AskError::Away(error),
+            Ok(Err(error)) => AskError::NotSent(error),
+        };
+        self.waiting.end();
+        Err(error)
+    }
+}
+
+fn ended() -> io::Error {
+    io::ErrorKind::UnexpectedEof.into()
+}
+
 /// The Core, as the Gateway reaches it.
 pub(crate) struct Core {
     peer: Arc<Peer>,
@@ -155,6 +189,8 @@ pub(crate) struct Core {
     /// declare: a client can have either happen as often as it likes.
     pub(crate) other_answers: Seldom,
     pub(crate) undeclared_refusals: Seldom,
+    /// And of what fails each time it is tried, until the installation changes.
+    pub(crate) lasting_faults: Seldom,
 }
 
 struct Peer {
@@ -184,6 +220,7 @@ impl Core {
             }),
             other_answers: Seldom::default(),
             undeclared_refusals: Seldom::default(),
+            lasting_faults: Seldom::default(),
         }
     }
 
@@ -270,41 +307,14 @@ impl Peer {
     ) -> Result<GatewayReply, AskError> {
         let id = request_id().map_err(AskError::NotSent)?;
         let message = request::<_, GatewayReply>(id, ask.request.clone(), ask.call_id)?;
-        let ended = || io::Error::from(io::ErrorKind::UnexpectedEof);
         let answer = connection
             .waiting
             .add(id)
             .ok_or_else(|| AskError::NotSent(ended()))?;
-        let has_begun = AtomicBool::new(false);
-        let sent = async {
-            let write = connection.write.lock().await;
-            // The request before this one may have left in part: nothing can follow it.
-            if connection.waiting.has_ended() {
-                return Err(ended());
-            }
-            send(&write, &message, &has_begun).await
-        };
-        let sent = timeout(GREETING, sent).await;
-        let has_begun = has_begun.into_inner();
-        match sent {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                connection.waiting.end();
-                return Err(if has_begun {
-                    AskError::Away(error)
-                } else {
-                    AskError::NotSent(error)
-                });
-            }
-            Err(_) if has_begun => {
-                connection.waiting.end();
-                return Err(AskError::Late);
-            }
-            Err(_) => {
-                connection.waiting.take(id);
-                self.retire(connection).await;
-                return Err(AskError::no_time());
-            }
+        if let Err(error) = connection.send(&message, GREETING).await {
+            connection.waiting.take(id);
+            self.retire(connection).await;
+            return Err(error);
         }
         match timeout(self.answer, answer).await {
             Ok(Ok(answer)) => answer.map_err(AskError::Refused),
@@ -374,9 +384,8 @@ fn request<B: RequestBody, R: Wire>(
         None => Request::read(id, body),
     };
     let request = request.ok_or_else(|| {
-        AskError::NotSent(io::Error::other(
-            "a request that changes something has the id of a call, and no other has",
-        ))
+        let why = "a request that changes something has the id of a call, and no other has";
+        AskError::Unaskable(why.to_owned())
     })?;
     Ok(framed(&Message::<B, R>::Request(request))?)
 }

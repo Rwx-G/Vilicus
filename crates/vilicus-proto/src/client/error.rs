@@ -106,7 +106,8 @@ client_errors! {
         CoreUnavailable: "gateway.core_unavailable", Retryable;
         /// The Core did not answer a request that changes something, or its answer was lost.
         OutcomeUnknown: "gateway.outcome_unknown", UnknownOutcome;
-        /// The Core gave an answer this version does not know: a fault of the installation.
+        /// The Gateway and the Core do not understand each other, or the Core has an answer that cannot be sent:
+        /// a fault of the installation, which another try does not mend.
         UnexpectedReply: "gateway.unexpected_reply", NotRetryable;
         /// The Core is stopping. Nothing ran.
         Stopping: "core.stopping", Retryable;
@@ -142,7 +143,12 @@ impl ApiError {
     /// [`Self::OutcomeUnknown`] where the request may have had an effect.
     pub fn of_core(refused: &ClientError, changes_state: bool) -> Self {
         if refused.retry_class == RetryClass::UnknownOutcome && !changes_state {
-            return Self::in_doubt(changes_state);
+            // An answer that does not fit a frame does not fit the next time either.
+            return if *refused == Self::Unsendable.to_client_error() {
+                Self::UnexpectedReply
+            } else {
+                Self::in_doubt(changes_state)
+            };
         }
         let declared = Self::ALL
             .iter()

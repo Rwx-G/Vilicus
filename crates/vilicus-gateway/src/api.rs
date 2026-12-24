@@ -3,8 +3,8 @@
 //! [`ROUTES`] is all the Gateway answers. A route names the request it becomes and how the answer is written,
 //! so the Gateway has no other way to the Core, and none of its paths leads to the MCP server, which has a
 //! socket of its own that this unit cannot reach. What the service gives hyper is a [`ClientJson`], a declared
-//! type or a declared error, which only `vilicus-proto` makes. What is no HTTP hyper refuses itself, with a status
-//! and no body.
+//! type or a declared error, which only `vilicus-proto` makes. What hyper refuses itself
+//! has a status and no body, or no answer at all.
 
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTIONS};
 use hyper::{Method, Response, StatusCode, Uri};
@@ -88,12 +88,14 @@ async fn answer_of(core: &Core, route: &Route, has_body: bool) -> Result<ClientJ
                 ApiError::UnexpectedReply
             }
         }),
-        Err(error) => Err(told(core, &error, route.changes_state)),
+        Err(error) => Err(told(core, &error, route)),
     }
 }
 
-/// What a client is told of a request the Core did not serve.
-fn told(core: &Core, error: &AskError, changes_state: bool) -> ApiError {
+/// What a client is told of a request the Core did not serve. What would fail again is not told as worth another
+/// try, and the operator hears of it.
+fn told(core: &Core, error: &AskError, route: &Route) -> ApiError {
+    let (path, changes_state) = (route.path, route.changes_state);
     match error {
         AskError::Refused(refused) => {
             // One that is declared stays what it is, for a request that may have had an effect.
@@ -103,9 +105,18 @@ fn told(core: &Core, error: &AskError, changes_state: bool) -> ApiError {
                     refused.code
                 ));
             }
+            if *refused == ApiError::Unsendable.to_client_error() {
+                core.lasting_faults.line(format_args!(
+                    "the Core has an answer to {path} that it cannot send"
+                ));
+            }
             ApiError::of_core(refused, changes_state)
         }
-        AskError::OtherVersion => ApiError::UnexpectedReply,
+        AskError::OtherVersion | AskError::Unaskable(_) => {
+            core.lasting_faults
+                .line(format_args!("no answer to {path}: {error}"));
+            ApiError::UnexpectedReply
+        }
         AskError::TooLarge => ApiError::BodyTooLarge,
         AskError::NotSent(_) => ApiError::CoreUnavailable,
         AskError::Away(_) | AskError::Late => ApiError::in_doubt(changes_state),

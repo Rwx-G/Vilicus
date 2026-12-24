@@ -564,7 +564,10 @@ fn a_request_that_reads_is_never_of_unknown_outcome() {
     let mut of_unknown_outcome = 0;
     for error in ApiError::ALL {
         let told = ApiError::of_core(&error.to_client_error(), false);
-        if error.retry_class() == RetryClass::UnknownOutcome {
+        if *error == ApiError::Unsendable {
+            // It would not fit the next time either.
+            assert_eq!(told.retry_class(), RetryClass::NotRetryable);
+        } else if error.retry_class() == RetryClass::UnknownOutcome {
             of_unknown_outcome += 1;
             assert_eq!(told.retry_class(), RetryClass::Retryable);
         } else {

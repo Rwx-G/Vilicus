@@ -368,6 +368,64 @@ fn a_request_is_in_doubt_once_a_byte_of_it_left() {
     });
 }
 
+/// More than a socket holds while nobody reads.
+static LARGE: [u8; 1 << 20] = [0; 1 << 20];
+
+/// One that runs out of time with a part of it sent may have been served, and nothing can follow it. One that ran
+/// out of time before it had its turn left the connection to the others.
+#[test]
+fn a_request_late_in_part_is_in_doubt_and_ends_the_connection() {
+    let short = Duration::from_millis(50);
+    runtime().block_on(async {
+        let (connection, _end) = connected();
+        let write = connection.write.lock().await;
+        let error = connection.send(&LARGE, short).await.expect_err("no turn");
+        assert!(matches!(error, AskError::NotSent(_)), "{error}");
+        assert!(!connection.waiting.has_ended());
+        drop(write);
+
+        // Those before it left whole, and nobody has read them: nothing of this one leaves either.
+        let (full, _end) = connected();
+        let write = full.write.lock().await;
+        write.writable().await.expect("room");
+        while write.try_write(&LARGE).is_ok() {}
+        drop(write);
+        let error = full.send(&LARGE, short).await.expect_err("no room");
+        assert!(matches!(error, AskError::NotSent(_)), "{error}");
+        assert!(!full.waiting.has_ended());
+
+        let error = connection.send(&LARGE, short).await.expect_err("in part");
+        assert!(matches!(error, AskError::Late), "{error}");
+        assert!(connection.waiting.has_ended());
+    });
+}
+
+/// Whoever waits for its turn after a message that left in part finds the connection ended: it has not its turn
+/// before. Here the test holds back the end, for much longer than the message had.
+#[test]
+fn a_connection_ends_before_the_next_message_has_its_turn() {
+    let short = Duration::from_millis(50);
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (connection, end) = runtime.block_on(async { connected() });
+    let sends = Arc::clone(&connection);
+    let sent = runtime.spawn(async move { sends.send(&LARGE, short).await });
+    runtime.block_on(end.readable()).expect("a part came");
+    connection.waiting.with(|_| {
+        std::thread::sleep(short * 6);
+        assert!(
+            connection.write.try_lock().is_err(),
+            "the next one has its turn"
+        );
+    });
+    let error = runtime.block_on(sent).expect("ran").expect_err("in part");
+    assert!(matches!(error, AskError::Late), "{error}");
+    assert!(connection.waiting.has_ended());
+}
+
 /// A call goes over another connection only when nothing of it left; a request that reads, also after that. One
 /// that waited for its whole time does not wait again.
 #[test]
@@ -381,6 +439,7 @@ fn a_call_is_sent_again_only_when_nothing_of_it_left() {
         (AskError::Late, false, false),
         (AskError::TooLarge, false, false),
         (AskError::OtherVersion, false, false),
+        (AskError::Unaskable(String::new()), false, false),
     ] {
         assert_eq!(error.is_for_another_connection(true), of_a_call, "{error}");
         assert_eq!(
@@ -424,6 +483,6 @@ fn the_id_of_a_call_reaches_the_core() {
     assert_eq!((sent.call_id, sent.body), (Some(call_id), Change(true)));
     for (body, call_id) in [(Change(true), None), (Change(false), Some(call_id))] {
         let error = request::<_, GatewayReply>(id, body, call_id).expect_err("refused");
-        assert!(matches!(error, AskError::NotSent(_)), "{error}");
+        assert!(matches!(error, AskError::Unaskable(_)), "{error}");
     }
 }

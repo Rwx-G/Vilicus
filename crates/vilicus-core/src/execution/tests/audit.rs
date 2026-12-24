@@ -480,6 +480,9 @@ fn an_action_the_disk_has_no_room_for_has_the_entry_of_its_failure() {
     }
     let titles = instance.runtime.block_on(titles(&writers, "tasks"));
     assert_eq!(titles.len(), kept);
+    // This process ends with the test: no thread may use the cryptography of the file by then.
+    drop(writers);
+    instance.close(LONG);
 }
 
 /// A `COMMIT` that may have left its transaction in the file is answered as unknown, and the log is told

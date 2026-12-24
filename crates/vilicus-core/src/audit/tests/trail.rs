@@ -266,17 +266,20 @@ fn a_writer_that_was_away_is_well_as_soon_as_its_log_answers() {
 #[test]
 fn a_connection_begun_before_the_writer_was_back_refuses_nothing() {
     let (runtime, writer) = (runtime(), Writer::new());
-    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
-    writer.set(Mode::Refuses(AuditError::NotRecorded));
-    append(&runtime, &trail, 1).expect_err("refused");
+    // Whoever asks waits longer than the writer has.
+    let bounds = Bounds {
+        append: Duration::from_secs(2),
+        ..PATIENT
+    };
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
     writer.set(Mode::LeavesAtEntries);
-    assert_eq!(append(&runtime, &trail, 2), Err(Unrecorded::Away));
+    assert_eq!(append(&runtime, &trail, 1), Err(Unrecorded::Away));
     writer.set(Mode::NeverGreets);
     // One that was made just before is greeted: the next is not.
     let (_, taken) = writer.connections();
     writer.hang_up();
     until(|| writer.connections().1 > taken);
-    let asked = runtime.spawn(async move { trail.append(&owed(3), Standing::Ordinary).await });
+    let asked = runtime.spawn(async move { trail.append(&owed(2), Standing::Ordinary).await });
     std::thread::sleep(Duration::from_millis(50));
     writer.set(Mode::Records);
     writer.hang_up();

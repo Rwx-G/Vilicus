@@ -157,7 +157,11 @@ def tunnel(caller: str, host: str, port: str) -> tuple[socket.socket, str]:
     stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     stream.settimeout(4 * PATIENCE)
     stream.connect(f"{DATA}/{caller}.sock")
-    stream.sendall(f"CONNECT {host}:{port} HTTP/1.1\r\n\r\n".encode())
+    try:
+        stream.sendall(f"CONNECT {host}:{port} HTTP/1.1\r\n\r\n".encode())
+    except BrokenPipeError:
+        # The proxy refuses a stranger before it reads: its answer is there, and the connection closed.
+        pass
     header = b""
     while not header.endswith(b"\r\n\r\n") and (byte := stream.recv(1)):
         header += byte

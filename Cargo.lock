@@ -959,6 +959,7 @@ version = "0.0.0"
 dependencies = [
  "hyper",
  "rustls",
+ "serde_json",
  "tokio-rustls",
  "vilicus-proto",
 ]

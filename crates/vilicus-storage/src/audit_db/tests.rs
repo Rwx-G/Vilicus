@@ -170,6 +170,25 @@ fn a_place_on_a_damaged_page_is_none_and_the_log_goes_on() {
     assert_eq!(log.append(id(201), b"more").expect("added").sequence, 201);
 }
 
+/// What the host prevents says nothing of the log: no place is said to be gone for it.
+#[test]
+fn a_place_the_host_does_not_let_be_read_is_not_said_to_be_gone() {
+    struct NoKey;
+    impl FileKeying for NoKey {
+        fn lend_key_text(&self, _: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+            Err(Error::KeyUnavailable)
+        }
+    }
+    let (_, mut log) = created("audit-has-host");
+    let place = log.append(id(1), b"one").expect("added");
+    log.append(id(2), b"two").expect("added");
+    assert!(matches!(
+        log.has(&NoKey, &place),
+        Err(Error::KeyUnavailable)
+    ));
+    assert!(log.has(&KEY, &place).expect("read"));
+}
+
 /// What an acknowledged record was committed with is on the disk already: another process sees it while
 /// the log is still open.
 #[test]

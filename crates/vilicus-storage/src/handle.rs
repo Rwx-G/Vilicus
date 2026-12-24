@@ -357,6 +357,11 @@ pub(crate) fn open_path(path: &Path, create: bool) -> Result<Connection> {
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
+    open_with(path, flags)
+}
+
+/// [`open_path`] with these flags.
+pub(crate) fn open_with(path: &Path, flags: OpenFlags) -> Result<Connection> {
     let connection = connection::open(path, flags)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     ffi::set_extension_loading_api(&connection, false)?;

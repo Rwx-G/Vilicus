@@ -8,11 +8,23 @@
 //! # What an open log checks, and what it does not
 //!
 //! Opening reads the opening record and the last one, not every one: the whole chain is `vilicus audit
-//! verify`'s (Story 6.4). While the log is open, each addition first checks that the file still has its name
-//! and ends where this process left it, so a log another process added to, cut or replaced is found
-//! ([`Error::AuditLogMoved`]). One written over in place may be found later only, since SQLite keeps the pages
-//! it read. At the next start nothing in the file can tell that its end was cut or that
-//! it is an older copy of the whole: only a hash kept elsewhere does.
+//! verify`'s (Story 6.4). At a start nothing in the files can tell that the end was cut or that they are an
+//! older copy of the whole: only a hash kept elsewhere does.
+//!
+//! While the log is open, only this process changes `audit.db` and `audit.db-wal`. It keeps the device,
+//! inode, links, size and change time that each had after its own last write, and compares them before each
+//! addition: a file that was removed, replaced, or written over in place ends the additions
+//! ([`Error::AuditLogMoved`], [`Error::AuditWalReplaced`]). Before a record's place is given, the two names
+//! must still lead to the same files. What stays unseen is a write in place while a record is being added,
+//! and one that leaves both the size and the change time: within one tick of the file system's clock after
+//! this process's own write, or by whoever sets that clock or writes to the device below the file system.
+//!
+//! # A log that is refused is not changed
+//!
+//! A log is judged through a connection that cannot write, and no connection merges the write-ahead log as it
+//! closes but that of [`AuditLog::close`], on files that are as they were left. `audit.db-shm`, the index
+//! SQLite makes of the write-ahead log, is made again. One case differs: records whose write-ahead log lost
+//! its name are nowhere else, so they are written into `audit.db` if that file is as it was left.
 //!
 //! # Adding a record twice
 //!
@@ -22,23 +34,30 @@
 //!
 //! A file that is missing, damaged, under another key, of another version or of another schema is refused
 //! as it is. [`open_audit`] never creates one, and [`create_audit`] refuses to run beside anything left of
-//! one. SQLCipher answers a wrong key and a damaged first page alike, so [`Error::WrongKey`] means either.
+//! one: a write-ahead log without its `audit.db` is a log that was lost ([`Error::AuditDbLost`]). SQLCipher answers a wrong key and a damaged first page alike, so [`Error::WrongKey`] means either.
 
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use vilicus_types::Id;
 
 use crate::authorizer::{self, Policy};
 use crate::connection;
 use crate::core_db::{schema_rows, suffixed};
 use crate::error::{Error, Result};
+use crate::ffi;
 use crate::file;
 use crate::handle::{self, FileKeying, RoleKind, Setup};
 
 /// The file name of `audit.db` in the writer's directory.
 pub const AUDIT_FILE_NAME: &str = "audit.db";
+
+/// The files of a log in the writer's directory: `audit.db`, then what SQLite keeps beside it while it is
+/// open and after a crash. Any of them is a log, or what is left of one.
+pub const AUDIT_FILES: [&str; 3] = [AUDIT_FILE_NAME, "audit.db-wal", "audit.db-shm"];
 
 /// The file whose presence beside where `audit.db` goes lets the writer begin a log, once. Root leaves it:
 /// `vilicus instance create` on a new host, and a human who gives up a lost log.
@@ -83,9 +102,61 @@ pub struct AuditLog {
     chain: Box<dyn AuditChain>,
     opening: Vec<u8>,
     head: AuditHead,
-    path: PathBuf,
-    /// The device and the inode of the file that was opened.
-    file: (u64, u64),
+    directory: PathBuf,
+    /// The files as this process last left them.
+    left: Files,
+}
+
+/// What tells whether a file is the one it was, and unchanged. Any write, and any new or lost name, moves the
+/// change time, which no call sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileState {
+    device: u64,
+    inode: u64,
+    links: u64,
+    len: u64,
+    changed: (i64, i64),
+}
+
+impl FileState {
+    /// Of the file at `path`, if there is one.
+    fn of(path: &Path) -> io::Result<Option<Self>> {
+        match std::fs::metadata(path) {
+            Ok(found) => Ok(Some(Self {
+                device: found.dev(),
+                inode: found.ino(),
+                links: found.nlink(),
+                len: found.len(),
+                changed: (found.ctime(), found.ctime_nsec()),
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn is_same_file(&self, other: &Self) -> bool {
+        (self.device, self.inode, self.links) == (other.device, other.inode, other.links)
+    }
+}
+
+/// `audit.db` and its write-ahead log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Files {
+    database: Option<FileState>,
+    wal: Option<FileState>,
+}
+
+impl Files {
+    fn of(directory: &Path) -> io::Result<Self> {
+        Ok(Self {
+            database: FileState::of(&directory.join(AUDIT_FILES[0]))?,
+            wal: FileState::of(&directory.join(AUDIT_FILES[1]))?,
+        })
+    }
+}
+
+fn is_same_file(one: Option<FileState>, other: Option<FileState>) -> bool {
+    matches!((one, other), (Some(one), Some(other)) if one.is_same_file(&other))
 }
 
 impl core::fmt::Debug for AuditLog {
@@ -99,7 +170,7 @@ impl core::fmt::Debug for AuditLog {
 
 /// Creates `audit.db` in `directory` under `key` and `chain`, with `opening` as the content of its first
 /// record and `id` as that record's id, and opens it. A human's step: refused beside an `audit.db`, and
-/// beside the write-ahead log of one.
+/// beside what is left of one.
 ///
 /// The file is built under another name, synced, then renamed, so that its own name exists only once it is
 /// complete; what a crash left under the other name is discarded.
@@ -111,10 +182,11 @@ pub fn create_audit(
     opening: &[u8],
 ) -> Result<AuditLog> {
     let path = directory.join(AUDIT_FILE_NAME);
-    for existing in [path.clone(), suffixed(&path, "-wal")] {
-        if existing.try_exists()? {
-            return Err(Error::AlreadyExists(existing));
-        }
+    if FileState::of(&path)?.is_some() {
+        return Err(Error::AlreadyExists(path));
+    }
+    if let Some(left) = left_of_a_lost_log(directory)? {
+        return Err(Error::AuditDbLost(left));
     }
     let staging = suffixed(&path, ".create");
     for suffix in ["", "-wal", "-shm"] {
@@ -133,28 +205,101 @@ pub fn create_audit(
     open_audit(directory, key, chain)
 }
 
-/// Opens `audit.db` in `directory` under `key` and `chain`. A file it refuses loses nothing:
-/// [`Error::AuditDbMissing`] when there is none, [`Error::WrongKey`] when the key does not open it or its
-/// start is damaged, [`Error::AuditDbSchemaVersion`] and [`Error::AuditDbSchemaChanged`] when it is not the
-/// file this version makes, [`Error::AuditChainBroken`] when its first or its last record does not hold.
+/// What is in `directory` of a log whose `audit.db` is not.
+fn left_of_a_lost_log(directory: &Path) -> io::Result<Option<PathBuf>> {
+    for name in &AUDIT_FILES[1..] {
+        let path = directory.join(name);
+        if FileState::of(&path)?.is_some() {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// A keyed connection to `audit.db` that leaves the write-ahead log as it is when it closes.
+fn connect(path: &Path, key: &dyn FileKeying, access: OpenFlags) -> Result<Connection> {
+    let connection = handle::open_with(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    handle::key_connection(&connection, key)?;
+    Ok(connection)
+}
+
+/// Judges the log at `path` through a connection that cannot write to it, and, when it refuses the log, takes
+/// away what SQLite put beside it.
+fn judge_unchanged(
+    directory: &Path,
+    path: &Path,
+    key: &dyn FileKeying,
+    chain: &dyn AuditChain,
+) -> Result<()> {
+    let mut made = Vec::new();
+    for name in &AUDIT_FILES[1..] {
+        let beside = directory.join(name);
+        if FileState::of(&beside)?.is_none() {
+            made.push(beside);
+        }
+    }
+    let judged = connect(path, key, OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|connection| {
+        connection.pragma_update(None, "trusted_schema", false)?;
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+        let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if mode != "wal" {
+            return Err(Error::AuditDbSchemaChanged);
+        }
+        judge(&connection, chain).map(drop)
+    });
+    if judged.is_err() {
+        for beside in made {
+            // Left there, it is no more than an empty write-ahead log and its index.
+            let _ = handle::remove_if_present(&beside);
+        }
+    }
+    judged
+}
+
+/// Opens `audit.db` in `directory` under `key` and `chain`. A log it refuses is as it was:
+/// [`Error::AuditDbMissing`] when there is none, [`Error::AuditDbLost`] when only what SQLite keeps beside
+/// it is there, [`Error::WrongKey`] when the key does not open it or its start is damaged,
+/// [`Error::AuditDbSchemaVersion`] and [`Error::AuditDbSchemaChanged`] when it is not the file this version
+/// makes, [`Error::AuditChainBroken`] when its first or its last record does not hold.
 pub fn open_audit(
     directory: &Path,
     key: &dyn FileKeying,
     chain: Box<dyn AuditChain>,
 ) -> Result<AuditLog> {
     let path = directory.join(AUDIT_FILE_NAME);
-    let found = match std::fs::metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Error::AuditDbMissing(path));
-        }
-        Err(error) => return Err(error.into()),
+    let Some(found) = FileState::of(&path)? else {
+        return Err(match left_of_a_lost_log(directory)? {
+            Some(left) => Error::AuditDbLost(left),
+            None => Error::AuditDbMissing(path),
+        });
     };
-    if found.len() == 0 {
+    if found.len == 0 {
         // SQLite would take it for a new database, and write its first page.
         return Err(Error::AuditDbSchemaVersion { found: None });
     }
-    let (connection, _) = handle::connect_path(&path, key, Setup::Role(RoleKind::Write), false)?;
+    judge_unchanged(directory, &path, key, &*chain)?;
+    let connection = connect(&path, key, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    handle::set_up(&connection, Setup::Role(RoleKind::Write))?;
+    let (opening, head) = judge(&connection, &*chain)?;
+    let left = Files::of(directory)?;
+    // SQLite has a write-ahead log by now.
+    if left.database != Some(found) || left.wal.is_none() {
+        return Err(Error::AuditLogMoved);
+    }
+    Ok(AuditLog {
+        connection,
+        chain,
+        opening,
+        head,
+        directory: directory.to_owned(),
+        left,
+    })
+}
+
+/// The content of the first record and the place of the last, once `connection` shows a log of this version
+/// and both hold. The connection does nothing from then on but read and add.
+fn judge(connection: &Connection, chain: &dyn AuditChain) -> Result<(Vec<u8>, AuditHead)> {
     let version: Option<i64> = connection
         .query_row(
             "SELECT value FROM _meta WHERE key = 'audit_db_schema_version'",
@@ -171,24 +316,17 @@ pub fn open_audit(
     }
     let expected = connection::open_in_memory()?;
     expected.execute_batch(SCHEMA)?;
-    if schema_rows(&connection)? != schema_rows(&expected)? {
+    if schema_rows(connection)? != schema_rows(&expected)? {
         return Err(Error::AuditDbSchemaChanged);
     }
-    authorizer::install_direct(&connection, Policy::Append)?;
-    let opening = held(&connection, &*chain, 0)?.entry;
-    let last = last_sequence(&connection)?;
+    authorizer::install_direct(connection, Policy::Append)?;
+    let opening = held(connection, chain, 0)?.entry;
+    let last = last_sequence(connection)?;
     let head = AuditHead {
         sequence: last,
-        hash: held(&connection, &*chain, last)?.hash,
+        hash: held(connection, chain, last)?.hash,
     };
-    Ok(AuditLog {
-        connection,
-        chain,
-        opening,
-        head,
-        path,
-        file: (found.dev(), found.ino()),
-    })
+    Ok((opening, head))
 }
 
 /// A stored record.
@@ -258,9 +396,44 @@ impl AuditLog {
     }
 
     /// Adds a record of content `entry` and id `id` after the last one, and returns its place once it is on
-    /// disk. The same record again keeps its place; a failure leaves the log as it was.
+    /// disk, in the files that have the names of the log. The same record again keeps its place; a failure
+    /// leaves the log as it was, or is of a log that takes nothing more.
     pub fn append(&mut self, id: Id, entry: &[u8]) -> Result<AuditHead> {
-        self.has_its_name()?;
+        self.check()?;
+        let added = self.add(id, entry);
+        let now = Files::of(&self.directory)?;
+        if !is_same_file(now.database, self.left.database) {
+            return Err(Error::AuditLogMoved);
+        }
+        if !is_same_file(now.wal, self.left.wal) {
+            return Err(self.merge_replaced_wal());
+        }
+        self.left = now;
+        added
+    }
+
+    /// Whether the files are as this process left them.
+    pub fn check(&self) -> Result<()> {
+        let now = Files::of(&self.directory)?;
+        if now == self.left {
+            Ok(())
+        } else if now.database == self.left.database && !is_same_file(now.wal, self.left.wal) {
+            Err(self.merge_replaced_wal())
+        } else {
+            Err(Error::AuditLogMoved)
+        }
+    }
+
+    /// Writes into `audit.db`, which is as it was left, the records of the write-ahead log that this process
+    /// alone still reaches.
+    fn merge_replaced_wal(&self) -> Error {
+        let merged = ffi::checkpoint_truncate(&self.connection);
+        Error::AuditWalReplaced {
+            merged: merged.is_ok_and(|frames| !frames.busy && frames.log == frames.checkpointed),
+        }
+    }
+
+    fn add(&mut self, id: Id, entry: &[u8]) -> Result<AuditHead> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -298,21 +471,16 @@ impl AuditLog {
         Ok(self.head.clone())
     }
 
-    /// SQLite goes on writing to a file that lost its name, where nobody finds the entries again.
-    fn has_its_name(&self) -> Result<()> {
-        match std::fs::metadata(&self.path) {
-            Ok(found) if (found.dev(), found.ino()) == self.file => Ok(()),
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-            _ => Err(Error::AuditLogMoved),
-        }
-    }
-
-    /// Closes the file after a TRUNCATE checkpoint. The chain, and with it its key, goes first.
+    /// Closes the log after a TRUNCATE checkpoint, or as it is when it is not as it was left. The chain, and
+    /// with it its key, goes first.
     pub fn close(self) -> Result<()> {
+        let as_left = self.check();
         let Self {
             connection, chain, ..
         } = self;
         drop(chain);
+        as_left?;
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
         handle::checkpoint_and_close(connection)
     }
 

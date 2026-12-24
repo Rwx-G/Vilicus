@@ -100,6 +100,11 @@ fn a_record_sent_again_keeps_its_place() {
         Err(Error::AuditEntryConflict)
     ));
     // Without the checkpoint of a close, as after a crash of the process.
+    assert!(
+        FileState::of(&dir.join(AUDIT_FILES[1]))
+            .expect("read")
+            .is_some_and(|wal| wal.len > 0)
+    );
     drop(log);
     let mut log = reopened(&dir).expect("opened");
     assert_eq!(log.append(id(1), b"one").expect("known"), first);
@@ -151,11 +156,20 @@ fn a_log_is_never_made_over_another_nor_by_opening() {
     log.close().expect("closed");
     let again = create_audit(&dir, &KEY, chain(), id(9), b"new");
     assert!(matches!(again, Err(Error::AlreadyExists(_))));
-    let path = dir.join(AUDIT_FILE_NAME);
-    fs::rename(&path, dir.join("moved")).expect("moved");
-    fs::write(dir.join("audit.db-wal"), b"left").expect("written");
-    let beside = create_audit(&dir, &KEY, chain(), id(9), b"new");
-    assert!(matches!(beside, Err(Error::AlreadyExists(_))));
+}
+
+/// What SQLite keeps beside an `audit.db` that is gone is not nothing.
+#[test]
+fn what_is_left_of_a_lost_log_is_named_and_kept() {
+    for left in &AUDIT_FILES[1..] {
+        let dir = scratch_dir("audit-left");
+        fs::write(dir.join(left), b"left").expect("written");
+        let opened = reopened(&dir);
+        assert!(matches!(&opened, Err(Error::AuditDbLost(path)) if path.ends_with(left)));
+        let created = create_audit(&dir, &KEY, chain(), id(0), b"opening");
+        assert!(matches!(created, Err(Error::AuditDbLost(_))));
+        assert_eq!(fs::read_dir(&dir).expect("listed").count(), 1);
+    }
 }
 
 /// What a crash left while a log was made is not the log, and does not stop the next attempt.
@@ -168,6 +182,84 @@ fn an_interrupted_creation_leaves_no_log() {
     create_audit(&dir, &KEY, chain(), id(0), b"opening").expect("created");
 }
 
+/// Every file of `dir`, with what it holds.
+fn contents(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let files = fs::read_dir(dir).expect("listed");
+    files
+        .map(|file| file.expect("listed").path())
+        .map(|path| (path.clone(), fs::read(path).expect("read")))
+        .collect()
+}
+
+/// Lets the file system's clock go on, whose tick a change of the next moment could share.
+fn next_tick() {
+    std::thread::sleep(std::time::Duration::from_millis(30));
+}
+
+/// A crash leaves the last records in the write-ahead log: a log that is refused keeps it, whoever closes.
+#[test]
+fn a_refused_log_keeps_its_write_ahead_log() {
+    struct Refusing;
+    impl AuditChain for Refusing {
+        fn link(&self, _: u64, _: &[u8], _: &[u8]) -> Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+        fn verify(&self, _: &[u8], _: u64, _: &[u8], _: &[u8]) -> Result<bool> {
+            Ok(false)
+        }
+    }
+    let (dir, mut log) = created("audit-refused-wal");
+    log.append(id(1), b"one").expect("added");
+    drop(log);
+    let log_files = || {
+        let mut files = contents(&dir);
+        // The index of the write-ahead log, which any reader makes again.
+        files.remove(&dir.join(AUDIT_FILES[2]));
+        files
+    };
+    let before = log_files();
+    assert!(!before[&dir.join(AUDIT_FILES[1])].is_empty());
+    let refused = open_audit(&dir, &KEY, Box::new(Refusing));
+    assert!(matches!(refused, Err(Error::AuditChainBroken { .. })));
+    assert!(matches!(
+        open_audit(&dir, &OTHER_KEY, chain()),
+        Err(Error::WrongKey)
+    ));
+    assert!(before == log_files(), "the refusal changed the log");
+
+    // One that is found changed while it is open, too: here by one byte after the last record.
+    let mut log = reopened(&dir).expect("opened");
+    next_tick();
+    let wal = dir.join(AUDIT_FILES[1]);
+    let mut changed = fs::read(&wal).expect("read");
+    changed.push(0);
+    fs::write(&wal, changed).expect("changed");
+    let before = log_files();
+    assert!(matches!(
+        log.append(id(2), b"two"),
+        Err(Error::AuditLogMoved)
+    ));
+    assert!(matches!(log.close(), Err(Error::AuditLogMoved)));
+    assert!(before == log_files(), "the close changed the log");
+}
+
+/// A log whose hashes hold at both ends and not between them gives no place for a record that was changed.
+#[test]
+fn a_known_record_is_checked_before_its_place_is_given_again() {
+    let (dir, mut log) = created("audit-known-changed");
+    for number in 1..=4 {
+        log.append(id(number), b"same").expect("added");
+    }
+    log.close().expect("closed");
+    edited(&dir, "UPDATE entries SET hash = x'00' WHERE sequence = 1");
+    let mut log = reopened(&dir).expect("its ends hold");
+    let refused = log.append(id(1), b"same");
+    assert!(matches!(
+        refused,
+        Err(Error::AuditChainBroken { sequence: 1 })
+    ));
+}
+
 #[test]
 fn a_file_that_is_not_this_versions_is_refused_as_it_is() {
     let refused = |label: &str, change: &dyn Fn(&Path)| {
@@ -175,11 +267,11 @@ fn a_file_that_is_not_this_versions_is_refused_as_it_is() {
         log.append(id(1), b"one").expect("added");
         log.append(id(2), b"two").expect("added");
         log.close().expect("closed");
+        assert_eq!(contents(&dir).len(), 1, "a log that is closed is one file");
         change(&dir);
-        let before = fs::read(dir.join(AUDIT_FILE_NAME)).expect("read");
+        let before = contents(&dir);
         let error = reopened(&dir).expect_err(label);
-        let after = fs::read(dir.join(AUDIT_FILE_NAME)).expect("read");
-        assert!(before == after, "{label} changed the file");
+        assert!(before == contents(&dir), "{label} changed the log");
         error
     };
     let write = |bytes: &'static [u8]| {
@@ -204,6 +296,10 @@ fn a_file_that_is_not_this_versions_is_refused_as_it_is() {
             "audit-trigger",
             &sql("CREATE TRIGGER t AFTER INSERT ON entries BEGIN DELETE FROM entries; END")
         ),
+        Error::AuditDbSchemaChanged
+    ));
+    assert!(matches!(
+        refused("audit-other-journal", &sql("PRAGMA journal_mode = DELETE")),
         Error::AuditDbSchemaChanged
     ));
     for (label, change, at) in [
@@ -278,8 +374,12 @@ fn a_log_moved_under_its_writer_takes_nothing_more() {
         let (dir, mut log) = created(label);
         log.append(id(1), b"one").expect("added");
         log.append(id(2), b"two").expect("added");
+        next_tick();
         edited(&dir, change);
         let refused = log.append(id(3), b"three");
+        assert!(matches!(refused, Err(Error::AuditLogMoved)), "{label}");
+        // Also when the files did not tell, as in the moment between their check and the addition.
+        let refused = log.add(id(3), b"three");
         assert!(matches!(refused, Err(Error::AuditLogMoved)), "{label}");
     }
 }
@@ -294,6 +394,152 @@ fn a_log_that_lost_its_name_takes_nothing_more() {
     fs::copy(dir.join("moved"), &path).expect("copied");
     let refused = log.append(id(1), b"one");
     assert!(matches!(refused, Err(Error::AuditLogMoved)));
+}
+
+/// `cp` of an older copy keeps the file and its name, and SQLite would go on from the pages it has read.
+#[test]
+fn a_log_written_over_in_place_takes_nothing_more() {
+    let write_over = |path: &Path, bytes: &[u8]| fs::write(path, bytes).expect("written over");
+    for (label, at, make) in [
+        ("audit-over-older", 0, None),
+        ("audit-over-emptied", 0, Some(Vec::new())),
+        ("audit-over-wal", 1, Some(vec![0; 4096])),
+    ] {
+        let (dir, mut log) = created(label);
+        let path = dir.join(AUDIT_FILES[at]);
+        let bytes = make.unwrap_or_else(|| fs::read(&path).expect("read"));
+        log.append(id(1), b"one").expect("added");
+        next_tick();
+        write_over(&path, &bytes);
+        assert!(matches!(log.check(), Err(Error::AuditLogMoved)), "{label}");
+        let refused = log.append(id(2), b"two");
+        assert!(matches!(refused, Err(Error::AuditLogMoved)), "{label}");
+        drop(log);
+        assert!(fs::read(&path).expect("read") == bytes, "{label}: changed");
+    }
+}
+
+/// The records of a write-ahead log that lost its name are nowhere else: they go into `audit.db`, and the file
+/// that has the name now is left.
+#[test]
+fn a_write_ahead_log_that_lost_its_name_loses_no_record() {
+    for (label, replaced) in [("audit-wal-gone", false), ("audit-wal-replaced", true)] {
+        let (dir, mut log) = created(label);
+        let place = log.append(id(1), b"one").expect("added");
+        let wal = dir.join(AUDIT_FILES[1]);
+        fs::rename(&wal, dir.join("moved")).expect("moved");
+        if replaced {
+            fs::write(&wal, b"another").expect("written");
+        }
+        let refused = log.append(id(2), b"two");
+        assert!(
+            matches!(refused, Err(Error::AuditWalReplaced { merged: true })),
+            "{label}: {refused:?}"
+        );
+        assert!(log.append(id(2), b"two").is_err(), "{label}: for good");
+        drop(log);
+        if replaced {
+            assert_eq!(fs::read(&wal).expect("kept"), b"another");
+            fs::remove_file(&wal).expect("removed");
+        }
+        assert_eq!(reopened(&dir).expect("opened").head(), &place, "{label}");
+    }
+}
+
+/// A merge that did not end is not said to have: here another connection still reads.
+#[test]
+fn a_merge_that_does_not_end_is_said() {
+    let (dir, mut log) = created("audit-wal-busy");
+    log.append(id(1), b"one").expect("added");
+    let access = OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let reader = connect(&dir.join(AUDIT_FILE_NAME), &KEY, access).expect("opened");
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM entries")
+        .expect("reads");
+    fs::remove_file(dir.join(AUDIT_FILES[1])).expect("removed");
+    let refused = log.append(id(2), b"two");
+    assert!(matches!(
+        refused,
+        Err(Error::AuditWalReplaced { merged: false })
+    ));
+}
+
+/// The file that was judged must be the one that has the name once the log is open.
+#[test]
+fn a_file_replaced_while_it_is_judged_is_not_opened() {
+    struct Replacing(PathBuf, std::cell::Cell<u32>);
+    impl AuditChain for Replacing {
+        fn link(&self, sequence: u64, previous: &[u8], entry: &[u8]) -> Result<Vec<u8>> {
+            PlainChain.link(sequence, previous, entry)
+        }
+        fn verify(&self, hash: &[u8], sequence: u64, before: &[u8], entry: &[u8]) -> Result<bool> {
+            self.1.set(self.1.get() + 1);
+            // The first and the last record, twice.
+            if self.1.get() == 4 {
+                let moved = self.0.with_extension("moved");
+                fs::rename(&self.0, &moved)?;
+                fs::copy(&moved, &self.0)?;
+            }
+            PlainChain.verify(hash, sequence, before, entry)
+        }
+    }
+    let (dir, mut log) = created("audit-judged");
+    log.append(id(1), b"one").expect("added");
+    log.close().expect("closed");
+    let chain = Replacing(dir.join(AUDIT_FILE_NAME), std::cell::Cell::new(0));
+    let opened = open_audit(&dir, &KEY, Box::new(chain));
+    assert!(matches!(opened, Err(Error::AuditLogMoved)));
+    assert_eq!(reopened(&dir).expect("opened").head().sequence, 1);
+}
+
+/// `audit.db` that is not as it was left takes nothing, not even those records.
+#[test]
+fn nothing_is_merged_into_a_file_that_changed() {
+    let (dir, mut log) = created("audit-both-changed");
+    log.append(id(1), b"one").expect("added");
+    let path = dir.join(AUDIT_FILE_NAME);
+    let bytes = fs::read(&path).expect("read");
+    fs::remove_file(dir.join(AUDIT_FILES[1])).expect("removed");
+    next_tick();
+    fs::write(&path, &bytes).expect("written over");
+    assert!(matches!(
+        log.append(id(2), b"two"),
+        Err(Error::AuditLogMoved)
+    ));
+    drop(log);
+    assert!(fs::read(&path).expect("read") == bytes);
+}
+
+/// A name lost while a record was being added: the record is committed, and its place is not given.
+#[test]
+fn a_name_lost_during_an_addition_is_seen_before_the_answer() {
+    struct Moving(PathBuf);
+    impl AuditChain for Moving {
+        fn link(&self, sequence: u64, previous: &[u8], entry: &[u8]) -> Result<Vec<u8>> {
+            if sequence > 0 {
+                fs::rename(&self.0, self.0.with_extension("moved"))?;
+            }
+            PlainChain.link(sequence, previous, entry)
+        }
+        fn verify(&self, hash: &[u8], sequence: u64, before: &[u8], entry: &[u8]) -> Result<bool> {
+            PlainChain.verify(hash, sequence, before, entry)
+        }
+    }
+    for (name, is_wal) in [(AUDIT_FILES[0], false), (AUDIT_FILES[1], true)] {
+        let dir = scratch_dir("audit-during");
+        let moving = Box::new(Moving(dir.join(name)));
+        let mut log = create_audit(&dir, &KEY, moving, id(0), b"opening").expect("created");
+        let refused = log.append(id(1), b"one").expect_err("not acknowledged");
+        assert_eq!(
+            matches!(refused, Error::AuditWalReplaced { merged: true }),
+            is_wal,
+            "{refused:?}"
+        );
+        drop(log);
+        if is_wal {
+            assert_eq!(reopened(&dir).expect("opened").head().sequence, 1);
+        }
+    }
 }
 
 /// What the file alone cannot tell: a log whose end was cut while nobody had it open is one that ends

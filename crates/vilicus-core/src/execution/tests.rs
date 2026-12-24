@@ -34,7 +34,9 @@ use vilicus_types::{
 use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
-use crate::audit::tests::{Mode, PATIENT, SHORT, SPOOLING, Writer, audited, owed};
+use crate::audit::tests::{
+    Mode, PATIENT, SHORT, SPOOLING, Writer, audited, hash_of, hash_of_none, instance_key, owed,
+};
 use crate::audit::{Audited, Bounds, OwedEntry, Standing, Unrecorded};
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
@@ -402,6 +404,8 @@ impl Instance {
             SMALL,
         )
         .expect("started");
+        let hashes = execution.trail().parameter_hashes();
+        hashes.key_from(&instance_key()).expect("keyed");
         Self {
             runtime,
             execution: Arc::new(execution),

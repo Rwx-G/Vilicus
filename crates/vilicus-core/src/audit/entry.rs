@@ -1,27 +1,101 @@
 //! What an entry of the audit log is made of.
 
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use vilicus_crypto::{AuditParametersKey, CryptoError, InstanceKey};
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash};
 use vilicus_proto::canonical::CanonicalBytes;
 use vilicus_proto::profile::Rejection;
 use vilicus_proto::{Wire, wire};
-use vilicus_types::{ActionName, Id, IdError, Principal, Source, Taint, Tier, UtcMillis};
+use vilicus_types::{
+    ActionName, Id, IdError, Principal, SHA256_LEN, Source, Taint, Tier, UtcMillis,
+};
 
 use super::outcome;
 use crate::alert::{Intruder, SocketName};
 use crate::record::{Call, RecordChange, call_member};
+
+/// The SHA-256 of the canonical encoding of an action's parameters (AD-13). Whoever has it can try likely
+/// values against it, so it is not shown, and an entry has it only under the key of [`ParameterHashes`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Digest([u8; SHA256_LEN]);
+
+impl fmt::Debug for Digest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Digest")
+    }
+}
+
+/// What makes the hash that stands for parameters in an entry (D176), once the Core has read its instance key.
+/// Each clone is the same one. The execution has that of the Core, and gives it to each call of module code.
+#[derive(Clone)]
+pub struct ParameterHashes(Arc<OnceLock<AuditParametersKey>>);
+
+impl fmt::Debug for ParameterHashes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ParameterHashes")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ParameterHashes {
+    /// Those of a Core that has not read its instance key, and may never.
+    pub(crate) fn unkeyed() -> Self {
+        Self(Arc::new(OnceLock::new()))
+    }
+
+    /// Makes them under a key of `instance` from now on. The first one stays: a process has one instance key.
+    pub(crate) fn key_from(&self, instance: &InstanceKey) -> Result<(), CryptoError> {
+        if self.0.get().is_none() {
+            let _ = self.0.set(instance.audit_parameters_key()?);
+        }
+        Ok(())
+    }
+
+    /// What stands for `parameters` in the entry `entry`. Without a key, which a Core that cannot read its
+    /// instance key has not, the entry says that it has none: a plain hash would tell more than it may. A key
+    /// that is there and fails, wiped before an abort, is an error: that Core could read its instance key.
+    fn of(&self, entry: Id, parameters: Digest) -> Result<ParametersHash, CryptoError> {
+        self.0.get().map_or(Ok(ParametersHash::NONE), |key| {
+            key.hash(entry, &parameters.0).map(ParametersHash)
+        })
+    }
+}
+
+/// Why there is no entry of something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotMade {
+    /// It has no id.
+    Id(IdError),
+    /// The key of the parameters is there and fails.
+    Parameters(CryptoError),
+}
+
+impl fmt::Display for NotMade {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Id(error) => error.fmt(formatter),
+            Self::Parameters(error) => write!(formatter, "the hash of its parameters: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for NotMade {}
 
 /// What an entry says of an action beside who acts and how it ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Audited {
     action: ActionName,
     tier: Tier,
-    parameters: ParametersHash,
+    parameters: Digest,
 }
 
 impl Audited {
     /// The action `action` of `tier`, asked with `parameters`: only the SHA-256 of their canonical encoding
-    /// is kept (AD-13). A secret is never among them: with one, whoever reads the log could try guesses
-    /// against the hash.
+    /// is kept (AD-13), and the entry has an HMAC of it (D176). A secret is never among them: with one, whoever
+    /// has the log and the key of the Core could try guesses against it.
     ///
     /// ```
     /// use vilicus_core::audit::Audited;
@@ -36,7 +110,7 @@ impl Audited {
         Ok(Self {
             action,
             tier,
-            parameters: ParametersHash(vilicus_crypto::sha256(canonical.as_bytes())),
+            parameters: Digest(vilicus_crypto::sha256(canonical.as_bytes())),
         })
     }
 
@@ -164,8 +238,14 @@ impl Event<'_> {
 
     /// Its entry, for something that happened at `at`, under an id made of `random`. The id is the Core's
     /// own, never one a client gave: a client could give that of another entry, and have its own refused.
-    pub(crate) fn entry(self, at: UtcMillis, random: [u8; 10]) -> Result<OwedEntry, IdError> {
-        let id = Id::new_v7(at, random)?;
+    /// `hashes` makes what stands for the parameters.
+    pub(crate) fn entry(
+        self,
+        at: UtcMillis,
+        random: [u8; 10],
+        hashes: &ParameterHashes,
+    ) -> Result<OwedEntry, NotMade> {
+        let id = Id::new_v7(at, random).map_err(NotMade::Id)?;
         let entry = match self {
             Self::Call {
                 call,
@@ -181,11 +261,11 @@ impl Event<'_> {
                 },
                 taint: call.session,
                 identifiers: changed(changes),
-                ..plain(id, at, audited, outcome)
+                ..plain(id, at, audited, outcome, hashes)?
             },
             Self::Command {
                 audited, outcome, ..
-            } => plain(id, at, audited, outcome),
+            } => plain(id, at, audited, outcome, hashes)?,
             Self::Authentication {
                 member,
                 how,
@@ -202,7 +282,9 @@ impl Event<'_> {
                 tier: Tier::HumanOnly,
                 identifiers: AuditIdentifiers::default(),
                 // What was typed is not a parameter.
-                parameters: ParametersHash(vilicus_crypto::sha256(&[EMPTY_MAP])),
+                parameters: hashes
+                    .of(id, Digest(vilicus_crypto::sha256(&[EMPTY_MAP])))
+                    .map_err(NotMade::Parameters)?,
                 taint: Taint::Trusted,
                 outcome,
             },
@@ -213,7 +295,7 @@ impl Event<'_> {
             } => AuditEntry {
                 principal: passed_for(socket),
                 taint: Taint::External,
-                ..plain(id, at, audited, outcome::of_intruder(intruder))
+                ..plain(id, at, audited, outcome::of_intruder(intruder), hashes)?
             },
         };
         Ok(OwedEntry(Box::new(entry)))
@@ -235,8 +317,17 @@ fn passed_for(socket: &SocketName) -> Principal {
 const EMPTY_MAP: u8 = 0xa0;
 
 /// An entry of the instance admin.
-fn plain(id: Id, at: UtcMillis, audited: &Audited, outcome: AuditOutcome) -> AuditEntry {
-    AuditEntry {
+fn plain(
+    id: Id,
+    at: UtcMillis,
+    audited: &Audited,
+    outcome: AuditOutcome,
+    hashes: &ParameterHashes,
+) -> Result<AuditEntry, NotMade> {
+    let parameters = hashes
+        .of(id, audited.parameters)
+        .map_err(NotMade::Parameters)?;
+    Ok(AuditEntry {
         id,
         at,
         principal: Principal::Cli,
@@ -247,10 +338,10 @@ fn plain(id: Id, at: UtcMillis, audited: &Audited, outcome: AuditOutcome) -> Aud
         action: audited.action.clone(),
         tier: audited.tier,
         identifiers: AuditIdentifiers::default(),
-        parameters: audited.parameters,
+        parameters,
         taint: Taint::Trusted,
         outcome,
-    }
+    })
 }
 
 /// The records of `changes`, each once. The first [`AuditIdentifiers::MAX`] of them: the journal of the

@@ -166,16 +166,62 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
 
 - `apt remove vilicus` stops Vilicus and removes the programs. The data, the keys and the settings stay, and
   an installation takes them up again.
-- `apt purge vilicus` removes the settings too. **It does not touch the data or the keys**, and says where they are.
-- To destroy the household's data, for good, is a step of its own after either, as root. Without a backup nothing
-  brings them back:
+- `apt purge vilicus` **erases the household**, once you confirmed it twice at a terminal: the data of every member,
+  the audit log, both keys, `/etc/vilicus` and the users `vilicus-*` with their groups. It shows what the host has
+  first. The first answer is `yes`, the second `erase everything`, typed in full. Without a backup nothing brings the
+  household back, and this version makes none.
+- Any other answer, Enter, the end of the input or an interrupt keeps the household, and the purge still ends. Under
+  apt an interrupt does not reach the question: press Enter. What is typed before a question shows does not answer it.
+- dpkg removes `/etc/vilicus/vilicus.toml` before the package can ask. If you had changed it, a copy is left as
+  `/etc/vilicus/vilicus.toml.kept`, a mere removal leaving one too. Nothing reads or restores that copy: after another
+  installation, copy it over the default file yourself. Do that before you change the new file: the next removal
+  puts what you changed there in the place of the older copy. A confirmed purge erases it.
+- **Without a terminal nothing is erased**, since nobody can confirm it: with `DEBIAN_FRONTEND=noninteractive`, or when
+  the input or the output of dpkg, of apt or of aptitude is a pipe or a file. `apt purge -y` at a terminal still asks.
+  No answer can be given beforehand, by debconf or otherwise.
 
-```
-rm -r /var/lib/vilicus /etc/credstore.encrypted/vilicus.instance-key /etc/credstore.encrypted/vilicus.audit-key
-```
+After a purge that kept the household, an installation takes it up again, as long as its keys are there. To erase it
+later, install the package again and purge it at a terminal. There is no command for it here on purpose: `rm`, with
+`--one-file-system` too, goes through a bind mount and empties the directory of the host that is mounted there.
 
-The users of Vilicus stay, as is the custom of Debian: a later user could get the number of one that is gone, and
-with it the files left behind. chrony stays as well.
+A purge refuses, and erases nothing, when `/var/lib/vilicus` is a link, when something is mounted inside a directory
+it would erase, or on a key, or cannot be ruled out, as in a chroot without `/proc`, while the lock of the data is
+held, by the Core or by `vilicus instance create`, or while a process of one of the four users runs. It does not look
+for another process that has a file of the data open, such as a backup run by root. It says what it found; set that
+right and run it again. It looks before the questions and once more after them. Then it erases in a view of the mounts
+of its own: something mounted in that last moment is unmounted by it, and not erased. The data may have a file system
+of their own, mounted on `/var/lib/vilicus` and owned by `vilicus-core`. It follows no link out of the directories. A
+file it cannot remove makes it fail: run it again as well.
+
+Where the system gives it no such view, as in a chroot or in a container without `CAP_SYS_ADMIN`, a purge at a terminal
+fails each time. Purge on the host itself, or end the purge and keep the household there with
+`DEBIAN_FRONTEND=noninteractive apt purge vilicus`.
+
+What stays, and is named at the end:
+
+- what a key leads to, if you put a link in its place. The link goes, so a purge that fails names it too and the next
+  one no longer can;
+- what lies under a file system mounted on `/var/lib/vilicus`: look there yourself;
+- every other `vilicus.*`, `vilicus-ai.*` and `vilicus-plugin.*` in the credential stores of systemd: a copy you made,
+  or a credential you gave a unit;
+- a user of Vilicus whose home or shell you changed, and a group that is the primary group of another user. A user
+  `vilicus-*` you had made yourself before the first installation, with `/` as its home and `nologin` as its shell,
+  cannot be told from one of the package, and is erased.
+
+What an erasure is, and is not:
+
+- **It overwrites nothing.** The blocks of the files can stay on an SSD, in a snapshot, on a file system that copies on
+  write, and in any copy of the disk, the two sealed keys included.
+- Without the instance key, `core.db` does not open, and without the audit key the audit log does not. The files of a
+  member do not depend on either: they stay as strong as the passphrase and the recovery secret of that member.
+- Whoever finds a sealed key again can open it on this machine with its TPM, in the same state of Secure Boot, or
+  without a TPM with `/var/lib/systemd/credential.secret`, which is of systemd and stays.
+- So if the disk leaves your hands and was not encrypted as a whole, erase all of it by the means of its maker.
+
+It leaves what is not of the package: chrony, the messages of Vilicus in the journal, your own drop-ins for its units,
+and copies you made, also of a key in a credential store, which it names. A user `vilicus-*` whose home or shell you
+changed stays too. Files you keep elsewhere under the number of one of these users can come to belong to a later user:
+give them another owner first.
 
 ## The profile
 

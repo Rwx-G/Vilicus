@@ -221,6 +221,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Intrusion => Principal::Cli,
         };
         assert_eq!(entries[0].principal, principal, "{kind:?}");
+        assert_ne!(entries[0].parameters, ParametersHash::NONE, "{kind:?}");
     }
 }
 
@@ -239,7 +240,7 @@ fn an_unlock_is_recorded_with_its_outcome() {
     assert_eq!(entries[1].outcome, AuditOutcome::Done);
     for entry in &entries {
         assert_eq!((entry.member, entry.tier), (Some(ella()), Tier::HumanOnly));
-        assert_eq!(entry.parameters, entries[0].parameters);
+        assert_eq!(entry.parameters, hash_of_none(entry.id));
     }
 }
 
@@ -329,7 +330,6 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         panic!("a new call")
     };
     let entry = instance.writer.wait_for(1).remove(0);
-    let encoded = vilicus_proto::CanonicalBytes::encode(&parameters).expect("encoded");
     let expected = AuditEntry {
         id: entry.id,
         at: entry.at,
@@ -341,7 +341,7 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         action,
         tier: Tier::ReversibleWrite,
         identifiers: AuditIdentifiers::new(vec![done.changes[0].id]).expect("one"),
-        parameters: ParametersHash(vilicus_crypto::sha256(encoded.as_bytes())),
+        parameters: hash_of(entry.id, &parameters),
         taint: Taint::External,
         outcome: AuditOutcome::Done,
     };
@@ -595,11 +595,10 @@ fn no_seeded_secret_is_in_an_entry_or_a_line() {
     for seed in SEEDS {
         act(seed, seed).expect("done");
         act(seed, &seed.repeat(20)).expect_err("too long");
-        // The one thing that depends on what was typed, as AD-13 has it.
-        let encoded = vilicus_proto::CanonicalBytes::encode(&seed.to_owned()).expect("encoded");
-        let hash = vilicus_crypto::sha256(encoded.as_bytes());
+        // The one thing that depends on what was typed, as D176 has it, for an action that was done and one
+        // that was refused.
         for entry in writer.entries().iter().rev().take(2) {
-            assert_eq!(entry.parameters.0, hash);
+            assert_eq!(entry.parameters, hash_of(entry.id, &seed.to_owned()));
         }
     }
     for seed in SEEDS {

@@ -272,6 +272,13 @@ impl Material {
         testing::with_key(&key, |bytes| *bytes).map_err(other)
     }
 
+    /// The key of the parameters in audit entries the instance key of [`INSTANCE`] derives.
+    pub fn parameters_key(&self, path: &Path) -> io::Result<[u8; SECRET_LEN]> {
+        let instance = InstanceKey::from_credential(&credential_path(path), 1).map_err(other)?;
+        let key = instance.audit_parameters_key().map_err(other)?;
+        testing::with_key(&key, |bytes| *bytes).map_err(other)
+    }
+
     /// The key of the audit spool the instance key of [`INSTANCE`] derives.
     pub fn spool_key(&self, path: &Path) -> io::Result<[u8; SECRET_LEN]> {
         let instance = InstanceKey::from_credential(&credential_path(path), 1).map_err(other)?;

@@ -26,7 +26,7 @@ use vilicus_types::{ClientError, Id, Principal, RetryClass, Taint, UtcMillis};
 use super::directory::mode_of;
 use super::*;
 use crate::alert::{InstanceAdminAlert, Intruder, SocketName};
-use crate::audit::tests::{Writer, recording};
+use crate::audit::tests::{Writer, hash_of, instance_key, recording};
 
 /// Far above what any step of these tests takes, so that a hang fails instead of lasting.
 const LONG: Duration = Duration::from_secs(20);
@@ -224,6 +224,8 @@ impl Core {
             Arc::default(),
             crate::audit::tests::PATIENT,
         );
+        let hashes = trail.0.parameter_hashes();
+        hashes.key_from(&instance_key()).expect("keyed");
         let sockets = Sockets::open(
             runtime.handle().clone(),
             &directory,
@@ -1457,8 +1459,9 @@ fn the_refusal_of_an_intruder_is_audited_and_cannot_fill_the_log() {
         assert_eq!(entry.principal, Principal::Plugin);
         assert_eq!(entry.member, None);
         assert_eq!(entry.taint, Taint::External);
+        let socket = format!("peer/{}", core.unit);
+        assert_eq!(entry.parameters, hash_of(entry.id, &socket));
     }
-    assert_eq!(entries[0].parameters, entries[1].parameters);
     std::thread::sleep(NOTHING_COMES);
     assert_eq!(core.writer.entries().len(), 2);
 
@@ -1467,7 +1470,8 @@ fn the_refusal_of_an_intruder_is_audited_and_cannot_fill_the_log() {
     let entries = admin.writer.wait_for(1);
     assert_eq!(refused(&entries[0]), "socket.not_root");
     assert_eq!(entries[0].principal, Principal::Cli);
-    assert_ne!(entries[0].parameters, core.writer.entries()[0].parameters);
+    let socket = "admin".to_owned();
+    assert_eq!(entries[0].parameters, hash_of(entries[0].id, &socket));
 }
 
 /// Whoever stops a compromised unit wants it to reach nothing from that moment, not from the end of its processes.

@@ -19,9 +19,9 @@ use super::envelope::data_types_text;
 use super::tests::{content, module, noon, open_new, rows, text};
 use super::{
     Authority, Call, CallOutcome, CallResult, Consumed, EventDelivery, Invocation, RecordChange,
-    RecordError, RecordProvenance, Stamper, check_stored_rows, insert, run_call,
+    RecordError, RecordProvenance, Stamper, check_stored_rows, insert,
 };
-use crate::audit::tests::audited;
+use crate::audit::tests::{audited, keyed_hashes};
 
 const NOTE_FIELDS: &[Field] = &[
     Field {
@@ -53,7 +53,7 @@ const DIGEST_FIELDS: &[Field] = &[Field {
 }];
 
 /// A module with a `notes` table of two data types and a `digests` table of every data type.
-pub(super) fn notes_module() -> &'static ModuleDeclaration {
+pub(crate) fn notes_module() -> &'static ModuleDeclaration {
     module(
         "notes",
         vec![
@@ -121,7 +121,7 @@ impl Stamper for TestStamper {
     }
 }
 
-pub(super) fn own_action(member: Id) -> Call {
+pub(crate) fn own_action(member: Id) -> Call {
     Call {
         principal: Principal::Member,
         source: Source::Member(member),
@@ -206,13 +206,13 @@ pub(super) fn unapproved(principal: Principal, source: Source) -> Call {
     }
 }
 
-pub(super) fn note(title: &str) -> Vec<(&'static str, Value)> {
+pub(crate) fn note(title: &str) -> Vec<(&'static str, Value)> {
     vec![("title", text(title)), ("status", text("open"))]
 }
 
 /// A new invocation for each call the tests make: a call id no other call of the test run has,
 /// and, for an `Event` call, the delivery of an event no consumer has seen.
-pub(super) fn new_invocation(call: &Call) -> Invocation {
+pub(crate) fn new_invocation(call: &Call) -> Invocation {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let issued = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let id = |prefix: u8| {
@@ -229,6 +229,19 @@ pub(super) fn new_invocation(call: &Call) -> Invocation {
             consumer: "notes",
         }),
     }
+}
+
+/// [`run_call`](super::run_call) of a Core that has the instance key of the tests.
+pub(crate) fn run_call<T>(
+    handle: &Handle<Write>,
+    module: &'static ModuleDeclaration,
+    call: &Call,
+    invocation: &Invocation,
+    stamper: &mut dyn Stamper,
+    body: impl FnOnce(&mut dyn Records) -> Result<T, WriteError>,
+) -> Result<CallResult<T>, RecordError> {
+    let hashes = keyed_hashes();
+    super::run_call(handle, module, call, invocation, hashes, stamper, body)
 }
 
 /// Runs `body` as one call, under a call id of its own, and returns its outcome.

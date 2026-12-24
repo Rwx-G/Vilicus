@@ -165,7 +165,7 @@ umount --lazy /proc
 exec dpkg --purge vilicus
 SCRIPT
 blocked "a system without /proc" "this host does not tell what is mounted" "-- /usr/bin/unshare --mount /bin/sh $aside/no-proc"
-# The same host, on which /var is a link.
+# The same host, on which /var is a link to a name with a space.
 sudo tee "$aside/var-is-a-link" >/dev/null <<'SCRIPT'
 set -e
 root=$1/root
@@ -175,9 +175,9 @@ for path in /*; do
   if [ -L "$path" ]; then
     ln -s "$(readlink "$path")" "$root$path"
   elif [ "$path" = /var ]; then
-    mkdir "$root/real-var"
-    mount --rbind /var "$root/real-var"
-    ln -s real-var "$root/var"
+    mkdir "$root/real var"
+    mount --rbind /var "$root/real var"
+    ln -s "real var" "$root/var"
   elif [ -d "$path" ]; then
     mkdir "$root$path"
     mount --rbind "$path" "$root$path"
@@ -185,7 +185,7 @@ for path in /*; do
 done
 exec chroot "$root" /usr/bin/dpkg --purge vilicus
 SCRIPT
-blocked "a host whose /var is a link" "something is mounted in $data. Unmount /real-var/lib/vilicus/mounted" \
+blocked "a host whose /var is a link" "something is mounted in $data. Unmount /real var/lib/vilicus/mounted" \
   "-- /usr/bin/unshare --mount /bin/sh $aside/var-is-a-link $aside"
 sudo umount $data/mounted
 odd="$data/l'album de l'été"

@@ -841,6 +841,9 @@ fn a_writer_that_hangs_does_not_hold_up_each_entry() {
         ..SPOOLING
     };
     let core = Core::new("trail-hung", bounds);
+    // The entry is what finds it silent, not the comparison.
+    core.writer.wait_compared(0);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
     core.writer.set(Mode::Silent);
     assert_eq!(core.append(0), Ok(Kept::Spooled));
     let sent = core.writer.sent();

@@ -34,6 +34,8 @@ often() { for _ in $(seq 7); do sudo systemctl stop vilicus.target; sudo systemc
 state() { systemctl show --property=ActiveState,Result --value "$1" | sort | xargs; }
 often
 for unit in $(cd "$files/packaging/systemd" && ls vilicus-*.socket); do
+  # Those of the Gateway listen once its addresses are known, after the start of the target returned.
+  wait_for "$unit after many starts" systemctl is-active --quiet "$unit"
   is "$unit after many starts" "$(state "$unit")" "active success"
 done
 for name in $static; do wait_for "vilicus-$name runs after many starts" systemctl is-active --quiet vilicus-$name; done

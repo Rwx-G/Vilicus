@@ -269,7 +269,9 @@ impl Store {
         request: Request<AuditRequest>,
     ) -> Result<AuditReply, AuditError> {
         match request.body {
-            AuditRequest::Append(entry) if request.call_id == Some(entry.id) => self.append(entry),
+            AuditRequest::Append(entry) if request.call_id == Some(entry.id.into()) => {
+                self.append(entry)
+            }
             AuditRequest::Append(_) => Err(AuditError::CallIdMismatch),
             AuditRequest::Check => self
                 .checked()

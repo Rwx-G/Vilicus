@@ -7,13 +7,27 @@
 //! by the constructor `vilicus-types` provides, so a malformed one is refused, never repaired.
 
 use vilicus_types::{
-    ActionName, AuditFlaw, ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass, Id,
-    MessageKey, ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint,
-    Tier, UtcMillis,
+    ActionName, AuditFlaw, CallId, ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass,
+    Id, MessageKey, ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause,
+    Taint, Tier, UtcMillis,
 };
 
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
+
+impl Wire for CallId {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Bytes(self.to_bytes().to_vec())
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "CallId";
+        Self::from_bytes(wire::fixed_bytes(value, TYPE)?).map_err(|_| DecodeError::Invalid {
+            type_name: TYPE,
+            reason: "not an RFC 9562 UUID of versions 1 to 8",
+        })
+    }
+}
 
 impl Wire for Id {
     fn to_cbor(&self) -> Cbor {

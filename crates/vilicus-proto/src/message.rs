@@ -12,7 +12,7 @@
 //! The bodies of requests and responses are the closed types of each socket's protocol, which
 //! later stories define; the envelope is generic over them.
 
-use vilicus_types::{ClientError, Id};
+use vilicus_types::{CallId, ClientError, Id};
 
 use crate::frame::SocketKind;
 use crate::value::Cbor;
@@ -185,7 +185,7 @@ pub struct Request<B> {
     /// Chosen by the caller, unique among its requests in flight; the response carries it back.
     pub request_id: Id,
     /// The caller's call id (AD-28), present exactly when the body writes.
-    pub call_id: Option<Id>,
+    pub call_id: Option<CallId>,
     /// What is asked.
     pub body: B,
 }
@@ -205,7 +205,7 @@ impl<B: RequestBody> Request<B> {
     /// A writing request with the caller's `call_id`.
     ///
     /// Returns `None` when the body does not write, since such a request carries no `call_id`.
-    pub fn write(request_id: Id, call_id: Id, body: B) -> Option<Self> {
+    pub fn write(request_id: Id, call_id: CallId, body: B) -> Option<Self> {
         body.writes().then_some(Self {
             request_id,
             call_id: Some(call_id),
@@ -415,7 +415,9 @@ pub(crate) mod tests {
     pub(crate) fn every_message_kind() -> Vec<SampleMessage> {
         let messages = vec![
             Message::Request(Request::read(id(1), SampleBody::Get).expect("reads")),
-            Message::Request(Request::write(id(2), id(3), SampleBody::Put(7)).expect("writes")),
+            Message::Request(
+                Request::write(id(2), id(3).into(), SampleBody::Put(7)).expect("writes"),
+            ),
             Message::Response(Response {
                 request_id: id(2),
                 result: Ok(7),
@@ -584,7 +586,7 @@ pub(crate) mod tests {
     #[test]
     fn a_writing_request_carries_a_call_id_and_a_reading_one_does_not() {
         assert!(Request::read(id(1), SampleBody::Put(1)).is_none());
-        assert!(Request::write(id(1), id(2), SampleBody::Get).is_none());
+        assert!(Request::write(id(1), id(2).into(), SampleBody::Get).is_none());
         let without = wire::record([
             ("request_id", id(1).to_cbor()),
             ("body", SampleBody::Put(1).to_cbor()),

@@ -40,9 +40,9 @@ use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
-    ActionName, AuditFlaw, ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass, Id,
-    MessageKey, ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint,
-    Tier, UtcMillis,
+    ActionName, AuditFlaw, CallId, ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass,
+    Id, MessageKey, ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause,
+    Taint, Tier, UtcMillis,
 };
 
 /// Bytes per data item a decoded message may hold in memory, for the memory limit. Story 2.5
@@ -850,6 +850,7 @@ closed_types!(
     MessageKey,
     ModuleName,
     Id,
+    CallId,
     UtcMillis,
     HelloRefusal,
     DeadlineKind,

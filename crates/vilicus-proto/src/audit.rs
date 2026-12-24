@@ -175,7 +175,7 @@ impl AuditEntry {
     pub fn message(self, request_id: Id) -> AuditMessage {
         Message::Request(Request {
             request_id,
-            call_id: Some(self.id),
+            call_id: Some(self.id.into()),
             body: AuditRequest::Append(Box::new(self)),
         })
     }
@@ -880,7 +880,7 @@ mod tests {
         let Message::Request(request) = entry().message(id(9)) else {
             panic!("a request");
         };
-        assert_eq!(request.call_id, Some(entry().id));
+        assert_eq!(request.call_id, Some(entry().id.into()));
         assert_eq!(request.request_id, id(9));
     }
 

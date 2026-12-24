@@ -62,8 +62,8 @@ fn a_client_of_rustls_as_it_comes_gets_the_hybrid_group() {
 
 #[test]
 fn clients_without_the_hybrid_group_connect() {
-    for group in [kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1] {
-        assert_eq!(agreed(vec![group]), Some(group.name()));
+    for group in &GROUPS[1..] {
+        assert_eq!(agreed(vec![*group]), Some(group.name()));
     }
 }
 
@@ -109,6 +109,28 @@ fn a_client_with_no_group_of_the_gateway_is_refused() {
     };
     assert!(connect(address, &certificate, offer).is_err());
     assert!(server.join().expect("served").is_err());
+}
+
+/// The Gateway speaks HTTP/1.1 alone, and says so to a client that asks.
+#[test]
+fn a_client_is_told_http_1_1_and_one_that_has_none_is_refused() {
+    let certificate = Certificate::of_loopback();
+    for (offered, agreed) in [
+        (vec![&b"h2"[..], HTTP_1_1], Some(HTTP_1_1)),
+        (vec![b"h2"], None),
+    ] {
+        let (address, server) = serve_one(certificate.config());
+        let offer = Offer {
+            protocols: offered.into_iter().map(<[u8]>::to_vec).collect(),
+            ..Offer::default()
+        };
+        let client = connect(address, &certificate, offer);
+        assert_eq!(client.is_ok(), agreed.is_some());
+        if let Ok(client) = client {
+            assert_eq!(client.conn.alpn_protocol(), agreed);
+        }
+        assert_eq!(server.join().expect("served").is_ok(), agreed.is_some());
+    }
 }
 
 /// A client that knows TLS 1.2 at most: rustls is compiled without it here, so its first message is written

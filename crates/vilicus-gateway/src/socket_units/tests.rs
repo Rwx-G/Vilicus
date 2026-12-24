@@ -1,8 +1,9 @@
 //! Story 7.1, AC3, AC7 and AC8: what the socket units listen on and let in.
 
+use vilicus_types::{PRIVATE_ADDRESSES, SHARED_ADDRESSES};
+
 use super::*;
-use crate::address::tests::ip;
-use crate::address::{PRIVATE, SHARED};
+use crate::address::tests::{ip, tables};
 use crate::test_support::scratch;
 
 /// The one the VM gate on the Gateway installs.
@@ -27,7 +28,7 @@ fn values<'a>(unit: &'a str, key: &str) -> Vec<&'a str> {
 /// AC8: the rules of each unit let in what the Gateway holds for private, and nothing else.
 #[test]
 fn the_address_rules_of_the_units_are_the_private_addresses() {
-    let mut private: Vec<String> = PRIVATE
+    let mut private: Vec<String> = PRIVATE_ADDRESSES
         .iter()
         .map(|(address, len)| format!("{address}/{len}"))
         .collect();
@@ -97,9 +98,32 @@ fn a_missing_directory_of_units_is_not_made() {
 #[test]
 fn the_addresses_of_this_host_are_written() {
     let units = scratch();
-    let addresses = write_private_addresses(&units).expect("written");
+    let addresses = write_private_addresses(&units, &KernelTables::of_host()).expect("written");
     assert!(addresses.contains(&ip("127.0.0.1")));
-    assert!(addresses.iter().all(|address| is_private(*address)));
+    assert!(addresses.iter().all(|address| is_private_address(*address)));
+}
+
+/// A host with more addresses than the Gateway serves: those of its own network stay, and the others are told.
+#[test]
+fn the_addresses_that_matter_least_are_left_out_and_told() {
+    let mut table = String::from("Local:\n");
+    // The bridges of a container engine come first in number, and there are as many as the Gateway serves.
+    let bridges = (0..MAX_SETUP_ADDRESSES).map(|i| format!("10.{}.{}.1", 200 + i / 200, i % 200));
+    for address in bridges.chain(["127.0.0.1", "10.0.0.10", "192.168.7.7"].map(str::to_owned)) {
+        let _ = write!(table, "|-- {address}\n/32 host LOCAL\n");
+    }
+    let units = scratch();
+    let addresses =
+        write_private_addresses(&units, &tables(Some(&table), None).0).expect("written");
+    assert_eq!(addresses.len(), MAX_SETUP_ADDRESSES);
+    assert_eq!(addresses[..2], [ip("127.0.0.1"), ip("10.0.0.10")]);
+    let told = log::captured::with("more private addresses than the Gateway serves");
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].contains("not reached at the other 3: 10.201.54.1"),
+        "{told:?}"
+    );
+    assert!(told[0].ends_with("192.168.7.7\n"), "{told:?}");
 }
 
 /// AC7: the unit of an overlay network, as the VM gate installs it.
@@ -111,7 +135,7 @@ fn the_unit_of_an_overlay_is_bound_to_its_interface() {
     assert_eq!(values(&unit, "BindToDevice"), ["tailscale0"]);
     assert_eq!(values(&unit, "ListenStream"), ["100.64.0.7:443"]);
     assert_eq!(values(&unit, "FileDescriptorName"), ["overlay"]);
-    let (shared, len) = SHARED;
+    let (shared, len) = SHARED_ADDRESSES;
     let shared = format!("{shared}/{len}");
     assert!(values(&unit, "IPAddressAllow").contains(&shared.as_str()));
     for unit in packaged() {

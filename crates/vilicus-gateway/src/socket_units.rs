@@ -17,8 +17,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use vilicus_proto::gateway::MAX_SETUP_ADDRESSES;
+use vilicus_types::{is_private_address, is_shared_address};
 
-use crate::address::{KernelTables, is_private, is_shared};
+use crate::address::KernelTables;
 use crate::log;
 
 /// Where systemd reads units that last until the next boot.
@@ -47,12 +48,11 @@ const PRIVATE_SOCKETS: [PrivateSocket; 2] = [
 
 /// Runs `vilicus gateway-addresses`, for its unit alone.
 pub fn run() -> ExitCode {
-    match write_private_addresses(Path::new(RUNTIME_UNITS)) {
+    match write_private_addresses(Path::new(RUNTIME_UNITS), &KernelTables::of_host()) {
         Ok(addresses) => {
-            let addresses: Vec<String> = addresses.iter().map(IpAddr::to_string).collect();
             log::line(format_args!(
                 "its sockets are to listen on {}",
-                addresses.join(", ")
+                listed(&addresses)
             ));
             ExitCode::SUCCESS
         }
@@ -65,11 +65,25 @@ pub fn run() -> ExitCode {
     }
 }
 
+fn listed(addresses: &[IpAddr]) -> String {
+    let addresses: Vec<String> = addresses.iter().map(IpAddr::to_string).collect();
+    addresses.join(", ")
+}
+
 /// Writes in `units` the drop-ins that have the sockets of the Gateway listen on the private addresses this
-/// host has now, and gives those addresses. systemd reads them at its next reload.
-fn write_private_addresses(units: &Path) -> io::Result<Vec<IpAddr>> {
-    let mut addresses = KernelTables::of_host().private_addresses()?;
-    addresses.truncate(MAX_SETUP_ADDRESSES);
+/// host has now, by its `tables`, and gives those addresses. systemd reads them at its next reload. Of more
+/// than [`MAX_SETUP_ADDRESSES`], those that matter least are left out, and told.
+fn write_private_addresses(units: &Path, tables: &KernelTables) -> io::Result<Vec<IpAddr>> {
+    let mut addresses = tables.private_addresses()?;
+    let left_out = addresses.split_off(addresses.len().min(MAX_SETUP_ADDRESSES));
+    if !left_out.is_empty() {
+        log::line(format_args!(
+            "this host has more private addresses than the Gateway serves, {MAX_SETUP_ADDRESSES}. It is not \
+             reached at the other {}: {}",
+            left_out.len(),
+            listed(&left_out)
+        ));
+    }
     write(units, &addresses)?;
     Ok(addresses)
 }
@@ -136,7 +150,7 @@ pub fn overlay_unit(interface: &str, address: IpAddr) -> Result<String, OverlayE
     if !is_name {
         return Err(OverlayError::Interface);
     }
-    if !is_shared(address) && !is_private(address) {
+    if !is_shared_address(address) && !is_private_address(address) {
         return Err(OverlayError::Address);
     }
     let listen = SocketAddr::new(address, PRIVATE_SOCKETS[0].port);

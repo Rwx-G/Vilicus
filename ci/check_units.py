@@ -335,6 +335,8 @@ ListenStream=127.0.0.1:443
 FileDescriptorName=https
 """),
     SETUP_SOCKET: (MEMBER, PRIVATE, """
+[Unit]
+ConditionPathExists=!/var/lib/vilicus/setup-ended
 [Socket]
 Service=vilicus-gateway.service
 ListenStream=127.0.0.1:8444

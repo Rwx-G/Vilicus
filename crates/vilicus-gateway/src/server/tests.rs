@@ -235,6 +235,127 @@ fn the_listener_of_a_reverse_proxy_speaks_plain_http() {
     assert!(connect(gateway.addresses[0], &instance, Offer::default()).is_err());
 }
 
+/// AC2: behind a reverse proxy nobody is served a certificate, that of the setup included, though its socket was
+/// passed. The Core is not told of that listener, so it makes no certificate for it.
+#[test]
+fn there_is_no_setup_listener_behind_a_reverse_proxy() {
+    let core = FakeCore::new(with_temporary(&Certificate::of_loopback()));
+    let kinds = [Kind::Setup, Kind::Proxy];
+    let gateway = Gateway::new(&kinds, None, core.socket.clone(), LIMITS);
+    let [setup, proxy] = gateway.addresses[..] else {
+        panic!("two listeners");
+    };
+    wait_until("the port of the setup refuses", || {
+        std::net::TcpStream::connect(setup)
+            .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
+    });
+    let mut client = std::net::TcpStream::connect(proxy).expect("connected");
+    assert_eq!(
+        get(&mut client, INSTANCE).expect("answered").status(),
+        "200"
+    );
+    wait_until("the Core is asked", || core.asked().len() > 3);
+    for asked in core.asked() {
+        assert!(
+            matches!(&asked, GatewayRequest::Instance)
+                || asked == GatewayRequest::Listeners { setup: Vec::new() },
+            "{asked:?}"
+        );
+    }
+}
+
+/// A listener that nobody uses holds no place: there may be more of them than places.
+#[test]
+fn listeners_without_clients_hold_no_place() {
+    let certificate = Certificate::of_loopback();
+    let limits = Limits {
+        connections: 1,
+        ..LIMITS
+    };
+    let nowhere = scratch().join("none.sock");
+    let gateway = Gateway::new(&[Kind::Https; 4], Some(&certificate), nowhere, limits);
+    for address in &gateway.addresses {
+        assert!(fetch(*address, &certificate).is_ok(), "{address}");
+    }
+}
+
+/// The reverse proxy has one address for all the clients it speaks for.
+#[test]
+fn the_reverse_proxy_has_no_limit_of_one_peer() {
+    let core = FakeCore::new(NOT_SET_UP);
+    let limits = Limits {
+        of_one_peer: 1,
+        ..LIMITS
+    };
+    let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), limits);
+    let _open = [gateway.tcp(), gateway.tcp()];
+    let got = get(&mut gateway.tcp(), INSTANCE).expect("answered");
+    assert_eq!(got.status(), "200");
+}
+
+/// After the setup ended, a Gateway that starts again is passed the socket that is shut: it leaves it at that.
+#[test]
+fn a_listener_that_ended_before_is_left_and_told_once() {
+    let runtime = runtime();
+    let (socket, address) = loopback();
+    listener::end(&socket).expect("ended");
+    listener::end(&socket).expect("ended before");
+    let nowhere = Core::at(scratch().join("none.sock"), SOON);
+    let listeners = vec![Listener {
+        kind: Kind::Setup,
+        address,
+        socket,
+    }];
+    start(runtime.handle(), listeners, None, nowhere, LIMITS).expect("started");
+    let told = || log::captured::with(&address.to_string());
+    wait_until("it is told", || !told().is_empty());
+    std::thread::sleep(ACCEPT_AGAIN * 3);
+    assert_eq!(
+        told(),
+        [format!(
+            "vilicus gateway: the setup listener on {address} is closed\n"
+        )]
+    );
+}
+
+/// When the kernel has no descriptor left, the Gateway waits before it asks again, and tells it seldom.
+#[test]
+fn a_kernel_that_hands_over_nothing_is_not_asked_without_end() {
+    let shared = shared(true, LIMITS);
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let next = || {
+        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // EMFILE
+        std::future::ready(Err(io::Error::from_raw_os_error(24)))
+    };
+    let address = SocketAddr::from(([10, 9, 8, 7], 443));
+    runtime().block_on(async {
+        let accepting = accept(Kind::Https, address, next, &shared);
+        assert!(timeout(ACCEPT_AGAIN * 5, accepting).await.is_err());
+    });
+    let asked = asked.into_inner();
+    assert!((2..=6).contains(&asked), "{asked}");
+    assert_eq!(log::captured::with("10.9.8.7:443").len(), 1);
+}
+
+/// What the Core said last holds, also that the bootstrap is not completed after all: a Core that was restarted
+/// may know less.
+#[test]
+fn what_the_core_says_last_holds() {
+    let (tell, known) = watch::channel(Known::default());
+    let mut setup = Vec::new();
+    for bootstrap_complete in [true, false, true] {
+        let state = ListenerState {
+            bootstrap_complete,
+            temporary: None,
+        };
+        learn(state, &mut setup, &tell).expect("learned");
+        assert_eq!(known.borrow().bootstrap_complete, bootstrap_complete);
+        // It had no setup listener that could end.
+        assert!(!known.borrow().setup_has_ended);
+    }
+}
+
 /// What every connection of the tests below shares, with no Core.
 fn shared(bootstrap_complete: bool, limits: Limits) -> Arc<Shared> {
     let known = Known {
@@ -246,6 +367,7 @@ fn shared(bootstrap_complete: bool, limits: Limits) -> Arc<Shared> {
         instance: Some(Certificate::of_loopback().config()),
         known: watch::channel(known).1,
         places: places(limits.connections, limits.of_one_peer),
+        not_accepted: Seldom::default(),
         limits,
     })
 }
@@ -421,6 +543,69 @@ fn a_connection_ends_after_its_life() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(start.elapsed() >= SHORT);
+}
+
+/// A Core that answers after `wait`.
+fn slow_core(wait: Duration) -> FakeCore {
+    FakeCore::answering(move |request| {
+        Some(Ok(match request {
+            GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
+            GatewayRequest::Instance => {
+                std::thread::sleep(wait);
+                GatewayReply::Instance(vilicus_proto::gateway::InstanceState {
+                    bootstrap_complete: false,
+                })
+            }
+        }))
+    })
+}
+
+/// A connection whose life ends under an answer gives it first, and then no other; for so long, and no longer.
+#[test]
+fn the_answer_in_progress_ends_a_connection() {
+    let wait = SHORT * 3;
+    for (end, status) in [(SOON, Some("200")), (SHORT, None)] {
+        let core = slow_core(wait);
+        let limits = with_http(|http| {
+            http.life = SHORT;
+            http.end = end;
+        });
+        let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), limits);
+        let start = Instant::now();
+        let request = format!("GET {INSTANCE} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        // The client did not ask that the connection end.
+        let got = exchange(&mut gateway.tcp(), &request);
+        assert_eq!(got.as_ref().ok().map(Got::status), status, "{got:?}");
+        let took = start.elapsed();
+        assert!(took >= SHORT && took < SOON, "{took:?}");
+        assert_eq!(took >= wait, status.is_some(), "{took:?}");
+    }
+}
+
+/// RFC 9112, 3.2: which host a request is for is said once.
+#[test]
+fn a_request_without_one_host_is_refused() {
+    let core = FakeCore::new(NOT_SET_UP);
+    let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
+    for (hosts, status) in [
+        ("", "400"),
+        ("Host: example.com\r\nHost: example.com\r\n", "400"),
+        ("Host:\r\n", "400"),
+        ("Host: user@example.com\r\n", "400"),
+        ("Host: example.com/path\r\n", "400"),
+        ("Host: example.com:8080\r\n", "200"),
+        ("Host: [::1]:8080\r\n", "200"),
+    ] {
+        let request = format!("GET {INSTANCE} HTTP/1.1\r\n{hosts}Connection: close\r\n\r\n");
+        let got = exchange(&mut gateway.tcp(), &request).expect("answered");
+        assert_eq!(got.status(), status, "{hosts:?}");
+        assert_eq!(got.body.contains("gateway.bad_host"), status == "400");
+    }
+    let questions = core.asked();
+    let relayed = questions
+        .iter()
+        .filter(|asked| **asked == GatewayRequest::Instance);
+    assert_eq!(relayed.count(), 2);
 }
 
 /// What is too long, or has a body, is refused before the Core hears of it.

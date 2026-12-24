@@ -12,13 +12,15 @@ After=sysinit.target vilicus.target vilicus-gateway-addresses.service
 Conflicts=shutdown.target
 Before=shutdown.target
 PartOf=vilicus.target
+# The Core makes this file once the setup ended (Story 8.3): the port is then not opened again at any start.
+ConditionPathExists=!/var/lib/vilicus/setup-ended
 
 [Socket]
 Service=vilicus-gateway.service
 ListenStream=127.0.0.1:8444
 FileDescriptorName=setup
 # The private addresses, and no other: the kernel drops what comes from elsewhere before the Gateway sees it. The
-# list is that of crates/vilicus-gateway/src/address.rs.
+# list is that of crates/vilicus-types/src/network.rs.
 IPAddressDeny=any
 IPAddressAllow=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
 

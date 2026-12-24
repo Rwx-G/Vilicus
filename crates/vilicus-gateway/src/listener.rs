@@ -9,7 +9,7 @@ use std::io;
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 
-use crate::address::{canonical, is_private, is_shared};
+use vilicus_types::{is_private_address, is_shared_address};
 
 /// What a listener is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +41,10 @@ impl Kind {
     /// in its unit (Story 11.2). An overlay network has private addresses too, IPv6 ones for example.
     fn may_listen_on(self, address: IpAddr) -> bool {
         match self {
-            Self::Https => !is_shared(address),
-            Self::Setup => is_private(address),
-            Self::Overlay => is_private(address) || is_shared(address),
-            Self::Proxy => canonical(address).is_loopback(),
+            Self::Https => !is_shared_address(address),
+            Self::Setup => is_private_address(address),
+            Self::Overlay => is_private_address(address) || is_shared_address(address),
+            Self::Proxy => address.to_canonical().is_loopback(),
         }
     }
 
@@ -52,10 +52,12 @@ impl Kind {
     /// are served, whatever the operator exposed.
     pub(crate) fn takes(self, peer: IpAddr, bootstrap_complete: bool) -> bool {
         match self {
-            Self::Https => is_private(peer) || (bootstrap_complete && !is_shared(peer)),
-            Self::Setup => is_private(peer),
-            Self::Overlay => is_private(peer) || is_shared(peer),
-            Self::Proxy => canonical(peer).is_loopback(),
+            Self::Https => {
+                is_private_address(peer) || (bootstrap_complete && !is_shared_address(peer))
+            }
+            Self::Setup => is_private_address(peer),
+            Self::Overlay => is_private_address(peer) || is_shared_address(peer),
+            Self::Proxy => peer.to_canonical().is_loopback(),
         }
     }
 }
@@ -136,10 +138,13 @@ pub(crate) fn take(passed: Vec<(String, OwnedFd)>) -> Result<Vec<Listener>, Refu
 }
 
 /// Ends the listener behind `socket` for whoever else holds it, systemd first: its port then refuses
-/// connections, which closing it here would not do.
+/// connections, which closing it here would not do. One that ended before is as good.
 pub(crate) fn end(socket: &impl AsFd) -> io::Result<()> {
     // The call is the same for a socket that listens, and the standard library has it on this type alone.
-    TcpStream::from(socket.as_fd().try_clone_to_owned()?).shutdown(Shutdown::Both)
+    match TcpStream::from(socket.as_fd().try_clone_to_owned()?).shutdown(Shutdown::Both) {
+        Err(error) if error.kind() == io::ErrorKind::NotConnected => Ok(()),
+        ended => ended,
+    }
 }
 
 #[cfg(test)]

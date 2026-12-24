@@ -43,6 +43,8 @@ const ROUTES: &[Route] = &[Route {
 /// Why a request got no answer of the Core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
+    /// It names no host, several, or something that is none.
+    Host,
     /// No route has this path.
     NotFound,
     /// The path has routes, for other methods.
@@ -58,6 +60,7 @@ pub(crate) enum Refused {
 impl Refused {
     const fn status(self) -> StatusCode {
         match self {
+            Self::Host => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Method => StatusCode::METHOD_NOT_ALLOWED,
             Self::Body => StatusCode::PAYLOAD_TOO_LARGE,
@@ -70,6 +73,7 @@ impl Refused {
 impl ClientFacingError for Refused {
     fn code(&self) -> ErrorCode {
         ErrorCode::from_static(match self {
+            Self::Host => "gateway.bad_host",
             Self::NotFound => "gateway.not_found",
             Self::Method => "gateway.method_not_allowed",
             Self::Body => "gateway.body_refused",
@@ -80,6 +84,7 @@ impl ClientFacingError for Refused {
 
     fn message_key(&self) -> MessageKey {
         MessageKey::from_static(match self {
+            Self::Host => "error.gateway.bad_host",
             Self::NotFound => "error.gateway.not_found",
             Self::Method => "error.gateway.method_not_allowed",
             Self::Body => "error.gateway.body_refused",
@@ -91,7 +96,7 @@ impl ClientFacingError for Refused {
     fn retry_class(&self) -> RetryClass {
         match self {
             Self::CoreAway => RetryClass::Retryable,
-            Self::NotFound | Self::Method | Self::Body | Self::Unexpected => {
+            Self::Host | Self::NotFound | Self::Method | Self::Body | Self::Unexpected => {
                 RetryClass::NotRetryable
             }
         }

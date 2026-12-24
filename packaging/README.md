@@ -233,7 +233,20 @@ run without the first.
 - **Addresses.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
   host and has both listen on every private address the host then has: loopback, 10.0.0.0/8, 172.16.0.0/12,
   192.168.0.0/16, 169.254.0.0/16 and fc00::/7. A public address gets none, and the kernel drops what comes from one.
-  After the host got another address: `systemctl restart vilicus.target`, which locks every member.
+  After the host got another address: `systemctl restart vilicus.target`, which locks every member. A fixed address, or
+  one the router reserves for this host (a DHCP reservation), avoids it. Of more than 256 addresses the last ones are
+  left out, those of a container engine first, and `journalctl -u vilicus-gateway-addresses` has them.
+- **An interface that is not the household's.** Private is what the source address says, not where it comes from: whoever
+  is on the network of any interface of the host can take a private address. On a host with an interface towards the
+  provider or another network, `wan0` for example, keep that interface out, in `interfaces.conf` in both
+  `/etc/systemd/system/vilicus-gateway.socket.d/` and `/etc/systemd/system/vilicus-gateway-setup.socket.d/`, before
+  `systemctl daemon-reload` and `systemctl restart vilicus.target`:
+
+```
+[Socket]
+RestrictNetworkInterfaces=~wan0
+```
+
 - **A new instance.** Until it has a certificate the Core makes a temporary one, for the addresses of the host, and
   prints where the setup page is and the SHA-256 fingerprint of that certificate: `journalctl -u vilicus-core`. The
   browser warns of it. Compare the two before you go on. Port 443 closes every connection meanwhile.
@@ -250,9 +263,10 @@ systemctl reload-or-restart vilicus-gateway
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
   `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
 - **Behind a reverse proxy of the same host**, which ends TLS, the Gateway speaks plain HTTP to it on the loopback. Any
-  process of the host can then connect there as the proxy does. In
-  `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file, before
-  `systemctl daemon-reload` and `systemctl restart vilicus.target`:
+  process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the setup of
+  the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside
+  meanwhile. It serves no certificate in this mode, that of the setup included: the setup goes through the proxy too.
+  In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
 
 ```
 [Socket]
@@ -261,6 +275,14 @@ ListenStream=127.0.0.1:8080
 FileDescriptorName=proxy
 IPAddressAllow=
 IPAddressAllow=localhost
+```
+
+  Then, so that port 8444 is not opened at all:
+
+```
+systemctl mask --now vilicus-gateway-setup.socket
+systemctl daemon-reload
+systemctl restart vilicus.target
 ```
 
 ## The address filter is required

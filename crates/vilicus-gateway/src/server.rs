@@ -2,7 +2,8 @@
 //! Story 7.1).
 //!
 //! The Gateway asks the Core whom it may serve ([`follow`]) until nothing can change any more: the bootstrap
-//! completed, and the setup listener, if there is one, ended. What it does not know yet it takes for the
+//! completed, and the setup listener, if there is one, ended. Behind a reverse proxy there is none: the Gateway
+//! ends it as it starts, for it serves no certificate there. What it does not know yet it takes for the
 //! stricter answer: with the Core away since the start, only private peers are served, and the setup listener
 //! has no certificate, so it closes every connection.
 
@@ -23,11 +24,10 @@ use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use vilicus_proto::gateway::{GatewayReply, GatewayRequest, ListenerAddress, ListenerState};
 
-use crate::address::canonical;
 use crate::client::Core;
 use crate::http::{self, HttpLimits};
 use crate::listener::{self, Kind, Listener};
-use crate::log::{self, RefusedPeers};
+use crate::log::{self, Seldom};
 use crate::tls;
 
 /// Pause after the kernel refused to accept, when no descriptor is left for example.
@@ -83,7 +83,7 @@ struct Place {
 
 /// `peer` as it is counted: a device has as many IPv6 addresses as it likes in its network of 64 bits.
 fn counted(peer: IpAddr) -> IpAddr {
-    match canonical(peer) {
+    match peer.to_canonical() {
         IpAddr::V6(address) => Ipv6Addr::from(u128::from(address) & !u128::from(u64::MAX)).into(),
         address => address,
     }
@@ -130,6 +130,8 @@ struct Shared {
     instance: Option<Arc<ServerConfig>>,
     known: watch::Receiver<Known>,
     places: Arc<Places>,
+    /// What the kernel says when it hands over no connection, for all the listeners.
+    not_accepted: Seldom,
     limits: Limits,
 }
 
@@ -143,15 +145,21 @@ pub(crate) fn start(
 ) -> io::Result<()> {
     let _entered = runtime.enter();
     let core = Arc::new(core);
+    let has_proxy = listeners
+        .iter()
+        .any(|listener| listener.kind == Kind::Proxy);
     let setup: Vec<ListenerAddress> = listeners
         .iter()
-        .filter(|listener| listener.kind == Kind::Setup)
+        .filter(|listener| listener.kind == Kind::Setup && !has_proxy)
         .map(|listener| ListenerAddress {
-            address: canonical(listener.address.ip()),
+            address: listener.address.ip().to_canonical(),
             port: listener.address.port(),
         })
         .collect();
-    let (tell, known) = watch::channel(Known::default());
+    let (tell, known) = watch::channel(Known {
+        setup_has_ended: has_proxy,
+        ..Known::default()
+    });
     let shared = Arc::new(Shared {
         core: Arc::clone(&core),
         instance,
@@ -161,6 +169,7 @@ pub(crate) fn start(
             of_peers: Mutex::default(),
             of_one_peer: limits.of_one_peer,
         }),
+        not_accepted: Seldom::default(),
         limits,
     });
     for Listener {
@@ -177,37 +186,53 @@ pub(crate) fn start(
     Ok(())
 }
 
-/// Accepts the clients of one listener, each into a task of its own. A setup listener ends once the instance
-/// has its certificate, for systemd too.
+/// Serves one listener. That of the setup ends once the instance has its certificate, for systemd too.
 async fn listen(kind: Kind, address: SocketAddr, socket: TcpListener, shared: Arc<Shared>) {
     let has_ended = end_of_setup(kind, shared.known.clone());
-    let refused = RefusedPeers::default();
-    let accepting = async {
-        loop {
-            let Ok(one) = Arc::clone(&shared.places.all).acquire_owned().await else {
-                return;
-            };
-            match socket.accept().await {
-                Ok((stream, peer)) => {
-                    if let Err(why) = let_in(kind, stream, peer.ip(), one, &shared) {
-                        refused.record(kind.name(), canonical(peer.ip()), why);
-                    }
-                }
-                Err(error) => {
-                    log::line(format_args!("{}: {address}: {error}", kind.name()));
-                    sleep(ACCEPT_AGAIN).await;
-                }
-            }
-        }
-    };
-    first(has_ended, accepting).await;
+    first(
+        has_ended,
+        accept(kind, address, || socket.accept(), &shared),
+    )
+    .await;
+    let name = kind.name();
     match listener::end(&socket) {
-        Ok(()) => log::line(format_args!(
-            "the setup listener on {address} ended: the instance has its certificate"
-        )),
+        Ok(()) => log::line(format_args!("the {name} listener on {address} is closed")),
         Err(error) => log::line(format_args!(
-            "the setup listener on {address} is served no more, and its port could not be closed: {error}"
+            "the {name} listener on {address} is served no more, and its port could not be closed: {error}"
         )),
+    }
+}
+
+/// Takes the clients that `next` gives, each into a task of its own, until the socket listens no more. A client
+/// waits for its place here, not the listener before it has one: a listener nobody uses holds none.
+async fn accept<F>(kind: Kind, address: SocketAddr, next: impl Fn() -> F, shared: &Arc<Shared>)
+where
+    F: Future<Output = io::Result<(TcpStream, SocketAddr)>>,
+{
+    let refused = Seldom::default();
+    let name = kind.name();
+    loop {
+        let (stream, peer) = match next().await {
+            Ok(client) => client,
+            // It was shut down, by the Gateway that ran before this one: systemd hands it over again.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => return,
+            Err(error) => {
+                shared.not_accepted.line(format_args!(
+                    "{name}: no connection is taken on {address}: {error}"
+                ));
+                sleep(ACCEPT_AGAIN).await;
+                continue;
+            }
+        };
+        let Ok(one) = Arc::clone(&shared.places.all).acquire_owned().await else {
+            return;
+        };
+        let peer = peer.ip().to_canonical();
+        if let Err(why) = let_in(kind, stream, peer, one, shared) {
+            refused.line(format_args!(
+                "{name}: refused a connection from {peer}: {why}"
+            ));
+        }
     }
 }
 

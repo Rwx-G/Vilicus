@@ -13,13 +13,15 @@ use std::time::{Duration, Instant};
 
 use hyper::Request;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::header::{HOST, HeaderMap};
+use hyper::http::uri::Authority;
 use hyper::rt::{Read, ReadBufCursor, Sleep, Timer, Write};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::timeout;
 
-use crate::api;
+use crate::api::{self, Refused};
 use crate::client::Core;
 
 /// What one connection may take. `[ASSUMPTION]`: no document fixes these values, and Story 7.8, whose streams
@@ -60,7 +62,11 @@ pub(crate) async fn serve(
         async move {
             let has_body = !request.body().is_end_stream();
             let (method, path) = (request.method(), request.uri().path());
-            let response = api::answer(&core, method, path, has_body).await;
+            let response = if has_one_host(request.headers()) {
+                api::answer(&core, method, path, has_body).await
+            } else {
+                api::refusal(Refused::Host)
+            };
             Ok::<_, Infallible>(response.map(|body| Whole(Some(body))))
         }
     });
@@ -84,6 +90,17 @@ pub(crate) async fn serve(
         connection.as_mut().graceful_shutdown();
         let _ = timeout(limits.end, connection).await;
     }
+}
+
+/// Whether a request says once, in the form of one, which host it is for (RFC 9112, 3.2). Which hosts are this
+/// one's is not looked at (Story 7.6, AC10).
+fn has_one_host(headers: &HeaderMap) -> bool {
+    let mut hosts = headers.get_all(HOST).iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return false;
+    };
+    host.to_str()
+        .is_ok_and(|host| !host.contains('@') && host.parse::<Authority>().is_ok())
 }
 
 /// A stream of tokio as hyper reads and writes it.

@@ -1,76 +1,9 @@
-//! Story 7.1, AC3 and AC7: which addresses are private, and how those of the host are read.
+//! Story 7.1, AC3 and AC7: how the private addresses of the host are read.
 
 use super::*;
 
 pub(crate) fn ip(address: &str) -> IpAddr {
     address.parse().expect("an address")
-}
-
-/// The first and the last address of each range, and their neighbours outside.
-#[test]
-fn the_private_ranges_begin_and_end_where_their_standards_say() {
-    for (first, last, before, after) in [
-        (
-            "127.0.0.0",
-            "127.255.255.255",
-            "126.255.255.255",
-            "128.0.0.0",
-        ),
-        ("10.0.0.0", "10.255.255.255", "9.255.255.255", "11.0.0.0"),
-        (
-            "172.16.0.0",
-            "172.31.255.255",
-            "172.15.255.255",
-            "172.32.0.0",
-        ),
-        (
-            "192.168.0.0",
-            "192.168.255.255",
-            "192.167.255.255",
-            "192.169.0.0",
-        ),
-        (
-            "169.254.0.0",
-            "169.254.255.255",
-            "169.253.255.255",
-            "169.255.0.0",
-        ),
-        ("::1", "::1", "::", "::2"),
-        (
-            "fc00::",
-            "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-            "fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-            "fe00::",
-        ),
-        (
-            "fe80::",
-            "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-            "fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-            "fec0::",
-        ),
-    ] {
-        assert!(is_private(ip(first)) && is_private(ip(last)), "{first}");
-        assert!(!is_private(ip(before)) && !is_private(ip(after)), "{first}");
-    }
-    for public in ["192.0.2.10", "0.0.0.0", "2001:db8::10", "::ffff:192.0.2.10"] {
-        assert!(!is_private(ip(public)), "{public}");
-    }
-    assert!(is_private(ip("::ffff:10.0.0.10")));
-}
-
-/// D137: the shared address space is never among the private ones.
-#[test]
-fn the_shared_address_space_is_not_private() {
-    for (address, is_in_it) in [
-        ("100.63.255.255", false),
-        ("100.64.0.0", true),
-        ("100.127.255.255", true),
-        ("100.128.0.0", false),
-        ("::ffff:100.64.0.1", true),
-    ] {
-        assert_eq!(is_shared(ip(address)), is_in_it, "{address}");
-        assert!(!is_private(ip(address)), "{address}");
-    }
 }
 
 /// `/proc/net/fib_trie` of a host with loopback, a private address, a public one, one of an overlay
@@ -115,11 +48,22 @@ fd00000000000000abcdabcdabcdabcd 02 40 00 01     eth0
 20010db8000000000000000000000010 02 40 00 00     eth0
 ";
 
-fn tables(ipv4: Option<&str>, ipv6: Option<&str>) -> (KernelTables, PathBuf) {
+/// `/proc/net/route` of the same: its default route leaves by eth0, to which 10.0.0.0/24 is linked.
+const ROUTES: &str = "\
+Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
+eth0\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0
+docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+eth0\t0000000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+";
+
+/// Tables of a host with these addresses and [`ROUTES`].
+pub(crate) fn tables(ipv4: Option<&str>, ipv6: Option<&str>) -> (KernelTables, PathBuf) {
     let directory = crate::test_support::scratch();
+    fs::write(directory.join("route"), ROUTES).expect("written");
     let tables = KernelTables {
         ipv4: directory.join("fib_trie"),
         ipv6: directory.join("if_inet6"),
+        routes: directory.join("route"),
     };
     for (path, text) in [(&tables.ipv4, ipv4), (&tables.ipv6, ipv6)] {
         if let Some(text) = text {
@@ -134,13 +78,14 @@ fn tables(ipv4: Option<&str>, ipv6: Option<&str>) -> (KernelTables, PathBuf) {
 fn the_private_addresses_of_the_host_are_read_and_no_other() {
     let read = |ipv4, ipv6| tables(ipv4, ipv6).0.private_addresses();
     let private = read(Some(FIB_TRIE), Some(IF_INET6)).expect("read");
-    let expected = ["10.0.0.10", "127.0.0.1", "172.17.0.1", "::1", "fd00::10"];
+    let expected = ["127.0.0.1", "::1", "10.0.0.10", "fd00::10", "172.17.0.1"];
     assert_eq!(private, expected.map(ip));
-    let without_ipv6 = read(Some(FIB_TRIE), None).expect("read");
-    assert_eq!(
-        without_ipv6,
-        expected[..3].iter().map(|a| ip(a)).collect::<Vec<_>>()
-    );
+    let mut without_ipv6 = expected.map(ip).to_vec();
+    without_ipv6.retain(IpAddr::is_ipv4);
+    assert_eq!(read(Some(FIB_TRIE), None).expect("read"), without_ipv6);
+    // The kernel has a table for each rule, and an address may be in several.
+    let twice = [FIB_TRIE, FIB_TRIE].concat();
+    assert_eq!(read(Some(&twice), None).expect("read"), without_ipv6);
 }
 
 #[test]
@@ -159,10 +104,23 @@ fn tables_that_are_none_are_an_error() {
             Some("fd000000000000000000000000000010 02 40\n"),
             io::ErrorKind::InvalidData,
         ),
+        (
+            Some(FIB_TRIE),
+            Some("fd000000000000000000000000000010 02 40 00 00\n"),
+            io::ErrorKind::InvalidData,
+        ),
     ] {
         let error = read(ipv4, ipv6).expect_err("refused");
         assert_eq!(error.kind(), kind, "{ipv4:?} {ipv6:?}");
     }
+}
+
+#[test]
+fn a_table_of_routes_that_is_none_is_an_error() {
+    let (tables, _) = tables(Some(FIB_TRIE), None);
+    fs::write(&tables.routes, "Iface\neth0 00000000 0100000A\n").expect("written");
+    let error = tables.private_addresses().expect_err("refused");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
 
 #[test]

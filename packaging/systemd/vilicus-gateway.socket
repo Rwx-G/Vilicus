@@ -16,7 +16,7 @@ PartOf=vilicus.target
 ListenStream=127.0.0.1:443
 FileDescriptorName=https
 # The private addresses, and no other: the kernel drops what comes from elsewhere before the Gateway sees it. The
-# list is that of crates/vilicus-gateway/src/address.rs.
+# list is that of crates/vilicus-types/src/network.rs.
 IPAddressDeny=any
 IPAddressAllow=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
 

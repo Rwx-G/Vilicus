@@ -8,7 +8,7 @@ use vilicus_proto::gateway::InstanceState;
 use vilicus_types::{ErrorCode, MessageKey, RetryClass};
 
 use super::*;
-use crate::test_support::{FakeCore, NOT_SET_UP, scratch, unit};
+use crate::test_support::{FakeCore, NOT_SET_UP, SOON, scratch, unit};
 
 fn runtime() -> Runtime {
     Builder::new_current_thread()
@@ -89,10 +89,9 @@ fn a_refusal_is_given_as_it_is() {
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
 }
 
-/// An answer that comes too late is never read as that of the next request, whichever request the connection
-/// was at.
+/// The connection of an answer that comes too late gets no other request, whichever request it was at.
 #[test]
-fn a_late_answer_closes_the_connection() {
+fn a_late_answer_ends_the_use_of_its_connection() {
     let late = Duration::from_millis(200);
     let count = AtomicUsize::new(0);
     let fake = FakeCore::answering(move |_| {
@@ -112,6 +111,142 @@ fn a_late_answer_closes_the_connection() {
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 3);
     // None was asked again on the connection of the late answer.
     assert_eq!(fake.asked().len(), 4);
+}
+
+/// What the Core of a test refuses the request `number` with.
+fn numbered(number: usize) -> ClientError {
+    let code = ["test.first", "test.second", "test.third"][number];
+    ClientError {
+        code: ErrorCode::from_static(code),
+        message_key: MessageKey::from_static("error.test"),
+        retry_class: RetryClass::NotRetryable,
+    }
+}
+
+fn code(answer: Result<GatewayReply, AskError>) -> String {
+    match answer {
+        Err(AskError::Refused(refused)) => refused.code.as_str().to_owned(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The Core may answer the second request before the first, over the same connection.
+#[test]
+fn each_request_gets_its_own_answer_whatever_the_order() {
+    let count = AtomicUsize::new(0);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let fake = FakeCore::answering(move |_| {
+        let number = count.fetch_add(1, Ordering::SeqCst);
+        if number == 0 {
+            let _ = wait.lock().expect("the wait").recv();
+        }
+        Some(Err(numbered(number)))
+    });
+    let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
+    runtime().block_on(async {
+        let slow = Arc::clone(&core);
+        let first = tokio::spawn(async move { slow.ask(GatewayRequest::Instance).await });
+        asked(&fake, 1).await;
+        for expected in ["test.second", "test.third"] {
+            assert_eq!(code(core.ask(GatewayRequest::Instance).await), expected);
+        }
+        assert!(!first.is_finished());
+        go.send(()).expect("the Core waits");
+        assert_eq!(code(first.await.expect("ran")), "test.first");
+    });
+    assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
+}
+
+/// Waits until the Core was asked `count` times.
+async fn asked(fake: &FakeCore, count: usize) {
+    let all = async {
+        while fake.asked().len() < count {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    timeout(SOON, all).await.expect("asked");
+}
+
+/// A client that leaves before its answer takes neither the connection nor the answers of the others, and
+/// gives its place back once the Core answered.
+#[test]
+fn a_client_that_leaves_costs_nobody_else() {
+    let fake = FakeCore::answering(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        Some(Ok(INSTANCE))
+    });
+    let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
+    runtime().block_on(async {
+        let one = Arc::clone(&core);
+        let other = tokio::spawn(async move { one.ask(GatewayRequest::Instance).await });
+        for left in 0..REQUESTS_AT_ONCE * 2 {
+            let one = Arc::clone(&core);
+            let leaves = tokio::spawn(async move { one.ask(GatewayRequest::Instance).await });
+            asked(&fake, left + 1).await;
+            leaves.abort();
+        }
+        assert!(other.await.expect("ran").is_ok());
+        assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+    });
+    assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
+}
+
+/// The Core has no more requests at once than it takes; the question of the Gateway itself waits for no client.
+#[test]
+fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
+    let now = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (at_once, highest) = (Arc::clone(&now), Arc::clone(&most));
+    let fake = FakeCore::answering(move |request| {
+        if matches!(request, GatewayRequest::Listeners { .. }) {
+            return Some(Ok(GatewayReply::Listeners(NOT_SET_UP)));
+        }
+        highest.fetch_max(at_once.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(200));
+        at_once.fetch_sub(1, Ordering::SeqCst);
+        Some(Ok(INSTANCE))
+    });
+    let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
+    runtime().block_on(async {
+        let clients: Vec<_> = (0..REQUESTS_AT_ONCE * 3)
+            .map(|_| {
+                let one = Arc::clone(&core);
+                tokio::spawn(async move { one.ask(GatewayRequest::Instance).await })
+            })
+            .collect();
+        asked(&fake, REQUESTS_AT_ONCE - 1).await;
+        let question = GatewayRequest::Listeners { setup: Vec::new() };
+        assert!(core.ask(question).await.is_ok());
+        assert!(clients.iter().filter(|client| client.is_finished()).count() < REQUESTS_AT_ONCE);
+        for client in clients {
+            assert!(client.await.expect("ran").is_ok());
+        }
+    });
+    assert_eq!(most.load(Ordering::SeqCst), REQUESTS_AT_ONCE - 1);
+}
+
+/// A request the Core never answers ends alone: those beside it get their answers, and the next ones go over
+/// another connection.
+#[test]
+fn a_late_answer_leaves_the_others_theirs() {
+    let count = AtomicUsize::new(0);
+    let fake = FakeCore::answering(move |_| {
+        let wait = [600, 300][count.fetch_add(1, Ordering::SeqCst).min(1)];
+        std::thread::sleep(Duration::from_millis(wait));
+        Some(Ok(INSTANCE))
+    });
+    let core = Arc::new(Core::at(fake.socket.clone(), Duration::from_millis(400)));
+    runtime().block_on(async {
+        let slow = Arc::clone(&core);
+        let late = tokio::spawn(async move { slow.ask(GatewayRequest::Instance).await });
+        asked(&fake, 1).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // This one is answered after the first was given up.
+        assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+        assert!(matches!(late.await.expect("ran"), Err(AskError::Late)));
+    });
+    assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
 }
 
 /// The Gateway's unit and the socket it is given are those the Core has for it.

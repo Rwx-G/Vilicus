@@ -3,18 +3,22 @@
 //! The socket is in a directory systemd mounts for this unit, where the Core alone can put one. The Core
 //! checks which unit connects; what the Gateway relays, the Core decides.
 //!
-//! One connection serves the requests one after the other, and is made again when it ended: the Core was
-//! restarted, for example. A request that was not answered closes it, so that no answer is ever taken for
-//! that of another request.
+//! One connection serves several requests at once, each answer known by the id of its request, and is made
+//! again when it ended: the Core was restarted, for example. Each exchange is a task of its own, so a client
+//! that leaves before its answer takes nothing from the others: its exchange goes on to its end, and holds its
+//! place until then.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::crypto::aws_lc_rs;
 use tokio::net::UnixStream;
-use tokio::sync::Mutex;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio::time::timeout;
 use vilicus_proto::frame::{self, IncomingFrame};
 use vilicus_proto::gateway::{GatewayMessage, GatewayReply, GatewayRequest};
@@ -32,8 +36,13 @@ const CORE_SOCKET: &str = "/run/vilicus/peer/core.sock";
 
 const KIND: SocketKind = SocketKind::Control;
 
-/// How long the Core has to take a connection, and how long to answer: longer than it gives itself.
-/// `[ASSUMPTION]`.
+/// The requests in progress at once, as many as the Core takes on one connection: the crate of the executable,
+/// which knows both, checks it. One place is the Gateway's own.
+pub const REQUESTS_AT_ONCE: usize = 8;
+
+/// How long a request waits for a place, how long the Core has to take a connection or a message, and how long
+/// to answer: longer than it gives itself. `[ASSUMPTION]`.
+const PLACE: Duration = Duration::from_secs(10);
 const GREETING: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(35);
 
@@ -69,11 +78,58 @@ impl From<io::Error> for AskError {
     }
 }
 
+type Answer = Result<GatewayReply, ClientError>;
+
+/// The requests of a connection that wait for their answers; `None` once it ended.
+struct Waiting(std::sync::Mutex<Option<HashMap<Id, oneshot::Sender<Answer>>>>);
+
+impl Waiting {
+    fn with<T>(
+        &self,
+        act: impl FnOnce(&mut Option<HashMap<Id, oneshot::Sender<Answer>>>) -> T,
+    ) -> T {
+        act(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn has_ended(&self) -> bool {
+        self.with(|waiting| waiting.is_none())
+    }
+
+    /// Where the answer to `id` will come, unless the connection ended.
+    fn add(&self, id: Id) -> Option<oneshot::Receiver<Answer>> {
+        let (sender, receiver) = oneshot::channel();
+        self.with(|waiting| waiting.as_mut()?.insert(id, sender).is_none().then_some(()))?;
+        Some(receiver)
+    }
+
+    /// Whoever waited for `id` before; nobody, for an answer that came too late.
+    fn take(&self, id: Id) -> Option<oneshot::Sender<Answer>> {
+        self.with(|waiting| waiting.as_mut()?.remove(&id))
+    }
+
+    /// Tells all that no answer comes any more.
+    fn end(&self) {
+        self.with(Option::take);
+    }
+}
+
+/// A connection the Core took. Its last holder ends it, and with it the task that reads its answers.
+struct Connection {
+    write: Mutex<OwnedWriteHalf>,
+    waiting: Arc<Waiting>,
+}
+
 /// The Core, as the Gateway reaches it.
-pub(crate) struct Core {
+pub(crate) struct Core(Arc<Peer>);
+
+struct Peer {
     socket: PathBuf,
-    /// The connection that serves the next request, once there is one.
-    connection: Mutex<Option<UnixStream>>,
+    /// The connection of the next request, once there is one.
+    current: Mutex<Option<Arc<Connection>>>,
+    /// The places of the requests of clients.
+    of_clients: Arc<Semaphore>,
+    /// That of the question whom to serve, which waits for no client.
+    of_the_gateway: Arc<Semaphore>,
     answer: Duration,
 }
 
@@ -83,80 +139,145 @@ impl Core {
     }
 
     pub(crate) fn at(socket: PathBuf, answer: Duration) -> Self {
-        Self {
+        Self(Arc::new(Peer {
             socket,
-            connection: Mutex::default(),
+            current: Mutex::default(),
+            of_clients: Arc::new(Semaphore::new(REQUESTS_AT_ONCE - 1)),
+            of_the_gateway: Arc::new(Semaphore::new(1)),
             answer,
-        }
+        }))
     }
 
-    /// Asks the Core for `request`. Dropped before it is answered, it takes its connection with it.
+    /// Asks the Core for `request`. The exchange goes on when this is dropped before it is answered.
     pub(crate) async fn ask(&self, request: GatewayRequest) -> Result<GatewayReply, AskError> {
-        let mut held = self.connection.lock().await;
-        // One that ended is found out by using it: a request that only reads may then be sent again.
-        if let Some(stream) = held.take()
-            && !request.writes()
-        {
-            match self.ask_on(&stream, request.clone()).await {
-                Err(AskError::Away(_)) => {}
-                answered => {
-                    if !matches!(answered, Err(AskError::Late)) {
-                        *held = Some(stream);
-                    }
-                    return answered;
-                }
-            }
-        }
-        let stream = timeout(GREETING, self.greeted())
+        let places = match request {
+            GatewayRequest::Listeners { .. } => &self.0.of_the_gateway,
+            GatewayRequest::Instance => &self.0.of_clients,
+        };
+        let place = timeout(PLACE, Arc::clone(places).acquire_owned())
             .await
-            .map_err(|_| AskError::Late)??;
-        let answered = self.ask_on(&stream, request).await;
-        if matches!(answered, Ok(_) | Err(AskError::Refused(_))) {
-            *held = Some(stream);
+            .map_err(|_| AskError::Late)?
+            .map_err(io::Error::other)?;
+        let peer = Arc::clone(&self.0);
+        let exchange = tokio::spawn(async move {
+            let _place = place;
+            peer.exchange(request).await
+        });
+        exchange.await.map_err(io::Error::other)?
+    }
+}
+
+impl Peer {
+    async fn exchange(&self, request: GatewayRequest) -> Result<GatewayReply, AskError> {
+        let (connection, is_new) = self.connection().await?;
+        match self.ask_on(&connection, request.clone()).await {
+            // One that ended is found out by using it: a request that only reads may then be sent again.
+            Err(AskError::Away(_)) if !is_new && !request.writes() => {
+                let (connection, _) = self.connection().await?;
+                self.ask_on(&connection, request).await
+            }
+            answered => answered,
         }
-        answered
     }
 
-    async fn greeted(&self) -> Result<UnixStream, AskError> {
-        let stream = UnixStream::connect(&self.socket).await?;
+    /// The connection in use, or a new one, and whether it is new.
+    async fn connection(&self) -> Result<(Arc<Connection>, bool), AskError> {
+        let connected = async {
+            let mut current = self.current.lock().await;
+            if let Some(connection) = &*current
+                && !connection.waiting.has_ended()
+            {
+                return Ok((Arc::clone(connection), false));
+            }
+            let connection = Arc::new(self.greeted().await?);
+            *current = Some(Arc::clone(&connection));
+            Ok((connection, true))
+        };
+        timeout(GREETING, connected)
+            .await
+            .map_err(|_| AskError::Late)?
+    }
+
+    async fn greeted(&self) -> Result<Connection, AskError> {
+        let (read, write) = UnixStream::connect(&self.socket).await?.into_split();
         let hello = Hello {
             protocol: PEER_PROTOCOL.to_owned(),
             versions: vec![FIRST_VERSION],
             unit: UNIT.to_owned(),
             build: env!("CARGO_PKG_VERSION").to_owned(),
         };
-        send(&stream, &hello).await?;
-        match receive(&stream).await? {
-            HelloReply::Accepted(FIRST_VERSION) => Ok(stream),
-            HelloReply::Accepted(_) | HelloReply::Refused(_) => Err(AskError::OtherVersion),
+        send(&write, &framed(&hello)?).await?;
+        match receive(&read).await? {
+            HelloReply::Accepted(FIRST_VERSION) => {}
+            HelloReply::Accepted(_) | HelloReply::Refused(_) => return Err(AskError::OtherVersion),
         }
+        let waiting = Arc::new(Waiting(std::sync::Mutex::new(Some(HashMap::new()))));
+        tokio::spawn(answers(read, Arc::clone(&waiting)));
+        Ok(Connection {
+            write: Mutex::new(write),
+            waiting,
+        })
     }
 
     async fn ask_on(
         &self,
-        stream: &UnixStream,
+        connection: &Arc<Connection>,
         body: GatewayRequest,
     ) -> Result<GatewayReply, AskError> {
-        let asked = async {
-            let id = request_id()?;
-            let request = Request::read(id, body).ok_or_else(|| {
-                io::Error::other("a request that writes has no way to the Core yet")
-            })?;
-            send(stream, &GatewayMessage::Request(request)).await?;
-            loop {
-                match receive::<GatewayMessage>(stream).await? {
-                    Message::Response(response) if response.request_id == id => {
-                        return response.result.map_err(AskError::Refused);
-                    }
-                    Message::Pong => {}
-                    _ => return Err(io::Error::from(io::ErrorKind::InvalidData).into()),
+        let id = request_id()?;
+        let request = Request::read(id, body)
+            .ok_or_else(|| io::Error::other("a request that writes has no way to the Core yet"))?;
+        let message = framed(&GatewayMessage::Request(request))?;
+        let ended = || AskError::Away(io::ErrorKind::UnexpectedEof.into());
+        let answer = connection.waiting.add(id).ok_or_else(ended)?;
+        let sent = async { send(&*connection.write.lock().await, &message).await };
+        let sent = match timeout(GREETING, sent).await {
+            Ok(sent) => sent.map_err(AskError::Away),
+            Err(_) => Err(AskError::Late),
+        };
+        if sent.is_err() {
+            // A part of the message may have left: nothing can follow it.
+            connection.waiting.end();
+        }
+        sent?;
+        match timeout(self.answer, answer).await {
+            Ok(Ok(answer)) => answer.map_err(AskError::Refused),
+            Ok(Err(_)) => Err(ended()),
+            Err(_) => {
+                connection.waiting.take(id);
+                self.retire(connection).await;
+                Err(AskError::Late)
+            }
+        }
+    }
+
+    /// Gives `connection` no other request: the Core did not answer one in the time it gives itself. Those in
+    /// progress go on.
+    async fn retire(&self, connection: &Arc<Connection>) {
+        let mut current = self.current.lock().await;
+        if current
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, connection))
+        {
+            *current = None;
+        }
+    }
+}
+
+/// Hands each answer to whoever waits for it, until the connection ends or the Core breaks the protocol.
+async fn answers(read: OwnedReadHalf, waiting: Arc<Waiting>) {
+    loop {
+        match receive::<GatewayMessage>(&read).await {
+            Ok(Message::Response(response)) => {
+                if let Some(asked) = waiting.take(response.request_id) {
+                    let _ = asked.send(response.result);
                 }
             }
-        };
-        timeout(self.answer, asked)
-            .await
-            .map_err(|_| AskError::Late)?
+            Ok(Message::Pong) => {}
+            Ok(_) | Err(_) => break,
+        }
     }
+    waiting.end();
 }
 
 /// An id that no other request in progress has. It names the request and protects nothing.
@@ -175,11 +296,14 @@ fn request_id() -> io::Result<Id> {
     Id::new_v7(now, random).map_err(io::Error::other)
 }
 
-async fn send(stream: &UnixStream, message: &impl Wire) -> io::Result<()> {
+fn framed(message: &impl Wire) -> io::Result<Vec<u8>> {
     let message = wire::encode(message).map_err(io::Error::other)?;
     let mut framed = Vec::with_capacity(message.len() + frame::LENGTH_PREFIX_LEN);
     frame::write_frame(&mut framed, KIND, &message).map_err(io::Error::other)?;
-    let mut left = framed.as_slice();
+    Ok(framed)
+}
+
+async fn send(stream: &OwnedWriteHalf, mut left: &[u8]) -> io::Result<()> {
     while !left.is_empty() {
         stream.writable().await?;
         match stream.try_write(left) {
@@ -191,7 +315,7 @@ async fn send(stream: &UnixStream, message: &impl Wire) -> io::Result<()> {
     Ok(())
 }
 
-async fn receive<T: Wire>(stream: &UnixStream) -> io::Result<T> {
+async fn receive<T: Wire>(stream: &OwnedReadHalf) -> io::Result<T> {
     let mut incoming = IncomingFrame::new(KIND);
     while !incoming.is_complete() {
         stream.readable().await?;

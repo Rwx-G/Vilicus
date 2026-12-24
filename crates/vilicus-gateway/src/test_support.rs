@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -236,7 +236,7 @@ impl FakeCore {
         core
     }
 
-    /// One that answers with `answer`; `None` closes the connection.
+    /// One that answers with `answer`, each request beside the others; `None` closes the connection.
     pub(crate) fn answering(
         answer: impl Fn(&GatewayRequest) -> Option<Answer> + Send + Sync + 'static,
     ) -> Self {
@@ -251,7 +251,7 @@ impl FakeCore {
                 let answer = Arc::clone(&answer);
                 std::thread::spawn(move || {
                     let stream = stream.expect("a connection");
-                    serve(stream, &all, &greeted, |request| answer(request));
+                    serve(stream, &all, &greeted, &answer);
                 });
             }
         });
@@ -282,12 +282,13 @@ fn serve(
     mut stream: UnixStream,
     asked: &Mutex<Vec<GatewayRequest>>,
     hellos: &Mutex<Vec<Hello>>,
-    answer: impl Fn(&GatewayRequest) -> Option<Answer>,
+    answer: &Arc<impl Fn(&GatewayRequest) -> Option<Answer> + Send + Sync + 'static>,
 ) {
     let kind = SocketKind::Control;
     let hello: Hello = read_message(&mut stream, kind).expect("a hello");
     hellos.lock().expect("the hellos").push(hello);
     write_message(&mut stream, kind, &HelloReply::Accepted(FIRST_VERSION)).expect("greeted");
+    let answers = Arc::new(Mutex::new(stream.try_clone().expect("cloned")));
     while let Ok(message) = read_message::<GatewayMessage>(&mut stream, kind) {
         let Message::Request(request) = message else {
             panic!("no request");
@@ -296,16 +297,21 @@ fn serve(
             .lock()
             .expect("what was asked")
             .push(request.body.clone());
-        let Some(result) = answer(&request.body) else {
-            return;
-        };
-        let response = GatewayMessage::Response(Response {
-            request_id: request.request_id,
-            result,
+        let (answer, answers) = (Arc::clone(answer), Arc::clone(&answers));
+        std::thread::spawn(move || {
+            let result = answer(&request.body);
+            let mut stream = answers.lock().expect("the stream");
+            let Some(result) = result else {
+                let _ = stream.shutdown(Shutdown::Both);
+                return;
+            };
+            let response = GatewayMessage::Response(Response {
+                request_id: request.request_id,
+                result,
+            });
+            // The Gateway may have left.
+            let _ = write_message(&mut *stream, kind, &response);
         });
-        if write_message(&mut stream, kind, &response).is_err() {
-            return;
-        }
     }
 }
 
@@ -320,6 +326,7 @@ pub(crate) fn loopback() -> (TcpListener, SocketAddr) {
 pub(crate) struct Offer {
     pub(crate) groups: Vec<&'static dyn SupportedKxGroup>,
     pub(crate) versions: Vec<&'static SupportedProtocolVersion>,
+    pub(crate) protocols: Vec<Vec<u8>>,
 }
 
 impl Default for Offer {
@@ -328,6 +335,7 @@ impl Default for Offer {
         Self {
             groups: aws_lc_rs::default_provider().kx_groups,
             versions: vec![&rustls::version::TLS13],
+            protocols: Vec::new(),
         }
     }
 }
@@ -348,11 +356,12 @@ pub(crate) fn connect(
         kx_groups: offer.groups,
         ..aws_lc_rs::default_provider()
     };
-    let config = ClientConfig::builder_with_provider(Arc::new(provider))
+    let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&offer.versions)
         .expect("versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
+    config.alpn_protocols = offer.protocols;
     let name = ServerName::from(server.ip());
     let mut client = ClientConnection::new(Arc::new(config), name).expect("a client");
     let mut stream = TcpStream::connect(server)?;

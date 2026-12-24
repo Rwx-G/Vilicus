@@ -24,4 +24,5 @@ mod tls;
 #[cfg(test)]
 mod test_support;
 
+pub use client::REQUESTS_AT_ONCE;
 pub use process::run;

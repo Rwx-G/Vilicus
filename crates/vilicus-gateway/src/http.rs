@@ -21,7 +21,9 @@ use hyper::service::service_fn;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::timeout;
 
-use crate::api::{self, Refused};
+use vilicus_proto::client::ApiError;
+
+use crate::api;
 use crate::client::Core;
 
 /// What one connection may take. `[ASSUMPTION]`: no document fixes these values, and Story 7.8, whose streams
@@ -65,7 +67,7 @@ pub(crate) async fn serve(
             let response = if has_one_host(request.headers()) {
                 api::answer(&core, method, path, has_body).await
             } else {
-                api::refusal(Refused::Host)
+                api::refusal(ApiError::BadHost)
             };
             Ok::<_, Infallible>(response.map(|body| Whole(Some(body))))
         }

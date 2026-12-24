@@ -1,27 +1,37 @@
-//! Story 7.1, AC5: the routes, and what a client gets of each answer.
+//! Story 7.1, AC5, and Story 7.2: the routes, and what a client gets of each answer.
 
+use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde_json::{Value, json};
 use tokio::runtime::Builder;
-use vilicus_proto::client::InstanceState;
-use vilicus_proto::gateway::ListenerState;
-use vilicus_proto::message::RequestBody;
+use vilicus_proto::client::{InstanceState, Method as RouteMethod};
+use vilicus_proto::gateway::{GatewayReply, GatewayRequest, ListenerState};
+use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
 
 use super::*;
 use crate::test_support::{Answer, FakeCore, NOT_SET_UP, scratch};
 
-/// The answer to `method` on `path`, with its body read as JSON.
-fn ask(core: &Core, method: &Method, path: &str) -> (StatusCode, Value) {
+/// What the paths of version 1 of the API begin with.
+const PREFIX: &str = "/api/v1/";
+
+fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Response<Bytes> {
     let response = Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, method, path, false));
+        .block_on(answer(core, method, path, has_body));
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
     assert_eq!(header(X_CONTENT_TYPE_OPTIONS), "nosniff");
+    response
+}
+
+/// The answer to `method` on `path`, with its body read as JSON.
+fn ask(core: &Core, method: &Method, path: &str) -> (StatusCode, Value) {
+    let response = response(core, method, path, false);
     let body = serde_json::from_slice(response.body()).expect("JSON");
     (response.status(), body)
 }
@@ -30,8 +40,12 @@ fn core(socket: PathBuf) -> Core {
     Core::at(socket, Duration::from_millis(300))
 }
 
-/// Every route is under the versioned prefix, none is the MCP server's, and one that only reads asks the
-/// Core for nothing that writes.
+fn method_of(route: &Route) -> Method {
+    Method::from_bytes(route.method.as_str().as_bytes()).expect("a method")
+}
+
+/// I24 (`doc/ai-safety.md`), of the table: every route is under the versioned prefix, none is the MCP
+/// server's, and nothing else is answered.
 #[test]
 fn no_route_serves_mcp_and_all_are_versioned() {
     assert!(!ROUTES.is_empty());
@@ -39,13 +53,6 @@ fn no_route_serves_mcp_and_all_are_versioned() {
         let path = route.path;
         assert!(path.starts_with(PREFIX), "{path}");
         assert!(!path.to_ascii_lowercase().contains("mcp"), "{path}");
-        assert_eq!(
-            route.method == Method::GET,
-            !(route.request)().writes(),
-            "{path}"
-        );
-        let same = |other: &&Route| other.path == path && other.method == route.method;
-        assert_eq!(ROUTES.iter().filter(same).count(), 1, "{path}");
     }
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
@@ -53,17 +60,58 @@ fn no_route_serves_mcp_and_all_are_versioned() {
         "/mcp",
         "/api/v1/mcp",
         "/sse",
+        "/messages",
+        "/.well-known/oauth-protected-resource",
         "/",
         "/api/v1/",
         "/api/v1/instance/",
+        "/api/v2/instance",
     ] {
-        for method in [Method::GET, Method::POST] {
+        for method in [Method::GET, Method::POST, Method::DELETE] {
             let (status, body) = ask(&core, &method, path);
             assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
             assert_eq!(body["code"], "gateway.not_found");
         }
     }
     assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
+/// I24, of each route: a message of MCP, which is a body sent with POST, reaches the Core by none.
+#[test]
+fn no_route_takes_a_message_of_mcp() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    for route in ROUTES {
+        let response = response(&core, &Method::POST, route.path, true);
+        assert!(
+            response.status().is_client_error(),
+            "{}: {}",
+            route.path,
+            response.status()
+        );
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
+/// AC4: whoever calls a GET route has the Core asked for nothing that writes. That the Core then changes
+/// nothing is a test of `vilicus-core`.
+#[test]
+fn a_get_asks_the_core_for_nothing_that_writes() {
+    use vilicus_proto::message::RequestBody;
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let mut called = 0;
+    for route in ROUTES
+        .iter()
+        .filter(|route| route.method == RouteMethod::Get)
+    {
+        let (status, _) = ask(&core, &method_of(route), route.path);
+        assert_eq!(status, StatusCode::OK, "{}", route.path);
+        called += 1;
+    }
+    let asked = fake.asked();
+    assert_eq!(asked.len(), called);
+    assert!(asked.iter().all(|request| !request.writes()));
 }
 
 /// The JSON of the client is the typed answer of the Core.
@@ -89,12 +137,19 @@ fn a_request_becomes_one_of_the_core_and_its_answer_json() {
 #[test]
 fn a_method_no_route_has_is_refused_and_the_others_named() {
     let core = core(scratch().join("none.sock"));
-    let response = Builder::new_current_thread()
-        .build()
-        .expect("runtime")
-        .block_on(answer(&core, &Method::DELETE, "/api/v1/instance", false));
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(response.headers()[ALLOW], "GET");
+    let refused = response(&core, &Method::DELETE, "/api/v1/instance", false);
+    assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(refused.headers()[ALLOW], "GET");
+    let with_body = response(&core, &Method::GET, "/api/v1/instance", true);
+    assert_eq!(with_body.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+fn refused(code: &'static str, key: &'static str, retry_class: RetryClass) -> ClientError {
+    ClientError {
+        code: ErrorCode::from_static(code),
+        message_key: MessageKey::from_static(key),
+        retry_class,
+    }
 }
 
 /// Each way the Core gives no answer has its status, its code and its retry class.
@@ -114,29 +169,28 @@ fn what_goes_wrong_is_told_with_a_code_and_a_retry_class() {
             "retry_class": "retryable",
         })
     );
-    let refused = |retry_class| {
-        Err(ClientError {
-            code: ErrorCode::from_static("test.refused"),
-            message_key: MessageKey::from_static("error.test.refused"),
-            retry_class,
-        })
-    };
+    let undeclared = |retry_class| Err(refused("test.refused", "error.test.refused", retry_class));
     let other = Ok(GatewayReply::Listeners(NOT_SET_UP));
-    let cases: [(Answer, StatusCode, &str); 4] = [
+    let cases: [(Answer, StatusCode, &str); 5] = [
         (
-            refused(RetryClass::Retryable),
+            Err(ApiError::Busy.to_client_error()),
             StatusCode::SERVICE_UNAVAILABLE,
-            "test.refused",
+            "core.busy",
         ),
         (
-            refused(RetryClass::NotRetryable),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "test.refused",
-        ),
-        (
-            refused(RetryClass::UnknownOutcome),
+            Err(ApiError::NoAnswer.to_client_error()),
             StatusCode::GATEWAY_TIMEOUT,
-            "test.refused",
+            "core.no_answer",
+        ),
+        (
+            undeclared(RetryClass::NotRetryable),
+            StatusCode::BAD_GATEWAY,
+            "gateway.unexpected_reply",
+        ),
+        (
+            undeclared(RetryClass::UnknownOutcome),
+            StatusCode::GATEWAY_TIMEOUT,
+            "gateway.outcome_unknown",
         ),
         (other, StatusCode::BAD_GATEWAY, "gateway.unexpected_reply"),
     ];
@@ -144,6 +198,38 @@ fn what_goes_wrong_is_told_with_a_code_and_a_retry_class() {
         let fake = FakeCore::answering(move |_| Some(answer.clone()));
         let (status, body) = ask(&core(fake.socket.clone()), &Method::GET, "/api/v1/instance");
         assert_eq!((status, &body["code"]), (expected, &json!(code)));
+        assert!(!body.to_string().contains("test.refused"), "{body}");
+    }
+}
+
+/// A request that changes something and got no answer may have been served: a client that sent it again
+/// blindly would have it done twice.
+#[test]
+fn no_answer_to_a_request_that_changes_something_leaves_its_outcome_unknown() {
+    let away = || AskError::Away(io::ErrorKind::UnexpectedEof.into());
+    for error in [away(), AskError::Late] {
+        assert_eq!(told(&error, false), ApiError::CoreUnavailable);
+        assert_eq!(told(&error, true), ApiError::OutcomeUnknown);
+    }
+    assert_eq!(
+        told(&AskError::OtherVersion, true),
+        ApiError::UnexpectedReply
+    );
+}
+
+/// The status and the retry class of an error do not say opposite things.
+#[test]
+fn a_status_goes_with_the_retry_class() {
+    for error in ApiError::ALL {
+        let status = status(*error);
+        match error.retry_class() {
+            RetryClass::Retryable => assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE),
+            RetryClass::UnknownOutcome => assert_eq!(status, StatusCode::GATEWAY_TIMEOUT),
+            RetryClass::NotRetryable => assert!(
+                status.is_client_error() || status == StatusCode::BAD_GATEWAY,
+                "{status}"
+            ),
+        }
     }
 }
 
@@ -159,7 +245,7 @@ fn a_reply_to_another_request_is_none() {
     for route in ROUTES {
         let taken = replies
             .iter()
-            .filter(|reply| (route.reply)(reply).is_some());
+            .filter(|reply| (route.answer)(reply).is_some());
         assert_eq!(taken.count(), 1, "{}", route.path);
     }
 }

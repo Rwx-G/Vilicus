@@ -24,6 +24,9 @@ vilicus-proto.workspace = true
 hyper.workspace = true
 rustls.workspace = true
 sd-notify.workspace = true
-serde_json.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
+
+# Tests alone: the JSON of the client API is read and written by vilicus-proto (Story 7.2).
+[dev-dependencies]
+serde_json.workspace = true

@@ -66,9 +66,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 # form (D130).
 minicbor = { version = "=2.3.1", default-features = false, features = ["alloc"] }
 unicode-normalization = { version = "=0.1.25", default-features = false }
-# serde_json reads and writes the E19 vector files, as a dev-dependency of vilicus-proto (Story 2.5, owner
-# approval), and since Story 7.1 writes the JSON of the client API in the Gateway (AD-14, owner approval
-# 2026-12-24). aws-lc-rs is the version rustls resolves to (spine Stack),
+# serde_json reads and writes the JSON of the client API, in vilicus-proto alone (AD-14, Story 7.2, owner
+# approval 2026-12-24): the others that have it have it for their tests, as vilicus-proto does for the E19
+# vector files (Story 2.5, owner approval). aws-lc-rs is the version rustls resolves to (spine Stack),
 # with only its `aws-lc-sys` backend: a dev-dependency of vilicus-proto and vilicus-core for their
 # tests, and since Story 3.7 a dependency of vilicus-crypto, through which the Core hashes at run
 # time (AD-3).

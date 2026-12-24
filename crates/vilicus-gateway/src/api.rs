@@ -2,103 +2,32 @@
 //!
 //! [`ROUTES`] is all the Gateway answers. A route names the request it becomes and how the answer is written,
 //! so the Gateway has no other way to the Core, and none of its paths leads to the MCP server, which has a
-//! socket of its own that this unit cannot reach.
+//! socket of its own that this unit cannot reach. What a client gets is a [`ClientJson`], which only
+//! `vilicus-proto` makes: this crate has no way to write another body.
 
 use hyper::body::Bytes;
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTIONS};
 use hyper::{Method, Response, StatusCode};
-use serde_json::{Value, json};
-use vilicus_proto::gateway::{GatewayReply, GatewayRequest};
-use vilicus_types::{ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass};
+use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
+use vilicus_types::ClientFacingError;
 
 use crate::client::{AskError, Core};
 use crate::log;
 
-/// What the paths of version 1 of the API begin with.
-#[cfg(test)]
-const PREFIX: &str = "/api/v1/";
-
-/// One path of the API.
-struct Route {
-    method: Method,
-    path: &'static str,
-    /// What the Core is asked.
-    request: fn() -> GatewayRequest,
-    /// What the client gets of the answer; `None` for the answer to another request.
-    reply: fn(&GatewayReply) -> Option<Value>,
-}
-
-const ROUTES: &[Route] = &[Route {
-    method: Method::GET,
-    path: "/api/v1/instance",
-    request: || GatewayRequest::Instance,
-    reply: |reply| match reply {
-        GatewayReply::Instance(state) => {
-            Some(json!({ "bootstrap_complete": state.bootstrap_complete }))
+/// The status that goes with an error. A client reads the error.
+const fn status(error: ApiError) -> StatusCode {
+    match error {
+        ApiError::BadHost => StatusCode::BAD_REQUEST,
+        ApiError::NotFound => StatusCode::NOT_FOUND,
+        ApiError::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+        ApiError::BodyRefused => StatusCode::PAYLOAD_TOO_LARGE,
+        ApiError::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
+        ApiError::UnexpectedReply => StatusCode::BAD_GATEWAY,
+        ApiError::CoreUnavailable | ApiError::Stopping | ApiError::Busy => {
+            StatusCode::SERVICE_UNAVAILABLE
         }
-        GatewayReply::Listeners(_) => None,
-    },
-}];
-
-/// Why a request got no answer of the Core.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refused {
-    /// It names no host, several, or something that is none.
-    Host,
-    /// No route has this path.
-    NotFound,
-    /// The path has routes, for other methods.
-    Method,
-    /// It has a body, which no route takes yet.
-    Body,
-    /// The Core does not run, or did not answer.
-    CoreAway,
-    /// The Core gave the answer to something else, or speaks another version: a fault of the installation.
-    Unexpected,
-}
-
-impl Refused {
-    const fn status(self) -> StatusCode {
-        match self {
-            Self::Host => StatusCode::BAD_REQUEST,
-            Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Method => StatusCode::METHOD_NOT_ALLOWED,
-            Self::Body => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::CoreAway => StatusCode::SERVICE_UNAVAILABLE,
-            Self::Unexpected => StatusCode::BAD_GATEWAY,
-        }
-    }
-}
-
-impl ClientFacingError for Refused {
-    fn code(&self) -> ErrorCode {
-        ErrorCode::from_static(match self {
-            Self::Host => "gateway.bad_host",
-            Self::NotFound => "gateway.not_found",
-            Self::Method => "gateway.method_not_allowed",
-            Self::Body => "gateway.body_refused",
-            Self::CoreAway => "gateway.core_unavailable",
-            Self::Unexpected => "gateway.unexpected_reply",
-        })
-    }
-
-    fn message_key(&self) -> MessageKey {
-        MessageKey::from_static(match self {
-            Self::Host => "error.gateway.bad_host",
-            Self::NotFound => "error.gateway.not_found",
-            Self::Method => "error.gateway.method_not_allowed",
-            Self::Body => "error.gateway.body_refused",
-            Self::CoreAway => "error.gateway.core_unavailable",
-            Self::Unexpected => "error.gateway.unexpected_reply",
-        })
-    }
-
-    fn retry_class(&self) -> RetryClass {
-        match self {
-            Self::CoreAway => RetryClass::Retryable,
-            Self::Host | Self::NotFound | Self::Method | Self::Body | Self::Unexpected => {
-                RetryClass::NotRetryable
-            }
+        ApiError::OutcomeUnknown | ApiError::NoAnswer | ApiError::Unsendable => {
+            StatusCode::GATEWAY_TIMEOUT
         }
     }
 }
@@ -111,18 +40,21 @@ fn route(
 ) -> Result<&'static Route, Box<Response<Bytes>>> {
     let on_path: Vec<&'static Route> = ROUTES.iter().filter(|route| route.path == path).collect();
     if on_path.is_empty() {
-        return Err(Box::new(refusal(Refused::NotFound)));
+        return Err(Box::new(refusal(ApiError::NotFound)));
     }
-    let Some(route) = on_path.iter().find(|route| route.method == method) else {
+    let Some(route) = on_path
+        .iter()
+        .find(|route| route.method.as_str() == method.as_str())
+    else {
         let allowed: Vec<&str> = on_path.iter().map(|route| route.method.as_str()).collect();
-        let mut response = refusal(Refused::Method);
+        let mut response = refusal(ApiError::MethodNotAllowed);
         if let Ok(allowed) = HeaderValue::from_str(&allowed.join(", ")) {
             response.headers_mut().insert(ALLOW, allowed);
         }
         return Err(Box::new(response));
     };
     if has_body {
-        return Err(Box::new(refusal(Refused::Body)));
+        return Err(Box::new(refusal(ApiError::BodyRefused)));
     }
     Ok(route)
 }
@@ -139,41 +71,49 @@ pub(crate) async fn answer(
         Err(refusal) => return *refusal,
     };
     match core.ask((route.request)()).await {
-        Ok(reply) => match (route.reply)(&reply) {
-            Some(value) => written(StatusCode::OK, serde_json::to_vec(&value)),
+        Ok(reply) => match (route.answer)(&reply) {
+            Some(answer) => written(StatusCode::OK, answer),
             None => {
                 log::line(format_args!(
                     "the Core gave another answer than that to {path}"
                 ));
-                refusal(Refused::Unexpected)
+                refusal(if route.changes_state {
+                    ApiError::OutcomeUnknown
+                } else {
+                    ApiError::UnexpectedReply
+                })
             }
         },
-        Err(AskError::Refused(refused)) => refused_by_the_core(&refused),
-        Err(AskError::OtherVersion) => refusal(Refused::Unexpected),
-        Err(AskError::Away(_) | AskError::Late) => refusal(Refused::CoreAway),
+        Err(error) => refusal(told(&error, route.changes_state)),
     }
 }
 
-pub(crate) fn refusal(refused: Refused) -> Response<Bytes> {
-    written(
-        refused.status(),
-        serde_json::to_vec(&refused.to_client_error()),
-    )
+/// What a client is told of a request the Core did not serve.
+fn told(error: &AskError, changes_state: bool) -> ApiError {
+    match error {
+        AskError::Refused(refused) => {
+            let told = ApiError::of_core(refused);
+            if told.to_client_error() != *refused {
+                log::line(format_args!(
+                    "the Core refused with {}, which the client API does not declare",
+                    refused.code
+                ));
+            }
+            told
+        }
+        AskError::OtherVersion => ApiError::UnexpectedReply,
+        // The request may have reached the Core before the connection ended.
+        AskError::Away(_) | AskError::Late if changes_state => ApiError::OutcomeUnknown,
+        AskError::Away(_) | AskError::Late => ApiError::CoreUnavailable,
+    }
 }
 
-/// An error of the Core, as it is: it has no detail to take out.
-fn refused_by_the_core(refused: &ClientError) -> Response<Bytes> {
-    let status = match refused.retry_class {
-        RetryClass::Retryable => StatusCode::SERVICE_UNAVAILABLE,
-        RetryClass::NotRetryable => StatusCode::UNPROCESSABLE_ENTITY,
-        RetryClass::UnknownOutcome => StatusCode::GATEWAY_TIMEOUT,
-    };
-    written(status, serde_json::to_vec(refused))
+pub(crate) fn refusal(error: ApiError) -> Response<Bytes> {
+    written(status(error), error.to_json())
 }
 
-fn written(status: StatusCode, body: serde_json::Result<Vec<u8>>) -> Response<Bytes> {
-    // What is written here has no map with keys of another kind than text, the one thing that fails.
-    let mut response = Response::new(Bytes::from(body.unwrap_or_default()));
+fn written(status: StatusCode, body: ClientJson) -> Response<Bytes> {
+    let mut response = Response::new(Bytes::from(body.into_bytes()));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     for (name, value) in [

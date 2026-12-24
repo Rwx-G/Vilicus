@@ -22,7 +22,9 @@ use hyper::service::service_fn;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::timeout;
 
-use crate::api::{self, Refused};
+use vilicus_proto::client::{ApiError, ClientJson};
+
+use crate::api;
 use crate::client::Core;
 
 /// What one connection may take. `[ASSUMPTION]`: no document fixes these values, and Story 7.8, whose streams
@@ -63,11 +65,11 @@ pub(crate) async fn serve(
         let core = Arc::clone(&core);
         async move {
             let has_body = !request.body().is_end_stream();
-            let (method, path) = (request.method(), request.uri().path());
+            let (method, uri) = (request.method(), request.uri());
             let response = if has_one_host(request.headers()) {
-                api::answer(&core, from, method, path, has_body).await
+                api::answer(&core, from, method, uri, has_body).await
             } else {
-                api::refusal(Refused::Host)
+                api::refusal(ApiError::BadHost)
             };
             Ok::<_, Infallible>(response.map(|body| Whole(Some(body))))
         }
@@ -191,8 +193,9 @@ impl Timer for Timers {
     }
 }
 
-/// A body that is there as a whole.
-struct Whole(Option<Bytes>);
+/// The body of every answer of this crate, there as a whole. It is a [`ClientJson`] until hyper takes it, so
+/// nothing else can be one.
+struct Whole(Option<ClientJson>);
 
 impl Body for Whole {
     type Data = Bytes;
@@ -202,7 +205,11 @@ impl Body for Whole {
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        Poll::Ready(self.0.take().map(|body| Ok(Frame::data(body))))
+        Poll::Ready(
+            self.0
+                .take()
+                .map(|body| Ok(Frame::data(body.into_bytes().into()))),
+        )
     }
 
     fn is_end_stream(&self) -> bool {
@@ -210,7 +217,7 @@ impl Body for Whole {
     }
 
     fn size_hint(&self) -> SizeHint {
-        let len = self.0.as_ref().map_or(0, Bytes::len);
+        let len = self.0.as_ref().map_or(0, |body| body.as_str().len());
         SizeHint::with_exact(u64::try_from(len).unwrap_or(u64::MAX))
     }
 }

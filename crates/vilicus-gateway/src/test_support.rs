@@ -17,10 +17,10 @@ use rustls::{
     SupportedProtocolVersion,
 };
 use vilicus_proto::SocketKind;
+use vilicus_proto::client::InstanceState;
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
-    GatewayMessage, GatewayReply, GatewayRequest, InstanceState, ListenerState,
-    TemporaryCertificate,
+    GatewayMessage, GatewayReply, GatewayRequest, ListenerState, TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_types::ClientError;

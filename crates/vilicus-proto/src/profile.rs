@@ -391,6 +391,11 @@ pub fn scan_heads(bytes: &[u8]) -> Result<(), Rejection> {
     scan_heads_with(bytes, LISTED_TAGS, usize::MAX)
 }
 
+/// [`scan_heads`], refusing more than `max_items` data items.
+pub(crate) fn scan_items(bytes: &[u8], max_items: usize) -> Result<(), Rejection> {
+    scan_heads_with(bytes, LISTED_TAGS, max_items)
+}
+
 fn scan_heads_with(bytes: &[u8], listed: &[u64], max_items: usize) -> Result<(), Rejection> {
     // Items still expected in each open container; the bottom entry stands for the root.
     let mut expected: Vec<u64> = vec![1];

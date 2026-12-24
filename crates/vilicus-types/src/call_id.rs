@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use crate::id::Id;
+use crate::id::{Id, uuid_bytes};
 
 /// The id a caller gives a call, 16 bytes stored as a blob. Any RFC 9562 UUID of versions 1 to 8
 /// is accepted: a client or a capability token principal generates a UUIDv7 before any queueing
@@ -32,6 +32,8 @@ pub enum CallIdError {
     NotRfc9562Variant,
     /// The version field is not one of versions 1 to 8.
     UnknownVersion,
+    /// The text is not 36 characters of lowercase hyphenated hexadecimal.
+    Malformed,
 }
 
 impl fmt::Display for CallIdError {
@@ -39,6 +41,7 @@ impl fmt::Display for CallIdError {
         formatter.write_str(match self {
             Self::NotRfc9562Variant => "not an RFC 9562 variant UUID",
             Self::UnknownVersion => "not a UUID of versions 1 to 8",
+            Self::Malformed => "not the lowercase hyphenated text of a UUID",
         })
     }
 }
@@ -56,6 +59,11 @@ impl CallId {
             return Err(CallIdError::UnknownVersion);
         }
         Ok(Self(bytes))
+    }
+
+    /// Reads the text [`Display`](fmt::Display) writes, and no other form, as [`Id::parse`] does.
+    pub fn parse(text: &str) -> Result<Self, CallIdError> {
+        Self::from_bytes(uuid_bytes(text).ok_or(CallIdError::Malformed)?)
     }
 
     /// The 16 bytes of the stored form.
@@ -99,6 +107,28 @@ mod tests {
         bytes[6] = (version << 4) | 0x0c;
         bytes[8] = variant | 0x0c;
         bytes
+    }
+
+    #[test]
+    fn the_text_of_a_call_id_is_read_in_its_one_form() {
+        for version in 1..=8 {
+            let id = CallId::from_bytes(with(version, 0x80)).expect("a call id");
+            let text = id.to_string();
+            assert_eq!(CallId::parse(&text), Ok(id));
+            for other in [
+                text.to_uppercase(),
+                text.replace('-', ""),
+                format!("{text} "),
+            ] {
+                assert_eq!(
+                    CallId::parse(&other),
+                    Err(CallIdError::Malformed),
+                    "{other}"
+                );
+            }
+        }
+        let nil = "00000000-0000-0000-0000-000000000000";
+        assert_eq!(CallId::parse(nil), Err(CallIdError::NotRfc9562Variant));
     }
 
     #[test]

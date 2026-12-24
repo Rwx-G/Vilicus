@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
+use vilicus_proto::client::InstanceState;
 use vilicus_proto::gateway::{
-    GatewayReply, GatewayRequest, InstanceState, ListenerAddress, ListenerState,
-    TemporaryCertificate,
+    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_types::{

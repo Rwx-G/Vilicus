@@ -1,0 +1,11 @@
+{
+  "name": "vilicus-web",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Web client of Vilicus",
+  "type": "module",
+  "devDependencies": {
+    "typescript": "7.1.2"
+  }
+}

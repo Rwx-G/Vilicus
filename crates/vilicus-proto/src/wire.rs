@@ -383,6 +383,26 @@ impl Wire for String {
     }
 }
 
+/// Bytes of any length.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ByteString(pub Vec<u8>);
+
+impl Wire for ByteString {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Bytes(self.0.clone())
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        match value {
+            Cbor::Bytes(bytes) => Ok(Self(bytes.clone())),
+            _ => Err(DecodeError::Expected {
+                type_name: "bytes",
+                expected: "a byte string",
+            }),
+        }
+    }
+}
+
 /// Reads bytes of a fixed length, such as a hash: a byte string of exactly that length.
 pub(crate) fn fixed_bytes<const N: usize>(
     value: &Cbor,

@@ -1,5 +1,5 @@
 //! What the Gateway asks of the Core over its peer socket, and what the Core answers (spine AD-14, AD-55;
-//! Story 7.1). A story that adds a route of the client API adds its request here.
+//! Story 7.1). A story that adds a route to [`crate::client::ROUTES`] adds its request here.
 //!
 //! The Gateway decides nothing for the household: it learns here which connections it may take, and
 //! relays the rest.
@@ -7,9 +7,10 @@
 use std::fmt;
 use std::net::IpAddr;
 
+use crate::client::InstanceState;
 use crate::message::{Message, RequestBody};
 use crate::value::Cbor;
-use crate::wire::{self, DecodeError, Fields, Wire};
+use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
 
 /// The most addresses the setup listener is served on, and so the most in
 /// [`GatewayRequest::Listeners`]. `[ASSUMPTION]`: a host has fewer.
@@ -200,25 +201,6 @@ impl fmt::Debug for TemporaryCertificate {
     }
 }
 
-/// Bytes of any length.
-struct ByteString(Vec<u8>);
-
-impl Wire for ByteString {
-    fn to_cbor(&self) -> Cbor {
-        Cbor::Bytes(self.0.clone())
-    }
-
-    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
-        match value {
-            Cbor::Bytes(bytes) => Ok(Self(bytes.clone())),
-            _ => Err(DecodeError::Expected {
-                type_name: "TemporaryCertificate",
-                expected: "a byte string",
-            }),
-        }
-    }
-}
-
 impl Wire for TemporaryCertificate {
     fn to_cbor(&self) -> Cbor {
         wire::record([
@@ -236,28 +218,6 @@ impl Wire for TemporaryCertificate {
             certificate,
             private_key,
         })
-    }
-}
-
-/// What anybody who reaches the Gateway may know of the instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InstanceState {
-    /// Whether it has its first administrator: a client shows the setup page until then.
-    pub bootstrap_complete: bool,
-}
-
-impl Wire for InstanceState {
-    fn to_cbor(&self) -> Cbor {
-        wire::record([("bootstrap_complete", self.bootstrap_complete.to_cbor())])
-    }
-
-    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
-        let mut fields = Fields::open(value, "InstanceState")?;
-        let state = Self {
-            bootstrap_complete: fields.required("bootstrap_complete")?,
-        };
-        fields.finish()?;
-        Ok(state)
     }
 }
 

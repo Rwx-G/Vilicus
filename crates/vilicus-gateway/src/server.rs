@@ -22,6 +22,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
+use vilicus_proto::client::Ask;
 use vilicus_proto::gateway::{GatewayReply, GatewayRequest, ListenerAddress, ListenerState};
 
 use crate::client::Core;
@@ -321,7 +322,7 @@ async fn follow(
         let request = GatewayRequest::Listeners {
             setup: setup.clone(),
         };
-        let problem = match core.ask(None, request).await {
+        let problem = match core.ask(None, Ask::read(request)).await {
             Ok(GatewayReply::Listeners(state)) => learn(state, &mut setup, &tell).err(),
             Ok(GatewayReply::Instance(_)) => Some("the Core answered something else".to_owned()),
             Err(error) => Some(error.to_string()),

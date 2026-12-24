@@ -25,7 +25,7 @@ env:
 # the fuzz job alone sets its length. Job names read `<group> - <what it proves>`; the decisions
 # behind a job are in the comment above it. Jobs that build on the runner install the toolchain
 # rust-toolchain.toml names; key-memory, argon2id, hpke-oracle and sqlcipher-regenerate run in a container of
-# the pinned image instead. Cargo tools come from .github/actions/cargo-tool at the versions of
+# the pinned image instead, and web in one of the Node image web/check.sh pins. Cargo tools come from .github/actions/cargo-tool at the versions of
 # the spine's Stack table, which ci/test_check_supply_chain.py compares with the `with:` blocks
 # below.
 jobs:
@@ -59,6 +59,8 @@ jobs:
         run: python3 ci/release_gates.py check
       - name: Check that nothing calls HPKE audited (NFR-7, D61)
         run: python3 ci/check_hpke_wording.py
+      - name: Check the npm packages of the web client (D29, D179)
+        run: python3 ci/check_web.py
 
   # Clippy enforces the `// SAFETY:` comment D140 requires on each unsafe block (Story 2.1 AC5).
   lint:
@@ -206,7 +208,7 @@ jobs:
   fuzz:
     name: Fuzz - vilicus-proto decoders
     runs-on: ubuntu-24.04
-    timeout-minutes: 230
+    timeout-minutes: 255
     env:
       FUZZ_TOOLCHAIN: nightly-2026-10-01
       FUZZ_OUT: ${{ github.workspace }}/fuzz-results
@@ -263,6 +265,20 @@ jobs:
         run: |
           cargo audit --file oracles/hpke/Cargo.lock --json > "$RUNNER_TEMP/hpke-oracle-audit.json" || true
           python3 ci/check_audit_report.py oracles/hpke/audit-exceptions.toml "$RUNNER_TEMP/hpke-oracle-audit.json"
+
+  # Story 7.2 (AD-14, D179): the packages of web/package-lock.json at its hashes, with their advisories and
+  # signatures, then the generated types and the helpers in the pinned Node image, without a network. That
+  # the generated files are current is a test of vilicus-proto, in build-and-test.
+  web:
+    name: Web - types and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the web client in containers
+        run: bash web/check.sh
 
   # D143: regenerates the vendored SQLCipher amalgamation from its official release tag and
   # compares it byte for byte with the committed files, which ci/check_sqlcipher_source.py only

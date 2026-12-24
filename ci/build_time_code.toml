@@ -20,8 +20,9 @@ getrandom = "dependency of jobserver, which cc uses; build script reads CARGO_CF
 # Dev-dependencies of vilicus-proto (Story 2.5): the E19 vector generator and its tests; aws-lc-rs
 # is also one of vilicus-core (Story 3.6), for the E17 file inspection tests. All of them reach the
 # release too: aws-lc-rs and aws-lc-sys since Story 3.7, as a dependency of vilicus-crypto, the Core's
-# hashing (spine Stack), serde_json and zmij since Story 7.1, for the JSON of the client API.
-serde_json = "dependency of vilicus-gateway, the JSON of the client API (Story 7.1); dev-dependency of vilicus-proto, reads and writes the E19 vector files; build script prints cfg flags from the target architecture and pointer width and writes two private modules to OUT_DIR; no network, no file outside OUT_DIR"
+# hashing (spine Stack), serde_json and zmij since Story 7.1, for the JSON of the client API, in vilicus-proto itself since
+# Story 7.2.
+serde_json = "dependency of vilicus-proto, the JSON of the client API (Stories 7.1 and 7.2), which also reads and writes the E19 vector files with it; dev-dependency of vilicus-gateway; build script prints cfg flags from the target architecture and pointer width and writes two private modules to OUT_DIR; no network, no file outside OUT_DIR"
 zmij = "dependency of serde_json; build script runs `rustc --version` and prints cfg flags; no network, no file written"
 aws-lc-rs = "dependency of vilicus-crypto, SHA-256 of each migration checked against its frozen hash (Story 3.7); dev-dependency of vilicus-proto, SHA-256 of the E19 vector files, and of vilicus-core, AES-256-CBC decryption of module file pages in the E17 inspection tests (spine Stack, the version rustls pulls); build script reads its features and target and prints cfg flags; no network, no file written"
 aws-lc-sys = "dependency of aws-lc-rs; build script compiles the bundled AWS-LC C and assembly sources with cc into OUT_DIR and links them, with pregenerated bindings (no bindgen) and no cmake on Linux. It would link a system AWS-LC instead if one is found or AWS_LC_SYS_SYSTEM_DIR is set; none is in the pinned rust:1.99-trixie image (Story 2.5); no network"

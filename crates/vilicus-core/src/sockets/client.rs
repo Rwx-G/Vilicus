@@ -508,7 +508,7 @@ fn request<B: RequestBody, R: Wire>(body: B) -> Result<(Id, Vec<u8>), AskError> 
     };
     let request_id = id()?;
     let request = if body.writes() {
-        Request::write(request_id, id()?, body)
+        Request::write(request_id, id()?.into(), body)
     } else {
         Request::read(request_id, body)
     };

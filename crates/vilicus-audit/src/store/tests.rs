@@ -176,7 +176,7 @@ fn an_entry_sent_again_is_recorded_once_and_another_under_its_id_never() {
         "one id is one entry"
     );
     let mut mistaken = request(entry(3));
-    mistaken.call_id = Some(id(4));
+    mistaken.call_id = Some(id(4).into());
     assert_eq!(store.serve(mistaken), Err(AuditError::CallIdMismatch));
     assert_eq!(status(&mut store).expect("open").1.sequence, 2);
 }

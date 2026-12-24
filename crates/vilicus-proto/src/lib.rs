@@ -8,13 +8,14 @@
 //!
 //! - [`value`]: the values canonical CBOR can hold, and no other.
 //! - [`profile`]: the D130 profile over `minicbor`, the only decoder and encoder of canonical CBOR.
-//! - [`wire`]: the closed-type check, and the [`Wire`] mapping every type implements by hand.
+//! - [`wire`]: the closed-type check, and the [`Wire`] mapping every type implements, by hand but for those of [`client`].
 //! - [`frame`]: length-prefixed frames with a maximum per socket kind.
 //! - [`message`]: `Hello`, version negotiation, requests, responses, `Cancel` and `Ping`.
 //! - [`admin`]: the commands of the host's CLI.
 //! - [`secret`]: the frame that carries a passphrase.
 //! - [`egress`]: what the Core tells the egress proxy.
 //! - [`gateway`]: what the Gateway asks the Core.
+//! - [`client`]: the client API, its JSON and its routes.
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
 //! - [`canonical`]: the bytes that are hashed or signed.
 //!
@@ -38,6 +39,7 @@
 pub mod admin;
 pub mod audit;
 pub mod canonical;
+pub mod client;
 pub mod egress;
 pub mod frame;
 pub mod gateway;

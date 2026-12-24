@@ -258,7 +258,7 @@ impl Writer {
                     call_id,
                     body: AuditRequest::Append(entry),
                 }) => {
-                    assert_eq!(call_id, Some(entry.id), "the call id is the entry's");
+                    assert_eq!(call_id, Some(entry.id.into()), "the call id is the entry's");
                     match self.append(*entry) {
                         Some(result) => Message::Response(Response {
                             request_id,

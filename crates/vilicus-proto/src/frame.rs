@@ -9,6 +9,7 @@
 use core::fmt;
 use std::io::{self, Read, Write};
 
+use crate::profile;
 use crate::wire::{self, DecodeError, Wire};
 
 /// Bytes of the length prefix.
@@ -37,7 +38,7 @@ impl SocketKind {
     }
 
     /// Most data items a message of this socket kind may hold, counted as
-    /// [`profile::decode_with_max_items`](crate::profile::decode_with_max_items) counts them.
+    /// [`profile::decode_with_max_items`] counts them.
     /// `[ASSUMPTION]` of Story 2.5, no document fixes them: 65 536 for control and 262 144 for
     /// data, which keep the decoding of a worst-case frame within the peak memory Story 2.5
     /// measured (its Result).
@@ -78,6 +79,17 @@ impl fmt::Display for FrameError {
 }
 
 impl std::error::Error for FrameError {}
+
+impl FrameError {
+    /// Whether a message is refused for its size: the bytes it has, or the data items.
+    pub const fn is_of_size(&self) -> bool {
+        matches!(
+            self,
+            Self::TooLarge { .. }
+                | Self::Message(DecodeError::Profile(profile::Rejection::TooManyItems(_)))
+        )
+    }
+}
 
 impl From<io::Error> for FrameError {
     fn from(error: io::Error) -> Self {
@@ -236,6 +248,21 @@ pub fn write_frame(
     Ok(())
 }
 
+/// The bytes of `message`, refused when the other side would refuse their frame: more bytes or more data items
+/// than the socket kind takes. Whoever shares a connection checks here, since a refused frame ends it for all.
+pub fn message_bytes<T: Wire>(kind: SocketKind, message: &T) -> Result<Vec<u8>, FrameError> {
+    let bytes = wire::encode(message).map_err(DecodeError::Profile)?;
+    let max = kind.max_message_len();
+    if bytes.len() > max as usize {
+        return Err(FrameError::TooLarge {
+            len: bytes.len() as u64,
+            max,
+        });
+    }
+    profile::scan_items(&bytes, kind.max_items()).map_err(DecodeError::Profile)?;
+    Ok(bytes)
+}
+
 /// Encodes a message under the canonical profile and writes it as a frame.
 pub fn write_message<T: Wire>(
     writer: &mut impl Write,
@@ -368,6 +395,33 @@ mod tests {
                 let slow = read_frame(&mut OneByteAtATime(&bytes), kind).expect("read slowly");
                 assert_eq!(slow, read);
             }
+        }
+    }
+
+    #[test]
+    fn a_message_the_other_side_would_refuse_is_not_made() {
+        for kind in [SocketKind::Control, SocketKind::Data] {
+            let message = |items: usize| vec![0u16; items - 1];
+            let most = message_bytes(kind, &message(kind.max_items())).expect("at the bound");
+            assert!(wire::decode_with_max_items::<Vec<u16>>(&most, kind.max_items()).is_ok());
+            assert!(matches!(
+                message_bytes(kind, &message(kind.max_items() + 1)),
+                Err(FrameError::Message(DecodeError::Profile(
+                    crate::profile::Rejection::TooManyItems(_)
+                )))
+            ));
+            let text = |len: usize| "a".repeat(len - 5);
+            let max = kind.max_message_len() as usize;
+            assert_eq!(
+                message_bytes(kind, &text(max))
+                    .map(|bytes| bytes.len())
+                    .ok(),
+                Some(max)
+            );
+            assert!(matches!(
+                message_bytes(kind, &text(max + 1)),
+                Err(FrameError::TooLarge { .. })
+            ));
         }
     }
 

@@ -148,7 +148,7 @@ flowchart BT
 
 - **Binds:** FR-50 to FR-52, FR-106, FR-110, Android app
 - **Prevents:** front-end and back-end request shapes drifting.
-- **Rule:** the Gateway serves an HTTPS JSON API under a versioned prefix and translates it into typed CBOR requests to the Core. Request, response and error types are defined once in `vilicus-proto`; TypeScript and Kotlin types are generated from them and never hand-written.
+- **Rule:** the Gateway serves an HTTPS JSON API under a versioned prefix and translates it into typed CBOR requests to the Core. Request, response and error types are defined once in `vilicus-proto`; TypeScript and Kotlin types are generated from them and never hand-written. One declaration gives the Rust type, its CBOR, its JSON and its TypeScript; the table of routes is declared there too, and a GET that changes something does not compile. The Gateway answers with a declared type or a declared error; what its HTTP library refuses itself gets neither. The body of a request that may change something is `{"call_id", "body"}` (AD-28), and no other request has one (D179).
 
 ### AD-15: AI processes see tools, never storage
 
@@ -467,6 +467,8 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | hyper, features `server` and `http1`, with no framework above it (D177) | 1.13.1 |
 | rustls (aws-lc-rs provider, without `tls12`) / tokio-rustls | 0.23.49 / 0.26.6 |
 | serde_json (the JSON of the client API) | 1.0.157 |
+| typescript (checks the types of the web client, never shipped, D179) | 7.1.2, pinned exactly |
+| Node (checks and tests of the web client, never shipped, D179) | 26.15.1, by the digest of its image |
 | rusqlite with `sqlcipher` (links the SQLCipher of `vilicus-storage`, D143, D157) | 0.41.1 |
 | SQLCipher (vendored amalgamation, built by `vilicus-storage`, D143, D157) | 4.20.0 (tag v4.20.0) |
 | webauthn-rs | 0.5.5 (feature `danger-allow-state-serialisation`, for the step-up challenge only) |

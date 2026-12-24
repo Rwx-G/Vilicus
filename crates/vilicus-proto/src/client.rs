@@ -1,0 +1,239 @@
+//! The client API: what a browser, and later an app, sends and gets (spine AD-14; D179).
+//!
+//! Each type is declared once, by `client_type!`. The declaration gives the Rust type, its [`Wire`] mapping
+//! towards the Core, and its shape. The JSON is read and written by that shape alone, and the TypeScript is
+//! printed from it (`client/typescript.rs`), so none of the three can say something else than the others.
+//! [`ROUTES`] lists the requests, [`ApiError`] the errors.
+//!
+//! # What JSON carries what
+//!
+//! | Rust | JSON | Why |
+//! |---|---|---|
+//! | `bool`, `String` | itself; text is NFC | the canonical profile takes no other text, and nothing is repaired |
+//! | `u16` | a number | JavaScript holds each value exactly. TypeScript has no type for its range, 0 to 65535: this side refuses the others |
+//! | `u64` | its decimal digits, as text | JavaScript rounds a number beyond 2^53 without a word |
+//! | [`Id`], [`CallId`] | lowercase hyphenated text | spine conventions, Ids |
+//! | [`UtcMillis`] | RFC 3339, in UTC, with three decimals | spine conventions, Time; what `Date.toISOString` writes |
+//! | [`ByteString`] | base64url without padding | each byte string has one text |
+//! | `Vec<T>` | an array | |
+//! | `Option<T>`, for a field | the field, or no field | `null` is refused everywhere: "none" has one form |
+//! | a closed set | one of its names | |
+//! | a choice | `{"kind": name}`, with `"value"` for what it carries | TypeScript tells the variants apart by `kind` |
+//!
+//! No other type has a shape, so a field of another one does not compile: an integer is added here with the
+//! form it needs. On the way in, a field that is not declared, one given twice, a number with a fraction or an
+//! exponent, and a second way to write a value are refused.
+//!
+//! A request that may change something is sent in a [`Call`].
+//!
+#![doc = include_str!("client/compatibility.md")]
+//!
+//! [`Wire`]: crate::Wire
+//! [`Id`]: vilicus_types::Id
+//! [`CallId`]: vilicus_types::CallId
+//! [`UtcMillis`]: vilicus_types::UtcMillis
+//! [`ByteString`]: crate::wire::ByteString
+
+mod call;
+mod error;
+mod json;
+mod route;
+mod shape;
+#[cfg(test)]
+mod typescript;
+
+pub use call::Call;
+pub use error::ApiError;
+pub use json::{ClientJson, ClientType, JsonRefused};
+pub use route::{Ask, Method, ROUTES, Route};
+
+/// Writes `value` as a client gets it.
+pub fn to_json<T: ClientType>(value: &T) -> ClientJson {
+    json::shaped(&value.to_cbor(), &T::SHAPE)
+}
+
+/// Reads what a client sent. Whoever reads `bytes` bounds their number.
+pub fn from_json<T: ClientType>(bytes: &[u8]) -> Result<T, JsonRefused> {
+    json::from_bytes(bytes)
+}
+
+/// Declares a type of the client API: a record, `Name { field: Type, .. }`, or a choice,
+/// `Name [ Variant => "name", Variant(Type) => "name", .. ]`. Every part has its doc comment, which the
+/// TypeScript has too.
+macro_rules! client_type {
+    (
+        $(#[doc = $doc:literal])*
+        $name:ident {
+            $(
+                $(#[doc = $field_doc:literal])*
+                $field:ident: $type:ty
+            ),+ $(,)?
+        }
+    ) => {
+        $(#[doc = $doc])*
+        #[derive(Clone, PartialEq, Eq)]
+        pub struct $name {
+            $(
+                $(#[doc = $field_doc])*
+                pub $field: $type,
+            )+
+        }
+
+        hides_contents!($name);
+
+        impl $crate::client::shape::Declared for $name {}
+
+        impl $crate::wire::Wire for $name {
+            fn to_cbor(&self) -> $crate::value::Cbor {
+                use $crate::client::shape::{Part, field_name};
+                $crate::wire::record(
+                    [$((field_name(stringify!($field)), self.$field.sent())),+]
+                        .into_iter()
+                        .filter_map(|(name, value)| Some((name, value?))),
+                )
+            }
+
+            fn from_cbor(value: &$crate::value::Cbor) -> Result<Self, $crate::wire::DecodeError> {
+                use $crate::client::shape::{Part, field_name};
+                let mut fields = $crate::wire::Fields::open(value, stringify!($name))?;
+                let read = Self {
+                    $($field: <$type as Part>::take(&mut fields, field_name(stringify!($field)))?,)+
+                };
+                fields.finish()?;
+                Ok(read)
+            }
+        }
+
+        impl $crate::client::shape::Shaped for $name {
+            const SHAPE: $crate::client::shape::Shape = $crate::client::shape::Shape::Record {
+                name: stringify!($name),
+                #[cfg(test)]
+                doc: &[$($doc),*],
+                fields: &[$(
+                    $crate::client::shape::Field {
+                        name: $crate::client::shape::field_name(stringify!($field)),
+                        #[cfg(test)]
+                        doc: &[$($field_doc),*],
+                        is_optional: <$type as $crate::client::shape::Part>::IS_OPTIONAL,
+                        shape: <$type as $crate::client::shape::Part>::PART,
+                    }
+                ),+],
+            };
+        }
+    };
+    (
+        $(#[doc = $doc:literal])*
+        $name:ident [
+            $(
+                $(#[doc = $variant_doc:literal])*
+                $variant:ident $(($payload:ty))? => $text:literal
+            ),+ $(,)?
+        ]
+    ) => {
+        $(#[doc = $doc])*
+        #[derive(Clone, PartialEq, Eq)]
+        pub enum $name {
+            $(
+                $(#[doc = $variant_doc])*
+                $variant $(($payload))?,
+            )+
+        }
+
+        hides_contents!($name);
+
+        impl $crate::client::shape::Declared for $name {}
+
+        impl $crate::wire::Wire for $name {
+            fn to_cbor(&self) -> $crate::value::Cbor {
+                match self {
+                    $(
+                        Self::$variant $((second!($payload, payload)))? => {
+                            let payloads: Vec<$crate::value::Cbor> =
+                                vec![$(<$payload as $crate::wire::Wire>::to_cbor(payload))?];
+                            match payloads.into_iter().next() {
+                                Some(payload) => $crate::wire::tagged($text, payload),
+                                None => $crate::value::Cbor::from($text),
+                            }
+                        }
+                    )+
+                }
+            }
+
+            fn from_cbor(value: &$crate::value::Cbor) -> Result<Self, $crate::wire::DecodeError> {
+                const TYPE: &str = stringify!($name);
+                let read = $crate::wire::variant(value, TYPE)?;
+                match read.name {
+                    $(
+                        $text => {
+                            let payloads: &[&str] = &[$(stringify!($payload))?];
+                            if payloads.is_empty() {
+                                read.no_payload(TYPE)?;
+                            }
+                            Ok(Self::$variant $((
+                                <$payload as $crate::wire::Wire>::from_cbor(read.payload(TYPE)?)?
+                            ))?)
+                        }
+                    )+
+                    _ => Err(read.unknown(TYPE)),
+                }
+            }
+        }
+
+        impl $crate::client::shape::Shaped for $name {
+            const SHAPE: $crate::client::shape::Shape = $crate::client::shape::Shape::Choice {
+                name: stringify!($name),
+                #[cfg(test)]
+                doc: &[$($doc),*],
+                variants: &[$(
+                    $crate::client::shape::Variant {
+                        name: $text,
+                        #[cfg(test)]
+                        doc: &[$($variant_doc),*],
+                        payload: &[$(&<$payload as $crate::client::shape::Shaped>::SHAPE)?],
+                    }
+                ),+],
+            };
+        }
+    };
+}
+
+/// `Debug` that names the type alone: a value may be a secret, or what a member wrote, which no log has.
+macro_rules! hides_contents {
+    ($name:ident) => {
+        impl core::fmt::Debug for $name {
+            fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                formatter
+                    .debug_struct(stringify!($name))
+                    .finish_non_exhaustive()
+            }
+        }
+    };
+}
+
+/// Its second argument, once for each repetition of the first.
+#[cfg_attr(
+    not(any(test, feature = "testing")),
+    expect(
+        unused_macros,
+        reason = "no choice is in the API yet; the sample has one"
+    )
+)]
+macro_rules! second {
+    ($first:ty, $second:tt) => {
+        $second
+    };
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub mod sample;
+
+client_type! {
+    /// What anybody who reaches the Gateway may know of the instance.
+    InstanceState {
+        /// Whether it has its first administrator: a client shows the setup page until then.
+        bootstrap_complete: bool,
+    }
+}
+
+#[cfg(test)]
+mod tests;

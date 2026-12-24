@@ -1,0 +1,6 @@
+# The npm packages of web/, read by ci/check_web.py (Story 7.2, D179).
+#
+# `[approved]` names each package web/package.json may ask for, with why: the owner approved each. What these
+# bring with them is in web/package-lock.json, and is held to the same licences.
+[approved]
+typescript = "checks the types of the web client, the generated ones included (owner approval 2026-12-24); runs in the build and the tests only"

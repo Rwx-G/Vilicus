@@ -65,11 +65,13 @@ So that the front end and the Core can never drift on request shapes.
 
 **A type cannot be declared elsewhere.** The traits behind `to_json` are in a private module, so a type of another crate has no JSON, nor has text or a list alone. `serde_json` is a dependency of `vilicus-proto` alone, and of the tests of others.
 
-**An error cannot carry a detail.** The body of every answer of the Gateway is a `ClientJson` until hyper takes it. Only `vilicus-proto` makes one, from a declared type or from `ApiError`, whose variants have no field. What is no HTTP hyper refuses itself, with 400 or 431 and no body.
+**An error cannot carry a detail.** The body of every answer of the Gateway is a `ClientJson` until hyper takes it. Only `vilicus-proto` makes one, from a declared type or from `ApiError`, whose variants have no field. What hyper refuses itself, such as a malformed or a too large head, gets 400 or 431 without a body, or no answer at all.
 
 **A call.** A request that may change something is `{"call_id", "body"}`. The table of routes takes its body as a type, so the envelope is asked for by all such routes and refused by the others. No route changes anything yet: the tests declare one, and the Gateway passes on the id with a request of the tests.
 
-**An outcome is in doubt** only when the request may change something, a byte of it left, and no answer came.
+**An outcome is in doubt** only when the request may change something, a byte of it left, and no answer came. What would fail each time is not told as worth another try, and the operator hears of it, seldom.
+
+**An error that is not known.** In TypeScript the code, the message key and the retry class of an `ApiError` may be `Unknown`: a `switch` or the use of a table with the known names alone does not compile. `web/test/older-client.ts` has the cases.
 
 **The forms** are in the documentation of `client.rs` and in D179. In short: numbers that JavaScript holds, other integers as text, one text for each value, no `null`, and a refusal for everything not declared or given twice.
 
@@ -85,7 +87,7 @@ So that the front end and the Core can never drift on request shapes.
 
 ## Choices made without the owner
 
-All are provisional until the owner has read them.
+The owner accepted D179 on 2026-12-24, the forms of the JSON and the envelope of a call included. The other choices are provisional until the owner has read them.
 
 | Choice | Alternatives | What each costs |
 |---|---|---|
@@ -96,17 +98,16 @@ All are provisional until the owner has read them.
 | Text that is not NFC is refused | Normalized by the Gateway | A client calls `normalize()`. What a member saw is what is stored |
 | The routes are declared in `vilicus-proto` | In the Gateway | The crate has names of HTTP. The Core, the clients and the tests read one table |
 | TypeScript in this story | In 7.3 | A job with Node now. Without it, nothing showed that the printed file compiles |
-| A call id beside the body, in one envelope (asked by the review, Proposed in D179) | A header; a field of each type | Each body is one level deeper. A header would need D122 amended, and a field can be forgotten |
+| A call id beside the body, in one envelope (asked by the review, accepted with D179) | A header; a field of each type | Each body is one level deeper. A header would need D122 amended, and a field can be forgotten |
 | An outcome in doubt for a request that reads is `gateway.core_unavailable` | The Core's own code | The client loses a detail, and may try again |
 | A frame is checked before it is sent, by walking it once more | An estimate from the JSON | A second walk of at most 1 MiB. No estimate can be wrong and cost the connection of all |
 | Our own base64url, 40 lines | `base64ct`, approved for this epic | The brief of this story did not list it. It is no cryptography, and is tested on RFC 4648; Story 7.6 may replace it |
 
 ## Open points
 
-- **For the owner:** the choices above.
-- **Merge with Story 7.1:** its last fixes give `api::answer` the address of the client. The conflict is in that call and in those of the tests; `doc/architecture.md` and `doc/threat-model.md` conflict where both add rows.
+- **For the owner:** the choices above that D179 does not hold.
+- **Merge with Story 7.1:** its last fixes give `api::answer` and `Core::ask` the address of the client. The conflicts are in `api.rs`, `client.rs`, `http.rs`, `server.rs` and their tests; `doc/architecture.md` and `doc/threat-model.md` conflict where both add rows.
 - **7.3:** the TypeScript types say nothing at run time. Whether the client checks the answers it gets is decided there. The spine still names Vite, and the owner approved esbuild.
-- **For the owner, costly to undo once a client exists:** the envelope of a call, D179 item 6.
 - **7.6, bodies:** the Gateway reads no body yet, so a route that changes something would refuse each call (`gateway.body_invalid`). The first one has the Gateway read the body, with a bound on its size and on how many are read at once: a text costs up to 70 times its size in memory.
 - **7.6, secrets:** a token or a recovery code needs a type of its own. `Debug` and refusals show nothing, but the text, the JSON value, the CBOR value and what `serde_json` holds are freed without being wiped. Nothing of it fitted simply here.
 - **7.6, WebAuthn:** a field can be named `type` now. Names in camelCase and negative integers have no form yet.
@@ -136,9 +137,19 @@ An independent review of `1386f5bf` found twelve points. All were right. Each ch
 
 Found beside them: a request that waited behind one that left in part was written after it, on a connection that had ended. It is not sent now.
 
+The second round, on `5307c1c7`, said to merge and left five low points. All were right.
+
+| Point | What was done | Test |
+|---|---|---|
+| A. The lock went before the connection ended | Ended while the lock is held | `a_connection_ends_before_the_next_message_has_its_turn` |
+| B. A request late in part had no test | It has one | `a_request_late_in_part_is_in_doubt_and_ends_the_connection` |
+| C. Lasting faults told as retryable | `gateway.unexpected_reply` and a line; each route that changes something has a sample, whose request must write | `a_fault_that_lasts_is_not_told_as_retryable`, `a_route_says_what_its_request_does` |
+| D. The rule for older clients was not in the types | `Unknown`, and the rule for a new field of a request | `web/test/older-client.ts`, compiled and run |
+| E. Two texts | Corrected | None: they are texts |
+
 ## Decision
 
-**D179** is drafted, with its row and the edits it asks of the spine and of the sprint status, for whoever merges this branch. The risk R98 is in `doc/architecture.md` and the threat T108 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
+**D179**, accepted by the owner on 2026-12-24, is drafted with its row and the edits it asks of the spine and of the sprint status, for whoever merges this branch. The risk R98 is in `doc/architecture.md` and the threat T108 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
 
 ## Result
 
@@ -150,11 +161,13 @@ Found beside them: a request that waited behind one that left in part was writte
 | AC4 | **Pass**, in two halves (Deviations) | `no_get_of_the_client_api_changes_anything` in the Core, whose comparison does not compile when its state gains a field, and sees nothing else; `a_get_asks_the_core_for_nothing_that_writes` in the Gateway; a GET declared as changing something does not compile. |
 | I24 | **Pass** for the Gateway | `no_route_serves_mcp_and_all_are_versioned`, `no_route_takes_a_message_of_mcp`, `nothing_of_mcp_is_answered_over_http`. |
 
-**Gates,** on `68c5a4bd`, the last commit of code, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1747 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`, `web/check.sh` (no advisory, registry signatures verified), `cargo deny`, `cargo vet`, `cargo audit` (no advisory), the argon2id and HPKE oracles, and `ci/key_memory.py` (169 checks passed; the one of `coredumpctl` skipped, for want of it on this host). With the pinned nightly: `check_fuzz_coverage.py`, and `ci/fuzz.py` for 60 seconds on each of the ten targets, without a finding. The one commit of code after it corrects a link in a comment, which `cargo doc` refused; the tests of `vilicus-proto` and `cargo doc` pass on it.
+**Gates,** on `96bca576`, the last commit of code, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1750 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`, `web/check.sh` (no advisory, registry signatures verified), and `cargo doc -D warnings` of `vilicus-proto` and `vilicus-gateway`. With the pinned nightly: `check_fuzz_coverage.py`, and `ci/fuzz.py` for 60 seconds on `client_json`, without a finding.
 
-**Each commit** after the review was linted, built, tested on the whole workspace and checked alone, and passes. So did each before it, tested on the crates it touches and those that use them.
+**On `68c5a4bd`,** after the first round and not again, since neither the dependencies nor what these look at changed: `cargo deny`, `cargo vet`, `cargo audit` (no advisory), the argon2id and HPKE oracles, `ci/key_memory.py` (169 checks passed; the one of `coredumpctl` skipped, for want of it on this host), and 60 seconds on each of the ten fuzz targets, without a finding.
 
-**Mutations.** 36 before the review, and 33 of its fixes, in Rust and in `values.ts`. One of the 33 survived at first, a field too many in the CBOR of a call; it has a case now, and all are refused.
+**Each commit** of code after the first review was linted, built, tested on the whole workspace and checked alone, and passes, but for `b768c606`, which changes a comment and was tested on `vilicus-proto`. So did each before it, tested on the crates it touches and those that use them.
+
+**Mutations.** 36 before the review, 33 of the fixes of its first round and 11 of those of the second, in Rust and in `values.ts`. Two of these 44 survived at first, a field too many in the CBOR of a call and a message without room that ended the connection of the others. Each has a case now, and all are refused.
 
 **The fuzz job** has ten targets, so its limit goes from 230 to 255 minutes, which a test of `ci/` asks for.
 

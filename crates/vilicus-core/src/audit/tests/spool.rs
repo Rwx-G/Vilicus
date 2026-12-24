@@ -267,7 +267,7 @@ fn what_may_begin_follows_the_tier() {
     }
     let full = Err(Unrecorded::SpoolFull);
     for _ in 0..2 {
-        assert_eq!(answers(), [Ok(()), full, away, away]);
+        assert_eq!(answers(), [full, full, away, away]);
         assert_eq!(core.append(20), Err(Unrecorded::SpoolFull));
     }
     emergencies();

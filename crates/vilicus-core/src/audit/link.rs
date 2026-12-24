@@ -55,6 +55,8 @@ pub(super) enum Need {
     Log,
     /// It does, or the spool has room.
     LogOrRoom,
+    /// The spool has room, whatever the log does; the log takes entries where there is no spool.
+    Room,
 }
 
 pub(super) struct Asked {
@@ -324,6 +326,14 @@ impl Link {
             Backlog::None => None,
             Backlog::Known(state) => Some(state.has_room),
         };
+        match (need, has_room) {
+            (Need::Room, Some(true)) => return Ok(Kept::Spooled),
+            (Need::Room, Some(false)) => {
+                self.say_full();
+                return Err(Unrecorded::SpoolFull);
+            }
+            _ => {}
+        }
         let recorded = if self.waiting() > 0 {
             Err(self.why_or(Unrecorded::CatchingUp))
         } else if let (Need::LogOrRoom, Some(true), Some(ailing)) = (need, has_room, self.ailing) {

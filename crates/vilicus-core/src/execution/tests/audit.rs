@@ -235,11 +235,18 @@ fn an_unlock_goes_on_while_the_writer_is_away() {
     assert!(begun.elapsed() < LONG);
 }
 
-/// Every tier but a read waits for the log before it begins (AD-17): with none, a read alone runs.
+/// What cannot be undone and what only a person may do wait for the log before they begin (AD-17), the others for a
+/// place for their entry: without a log these alone run, and without a spool either nothing does.
 #[test]
-fn every_tier_but_a_read_needs_the_log_to_begin() {
-    for tier in Tier::ALL.iter().copied() {
-        let instance = Instance::new(&format!("tier-{tier}").to_lowercase());
+fn no_tier_begins_without_a_place_for_its_entry() {
+    let cases = Tier::ALL.iter().copied();
+    for (tier, has_spool) in cases.flat_map(|tier| [(tier, true), (tier, false)]) {
+        let label = format!("tier-{tier}-{has_spool}").to_lowercase();
+        let instance = if has_spool {
+            Instance::with_a_spool(&label)
+        } else {
+            Instance::new(&label)
+        };
         let (writers, _) = instance.open();
         instance.writer.set(Mode::Refuses(AuditError::NoLog));
         let asked = Invocation {
@@ -263,8 +270,9 @@ fn every_tier_but_a_read_needs_the_log_to_begin() {
                 job.take().expect("once")(file, call, invocation)
             },
         ));
-        assert!(matches!(answer, Err(ActionError::Unaudited { .. })));
-        assert_eq!(has_run.load(Ordering::SeqCst), tier == Tier::Read, "{tier}");
+        let runs = has_spool && matches!(tier, Tier::Read | Tier::ReversibleWrite);
+        assert_eq!(answer.is_ok(), runs, "{tier}, {has_spool}");
+        assert_eq!(has_run.load(Ordering::SeqCst), runs, "{tier}, {has_spool}");
     }
 }
 

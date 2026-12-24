@@ -1859,6 +1859,11 @@ fn a_write_runs_or_not_by_its_tier_while_the_audit_writer_is_away() {
         refused(act(Tier::ReversibleWrite, "never")),
         Unrecorded::SpoolFull
     );
+    // A read leaves an entry in the file as well: repeated ones do not make it grow.
+    for _ in 0..3 {
+        assert_eq!(refused(act(Tier::Read, "never")), Unrecorded::SpoolFull);
+    }
+    assert_eq!(instance.runtime.block_on(owed_in(&writers, "tasks")), 0);
     assert_eq!(instance.runtime.block_on(titles(&writers, "tasks")), done);
     instance.writer.set(Mode::Records);
     until(|| instance.spooled() == 0);

@@ -32,7 +32,8 @@
 //!
 //! What must not happen without a place for its entry asks before it begins ([`Trail::ready`]): what cannot be
 //! undone and what only a person may do need the log itself, and nothing waiting before it; a write that can be
-//! undone needs the log or room in the spool; the emergency set ([`Standing`]) needs neither. A refusal may be
+//! undone needs the log or room in the spool; a read needs room there, or its entry would stay in the file it
+//! read with no bound on how many do; the emergency set ([`Standing`]) needs neither. A refusal may be
 //! tried again. When the writer leaves after that, an action that needs the log is answered with its outcome,
 //! which stands, and with the word that its entry is not known to be recorded.
 //!
@@ -276,7 +277,8 @@ impl Trail {
     /// its end. The entry sent next can still fail, on a disk that is full or slow for one.
     pub(crate) async fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {
         let need = match (standing, tier) {
-            (Standing::Emergency, _) | (Standing::Ordinary, Tier::Read) => return Ok(()),
+            (Standing::Emergency, _) => return Ok(()),
+            (Standing::Ordinary, Tier::Read) => Need::Room,
             (Standing::Ordinary, Tier::ReversibleWrite) => Need::LogOrRoom,
             (Standing::Ordinary, Tier::Irreversible | Tier::HumanOnly) => Need::Log,
         };

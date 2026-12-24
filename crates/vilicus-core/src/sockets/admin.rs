@@ -170,8 +170,9 @@ impl AdminService {
         audited: &Audited,
         standing: Standing,
     ) -> Result<Answered, AdminRefused> {
-        self.trail.ready(audited.tier(), standing).await?;
+        // First: without it there is no spool either, and the writer is not what the operator has to see to.
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
+        self.trail.ready(audited.tier(), standing).await?;
         match request {
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;

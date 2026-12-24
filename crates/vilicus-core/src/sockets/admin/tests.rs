@@ -11,7 +11,7 @@ use vilicus_types::{ADULT_VETO_DELAY, DeadlineKind, Principal, SuspensionCause, 
 use super::*;
 use crate::alert::{AdultsAlert, Alert, Alerts};
 use crate::audit::Bounds;
-use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, recording, trail_to};
+use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, trail_to};
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
@@ -213,9 +213,23 @@ fn a_clock_that_moved_again_is_not_acknowledged_unseen() {
 #[test]
 fn nothing_is_asked_of_a_core_db_that_is_not_open() {
     let runtime = runtime();
-    let service = AdminService::new(Arc::default(), recording(runtime.handle()));
-    let refused = runtime.block_on(service.answer(AdminRequest::ClockState));
-    assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen));
+    let writer = Writer::new();
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SPOOLING);
+    let service = AdminService::new(Arc::default(), trail);
+    // The operator is sent to core.db, also while the audit writer is away.
+    for mode in [Mode::Records, Mode::Leaves] {
+        writer.set(mode);
+        for request in [
+            AdminRequest::ClockState,
+            AdminRequest::ClockAcknowledge {
+                suspension: 1,
+                last_doubt: 1,
+            },
+        ] {
+            let refused = runtime.block_on(service.answer(request));
+            assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen), "{mode:?}");
+        }
+    }
 }
 
 // The audit entry of a command (Story 6.2, AC3 and AC5)

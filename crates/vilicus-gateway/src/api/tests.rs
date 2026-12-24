@@ -179,8 +179,8 @@ fn what_goes_wrong_is_told_with_a_code_and_a_retry_class() {
         ),
         (
             Err(ApiError::NoAnswer.to_client_error()),
-            StatusCode::GATEWAY_TIMEOUT,
-            "core.no_answer",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gateway.core_unavailable",
         ),
         (
             undeclared(RetryClass::NotRetryable),
@@ -189,8 +189,8 @@ fn what_goes_wrong_is_told_with_a_code_and_a_retry_class() {
         ),
         (
             undeclared(RetryClass::UnknownOutcome),
-            StatusCode::GATEWAY_TIMEOUT,
-            "gateway.outcome_unknown",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gateway.core_unavailable",
         ),
         (other, StatusCode::BAD_GATEWAY, "gateway.unexpected_reply"),
     ];

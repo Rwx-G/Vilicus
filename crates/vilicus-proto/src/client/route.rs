@@ -1,9 +1,11 @@
 //! The routes of the client API: all that is served under its prefix, in one table for the Gateway, the Core,
 //! the clients and the tests.
 
+use vilicus_types::CallId;
+
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
-use crate::client::{ClientJson, InstanceState, to_json};
+use crate::client::{ApiError, ClientJson, InstanceState, to_json};
 use crate::gateway::{GatewayReply, GatewayRequest};
 
 /// The method of a route.
@@ -25,6 +27,25 @@ impl Method {
     }
 }
 
+/// What the Core is asked for a client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// The request.
+    pub request: GatewayRequest,
+    /// The id of the call, for a request that may change something and for no other (AD-28).
+    pub call_id: Option<CallId>,
+}
+
+impl Ask {
+    /// One that changes nothing.
+    pub const fn read(request: GatewayRequest) -> Self {
+        Self {
+            request,
+            call_id: None,
+        }
+    }
+}
+
 /// One request a client can make.
 #[derive(Debug)]
 pub struct Route {
@@ -34,59 +55,104 @@ pub struct Route {
     pub method: Method,
     /// Its path, with the prefix of the version.
     pub path: &'static str,
-    /// Whether it changes anything. A route of [`Method::Get`] that does, does not compile.
+    /// Whether it may change anything, which is whether it takes a [`Call`](super::Call). A route of
+    /// [`Method::Get`] that does, does not compile.
     pub changes_state: bool,
-    /// What the Core is asked.
-    pub request: fn() -> GatewayRequest,
+    /// What the Core is asked for a request with this body, or with none.
+    pub ask: fn(Option<&[u8]>) -> Result<Ask, ApiError>,
     /// What the client gets of the reply; `None` for the reply to another request.
     pub answer: fn(&GatewayReply) -> Option<ClientJson>,
     #[cfg(test)]
     pub(super) doc: &'static [&'static str],
+    /// The shape of the call, for a route that takes one.
+    #[cfg(test)]
+    pub(super) call: Option<&'static Shape>,
+    /// The shape of the answer.
     #[cfg(test)]
     pub(super) shape: &'static Shape,
 }
 
-/// Declares the table. Each path is given without the prefix, which is added to all.
+/// What differs between a route that `reads` and one that `changes`: a route is one or the other.
+macro_rules! of_route {
+    (changes_state reads $request:expr) => {
+        false
+    };
+    (changes_state changes $body:ty => $request:expr) => {
+        true
+    };
+    (ask reads $request:expr) => {
+        |body| match body {
+            None => Ok(Ask::read($request)),
+            Some(_) => Err(ApiError::BodyRefused),
+        }
+    };
+    (ask changes $body:ty => $request:expr) => {
+        |body| {
+            let call = body.and_then(|body| $crate::client::from_json::<Call<$body>>(body).ok());
+            let Call { call_id, body } = call.ok_or(ApiError::BodyInvalid)?;
+            Ok(Ask {
+                request: ($request)(body),
+                call_id: Some(call_id),
+            })
+        }
+    };
+    (call reads $request:expr) => {
+        None
+    };
+    (call changes $body:ty => $request:expr) => {
+        Some(&<Call<$body>>::SHAPE)
+    };
+}
+
+/// Declares a table. Each path is given without the prefix, which is added to all. A route `reads:` a request of
+/// the Core, or `changes:` something with a body, given as its type and what makes the request of it: it is then
+/// sent as a [`Call`](super::Call).
 macro_rules! client_routes {
-    ($(
+    ($(#[$attribute:meta])* $table:ident: $(
         $(#[doc = $doc:literal])*
         $name:ident {
             method: $method:ident,
             path: $path:literal,
-            changes_state: $changes_state:literal,
-            asks: $asks:ident,
-            answer: $answer:ty,
+            $(reads: $read:expr,)?
+            $(changes: $body:ty => $change:expr,)?
+            answer: $reply:ident($answer:ty),
         }
     )+) => {
-        /// Every route of the client API.
-        pub const ROUTES: &[Route] = &[$(
+        $(#[$attribute])*
+        pub const $table: &[Route] = &[$(
             Route {
                 name: stringify!($name),
                 method: Method::$method,
                 path: concat!("/api/v1/", $path),
-                changes_state: $changes_state,
-                request: || GatewayRequest::$asks,
+                changes_state: of_route!(changes_state $(reads $read)? $(changes $body => $change)?),
+                ask: of_route!(ask $(reads $read)? $(changes $body => $change)?),
                 answer: |reply| match reply {
-                    GatewayReply::$asks(answer) => Some(to_json::<$answer>(answer)),
+                    GatewayReply::$reply(answer) => Some(to_json::<$answer>(answer)),
                     _ => None,
                 },
                 #[cfg(test)]
                 doc: &[$($doc),*],
                 #[cfg(test)]
+                call: of_route!(call $(reads $read)? $(changes $body => $change)?),
+                #[cfg(test)]
                 shape: &<$answer>::SHAPE,
             }
         ),+];
+
+        const _: () = assert!(every_get_only_reads($table), "a GET route changes something");
     };
 }
 
 client_routes! {
+    /// Every route of the client API.
+    ROUTES:
+
     /// What anybody who reaches the instance may know of it, before a sign-in.
     instance {
         method: Get,
         path: "instance",
-        changes_state: false,
-        asks: Instance,
-        answer: InstanceState,
+        reads: GatewayRequest::Instance,
+        answer: Instance(InstanceState),
     }
 }
 
@@ -102,15 +168,36 @@ const fn every_get_only_reads(routes: &[Route]) -> bool {
     true
 }
 
-const _: () = assert!(
-    every_get_only_reads(ROUTES),
-    "a GET route changes something"
-);
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::client::Call;
+    use crate::client::sample::Nested;
     use crate::message::RequestBody;
+
+    // The Core takes nothing that changes something yet, so the request of the second is none.
+    client_routes! {
+        /// A table with a route of each kind.
+        SAMPLE_ROUTES:
+
+        /// It reads.
+        look {
+            method: Get,
+            path: "sample",
+            reads: GatewayRequest::Instance,
+            answer: Instance(InstanceState),
+        }
+
+        /// It changes something.
+        change {
+            method: Post,
+            path: "sample",
+            changes: Nested => |_| GatewayRequest::Instance,
+            answer: Instance(InstanceState),
+        }
+    }
+
+    const CALL: &str = r#"{"call_id":"5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a","body":{"flag":true}}"#;
 
     #[test]
     fn a_get_that_changes_something_is_found() {
@@ -132,16 +219,38 @@ mod tests {
         ]));
     }
 
+    /// AD-28: a route that may change something takes a call and nothing else, and passes on its id; one that
+    /// reads takes no body.
+    #[test]
+    fn a_call_id_is_asked_of_what_changes_something_and_of_nothing_else() {
+        let [look, change] = SAMPLE_ROUTES else {
+            panic!("two routes");
+        };
+        assert_eq!((look.ask)(None), Ok(Ask::read(GatewayRequest::Instance)));
+        for body in ["", CALL] {
+            assert_eq!(
+                (look.ask)(Some(body.as_bytes())),
+                Err(ApiError::BodyRefused)
+            );
+        }
+        let ask = (change.ask)(Some(CALL.as_bytes())).expect("a call");
+        let id = CallId::parse("5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a").expect("a call id");
+        assert_eq!(ask.call_id, Some(id));
+        assert_eq!((change.ask)(None), Err(ApiError::BodyInvalid));
+        for body in ["", r#"{"flag":true}"#, r#"{"body":{"flag":true}}"#] {
+            let refused = (change.ask)(Some(body.as_bytes()));
+            assert_eq!(refused, Err(ApiError::BodyInvalid), "{body}");
+        }
+    }
+
     /// What a route says of itself is what its request does, and nobody takes the place of another.
     #[test]
     fn a_route_says_what_its_request_does() {
         for route in ROUTES {
-            assert_eq!(
-                route.changes_state,
-                (route.request)().writes(),
-                "{}",
-                route.path
-            );
+            if !route.changes_state {
+                let ask = (route.ask)(None).expect("it takes no body");
+                assert!(!ask.request.writes(), "{}", route.path);
+            }
             let same = |other: &&Route| {
                 other.name == route.name
                     || (other.path == route.path && other.method == route.method)

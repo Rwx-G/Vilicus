@@ -8,105 +8,22 @@ use vilicus_types::{
     ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, UtcMillis,
 };
 
-use super::json::{MAX_SAFE_INTEGER, base64url, bytes};
+use super::json::{MAX_ITEMS, MAX_SAFE_INTEGER, base64url, bytes, from_bytes};
+use super::route::tests::SAMPLE_ROUTES;
+use super::sample::{Choice, Nested, Sample, accepted, call_id, id};
+use super::shape::{Shaped, field_name};
 use super::typescript::{self, Declarations, HEADER};
 use super::*;
-use crate::frame::SocketKind;
-use crate::wire::{ByteString, DecodeError, decode, encode};
+use crate::frame::{SocketKind, message_bytes};
+use crate::message::{Message, Request, RequestBody};
+use crate::value::Cbor;
+use crate::wire::{self, ByteString, DecodeError, Wire, decode, encode};
 
-client_type! {
-    /// A record with a field of each form.
-    Sample {
-        /// A truth value.
-        flag: bool,
-        /// An integer a number holds.
-        small: u16,
-        /// One it does not.
-        large: u64,
-        /// Text.
-        text: String,
-        /// An id.
-        id: Id,
-        /// An instant.
-        at: UtcMillis,
-        /// Bytes.
-        bytes: ByteString,
-        /// A closed set.
-        class: RetryClass,
-        /// Choices, in a list.
-        choices: Vec<Choice>,
-        /// A record that may be absent.
-        nested: Option<Nested>,
-        /// Text that may be absent.
-        note: Option<String>,
-    }
-}
-
-client_type! {
-    /// A choice
-    /// of three.
-    Choice [
-        /// It carries nothing.
-        Nothing => "nothing",
-        /// It carries an id.
-        One(Id) => "one",
-        /// It carries a list.
-        Many(Vec<u64>) => "many",
-    ]
-}
-
-client_type! {
-    /// A record in a record.
-    Nested {
-        /// A truth value.
-        flag: bool,
-    }
-}
-
-fn id() -> Id {
-    Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").expect("an id")
-}
-
-/// Values whose JSON is replayed in JavaScript: each form at its ends, and with what it may leave out.
-fn accepted() -> Vec<Sample> {
-    let least = Sample {
-        flag: false,
-        small: 0,
-        large: 0,
-        text: String::new(),
-        id: id(),
-        at: UtcMillis::MIN,
-        bytes: ByteString(Vec::new()),
-        class: RetryClass::Retryable,
-        choices: Vec::new(),
-        nested: None,
-        note: None,
-    };
-    let most = Sample {
-        flag: true,
-        small: u16::MAX,
-        large: u64::MAX,
-        text: "\u{e9}\u{1f3e0} \"\\/\u{8}\t\n\u{c}\r\u{1}\u{1f}\u{7f}\u{2028}</script>".to_owned(),
-        at: UtcMillis::MAX,
-        bytes: ByteString((0..=255).collect()),
-        class: RetryClass::UnknownOutcome,
-        choices: vec![
-            Choice::Nothing,
-            Choice::One(id()),
-            Choice::Many(Vec::new()),
-            Choice::Many(vec![0, MAX_SAFE_INTEGER.unsigned_abs() + 2, u64::MAX]),
-        ],
-        nested: Some(Nested { flag: true }),
-        note: Some(String::new()),
-        ..least.clone()
-    };
-    let between = Sample {
-        at: UtcMillis::from_millis(1_798_106_400_007).expect("in range"),
-        bytes: ByteString(vec![0xfb, 0xff]),
-        class: RetryClass::NotRetryable,
-        ..least.clone()
-    };
-    vec![least, most, between]
+/// The JSON of a value that is no whole answer.
+fn part<T: Wire + Shaped>(value: &T) -> String {
+    super::json::shaped(&value.to_cbor(), &T::SHAPE)
+        .as_str()
+        .to_owned()
 }
 
 /// `accepted()[0]` as JSON, with `from` replaced by `to`.
@@ -118,7 +35,7 @@ fn altered(from: &str, to: &str) -> String {
 
 /// JSON that is refused, by what is wrong with it.
 fn refused() -> Vec<(&'static str, String)> {
-    let choice = |choice: &str| altered("\"choices\":[]", &format!("\"choices\":[{choice}]"));
+    let choice = |choice: &str| altered("\"type\":[]", &format!("\"type\":[{choice}]"));
     let large = |large: &str| altered("\"large\":\"0\"", &format!("\"large\":{large}"));
     let small = |small: &str| altered("\"small\":0", &format!("\"small\":{small}"));
     let at = |at: &str| altered("0000-01-01T00:00:00.000Z", at);
@@ -142,15 +59,15 @@ fn refused() -> Vec<(&'static str, String)> {
         (
             "an undeclared field in a record of a record",
             altered(
-                "\"choices\":[]",
-                "\"choices\":[],\"nested\":{\"flag\":true,\"extra\":1}",
+                "\"type\":[]",
+                "\"type\":[],\"nested\":{\"flag\":true,\"extra\":1}",
             ),
         ),
         ("a field in another case", altered("\"flag\"", "\"Flag\"")),
         ("a field that is missing", altered("\"flag\":false,", "")),
         (
             "null for a field that may be absent",
-            altered("\"choices\":[]", "\"choices\":[],\"note\":null"),
+            altered("\"type\":[]", "\"type\":[],\"note\":null"),
         ),
         (
             "null for a field that may not",
@@ -193,6 +110,15 @@ fn refused() -> Vec<(&'static str, String)> {
             altered(&sample_id, &sample_id.to_uppercase()),
         ),
         ("an id of another version", altered("-7cc3-", "-4cc3-")),
+        ("the id of a call in uppercase", altered("-485a-", "-485A-")),
+        (
+            "the id of a call of no version",
+            altered("-485a-", "-005a-"),
+        ),
+        (
+            "the id of a call of another variant",
+            altered("-9c5a-", "-1c5a-"),
+        ),
         (
             "an instant without its decimals",
             at("0000-01-01T00:00:00Z"),
@@ -263,17 +189,23 @@ const ILL_TYPED: &[(&str, &str)] = &[
     ("a name outside its set", "{ ...sample, class: \"maybe\" }"),
     (
         "a choice as a name alone",
-        "{ ...sample, choices: [\"nothing\"] }",
+        "{ ...sample, type: [\"nothing\"] }",
     ),
     (
         "a choice without its value",
-        "{ ...sample, choices: [{ kind: \"one\" }] }",
+        "{ ...sample, type: [{ kind: \"one\" }] }",
     ),
     (
         "a choice with a value too many",
-        "{ ...sample, choices: [{ kind: \"nothing\", value: true }] }",
+        "{ ...sample, type: [{ kind: \"nothing\", value: true }] }",
     ),
     ("a field that is missing", "{ flag: true }"),
+    ("any text for one form", "{ ...sample, large: \"0\" }"),
+    ("one form for another", "{ ...sample, id: sample.large }"),
+    (
+        "the id of a call for that of a record",
+        "{ ...sample, id: sample.call }",
+    ),
 ];
 
 /// Integers and texts for `values.ts`, which are not those of an integer.
@@ -302,6 +234,42 @@ const NOT_BASE64URL: &[&str] = &[
     "\u{e9}\u{e9}",
 ];
 
+/// Texts for `values.ts`, which are not those of a UUIDv7.
+const NOT_IDS: &[&str] = &[
+    "",
+    "017F22E2-79B0-7CC3-98C4-DC0C0C07398F",
+    "017f22e279b07cc398c4dc0c0c07398f",
+    "5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a",
+    "017f22e2-79b0-7cc3-18c4-dc0c0c07398f",
+    "017f22e2-79b0-7cc3-98c4-dc0c0c07398f\n",
+];
+/// Texts for `values.ts`, which are not those of an instant.
+const NOT_TIMES: &[&str] = &[
+    "",
+    "2026-12-24",
+    "2026-12-24T10:00:00Z",
+    "2026-12-24T10:00:00.000+00:00",
+    "2026-02-30T00:00:00.000Z",
+    "2026-12-24T24:00:00.000Z",
+    "+010000-01-01T00:00:00.000Z",
+    "-000001-01-01T00:00:00.000Z",
+];
+
+/// What `values.ts` is tested to refuse is refused here too.
+#[test]
+fn a_text_that_is_not_of_a_form_is_refused() {
+    fn refused<T: Wire + Shaped + PartialEq + std::fmt::Debug>(texts: &[&str]) {
+        for text in texts {
+            let json = part(&(*text).to_owned());
+            assert!(from_bytes::<T>(json.as_bytes()).is_err(), "{text:?}");
+        }
+    }
+    refused::<Id>(NOT_IDS);
+    refused::<UtcMillis>(NOT_TIMES);
+    refused::<u64>(NOT_UINT64);
+    refused::<ByteString>(NOT_BASE64URL);
+}
+
 #[test]
 fn what_is_written_is_read_back_and_crosses_the_wire() {
     for sample in accepted() {
@@ -320,7 +288,7 @@ fn what_is_written_is_read_back_and_crosses_the_wire() {
 #[test]
 fn the_json_of_each_form_is_the_documented_one() {
     let sample = Sample {
-        choices: vec![Choice::Nothing, Choice::Many(vec![7])],
+        r#type: vec![Choice::Nothing, Choice::Many(vec![7])],
         nested: Some(Nested { flag: true }),
         large: 1 << 60,
         ..accepted().remove(2)
@@ -328,9 +296,10 @@ fn the_json_of_each_form_is_the_documented_one() {
     assert_eq!(
         to_json(&sample).as_str(),
         "{\"flag\":false,\"small\":0,\"large\":\"1152921504606846976\",\"text\":\"\",\
-         \"id\":\"017f22e2-79b0-7cc3-98c4-dc0c0c07398f\",\"at\":\"2026-12-24T10:00:00.007Z\",\
+         \"id\":\"017f22e2-79b0-7cc3-98c4-dc0c0c07398f\",\
+         \"call\":\"5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a\",\"at\":\"2026-12-24T10:00:00.007Z\",\
          \"bytes\":\"-_8\",\"class\":\"not_retryable\",\
-         \"choices\":[{\"kind\":\"nothing\"},{\"kind\":\"many\",\"value\":[\"7\"]}],\
+         \"type\":[{\"kind\":\"nothing\"},{\"kind\":\"many\",\"value\":[\"7\"]}],\
          \"nested\":{\"flag\":true}}"
     );
 }
@@ -348,7 +317,7 @@ fn what_no_type_has_is_refused() {
 /// A number JavaScript would have rounded is refused before its type is looked at, whatever type that is.
 #[test]
 fn a_number_past_the_safe_ones_is_no_json_of_this_api() {
-    let read = |number: i64| from_json::<u16>(number.to_string().as_bytes()).expect_err("refused");
+    let read = |number: i64| from_bytes::<u16>(number.to_string().as_bytes()).expect_err("refused");
     for safe in [MAX_SAFE_INTEGER, -MAX_SAFE_INTEGER] {
         assert!(matches!(read(safe), JsonRefused::Type(_)), "{safe}");
     }
@@ -377,9 +346,9 @@ fn a_refusal_says_what_is_wrong_to_this_side() {
     let refused = |json: &str| from_json::<InstanceState>(json.as_bytes()).expect_err("refused");
     assert_eq!(
         refused("{\"bootstrap_complete\":true,\"extra\":1}"),
-        JsonRefused::Type(DecodeError::UnknownField {
+        JsonRefused::Type(DecodeError::Invalid {
             type_name: "InstanceState",
-            field: "extra".to_owned()
+            reason: "a field that is not declared"
         })
     );
     assert_eq!(
@@ -388,26 +357,139 @@ fn a_refusal_says_what_is_wrong_to_this_side() {
     );
 }
 
+/// What a client sent is in no refusal, whatever its length, and what a value holds in no `Debug`.
+#[test]
+fn nothing_a_value_holds_is_printed() {
+    const SECRET: &str = "my secret passphrase";
+    let json = to_json(&accepted()[0]).as_str().to_owned();
+    let long = SECRET.repeat(10_000);
+    for refused in [
+        json.replacen("\"flag\"", &format!("\"{long}\":1,\"flag\""), 1),
+        json.replace("retryable", &long),
+        json.replace(
+            "\"type\":[]",
+            &format!("\"type\":[{{\"kind\":\"{long}\"}}]"),
+        ),
+        json.replace(
+            "\"type\":[]",
+            &format!("\"type\":[{{\"kind\":\"nothing\",\"{long}\":1}}]"),
+        ),
+        json.replace("\"large\":\"0\"", &format!("\"large\":\"{long}\"")),
+        json.replace("\"bytes\":\"\"", &format!("\"bytes\":\"{long}\"")),
+        json.replace(&id().to_string(), &long),
+    ] {
+        let error = from_json::<Sample>(refused.as_bytes()).expect_err("refused");
+        for text in [error.to_string(), format!("{error:?}")] {
+            assert!(!text.contains(SECRET) && text.len() < 200, "{}", text.len());
+        }
+    }
+    let sample = Sample {
+        text: SECRET.to_owned(),
+        note: Some(SECRET.to_owned()),
+        ..accepted().remove(0)
+    };
+    let call = Call {
+        call_id: call_id(),
+        body: sample.clone(),
+    };
+    for text in [
+        format!("{sample:?}"),
+        format!("{:?}", Choice::Many(vec![7])),
+        format!("{call:?}"),
+        format!("{:?}", to_json(&sample)),
+    ] {
+        assert!(!text.contains(SECRET) && !text.contains('7'), "{text}");
+    }
+}
+
+/// A field may have the name of a keyword, which Rust writes raw.
+#[test]
+fn a_raw_name_is_written_plain() {
+    assert_eq!(field_name(stringify!(r#type)), "type");
+    assert_eq!(field_name("r"), "r");
+    assert_eq!(field_name("rtype"), "rtype");
+}
+
+/// AD-28: the envelope has an id and a body, and nothing else.
+#[test]
+fn a_call_has_its_id_beside_its_body() {
+    let call = Call {
+        call_id: call_id(),
+        body: Nested { flag: true },
+    };
+    let json = r#"{"call_id":"5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a","body":{"flag":true}}"#;
+    assert_eq!(to_json(&call).as_str(), json);
+    assert_eq!(decode(&encode(&call).expect("encoded")), Ok(call.clone()));
+    assert_eq!(from_json(json.as_bytes()), Ok(call.clone()));
+    let more = wire::record([
+        ("call_id", call.call_id.to_cbor()),
+        ("body", call.body.to_cbor()),
+        ("extra", true.to_cbor()),
+    ]);
+    assert!(Call::<Nested>::from_cbor(&more).is_err());
+    for refused in [
+        json.replace("5a5a5a5a-5a5a-485a", "5A5a5a5a-5a5a-485a"),
+        json.replace("-485a-", "-005a-"),
+        json.replace("\"call_id\"", "\"callId\""),
+        json.replace(",\"body\":{\"flag\":true}", ""),
+        json.replace("}}", "},\"extra\":1}"),
+        json.replace("true", "null"),
+    ] {
+        assert!(
+            from_json::<Call<Nested>>(refused.as_bytes()).is_err(),
+            "{refused}"
+        );
+    }
+}
+
 /// The largest text the frame to the Core could hold does not become more memory than its frame would.
 #[test]
 fn more_values_than_a_frame_holds_are_refused() {
     let list = |count: usize| format!("[{}\"1\"]", "\"1\",".repeat(count - 1));
-    let most = SocketKind::Control.max_items() - 1;
-    let read = from_json::<Vec<u64>>(list(most).as_bytes()).expect("read");
+    let most = MAX_ITEMS - 1;
+    let read = from_bytes::<Vec<u64>>(list(most).as_bytes()).expect("read");
     assert_eq!(read.len(), most);
-    assert!(encode(&read).is_ok_and(|bytes| {
-        crate::wire::decode_with_max_items::<Vec<u64>>(&bytes, SocketKind::Control.max_items())
-            .is_ok()
-    }));
-    let one_more = from_json::<Vec<u64>>(list(most + 1).as_bytes());
+    let one_more = from_bytes::<Vec<u64>>(list(most + 1).as_bytes());
     assert!(matches!(one_more, Err(JsonRefused::Json { .. })));
     // A field is counted with its name: three values for each of these records.
-    let records = SocketKind::Control.max_items() / 3 + 1;
+    let records = MAX_ITEMS / 3 + 1;
     let record = to_json(&Nested { flag: true });
     let many = format!("[{}]", vec![record.as_str(); records].join(","));
-    assert!(from_json::<Vec<Nested>>(many.as_bytes()).is_err());
+    assert!(from_bytes::<Vec<Nested>>(many.as_bytes()).is_err());
     let deep = "[".repeat(100_000);
-    assert!(from_json::<Vec<u64>>(deep.as_bytes()).is_err());
+    assert!(from_bytes::<Vec<u64>>(deep.as_bytes()).is_err());
+}
+
+/// A request of the Core whose body is as deep as those a story will add.
+struct Asked(Vec<u64>);
+
+impl Wire for Asked {
+    fn to_cbor(&self) -> Cbor {
+        wire::tagged("asked", self.0.to_cbor())
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let read = wire::variant(value, "Asked")?;
+        Vec::from_cbor(read.payload("Asked")?).map(Self)
+    }
+}
+
+impl RequestBody for Asked {
+    fn writes(&self) -> bool {
+        true
+    }
+}
+
+/// The largest list a client may send reaches the Core: the envelope around it has its room.
+#[test]
+fn the_most_values_a_client_may_send_fit_the_frame_to_the_core() {
+    let list = format!("[{}\"1\"]", "\"1\",".repeat(MAX_ITEMS - 2));
+    let body = from_bytes::<Vec<u64>>(list.as_bytes()).expect("at the bound");
+    let request = Request::write(id(), call_id(), Asked(body)).expect("it writes");
+    let message = Message::<Asked, u64>::Request(request);
+    let kind = SocketKind::Control;
+    let bytes = message_bytes(kind, &message).expect("it fits");
+    assert!(wire::decode_with_max_items::<Message<Asked, u64>>(&bytes, kind.max_items()).is_ok());
 }
 
 /// RFC 4648, section 10, in the alphabet of section 5 and without padding.
@@ -444,7 +526,7 @@ fn an_error_has_a_code_a_message_key_and_a_retry_class() {
                 told.code, told.retry_class
             )
         );
-        assert_eq!(ApiError::of_core(&told), *error);
+        assert_eq!(ApiError::of_core(&told, true), *error);
         assert!(!codes.contains(&told.code), "{} is given twice", told.code);
         codes.push(told.code);
     }
@@ -464,20 +546,52 @@ fn an_error_that_is_not_declared_is_told_as_one_that_is() {
         (RetryClass::NotRetryable, ApiError::UnexpectedReply),
         (RetryClass::UnknownOutcome, ApiError::OutcomeUnknown),
     ] {
-        assert_eq!(ApiError::of_core(&undeclared(retry_class)), told);
+        assert_eq!(ApiError::of_core(&undeclared(retry_class), true), told);
     }
     let otherwise = ClientError {
         retry_class: RetryClass::UnknownOutcome,
         ..ApiError::Busy.to_client_error()
     };
-    assert_eq!(ApiError::of_core(&otherwise), ApiError::OutcomeUnknown);
+    assert_eq!(
+        ApiError::of_core(&otherwise, true),
+        ApiError::OutcomeUnknown
+    );
+}
+
+/// A request that changes nothing has no outcome to doubt: whatever the Core says of it, a client may ask again.
+#[test]
+fn a_request_that_reads_is_never_of_unknown_outcome() {
+    let mut of_unknown_outcome = 0;
+    for error in ApiError::ALL {
+        let told = ApiError::of_core(&error.to_client_error(), false);
+        if error.retry_class() == RetryClass::UnknownOutcome {
+            of_unknown_outcome += 1;
+            assert_eq!(told.retry_class(), RetryClass::Retryable);
+        } else {
+            assert_eq!(told, *error);
+        }
+    }
+    assert!(of_unknown_outcome > 0);
+    assert_eq!(
+        ApiError::in_doubt(false).retry_class(),
+        RetryClass::Retryable
+    );
+    assert_eq!(
+        ApiError::in_doubt(true).retry_class(),
+        RetryClass::UnknownOutcome
+    );
 }
 
 /// The vectors in TypeScript: values the compiler checks against the printed types, and their JSON.
 fn samples() -> String {
     let mut declarations = Declarations::default();
-    declarations.of(&<Sample as shape::Shaped>::SHAPE);
-    let text = |text: &str| to_json(&text.to_owned()).as_str().to_owned();
+    declarations.of(&Sample::SHAPE);
+    let tables = typescript::tables(SAMPLE_ROUTES, &mut declarations);
+    let call = Call {
+        call_id: call_id(),
+        body: Nested { flag: true },
+    };
+    let text = |text: &str| part(&text.to_owned());
     let list = |items: Vec<String>| {
         let lines: Vec<String> = items.iter().map(|item| format!("  {item},\n")).collect();
         lines.concat()
@@ -490,10 +604,9 @@ fn samples() -> String {
     let refused = refused()
         .into_iter()
         .map(|(what, json)| format!("[{}, {}]", text(what), text(&json)));
-    let times = accepted.iter().map(|sample| {
-        let at = to_json(&sample.at);
-        format!("[{}, {}]", at.as_str(), sample.at.as_millis())
-    });
+    let times = accepted
+        .iter()
+        .map(|sample| format!("[{}, {}]", part(&sample.at), sample.at.as_millis()));
     let integers = [
         0,
         1,
@@ -501,30 +614,35 @@ fn samples() -> String {
         MAX_SAFE_INTEGER.unsigned_abs() + 2,
         u64::MAX,
     ];
-    let integers = integers.map(|number| format!("[{number}n, {}]", to_json(&number).as_str()));
-    let bytes = accepted.iter().map(|sample| {
-        format!(
-            "[{:?}, {}]",
-            sample.bytes.0,
-            to_json(&sample.bytes).as_str()
-        )
-    });
+    let integers = integers.map(|number| format!("[{number}n, {}]", part(&number)));
+    let bytes = accepted
+        .iter()
+        .map(|sample| format!("[{:?}, {}]", sample.bytes.0, part(&sample.bytes)));
     let ill_typed: Vec<String> = ILL_TYPED
         .iter()
         .map(|(what, value)| format!("  // @ts-expect-error: {what}\n  {value},\n"))
         .collect();
     let texts = |texts: &[&str]| list(texts.iter().map(|item| text(item)).collect());
     format!(
-        "{HEADER}\nimport type {{ Base64Url, Id, Timestamp, Uint64 }} from \"../src/api/client-api.generated.ts\";\n{}\n\
-         export const accepted: ReadonlyArray<Sample> = [\n{}];\n\n\
+        "{HEADER}\nimport type {{\n  Base64Url,\n  CallId,\n  Id,\n  Timestamp,\n  Uint16,\n  Uint64,\n}} from \"../src/api/client-api.generated.ts\";\n{}{tables}\n\
+         /** `T`, whose forms may be any text: what is checked of a literal here is all but these. */\n\
+         type Plain<T> = T extends Base64Url | CallId | Id | Timestamp | Uint64\n  ? string\n  : T extends object\n    ? {{ [Key in keyof T]: Plain<T[Key]> }}\n    : T;\n\n\
+         export const accepted: ReadonlyArray<Plain<Sample>> = [\n{}];\n\n\
          /** The JSON the Core reads and writes for each of them. */\nexport const acceptedJson: ReadonlyArray<string> = [\n{}];\n\n\
          /** JSON the Core refuses, by what is wrong with it. */\nexport const refusedJson: ReadonlyArray<readonly [string, string]> = [\n{}];\n\n\
-         const sample: Sample = {};\n\n\
+         const plain: Plain<Sample> = {};\nconst sample = plain as Sample;\n\n\
          /** Values that are not of the type: the compiler refuses each. */\nexport const illTyped: ReadonlyArray<Sample> = [\n{}];\n\n\
-         export const instants: ReadonlyArray<readonly [Timestamp, number]> = [\n{}];\n\n\
-         export const integers: ReadonlyArray<readonly [bigint, Uint64]> = [\n{}];\n\n\
+         export const change: Plain<Calls[\"change\"]> = {};\n\n\
+         /** What a route that changes something is not sent. */\nexport const notCalls: ReadonlyArray<Calls[\"change\"]> = [\n\
+           // @ts-expect-error: a body without a call id\n  {{ body: {{ flag: true }} }},\n\
+           // @ts-expect-error: a body alone\n  {{ flag: true }},\n];\n\n\
+         export const ids: ReadonlyArray<string> = [\n{}];\n\n\
+         export const notIds: ReadonlyArray<string> = [\n{}];\n\n\
+         export const notInstants: ReadonlyArray<string> = [\n{}];\n\n\
+         export const instants: ReadonlyArray<readonly [string, number]> = [\n{}];\n\n\
+         export const integers: ReadonlyArray<readonly [bigint, string]> = [\n{}];\n\n\
          export const notUint64: ReadonlyArray<string> = [\n{}];\n\n\
-         export const byteStrings: ReadonlyArray<readonly [ReadonlyArray<number>, Base64Url]> = [\n{}];\n\n\
+         export const byteStrings: ReadonlyArray<readonly [ReadonlyArray<number>, string]> = [\n{}];\n\n\
          export const notBase64Url: ReadonlyArray<string> = [\n{}];\n",
         declarations.into_text(),
         list(json.clone()),
@@ -532,6 +650,10 @@ fn samples() -> String {
         list(refused.collect()),
         json[0],
         ill_typed.concat(),
+        to_json(&call).as_str(),
+        texts(&[&id().to_string()]),
+        texts(NOT_IDS),
+        texts(NOT_TIMES),
         list(times.collect()),
         list(integers.to_vec()),
         texts(NOT_UINT64),

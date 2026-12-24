@@ -1,23 +1,52 @@
 // Generated from crates/vilicus-proto/src/client by its tests, which fail when this file is not what they print.
 // Never edit or format it. To write it again: VILICUS_WRITE_GENERATED=1 cargo test -p vilicus-proto generated
 
+/**
+ * # What a client does with what it does not know
+ *
+ * A client may be older than its server, and something else may answer in the place of the Gateway.
+ *
+ * - An error whose code it does not know: it goes by the `retry_class`, and shows a general message.
+ * - A `retry_class` it does not know: it takes it for `unknown_outcome`.
+ * - A field of an answer it does not know: it leaves it out of account.
+ * - A new variant of a choice, or a new name in a closed set, other than an error, comes in an answer only under a new version of the path. An older client never meets one.
+ * - An answer that is not of its declared type and has no error either, such as one of HTTP itself (400 or 431 without a body) or of a reverse proxy: a request that changes nothing may be sent again; that of a call is taken for `unknown_outcome`.
+ * - A call sent again keeps its `call_id` and its body, so that the Core can tell it from a new one (AD-28).
+ *
+ * The server is never as lenient: what a client sends and the server does not know is refused.
+ */
+
+declare const form: unique symbol;
+
+/** Text in one form. A client gets such a value in an answer, or from a function of `values.ts`. */
+type TextOf<Form extends string> = string & { readonly [form]: Form };
+
 /** An id: a UUIDv7 in lowercase hyphenated text. Nothing is read from it. */
-export type Id = string;
+export type Id = TextOf<"Id">;
+
+/** The id of a call: a UUID in lowercase hyphenated text. */
+export type CallId = TextOf<"CallId">;
 
 /** An instant in UTC, as `Date.toISOString` writes it. */
-export type Timestamp = string;
+export type Timestamp = TextOf<"Timestamp">;
 
-/** The decimal digits of an integer below 2^64, which a number would round: see `values.ts`. */
-export type Uint64 = string;
+/** The decimal digits of an integer below 2^64, which a number would round. */
+export type Uint64 = TextOf<"Uint64">;
 
-/** Bytes in base64url without padding: see `values.ts`. */
-export type Base64Url = string;
+/** Bytes in base64url without padding. */
+export type Base64Url = TextOf<"Base64Url">;
+
+/** An integer from 0 to 65535. TypeScript has no type for a range: the server refuses any other number. */
+export type Uint16 = number;
 
 export type ErrorCode =
   | "gateway.bad_host"
   | "gateway.not_found"
   | "gateway.method_not_allowed"
+  | "gateway.query_refused"
   | "gateway.body_refused"
+  | "gateway.body_invalid"
+  | "gateway.body_too_large"
   | "gateway.core_unavailable"
   | "gateway.outcome_unknown"
   | "gateway.unexpected_reply"
@@ -31,7 +60,10 @@ export type ErrorMessageKey =
   | "error.gateway.bad_host"
   | "error.gateway.not_found"
   | "error.gateway.method_not_allowed"
+  | "error.gateway.query_refused"
   | "error.gateway.body_refused"
+  | "error.gateway.body_invalid"
+  | "error.gateway.body_too_large"
   | "error.gateway.core_unavailable"
   | "error.gateway.outcome_unknown"
   | "error.gateway.unexpected_reply"
@@ -56,6 +88,17 @@ export interface ApiError {
   readonly retry_class: RetryClass;
 }
 
+/**
+ * The body of a request that may change something. The server recognises a call that is sent again by its id,
+ * which the client makes, once for each call, before it puts it in any queue.
+ */
+export interface Call<Body> {
+  /** The id of the call. */
+  readonly call_id: CallId;
+  /** What is asked. */
+  readonly body: Body;
+}
+
 /** What anybody who reaches the Gateway may know of the instance. */
 export interface InstanceState {
   /** Whether it has its first administrator: a client shows the setup page until then. */
@@ -67,6 +110,10 @@ export const routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
   instance: { method: "GET", path: "/api/v1/instance", changesState: false },
 } as const;
+
+/** What is sent to each of those that change something. The others take no body. */
+export interface Calls {
+}
 
 /** What each of them is answered, when it is not an `ApiError`. */
 export interface Answers {

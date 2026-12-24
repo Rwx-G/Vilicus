@@ -17,10 +17,12 @@ use crate::log;
 /// The status that goes with an error. A client reads the error.
 const fn status(error: ApiError) -> StatusCode {
     match error {
-        ApiError::BadHost => StatusCode::BAD_REQUEST,
+        ApiError::BadHost | ApiError::QueryRefused | ApiError::BodyInvalid => {
+            StatusCode::BAD_REQUEST
+        }
         ApiError::NotFound => StatusCode::NOT_FOUND,
         ApiError::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-        ApiError::BodyRefused => StatusCode::PAYLOAD_TOO_LARGE,
+        ApiError::BodyRefused | ApiError::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         ApiError::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
         ApiError::UnexpectedReply => StatusCode::BAD_GATEWAY,
         ApiError::CoreUnavailable | ApiError::Stopping | ApiError::Busy => {
@@ -33,11 +35,7 @@ const fn status(error: ApiError) -> StatusCode {
 }
 
 /// The route of `path` for `method`, or the answer that there is none.
-fn route(
-    method: &Method,
-    path: &str,
-    has_body: bool,
-) -> Result<&'static Route, Box<Response<Bytes>>> {
+fn route(method: &Method, path: &str) -> Result<&'static Route, Box<Response<Bytes>>> {
     let on_path: Vec<&'static Route> = ROUTES.iter().filter(|route| route.path == path).collect();
     if on_path.is_empty() {
         return Err(Box::new(refusal(ApiError::NotFound)));
@@ -53,9 +51,6 @@ fn route(
         }
         return Err(Box::new(response));
     };
-    if has_body {
-        return Err(Box::new(refusal(ApiError::BodyRefused)));
-    }
     Ok(route)
 }
 
@@ -66,11 +61,16 @@ pub(crate) async fn answer(
     path: &str,
     has_body: bool,
 ) -> Response<Bytes> {
-    let route = match route(method, path, has_body) {
+    let route = match route(method, path) {
         Ok(route) => route,
         Err(refusal) => return *refusal,
     };
-    match core.ask((route.request)()).await {
+    // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
+    let ask = match (route.ask)(has_body.then_some(&[])) {
+        Ok(ask) => ask,
+        Err(error) => return refusal(error),
+    };
+    match core.ask(ask.request).await {
         Ok(reply) => match (route.answer)(&reply) {
             Some(answer) => written(StatusCode::OK, answer),
             None => {
@@ -92,8 +92,8 @@ pub(crate) async fn answer(
 fn told(error: &AskError, changes_state: bool) -> ApiError {
     match error {
         AskError::Refused(refused) => {
-            let told = ApiError::of_core(refused);
-            if told.to_client_error() != *refused {
+            let told = ApiError::of_core(refused, changes_state);
+            if ApiError::of_core(refused, true).to_client_error() != *refused {
                 log::line(format_args!(
                     "the Core refused with {}, which the client API does not declare",
                     refused.code

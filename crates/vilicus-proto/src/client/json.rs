@@ -6,16 +6,22 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
-use vilicus_types::{Id, UtcMillis};
+use vilicus_types::{CallId, Id, UtcMillis};
 
-use crate::client::shape::{Shape, Shaped};
+use crate::client::shape::{Declared, Shape, Shaped};
 use crate::frame::SocketKind;
 use crate::profile;
 use crate::value::{Cbor, Map};
 use crate::wire::{self, ByteString, DecodeError, Wire};
 
-/// The most values one JSON text may hold, counted as the frame to the Core counts them, which takes no more.
-const MAX_ITEMS: usize = SocketKind::Control.max_items();
+/// Data items that a request to the Core has around the body a client sent.
+const ENVELOPE: usize = 16;
+
+/// The most values one JSON text may hold, the names of members included. The frame to the Core takes no more
+/// data items, and a value is never fewer here than there: a choice that carries nothing is one item there and
+/// three here, so a text with very many of them is refused though its frame would not be. The frame itself is
+/// checked as it is made ([`message_bytes`](crate::frame::message_bytes)).
+pub(super) const MAX_ITEMS: usize = SocketKind::Control.max_items() - ENVELOPE;
 
 /// The largest integer of which JavaScript holds each neighbour too, `Number.MAX_SAFE_INTEGER`.
 pub(super) const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
@@ -24,22 +30,21 @@ pub(super) const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 const KIND: &str = "kind";
 const VALUE: &str = "value";
 
-/// A type of the client API. Those that are, are declared in this crate, whose private trait this one needs.
-///
-/// An integer that JavaScript could round has no place in one until it is given a form:
+/// A type of the client API. Those that are, are declared in this crate, whose private traits this one needs.
+/// Text is none, so no message can be a whole answer:
 ///
 /// ```compile_fail
-/// vilicus_proto::client::to_json(&-1_i64);
+/// vilicus_proto::client::to_json(&"the file core.db is locked".to_owned());
 /// ```
 ///
-/// nor does an error that is not declared:
+/// nor is an error that is not declared:
 ///
 /// ```compile_fail
 /// vilicus_proto::client::to_json(&String::from("a").parse::<u16>().unwrap_err());
 /// ```
-pub trait ClientType: Wire + Shaped {}
+pub trait ClientType: Wire + Shaped + Declared {}
 
-impl<T: Wire + Shaped> ClientType for T {}
+impl<T: Wire + Shaped + Declared> ClientType for T {}
 
 /// A JSON text a client may get. Only this module makes one, from a [`ClientType`] or an
 /// [`ApiError`](super::ApiError), so the body of an answer cannot be a text somebody wrote:
@@ -47,8 +52,15 @@ impl<T: Wire + Shaped> ClientType for T {}
 /// ```compile_fail
 /// vilicus_proto::client::ClientJson("the file core.db is locked".to_owned());
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClientJson(String);
+
+/// Its length alone: an answer may hold what no log has.
+impl fmt::Debug for ClientJson {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "ClientJson({} bytes)", self.0.len())
+    }
+}
 
 impl ClientJson {
     /// The text.
@@ -62,7 +74,7 @@ impl ClientJson {
     }
 }
 
-/// Why a JSON text was refused. It is for the log of this side: a client gets an
+/// Why a JSON text was refused. It is for the log of this side, so it has nothing of the text: a client gets an
 /// [`ApiError`](super::ApiError).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JsonRefused {
@@ -92,12 +104,21 @@ impl fmt::Display for JsonRefused {
 impl std::error::Error for JsonRefused {}
 
 impl From<DecodeError> for JsonRefused {
+    /// Without the names the client gave, which may be of any length and hold anything.
     fn from(error: DecodeError) -> Self {
-        Self::Type(error)
+        Self::Type(match error {
+            DecodeError::UnknownField { type_name, .. } => {
+                invalid(type_name, "a field that is not declared")
+            }
+            DecodeError::UnknownName { type_name, .. } => {
+                invalid(type_name, "a name that is not declared")
+            }
+            other => other,
+        })
     }
 }
 
-pub(super) fn from_bytes<T: ClientType>(bytes: &[u8]) -> Result<T, JsonRefused> {
+pub(super) fn from_bytes<T: Wire + Shaped>(bytes: &[u8]) -> Result<T, JsonRefused> {
     let mut reader = serde_json::Deserializer::from_slice(bytes);
     let left = Cell::new(MAX_ITEMS);
     let json = Item(&left)
@@ -254,6 +275,10 @@ fn read(json: &Json, shape: &Shape) -> Result<Cbor, DecodeError> {
         Shape::Id => Id::parse(text(json, "Id")?)
             .map(|id| id.to_cbor())
             .map_err(|_| invalid("Id", "not a lowercase hyphenated UUIDv7")),
+        Shape::CallId => CallId::parse(text(json, "CallId")?)
+            .map(|id| id.to_cbor())
+            .map_err(|_| invalid("CallId", "not the lowercase hyphenated text of a UUID")),
+        Shape::Body(shape) => read(json, shape),
         Shape::Time => {
             let text = text(json, "UtcMillis")?;
             UtcMillis::parse_rfc3339(text)
@@ -337,6 +362,8 @@ fn write(value: &Cbor, shape: &Shape, json: &mut String) {
         (Shape::Uint64, Cbor::Unsigned(number)) => write_text(&number.to_string(), json),
         (Shape::Text | Shape::Names { .. }, Cbor::Text(text)) => write_text(text, json),
         (Shape::Id, value) => write_text(&of::<Id>(value).to_string(), json),
+        (Shape::CallId, value) => write_text(&of::<CallId>(value).to_string(), json),
+        (Shape::Body(shape), value) => write(value, shape, json),
         (Shape::Time, value) => write_text(&of::<UtcMillis>(value).to_string(), json),
         (Shape::Bytes, value) => write_text(&base64url(&of::<ByteString>(value).0), json),
         (Shape::List(shape), Cbor::Array(items)) => {
@@ -365,7 +392,8 @@ fn write(value: &Cbor, shape: &Shape, json: &mut String) {
             json.push('}');
         }
         (Shape::Choice { name, variants, .. }, value) => {
-            let read = wire::variant(value, name).expect("a choice has the form of one");
+            let read = wire::variant(value, name)
+                .unwrap_or_else(|_| panic!("{name} has the form of a choice"));
             json.push_str("{\"kind\":");
             write_text(read.name, json);
             if let Some(payload) = read.payload {
@@ -380,12 +408,12 @@ fn write(value: &Cbor, shape: &Shape, json: &mut String) {
             }
             json.push('}');
         }
-        (shape, value) => panic!("{value:?} is not of the shape {shape:?}"),
+        (shape, _) => panic!("a value is not of the shape {shape:?}"),
     }
 }
 
 fn of<T: Wire>(value: &Cbor) -> T {
-    T::from_cbor(value).expect("a type writes what it reads")
+    T::from_cbor(value).unwrap_or_else(|_| panic!("a type writes what it reads"))
 }
 
 fn write_text(text: &str, json: &mut String) {

@@ -94,9 +94,15 @@ client_errors! {
         NotFound: "gateway.not_found", NotRetryable;
         /// The path is there, for other methods.
         MethodNotAllowed: "gateway.method_not_allowed", NotRetryable;
+        /// The request has a query, and the route takes none.
+        QueryRefused: "gateway.query_refused", NotRetryable;
         /// The request has a body, and the route takes none.
         BodyRefused: "gateway.body_refused", NotRetryable;
-        /// The Core does not run, or did not answer; nothing changed.
+        /// The route takes a call, and the body is not one: it is absent, no JSON, or not of the type.
+        BodyInvalid: "gateway.body_invalid", NotRetryable;
+        /// The body holds more than one request to the Core can.
+        BodyTooLarge: "gateway.body_too_large", NotRetryable;
+        /// The Core does not run, or did not answer. Nothing changed.
         CoreUnavailable: "gateway.core_unavailable", Retryable;
         /// The Core did not answer a request that changes something, or its answer was lost.
         OutcomeUnknown: "gateway.outcome_unknown", UnknownOutcome;
@@ -121,9 +127,23 @@ impl ApiError {
         shaped(&self.to_client_error().to_cbor(), &Self::SHAPE)
     }
 
-    /// What a client gets for a refusal of the Core. One that is not declared, or differs from its declaration,
-    /// becomes [`Self::UnexpectedReply`], or [`Self::OutcomeUnknown`] where the request may have had an effect.
-    pub fn of_core(refused: &ClientError) -> Self {
+    /// What a client gets when nobody knows whether its request was served. One that changes nothing has no
+    /// outcome to doubt, and may be sent again.
+    pub const fn in_doubt(changes_state: bool) -> Self {
+        if changes_state {
+            Self::OutcomeUnknown
+        } else {
+            Self::CoreUnavailable
+        }
+    }
+
+    /// What a client gets for a refusal by the Core of a request that changes something, or not. One that is not
+    /// declared, or differs from its declaration, becomes [`Self::UnexpectedReply`], or
+    /// [`Self::OutcomeUnknown`] where the request may have had an effect.
+    pub fn of_core(refused: &ClientError, changes_state: bool) -> Self {
+        if refused.retry_class == RetryClass::UnknownOutcome && !changes_state {
+            return Self::in_doubt(changes_state);
+        }
         let declared = Self::ALL
             .iter()
             .find(|error| error.to_client_error() == *refused);

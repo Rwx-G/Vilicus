@@ -24,10 +24,35 @@ test("a number JavaScript rounds is among those the Core refuses", () => {
   assert.ok(rounded.length > 0);
 });
 
-test("an instant is what Date reads and writes", () => {
+test("an instant is what Date reads and writes, from year 0 to 9999", () => {
   for (const [text, milliseconds] of samples.instants) {
-    assert.equal(Date.parse(text), milliseconds);
-    assert.equal(new Date(milliseconds).toISOString(), text);
+    assert.equal(values.dateFromTimestamp(text).getTime(), milliseconds);
+    assert.equal(values.timestampFromDate(new Date(milliseconds)), text);
+  }
+  for (const text of samples.notInstants) {
+    assert.throws(() => values.dateFromTimestamp(text), RangeError, text);
+  }
+  const times = samples.instants.map(([, milliseconds]) => milliseconds);
+  for (const outside of [Math.min(...times) - 1, Math.max(...times) + 1, NaN]) {
+    assert.throws(() => values.timestampFromDate(new Date(outside)), RangeError);
+  }
+});
+
+test("an id is taken in its one text", () => {
+  for (const text of samples.ids) {
+    assert.equal(values.idFromText(text), text);
+  }
+  for (const text of samples.notIds) {
+    assert.throws(() => values.idFromText(text), RangeError, text);
+  }
+});
+
+test("a call has a new id each time, in the form the Core reads", () => {
+  const form = samples.change.call_id.replaceAll(/[0-9a-f]/g, "x");
+  const ids = Array.from({ length: 100 }, () => values.newCallId());
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ids) {
+    assert.equal(id.replaceAll(/[0-9a-f]/g, "x"), form);
   }
 });
 

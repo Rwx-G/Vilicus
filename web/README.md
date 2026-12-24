@@ -9,7 +9,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19). Story 7
 | Path | What it is |
 |---|---|
 | `src/api/client-api.generated.ts` | The requests, answers and errors, printed by `vilicus-proto`. Never edited or formatted by hand |
-| `src/api/values.ts` | The two forms of the API that JavaScript has another type for: 64-bit integers and bytes |
+| `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
 | `test/samples.generated.ts` | Vectors printed by the tests of `vilicus-proto`, which replay them too |
 | `check.sh` | The packages, the types and the tests, in the pinned Node image |
 

@@ -4,7 +4,7 @@
 //! The traits here are public in a private module: a type outside this crate cannot have a shape, so none can
 //! be sent to a client that is not declared here (Story 7.2, AC1).
 
-use vilicus_types::{Id, RetryClass, UtcMillis};
+use vilicus_types::{CallId, Id, RetryClass, UtcMillis};
 
 use crate::value::Cbor;
 use crate::wire::{ByteString, DecodeError, Fields, Wire};
@@ -22,10 +22,14 @@ pub enum Shape {
     Text,
     /// An [`Id`].
     Id,
+    /// A [`CallId`].
+    CallId,
     /// A [`UtcMillis`].
     Time,
     /// A [`ByteString`].
     Bytes,
+    /// What a [`Call`](super::Call) carries beside its id.
+    Body(&'static Shape),
     /// An array.
     List(&'static Shape),
     /// One name of a closed set.
@@ -82,6 +86,18 @@ pub struct Variant {
     /// The shape of what it carries: one, or none.
     pub payload: &'static [&'static Shape],
 }
+
+/// The name a field has on the wire, in JSON and in TypeScript: that in Rust, where a keyword is written raw.
+pub const fn field_name(name: &'static str) -> &'static str {
+    match name.as_bytes() {
+        [b'r', b'#', ..] => name.split_at(2).1,
+        _ => name,
+    }
+}
+
+/// A type that `client_type!` declares, or a [`Call`](super::Call) of one. Text, a number or a list alone is
+/// none, so nothing of the kind can be the whole of an answer.
+pub trait Declared {}
 
 /// A type that has a shape.
 pub trait Shaped: Sized {
@@ -149,6 +165,7 @@ shapes!(
     u64 => Uint64,
     String => Text,
     Id => Id,
+    CallId => CallId,
     UtcMillis => Time,
     ByteString => Bytes,
 );

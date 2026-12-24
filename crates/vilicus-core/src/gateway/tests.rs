@@ -252,7 +252,10 @@ fn kept(service: &GatewayService) -> Kept {
     (*bootstrap_complete, *certificate_installed, temporary)
 }
 
-/// Story 7.2, AC4: every GET of the client API, called on the socket of the Gateway, leaves the Core as it was.
+/// Story 7.2, AC4: every GET of the client API, called on the socket of the Gateway, leaves the service of the
+/// Gateway as it was. It sees nothing else: a request that wrote to `core.db`, to a file or to another part of
+/// the Core would pass. The service holds none of these today, and [`kept`] does not compile once it has a field
+/// more; whoever adds one extends what is compared.
 #[test]
 fn no_get_of_the_client_api_changes_anything() {
     let core = Core::new(LIMITS);
@@ -268,7 +271,8 @@ fn no_get_of_the_client_api_changes_anything() {
     let gets = ROUTES.iter().filter(|route| route.method == Method::Get);
     let mut called = 0;
     for route in gets {
-        let request = Request::read(id, (route.request)()).expect("a request that reads");
+        let ask = (route.ask)(None).expect("it takes no body");
+        let request = Request::read(id, ask.request).expect("a request that reads");
         client.send(&Message::<_, GatewayReply>::Request(request));
         let Message::Response(Response { result, .. }) =
             client.receive::<Message<GatewayRequest, GatewayReply>>()
@@ -287,7 +291,7 @@ fn no_get_of_the_client_api_changes_anything() {
 #[test]
 fn a_request_that_is_not_served_is_told_with_a_declared_error() {
     for refused in crate::sockets::not_served_errors() {
-        let declared = ApiError::of_core(&refused);
+        let declared = ApiError::of_core(&refused, true);
         assert_eq!(declared.to_client_error(), refused);
     }
 }

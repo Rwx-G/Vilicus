@@ -11,6 +11,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What no release has: a sample of the client API with every form of a value, for the fuzz targets.
+# ci/check_packaging.py refuses a release built with it.
+testing = []
+
 [dependencies]
 vilicus-types.workspace = true
 minicbor.workspace = true

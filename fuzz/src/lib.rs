@@ -23,7 +23,8 @@ use vilicus_proto::audit::{
     AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt, AuditRecord,
     AuditReply, AuditRequest, ParametersHash,
 };
-use vilicus_proto::client::{ClientType, InstanceState, from_json, to_json};
+use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
+use vilicus_proto::client::{Call, ClientType, InstanceState, from_json, to_json};
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
     PrivateDestination, TunnelBudget,
@@ -72,6 +73,8 @@ const MIB: u64 = 1 << 20;
 pub enum Input {
     /// The bytes of one message.
     Message,
+    /// JSON of the client API.
+    Json,
     /// A stream of frames, each a length prefix and a message.
     Frames,
     /// One frame whose message is described by a repetition, read by [`expand`], so that the
@@ -84,6 +87,7 @@ impl Input {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Message => "message",
+            Self::Json => "json",
             Self::Frames => "frames",
             Self::Repeated => "repeated",
         }
@@ -94,7 +98,7 @@ impl Input {
     pub fn shape(self, message: &[u8]) -> Vec<u8> {
         let len = u32::try_from(message.len()).expect("a vector input fits a frame");
         match self {
-            Self::Message => message.to_vec(),
+            Self::Message | Self::Json => message.to_vec(),
             Self::Frames => [&len.to_be_bytes()[..], message].concat(),
             Self::Repeated => [&1u32.to_be_bytes()[..], &0u32.to_be_bytes(), message].concat(),
         }
@@ -148,10 +152,14 @@ impl Target {
         RUNTIME_MIB + SANITIZER_FACTOR * self.decode_budget().div_ceil(MIB)
     }
 
-    /// The seed corpus of the target: every vector input in the shape the target reads, then its
-    /// committed failing inputs as they are.
+    /// The seed corpus of the target: every vector input in the shape the target reads, or the JSON of the
+    /// samples for one that reads JSON, then its committed failing inputs as they are.
     pub fn seeds(&self) -> Vec<Vec<u8>> {
-        let mut seeds: Vec<_> = vector_inputs()
+        let inputs = match self.input {
+            Input::Json => json_inputs(),
+            Input::Message | Input::Frames | Input::Repeated => vector_inputs(),
+        };
+        let mut seeds: Vec<_> = inputs
             .iter()
             .map(|message| self.input.shape(message))
             .collect();
@@ -233,7 +241,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "client_json",
-        input: Input::Message,
+        input: Input::Json,
         kind: SocketKind::Control,
         decoders: &["client::from_json"],
         check: client_json,
@@ -804,18 +812,31 @@ fn json_as<T: ClientType + PartialEq + core::fmt::Debug>(data: &[u8]) {
     }
 }
 
-/// The JSON of the client API: a record, and a list of each form a value has.
+/// The JSON of the samples, one input for each value: a record of many fields is read from nothing that a fuzzer
+/// finds alone.
+fn json_inputs() -> Vec<Vec<u8>> {
+    let samples = sample::accepted();
+    let choices = samples
+        .iter()
+        .flat_map(|sample| &sample.r#type)
+        .map(to_json);
+    let records = samples.iter().map(to_json);
+    let state = to_json(&InstanceState {
+        bootstrap_complete: true,
+    });
+    records
+        .chain(choices)
+        .chain([to_json(&sample::call()), state])
+        .map(vilicus_proto::client::ClientJson::into_bytes)
+        .collect()
+}
+
+/// The JSON of the client API: its types, and the sample, which has every form of a value.
 fn client_json(data: &[u8]) {
     json_as::<InstanceState>(data);
-    json_as::<Vec<InstanceState>>(data);
-    json_as::<Vec<bool>>(data);
-    json_as::<Vec<u16>>(data);
-    json_as::<Vec<u64>>(data);
-    json_as::<Vec<String>>(data);
-    json_as::<Vec<Id>>(data);
-    json_as::<Vec<UtcMillis>>(data);
-    json_as::<Vec<ByteString>>(data);
-    json_as::<Vec<RetryClass>>(data);
+    json_as::<Sample>(data);
+    json_as::<Choice>(data);
+    json_as::<Call<Nested>>(data);
 }
 
 /// Declares the types of the `closed_types` target and its check from one list, so that the
@@ -890,6 +911,7 @@ closed_types!(
     ListenerState,
     TemporaryCertificate,
     InstanceState,
+    Call<Nested>,
     ByteString,
     bool,
     u16,
@@ -992,6 +1014,30 @@ mod tests {
             expand(&repeated, 64).expect("expanded"),
             [0x81, 0x82, 0x00, 0x01]
         );
+    }
+
+    /// A target whose seeds are all refused fuzzes the first check alone.
+    #[test]
+    fn the_seeds_of_the_json_are_read_as_each_of_its_types() {
+        fn read<T: ClientType>(seeds: &[Vec<u8>]) -> usize {
+            seeds
+                .iter()
+                .filter(|seed| from_json::<T>(seed).is_ok())
+                .count()
+        }
+        let seeds = json_inputs();
+        let read = [
+            read::<InstanceState>(&seeds),
+            read::<Sample>(&seeds),
+            read::<Choice>(&seeds),
+            read::<Call<Nested>>(&seeds),
+        ];
+        assert!(read.iter().all(|count| *count > 0), "{read:?}");
+        assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");
+        let samples = sample::accepted();
+        assert!(samples.iter().any(|sample| sample.nested.is_some()));
+        assert!(samples.iter().any(|sample| sample.nested.is_none()));
+        assert!(target("client_json").seeds().starts_with(&seeds));
     }
 
     #[test]

@@ -195,14 +195,14 @@ The operator can run these commands on the host, each defined by the requirement
 - `vilicus host acknowledge-swap` (section 7);
 - `vilicus clock acknowledge` (FR-50);
 - `vilicus events replay <dead-letter id>` (FR-24);
-- `vilicus audit verify` (FR-31).
+- `vilicus audit verify` and `vilicus audit compare` (FR-31).
 
 `vilicus ai connect claude <member>` ships with FR-33, after V0.1.
 
 **Consequences (testable):**
 - Every CLI command that grants access to member data requires a member passphrase, and none can be completed with the instance admin's credentials alone (DC-43): `member add` requires the passphrase of any existing adult; `device pair`, `unlock` and `member reenroll` require the target member's own passphrase, so one adult cannot pair a browser to the other adult's account; `member suspend` requires the passphrase of an adult other than the suspended member, or the member's own passphrase for their own account; `member veto` requires the vetoing adult's own passphrase. In each case the passphrase is that of the member who runs the command.
 - `admin recover` and `member enroll-first` require the admin recovery code typed at the prompt, and grant no access to member data (DC-56).
-- `status`, `bootstrap token`, `instance create`, `instance listen`, `killswitch`, `backup`, `backup verify`, `backup target set`, `restore`, `upgrade check`, `upgrade verify`, `host acknowledge-swap`, `clock acknowledge`, `events replay` and `audit verify` need no member passphrase and never unlock anything.
+- `status`, `bootstrap token`, `instance create`, `instance listen`, `killswitch`, `backup`, `backup verify`, `backup target set`, `restore`, `upgrade check`, `upgrade verify`, `host acknowledge-swap`, `clock acknowledge`, `events replay`, `audit verify` and `audit compare` need no member passphrase and never unlock anything.
 - A passphrase, a recovery secret or the admin recovery code is only ever read from an interactive prompt, never from an argument, an environment variable or a file.
 - The CLI talks to the Core through an administration socket that only root can open, so every command needs root on the host, and the commands that act for a member also need that member's passphrase as above. The socket is unreachable from every sandboxed service (plugins, AI processes, Gateway), verified by a test.
 - Every CLI command writes an audit entry, including failed attempts.
@@ -641,7 +641,7 @@ Caps from `doc/capability-matrix.md` section 11 apply to token principals and to
 Every action, tool call, refusal, CLI command and authentication event is appended to the chain without sensitive parameters in clear.
 
 **Consequences (testable):**
-- `vilicus audit verify` finds the earliest broken entry after a deliberate tampering.
+- `vilicus audit verify` finds the earliest broken entry after a deliberate tampering. A log that is gone counts as broken when a place of it is known. `vilicus audit compare` also checks that the log still has an entry count and a head hash noted before, and says first that the note may be mistyped when it has not (D174).
 - When the audit writer is down, tier 0 and tier 1 actions continue while their audit entries are held in a bounded spool. When the spool is full, every write except the emergency set of `doc/architecture.md` section 17 is refused with a retryable error until the writer returns. `[ASSUMPTION]` The spool holds 10 000 entries.
 - `audit.db` is a SQLCipher file under a key derived from the audit key, opened only by the audit writer (DC-69).
 
@@ -831,7 +831,7 @@ The web client provides the member and instance admin screens of V0.1. Every V0.
 | Replay a dead letter (FR-24) | operator | root CLI `vilicus events replay` | none |
 | Acknowledge a wall-clock jump that suspended security delays (D165) | adult, or operator | member web, or root CLI `vilicus clock acknowledge` | step-up bound to the acknowledgement in the member web, none at the CLI; every adult notified |
 | Read the member list with locked or suspended state | instance admin | instance admin web | none |
-| Check status and the audit chain (FR-3, FR-31) | operator | root CLI `vilicus status`, `vilicus audit verify` | none |
+| Check status and the audit chain (FR-3, FR-31) | operator | root CLI `vilicus status`, `vilicus audit verify`, `vilicus audit compare` | none |
 | Acknowledge the security state after a restore (FR-53) | each adult | member web | authenticated session |
 
 **Consequences (testable):**

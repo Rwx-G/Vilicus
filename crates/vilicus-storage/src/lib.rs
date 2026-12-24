@@ -61,16 +61,17 @@ mod schema;
 mod wrappers;
 
 pub use audit_db::{
-    AUDIT_DB_SCHEMA_VERSION, AUDIT_FILE_NAME, AUDIT_FILES, AuditChain, AuditHead, AuditLog,
-    NEW_LOG_PERMIT, create_audit, open_audit,
+    AUDIT_DB_SCHEMA_VERSION, AUDIT_FILE_NAME, AUDIT_FILES, AuditChain, AuditCheck, AuditChecked,
+    AuditHead, AuditLog, NEW_LOG_PERMIT, check_audit, create_audit, open_audit,
 };
 pub use audit_entry::{AuditIntent, AuditIntentRow};
 pub use authorizer::{CORE_PRIVATE_TABLES, CORE_TABLES};
 pub use connection::initialise;
 pub use core_db::{
-    Acknowledger, AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, CORE_DB_SCHEMA_VERSION,
-    CORE_FILE_NAME, ClockRow, CoreStore, CoreTables, DeadlineId, DeadlineRow, NewAlert,
-    NewDeadline, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow, create_core, open_core,
+    Acknowledger, AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, AuditCheckResult,
+    AuditCheckRow, CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockRow, CoreStore, CoreTables,
+    DeadlineId, DeadlineRow, NewAlert, NewDeadline, RowSeal, SuspensionId, SuspensionRow,
+    WrapperCounterRow, create_core, open_core,
 };
 pub use core_schema::{CORE_SCHEMA_VERSION, core_migrations};
 pub use error::{CommitError, Error, Result, is_refusal};

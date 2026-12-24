@@ -1,9 +1,9 @@
 //! The SQLite and SQLCipher C calls that `rusqlite` does not wrap safely (D140): the extension
 //! loading switch (D126), keying and re-keying from a key text the caller lends (AD-4), the
 //! TRUNCATE checkpoint that the authorizer does not see (D132) and the swap of the authorizer on
-//! a shared connection (D157); and two system calls: the free space of a file system (`statvfs`,
-//! AD-23), and the rename that replaces nothing, for the files of a new instance (`renameat2`,
-//! D170). Every `unsafe` block of the crate is here, each with the invariant it relies on; the
+//! a shared connection (D157); and three system calls: the free space of a file system (`statvfs`,
+//! AD-23), the rename that replaces nothing, for the files of a new instance (`renameat2`,
+//! D170), and whether this process is root (`geteuid`). Every `unsafe` block of the crate is here, each with the invariant it relies on; the
 //! functions are safe to call.
 
 use std::ffi::c_int;
@@ -172,6 +172,13 @@ pub(crate) fn checkpoint_truncate(connection: &Connection) -> rusqlite::Result<C
         log,
         checkpointed,
     })
+}
+
+/// Whether this process is root, for which SQLite gives the files it opens to the owner of the database.
+#[allow(unsafe_code)] // One FFI call; the standard library has none for it.
+pub(crate) fn is_root() -> bool {
+    // SAFETY: the call takes nothing, touches no memory of this process and cannot fail.
+    unsafe { libc::geteuid() == 0 }
 }
 
 /// The bytes an unprivileged process may still write to the file system holding `directory`,

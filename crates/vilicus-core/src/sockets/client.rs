@@ -1,14 +1,14 @@
-//! The client of the administration socket: what the host's CLI asks the Core through (PRD FR-3, spine
-//! AD-24, AD-55).
+//! The client of the administration sockets: what the host's CLI asks the Core through (PRD FR-3, spine
+//! AD-24, AD-55), and the audit writer (Story 6.4).
 //!
-//! The CLI is root, and the directory of the socket is the Core's user's. Whoever took that user over can
+//! The CLI is root, and the directory of the socket is the server's user's. Whoever took that user over can
 //! put another socket there, or a link, and would be given a member's passphrase. So nothing is sent, not
 //! even a `Hello`, before three steps, in this order:
 //!
 //! 1. the path is followed one name at a time and no link is; what it leads to is held open, so that the
 //!    socket checked is the one connected to;
 //! 2. the kernel gives the pidfd of the process that listens there;
-//! 3. that process is one of the Core's unit, and it still runs: the check the Core makes of its peers
+//! 3. that process is one of the server's unit, and it still runs: the check the Core makes of its peers
 //!    ([`ExpectedUnit`]), with the cgroup systemd tells the CLI itself.
 //!
 //! One connection serves one question. The CLI makes it once it has everything to send, so the time a
@@ -32,6 +32,7 @@ use vilicus_crypto::{CryptoError, SecretText, os_random};
 use vilicus_peer::identity::CGROUP_ROOT;
 use vilicus_peer::thread::is_passing;
 use vilicus_peer::{Evidence, ExpectedUnit, PeerUnit, UnitCgroups, Unverified};
+use vilicus_proto::audit::{AUDIT_ADMIN_PROTOCOL, AUDIT_CHECK_TIME};
 use vilicus_proto::frame::{self, IncomingFrame};
 use vilicus_proto::message::{
     ADMIN_PROTOCOL, FIRST_VERSION, Hello, HelloReply, Message, Request, RequestBody,
@@ -46,6 +47,9 @@ use super::{Limits, directory};
 use crate::process::UNIT;
 
 const KIND: SocketKind = SocketKind::Control;
+
+/// Where the audit writer answers root (`vilicus-audit`).
+const AUDIT_ADMIN_SOCKET: &str = "/run/vilicus/audit/admin/admin.sock";
 
 /// Pause before a full queue of the socket is tried again.
 const CONNECT_AGAIN: Duration = Duration::from_millis(100);
@@ -68,6 +72,49 @@ const WAITS: Waits = Waits {
 const _: () =
     assert!(WAITS.answer.as_secs() > Limits::CORE.frame.as_secs() + Limits::CORE.answer.as_secs());
 const _: () = assert!(WAITS.place.as_secs() > Limits::CORE.cgroup.as_secs());
+// So does a step of the check of the audit log, on a slow host too.
+const _: () = assert!(WAITS.answer.as_secs() >= 10 * AUDIT_CHECK_TIME.as_secs());
+
+/// A process of the instance that root asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Server {
+    /// The Core.
+    Core,
+    /// The audit writer.
+    AuditWriter,
+}
+
+impl Server {
+    fn socket(self) -> PathBuf {
+        match self {
+            Self::Core => Path::new(RUNTIME_DIRECTORY).join(directory::ADMIN_SOCKET_PATH),
+            Self::AuditWriter => AUDIT_ADMIN_SOCKET.into(),
+        }
+    }
+
+    const fn unit(self) -> &'static str {
+        match self {
+            Self::Core => UNIT,
+            Self::AuditWriter => "vilicus-audit.service",
+        }
+    }
+
+    const fn protocol(self) -> &'static str {
+        match self {
+            Self::Core => ADMIN_PROTOCOL,
+            Self::AuditWriter => AUDIT_ADMIN_PROTOCOL,
+        }
+    }
+}
+
+impl fmt::Display for Server {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Core => "the Core",
+            Self::AuditWriter => "the audit writer",
+        })
+    }
+}
 
 /// Why there is no answer to what was asked.
 #[derive(Debug)]
@@ -79,15 +126,15 @@ pub enum AskError {
     NotASocket,
     /// Nobody listens on the socket.
     NobodyListens(io::Error),
-    /// Who listens is not known to be the Core. Nothing was sent.
-    NotTheCore(Refusal),
-    /// The Core did not take the connection in time. Nothing was asked.
+    /// Who listens is not known to be who was to be asked. Nothing was sent.
+    OtherListener(Refusal),
+    /// The connection was not taken in time. Nothing was asked.
     NoPlace,
-    /// The Core closed the connection before it answered the `Hello`. Nothing was asked.
+    /// The connection was closed before the `Hello` was answered. Nothing was asked.
     Closed,
-    /// The Core does not speak the protocol of this CLI. Nothing was asked.
+    /// It does not speak the protocol of this CLI. Nothing was asked.
     OtherVersion,
-    /// The Core answered with an error.
+    /// The answer is an error.
     Refused(ClientError),
     /// The connection ended, or the time for the answer did, once the request was on its way: whether it
     /// had an effect is not known.
@@ -98,75 +145,111 @@ pub enum AskError {
     Secret,
 }
 
-impl fmt::Display for AskError {
+/// [`AskError`] with whom was asked, for the operator.
+struct Told<'a> {
+    server: Server,
+    error: &'a AskError,
+}
+
+impl AskError {
+    /// What the operator is told when `server` was asked.
+    pub fn told_of(&self, server: Server) -> impl fmt::Display + '_ {
+        Told {
+            server,
+            error: self,
+        }
+    }
+}
+
+impl fmt::Display for Told<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Path(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                formatter.write_str(
+        let server = self.server;
+        let unit = server.unit();
+        let service = unit.strip_suffix(".service").unwrap_or(unit);
+        match self.error {
+            AskError::Path(error) if error.kind() == io::ErrorKind::PermissionDenied => formatter
+                .write_str(
                     "the administration socket cannot be opened: permission denied. Only root may \
                      use it.",
+                ),
+            AskError::Path(error) if error.kind() == io::ErrorKind::NotFound => write!(
+                formatter,
+                "there is no administration socket: {server} does not run. See \
+                 `systemctl status {service}`."
+            ),
+            AskError::Path(error) => {
+                write!(
+                    formatter,
+                    "the administration socket cannot be opened: {error}"
                 )
             }
-            Self::Path(error) if error.kind() == io::ErrorKind::NotFound => formatter.write_str(
-                "there is no administration socket: the Core does not run. See \
-                 `systemctl status vilicus-core`.",
-            ),
-            Self::Path(error) => {
-                write!(formatter, "the administration socket cannot be opened: {error}")
-            }
-            Self::NotASocket => formatter.write_str(
+            AskError::NotASocket => write!(
+                formatter,
                 "the path of the administration socket leads through a link, or not to a socket. \
-                 Nothing was sent. Somebody changed the Core's directory.",
+                 Nothing was sent. Somebody changed the directory of {server}."
             ),
-            Self::NobodyListens(error) => write!(
+            AskError::NobodyListens(error) => write!(
                 formatter,
-                "nobody listens on the administration socket ({error}): the Core does not run. See \
-                 `systemctl status vilicus-core`."
+                "nobody listens on the administration socket ({error}): {server} does not run. See \
+                 `systemctl status {service}`."
             ),
-            Self::NotTheCore(refusal) => write!(
+            AskError::OtherListener(refusal) => write!(
                 formatter,
-                "whoever listens on the administration socket is not known to be the Core \
-                 ({refusal}). Nothing was sent. If the Core was just restarted, try again; otherwise \
-                 look at its journal before you do."
+                "whoever listens on the administration socket is not known to be {server} \
+                 ({refusal}). Nothing was sent. If {server} was just restarted, try again; otherwise \
+                 look at `journalctl -u {service}` before you do."
             ),
-            Self::NoPlace => write!(
+            AskError::NoPlace => write!(
                 formatter,
-                "the Core did not take the connection within {} seconds: every place of its \
+                "{server} did not take the connection within {} seconds: every place of its \
                  administration socket may be taken. Nothing was asked. Try again later.",
                 WAITS.place.as_secs()
             ),
-            Self::Closed => formatter.write_str(
-                "the Core closed the connection before it answered: it may be stopping. Nothing was \
-                 asked.",
+            AskError::Closed => write!(
+                formatter,
+                "{server} closed the connection before it answered: it may be stopping. Nothing was \
+                 asked."
             ),
-            Self::OtherVersion => formatter.write_str(
-                "the Core that runs speaks another version of the protocol. Nothing was asked. Restart \
-                 it after an upgrade: `systemctl restart vilicus.target`.",
+            AskError::OtherVersion => write!(
+                formatter,
+                "{server} that runs speaks another version of the protocol. Nothing was asked. Restart \
+                 it after an upgrade: `systemctl restart vilicus.target`."
             ),
-            Self::Refused(error) => {
+            AskError::Refused(error) => {
                 formatter.write_str(explain(&error.code))?;
                 if error.retry_class == RetryClass::UnknownOutcome {
                     formatter.write_str(UNKNOWN_OUTCOME)?;
                 }
                 Ok(())
             }
-            Self::NoAnswer => write!(
-                formatter,
-                "the connection to the Core ended without an answer.{UNKNOWN_OUTCOME} If the \
-                 Core was upgraded, restart it first."
-            ),
-            Self::Host(error) => write!(formatter, "the host refused: {error}"),
-            Self::Secret => formatter.write_str("this command was not asked with what it needs"),
+            AskError::NoAnswer => {
+                write!(
+                    formatter,
+                    "the connection to {server} ended without an answer."
+                )?;
+                match server {
+                    Server::Core => formatter.write_str(UNKNOWN_OUTCOME)?,
+                    // It is asked nothing that changes anything.
+                    Server::AuditWriter => {}
+                }
+                write!(
+                    formatter,
+                    " If Vilicus was upgraded, restart {server} first."
+                )
+            }
+            AskError::Host(error) => write!(formatter, "the host refused: {error}"),
+            AskError::Secret => {
+                formatter.write_str("this command was not asked with what it needs")
+            }
         }
     }
 }
 
-impl std::error::Error for AskError {}
-
 const UNKNOWN_OUTCOME: &str =
     " Whether the command had an effect is not known: run it again to see.";
 
-/// What an error of the Core means, in the words of the CLI: nothing the Core sends is shown.
+/// What an error of the Core or of the audit writer means, in the words of the CLI: nothing they send is
+/// shown.
 pub fn explain(code: &ErrorCode) -> &'static str {
     match code.as_str() {
         "core.stopping" => "the Core is stopping. Try again once it runs.",
@@ -203,12 +286,25 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "the clock of this host moved, or the Core was restarted, after it was shown. Nothing was \
              changed. Run the command again, and check the clock it then shows."
         }
-        _ => "the Core refused, for a reason this version of the CLI does not know.",
+        "audit.no_key" => {
+            "the audit writer has no audit key, so there is no log that it could check. Its journal says why: \
+             `journalctl -u vilicus-audit`."
+        }
+        "audit.no_log" => {
+            "there is no audit log: audit.db is missing. Its journal says more: `journalctl -u vilicus-audit`. \
+             If there was a log, it is lost: `vilicus audit compare` with a note of it says so."
+        }
+        "audit.not_checked" => {
+            "the audit writer could not read the log now, which says nothing of its chain. Its journal says \
+             why: `journalctl -u vilicus-audit`. Try again."
+        }
+        _ => "it was refused, for a reason this version of the CLI does not know.",
     }
 }
 
-/// The administration socket of the Core that runs on this host.
+/// The administration socket of a process of the instance that runs on this host.
 pub struct AdminClient {
+    server: Server,
     socket: PathBuf,
     unit: PeerUnit,
     cgroups: Arc<dyn UnitCgroups>,
@@ -217,15 +313,16 @@ pub struct AdminClient {
 }
 
 impl AdminClient {
-    /// That of the installed Core; `cgroups` asks systemd.
+    /// That of the installed `server`; `cgroups` asks systemd.
     ///
     /// # Panics
     ///
-    /// Never: the name of the Core's unit is one.
-    pub fn installed(cgroups: Arc<dyn UnitCgroups>) -> Self {
+    /// Never: the name of its unit is one.
+    pub fn installed(server: Server, cgroups: Arc<dyn UnitCgroups>) -> Self {
         Self {
-            socket: Path::new(RUNTIME_DIRECTORY).join(directory::ADMIN_SOCKET_PATH),
-            unit: PeerUnit::parse(UNIT).expect("the name of a unit"),
+            server,
+            socket: server.socket(),
+            unit: PeerUnit::parse(server.unit()).expect("the name of a unit"),
             cgroups,
             cgroup_root: CGROUP_ROOT.into(),
             waits: WAITS,
@@ -235,6 +332,7 @@ impl AdminClient {
     /// One of a test, whose cgroups are directories of the test.
     #[cfg(test)]
     pub(super) fn at(
+        server: Server,
         socket: PathBuf,
         cgroups: Arc<dyn UnitCgroups>,
         cgroup_root: PathBuf,
@@ -244,18 +342,18 @@ impl AdminClient {
             socket,
             cgroup_root,
             waits: Waits { place, ..WAITS },
-            ..Self::installed(cgroups)
+            ..Self::installed(server, cgroups)
         }
     }
 
-    /// Asks the Core for `request`, which carries no secret, and waits for its answer. It blocks the
+    /// Asks for `request`, which carries no secret, and waits for its answer. It blocks the
     /// thread, which must run no other runtime.
     pub fn ask<B: RequestBody, R: Wire>(&self, request: B) -> Result<R, AskError> {
         self.run(request, None)
     }
 
-    /// Asks the Core for `request`, which carries `secret`: only the Core that was verified gets it, from
-    /// the memory it is held in.
+    /// Asks for `request`, which carries `secret`: only the process that was verified gets it, from the
+    /// memory it is held in.
     pub fn ask_with_secret<B: RequestBody, R: Wire>(
         &self,
         request: B,
@@ -304,12 +402,12 @@ impl AdminClient {
         })
     }
 
-    /// A connection to the Core, verified, then greeted.
+    /// A connection to the server, verified, then greeted.
     async fn greeted(&self) -> Result<UnixStream, AskError> {
         let stream = self.connect().await?;
         self.verify(&stream).await?;
         let hello = Hello {
-            protocol: ADMIN_PROTOCOL.to_owned(),
+            protocol: self.server.protocol().to_owned(),
             versions: vec![FIRST_VERSION],
             unit: "cli".to_owned(),
             build: env!("CARGO_PKG_VERSION").to_owned(),
@@ -344,11 +442,11 @@ impl AdminClient {
         }
     }
 
-    /// Whether the Core listens at the other end of `stream`. The kernel names the process that began to
+    /// Whether the server listens at the other end of `stream`. The kernel names the process that began to
     /// listen.
     async fn verify(&self, stream: &UnixStream) -> Result<(), AskError> {
-        let not_the_core = |found: Unverified| AskError::NotTheCore(found.why.into());
-        let evidence = Evidence::of(stream).map_err(not_the_core)?;
+        let other_listener = |found: Unverified| AskError::OtherListener(found.why.into());
+        let evidence = Evidence::of(stream).map_err(other_listener)?;
         ExpectedUnit::new(
             self.unit.clone(),
             Arc::clone(&self.cgroups),
@@ -356,7 +454,7 @@ impl AdminClient {
         )
         .verify(&evidence, &Limits::CORE.waits())
         .await
-        .map_err(not_the_core)
+        .map_err(other_listener)
     }
 }
 

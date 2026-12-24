@@ -42,6 +42,7 @@ kinds!(
     Reaction,
     ClockState,
     ClockAcknowledge,
+    AuditCheck,
     InstanceCreation,
     Unlock,
     Recovery,
@@ -60,6 +61,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::Command { .. } => match request {
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
+            Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
             None => Kind::InstanceCreation,
         },
         Recorded::Authentication { how, .. } => match how {
@@ -157,6 +159,13 @@ impl Core {
                 self.wait(self.admin.answer(acknowledge)).expect("done");
                 "clock.acknowledge"
             }
+            Kind::AuditCheck => {
+                let checked = self
+                    .admin
+                    .answer(AdminRequest::AuditChecked { finding: None });
+                self.wait(checked).expect("kept");
+                "audit.verify"
+            }
             Kind::InstanceCreation => {
                 self.instance.execution.send_core_entries();
                 "instance.create"
@@ -199,6 +208,7 @@ fn each_kind_of_event_has_one_entry() {
             Kind::Reaction => Principal::Event,
             Kind::ClockState
             | Kind::ClockAcknowledge
+            | Kind::AuditCheck
             | Kind::InstanceCreation
             | Kind::Intrusion => Principal::Cli,
         };

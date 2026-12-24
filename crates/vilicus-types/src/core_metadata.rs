@@ -46,6 +46,36 @@ closed_set! {
 }
 
 closed_set! {
+    /// Why the chain of the audit log does not hold at an entry (`doc/architecture.md` section 14; D174).
+    pub enum AuditFlaw {
+        /// The entry is not there, and a later one is.
+        Missing => "missing",
+        /// The file cannot be read there: it is damaged, or is no log of this version under the audit key.
+        Unreadable => "unreadable",
+        /// The hash is not the one of the entry after the entry before it.
+        Hash => "hash",
+        /// The hash holds, and what it covers is no entry this version knows, or not the one its row names.
+        Content => "content",
+        /// The log ends before the entry, though its writer had it go on.
+        Cut => "cut",
+        /// There is no log, though its writer had one, or an operator noted a place of it.
+        Gone => "gone",
+        /// The entry holds, with another hash than its writer gave it: it, or one before it, was written again.
+        Rewritten => "rewritten",
+    }
+}
+
+impl AuditFlaw {
+    /// Whether what is there holds by itself, or is nothing, and is only not the log that was there before.
+    pub const fn is_against_an_earlier_place(self) -> bool {
+        match self {
+            Self::Cut | Self::Gone | Self::Rewritten => true,
+            Self::Missing | Self::Unreadable | Self::Hash | Self::Content => false,
+        }
+    }
+}
+
+closed_set! {
     /// Whom an alert of the Core is for (spine AD-32).
     pub enum AlertAudience {
         /// The instance admin.

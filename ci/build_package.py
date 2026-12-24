@@ -66,6 +66,7 @@ CONTENTS = (
     Entry(cw.REPO_ROOT / "crates/vilicus-storage/sqlcipher/LICENSE.md", f"{DOCUMENTS}/LICENSE.SQLCipher.md"),
     Entry(cw.REPO_ROOT / "crates/vilicus-storage/sqlcipher/SQLITE_LICENSE.md", f"{DOCUMENTS}/LICENSE.SQLite.md"),
     Entry(cw.REPO_ROOT / "crates/vilicus-core/wordlists/LICENSE-ZXCVBN.txt", f"{DOCUMENTS}/LICENSE.zxcvbn.txt"),
+    Entry(cw.REPO_ROOT / "web/LICENSE-LIT.txt", f"{DOCUMENTS}/LICENSE.Lit.txt"),
 )
 # Where each executable of ci/release_artefacts.toml goes.
 EXECUTABLES = {"vilicus": "usr/bin/vilicus", "vilicus-units": "usr/lib/vilicus/vilicus-units"}

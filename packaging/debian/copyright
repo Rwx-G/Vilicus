@@ -9,5 +9,6 @@ License: Apache-2.0
 Comment:
  The executables contain SQLCipher and SQLite, whose notices are in
  LICENSE.SQLCipher.md and LICENSE.SQLite.md beside this file, the word lists of
- zxcvbn, whose notice is in LICENSE.zxcvbn.txt, and Rust crates under licences
- that Apache-2.0 allows, whose sources and notices are in vendor/ of the source.
+ zxcvbn, whose notice is in LICENSE.zxcvbn.txt, Lit, whose notice is in
+ LICENSE.Lit.txt, and Rust crates under licences that Apache-2.0 allows, whose
+ sources and notices are in vendor/ of the source.

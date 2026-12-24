@@ -27,6 +27,28 @@ is "the helper's socket runs" "$(systemctl is-active vilicus-units.socket)" acti
 is "root's directory, the Core's socket" "$(sudo stat -c '%a %U' /run/vilicus/units /run/vilicus/units/units.sock | xargs)" \
   "755 root 600 vilicus-core"
 
+# However often the target is started, nothing of it is given up. One socket has the limit systemd gives by
+# default, over a longer time, to show that these starts are enough to reach it.
+limited=vilicus-units-audit.socket
+often() { for _ in $(seq 7); do sudo systemctl stop vilicus.target; sudo systemctl start vilicus.target || true; done; }
+state() { systemctl show --property=ActiveState,Result --value "$1" | sort | xargs; }
+often
+for unit in $(cd "$files/packaging/systemd" && ls vilicus-*.socket); do
+  # Those of the Gateway listen once its addresses are known, after the start of the target returned.
+  wait_for "$unit after many starts" systemctl is-active --quiet "$unit"
+  is "$unit after many starts" "$(state "$unit")" "active success"
+done
+for name in $static; do wait_for "vilicus-$name runs after many starts" systemctl is-active --quiet vilicus-$name; done
+sudo mkdir -p "$overrides/$limited.d"
+printf '%s\n' '[Unit]' StartLimitIntervalSec=600 StartLimitBurst=5 | sudo tee "$overrides/$limited.d/gate.conf" >/dev/null
+sudo systemctl daemon-reload
+often
+is "control: with a limit the socket stays failed" "$(state $limited)" "failed start-limit-hit"
+sudo rm -rf "${overrides:?}/$limited.d"
+sudo systemctl daemon-reload
+sudo systemctl reset-failed $limited
+sudo systemctl start vilicus.target
+
 sudo systemctl stop vilicus-gateway
 is "the Gateway does not run before somebody connects" "$(systemctl is-active vilicus-gateway || true)" inactive
 python3 -c 'import socket; socket.create_connection(("127.0.0.1", 443)).close()'
@@ -39,7 +61,6 @@ is "and has it started with it" "$(systemctl is-active vilicus-gateway vilicus-g
 
 for template in ai plugin; do
   unit=vilicus-$template@none.service
-  sudo mkdir -p "$run/peer/$unit"
   sudo systemctl start "$unit" 2>/dev/null || true
   sleep 1
   is "$unit has nothing to run" "$(systemctl is-active "$unit" || true)" inactive

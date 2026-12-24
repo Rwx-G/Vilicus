@@ -71,7 +71,7 @@ nothing_stays() {
   is "$1: no file" "$(sudo find /etc /run /usr /var/lib -xdev \( -path /usr/lib/vilicus-gate -o -path /run/sudo -o -path /var/lib/cloud \
     -o -path /etc/systemd/system/vilicus-ci-smoke.service \) -prune -o \( -name 'vilicus-*' -o -name 'vilicus.*' -o -name vilicus \) -print | xargs)" ""
   is "$1: no user and no group" "$(getent passwd $users | xargs)$(getent group $users | xargs)" ""
-  is "$1: no unit" "$(systemctl list-units --all --plain --no-legend 'vilicus*' | grep -vw vilicus-ci-smoke.service | xargs)" ""
+  is "$1: no unit" "$(systemctl list-units --all --plain --no-legend 'vilicus*' 'run-vilicus-*' | grep -vw vilicus-ci-smoke.service | xargs)" ""
 }
 
 # common.sh enabled it, not the package.
@@ -312,6 +312,14 @@ test "$(log_id)" != "$log" || failed "the audit log is the former one"
 sudo find $store -name gate.other -delete
 sudo mv $sealed "$aside/new-key"
 sudo ln -s "$aside/new-key" $sealed
+# systemd would show a unit that failed until the next boot, the mount too, whose name begins otherwise.
+sudo mkdir -p "$overrides/$peers_mount.d"
+printf '%s\n' '[Mount]' Options=gate-no-such-option | sudo tee "$overrides/$peers_mount.d/gate.conf" >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl start $peers_mount 2>/dev/null || true
+sudo rm -rf "${overrides:?}/$peers_mount.d"
+sudo systemctl daemon-reload
+is "the mount of the instances failed" "$(systemctl is-active $peers_mount || true)" failed
 # shellcheck disable=SC2086
 at_a_terminal "a purge by apt" 0 "${erases[@]}" expect "$sealed is a link: what it leads to stays, $aside/new-key" $as_apt
 nothing_stays "after apt"

@@ -2,12 +2,12 @@
 [Unit]
 Description=Vilicus Core
 # The audit writer starts before the Core, and so stops after it: it records the last actions (AD-17).
-# None of these three keeps the Core from starting when it fails: without them the Core refuses its peers, keeps
-# its emergency entries, or starts on a clock that may be wrong, and says so.
-Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
+# None of these keeps the Core from starting when it fails: without them the Core refuses its peers, keeps its
+# emergency entries, starts on a clock that may be wrong, or has no AI process, no plugin and no Gateway, and says so.
+Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service
 # This one does: on a host where IPAddressDeny= does nothing, the Core does not start (D168).
 Requires=vilicus-filter-probe.service
-After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service vilicus-filter-probe.service time-sync.target
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service time-sync.target
 # Stopped and restarted with the audit writer in one job, which keeps the order above.
 PartOf=vilicus.target
 StartLimitIntervalSec=0
@@ -38,15 +38,16 @@ RestartMaxDelaySec=30
 # Above the 16 seconds an orderly end takes at most.
 TimeoutStopSec=30
 
-# Kept over a restart: the peers that run have a directory of it mounted (D125).
+# Kept over a restart, with its lock.
 RuntimeDirectory=vilicus/core
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-# Of /run it sees Vilicus's own directories, where it writes in its own only, and the socket it tells
-# systemd its state on. Not the system bus, nor systemd's private socket.
+# Of /run it sees Vilicus's own directories, where it writes in its own and in those systemd makes for its peers
+# (vilicus-peer-directory@.service, vilicus-gateway-directory.service), and the socket it tells systemd its state on.
+# Not the system bus, nor systemd's private socket.
 TemporaryFileSystem=/run:ro
 BindReadOnlyPaths=/run/vilicus /run/systemd/notify
-BindPaths=/run/vilicus/core
+BindPaths=/run/vilicus/core /run/vilicus/peer
 # The package makes both directories. The Core owns the first, so it could move the audit writer's away:
 # it neither sees nor can rename what is hidden here.
 ReadWritePaths=/var/lib/vilicus

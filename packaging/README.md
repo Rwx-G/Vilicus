@@ -244,8 +244,9 @@ keeps that order too. `systemctl stop` with several names makes a job of each. A
 is told to stop while the Core has its connection takes nobody new, and serves the Core until it leaves, for 40 seconds
 at most: `systemctl stop vilicus-audit` alone can take as long.
 
-The target holds the Core, the Gateway and its sockets, the audit writer, the egress proxy and the sockets
-of the units helper. The AI processes and the plugins are not in it: the Core has them started, and they stop with
+The target holds the Core, the Gateway, its sockets and the directory of its socket of the Core, the audit writer,
+the egress proxy, the sockets of the units helper and the mount for the directories of the instances. The AI
+processes and the plugins are not in it: the Core has them started, and they stop with
 the Core. `vilicus-clock-wait.service` runs once for each boot and has nothing to stop. A member that fails, or is
 restarted by name, leaves the others running: the audit writer can restart without locking every member.
 
@@ -259,6 +260,29 @@ shows `activating (auto-restart)`, not `failed`.
   the units helper's socket the Core.
 - An attacker who can make a service fail may try again without end, every 30 seconds.
 - Each such restart of the Core also starts an audit writer that was stopped by name.
+
+## AI processes and plugins
+
+The Core has systemd start each as an instance: `vilicus-ai@<role>-<member>-<provider>`, where the member is eight
+characters of its identifier, `vilicus-ai@researcher-<task>`, or `vilicus-plugin@<name>`. An instance has 64 MiB and 16 tasks, and all of them together what
+`vilicus-instances.slice` gives: `systemctl status vilicus-instances.slice` shows them. When the slice is full, one
+more does not start, or the kernel ends one that wants more memory.
+
+`vilicus-peer-directory@<name>` makes the directory where an instance finds the Core's socket, before the instance, and
+removes it afterwards; a restart of the instance makes it anew. It runs nothing: do not start it by hand. All these
+directories are on `/run/vilicus/peer`, a small file system in memory that `run-vilicus-peer.mount` mounts before the
+Core starts. A Core that runs does not see a new one: after a stop of that unit by name, restart `vilicus.target`.
+The directory of the Gateway is there too, made by `vilicus-gateway-directory.service` before the Core starts. It stays
+when the Gateway or the Core alone is restarted. If that unit fails or is masked, nobody can use the instance over the
+network: the Gateway answers 503, `gateway.core_unavailable`, or nothing while the instance has no certificate, and the
+journal of the Core says "the Gateway has no socket" and why. The host's CLI works. Settle what the journal of
+`vilicus-gateway-directory` shows, then restart `vilicus.target`, which locks every member.
+
+Start and stop no instance by hand. A restart of the Core restarts the instances with it, and the Core stops, within half
+a minute, each one that it did not start itself, one that you restarted included.
+
+A plugin is an executable that root installs as `/usr/lib/vilicus/plugins/<name>`. What an instance must keep secret comes
+from the Core, over that socket: no file and no credential of systemd holds it.
 
 ## The host's CLI
 
@@ -373,7 +397,8 @@ Core alone.
 
 - The group `vilicus-audit` opens the socket the audit writer takes entries on. The Core's unit has it; add no user to
   it.
-- The group `vilicus-egress` opens the sockets of the proxy. The units that may use them have it; add no user to it.
+- The group `vilicus-egress` opens the sockets of the proxy. The Core's unit has it; add no user to it. An AI process
+  or a plugin neither has it nor sees those sockets: none goes out in this version.
 - The proxy asks the DNS servers of `/etc/resolv.conf`, or those behind `systemd-resolved`. After installing or
   removing a manager of that file, `systemd-resolved` or NetworkManager for two, restart the proxy: it does not see a
   directory that was not there when it started.
@@ -385,6 +410,9 @@ Core alone.
 - `/var/lib/vilicus`, of `vilicus-core`, mode 0711, and `/var/lib/vilicus/audit`, of `vilicus-audit`, mode
   0700. Without them the Core and the audit writer do not start.
 - `/usr/lib/vilicus/vilicus-units`, of root, which nobody else may write.
+- `/run/vilicus/peer`, of root, mode 0710 for the group `vilicus-core`, which systemd makes again at each boot
+  (`/usr/lib/tmpfiles.d/vilicus.conf`). Without it the Core does not start: `systemd-tmpfiles --create
+  /usr/lib/tmpfiles.d/vilicus.conf` brings it back. Add no user to that group: it opens the sockets of the instances.
 - No user of the host may be named `va-*` or `vp-*`: systemd would run an instance under it. The installation
   names those it finds.
 

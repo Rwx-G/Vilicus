@@ -1,0 +1,22 @@
+[package]
+name = "mcp-oracle"
+description = "Cross-test of the Core's MCP messages against the client of rmcp (D175, Story 10.1)"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Outside the Vilicus workspace on purpose (D153): an oracle is never a dependency of a workspace crate and keeps
+# its own lockfile. ci/check_workspace.py holds it to [oracle.mcp] of ci/crate_graph.toml.
+[workspace]
+
+[dependencies]
+# The messages under test, and their frames.
+vilicus-proto = { path = "../../crates/vilicus-proto" }
+vilicus-types = { path = "../../crates/vilicus-types" }
+# The protocol's own implementation in Rust, whose client asks here.
+rmcp = { version = "=3.17.0", default-features = false, features = ["client"] }
+# At the versions the workspace pins.
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.53.3", default-features = false, features = ["rt", "sync", "time"] }

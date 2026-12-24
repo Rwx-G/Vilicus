@@ -28,7 +28,7 @@ const TEMPLATES: [&str; 2] = ["vilicus-ai@", "vilicus-plugin@"];
 /// A question the helper answers.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Question {
-    /// `cgroup <unit>`: the `ControlGroup` property of a unit that has a socket of the Core.
+    /// `cgroup <unit>`: the cgroup of a unit that has a socket of the Core, and whether the unit is up.
     ControlGroup(Unit),
     /// `start <instance>` and `stop <instance>`.
     Change(Change, Instance),

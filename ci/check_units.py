@@ -54,7 +54,7 @@ Lines = dict[tuple[str, str], list[str]]
 
 SECTION = re.compile(r"\[([A-Z][A-Za-z]*)\]")
 DIRECTIVE = re.compile(r"([A-Z][A-Za-z]*)=(.*)")
-UNIT_FILE = re.compile(r"vilicus-[a-z-]+@?\.(service|socket)|vilicus\.target")
+UNIT_FILE = re.compile(r"vilicus-[a-z-]+@?\.(service|socket)|vilicus-[a-z-]+\.slice|vilicus\.target|run-vilicus-[a-z]+\.mount")
 # Any text: it grants nothing. crates/vilicus/tests/units.rs checks what it says of a role not built.
 FREE_KEYS = {("Unit", "Description")}
 UNIT_KEYS = frozenset({"lines", "profile", "replaces"})
@@ -76,6 +76,10 @@ EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
 GATEWAY_SOCKET = "vilicus-gateway.socket"
 SETUP_SOCKET = "vilicus-gateway-setup.socket"
+PEER_DIRECTORY = "vilicus-peer-directory@.service"
+PEERS_MOUNT = "run-vilicus-peer.mount"
+INSTANCES = "vilicus-instances.slice"
+GATEWAY_DIRECTORY = "vilicus-gateway-directory.service"
 TARGET = "vilicus.target"
 # What the loaded filter must refuse and allow (AC6).
 REFUSED_CALLS = frozenset({"io_uring_setup", "io_uring_enter", "io_uring_register", "mount", "setuid"})
@@ -168,7 +172,7 @@ def documented_directives(architecture: str) -> list[tuple[str, str | None]]:
     start = architecture.index("- Every sandboxed service gets a fixed unit profile")
     text = architecture[start : architecture.index("Without further options", start)]
     found = [DIRECTIVE.fullmatch(token) or re.fullmatch(r"([A-Z][a-z][A-Za-z]*)()", token) for token in re.findall(r"`([^`]+)`", text)]
-    # LoadCredential= is for the services that own a secret, and names it.
+    # LoadCredential= is for the services that own a secret, and none does (D175).
     return [(match.group(1), match.group(2) or None) for match in found if match and match.group(1) != "LoadCredential"]
 
 
@@ -193,7 +197,7 @@ MemorySwapMax=0
 MemoryMax=*
 TasksMax=*
 """
-# Stopped and restarted with the target, and never given up (D167).
+# Stopped and restarted with the target (D167).
 MEMBER = """
 [Unit]
 PartOf=vilicus.target
@@ -201,8 +205,6 @@ PartOf=vilicus.target
 WantedBy=vilicus.target
 """
 RESTARTED = """
-[Unit]
-StartLimitIntervalSec=0
 [Service]
 Restart=on-failure
 RestartSec=*
@@ -210,19 +212,22 @@ RestartSteps=*
 RestartMaxDelaySec=*
 ExecPaths=/usr/bin/vilicus /usr/lib
 """
-# The Core must run and is never started (D167).
+# The Core must run and is never started (D167). systemd alone makes what is mounted, one slice bounds them all,
+# and a secret comes over the socket: no credential, and no group (D175).
 INSTANCE = """
 [Unit]
 Requisite=vilicus-core.service
-After=vilicus-core.service
+Requires=vilicus-peer-directory@%N.service
+After=vilicus-core.service vilicus-peer-directory@%N.service
 CollectMode=inactive-or-failed
 [Service]
 Type=exec
+Slice=vilicus-instances.slice
+TimeoutStopSec=*
 DynamicUser=yes
-SupplementaryGroups=vilicus-egress
 PrivateUsers=yes
 ExecPaths=/usr
-BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+BindPaths=/run/vilicus/peer/%n:/run/vilicus/peer
 """
 
 # The sockets of the units helper, and what answers there.
@@ -288,9 +293,9 @@ WantedBy=multi-user.target
     # the audit writer.
     CORE: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
-Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
+Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service
 Requires=vilicus-filter-probe.service
-After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service vilicus-filter-probe.service time-sync.target
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service time-sync.target
 [Service]
 Type=notify
 User=vilicus-core
@@ -306,7 +311,7 @@ RuntimeDirectory=vilicus/core
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 BindReadOnlyPaths=/run/vilicus /run/systemd/notify
-BindPaths=/run/vilicus/core
+BindPaths=/run/vilicus/core /run/vilicus/peer
 ReadWritePaths=/var/lib/vilicus
 InaccessiblePaths=/var/lib/vilicus/audit
 LimitMEMLOCK=*
@@ -314,8 +319,8 @@ LimitMEMLOCK=*
     "vilicus-gateway.service": (SERVICE, MEMBER, RESTARTED, """
 [Unit]
 Requires=vilicus-gateway.socket
-Wants=vilicus-gateway-setup.socket
-After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket
+Wants=vilicus-gateway-setup.socket vilicus-gateway-directory.service
+After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
 [Service]
 Type=notify
 User=vilicus-gateway
@@ -323,7 +328,7 @@ Group=vilicus-gateway
 ExecStart=/usr/bin/vilicus gateway
 ImportCredential=vilicus.tls-certificate
 ImportCredential=vilicus.tls-key
-BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+BindPaths=-/run/vilicus/peer/%n:/run/vilicus/peer
 BindReadOnlyPaths=/run/systemd/notify
 PrivateUsers=yes
 LimitNOFILE=*
@@ -347,7 +352,6 @@ FileDescriptorName=setup
 [Unit]
 Wants=network-online.target
 After=network-online.target
-StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/vilicus gateway-addresses
@@ -400,14 +404,70 @@ LimitNOFILE=*
 [Service]
 User=va-%i
 ExecStart=/usr/bin/vilicus ai %i
-LoadCredential=secret:vilicus-ai.%i
 """),
     "vilicus-plugin@.service": (SERVICE, INSTANCE, """
 [Service]
 User=vp-%i
 ExecStart=/usr/lib/vilicus/plugins/%i
-LoadCredential=secret:vilicus-plugin.%i
 """),
+    # What the Core puts in the directories below is systemd's to remove, so it has a bound (D175). Every option is
+    # asked for as it is: a mode, a group or a bound that is another needs a change here.
+    PEERS_MOUNT: ("""
+[Unit]
+DefaultDependencies=no
+Conflicts=umount.target
+Before=umount.target
+After=vilicus.target
+PartOf=vilicus.target
+[Mount]
+What=tmpfs
+Where=/run/vilicus/peer
+Type=tmpfs
+Options=mode=0710,uid=0,gid=vilicus-core,nr_inodes=1024,size=1M,nosuid,nodev,noexec
+""",),
+    # The directory above is root's, so the Core puts nothing in the place of this one (R57, D175). No User=:
+    # a directory of the Core's user would be one it can replace what is in, and give to others.
+    PEER_DIRECTORY: (SERVICE, """
+[Unit]
+Requires=run-vilicus-peer.mount
+After=run-vilicus-peer.mount
+StopWhenUnneeded=yes
+PartOf=%i.service
+CollectMode=inactive-or-failed
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Slice=vilicus-instances.slice
+Group=vilicus-core
+RuntimeDirectory=vilicus/peer/%i.service
+RuntimeDirectoryMode=0775
+ExecStart=/usr/bin/true
+TimeoutStartSec=*
+BindPaths=/run/vilicus/peer/%i.service
+ExecPaths=/usr/bin/true /usr/lib
+"""),
+    # Not in the slice of the instances, and not of the Gateway's unit: the Core makes the socket as it starts.
+    GATEWAY_DIRECTORY: (SERVICE, """
+[Unit]
+Requires=run-vilicus-peer.mount
+After=run-vilicus-peer.mount
+PartOf=vilicus.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Group=vilicus-core
+RuntimeDirectory=vilicus/peer/vilicus-gateway.service
+RuntimeDirectoryMode=0775
+ExecStart=/usr/bin/true
+TimeoutStartSec=*
+BindPaths=/run/vilicus/peer/vilicus-gateway.service
+ExecPaths=/usr/bin/true /usr/lib
+"""),
+    INSTANCES: ("""
+[Slice]
+MemoryMax=*
+TasksMax=*
+""",),
     HELPER_SOCKET: (MEMBER, ASKED, """
 [Socket]
 ListenStream=/run/vilicus/units/units.sock
@@ -442,7 +502,6 @@ ExecStart=/usr/lib/vilicus/vilicus-units answer-audit %i
     WITNESS: (SERVICE, """
 [Unit]
 PartOf=vilicus.target
-StartLimitIntervalSec=0
 [Service]
 Type=exec
 ExecStart=/usr/lib/vilicus/vilicus-units filter-witness
@@ -460,7 +519,6 @@ ExecPaths=/usr/lib
 Wants=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
 PartOf=vilicus.target
-StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/vilicus/vilicus-units filter-probe
@@ -499,12 +557,20 @@ WITHOUT = {(WITNESS, "IPAddressDeny")}
 OTHERWISE = {(EGRESS, "IPAddressDeny")}
 
 
+# By default systemd leaves such a unit failed after five starts in ten seconds, whoever asked for them. No start
+# of Vilicus is given up (D167). It counts none of these two kinds.
+STARTS_ARE_NOT_COUNTED = (".target", ".slice")
+
+
 def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | None]], reference: Lines) -> list[str]:
     """Where `lines`, those of the unit `name`, are not what this check asks of it."""
     if name not in UNITS:
         return [f"units: {name}: has no table in ci/check_units.py"]
     service = name.endswith(".service")
     expected = dict(reference) if service else {}
+    # Asked of each unit here, not in its table, so that no new one can forget it.
+    if not name.endswith(STARTS_ARE_NOT_COUNTED):
+        expected["Unit", "StartLimitIntervalSec"] = ["0"]
     for table in UNITS[name]:
         expected |= parse(table)
     expected = {key: values for key, values in expected.items() if (name, key[1]) not in WITHOUT}
@@ -618,7 +684,7 @@ def check(directory: Path, config: dict, architecture: str, reference: Lines) ->
     documented = documented_directives(architecture)
     rules = [broken for name, lines in declarations.units.items() for broken in rule_violations(name, lines, documented, reference)]
     missing = [f"units: {name} has a table in ci/check_units.py and is not declared" for name in UNITS if name not in declarations.units]
-    pairs = [(HELPER_SOCKET, HELPER), (EGRESS_HELPER_SOCKET, EGRESS_HELPER)]
+    pairs = [(HELPER_SOCKET, HELPER), (EGRESS_HELPER_SOCKET, EGRESS_HELPER), (AUDIT_HELPER_SOCKET, AUDIT_HELPER)]
     floods = [broken for pair in pairs for broken in flood_violations(declarations.units, *pair)]
     return [*declarations.violations, *missing, *rules, *users_violations(declarations.units), *floods, *check_files(directory, declarations.units)]
 
@@ -695,6 +761,34 @@ def seconds(text: str) -> float:
     return sum(float(number) * SECONDS[unit] for number, unit in re.findall(r"([0-9.]+)(us|ms|s|min|h)\b", text))
 
 
+def mount_options(text: str) -> frozenset[str]:
+    """The options of a mount as the kernel names them, which systemd shows once it is there: a size in KiB, a mode
+    without its first zero, a group by its number, and no user where it is root."""
+    options = set()
+    for option in text.split(","):
+        key, _, value = option.partition("=")
+        if key == "size" and (found := re.fullmatch(r"([0-9]+)M", value)):
+            value = f"{int(found.group(1)) * 1024}k"
+        elif key == "mode":
+            value = value.lstrip("0")
+        elif key == "gid" and not value.isdigit():
+            value = group_id(value)
+        elif option == "uid=0":
+            continue
+        options.add(f"{key}={value}" if value else key)
+    return frozenset(options)
+
+
+def group_id(name: str) -> str:
+    """The number of the group on this host, or the name where it has none."""
+    try:
+        import grp
+
+        return str(grp.getgrnam(name).gr_gid)
+    except (ImportError, KeyError):
+        return name
+
+
 # What systemd adds to DeviceAllow= for ProtectClock=.
 CLOCK_DEVICE = "char-rtc r"
 
@@ -716,6 +810,8 @@ def shown(key: str, values: list[str]) -> tuple[str, object]:
             return key, " ".join(f"{path}:rbind" if ":" in path else f"{path}:{path.removeprefix('-')}:rbind" for path in value.split())
         case "DeviceAllow":
             return key, set(values)
+        case "Options":
+            return key, mount_options(value)
         case "ListenStream":
             return "Listen", f"{value} (Stream)"
         case "Service":
@@ -731,6 +827,8 @@ def loaded(key: str, text: str) -> object:
         return seconds(text)
     if key == "DeviceAllow":
         return set(text.splitlines()) - {CLOCK_DEVICE}
+    if key == "Options":
+        return mount_options(text)
     if key in ("ExecStartEx", "ExecStartPostEx", "ExecStopPostEx"):
         found = re.fullmatch(r"\{ path=(\S+) ; argv\[\]=(.*?) ; flags=(.*?) ; start_time=.*\}", text)
         return (found.group(2), found.group(3)) if found and found.group(2).split()[0] == found.group(1) else text
@@ -750,7 +848,7 @@ def loaded_violations(unit: str, declared: Lines, show: dict[str, str], ignored:
             violations.extend(f"units: {unit}: the loaded filter allows {call}" for call in sorted(REFUSED_CALLS & calls))
             violations.extend(f"units: {unit}: the loaded filter refuses {call}" for call in sorted(ALLOWED_CALLS - calls))
             continue
-        name, expected = shown(key, [value.replace("%n", unit).replace("%i", instance) for value in values])
+        name, expected = shown(key, [value.replace("%n", unit).replace("%N", unit.rpartition(".")[0]).replace("%i", instance) for value in values])
         if name not in show:
             violations.append(f"units: {unit}: systemd shows no {name}")
             continue
@@ -758,7 +856,8 @@ def loaded_violations(unit: str, declared: Lines, show: dict[str, str], ignored:
             violations.extend(private_listen_violations(unit, show[name], *values))
             continue
         actual = loaded(name, show[name])
-        same = expected <= actual if key in GROWING else expected == actual
+        # The kernel shows options of its own beside those of the mount, rw and relatime first.
+        same = expected <= actual if key in GROWING or key == "Options" else expected == actual
         if not same:
             violations.append(f"units: {unit}: {name} is loaded as {show[name]!r}, declared as {key}={' '.join(values)}")
     if show.get("LoadState") != "loaded" or show.get("NeedDaemonReload") != "no":
@@ -791,10 +890,15 @@ def path_condition(unit: str, run: Callable) -> str:
     return f"{'!' if found[1] == 'true' else ''}{found[2]}" if found else answer
 
 
+def file_of(unit: str) -> str:
+    """The file that declares `unit`: that of its template, whose instance may be the name of a unit itself."""
+    return re.sub(r"@.*\.", "@.", unit)
+
+
 def check_loaded(units: list[str], declared: dict[str, Lines], ignored: frozenset[str], run: Callable = run) -> list[str]:
     violations = []
     for unit in units or [name.replace("@.", "@check.") for name in declared]:
-        file = re.sub(r"@[^.]*\.", "@.", unit)
+        file = file_of(unit)
         if file not in declared:
             violations.append(f"units: {unit} is not declared")
             continue

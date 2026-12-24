@@ -7,6 +7,7 @@ Description=Wait of Vilicus for the clock, one minute at most
 Wants=time-sync.target
 After=chrony.service
 Before=time-sync.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

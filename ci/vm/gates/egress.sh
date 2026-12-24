@@ -102,7 +102,7 @@ def caller(unit, group, allow, private=()):
     found = {"unit": unit, "allow": [{"host": host, "port": port} for host, port in allow],
              "private": [{"host": host, "port": 8443, "range": lan + "/32"} for host in private]}
     return {**found, **({"control_group": group} if group else {})}
-group = "/system.slice/system-vilicus\\x2dplugin.slice/vilicus-plugin@%s.service"
+group = "/vilicus.slice/vilicus-instances.slice/vilicus-plugin@%s.service"
 rules = {"callers": [caller("vilicus-core.service", None, [("private.test", 443)], ["push.test", "outside.test"]),
                      caller("vilicus-plugin@gate.service", group % "gate", allow),
                      caller("vilicus-plugin@fork.service", group % "fork", [("allowed.test", 443)])],
@@ -168,10 +168,11 @@ probes="$probes $gate:rebinds.test:443 $gate:push.test:8443 $gate:unlisted.test:
 probes="$probes tunnel:vilicus-plugin@fork:allowed.test:443 $fronted"
 while read -r name _ port _; do probes="$probes $gate:$name:$port"; done <<<"$refused"
 unreachable="tcp:443:$public tcp:443:$public6 tcp:443:$lan tcp:443:$lan6 tcp:8443:127.0.0.1 dns:$lan:allowed.test"
-reach=BindReadOnlyPaths=$sockets/data
+# No shipped instance sees the sockets of the proxy or has its group (D175): these two are given both here.
+reach="BindReadOnlyPaths=$sockets/data SupplementaryGroups=vilicus-egress"
+# shellcheck disable=SC2086
 override $plugin ExecStart= "ExecStart=$opt/python3 $probe $probes $unreachable" RemainAfterExit=yes $reach
 unit_holds $plugin ExecStart
-sudo mkdir -p "$run/peer/$plugin"
 sudo systemctl start $plugin
 probed $plugin
 gets $plugin $gate:allowed.test:443 "200 reached $public"
@@ -214,10 +215,10 @@ as_unit free "$opt/python3" $probe $unreachable
 as_unit filtered --property=IPAddressDeny=any "$opt/python3" $probe $unreachable
 as_unit families --property=RestrictAddressFamilies=AF_UNIX "$opt/python3" $probe $unreachable
 ai=vilicus-ai@gate.service
-override $ai ExecStart= "ExecStart=$opt/python3 $probe $unreachable" RemainAfterExit=yes
-sudo mkdir -p "$run/peer/$ai"
+override $ai ExecStart= "ExecStart=$opt/python3 $probe $unreachable $gate:allowed.test:443" RemainAfterExit=yes
 sudo systemctl start $ai
 probed $ai
+gets $ai $gate:allowed.test:443 "no (ENOENT)"
 for one in $unreachable; do
   case $one in
     dns:*) gets vilicus-gate-free "$one" $public ;;
@@ -240,8 +241,8 @@ wait_for "no refusal on the control socket" said $egress '^vilicus egress: contr
 # --- A tunnel ends with the process that opened it, and the sockets of the callers with the Core
 fork=vilicus-plugin@fork.service
 left=leave:vilicus-plugin@fork:allowed.test:443
+# shellcheck disable=SC2086
 override $fork KillMode=process ExecStart= "ExecStart=$opt/python3 $probe $left" $reach
-sudo mkdir -p "$run/peer/$fork"
 sudo systemctl start $fork
 wait_for "the child sees the end" said $fork "^$left: the child saw the end\$"
 echo "ok: a tunnel ends with the process that opened it"

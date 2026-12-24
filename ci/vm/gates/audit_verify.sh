@@ -13,11 +13,8 @@ id $user >/dev/null 2>&1 || sudo useradd --system $user
 at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
 sudo systemctl start vilicus.target
 
-# Starts everything again. This gate does so more often than the five times in ten seconds that systemd allows the
-# sockets of the units helper, without which the writer knows no Core: the count begins anew each time. They are
-# named, since a pattern passes over the units that are stopped.
+# Starts everything again.
 starts() {
-  sudo systemctl reset-failed vilicus-units.socket vilicus-units-audit.socket vilicus-units-egress.socket
   sudo systemctl start vilicus.target
   wait_for "the Core runs" systemctl is-active --quiet $core
 }

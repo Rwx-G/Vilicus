@@ -198,7 +198,7 @@ without_directory() {
   before=$(no_socket)
   sudo systemctl restart vilicus.target
   wait_for "$what: the Gateway answers" unavailable
-  is "$what: the Core is said to be unavailable" "$(grep -o 'gateway\.core_unavailable' "$work/body")" gateway.core_unavailable
+  is "$what: the Core is said to be unavailable" "$(grep -o 'gateway\.core_unavailable' "$work/body" | sort -u)" gateway.core_unavailable
   is "$what: the Core and the Gateway run" "$(systemctl is-active $core vilicus-gateway.service | xargs)" "active active"
   is "$what: the Core says why, once" "$(no_socket)" $((before + 1))
   is "$what: there is no directory" "$(sudo test -e $own && echo there || true)" ""

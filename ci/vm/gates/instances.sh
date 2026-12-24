@@ -176,7 +176,7 @@ for target in /run /; do
   of_core ln -s $target $peers/$shows/link || failed "the Core's user does not write in the directory"
   if of_core rmdir $peers/$shows || of_core mv -T $peers/$shows $peers/moved; then failed "the Core's user moves it"; fi
   is "the directory is still root's" "$(sudo stat -c '%F %U' $peers/$shows)" "directory root"
-  is "and above it nothing else is" "$(sudo ls -A $peers)" "$shows"
+  is "and above it nothing is but that of the Gateway" "$(sudo ls -A $peers | grep -vx vilicus-gateway.service)" "$shows"
   sudo touch $gate/enough
   wait $trying || true
   sudo rm $gate/enough

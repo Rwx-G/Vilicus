@@ -265,26 +265,35 @@ impl Trail {
         recovery
     }
 
-    /// Records that `intruder` was refused on `socket`. Nobody waits for it: a client that is refused learns
-    /// nothing of the audit writer, and the entry is lost with it, as that of any refusal. The caller sees to
-    /// it that nobody makes the log grow by coming back.
-    pub(crate) fn intruder_refused(&self, socket: &SocketName, intruder: Intruder) {
+    /// Records that `intruder` was refused on `socket`, and tells `ended` whether it did. Nobody waits for it: a
+    /// client that is refused learns nothing of the audit writer, and the entry is lost with it, as that of any
+    /// refusal. The caller sees to it that nobody makes the log grow by coming back.
+    pub(crate) fn intruder_refused(
+        &self,
+        socket: &SocketName,
+        intruder: Intruder,
+        ended: impl FnOnce(bool) + Send + 'static,
+    ) {
         const CONNECT: ActionName = ActionName::from_static("socket.connect");
         // No tool connects for anybody: tier H (AD-8). A label is short text, which has an encoding.
-        let Ok(audited) = Audited::new(CONNECT, Tier::HumanOnly, &socket.label()) else {
+        let audited = Audited::new(CONNECT, Tier::HumanOnly, &socket.label());
+        let owed = audited.ok().and_then(|audited| {
+            let event = Event::Intrusion {
+                audited: &audited,
+                socket,
+                intruder,
+            };
+            made(event).ok()
+        });
+        let Some(owed) = owed else {
+            ended(false);
             return;
         };
-        let event = Event::Intrusion {
-            audited: &audited,
-            socket,
-            intruder,
-        };
-        let Ok(owed) = made(event) else { return };
         let (trail, running) = (self.clone(), self.begin());
         self.0.runtime.spawn(async move {
             let _running = running;
             // Said by the log when it fails.
-            let _ = trail.append(&owed).await;
+            ended(trail.append(&owed).await.is_ok());
         });
     }
 

@@ -182,7 +182,7 @@ impl Core {
                 "member.recover"
             }
             Kind::Intrusion => {
-                trail.intruder_refused(&SocketName::Admin, Intruder::NotRoot);
+                trail.intruder_refused(&SocketName::Admin, Intruder::NotRoot, drop);
                 "socket.connect"
             }
         }

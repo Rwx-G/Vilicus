@@ -40,6 +40,7 @@
 //! never changed, each with the hash the caller computes (AD-17, D22).
 
 mod audit_db;
+mod audit_entry;
 mod authorizer;
 mod connection;
 mod core_db;
@@ -63,6 +64,7 @@ pub use audit_db::{
     AUDIT_DB_SCHEMA_VERSION, AUDIT_FILE_NAME, AuditChain, AuditHead, AuditLog, NEW_LOG_PERMIT,
     create_audit, open_audit,
 };
+pub use audit_entry::{AuditIntent, AuditIntentRow};
 pub use authorizer::{CORE_PRIVATE_TABLES, CORE_TABLES};
 pub use connection::initialise;
 pub use core_db::{

@@ -1,8 +1,9 @@
 //! `core.db` (`doc/architecture.md` section 5.2; spine AD-22, AD-30, AD-32; Story 5.2): the Core's
 //! own metadata, one SQLCipher file keyed from the instance key. It holds the household time zone and
 //! the runtime policy, the accumulated uptime and the durable deadlines, the suspensions of the
-//! security delays, the alert queue, the copy of the `wrappers.db` counter, and the household key
-//! version each member last confirmed.
+//! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
+//! version each member last confirmed, the audit entries of its own changes that the audit writer has not
+//! acknowledged, and the id of the log that has the others.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -54,7 +55,8 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// The tables whose rows one MAC covers, with what reads them: what is over depends on the first three
 /// together, `sqlite_sequence` keeps the id of a settled deadline from being given again, and the copy
 /// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
-/// household key is (D162).
+/// household key is (D162). Without its audit entry a change made here would be hidden, and with an older
+/// id of the log so would be the log that took its place (D172).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -64,6 +66,8 @@ const AUTHENTICATED: &[(&str, &str)] = &[
         "household_key_versions",
         "SELECT * FROM household_key_versions",
     ),
+    ("audit_entries", "SELECT * FROM audit_entries"),
+    ("audit_log", "SELECT * FROM audit_log"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -142,6 +146,15 @@ const SCHEMA: &str = "
         member BLOB PRIMARY KEY NOT NULL CHECK (length(member) = 16),
         confirmed INTEGER NOT NULL CHECK (confirmed >= 1)
     ) STRICT, WITHOUT ROWID;
+    CREATE TABLE audit_entries (
+        seq INTEGER PRIMARY KEY,
+        id BLOB NOT NULL CHECK (length(id) = 16),
+        entry BLOB NOT NULL
+    ) STRICT;
+    CREATE TABLE audit_log (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        log BLOB NOT NULL CHECK (length(log) = 16)
+    ) STRICT;
 ";
 
 /// Declares the id of a row of `core.db`.
@@ -1126,6 +1139,50 @@ impl CoreTables<'_> {
             rusqlite::params![member.to_bytes(), version],
         )
         .map(drop)
+    }
+
+    /// Stores the audit entry `entry`, whose id is `id`, of a change this transaction makes: it is removed
+    /// once the audit writer acknowledged it.
+    pub fn append_audit_entry(&self, id: Id, entry: &[u8]) -> Result<()> {
+        self.change(
+            "INSERT INTO audit_entries (id, entry) VALUES (?1, ?2)",
+            rusqlite::params![id.to_bytes(), entry],
+        )
+        .map(drop)
+    }
+
+    /// The audit entries that wait for their acknowledgement, the oldest first, each with its id.
+    pub fn audit_entries(&self) -> Result<Vec<(Id, Vec<u8>)>> {
+        self.rows(
+            "SELECT id, entry FROM audit_entries ORDER BY seq",
+            [],
+            |row| {
+                let id = id_of(row.get(0)?, || malformed("audit_entries", "id"))?;
+                Ok((id, row.get(1)?))
+            },
+        )
+    }
+
+    /// Removes the audit entry `id`, which the audit writer acknowledged. One that is gone is none.
+    pub fn remove_audit_entry(&self, id: Id) -> Result<()> {
+        self.change("DELETE FROM audit_entries WHERE id = ?1", [id.to_bytes()])
+            .map(drop)
+    }
+
+    /// Stores `log` as the id of the audit log that acknowledges entries, and gives the one before.
+    pub fn replace_audit_log(&self, log: Id) -> Result<Option<Id>> {
+        let before = self
+            .rows("SELECT log FROM audit_log", [], |row| {
+                id_of(row.get(0)?, || malformed("audit_log", "log"))
+            })?
+            .pop();
+        if before != Some(log) {
+            self.change(
+                "INSERT OR REPLACE INTO audit_log (id, log) VALUES (1, ?1)",
+                [log.to_bytes()],
+            )?;
+        }
+        Ok(before)
     }
 }
 

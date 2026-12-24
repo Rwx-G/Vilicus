@@ -604,6 +604,8 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         })?;
         tables.insert_deadline(&veto(1))?;
         tables.replace_household_key_version(subject(1), 1)?;
+        tables.append_audit_entry(subject(1), &[1])?;
+        tables.replace_audit_log(subject(1))?;
         Ok(id)
     });
     store.close().expect("closed");
@@ -624,6 +626,8 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
             intended: None,
         })?;
         tables.replace_household_key_version(subject(1), 2)?;
+        tables.remove_audit_entry(subject(1))?;
+        tables.replace_audit_log(subject(2))?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -650,6 +654,32 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         fs::write(&path, whole).expect("written");
         open_core(&dir, &KEY, seal()).expect("of one moment");
     }
+}
+
+/// An entry stays, in the order it came, until it is removed; the log is remembered, and what it was before.
+#[test]
+fn the_audit_entries_and_their_log_are_kept() {
+    let (dir, mut store) = created("core-audit");
+    let before = within(&mut store, |tables| {
+        tables.append_audit_entry(subject(2), &[2])?;
+        tables.append_audit_entry(subject(1), &[1, 1])?;
+        tables.replace_audit_log(subject(3))
+    });
+    assert_eq!(before, None, "the first log is no replacement");
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        let kept = [(subject(2), vec![2]), (subject(1), vec![1, 1])];
+        assert_eq!(tables.audit_entries()?, kept);
+        for _ in 0..2 {
+            tables.remove_audit_entry(subject(2))?;
+        }
+        assert_eq!(tables.audit_entries()?, kept[1..]);
+        assert_eq!(tables.replace_audit_log(subject(3))?, Some(subject(3)));
+        assert_eq!(tables.replace_audit_log(subject(4))?, Some(subject(3)));
+        assert_eq!(tables.replace_audit_log(subject(4))?, Some(subject(4)));
+        Ok(())
+    });
 }
 
 /// Who acknowledged a suspension is read back as it was given, for both of those who may.

@@ -1,0 +1,107 @@
+# Story 6.4: `vilicus audit verify` and `vilicus audit compare` of the shipped CLI, over the shipped audit writer and
+# the shipped Core: the status of each end, what the Core records, and what only an earlier note shows.
+. "$(dirname "$0")/common.sh"
+. "$here/instance.sh"
+
+audit=vilicus-audit.service
+logs=$data/audit
+user=vilicus-gate-user
+kept=$(sudo mktemp -d)
+sudo install -m 0755 -t $opt "$testbed/vilicus-testbed"
+id $user >/dev/null 2>&1 || sudo useradd --system $user
+# shellcheck disable=SC2086
+at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
+sudo systemctl start vilicus.target
+
+entries() { sudo $opt/vilicus-testbed audit --status /run/vilicus/audit/admin/admin.sock | sed -n 's/^audit: log .* at //p'; }
+has() { test "$(entries)" = "$1"; }
+# The Core sends what it owes every 30 seconds.
+owed() {
+  for _ in $(seq 45); do has "$2" && echo "ok: $1" && return 0; sleep 1; done
+  failed "$1: the log has $(entries) entries, wanted $2"
+}
+# Runs the check as `who`, without a terminal, and leaves what it showed in `shown`: `verifies NAME STATUS [WHO]`.
+verifies() {
+  local status=0
+  shown=$(sudo -u "${3:-root}" /usr/bin/vilicus audit verify </dev/null 2>&1) || status=$?
+  echo "$shown"
+  is "$1" "$status" "$2"
+}
+shows() { echo "$shown" | grep -qF -- "$1" || failed "it does not show '$1'"; echo "ok: it shows '$1'"; }
+count() { echo "$shown" | sed -n 's/^  Entry count: //p'; }
+hash() { echo "$shown" | sed -n 's/^  Head hash:   //p'; }
+
+# --- AC1: a whole log, and AC3: the check has its entry
+wait_for "the entry of the new instance" has 1
+verifies "a whole log" 0
+is "its entry count" "$(count)" 1
+is "its head hash" "$(hash | grep -cE '^[0-9a-f]{72}$')" 1
+shows "This does not show that the end of the log was cut, or an older copy put back"
+is "the check has its entry" "$(entries)" 2
+wait_for "the writer's journal has it" said $audit '^vilicus audit: root had the chain checked: the log .* is whole, entries=1$'
+
+# --- Who may not ask
+verifies "a user of the host" 4 $user
+shows "Only root"
+is "it left no entry" "$(entries)" 2
+status=0
+said=$(sudo /usr/bin/vilicus audit 2>&1) || status=$?
+echo "$said"
+is "the role is not taken for the command" "$status" 1
+is "the writer still serves" "$(entries)" 2
+
+# --- The writer is away: that is no broken chain, and the Core has the entry for later
+override $audit Restart=no
+sudo systemctl kill --signal=KILL $audit
+ended() { ! systemctl is-active --quiet $audit; }
+wait_for "the writer is dead" ended
+verifies "without the audit writer" 1
+shows "the audit writer does not run"
+override $audit
+sudo systemctl start $audit
+owed "the entry comes once the writer is back" 3
+
+# --- An older copy, put back while the writer was stopped (R68)
+sudo systemctl stop vilicus.target $audit
+sudo cp -p $logs/audit.db "$kept/older"
+sudo systemctl start vilicus.target
+wait_for "the Core runs" systemctl is-active --quiet $core
+verifies "one" 0
+verifies "two" 0
+verifies "three" 0
+noted_count=$(count)
+noted_hash=$(hash)
+is "the note is of a later end" "$noted_count" 5
+compare() {
+  at_a_terminal "$1" "$2" expect "entry count" send "$noted_count\\n" expect "head hash" send "$noted_hash\\n" \
+    expect "$3" -- /usr/bin/vilicus audit compare
+}
+compare "the log has what was noted" 0 "It still has entry 5 as it was noted."
+sudo systemctl stop vilicus.target $audit
+sudo cp -p $logs/audit.db "$kept/whole"
+sudo cp -p "$kept/older" $logs/audit.db
+sudo systemctl start vilicus.target
+wait_for "the Core runs" systemctl is-active --quiet $core
+verifies "the older copy holds by itself" 0
+is "with the count it had" "$(count)" 3
+compare "the note shows it" 3 "BROKEN at entry 5: the log ends before it"
+is "the Core has it recorded" "$(entries)" 5
+
+# --- AC2, AC3: a page that was changed. No log takes the entry: the Core keeps it.
+sudo systemctl stop vilicus.target $audit
+sudo cp -p "$kept/whole" $logs/audit.db
+sudo dd if=/dev/urandom of=$logs/audit.db bs=4096 count=1 conv=notrunc status=none
+damaged=$(sudo sha256sum $logs/audit.db)
+sudo systemctl start vilicus.target
+wait_for "the Core runs" systemctl is-active --quiet $core
+verifies "a damaged log" 3
+shows "THE CHAIN OF THE AUDIT LOG IS BROKEN at entry 0"
+shows "The audit log does not have it yet"
+is "the log is as it was" "$(sudo sha256sum $logs/audit.db)" "$damaged"
+sudo systemctl stop vilicus.target $audit
+sudo cp -p "$kept/whole" $logs/audit.db
+sudo systemctl start vilicus.target
+# The copy has seven, the last one of the first comparison.
+owed "the entry of the broken log is recorded once a log takes it" 8
+verifies "the log that was put back" 0
+is "its entry count" "$(count)" 8

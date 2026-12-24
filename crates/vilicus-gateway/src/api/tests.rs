@@ -6,22 +6,25 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
-use vilicus_proto::client::{InstanceState, Method as RouteMethod};
+use vilicus_proto::client::{Ask, InstanceState, Method as RouteMethod};
 use vilicus_proto::gateway::{GatewayReply, GatewayRequest, ListenerState};
 use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
 
 use super::*;
+use crate::log;
 use crate::test_support::{Answer, FakeCore, NOT_SET_UP, scratch};
 
 /// What the paths of version 1 of the API begin with.
 const PREFIX: &str = "/api/v1/";
 
-fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Response<Bytes> {
+/// The answer to `method` on `path`, which may have a query.
+fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Response<ClientJson> {
+    let uri: Uri = path.parse().expect("a target");
     let response = Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, method, path, has_body));
+        .block_on(answer(core, method, &uri, has_body));
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -32,7 +35,7 @@ fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Respons
 /// The answer to `method` on `path`, with its body read as JSON.
 fn ask(core: &Core, method: &Method, path: &str) -> (StatusCode, Value) {
     let response = response(core, method, path, false);
-    let body = serde_json::from_slice(response.body()).expect("JSON");
+    let body = serde_json::from_str(response.body().as_str()).expect("JSON");
     (response.status(), body)
 }
 
@@ -144,6 +147,22 @@ fn a_method_no_route_has_is_refused_and_the_others_named() {
     assert_eq!(with_body.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
+/// What a client sends and no route declares is refused, a query as a field: `?setup=1` is not left out in silence.
+#[test]
+fn a_query_that_no_route_declares_is_refused() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    for route in ROUTES {
+        for query in ["?", "?a=1", "?a=1&a=2"] {
+            let target = format!("{}{query}", route.path);
+            let (status, body) = ask(&core, &method_of(route), &target);
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{target}");
+            assert_eq!(body["code"], "gateway.query_refused");
+        }
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
 fn refused(code: &'static str, key: &'static str, retry_class: RetryClass) -> ClientError {
     ClientError {
         code: ErrorCode::from_static(code),
@@ -203,18 +222,94 @@ fn what_goes_wrong_is_told_with_a_code_and_a_retry_class() {
 }
 
 /// A request that changes something and got no answer may have been served: a client that sent it again
-/// blindly would have it done twice.
+/// blindly would have it done twice. One of which nothing left was not, and one that reads has no outcome.
 #[test]
-fn no_answer_to_a_request_that_changes_something_leaves_its_outcome_unknown() {
+fn the_outcome_is_unknown_only_of_a_change_that_may_have_been_served() {
+    let core = core(scratch().join("none.sock"));
+    let not_sent = || AskError::NotSent(io::ErrorKind::NotFound.into());
     let away = || AskError::Away(io::ErrorKind::UnexpectedEof.into());
-    for error in [away(), AskError::Late] {
-        assert_eq!(told(&error, false), ApiError::CoreUnavailable);
-        assert_eq!(told(&error, true), ApiError::OutcomeUnknown);
+    let no_answer = || AskError::Refused(ApiError::NoAnswer.to_client_error());
+    for (error, of_a_reading, of_a_change) in [
+        (
+            not_sent(),
+            ApiError::CoreUnavailable,
+            ApiError::CoreUnavailable,
+        ),
+        (away(), ApiError::CoreUnavailable, ApiError::OutcomeUnknown),
+        (
+            AskError::Late,
+            ApiError::CoreUnavailable,
+            ApiError::OutcomeUnknown,
+        ),
+        (no_answer(), ApiError::CoreUnavailable, ApiError::NoAnswer),
+        (
+            AskError::TooLarge,
+            ApiError::BodyTooLarge,
+            ApiError::BodyTooLarge,
+        ),
+        (
+            AskError::OtherVersion,
+            ApiError::UnexpectedReply,
+            ApiError::UnexpectedReply,
+        ),
+    ] {
+        assert_eq!(told(&core, &error, false), of_a_reading, "{error}");
+        assert_eq!(told(&core, &error, true), of_a_change, "{error}");
     }
-    assert_eq!(
-        told(&AskError::OtherVersion, true),
-        ApiError::UnexpectedReply
-    );
+}
+
+/// A route whose answer the Core never gives.
+const fn unanswered(path: &'static str, changes_state: bool) -> Route {
+    Route {
+        name: "unanswered",
+        method: RouteMethod::Post,
+        path,
+        changes_state,
+        ask: |_| Ok(Ask::read(GatewayRequest::Instance)),
+        answer: |_| None,
+    }
+}
+
+/// An answer to another request is no answer: what a call did is then unknown. Anybody may have it happen as often
+/// as they like, so the operator is told seldom.
+#[test]
+fn another_answer_leaves_a_change_in_doubt_and_is_told_seldom() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let runtime = Builder::new_current_thread().enable_all().build();
+    runtime.expect("runtime").block_on(async {
+        for (route, expected) in [
+            (unanswered("/a/change", true), ApiError::OutcomeUnknown),
+            (unanswered("/a/reading", false), ApiError::UnexpectedReply),
+        ] {
+            for _ in 0..3 {
+                assert_eq!(answer_of(&core, &route, false).await, Err(expected));
+            }
+        }
+    });
+    let lines = log::captured::with("another answer than that to /a/");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("/a/change"), "{lines:?}");
+}
+
+/// The operator is told of a refusal the client API does not declare, seldom, and of no other.
+#[test]
+fn an_undeclared_refusal_is_told_seldom_and_a_declared_one_never() {
+    let core = core(scratch().join("none.sock"));
+    let undeclared = refused("test.told_seldom", "error.test", RetryClass::NotRetryable);
+    for changes_state in [true, false, true] {
+        for error in ApiError::ALL {
+            told(
+                &core,
+                &AskError::Refused(error.to_client_error()),
+                changes_state,
+            );
+        }
+        told(&core, &AskError::Refused(undeclared.clone()), changes_state);
+    }
+    let lines = log::captured::with("test.told_seldom");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("; 0 more"), "{lines:?}");
 }
 
 /// The status and the retry class of an error do not say opposite things.

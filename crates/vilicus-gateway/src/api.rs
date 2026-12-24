@@ -2,17 +2,16 @@
 //!
 //! [`ROUTES`] is all the Gateway answers. A route names the request it becomes and how the answer is written,
 //! so the Gateway has no other way to the Core, and none of its paths leads to the MCP server, which has a
-//! socket of its own that this unit cannot reach. What a client gets is a [`ClientJson`], which only
-//! `vilicus-proto` makes: this crate has no way to write another body.
+//! socket of its own that this unit cannot reach. What the service gives hyper is a [`ClientJson`], a declared
+//! type or a declared error, which only `vilicus-proto` makes. What is no HTTP hyper refuses itself, with a status
+//! and no body.
 
-use hyper::body::Bytes;
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTIONS};
-use hyper::{Method, Response, StatusCode};
+use hyper::{Method, Response, StatusCode, Uri};
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
 use vilicus_types::ClientFacingError;
 
 use crate::client::{AskError, Core};
-use crate::log;
 
 /// The status that goes with an error. A client reads the error.
 const fn status(error: ApiError) -> StatusCode {
@@ -34,9 +33,10 @@ const fn status(error: ApiError) -> StatusCode {
     }
 }
 
-/// The route of `path` for `method`, or the answer that there is none.
-fn route(method: &Method, path: &str) -> Result<&'static Route, Box<Response<Bytes>>> {
-    let on_path: Vec<&'static Route> = ROUTES.iter().filter(|route| route.path == path).collect();
+/// The route of `uri` for `method`, or the answer that there is none. No route has a query yet.
+fn route(method: &Method, uri: &Uri) -> Result<&'static Route, Box<Response<ClientJson>>> {
+    let on_path = ROUTES.iter().filter(|route| route.path == uri.path());
+    let on_path: Vec<&'static Route> = on_path.collect();
     if on_path.is_empty() {
         return Err(Box::new(refusal(ApiError::NotFound)));
     }
@@ -51,69 +51,73 @@ fn route(method: &Method, path: &str) -> Result<&'static Route, Box<Response<Byt
         }
         return Err(Box::new(response));
     };
+    if uri.query().is_some() {
+        return Err(Box::new(refusal(ApiError::QueryRefused)));
+    }
     Ok(route)
 }
 
-/// Answers the request for `path` with `method`.
+/// Answers the request for `uri` with `method`.
 pub(crate) async fn answer(
     core: &Core,
     method: &Method,
-    path: &str,
+    uri: &Uri,
     has_body: bool,
-) -> Response<Bytes> {
-    let route = match route(method, path) {
-        Ok(route) => route,
-        Err(refusal) => return *refusal,
-    };
-    // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
-    let ask = match (route.ask)(has_body.then_some(&[])) {
-        Ok(ask) => ask,
-        Err(error) => return refusal(error),
-    };
-    match core.ask(ask.request).await {
-        Ok(reply) => match (route.answer)(&reply) {
-            Some(answer) => written(StatusCode::OK, answer),
-            None => {
-                log::line(format_args!(
-                    "the Core gave another answer than that to {path}"
-                ));
-                refusal(if route.changes_state {
-                    ApiError::OutcomeUnknown
-                } else {
-                    ApiError::UnexpectedReply
-                })
-            }
+) -> Response<ClientJson> {
+    match route(method, uri) {
+        Ok(route) => match answer_of(core, route, has_body).await {
+            Ok(answer) => written(StatusCode::OK, answer),
+            Err(error) => refusal(error),
         },
-        Err(error) => refusal(told(&error, route.changes_state)),
+        Err(refusal) => *refusal,
+    }
+}
+
+async fn answer_of(core: &Core, route: &Route, has_body: bool) -> Result<ClientJson, ApiError> {
+    // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
+    let ask = (route.ask)(has_body.then_some(&[]))?;
+    match core.ask(ask).await {
+        Ok(reply) => (route.answer)(&reply).ok_or_else(|| {
+            core.other_answers.line(format_args!(
+                "the Core gave another answer than that to {}",
+                route.path
+            ));
+            if route.changes_state {
+                ApiError::OutcomeUnknown
+            } else {
+                ApiError::UnexpectedReply
+            }
+        }),
+        Err(error) => Err(told(core, &error, route.changes_state)),
     }
 }
 
 /// What a client is told of a request the Core did not serve.
-fn told(error: &AskError, changes_state: bool) -> ApiError {
+fn told(core: &Core, error: &AskError, changes_state: bool) -> ApiError {
     match error {
         AskError::Refused(refused) => {
-            let told = ApiError::of_core(refused, changes_state);
+            // One that is declared stays what it is, for a request that may have had an effect.
             if ApiError::of_core(refused, true).to_client_error() != *refused {
-                log::line(format_args!(
+                core.undeclared_refusals.line(format_args!(
                     "the Core refused with {}, which the client API does not declare",
                     refused.code
                 ));
             }
-            told
+            ApiError::of_core(refused, changes_state)
         }
         AskError::OtherVersion => ApiError::UnexpectedReply,
-        // The request may have reached the Core before the connection ended.
-        AskError::Away(_) | AskError::Late if changes_state => ApiError::OutcomeUnknown,
-        AskError::Away(_) | AskError::Late => ApiError::CoreUnavailable,
+        AskError::TooLarge => ApiError::BodyTooLarge,
+        AskError::NotSent(_) => ApiError::CoreUnavailable,
+        AskError::Away(_) | AskError::Late => ApiError::in_doubt(changes_state),
     }
 }
 
-pub(crate) fn refusal(error: ApiError) -> Response<Bytes> {
+pub(crate) fn refusal(error: ApiError) -> Response<ClientJson> {
     written(status(error), error.to_json())
 }
 
-fn written(status: StatusCode, body: ClientJson) -> Response<Bytes> {
-    let mut response = Response::new(Bytes::from(body.into_bytes()));
+fn written(status: StatusCode, body: ClientJson) -> Response<ClientJson> {
+    let mut response = Response::new(body);
     *response.status_mut() = status;
     let headers = response.headers_mut();
     for (name, value) in [

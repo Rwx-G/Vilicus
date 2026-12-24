@@ -582,6 +582,53 @@ fn the_answer_in_progress_ends_a_connection() {
     }
 }
 
+/// I24 (`doc/ai-safety.md`), over HTTP: what no table shows, a path answered before the routes are looked at,
+/// whatever way it is written. It is a list of the names MCP servers go by, not a proof that there is no other.
+/// That the socket of the MCP server is out of reach of this process is the matter of its unit.
+#[test]
+fn nothing_of_mcp_is_answered_over_http() {
+    let core = FakeCore::new(NOT_SET_UP);
+    let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
+    let message = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    for target in [
+        "/mcp",
+        "/mcp/",
+        "//mcp",
+        "/%6dcp",
+        "/MCP",
+        "/sse",
+        "/messages",
+        "/api/v1/mcp",
+        "/api/v1/instance/../mcp",
+        "/api/v1/instance/mcp",
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server",
+        "http://example.com/mcp",
+        INSTANCE,
+    ] {
+        for (method, body) in [
+            ("POST", message),
+            ("DELETE", ""),
+            ("OPTIONS", ""),
+            ("GET", ""),
+        ] {
+            if (method, target) == ("GET", INSTANCE) {
+                continue;
+            }
+            let request = format!(
+                "{method} {target} HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\
+                 Accept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let got = exchange(&mut gateway.tcp(), &request).expect("answered");
+            let status = if target == INSTANCE { "405" } else { "404" };
+            assert_eq!(got.status(), status, "{method} {target}");
+            assert!(got.body.starts_with(r#"{"code":"gateway."#), "{}", got.body);
+        }
+    }
+    assert!(!core.asked().contains(&GatewayRequest::Instance));
+}
+
 /// RFC 9112, 3.2: which host a request is for is said once.
 #[test]
 fn a_request_without_one_host_is_refused() {

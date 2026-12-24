@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::runtime::{Builder, Runtime};
 use vilicus_proto::client::InstanceState;
+use vilicus_proto::gateway::ListenerAddress;
+use vilicus_proto::wire::DecodeError;
+use vilicus_proto::{Cbor, wire};
 use vilicus_types::{ErrorCode, MessageKey, RetryClass};
 
 use super::*;
@@ -21,13 +24,16 @@ const INSTANCE: GatewayReply = GatewayReply::Instance(InstanceState {
     bootstrap_complete: false,
 });
 
+/// What the client API asks.
+const LOOK: Ask = Ask::read(GatewayRequest::Instance);
+
 #[test]
 fn requests_share_one_connection_that_names_the_unit() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = Core::at(fake.socket.clone(), ANSWER);
     runtime().block_on(async {
         for _ in 0..3 {
-            let reply = core.ask(GatewayRequest::Instance).await.expect("answered");
+            let reply = core.ask(LOOK).await.expect("answered");
             assert_eq!(reply, INSTANCE);
         }
     });
@@ -48,7 +54,7 @@ fn a_connection_that_ended_is_made_again() {
     let core = Core::at(fake.socket.clone(), ANSWER);
     runtime().block_on(async {
         for _ in 0..2 {
-            assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+            assert!(core.ask(LOOK).await.is_ok());
         }
     });
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 2);
@@ -60,10 +66,11 @@ fn a_core_that_is_away_or_leaves_is_told_as_such() {
     let leaves = FakeCore::answering(|_| None);
     let leaving = Core::at(leaves.socket.clone(), ANSWER);
     runtime().block_on(async {
-        for core in [&core, &leaving] {
-            let error = core.ask(GatewayRequest::Instance).await.expect_err("away");
-            assert!(matches!(error, AskError::Away(_)), "{error}");
-        }
+        // Nothing left for the first; the second may have served what it was asked.
+        let error = core.ask(LOOK).await.expect_err("away");
+        assert!(matches!(error, AskError::NotSent(_)), "{error}");
+        let error = leaving.ask(LOOK).await.expect_err("away");
+        assert!(matches!(error, AskError::Away(_)), "{error}");
     });
 }
 
@@ -80,7 +87,7 @@ fn a_refusal_is_given_as_it_is() {
     let core = Core::at(fake.socket.clone(), ANSWER);
     runtime().block_on(async {
         for _ in 0..2 {
-            match core.ask(GatewayRequest::Instance).await {
+            match core.ask(LOOK).await {
                 Err(AskError::Refused(refused)) => assert_eq!(refused, refusal),
                 other => panic!("{other:?}"),
             }
@@ -103,9 +110,9 @@ fn a_late_answer_ends_the_use_of_its_connection() {
     let core = Core::at(fake.socket.clone(), late);
     runtime().block_on(async {
         for _ in 0..2 {
-            let error = core.ask(GatewayRequest::Instance).await.expect_err("late");
+            let error = core.ask(LOOK).await.expect_err("late");
             assert!(matches!(error, AskError::Late), "{error}");
-            assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+            assert!(core.ask(LOOK).await.is_ok());
         }
     });
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 3);
@@ -146,10 +153,10 @@ fn each_request_gets_its_own_answer_whatever_the_order() {
     let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
     runtime().block_on(async {
         let slow = Arc::clone(&core);
-        let first = tokio::spawn(async move { slow.ask(GatewayRequest::Instance).await });
+        let first = tokio::spawn(async move { slow.ask(LOOK).await });
         asked(&fake, 1).await;
         for expected in ["test.second", "test.third"] {
-            assert_eq!(code(core.ask(GatewayRequest::Instance).await), expected);
+            assert_eq!(code(core.ask(LOOK).await), expected);
         }
         assert!(!first.is_finished());
         go.send(()).expect("the Core waits");
@@ -184,15 +191,15 @@ fn a_client_that_leaves_costs_nobody_else() {
     let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
     runtime().block_on(async {
         let one = Arc::clone(&core);
-        let other = tokio::spawn(async move { one.ask(GatewayRequest::Instance).await });
+        let other = tokio::spawn(async move { one.ask(LOOK).await });
         for left in 0..REQUESTS_AT_ONCE * 2 {
             let one = Arc::clone(&core);
-            let leaves = tokio::spawn(async move { one.ask(GatewayRequest::Instance).await });
+            let leaves = tokio::spawn(async move { one.ask(LOOK).await });
             asked(&fake, left + 1).await;
             leaves.abort();
         }
         assert!(other.await.expect("ran").is_ok());
-        assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+        assert!(core.ask(LOOK).await.is_ok());
     });
     assert!(most.load(Ordering::SeqCst) < REQUESTS_AT_ONCE);
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
@@ -218,12 +225,12 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
         let clients: Vec<_> = (0..REQUESTS_AT_ONCE * 3)
             .map(|_| {
                 let one = Arc::clone(&core);
-                tokio::spawn(async move { one.ask(GatewayRequest::Instance).await })
+                tokio::spawn(async move { one.ask(LOOK).await })
             })
             .collect();
         asked(&fake, REQUESTS_AT_ONCE - 1).await;
         let question = GatewayRequest::Listeners { setup: Vec::new() };
-        assert!(core.ask(question).await.is_ok());
+        assert!(core.ask(Ask::read(question)).await.is_ok());
         assert!(clients.iter().filter(|client| client.is_finished()).count() < REQUESTS_AT_ONCE);
         for client in clients {
             assert!(client.await.expect("ran").is_ok());
@@ -245,11 +252,11 @@ fn a_late_answer_leaves_the_others_theirs() {
     let core = Arc::new(Core::at(fake.socket.clone(), Duration::from_millis(400)));
     runtime().block_on(async {
         let slow = Arc::clone(&core);
-        let late = tokio::spawn(async move { slow.ask(GatewayRequest::Instance).await });
+        let late = tokio::spawn(async move { slow.ask(LOOK).await });
         asked(&fake, 1).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         // This one is answered after the first was given up.
-        assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+        assert!(core.ask(LOOK).await.is_ok());
         assert!(matches!(late.await.expect("ran"), Err(AskError::Late)));
     });
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
@@ -265,4 +272,158 @@ fn the_socket_is_where_the_unit_mounts_it() {
         directory.display()
     );
     assert!(unit.lines().any(|line| line == mount), "{mount}");
+}
+
+/// A question about so many addresses: the request of the Gateway that can be of any size.
+fn about(addresses: u16) -> Ask {
+    let setup = (0..addresses).map(|number| ListenerAddress {
+        address: std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, number).into(),
+        port: 8444,
+    });
+    Ask::read(GatewayRequest::Listeners {
+        setup: setup.collect(),
+    })
+}
+
+/// A request that the Core would refuse as a frame is not sent: that would end the connection, and with it every
+/// request in progress on it.
+#[test]
+fn a_request_that_is_too_large_costs_nobody_else() {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let fake = FakeCore::answering(move |_| {
+        let _ = wait.lock().expect("the wait").recv();
+        Some(Ok(INSTANCE))
+    });
+    let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
+    runtime().block_on(async {
+        let beside = Arc::clone(&core);
+        let beside = tokio::spawn(async move { beside.ask(LOOK).await });
+        asked(&fake, 1).await;
+        // The first has too many data items in few bytes, the second too many bytes as well.
+        for addresses in [20_000, u16::MAX] {
+            let error = core.ask(about(addresses)).await.expect_err("too large");
+            assert!(matches!(error, AskError::TooLarge), "{error}");
+        }
+        drop(go);
+        assert!(beside.await.expect("ran").is_ok());
+        assert!(core.ask(LOOK).await.is_ok());
+    });
+    assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
+    assert_eq!(fake.asked().len(), 2);
+}
+
+/// A connection the Core took, and the end of the Core.
+fn connected() -> (Arc<Connection>, UnixStream) {
+    let (ours, core) = UnixStream::pair().expect("a pair");
+    let (read, write) = ours.into_split();
+    let waiting = Arc::new(Waiting(std::sync::Mutex::new(Some(HashMap::new()))));
+    tokio::spawn(answers(read, Arc::clone(&waiting)));
+    let connection = Connection {
+        write: Mutex::new(write),
+        waiting,
+    };
+    (Arc::new(connection), core)
+}
+
+/// Waits until a request waits for its answer.
+async fn waits(connection: &Connection) {
+    let waits = || {
+        connection
+            .waiting
+            .with(|all| all.as_ref().map(HashMap::len))
+    };
+    while waits() != Some(1) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// Whether a request may have been served is known by whether a byte of it left: only then is its outcome in doubt.
+#[test]
+fn a_request_is_in_doubt_once_a_byte_of_it_left() {
+    let core = Core::at(scratch().join("none.sock"), ANSWER);
+    let peer = Arc::clone(&core.peer);
+    runtime().block_on(async {
+        // It waits for the one before it, which leaves in part: nothing of it follows.
+        let (connection, end) = connected();
+        let write = connection.write.lock().await;
+        let (one, on) = (Arc::clone(&peer), Arc::clone(&connection));
+        let second = tokio::spawn(async move { one.ask_on(&on, &LOOK).await });
+        waits(&connection).await;
+        connection.waiting.end();
+        drop(write);
+        let error = second.await.expect("ran").expect_err("not sent");
+        assert!(matches!(error, AskError::NotSent(_)), "{error}");
+        let nothing = end.try_read(&mut [0; 1]).expect_err("nothing came");
+        assert_eq!(nothing.kind(), io::ErrorKind::WouldBlock);
+
+        // More than the socket holds, and a Core that leaves in the middle.
+        let (connection, end) = connected();
+        let (one, on) = (Arc::clone(&peer), Arc::clone(&connection));
+        let large = tokio::spawn(async move { one.ask_on(&on, &about(10_000)).await });
+        end.readable().await.expect("some came");
+        drop(end);
+        let error = large.await.expect("ran").expect_err("ended");
+        assert!(matches!(error, AskError::Away(_)), "{error}");
+    });
+}
+
+/// A call goes over another connection only when nothing of it left; a request that reads, also after that. One
+/// that waited for its whole time does not wait again.
+#[test]
+fn a_call_is_sent_again_only_when_nothing_of_it_left() {
+    let not_sent = AskError::NotSent(io::ErrorKind::BrokenPipe.into());
+    let away = AskError::Away(io::ErrorKind::UnexpectedEof.into());
+    for (error, of_a_call, of_a_reading) in [
+        (not_sent, true, true),
+        (away, false, true),
+        (AskError::no_time(), false, false),
+        (AskError::Late, false, false),
+        (AskError::TooLarge, false, false),
+        (AskError::OtherVersion, false, false),
+    ] {
+        assert_eq!(error.is_for_another_connection(true), of_a_call, "{error}");
+        assert_eq!(
+            error.is_for_another_connection(false),
+            of_a_reading,
+            "{error}"
+        );
+    }
+}
+
+/// A request of the Core that may change something: the Gateway has none of its own yet.
+#[derive(Debug, PartialEq)]
+struct Change(bool);
+
+impl Wire for Change {
+    fn to_cbor(&self) -> Cbor {
+        self.0.to_cbor()
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        bool::from_cbor(value).map(Self)
+    }
+}
+
+impl RequestBody for Change {
+    fn writes(&self) -> bool {
+        self.0
+    }
+}
+
+/// AD-28: the id a client gave its call is the one the Core gets, and no call leaves without one.
+#[test]
+fn the_id_of_a_call_reaches_the_core() {
+    let id = request_id().expect("an id");
+    let call_id = CallId::parse("5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a").expect("a call id");
+    let framed = request::<_, GatewayReply>(id, Change(true), Some(call_id)).expect("a call");
+    let message = &framed[frame::LENGTH_PREFIX_LEN..];
+    let Ok(Message::Request(sent)) = wire::decode::<Message<Change, GatewayReply>>(message) else {
+        panic!("not a request");
+    };
+    assert_eq!((sent.call_id, sent.body), (Some(call_id), Change(true)));
+    for (body, call_id) in [(Change(true), None), (Change(false), Some(call_id))] {
+        let error = request::<_, GatewayReply>(id, body, call_id).expect_err("refused");
+        assert!(matches!(error, AskError::NotSent(_)), "{error}");
+    }
 }

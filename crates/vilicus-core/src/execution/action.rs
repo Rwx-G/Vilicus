@@ -20,6 +20,7 @@ use super::{ActionLatency, ActionTimer, Execution, OpenFile, PartitionWriters, W
 use crate::audit::{Event, OwedEntry, Trail, Unrecorded, outcome};
 use crate::availability::ModuleUnavailable;
 use crate::boundary::HandlerError;
+use crate::log;
 use crate::record::{Call, CallResult, Invocation};
 
 /// Why an action had no effect.
@@ -75,7 +76,8 @@ impl fmt::Display for Refusal {
 pub enum ActionError<T> {
     /// It had no effect, and the audit log says so.
     Refused(Refusal),
-    /// It ended, and its audit entry is not known to be recorded.
+    /// It ended, and its audit entry is not known to be recorded. What a read gave is not to leave the Core then
+    /// (D172, point 4): the outcome is here to tell a call that was done, not to be answered with.
     Unaudited {
         /// How it ended: it alone says whether a write is committed. The entry of a committed one is in its
         /// file, and is sent again.
@@ -83,9 +85,9 @@ pub enum ActionError<T> {
         /// Why the entry is not recorded.
         error: Unrecorded,
     },
-    /// Nobody knows whether it had its effect: the Core panicked in it, or ended without waiting for it any
-    /// longer. The same call asked again tells. The Core process aborts on a panic before this is returned
-    /// (D131).
+    /// Nobody knows whether it had its effect: the Core panicked in it, gave an error after it committed, or
+    /// ended without waiting for it any longer. The same call asked again tells. The Core process aborts on a
+    /// panic before this is returned (D131).
     Unknown,
 }
 
@@ -118,6 +120,9 @@ impl Execution {
     /// action goes on when the caller stops waiting. Refused at once, with an entry, when the Core stops or
     /// the module cannot serve, and nothing ran then. The end of the process waits for the entry, not for
     /// the answer to reach a client, who asks again with the same call id.
+    ///
+    /// The tier is the word of whoever makes the invocation: `job` can write under [`Tier::Read`], and is then
+    /// begun without the audit log.
     pub async fn act<T: Send + 'static>(
         &self,
         action: ActionTimer,
@@ -161,16 +166,30 @@ impl Execution {
             };
             let result = match written.value {
                 Ok(result) => result,
+                Err(error) if written.timing.commits.count > 0 => {
+                    // The call left its entry with what it committed: that of a refusal would deny it.
+                    log::line(format_args!(
+                        "{module}: an action committed and gave an error, which is not its outcome: {error}"
+                    ));
+                    writers.owe_entries();
+                    return Err(ActionError::Unknown);
+                }
                 Err(error) => return Err(refuse(&trail, &asked, Refusal::Call(error)).await),
             };
             let appending = Instant::now();
             if let Some(owed) = owed_by(&result) {
-                if let Err(error) = trail.append(owed).await {
-                    writers.owe_entries();
-                    let outcome = Ok(result);
-                    return Err(ActionError::Unaudited { outcome, error });
+                let recorded = match owed {
+                    Ok(owed) => trail.append(owed).await.map(|()| owed.entry().id),
+                    Err(error) => Err(error),
+                };
+                match recorded {
+                    Ok(entry) => writer.recorded(entry),
+                    Err(error) => {
+                        writers.owe_entries();
+                        let outcome = Ok(result);
+                        return Err(ActionError::Unaudited { outcome, error });
+                    }
                 }
-                writer.recorded(owed.entry().id);
             }
             let latency = action.acknowledged(written.timing, appending.elapsed(), &latencies);
             Ok((result, latency))
@@ -183,11 +202,14 @@ impl Execution {
 }
 
 /// The entry of a call that did not fail, unless the log has it.
-fn owed_by<T>(result: &CallResult<T>) -> Option<&OwedEntry> {
+fn owed_by<T>(result: &CallResult<T>) -> Option<Result<&OwedEntry, Unrecorded>> {
     match result {
-        CallResult::Committed(outcome) => Some(&outcome.entry),
+        CallResult::Committed(outcome) => Some(Ok(&outcome.entry)),
         // The entry of the call it repeats: this one did nothing.
-        CallResult::Deduplicated(earlier) => earlier.entry.as_ref(),
+        CallResult::Deduplicated(earlier) => {
+            let entry = earlier.entry.as_ref()?;
+            Some(entry.as_ref().map_err(|error| *error))
+        }
         CallResult::AlreadyConsumed => None,
     }
 }

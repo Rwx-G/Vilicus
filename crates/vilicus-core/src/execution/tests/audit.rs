@@ -222,6 +222,60 @@ fn an_unlock_goes_on_while_the_writer_is_away() {
     assert!(begun.elapsed() < LONG);
 }
 
+/// Review L2: a job that commits, then gives an error, has the one entry of what it committed, and nobody is
+/// told that it was refused.
+#[test]
+fn an_action_that_fails_after_it_committed_is_not_recorded_as_refused() {
+    let instance = Instance::new("action-late-error");
+    let (writers, _) = instance.open();
+    let job = asked_call(instance.execution.handlers(), "add", "committed");
+    let tasks = name("tasks");
+    let acting = instance.execution.act(
+        ActionTimer::start(),
+        &writers,
+        &tasks,
+        (own_action(), invocation()),
+        move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+            job(file, call, invocation)?;
+            Err::<CallResult<()>, _>(HandlerError::UnknownHandler)
+        },
+    );
+    let answer = instance.runtime.block_on(acting);
+    assert!(matches!(answer, Err(ActionError::Unknown)), "{answer:?}");
+    let entries = instance.writer.wait_for(1);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(instance.writer.entries(), entries);
+    assert_eq!(entries[0].outcome, AuditOutcome::Done);
+}
+
+/// Review L6: a call asked again is committed, also when the entry the first left cannot be read.
+#[test]
+fn a_repeated_call_whose_entry_is_unreadable_is_still_committed() {
+    let instance = Instance::new("action-again-unreadable");
+    let (writers, _) = instance.open();
+    let asked = (own_action(), invocation());
+    let act = || {
+        let job = asked_call(instance.execution.handlers(), "add", "once");
+        let (timer, tasks) = (ActionTimer::start(), name("tasks"));
+        let asked = asked.clone();
+        let acting = instance.execution.act(timer, &writers, &tasks, asked, job);
+        instance.runtime.block_on(acting)
+    };
+    instance.writer.set(Mode::Refuses(AuditError::Conflict));
+    act().expect_err("not audited");
+    let file = instance.files.iter().map(|scope| &scope.file);
+    let mut file = file.filter(|file| file.module() == &name("tasks"));
+    crate::record::tests::raw_connection(file.next().expect("a file"))
+        .execute_batch("UPDATE _outbox SET payload = x'00' WHERE kind = 'audit'")
+        .expect("damaged");
+    let answer = act();
+    let Err(ActionError::Unaudited { outcome, error }) = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(matches!(outcome, Ok(CallResult::Deduplicated(_))));
+    assert_eq!(error, Unrecorded::Unreadable);
+}
+
 /// AC4: what a client typed, a passphrase given at the wrong prompt among it, is in no entry and no line of
 /// the log, whether its action was done, refused, answered without its entry or failed.
 #[test]

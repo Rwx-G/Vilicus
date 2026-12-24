@@ -11,8 +11,8 @@ use vilicus_module_api::{
 };
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_storage::{
-    AuditIntent, AuditIntentRow, AuthorityKind, CallKey, EffectIntent, EventIntent, Handle,
-    JournalEntry, JournalRow, LinkIntent, Role, SqlValue, Write,
+    AuditIntent, AuthorityKind, CallKey, EffectIntent, EventIntent, Handle, JournalEntry,
+    JournalRow, LinkIntent, Role, SqlValue, Write,
 };
 use vilicus_types::{
     CallId, DataType, EffectiveTaint, Id, ModuleName, Principal, Rev, Source, Taint, UtcMillis,
@@ -25,7 +25,7 @@ use super::{
     RecordError, declared_table, from_stored, in_write_transaction, insert_row, update_row,
 };
 use crate::api::{self, ApiReads};
-use crate::audit::{Audited, Event, OwedEntry};
+use crate::audit::{Audited, Event, OwedEntry, Unrecorded};
 
 /// Who makes a call and on what authority, as the pipeline established it (AD-8, AD-7). The
 /// module never sees it: the Core stamps each write of the call from it.
@@ -220,9 +220,9 @@ pub struct EarlierCall {
     pub changes: Vec<RecordChange>,
     /// Every effect intent it wrote, in order.
     pub effects: Vec<RequestedEffect>,
-    /// Its audit entry, when the audit log is not known to have it. The call that repeats it has none of
-    /// its own: it did nothing.
-    pub entry: Option<OwedEntry>,
+    /// Its audit entry, when the audit log is not known to have it: `Err` for one that cannot be read. The
+    /// call that repeats it has none of its own: it did nothing.
+    pub entry: Option<Result<OwedEntry, Unrecorded>>,
 }
 
 /// Runs `body`, the module's code for one call, in one `BEGIN IMMEDIATE` transaction on
@@ -398,11 +398,6 @@ pub(crate) fn leave_refusal(
     in_write_transaction(handle, || keep_entry(handle, call, invocation, &owed))
 }
 
-/// The audit entry `row` holds.
-fn owed_entry(row: &AuditIntentRow) -> Result<OwedEntry, RecordError> {
-    OwedEntry::from_stored(&row.entry).ok_or(RecordError::NoAuditEntry)
-}
-
 /// The result of the earlier call of `key` in this file, if one wrote there: its journal rows and
 /// its effect intents. A row whose request hash differs from `request_hash`, both being given,
 /// is another request under the same call id, refused with [`RecordError::CallIdReused`].
@@ -439,9 +434,8 @@ fn earlier_call(
             .collect(),
         entry: handle
             .audit_intent_of_call(key)?
-            .as_ref()
-            .map(owed_entry)
-            .transpose()?,
+            // The call is committed whatever became of its entry.
+            .map(|row| OwedEntry::from_stored(&row.entry).ok_or(Unrecorded::Unreadable)),
     }))
 }
 

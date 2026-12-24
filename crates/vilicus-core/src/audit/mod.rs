@@ -115,6 +115,8 @@ pub enum Unrecorded {
     Busy,
     /// The writer answered with this.
     Refused(AuditError),
+    /// The entry a file kept is of no form this version knows. The instance admin is told.
+    Unreadable,
     /// The entry could not be made: the clock of the host is before 1970, or it gives no random number.
     NotMade,
 }
@@ -125,6 +127,7 @@ impl fmt::Display for Unrecorded {
             Self::Away => formatter.write_str("the audit writer does not answer"),
             Self::Busy => formatter.write_str("too many entries wait for the audit writer"),
             Self::Refused(error) => write!(formatter, "the audit writer refused: {}", error.code()),
+            Self::Unreadable => formatter.write_str("the audit entry kept with it cannot be read"),
             Self::NotMade => formatter.write_str("no audit entry could be made"),
         }
     }
@@ -139,6 +142,7 @@ impl ClientFacingError for Unrecorded {
             Self::Away => ErrorCode::from_static("audit.away"),
             Self::Busy => ErrorCode::from_static("audit.busy"),
             Self::Refused(error) => error.code(),
+            Self::Unreadable => ErrorCode::from_static("audit.unreadable"),
             Self::NotMade => ErrorCode::from_static("audit.not_made"),
         }
     }
@@ -148,6 +152,7 @@ impl ClientFacingError for Unrecorded {
             Self::Away => MessageKey::from_static("error.audit.away"),
             Self::Busy => MessageKey::from_static("error.audit.busy"),
             Self::Refused(error) => error.message_key(),
+            Self::Unreadable => MessageKey::from_static("error.audit.unreadable"),
             Self::NotMade => MessageKey::from_static("error.audit.not_made"),
         }
     }

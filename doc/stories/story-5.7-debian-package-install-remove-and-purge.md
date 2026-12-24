@@ -175,6 +175,7 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 - **13.6 (AC6, new):** the notices of the third-party code, and what `lintian` reports: executables that are not stripped, no changelog, a maintainer without an address. **The `.deb` is distributed to nobody before.** Stripping waits because the check for testbed executables compares digests, and would no longer know one that was stripped.
 - **13.x:** signature of the package, a repository, the anti-rollback of AD-34 in the scripts, and the version, `0.0.0` until a release.
 - **Backups:** none exists before the epic that builds them, so until then a TPM that is cleared or replaced costs the instance key, and `core.db` with it. The documentation says so.
+- **Found on the way, not of the purge and not fixed:** the three sockets of the units helper have systemd's default start limit, which the services of Vilicus lift. After five starts within 10 seconds they stay down, and neither the audit writer nor the proxy can then tell who the Core is. On a guest without a TPM, where an instance is made faster, the loop of kills in `ci/vm/gates/package.sh` runs into it. The units are for Story 10.1 or a fix of its own.
 - Only a software TPM was tried, with Secure Boot off.
 - **Two Low points of the second review, not fixed.** An interrupted run whose audit key was removed since is ended without one, and says that what it made is whole; the next run reports the missing key. When the state of Secure Boot changes between an interrupted run and the next, each further run fails without saying what to do; no household exists then, so nothing is lost.
 - After a removal, `vilicus-clock-wait.service` may show as active until the next boot. It has no process.
@@ -217,7 +218,7 @@ All commands ran on 2026-12-23 and 24, after the review, on e7466670, the last c
 |---|---|---|
 | AC1 | **Pass** (Deviations) | Gate `package-installs-upgrades-and-goes`: `apt install` on a guest that never had the package; the Core, the audit writer and the egress proxy each run under their own user, without a shell; the directories, their owners and modes. The Gateway is installed, and not started. |
 | AC2 | **Pass** | Gate `package-keys-are-sealed-to-the-tpm`, on a software TPM: the keys open, no longer once PCR 7 is another, both units and the command then say what to do, nothing is made beside the audit key that is left, and a TPM that does not work needs a `yes`, as none does on the guest without one. The gate of AC1, on guests with and without a TPM: each key is in the credential directory of its own unit alone, of the four users only that unit's can read it, and neither key is in clear in any file of the guest that was searched. `ci/key_memory.py`: no copy of a new key stays in the memory of the command. |
-| AC3 | **Pass** (Deviations) | Same gate: after the removal nothing runs, no executable stays, and the data, the keys and the settings are as they were; after the purge the data and the keys are. An installation takes them up again. The deletion the documentation names is run as the documentation has it. |
+| AC3 | **Pass** (Deviations) | Same gate: after the removal nothing runs, no executable stays, and the data, the keys and the settings are as they were; after a purge nobody could confirm the data and the keys are. An installation takes them up again. The deletion the purge names is run as it printed it. The purge that erases is AC11. |
 | AC4 | **Pass** | Same gate, hash, owner and mode of every file of the household before and after an upgrade, an upgrade that fails, a removal, a purge and two installations over the data. `core.db`, which the Core writes to as it runs, is compared in a second round with the Core masked. `ci/test_build_package.py`: the scripts name no file of the household. No file of `apt` or `cron`, no timer. |
 | AC5 | **Pass** | `ci/check_packaging.py --package`, part of `release_gates.py build`, which also compares the package with its list; each thing they refuse has its test. |
 | AC6 | **Pass** | Same gate: the one process of the Core's user is the Core, and the user has no shell and no home. `ci/check_units.py`: no other unit names that user. |
@@ -240,3 +241,24 @@ Runs before that failed for faults of the gate script alone, since corrected: a 
 **Mutations.** 38 for the changes after the review, each refused by a test: the instance key given its name before the audit key, or both before `core.db`; a scratch directory that stays, or that others can read; an audit key that does not open let through, in each of the four places; a link, a pipe or a file without end taken for `core.db`; a rename that replaces; each `fsync` taken out; no question without a TPM; each advice of the command; the audit unit without its line; and each comparison of the package with its list. Before the review 34, of which "another order of the names" had not covered the two keys (M6).
 
 **Not run:** the Argon2id and HPKE oracles again, since `vilicus-crypto` did not change after the review (both passed before it); `cargo deny`, `cargo vet` and `cargo audit`, since no manifest and no lockfile changed; and the jobs on GitHub's runners, whose VM job now builds in the pinned image (nothing was pushed). A hardware TPM, one switched off in a firmware, Secure Boot turned on, a real update of its lists, and another architecture were not tried.
+
+### The purge (AC11)
+
+On 2026-12-24, on 4d711dab, whose Rust code is that of 2c139aa6, with the release build of that code.
+
+| Part of AC11 | Status | Evidence, gate `package-purge-erases-once-confirmed` |
+|---|---|---|
+| The warning and the two answers | **Pass** | At a terminal of its own, by `dpkg --purge` and by `apt purge` |
+| All of it is erased, nothing else | **Pass** | No file, user, group or unit of Vilicus is left, and the rest of the host is as it was; links in the data, in the audit directory and in the settings lead to files that stay; after a half made instance; with no instance; on a file system of its own; after a file that could not be removed, by a second purge |
+| Any other answer | **Pass** | Eight first and eight second answers, the end of the input, `Ctrl-C`, `SIGTERM` and `SIGHUP`; under dpkg and apt; the household is compared by hash and the instance then opened |
+| Without a terminal | **Pass** | `DEBIAN_FRONTEND`, answers in a pipe, an output in a pipe, apt without an input, no terminal at all |
+| What it refuses | **Pass** | A mount in the data, a link in place of them, the lock held, a process of the Core's user; the purge is then run again |
+| Installing again | **Pass** | A new instance with another audit log after an erasing purge; the instance of before after each refusal |
+
+**VM.** The gate passes on a fresh guest with a software TPM and on one without. `package-installs-upgrades-and-goes` passes with the TPM and **fails without one**, before its first purge, for the start limit named under Open points. The other gates on the package and the testbed passed with the TPM on an earlier state of this change, which differs in how `postrm` reads an answer and in this gate alone.
+
+**The first runs in the VM** found what a container had not: an interrupt also ended needrestart, to which dpkg reports on that image, and dpkg aborted. `Ctrl-C` is no signal since.
+
+**Mutations.** 27 of `postrm`, in a container with systemd, each refused by the gate: each answer taken for a yes, one question instead of two, the end of the input or a signal passed over, each of the three signs of a missing terminal, `/dev/tty` in place of the input, each of the four refusals, the keys left when the rest fails, names left out, a link followed, a failure that is hidden.
+
+**Gates**, all exit 0: `cargo fmt`, the CI unit tests (375), `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py` with the package, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`. **Not run**, since no Rust code, manifest or lockfile changed: `clippy`, `cargo test`, the oracles, `ci/key_memory.py`, `cargo deny`, `vet` and `audit`.

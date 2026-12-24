@@ -32,8 +32,8 @@ use vilicus_crypto::{AUDIT_HASH_LEN, AuditChainKey, AuditKey, CryptoError, Datab
 use vilicus_proto::CanonicalBytes;
 use vilicus_proto::audit::{
     AUDIT_CHECK_HOLD, AUDIT_CHECK_TIME, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
-    AuditEntry, AuditError, AuditFinding, AuditHash, AuditOpening, AuditPosition, AuditReceipt,
-    AuditRecord, AuditReply, AuditRequest,
+    AuditCompared, AuditEntry, AuditError, AuditFinding, AuditHash, AuditOpening, AuditPosition,
+    AuditReceipt, AuditRecord, AuditReply, AuditRequest,
 };
 use vilicus_proto::message::Request;
 use vilicus_proto::wire;
@@ -274,7 +274,39 @@ impl Store {
             AuditRequest::Check => self
                 .checked()
                 .map(|open| AuditReply::Ready(open.opening.log)),
+            AuditRequest::Compare(seen) => self.compare(seen).map(AuditReply::Compared),
         }
+    }
+
+    /// How the log stands beside `seen`, a place that the Core was given.
+    fn compare(&mut self, seen: Option<AuditPosition>) -> Result<AuditCompared, AuditError> {
+        self.checked()?;
+        let (State::Open(open), Some(keys)) = (&mut self.state, &self.keys) else {
+            return Err(AuditError::NoKey);
+        };
+        let has_seen = match &seen {
+            Some(seen) => open.log.has(&keys.database, &head(seen)).map_err(|error| {
+                log::line(format_args!(
+                    "the entry {} could not be looked at: {error}",
+                    seen.sequence
+                ));
+                AuditError::NotChecked
+            })?,
+            None => true,
+        };
+        if let (Some(seen), false) = (&seen, has_seen) {
+            log::line(format_args!(
+                "the Core knew this log with {} entries, and the last of them is not in it any more as it was, \
+                 entries={}: its end was cut, or an older copy put back",
+                seen.sequence,
+                open.log.head().sequence
+            ));
+        }
+        Ok(AuditCompared {
+            log: open.opening.log,
+            end: position(open.log.head())?,
+            has_seen,
+        })
     }
 
     fn append(&mut self, entry: Box<AuditEntry>) -> Result<AuditReply, AuditError> {

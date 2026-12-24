@@ -223,6 +223,53 @@ fn a_check_says_whether_the_log_takes_entries() {
     assert_eq!(append(&mut store, 1), Err(AuditError::Damaged), "for good");
 }
 
+fn compare(
+    store: &mut Store,
+    seen: Option<AuditPosition>,
+) -> Result<(AuditPosition, bool), AuditError> {
+    let Message::Request(request) = AuditRequest::compare(id(9), seen) else {
+        panic!("no request")
+    };
+    let AuditReply::Compared(compared) = store.serve(request)? else {
+        panic!("another answer")
+    };
+    assert_eq!(compared.log, status(store)?.0.log);
+    Ok((compared.end, compared.has_seen))
+}
+
+/// R68: beside a place it gave before, a log says whether it was cut, or is an older copy of itself, whatever was
+/// added to it since. It goes on.
+#[test]
+fn a_log_says_whether_it_has_a_place_it_gave() {
+    let (directory, mut store) = begun("compare");
+    let start = status(&mut store).expect("open").1;
+    assert_eq!(compare(&mut store, None), Ok((start, true)));
+    let first = append(&mut store, 1).expect("recorded");
+    let second = append(&mut store, 2).expect("recorded");
+    assert_eq!(compare(&mut store, Some(first)), Ok((second, true)));
+    assert_eq!(compare(&mut store, Some(second)), Ok((second, true)));
+    store.close();
+    let (log, older) = (directory.join(AUDIT_FILE_NAME), directory.join("older"));
+    fs::copy(&log, &older).expect("copied");
+
+    let mut store = Store::new(directory.clone(), Some(keys(7)));
+    let third = append(&mut store, 3).expect("recorded");
+    store.close();
+    fs::rename(&older, &log).expect("put back");
+    let mut store = Store::new(directory.clone(), Some(keys(7)));
+    assert_eq!(compare(&mut store, Some(third)), Ok((second, false)));
+    for last in 4..=6 {
+        append(&mut store, last).expect("recorded");
+    }
+    let (end, has_third) = compare(&mut store, Some(third)).expect("compared");
+    assert_eq!((end.sequence, has_third), (5, false));
+    assert_eq!(compare(&mut store, Some(second)), Ok((end, true)));
+    assert_eq!(append(&mut store, 7).expect("recorded").sequence, 6);
+
+    let mut keyless = Store::new(directory, None);
+    assert_eq!(compare(&mut keyless, None), Err(AuditError::NoKey));
+}
+
 #[test]
 fn a_log_begins_with_a_permit_only_and_the_permit_is_used_up() {
     let directory = directory("permit");

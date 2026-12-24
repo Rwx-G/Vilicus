@@ -132,13 +132,18 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   last, while entries go on being recorded. It shows the entry count and the head hash, or the earliest entry that does
   not hold. A large log takes a while: the command says how far it is. Its result is in the journal of the audit writer
   too, the Core keeps the last one, and the check has its own entry. A check that finds a break changes nothing: a
-  writer that can still add entries goes on, after the break.
+  writer that can still add entries goes on, after the break. A log that is gone is a break when the writer that runs
+  had it open, or for `vilicus audit compare`; otherwise the command says that there is no log to check. A command
+  that is interrupted before its end leaves no entry and no result: at most the journal of the audit writer has it.
+  The check reads the entries, and not the index of their ids: when that is damaged the chain is whole all the same, and
+  the writer says so in its journal once it can add no entry.
 - **The disk is full.** An entry is refused until there is space again; nothing needs a restart.
 - **What the chain does not show.** Whoever can read the audit key, root on this host first, can write another log.
   Nor does the file show that its end was cut, or that an older copy was put back, while the writer was stopped. Only a
   hash kept elsewhere shows it, and this version sends none by itself: note the entry count and the head hash that
   `vilicus audit verify` shows, off this host, and `vilicus audit compare` asks for them and checks that the log still
-  has that entry. A note that was mistyped shows as a break: run it again. A running writer sees a change of its files at the next
+  has that entry. One that does not match may be mistyped: the command says that first, and what `vilicus audit verify`
+  found last stays. A running writer sees a change of its files at the next
   entry or status, unless it falls within the moment an entry is written, or leaves the size and the change time as
   they were: root can do that through the clock or the disk.
 
@@ -210,8 +215,8 @@ suspended, and the clock of the host: set that clock right first. If the clock m
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
 A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, a check that
-found the chain of the audit log broken with 3, and one whose caller may not open the administration socket, which is
-root's, with 4. Anything else ends with 1, "there is nothing to acknowledge" included. So does a check of the log that
+found the chain of the audit log broken, or not as it was noted, with 3, and one whose caller may not open the
+administration socket, which is root's, with 4. Anything else ends with 1, "there is nothing to acknowledge" included. So does a check of the log that
 could not be made, and one that found the log whole when the Core did not confirm that it has the result.
 
 Each command the Core serves has its entry in the audit log, also one it refuses. One that did what it was asked but

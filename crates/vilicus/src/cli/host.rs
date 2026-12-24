@@ -157,6 +157,9 @@ fn broken(sequence: u64, flaw: AuditFlaw, formatter: &mut fmt::Formatter<'_>) ->
     )
 }
 
+/// [`Failure::status`] of a caller to whom a socket is closed.
+pub(crate) const NOT_ROOT: u8 = 4;
+
 impl Failure {
     /// The status the command ends with.
     pub(crate) fn status(&self) -> u8 {
@@ -165,7 +168,14 @@ impl Failure {
             Self::Asked(_, AskError::Path(error))
                 if error.kind() == io::ErrorKind::PermissionDenied =>
             {
-                4
+                NOT_ROOT
+            }
+            // The directory of a server that does not run is gone, so that only the other one may refuse.
+            Self::NotKept(why, unkept)
+                if unkept.status() == NOT_ROOT
+                    || why.as_ref().is_some_and(|why| why.status() == NOT_ROOT) =>
+            {
+                NOT_ROOT
             }
             _ => 1,
         }

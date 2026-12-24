@@ -1,16 +1,16 @@
-//! `vilicus audit verify` and `vilicus audit compare` (PRD FR-32, D174): has the audit writer check the whole
+//! `vilicus audit verify` and `vilicus audit compare` (PRD FR-31, D174): has the audit writer check the whole
 //! chain of the audit log, which it alone has the key for, and the Core keep the result.
 //!
 //! The CLI reads no log and holds no key. It asks for one step after the other, so that none is long, and
 //! shows nothing of what an entry says.
 
 use vilicus_core::host_cli::{
-    AUDIT_HASH_LEN, AdminReply, AdminRequest, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
-    AuditFinding, AuditHash, AuditPosition, Id, Server,
+    AUDIT_HASH_LEN, AdminReply, AdminRequest, AskError, AuditAdminReply, AuditAdminRequest,
+    AuditCheckStep, AuditFinding, AuditHash, AuditPosition, Id, Server,
 };
 
 use super::HostCommand;
-use super::host::{Failure, Host};
+use super::host::{Failure, Host, NOT_ROOT};
 
 pub(crate) const VERIFY: HostCommand = HostCommand {
     noun: "audit",
@@ -27,10 +27,17 @@ pub(crate) const COMPARE: HostCommand = HostCommand {
 };
 
 fn verify(host: &mut dyn Host) -> Result<(), Failure> {
-    check(host, None)
+    let found = found(host, None);
+    conclude(host, None, found)
 }
 
 fn compare(host: &mut dyn Host) -> Result<(), Failure> {
+    // Nobody types a note for a writer that will not be asked. What it answers now is of no use: a log that does
+    // not open is checked too.
+    match host.ask_audit_writer(AuditAdminRequest::Status) {
+        Ok(_) | Err(Failure::Asked(_, AskError::Refused(_))) => {}
+        Err(unasked) => return conclude(host, None, Err(unasked)),
+    }
     let sequence = host.answer("The entry count that was noted: ")?;
     let hash = host.answer("The head hash that was noted with it: ")?;
     let (Ok(sequence), Some(hash)) = (sequence.parse(), hash_of(&hash)) else {
@@ -38,11 +45,17 @@ fn compare(host: &mut dyn Host) -> Result<(), Failure> {
             "that is no entry count and head hash, as `vilicus audit verify` shows them. Nothing was checked.",
         ));
     };
-    check(host, Some(AuditPosition { sequence, hash }))
+    let noted = Some(AuditPosition { sequence, hash });
+    let found = found(host, noted);
+    conclude(host, noted, found)
 }
 
-fn check(host: &mut dyn Host, noted: Option<AuditPosition>) -> Result<(), Failure> {
-    let found = found(host, noted);
+/// Shows what was found and tells the Core.
+fn conclude(
+    host: &mut dyn Host,
+    noted: Option<AuditPosition>,
+    found: Result<AuditFinding, Failure>,
+) -> Result<(), Failure> {
     // Whoever may not ask the audit writer may not tell the Core either.
     if let Err(refused) = &found
         && refused.status() == NOT_ROOT
@@ -76,16 +89,14 @@ fn check(host: &mut dyn Host, noted: Option<AuditPosition>) -> Result<(), Failur
             None => Err(Failure::OtherAnswer(Server::AuditWriter)),
         },
         (Ok(AuditFinding::Whole { .. }), Ok(())) => shown,
-        (Ok(AuditFinding::Whole { .. }), Err(unkept)) => {
-            shown.and(Err(Failure::NotKept(None, Box::new(unkept))))
-        }
+        (Ok(AuditFinding::Whole { .. }), Err(unkept)) => Err(Failure::NotKept(
+            shown.err().map(Box::new),
+            Box::new(unkept),
+        )),
         (Err(why), Ok(())) => Err(why),
         (Err(why), Err(unkept)) => Err(Failure::NotKept(Some(Box::new(why)), Box::new(unkept))),
     }
 }
-
-/// [`Failure::status`] of a caller the sockets are closed to.
-const NOT_ROOT: u8 = 4;
 
 /// Has the audit writer check the chain, one step after the other.
 fn found(host: &mut dyn Host, noted: Option<AuditPosition>) -> Result<AuditFinding, Failure> {
@@ -151,7 +162,7 @@ fn hash_of(text: &str) -> Option<AuditHash> {
 mod tests {
     use std::io;
 
-    use vilicus_core::host_cli::{AskError, AuditFlaw, SecretText, UtcMillis};
+    use vilicus_core::host_cli::{AuditFlaw, SecretText, UtcMillis};
 
     use super::*;
 
@@ -161,6 +172,8 @@ mod tests {
         typed: Vec<String>,
         writer: Vec<Result<AuditAdminReply, Failure>>,
         core: Option<Failure>,
+        /// Why the audit writer does not say which log it has.
+        status: Option<Failure>,
         /// The Core answers another question.
         is_confused: bool,
         steps: Vec<AuditCheckStep>,
@@ -223,7 +236,12 @@ mod tests {
             request: AuditAdminRequest,
         ) -> Result<AuditAdminReply, Failure> {
             let AuditAdminRequest::Check(step) = request else {
-                panic!("{request:?}")
+                assert!(!self.typed.is_empty(), "asked before the note");
+                return match self.status.take() {
+                    Some(failure) => Err(failure),
+                    // What it says is not looked at.
+                    None => Ok(AuditAdminReply::CheckedTo(place(0))),
+                };
             };
             self.steps.push(step);
             self.writer.pop().expect("a step of the script")
@@ -366,15 +384,47 @@ mod tests {
         }
     }
 
-    /// Whoever is not root: a status of its own, and nobody else is asked.
+    fn denied(server: Server) -> Failure {
+        Failure::Asked(
+            server,
+            AskError::Path(io::ErrorKind::PermissionDenied.into()),
+        )
+    }
+
+    /// Whoever is not root: a status of its own whoever refuses, and nobody else is asked.
     #[test]
     fn a_refused_caller_has_its_own_status() {
-        let denied = AskError::Path(io::ErrorKind::PermissionDenied.into());
-        let mut host = Scripted::new([Err(Failure::Asked(Server::AuditWriter, denied))]);
+        for server in [Server::Core, Server::AuditWriter] {
+            assert_eq!(denied(server).status(), 4);
+        }
+        let mut host = Scripted::new([Err(denied(Server::AuditWriter))]);
         let failure = verify(&mut host).expect_err("refused");
-        assert_eq!(failure.status(), NOT_ROOT);
+        assert_eq!(failure.status(), 4);
         assert!(failure.to_string().contains("Only root"));
         assert!(host.told.is_empty() && host.said.is_empty());
+
+        // The writer does not run, and its directory is gone with it: the Core refuses.
+        let mut host = Scripted::new([Err(not_running(Server::AuditWriter))]);
+        host.core = Some(denied(Server::Core));
+        let failure = verify(&mut host).expect_err("refused");
+        assert_eq!(failure.status(), 4);
+        assert!(failure.to_string().contains("Only root"));
+    }
+
+    /// No note is asked for that will not be compared.
+    #[test]
+    fn a_comparison_that_cannot_be_made_asks_for_no_note() {
+        for (why, status) in [
+            (denied(Server::AuditWriter), 4),
+            (not_running(Server::AuditWriter), 1),
+        ] {
+            let mut host = Scripted::new([]);
+            host.typed = vec!["never asked for".to_owned()];
+            host.status = Some(why);
+            let failure = compare(&mut host).expect_err("not made");
+            assert_eq!(failure.status(), status);
+            assert_eq!(host.typed.len(), 1);
+        }
     }
 
     /// The result is shown, and the status says that the Core may not have it.
@@ -403,6 +453,20 @@ mod tests {
         let failure = verify(&mut host).expect_err("not shown");
         assert!(matches!(failure, Failure::Output(_)));
         assert_eq!((failure.status(), host.told), (1, vec![Some(is_whole(3))]));
+
+        // Neither is it kept: both are said.
+        let mut host = Scripted::finding(is_whole(3));
+        host.is_full = true;
+        host.core = Some(not_running(Server::Core));
+        let failure = verify(&mut host).expect_err("neither");
+        assert_eq!(failure.status(), 1);
+        let said = failure.to_string();
+        for part in [
+            "the result could not be written",
+            "What became of this result at the Core",
+        ] {
+            assert!(said.contains(part), "{said}");
+        }
     }
 
     /// A long log: each step goes on where the last one ended, with the same note, and the operator sees it.

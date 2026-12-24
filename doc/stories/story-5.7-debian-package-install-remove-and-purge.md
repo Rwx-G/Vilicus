@@ -77,6 +77,15 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 **And** beside an instance key and the `wrappers.db` of a household that lost its `core.db`, it creates `core.db` alone, under that key, once the operator confirmed that this is the case; every adult is alerted once a member's unlock has verified the counter (Story 5.2)
 **And** an upgrade or a reinstallation changes neither, and is no failure when it finds both; when it finds one of them alone it says so (test per case, comparing file hashes before and after)
 
+**AC11 (owner, 2026-12-24) (D170, point 6)**
+**Given** a host with a household, an instance that is half made, or none
+**When** the operator purges the package at a terminal
+**Then** the purge shows what is lost for good, the missing backup included, and asks twice, the second answer typed in full
+**And** once confirmed it erases everything the package and `vilicus instance create` made on the host, both keys first, and nothing else: it follows no link, and refuses beside a mount, a link in place of the data directory or a process that uses the data
+**And** any other answer, the end of the input or an interrupt keeps the household, says so and how to erase it later, and the purge ends without an error
+**And** without a terminal nothing is asked and nothing erased, and the purge says so
+**And** an installation after an erasing purge finds a fresh host; after a refused one, the instance of before works
+
 **Decision tasks:**
 - [x] The command of AC10 alone works without the Core: a decision says in which process and as which user the key is made.
 
@@ -108,7 +117,15 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 
 **The package (AC1, AC5).** `ci/build_package.py` takes the shipped executables as `cargo build --release` made them, in the pinned build image, which is a Debian 13. Debian's own `dpkg-shlibdeps` names the libraries the executable links; the libraries systemd loads for a TPM are named by hand, since nothing links them. The time of every file is `SOURCE_DATE_EPOCH`, and root owns all of them, so the same executables give the same package to the byte, which a test asserts. `ci/release_gates.py build` then reads the package back, twice. `build_package.check_built` compares it with the list: each path, its mode and its bytes, the scripts dpkg runs and the other control files included. `ci/check_packaging.py --package` holds what may never be there, whatever the list says: another architecture or owner, a mode that lets others write, a link, a job of `cron` or `apt`, a timer, an executable of the testbed under any name. The compiler is the one of `rust-toolchain.toml`: the pinned image has another, so rustup downloads it in the container.
 
-**The scripts (AC3, AC4, AC7).** `postinst` makes the users with `systemd-sysusers` and the two directories, enables the units, restarts chrony and runs its check, offers the instance, and starts `vilicus.target`. `prerm` stops the target; `postrm` forgets the units' state at a purge. They name no member of the target to start or stop it, and none opens, writes or removes a file of the household. An existing `audit` directory is left as it is, since the Core's user owns the directory it is in and could have put a link there; one that is empty and root's, which an installation leaves that was stopped as it made it, gets its owner, and one of another user is warned of.
+**The scripts (AC3, AC4, AC7).** `postinst` makes the users with `systemd-sysusers` and the two directories, enables the units, restarts chrony and runs its check, offers the instance, and starts `vilicus.target`. `prerm` stops the target; `postrm` forgets the units' state at a purge, and erases the household once that is confirmed (below). They name no member of the target to start or stop it, and none opens, writes or removes a file of the household before that. An existing `audit` directory is left as it is, since the Core's user owns the directory it is in and could have put a link there; one that is empty and root's, which an installation leaves that was stopped as it made it, gets its owner, and one of another user is warned of.
+
+**The purge (AC11).** dpkg calls `postrm purge` once the programs and its own settings file are gone. The script asks by itself, on its standard input and output, and only when both are a terminal:
+
+- *Not through debconf.* A `postrm` that purges can rely on essential packages alone, the dependencies being gone, and debconf is not one, so a second way to ask would be needed beside it in any case. debconf also keeps answers, takes them beforehand, and falls back to a front end that reads a pipe: each would have to be undone here. Debian's policy wants prompts to go through debconf (3.9.1): this is a deviation, as the question of AC10 is.
+- *Not on `/dev/tty`.* apt gives its maintainer scripts a terminal of its own even when it has none itself, and a question there would wait for ever. The input stays the one apt has.
+- *An interrupt* is no signal while the script asks, but the end of a line that is no answer. As a signal it would also end the program a host gives dpkg to report to, as needrestart does on Debian's cloud image, and dpkg would then abort. apt keeps an interrupt for itself until dpkg ends: there, Enter is what declines.
+- *Before it asks*, it looks for what could make it erase something else or not all: a link in place of the data directory, a mount inside a directory, the lock the Core and `vilicus instance create` take, a process of one of the four users. It then fails, so that dpkg keeps the package as "to purge", and the purge can be run again.
+- *Then* the keys go, the directories, what systemd still shows of units whose files are gone, and the users with their groups. A file that cannot be removed makes the purge fail in the same way.
 
 **The instance (AC2, AC10).** The command looks at what the host has, under the lock the Core takes on the data directory, and tries each key that is in place: beside one that does not open it makes nothing. It asks, draws the audit key and the instance key, has `systemd-creds` seal each through a pipe, opens the sealed file again, and makes `core.db` under the key it read back, in a directory in memory. Every file is written whole under a name that ends with `.new`; then `core.db` gets its name, then the audit key, and the instance key last.
 
@@ -132,14 +149,25 @@ So that a clean Debian 13 host runs the Core and its services under unprivileged
 
 - *The Gateway is installed but not enabled* (AC1, AC7). AC1 wants it to run, AC7 wants no placeholder shown active. Story 7.1 enables both of its units. The audit writer is a placeholder too, and is enabled: the Core's unit starts it in any case, and the stop order is tested with it.
 - *The egress proxy is enabled*, since Story 5.5 built it after AC7 was written.
-- *A purge keeps the data and the keys* (AC3). "A separate explicit step that the documentation names" is read as the safest of its readings: `apt purge` removes the settings and says what stays, and the deletion of the household is a command of its own, in the documentation and in what the purge prints. Debian's custom is that a purge deletes the data.
+- *A purge erases* (AC3, AC11). The first form of this story kept the data and the keys at a purge. The owner decided otherwise on 2026-12-24: "on suit le principe debian : purge efface tout, mais avec une alerte et double validation".
+- *A purge that is refused loses the settings* (AC11): dpkg removes `/etc/vilicus/vilicus.toml` before it calls the script. The questions and the refusal say so, and the instance works with the default ones.
 - *The sealed form is used in both cases* (AC2). "A file credential" without a TPM is a credential sealed by the key of the host, `/var/lib/systemd/credential.secret`, never a key in clear. It protects no better than file permissions when the disk is taken.
 - *A `wrappers.db` without an instance key is refused*, which AC10 does not name. The members' own secrets still open what they wrote, but the way back that `doc/key-management.md` section 11 names, a new `core.db` under a new key, is not built: AC8 of Story 12.4 now asks for it.
 - *The question also shows with `apt install -y` at a terminal*, since the command answers no question by itself, and it does not go through debconf, as Debian's policy would have it. `DEBIAN_FRONTEND=noninteractive` avoids it; `packaging/README.md` says so.
 - *A host without a TPM needs a `yes`* (AC2, AC10), which neither names: a TPM that is off in the firmware looks the same, and no later command seals the keys to it.
 
+## Choices made without the owner
+
+- **Without a terminal nothing is erased.** This is our reading of the double confirmation: `DEBIAN_FRONTEND=noninteractive`, a tool that runs unattended or a `dpkg --purge` in a pipe cannot confirm anything. The purge ends well, and says what it kept.
+- **No answer can be given beforehand**, by debconf or in any other way, not even on purpose. A tool that must erase unattended runs the two commands the documentation and the refusal give.
+- **The two answers** are `yes`, then `erase everything`. `apt purge -y` still asks.
+- **The users are erased too**, though Debian packages often keep theirs: nothing of theirs is left on the host. One whose home or shell the operator changed stays, and is named.
+- **What stays:** chrony, the journal, the operator's own drop-ins, the key of the host of `systemd-creds`, and copies of a key beside those of the package, which the purge names.
+- **"Losing the key makes the rest unreadable" is true of `core.db` and the audit log only.** The files of a member open with that member's own secrets, with or without the instance key (`doc/key-management.md`, section 11). The documentation says it so.
+
 ## Open points
 
+- **The settings at a refused purge:** to keep them too, the file would have to stop being one of dpkg's own (a conffile).
 - **6.1, 6.2:** the audit writer uses its key, and the creation of an instance gets its audit entry.
 - **7.1:** enables the Gateway and its socket in `postinst`.
 - **12.4 (AC8, new):** the way back of a household that lost its instance key without a backup.

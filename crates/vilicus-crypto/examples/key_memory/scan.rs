@@ -233,6 +233,50 @@ pub fn open_memory(pid: u32) -> io::Result<File> {
     File::open(format!("/proc/{pid}/mem"))
 }
 
+/// How often a range that cannot be read is looked up again before it counts as unreadable.
+const LOOKS: usize = 5;
+
+/// What `read` gives of `range`, part by part, each at its address. A range that cannot be read is looked up in
+/// `mapped`, the mappings of the process as they are then: a thread that ends takes its stack with it after
+/// the list was read. What is mapped still is read again, and the range fails if that never succeeds: only
+/// memory that is gone goes unread.
+fn read_mapped(
+    range: (usize, usize),
+    read: &mut dyn FnMut(usize, &mut [u8]) -> io::Result<()>,
+    mapped: &mut dyn FnMut() -> io::Result<Vec<(usize, usize)>>,
+) -> Result<Vec<(usize, Vec<u8>)>, Unreadable> {
+    let mut parts = Vec::new();
+    let mut left = vec![(range, LOOKS)];
+    while let Some(((start, end), looks)) = left.pop() {
+        let mut data = vec![0_u8; end - start];
+        let Err(error) = read(start, &mut data) else {
+            parts.push((start, data));
+            continue;
+        };
+        let unreadable = |error| Unreadable { start, end, error };
+        if looks == 0 {
+            return Err(unreadable(error));
+        }
+        let still = mapped().map_err(unreadable)?;
+        left.extend(
+            still
+                .into_iter()
+                .map(|(from, to)| (from.max(start), to.min(end)))
+                .filter(|(from, to)| from < to)
+                .map(|part| (part, looks - 1)),
+        );
+    }
+    Ok(parts)
+}
+
+/// A range that is mapped and cannot be read.
+#[derive(Debug)]
+struct Unreadable {
+    start: usize,
+    end: usize,
+    error: io::Error,
+}
+
 /// Reads every mapping of `pid` and searches it for `patterns`. Fails if any mapping cannot be
 /// read, so that an unread region never passes as one with nothing in it.
 pub fn scan(pid: u32, pool: (usize, usize), patterns: &[Pattern]) -> io::Result<Findings> {
@@ -241,16 +285,27 @@ pub fn scan(pid: u32, pool: (usize, usize), patterns: &[Pattern]) -> io::Result<
     let mut findings = Findings::default();
     let mut unreadable = Vec::new();
     for region in regions(pid, pool)? {
-        let mut data = vec![0_u8; region.end - region.start];
-        match memory.read_exact_at(&mut data, region.start as u64) {
-            Ok(()) => {
-                findings.bytes_read += data.len();
-                index.search(&data, region.start, region.kind, &mut findings);
+        let parts = read_mapped(
+            (region.start, region.end),
+            &mut |start, data| memory.read_exact_at(data, start as u64),
+            &mut || {
+                let mapped = regions(pid, pool)?;
+                Ok(mapped
+                    .iter()
+                    .map(|region| (region.start, region.end))
+                    .collect())
+            },
+        );
+        match parts {
+            Ok(parts) => {
+                for (start, data) in parts {
+                    findings.bytes_read += data.len();
+                    index.search(&data, start, region.kind, &mut findings);
+                }
             }
-            Err(error) => unreadable.push(format!(
-                "{:x}-{:x} {} ({error})",
-                region.start, region.end, region.kind
-            )),
+            Err(Unreadable { start, end, error }) => {
+                unreadable.push(format!("{start:x}-{end:x} {} ({error})", region.kind));
+            }
         }
     }
     if !unreadable.is_empty() {
@@ -260,4 +315,59 @@ pub fn scan(pid: u32, pool: (usize, usize), patterns: &[Pattern]) -> io::Result<
         )));
     }
     Ok(findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads `range` of a process whose mappings are those of `lists`, one after the other, the last one from
+    /// then on. What is outside the current ones cannot be read, nor what is in `refused`.
+    fn read(
+        range: (usize, usize),
+        lists: &[&[(usize, usize)]],
+        refused: Option<(usize, usize)>,
+    ) -> Result<Vec<(usize, usize)>, (usize, usize)> {
+        let current = std::cell::Cell::new(0);
+        let list = || lists[current.get().min(lists.len() - 1)];
+        let parts = read_mapped(
+            range,
+            &mut |start, data| {
+                let end = start + data.len();
+                let is_mapped = list().iter().any(|(from, to)| *from <= start && end <= *to);
+                let is_refused = refused.is_some_and(|(from, to)| start < to && from < end);
+                if is_mapped && !is_refused {
+                    return Ok(());
+                }
+                current.set(current.get() + 1);
+                Err(io::Error::from_raw_os_error(5))
+            },
+            &mut || Ok(list().to_vec()),
+        );
+        let mut parts: Vec<_> = parts
+            .map_err(|unreadable| (unreadable.start, unreadable.end))?
+            .into_iter()
+            .map(|(start, data)| (start, start + data.len()))
+            .collect();
+        parts.sort_unstable();
+        Ok(parts)
+    }
+
+    #[test]
+    fn a_mapping_that_is_there_and_unreadable_fails() {
+        let whole = (0x1000, 0x3000);
+        assert_eq!(read(whole, &[&[whole]], None), Ok(vec![whole]));
+        assert_eq!(read(whole, &[&[whole]], Some(whole)), Err(whole));
+        let part = (0x2000, 0x3000);
+        assert_eq!(read(whole, &[&[whole], &[part]], Some(part)), Err(part));
+    }
+
+    #[test]
+    fn a_mapping_that_is_gone_is_not_read_and_what_is_left_of_it_is() {
+        let whole = (0x1000, 0x5000);
+        assert_eq!(read(whole, &[&[]], None), Ok(vec![]));
+        let ends: &[_] = &[(0x0000, 0x2000), (0x4000, 0x6000)];
+        let left = vec![(0x1000, 0x2000), (0x4000, 0x5000)];
+        assert_eq!(read(whole, &[&[], ends], None), Ok(left));
+    }
 }

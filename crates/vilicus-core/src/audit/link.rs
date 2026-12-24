@@ -56,8 +56,9 @@ impl From<io::Error> for Failure {
 #[derive(Clone, Copy)]
 struct Ailing {
     why: Unrecorded,
-    /// An entry found it, on a log that is open: its disk is full, or too slow. The writer may answer a check
-    /// well meanwhile, so only an entry it takes ends this. The refusal made of it is one.
+    /// An entry found it, on a log that is open: its disk is full, or too slow, or the writer ends at each
+    /// entry. It may answer a check well meanwhile, so only an entry it takes ends this. The refusal made of
+    /// it is one.
     is_until_an_entry: bool,
 }
 
@@ -150,10 +151,9 @@ impl Link {
                 ..
             })
         );
-        // One that lost its connection first had less than its whole time after it.
-        let mut had_its_time = true;
+        let mut was_sent = false;
         loop {
-            let error = match timeout_at(until, self.exchange(ask)).await {
+            let error = match timeout_at(until, self.exchange(ask, &mut was_sent)).await {
                 Ok(Ok(log)) => {
                     self.works();
                     self.note(log);
@@ -168,26 +168,25 @@ impl Link {
             if is_tried_once || Instant::now() + self.bounds.again >= until {
                 let ailing = Ailing {
                     why: Unrecorded::Away,
-                    is_until_an_entry: is_append
-                        && had_its_time
-                        && error.kind() == io::ErrorKind::TimedOut,
+                    is_until_an_entry: is_append && was_sent,
                 };
                 self.ail(ailing, format_args!("{error}"));
                 return Err(Unrecorded::Away);
             }
-            had_its_time = false;
             sleep(self.bounds.again).await;
         }
     }
 
-    /// The log that has the entry, or that takes the next.
-    async fn exchange(&mut self, ask: &Ask) -> Result<Id, Failure> {
+    /// The log that has the entry, or that takes the next. `was_sent` becomes true once the writer may have what
+    /// is asked.
+    async fn exchange(&mut self, ask: &Ask, was_sent: &mut bool) -> Result<Id, Failure> {
         let connection = self.connected().await?;
         let id = connection.next_request()?;
         let message = match ask {
             Ask::Append(entry) => entry.clone().message(id),
             Ask::Check => AuditRequest::check(id),
         };
+        *was_sent = true;
         let answer: AuditMessage = connection.exchange(&message).await?;
         match answer {
             Message::Response(response) if response.request_id == id => {

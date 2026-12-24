@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, ParametersHash};
+use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
 
 use super::super::writer::RECORDED_AT_ONCE;
@@ -391,6 +392,121 @@ fn an_action_that_fails_after_it_committed_is_not_recorded_as_refused() {
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(instance.writer.entries(), entries);
     assert_eq!(entries[0].outcome, AuditOutcome::Done);
+}
+
+/// Review N1: a `COMMIT` that fails and leaves nothing is a failure like another, with its entry. Here it leaves
+/// its transaction open.
+#[test]
+fn an_action_whose_commit_is_refused_has_the_entry_of_its_failure() {
+    let instance = Instance::new("commit-refused");
+    let (writers, _) = instance.open();
+    let file = instance.files.iter().map(|scope| &scope.file);
+    let mut file = file.filter(|file| file.module() == &name("tasks"));
+    crate::record::tests::raw_connection(file.next().expect("a file"))
+        .execute_batch(
+            "CREATE TABLE probe (id INTEGER PRIMARY KEY, \
+                 other INTEGER REFERENCES probe (id) DEFERRABLE INITIALLY DEFERRED); \
+             CREATE TRIGGER probed AFTER INSERT ON tasks \
+                 BEGIN INSERT INTO probe (other) VALUES (-1); END;",
+        )
+        .expect("added");
+    for _ in 0..2 {
+        fails_at_its_commit(&instance, &writers);
+    }
+    assert_eq!(
+        instance.runtime.block_on(titles(&writers, "tasks")),
+        [""; 0]
+    );
+}
+
+/// Acts once, whose `COMMIT` fails, and checks what is told and recorded of it.
+fn fails_at_its_commit(instance: &Instance, writers: &Arc<PartitionWriters>) {
+    let before = instance.writer.entries().len();
+    let act = instance.act(writers, "add", "not committed");
+    let answer = instance.runtime.block_on(act);
+    assert!(
+        matches!(
+            answer,
+            Err(ActionError::Refused(Refusal::Call(HandlerError::Refused(
+                RecordError::Storage(_)
+            ))))
+        ),
+        "{answer:?}"
+    );
+    let entries = instance.writer.entries();
+    assert_eq!(entries.len(), before + 1);
+    assert_eq!(
+        entries[before].outcome,
+        AuditOutcome::Failed(ErrorCode::from_static("storage.failed"))
+    );
+}
+
+/// Tells the test below that it is the process whose files cannot grow.
+const SMALL_FILES: &str = "VILICUS_TEST_SMALL_FILES";
+
+/// The same where the write-ahead log can take no more, as past a quota: the limit of the size of a file makes
+/// the kernel refuse the write of a `COMMIT`, in a process of its own.
+#[test]
+fn an_action_the_disk_has_no_room_for_has_the_entry_of_its_failure() {
+    if std::env::var_os(SMALL_FILES).is_none() {
+        let limited = "trap '' XFSZ; ulimit -f 2048; exec \"$0\" \"$@\"";
+        let ran = std::process::Command::new("sh")
+            .args(["-c", limited])
+            .arg(std::env::current_exe().expect("this test"))
+            .args(["--exact", "--nocapture"])
+            .arg("execution::tests::audit::an_action_the_disk_has_no_room_for_has_the_entry_of_its_failure")
+            .env(SMALL_FILES, "1")
+            .output()
+            .expect("ran");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    let instance = Instance::new("commit-no-room");
+    let (writers, _) = instance.open();
+    let (mut kept, title) = (0, "long ".repeat(30));
+    let act = || instance.act(&writers, "add", &title);
+    while instance.runtime.block_on(act()).is_ok() {
+        kept += 1;
+    }
+    assert!(kept > 0);
+    for _ in 0..4 {
+        fails_at_its_commit(&instance, &writers);
+    }
+    let titles = instance.runtime.block_on(titles(&writers, "tasks"));
+    assert_eq!(titles.len(), kept);
+}
+
+/// A `COMMIT` that may have left its transaction in the file is answered as unknown, and the log is told
+/// neither of a refusal nor of a write.
+#[test]
+fn an_action_whose_commit_is_in_doubt_is_unknown() {
+    let instance = Instance::new("commit-in-doubt");
+    let (writers, _) = instance.open();
+    let tasks = name("tasks");
+    let acting = instance.execution.act(
+        ActionTimer::start(),
+        &writers,
+        &tasks,
+        (own_action(), invocation()),
+        |_: &OpenFile<'_>, _: &Call, _: &Invocation| {
+            let failed = CommitError {
+                error: vilicus_storage::Error::NoTransaction,
+                is_in_doubt: true,
+            };
+            commit_clock::record(Duration::ZERO, &Err(failed));
+            Err::<CallResult<()>, _>(HandlerError::UnknownHandler)
+        },
+    );
+    let answer = instance.runtime.block_on(acting);
+    assert!(matches!(answer, Err(ActionError::Unknown)), "{answer:?}");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(instance.writer.entries(), []);
 }
 
 /// Review L6: a call asked again is committed, also when the entry the first left cannot be read.

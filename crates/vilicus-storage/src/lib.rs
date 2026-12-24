@@ -74,7 +74,7 @@ pub use core_db::{
     WrapperCounterRow, create_core, open_core,
 };
 pub use core_schema::{CORE_SCHEMA_VERSION, core_migrations};
-pub use error::{Error, Result, is_refusal};
+pub use error::{CommitError, Error, Result, is_refusal};
 pub use event::{
     DeadLetter, DeliveryRow, DeliveryState, EventIntent, EventRow, LinkIntent, LinkRow, OutboxKind,
     OutboxPurge, OutboxRow, OutboxState, PendingRow,

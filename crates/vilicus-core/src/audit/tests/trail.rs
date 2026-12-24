@@ -229,27 +229,59 @@ fn a_long_queue_is_no_illness_of_the_writer() {
     }
 }
 
-/// A writer that left, and came back too late for an entry, did not have its whole time: that is no disk too
-/// slow, and it is well as soon as its log answers.
+/// A writer that is not there when an entry comes is no log that takes none: it is well as soon as its log
+/// answers.
 #[test]
-fn a_writer_that_came_back_is_not_taken_for_a_slow_one() {
+fn a_writer_that_was_away_is_well_as_soon_as_its_log_answers() {
     let (runtime, writer) = (runtime(), Writer::new());
-    let time = Duration::from_secs(2);
-    let bounds = Bounds {
-        append: time,
-        whole: LONG,
-        ..PATIENT
-    };
-    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SHORT);
     runtime.block_on(trail.ready()).expect("well");
     writer.set(Mode::Leaves);
-    let asking = trail.clone();
-    let asked = runtime.spawn(async move { asking.append(&owed(1)).await });
-    writer.wait_sent(1);
-    writer.set(Mode::Silent);
-    let answer = runtime.block_on(asked).expect("ran");
-    assert_eq!(answer, Err(Unrecorded::Away));
+    let (_, taken) = writer.connections();
+    writer.hang_up();
+    // The Core dropped the connection that ended, and has none since.
+    until(|| writer.connections().1 > taken);
+    assert_eq!(append(&runtime, &trail, 1), Err(Unrecorded::Away));
+    assert_eq!(writer.sent(), 0);
     writer.set(Mode::Records);
+    runtime.block_on(trail.ready()).expect("well");
+}
+
+/// A writer that ends at each entry, and answers each check, takes none: only one it takes says that it is well.
+#[test]
+fn a_writer_that_ends_at_an_entry_is_well_once_it_took_one() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SHORT);
+    writer.set(Mode::LeavesAtEntries);
+    runtime.block_on(trail.ready()).expect("it answers");
+    assert_eq!(append(&runtime, &trail, 1), Err(Unrecorded::Away));
+    assert_eq!(runtime.block_on(trail.ready()), Err(Unrecorded::Away));
+    writer.set(Mode::Records);
+    assert_eq!(runtime.block_on(trail.ready()), Err(Unrecorded::Away));
+    append(&runtime, &trail, 1).expect("recorded");
+    runtime.block_on(trail.ready()).expect("well");
+}
+
+/// What only an entry ends is ended neither by another illness, which a check would end, nor by a connection.
+#[test]
+fn an_illness_that_lasts_until_an_entry_is_not_forgotten() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+    writer.set(Mode::Refuses(AuditError::NotRecorded));
+    let full = Err(Unrecorded::Refused(AuditError::NotRecorded));
+    assert_eq!(append(&runtime, &trail, 1), full);
+    let (_, taken) = writer.connections();
+    writer.hang_up();
+    until(|| writer.connections() == (1, taken + 1));
+    // The Core has yet to hear that it is taken.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(runtime.block_on(trail.ready()), full);
+    writer.set(Mode::Refuses(AuditError::NoLog));
+    let no_log = Err(Unrecorded::Refused(AuditError::NoLog));
+    assert_eq!(append(&runtime, &trail, 1), no_log);
+    writer.set(Mode::Records);
+    assert_eq!(runtime.block_on(trail.ready()), no_log);
+    append(&runtime, &trail, 1).expect("recorded");
     runtime.block_on(trail.ready()).expect("well");
 }
 
@@ -369,21 +401,40 @@ fn every_end_of_an_unlock_has_its_code() {
     }
 }
 
+/// How many alerts of `core_db` say that another log answers.
+fn replaced_told(runtime: &Runtime, core_db: &Opening) -> usize {
+    let alerts = runtime.block_on(core_db.get().expect("open").alerts());
+    let replaced = Alert::from(InstanceAdminAlert::AuditLogReplaced);
+    let alerts = alerts.expect("read");
+    alerts
+        .iter()
+        .filter(|queued| queued.alert == replaced)
+        .count()
+}
+
+/// The check before a write tells of another log, with no entry sent.
+#[test]
+fn another_log_is_told_before_the_next_write() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-log-checked");
+    for (log, times) in [(1, 0), (2, 1)] {
+        writer.replace(id(log));
+        let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
+        runtime.block_on(trail.ready()).expect("well");
+        until(|| replaced_told(&runtime, &core_db) >= times);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(replaced_told(&runtime, &core_db), times);
+    }
+    assert_eq!(writer.sent(), 0);
+}
+
 /// A log put in the place of another is told to the instance admin, also when the Core was started again
 /// between the two; the first log of an instance is not.
 #[test]
 fn another_log_is_told_to_the_instance_admin() {
     let (runtime, writer) = (runtime(), Writer::new());
     let core_db = core_db(&runtime, "audit-log-replaced");
-    let told = || {
-        let alerts = runtime.block_on(core_db.get().expect("open").alerts());
-        let replaced = Alert::from(InstanceAdminAlert::AuditLogReplaced);
-        let alerts = alerts.expect("read");
-        alerts
-            .iter()
-            .filter(|queued| queued.alert == replaced)
-            .count()
-    };
+    let told = || replaced_told(&runtime, &core_db);
     for (log, times) in [(1, 0), (1, 0), (2, 1)] {
         writer.replace(id(log));
         // As a Core that starts.

@@ -97,8 +97,9 @@ This version makes no backup of its own, and a copy of a key that is sealed to a
 writer alone opens it, and only ever adds to it. `journalctl -u vilicus-audit` says when it records nothing, and why.
 Before each change and each command that changes something, the Core asks the writer whether its log takes entries: it
 refuses while the writer is stopped, or has no key, no log or a damaged one, and says so. A disk that is full or too
-slow shows only as an entry is written: that one change stands, the Core keeps its entry and sends it again, and it
-begins no other until the log took an entry. It needs no restart once the writer records again.
+slow, or a writer that ends at each entry, shows only as an entry is sent: the changes that began before the Core found
+out stand, it keeps their entries and sends them again, and it begins no other until the log took an entry. It needs no
+restart once the writer records again.
 
 - **To put a log back**, stop the writer first: it holds the files it opened, and one that is written over
   under it is at best refused. `audit.db-wal` holds the last entries until the writer stops well: keep it with the

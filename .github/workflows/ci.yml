@@ -25,7 +25,8 @@ env:
 # the fuzz job alone sets its length. Job names read `<group> - <what it proves>`; the decisions
 # behind a job are in the comment above it. Jobs that build on the runner install the toolchain
 # rust-toolchain.toml names; key-memory, argon2id, hpke-oracle and sqlcipher-regenerate run in a container of
-# the pinned image instead, and web in one of the Node image web/check.sh pins. Cargo tools come from .github/actions/cargo-tool at the versions of
+# the pinned image instead, web in one of the Node image web/check.sh pins, and web-browsers in both and in that of
+# web/browser/Dockerfile. Cargo tools come from .github/actions/cargo-tool at the versions of
 # the spine's Stack table, which ci/test_check_supply_chain.py compares with the `with:` blocks
 # below.
 jobs:
@@ -280,6 +281,22 @@ jobs:
           persist-credentials: false
       - name: Check the web client in containers
         run: bash web/check.sh
+
+  # Story 7.3 (AD-19, AD-33, NFR-9): every page of the client in the current and the previous Chrome and Firefox,
+  # on a desktop and as on Android, served by the executable itself under its own policy. It is built in the pinned
+  # image, in which it runs too; the browsers are those web/browser/Dockerfile pins.
+  web-browsers:
+    name: Web - content security policy in browsers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build vilicus
+        run: docker run --rm -v "$PWD:/w" -w /w rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus --frozen --config ci/cargo-vendored.toml
+      - name: Test the client in browsers
+        run: bash web/browser/run.sh target/debug/vilicus
 
   # D143: regenerates the vendored SQLCipher amalgamation from its official release tag and
   # compares it byte for byte with the committed files, which ci/check_sqlcipher_source.py only

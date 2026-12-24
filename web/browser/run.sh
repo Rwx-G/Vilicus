@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# The browser tests of the web client (Story 7.3, AC4 to AC7): the shipped executable serves the client it embeds
+# to the current and the previous release of Chrome and Firefox, on a desktop and as on a phone. Nothing here has a
+# network once the packages and the browsers are installed.
+#
+# Usage: bash web/browser/run.sh <path of vilicus, built for Debian 13> [<directory for screenshots>]
+#        (from any directory, Docker required)
+set -euo pipefail
+
+vilicus="${1:?the path of vilicus}"
+shots="${2:-}"
+NAME=vilicus.test
+
+here="$(cd "$(dirname "$0")" && pwd)"
+windows_path() { (cd "$1" && (pwd -W 2>/dev/null || pwd)); }
+web="$(windows_path "${here}/..")"
+doc="$(windows_path "${here}/../../doc")"
+rust="$(sed -n 's/^FROM \(rust:[^ ]*\) AS fetch$/\1/p' "${here}/Dockerfile")"
+node="$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' "${here}/../check.sh")"
+test -n "${rust}" && test -n "${node}"
+
+docker build --quiet --tag vilicus-web-browsers "$(windows_path "${here}")" >/dev/null
+# Keeps Git Bash on Windows from rewriting the container paths.
+export MSYS_NO_PATHCONV=1
+work="$(docker volume create)"
+tls="$(docker volume create)"
+gateway=""
+cleanup() {
+    [ -z "${gateway}" ] || docker rm --force "${gateway}" >/dev/null
+    docker volume rm "${work}" "${tls}" >/dev/null
+}
+trap cleanup EXIT
+sandbox=(--cap-drop ALL --security-opt no-new-privileges)
+
+docker run --rm "${sandbox[@]}" -v "${web}:/repo/web:ro" -v "${work}:/work" -w /work "${node}" sh -euc '
+    cp /repo/web/package.json /repo/web/package-lock.json .
+    npm ci --ignore-scripts --no-audit --no-fund --no-update-notifier
+'
+gateway="$(docker create "${sandbox[@]}" --network none --add-host "${NAME}:127.0.0.1" -v "${tls}:/run/tls" \
+    -v "${web}/browser/gateway.py:/gateway.py:ro" "${rust}" python3 /gateway.py /vilicus "${NAME}" /run/tls)"
+docker cp --quiet "${vilicus}" "${gateway}:/vilicus"
+docker start "${gateway}" >/dev/null
+if ! timeout 60 bash -c "until docker logs ${gateway} 2>&1 | grep -q 'ready, with its instance certificate'; do sleep 0.2; done"; then
+    docker logs "${gateway}"
+    exit 1
+fi
+
+browsers="$(docker create "${sandbox[@]}" --network "container:${gateway}" --shm-size 1g --cpus 3 --memory 4g --env "NAME=${NAME}" \
+    -v "${web}:/repo/web:ro" -v "${doc}:/repo/doc:ro" -v "${work}:/work:ro" -v "${tls}:/run/tls:ro" \
+    vilicus-web-browsers sh -euc '
+        mkdir -p /tmp/repo/web /tmp/shots
+        cp -r /repo/doc /tmp/repo/doc
+        cd /tmp/repo/web
+        for each in src browser build.mjs package.json tsconfig.json; do cp -r "/repo/web/$each" .; done
+        ln -s /work/node_modules node_modules
+        # Chrome takes the certificate by its key: its store is no file one could mount.
+        export SPKI="$(openssl x509 -in /run/tls/certificate.pem -noout -pubkey | openssl pkey -pubin -outform DER \
+            | openssl dgst -sha256 -binary | base64)"
+        node --test --test-reporter=spec browser/client.test.mjs
+    ')"
+status=0
+docker start --attach "${browsers}" || status=$?
+[ -z "${shots}" ] || docker cp --quiet "${browsers}:/tmp/shots/." "${shots}"
+docker rm "${browsers}" >/dev/null
+exit "${status}"

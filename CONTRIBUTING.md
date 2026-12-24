@@ -75,6 +75,7 @@ The Cargo workspace follows the crate graph of the [architecture spine](doc/arch
 |-----------|---------|
 | `crates/` | Product crates: the `vilicus` binary, the Core, storage, the module port, shared types and protocol, and the process crates |
 | `testing/` | Test doubles, the reference module and the testbed; never packaged |
+| `web/` | The web client, with the types of the client API that `vilicus-proto` prints ([`web/README.md`](web/README.md)) |
 | `fuzz/` | Coverage-guided fuzzing of the wire protocol |
 | `ci/` | The checks CI runs, with their own tests |
 | `spikes/`, `e2e/` | V0.1 spikes and their replayable harness: evidence, not product code |

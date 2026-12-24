@@ -323,6 +323,20 @@ fn an_instance_that_ends_is_none_that_was_started() {
     }
 }
 
+/// It has its socket until then, which says nothing of the instance.
+#[test]
+fn an_instance_that_is_served_and_ends_is_replaced() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    host.start(&plugin).expect("started");
+    let unit = plugin.unit().to_string();
+    host.units.said().insert(unit, "changing");
+    let _ = host.verbs();
+    host.start(&plugin).expect("started again");
+    let verbs = host.verbs();
+    assert!(verbs.contains(&"start".to_owned()), "{verbs:?}");
+    host.connect(&plugin).expect("a socket");
+}
+
 /// The start itself finds it ending: a job of systemd, and a cgroup, and no instance.
 #[test]
 fn an_instance_that_only_ever_changes_did_not_start() {

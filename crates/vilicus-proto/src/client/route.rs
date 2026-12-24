@@ -67,6 +67,9 @@ pub struct Route {
     /// The shape of the call, for a route that takes one.
     #[cfg(test)]
     pub(super) call: Option<&'static Shape>,
+    /// A call that a client may send, for a route that takes one.
+    #[cfg(test)]
+    pub(super) sample: Option<fn() -> ClientJson>,
     /// The shape of the answer.
     #[cfg(test)]
     pub(super) shape: &'static Shape,
@@ -102,11 +105,24 @@ macro_rules! of_route {
     (call changes $body:ty => $request:expr) => {
         Some(&<Call<$body>>::SHAPE)
     };
+    (sample reads $request:expr) => {
+        None
+    };
+    (sample changes $body:ty => $sample:expr) => {
+        Some(|| {
+            let call_id = $crate::client::sample::call_id();
+            to_json::<Call<$body>>(&Call {
+                call_id,
+                body: $sample,
+            })
+        })
+    };
 }
 
 /// Declares a table. Each path is given without the prefix, which is added to all. A route `reads:` a request of
 /// the Core, or `changes:` something with a body, given as its type and what makes the request of it: it is then
-/// sent as a [`Call`](super::Call).
+/// sent as a [`Call`](super::Call). Such a route also has a `sample:` of its body, which the tests alone compile:
+/// they make its request, and look whether it writes.
 macro_rules! client_routes {
     ($(#[$attribute:meta])* $table:ident: $(
         $(#[doc = $doc:literal])*
@@ -114,7 +130,7 @@ macro_rules! client_routes {
             method: $method:ident,
             path: $path:literal,
             $(reads: $read:expr,)?
-            $(changes: $body:ty => $change:expr,)?
+            $(changes: $body:ty => $change:expr, sample: $sample:expr,)?
             answer: $reply:ident($answer:ty),
         }
     )+) => {
@@ -134,6 +150,8 @@ macro_rules! client_routes {
                 doc: &[$($doc),*],
                 #[cfg(test)]
                 call: of_route!(call $(reads $read)? $(changes $body => $change)?),
+                #[cfg(test)]
+                sample: of_route!(sample $(reads $read)? $(changes $body => $sample)?),
                 #[cfg(test)]
                 shape: &<$answer>::SHAPE,
             }
@@ -193,6 +211,7 @@ pub(super) mod tests {
             method: Post,
             path: "sample",
             changes: Nested => |_| GatewayRequest::Instance,
+            sample: Nested { flag: true },
             answer: Instance(InstanceState),
         }
     }
@@ -243,14 +262,21 @@ pub(super) mod tests {
         }
     }
 
+    /// Whether the request of `route` writes as the route says. The Gateway sends no other to the Core.
+    fn is_true_of_its_request(route: &Route) -> bool {
+        let sample = route.sample.map(|sample| sample());
+        let ask = (route.ask)(sample.as_ref().map(|call| call.as_str().as_bytes()));
+        ask.expect("its own sample").request.writes() == route.changes_state
+    }
+
     /// What a route says of itself is what its request does, and nobody takes the place of another.
     #[test]
     fn a_route_says_what_its_request_does() {
+        let of_samples: Vec<bool> = SAMPLE_ROUTES.iter().map(is_true_of_its_request).collect();
+        // The request of the second one reads, though the route says that it changes something.
+        assert_eq!(of_samples, [true, false]);
         for route in ROUTES {
-            if !route.changes_state {
-                let ask = (route.ask)(None).expect("it takes no body");
-                assert!(!ask.request.writes(), "{}", route.path);
-            }
+            assert!(is_true_of_its_request(route), "{}", route.path);
             let same = |other: &&Route| {
                 other.name == route.name
                     || (other.path == route.path && other.method == route.method)

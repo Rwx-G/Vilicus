@@ -553,7 +553,8 @@ impl fmt::Display for Error {
                 formatter.write_str("the audit log is not as its writer left it")
             }
             Self::AuditWalReplaced { merged: true } => formatter.write_str(
-                "audit.db-wal was removed or replaced, and what it held is now in audit.db",
+                "audit.db-wal was removed or replaced, and what it held is now in audit.db: move away an \
+                 audit.db-wal that is there now before the restart, which could go back to it",
             ),
             Self::AuditWalReplaced { merged: false } => formatter.write_str(
                 "audit.db-wal was removed or replaced, and audit.db may not have what it held",

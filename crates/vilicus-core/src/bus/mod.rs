@@ -80,8 +80,8 @@ use crate::availability::Fault;
 use crate::boundary::{Boundary, HandlerError};
 use crate::log;
 use crate::record::{
-    Authority, Call, CallResult, Consumed, EventDelivery, Invocation, RecordError, Stamper,
-    decode_provenance, leave_refusal,
+    Authority, Call, CallResult, Consumed, EntryOf, EventDelivery, Invocation, RecordError,
+    Stamper, decode_provenance, leave_refusal,
 };
 use crate::registry::{Registry, action_name};
 
@@ -687,7 +687,11 @@ impl<'a> Pass<'a> {
             Err(_) => Attempt::Failed(FailureCause::Refused(RecordError::InconsistentCall)),
         };
         if let (Attempt::Failed(_), Some(refusal)) = (&attempt, refusal) {
-            let left = leave_refusal(handle, &call, &invocation, refusal, self.stamper);
+            let made = EntryOf {
+                invocation: &invocation,
+                hashes: self.boundary.hashes,
+            };
+            let left = leave_refusal(handle, &call, made, refusal, self.stamper);
             say_unaudited(handle, left);
         }
         attempt
@@ -724,7 +728,11 @@ impl<'a> Pass<'a> {
                     delivery: None,
                 };
                 let refusal = outcome::MALFORMED_EVENT;
-                leave_refusal(handle, &call, &invocation, refusal, self.stamper)
+                let made = EntryOf {
+                    invocation: &invocation,
+                    hashes: self.boundary.hashes,
+                };
+                leave_refusal(handle, &call, made, refusal, self.stamper)
             }
             None => Err(RecordError::NoAuditEntry),
         };

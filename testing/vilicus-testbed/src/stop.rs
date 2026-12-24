@@ -49,8 +49,8 @@ impl CallLength {
 }
 
 /// Runs the Core over new files in `directory`, with one call running, until SIGTERM. Its entry goes to the
-/// audit writer that listens on `audit`. Without one the call is a read, by its tier: a host that may have no audit
-/// writer lets no other begin.
+/// audit writer that listens on `audit`. Without one the call is a read, by its tier, whose entry has its place in
+/// the spool of the `core.db` in `directory`.
 pub(crate) fn run(
     directory: &str,
     length: CallLength,
@@ -98,8 +98,9 @@ pub(crate) fn unlock(directory: &str, audit: &str) -> Result<(), StartError> {
         let writers = opened(&execution, member, files).await;
         println!("unlocked");
         if are_new {
-            let write = |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
-                add(file, call, invocation, || {})
+            let mut stamps = Stamps(300);
+            let write = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+                add(file, call, invocation, &mut stamps, || {})
             };
             act(&execution, &writers, member, Tier::ReversibleWrite, write).await;
         }
@@ -138,8 +139,9 @@ async fn call(execution: Arc<Execution>, directory: PathBuf, length: CallLength,
         .collect();
     let writers = opened(&execution, member, files.clone()).await;
     let alerts = Arc::clone(execution.alerts());
+    let mut stamps = Stamps(300);
     let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
-        let result = add(file, call, invocation, || {
+        let result = add(file, call, invocation, &mut stamps, || {
             println!("the call runs");
             std::thread::sleep(length.duration());
         });
@@ -188,8 +190,9 @@ async fn act(
     let module = ModuleName::from_static(REFERENCE.name);
     let asked = (own_action, invocation);
     let acting = execution.act(ActionTimer::start(), writers, &module, asked, job);
-    if let Err(error) = acting.await {
-        println!("not answered: {error}");
+    match acting.await {
+        Ok(_) => println!("answered"),
+        Err(error) => println!("not answered: {error}"),
     }
 }
 
@@ -198,6 +201,7 @@ fn add(
     file: &OpenFile<'_>,
     call: &Call,
     invocation: &Invocation,
+    stamps: &mut Stamps,
     meanwhile: impl FnOnce(),
 ) -> Result<CallResult<()>, HandlerError> {
     let write = |records: &mut dyn Records| {
@@ -210,15 +214,8 @@ fn add(
         meanwhile();
         Ok(())
     };
-    let mut stamps = Stamps(300);
-    file.boundary.run(
-        file.handle,
-        &REFERENCE,
-        call,
-        invocation,
-        &mut stamps,
-        write,
-    )
+    file.boundary
+        .run(file.handle, &REFERENCE, call, invocation, stamps, write)
 }
 
 struct NoLinks;

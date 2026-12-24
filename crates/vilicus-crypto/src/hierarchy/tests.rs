@@ -70,7 +70,7 @@ fn each_derivation_matches_a_known_answer() {
     };
     let audit = AuditKey { key: key_of(root) };
     let tasks = ModuleName::from_static("tasks");
-    let cases: [(&str, [u8; 32]); 8] = [
+    let cases: [(&str, [u8; 32]); 10] = [
         (
             "b421e6334792c6e038b770df07a85de3f5d84555ea420138d7b525cfdb85b9f8",
             bytes_of(&instance.home_partition_root().expect("home root")),
@@ -82,6 +82,14 @@ fn each_derivation_matches_a_known_answer() {
         (
             "6dd5d5b51bde91c2d381e30b84df28daf7584061fb653a3d38a42772d99a417b",
             bytes_of(&instance.core_rows_key().expect("rows key")),
+        ),
+        (
+            "7b00002c93cb1d910bccc1e15b1e11703ed8b7dff13cdba58c7884f68983809a",
+            bytes_of(&instance.audit_parameters_key().expect("parameters key")),
+        ),
+        (
+            "4d6d499070e89d60af2e2d99beec5949e2e648d58946094e165a8a99b94cb60f",
+            bytes_of(&instance.audit_spool_key().expect("spool key")),
         ),
         (
             "a3a285aba2422c1fac9dede6dd1e169203868e5af031a3d72920a3e5d3d4cef4",
@@ -223,6 +231,11 @@ fn every_label() -> Vec<(Label, Role)> {
     labels.push((MEMBER_DEK_WRAP, Role::MemberDek));
     labels.push((crate::wrapper_set::SET_MAC_DOMAIN, Role::WrapperSetKey));
     labels.push((crate::core_rows::ROWS_MAC_DOMAIN, Role::CoreRowsKey));
+    labels.push((
+        crate::audit_parameters::AUDIT_PARAMETERS_DOMAIN,
+        Role::AuditParametersKey,
+    ));
+    labels.push((crate::audit_spool::AUDIT_SPOOL_ENTRY, Role::AuditSpoolKey));
     labels.push((crate::audit_chain::AUDIT_CHAIN_DOMAIN, Role::AuditChainKey));
     labels.push((
         crate::household_wrap::HOUSEHOLD_KEY_WRAP,
@@ -555,6 +568,14 @@ fn produced_role(derivation: &Derivation) -> Role {
         Role::InstanceKey if label == CORE_ROWS_KEY.label.as_str() => {
             instance.core_rows_key().expect("rows key");
             <CoreRowsKey as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::InstanceKey if label == AUDIT_PARAMETERS_KEY.label.as_str() => {
+            instance.audit_parameters_key().expect("parameters key");
+            <AuditParametersKey as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::InstanceKey if label == AUDIT_SPOOL_KEY.label.as_str() => {
+            instance.audit_spool_key().expect("spool key");
+            <AuditSpoolKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::InstanceKey if label == INSTANCE_BACKUP_COMMITMENT_KEY.label.as_str() => {
             instance.backup_commitment_key().expect("commitment key");

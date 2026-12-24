@@ -34,11 +34,16 @@ use vilicus_types::{
 use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
-use crate::audit::tests::{Mode, PATIENT, SHORT, Writer, audited, owed};
-use crate::audit::{Bounds, OwedEntry, Unrecorded};
+use crate::audit::tests::{
+    Mode, PATIENT, SHORT, SPOOLING, Writer, audited, hash_of, hash_of_none, instance_key, owed,
+};
+use crate::audit::{Audited, Bounds, OwedEntry, Standing, Unrecorded};
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
+use crate::clock::testing::SetClocks;
+use crate::core_db::tests::{SMALL, new_paths, utc};
+use crate::core_db::{BesideNewCoreDb, create};
 use crate::keys::{HeldFileKey, create_file};
 use crate::record::tests::{KEY, create_sql, noon, scratch_dir};
 use crate::record::tests_call::ella;
@@ -396,8 +401,11 @@ impl Instance {
             permits(cores),
             writer.socket.clone(),
             bounds,
+            SMALL,
         )
         .expect("started");
+        let hashes = execution.trail().parameter_hashes();
+        hashes.key_from(&instance_key()).expect("keyed");
         Self {
             runtime,
             execution: Arc::new(execution),
@@ -642,6 +650,7 @@ fn the_pool_has_a_permit_fewer_than_the_cores_and_at_least_one() {
             permits(cores),
             Writer::new().socket,
             PATIENT,
+            SMALL,
         )
         .expect("started");
         assert_eq!(execution.pool().size(), permits(expected));
@@ -1620,7 +1629,12 @@ fn an_action_asked_again_has_the_entry_of_the_first_recorded() {
     until(|| {
         instance
             .runtime
-            .block_on(instance.execution.trail.ready())
+            .block_on(
+                instance
+                    .execution
+                    .trail
+                    .ready(Tier::HumanOnly, Standing::Ordinary),
+            )
             .is_ok()
     });
     for _ in 0..2 {
@@ -1668,8 +1682,8 @@ fn an_unaudited_action_gives_its_outcome() {
     assert!(kept.is_empty());
 }
 
-/// Before the spool of Story 6.3: while the writer is away no write runs, the refusal may be tried again, and
-/// it is taken once the writer is back.
+/// Without an open `core.db` there is no spool: while the writer is away no write runs, the refusal may be tried
+/// again, and it is taken once the writer is back.
 #[test]
 fn no_write_runs_while_the_audit_writer_is_away() {
     for away in [Mode::Leaves, Mode::Silent] {
@@ -1773,6 +1787,152 @@ fn one_write_at_most_runs_on_a_log_that_takes_no_entry() {
                 .is_ok()
         });
         until(|| instance.runtime.block_on(owed_in(&writers, "tasks")) == 0);
+    }
+}
+
+impl Instance {
+    /// One with an open `core.db`, so with a spool, and a writer it does not wait for long.
+    fn with_a_spool(label: &str) -> Self {
+        let files = new_files(&scratch_dir(label), Partition::Household);
+        let instance = Self::with(4, files, Writer::new(), SPOOLING);
+        let paths = new_paths(&format!("{label}-core"));
+        let clocks = Arc::new(SetClocks::at(noon()));
+        create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+        let core_db = instance.execution.core_db_opening();
+        core_db
+            .open(&paths, clocks, instance.execution.alerts(), ())
+            .expect("opened");
+        instance
+    }
+
+    /// As [`act`](Self::act), for an action of `tier`.
+    fn act_of(
+        &self,
+        writers: &Arc<PartitionWriters>,
+        tier: Tier,
+        (tool, title): (&'static str, &str),
+    ) -> impl Future<Output = Acted> + Send + 'static {
+        let (execution, writers) = (Arc::clone(&self.execution), Arc::clone(writers));
+        let job = asked_call(execution.handlers(), tool, title);
+        let action = vilicus_types::ActionName::from_static("test.act");
+        let audited = Audited::new(action, tier, &true).expect("hashed");
+        let asked = Invocation {
+            audited,
+            ..invocation()
+        };
+        async move {
+            let timer = ActionTimer::start();
+            let tasks = name("tasks");
+            execution
+                .act(timer, &writers, &tasks, (own_action(), asked), job)
+                .await
+        }
+    }
+
+    fn spooled(&self) -> u64 {
+        let state = self.execution.core_db().expect("open").spool_state();
+        self.runtime.block_on(state).expect("a spool").waiting
+    }
+}
+
+/// Story 6.3, AC1, AC3 and AC4: while the writer is away, a write that can be undone runs and its entry waits
+/// in the spool, and nowhere else; any other is refused with a refusal that may be tried again; and so is every
+/// write once the spool is full, until the writer is back.
+#[test]
+fn a_write_runs_or_not_by_its_tier_while_the_audit_writer_is_away() {
+    let instance = Instance::with_a_spool("spool-tiers");
+    let (writers, _) = instance.open();
+    instance.writer.set(Mode::Leaves);
+    instance.writer.hang_up();
+    let act = |tier, title: &str| {
+        let acting = instance.act_of(&writers, tier, ("add", title));
+        instance.runtime.block_on(acting)
+    };
+    let refused = |answer: Acted| match answer {
+        Err(
+            ActionError::Refused(Refusal::Audit(error))
+            | ActionError::Unaudited {
+                outcome: Err(Refusal::Audit(error)),
+                ..
+            },
+        ) => {
+            assert_eq!(error.retry_class(), RetryClass::Retryable);
+            error
+        }
+        other => panic!("{other:?}"),
+    };
+    let mut done = Vec::new();
+    // Each round leaves the entry of a write and those of two refusals, while these have room: they stop no write.
+    for title in ["first", "second", "third", "fourth"] {
+        act(Tier::ReversibleWrite, title).expect("done");
+        done.push(title);
+        for tier in [Tier::Irreversible, Tier::HumanOnly] {
+            assert_eq!(refused(act(tier, "never")), Unrecorded::Away);
+        }
+    }
+    assert_eq!(instance.runtime.block_on(owed_in(&writers, "tasks")), 0);
+    assert_eq!(instance.spooled(), 4 + 2);
+    assert_eq!(
+        refused(act(Tier::ReversibleWrite, "never")),
+        Unrecorded::SpoolFull
+    );
+    // A read leaves an entry in the file as well: repeated ones do not make it grow.
+    for _ in 0..3 {
+        assert_eq!(refused(act(Tier::Read, "never")), Unrecorded::SpoolFull);
+    }
+    assert_eq!(instance.runtime.block_on(owed_in(&writers, "tasks")), 0);
+    assert_eq!(instance.runtime.block_on(titles(&writers, "tasks")), done);
+    instance.writer.set(Mode::Records);
+    until(|| instance.spooled() == 0);
+    act(Tier::ReversibleWrite, "fifth").expect("done");
+    until(|| act(Tier::HumanOnly, "sixth").is_ok());
+    let outcomes: Vec<_> = instance
+        .writer
+        .entries()
+        .into_iter()
+        .map(|entry| entry.outcome)
+        .collect();
+    let away = AuditOutcome::Refused(Unrecorded::Away.code());
+    let round = [AuditOutcome::Done, away.clone(), away];
+    assert_eq!(outcomes[..3], round);
+    assert_eq!(outcomes[3..7], [const { AuditOutcome::Done }; 4]);
+    assert_eq!(outcomes.last(), Some(&AuditOutcome::Done));
+}
+
+/// The writer leaves while the handler runs: what needs the log is told that its entry is not known to be there,
+/// with an outcome that stands; its entry waits in the spool all the same, and is recorded once.
+#[test]
+fn a_writer_that_leaves_meanwhile_is_told_to_what_needs_the_log() {
+    for (tier, needs_the_log) in [
+        (Tier::ReversibleWrite, false),
+        (Tier::Irreversible, true),
+        (Tier::HumanOnly, true),
+    ] {
+        let label = &format!("spool-leaves-{needs_the_log}-{}", tier as u8);
+        let instance = Instance::with_a_spool(label);
+        let (writers, _) = instance.open();
+        let (started, open) = gate(label);
+        let acting = instance.act_of(&writers, tier, ("block", label));
+        let action = instance.runtime.spawn(acting);
+        started.recv_timeout(LONG).expect("the handler runs");
+        instance.writer.set(Mode::RecordsUnsaid);
+        open.send(()).expect("the handler waits");
+        let committed = match instance.runtime.block_on(action).expect("ran") {
+            Ok((result, _)) => (result, false),
+            Err(ActionError::Unaudited {
+                outcome: Ok(result),
+                error,
+            }) => {
+                assert_eq!(error, Unrecorded::Away);
+                (result, true)
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(committed, (CallResult::Committed(_), told) if told == needs_the_log));
+        assert_eq!(instance.runtime.block_on(owed_in(&writers, "tasks")), 0);
+        instance.writer.set(Mode::Records);
+        until(|| instance.spooled() == 0);
+        assert_eq!(instance.outcomes(1), [AuditOutcome::Done]);
     }
 }
 

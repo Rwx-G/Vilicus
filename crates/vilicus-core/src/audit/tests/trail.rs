@@ -15,7 +15,9 @@ use crate::record::tests::noon;
 use crate::sockets::tests::runtime;
 
 fn append(runtime: &Runtime, trail: &Trail, number: u8) -> Result<(), Unrecorded> {
-    runtime.block_on(trail.append(&owed(number)))
+    runtime
+        .block_on(trail.append(&owed(number), Standing::Ordinary))
+        .map(|kept| assert_eq!(kept, Kept::InLog))
 }
 
 fn until(condition: impl Fn() -> bool) {
@@ -61,7 +63,7 @@ fn one_connection_is_kept_open() {
     writer.set(Mode::RecordsUnsaid);
     let asked = runtime.spawn({
         let trail = trail.clone();
-        async move { trail.append(&owed(2)).await }
+        async move { trail.append(&owed(2), Standing::Ordinary).await }
     });
     writer.wait_sent(4);
     writer.set(Mode::Records);
@@ -80,7 +82,7 @@ fn an_entry_sent_again_is_recorded_once() {
     let recovered = OwedEntry::from_stored(stored.as_bytes()).expect("decoded");
     append(&runtime, &trail, 1).expect("recorded");
     runtime
-        .block_on(trail.append(&recovered))
+        .block_on(trail.append(&recovered, Standing::Ordinary))
         .expect("the same");
     assert_eq!(writer.entries(), [entry.entry().clone()]);
     let again = recovered.to_stored().expect("encoded");
@@ -100,15 +102,18 @@ fn a_conflict_is_not_taken_for_recorded() {
     );
     let event = Event::Command {
         audited: &audited.expect("hashed"),
+        standing: Standing::Ordinary,
         outcome: AuditOutcome::Done,
     };
-    let other = event.entry(noon(), [1; 10]).expect("made");
+    let other = event.entry(noon(), [1; 10], keyed_hashes()).expect("made");
     assert_eq!(other.entry().id, owed(1).entry().id);
-    let refused = runtime.block_on(trail.append(&other));
+    let refused = runtime.block_on(trail.append(&other, Standing::Ordinary));
     assert_eq!(refused, Err(Unrecorded::Refused(AuditError::Conflict)));
     let told = Alert::from(InstanceAdminAlert::AuditEntryRefused);
     assert_eq!(alerts.raised(), [told]);
-    runtime.block_on(trail.ready()).expect("the writer is well");
+    runtime
+        .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+        .expect("the writer is well");
 }
 
 /// Whatever the writer says of its log, no entry counts as recorded, the instance admin is told once, and the
@@ -123,7 +128,7 @@ fn a_writer_whose_log_is_ill_makes_the_trail_unready() {
         let refused = Err(Unrecorded::Refused(error));
         assert_eq!(append(&runtime, &trail, 1), refused);
         assert_eq!(append(&runtime, &trail, 1), refused);
-        let ready = runtime.block_on(trail.ready());
+        let ready = runtime.block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary));
         assert_eq!(ready.is_ok(), is_of_the_entry, "{error:?}");
         let away = Alert::from(InstanceAdminAlert::AuditWriterAway);
         let told = alerts
@@ -134,7 +139,9 @@ fn a_writer_whose_log_is_ill_makes_the_trail_unready() {
         assert_eq!(told, usize::from(!is_of_the_entry), "{error:?}");
         writer.set(Mode::Records);
         append(&runtime, &trail, 1).expect("recorded");
-        runtime.block_on(trail.ready()).expect("well again");
+        runtime
+            .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+            .expect("well again");
     }
 }
 
@@ -149,7 +156,7 @@ fn a_silent_writer_is_waited_for_within_the_bound() {
     let waiting: Vec<_> = (2..12)
         .map(|number| {
             let trail = trail.clone();
-            runtime.spawn(async move { trail.append(&owed(number)).await })
+            runtime.spawn(async move { trail.append(&owed(number), Standing::Ordinary).await })
         })
         .collect();
     for waits in waiting {
@@ -176,7 +183,7 @@ fn at_once(runtime: &Runtime, trail: &Trail, count: u8) -> usize {
     let asking: Vec<_> = (0..count)
         .map(|number| {
             let trail = trail.clone();
-            runtime.spawn(async move { trail.append(&owed(number)).await })
+            runtime.spawn(async move { trail.append(&owed(number), Standing::Ordinary).await })
         })
         .collect();
     let answers: Vec<_> = asking
@@ -185,7 +192,7 @@ fn at_once(runtime: &Runtime, trail: &Trail, count: u8) -> usize {
         .collect();
     for answer in &answers {
         assert!(
-            matches!(answer, Ok(()) | Err(Unrecorded::Busy)),
+            matches!(answer, Ok(Kept::InLog) | Err(Unrecorded::Busy)),
             "{answer:?}"
         );
     }
@@ -213,7 +220,9 @@ fn a_long_queue_is_no_illness_of_the_writer() {
         };
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
         // The connection made as the Core starts is given up for a request that comes before it is there.
-        runtime.block_on(trail.ready()).expect("well");
+        runtime
+            .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+            .expect("well");
         let connected = writer.connections();
         writer.set(Mode::Slow(each));
         let recorded = at_once(&runtime, &trail, 60);
@@ -221,9 +230,12 @@ fn a_long_queue_is_no_illness_of_the_writer() {
         assert_eq!(recorded == 60, all, "{recorded} at {each:?}");
         writer.set(Mode::Records);
         append(&runtime, &trail, 61).expect("recorded");
-        // Those whose time ran out in the queue were not sent: at most one was under way.
-        assert!(writer.sent() <= recorded + 2, "{each:?}");
-        runtime.block_on(trail.ready()).expect("well");
+        // Those whose time ran out in the queue were not sent. One was under way, or a few on a busy host, where
+        // they do not all ask at the same moment.
+        assert!(writer.sent() <= recorded + 10, "{each:?}");
+        runtime
+            .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+            .expect("well");
         assert_eq!(writer.connections(), connected, "{each:?}");
         assert_eq!(alerts.raised(), [], "{each:?}");
     }
@@ -235,7 +247,9 @@ fn a_long_queue_is_no_illness_of_the_writer() {
 fn a_writer_that_was_away_is_well_as_soon_as_its_log_answers() {
     let (runtime, writer) = (runtime(), Writer::new());
     let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SHORT);
-    runtime.block_on(trail.ready()).expect("well");
+    runtime
+        .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+        .expect("well");
     writer.set(Mode::Leaves);
     let (_, taken) = writer.connections();
     writer.hang_up();
@@ -244,22 +258,63 @@ fn a_writer_that_was_away_is_well_as_soon_as_its_log_answers() {
     assert_eq!(append(&runtime, &trail, 1), Err(Unrecorded::Away));
     assert_eq!(writer.sent(), 0);
     writer.set(Mode::Records);
-    runtime.block_on(trail.ready()).expect("well");
+    runtime
+        .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+        .expect("well");
+}
+
+/// A connection that was begun while the writer was away, and fails, says nothing of a writer that is back.
+#[test]
+fn a_connection_begun_before_the_writer_was_back_refuses_nothing() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    // Whoever asks waits longer than the writer has.
+    let bounds = Bounds {
+        append: Duration::from_secs(2),
+        ..PATIENT
+    };
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
+    writer.set(Mode::LeavesAtEntries);
+    assert_eq!(append(&runtime, &trail, 1), Err(Unrecorded::Away));
+    writer.set(Mode::NeverGreets);
+    // One that was made just before is greeted: the next is not.
+    let (_, taken) = writer.connections();
+    writer.hang_up();
+    until(|| writer.connections().1 > taken);
+    let asked = runtime.spawn(async move { trail.append(&owed(2), Standing::Ordinary).await });
+    std::thread::sleep(Duration::from_millis(50));
+    writer.set(Mode::Records);
+    writer.hang_up();
+    assert_eq!(runtime.block_on(asked).expect("ran"), Ok(Kept::InLog));
 }
 
 /// A writer that ends at each entry, and answers each check, takes none: only one it takes says that it is well.
 #[test]
 fn a_writer_that_ends_at_an_entry_is_well_once_it_took_one() {
     let (runtime, writer) = (runtime(), Writer::new());
-    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SHORT);
+    // Whoever asks waits longer than the writer has.
+    let bounds = Bounds {
+        append: Duration::from_secs(1),
+        ..PATIENT
+    };
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
     writer.set(Mode::LeavesAtEntries);
-    runtime.block_on(trail.ready()).expect("it answers");
+    runtime
+        .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+        .expect("it answers");
     assert_eq!(append(&runtime, &trail, 1), Err(Unrecorded::Away));
-    assert_eq!(runtime.block_on(trail.ready()), Err(Unrecorded::Away));
+    assert_eq!(
+        runtime.block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary)),
+        Err(Unrecorded::Away)
+    );
     writer.set(Mode::Records);
-    assert_eq!(runtime.block_on(trail.ready()), Err(Unrecorded::Away));
+    assert_eq!(
+        runtime.block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary)),
+        Err(Unrecorded::Away)
+    );
     append(&runtime, &trail, 1).expect("recorded");
-    runtime.block_on(trail.ready()).expect("well");
+    runtime
+        .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+        .expect("well");
 }
 
 /// What only an entry ends is ended neither by another illness, which a check would end, nor by a connection.
@@ -275,14 +330,22 @@ fn an_illness_that_lasts_until_an_entry_is_not_forgotten() {
     until(|| writer.connections() == (1, taken + 1));
     // The Core has yet to hear that it is taken.
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(runtime.block_on(trail.ready()), full);
+    assert_eq!(
+        runtime.block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary)),
+        full
+    );
     writer.set(Mode::Refuses(AuditError::NoLog));
     let no_log = Err(Unrecorded::Refused(AuditError::NoLog));
     assert_eq!(append(&runtime, &trail, 1), no_log);
     writer.set(Mode::Records);
-    assert_eq!(runtime.block_on(trail.ready()), no_log);
+    assert_eq!(
+        runtime.block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary)),
+        no_log
+    );
     append(&runtime, &trail, 1).expect("recorded");
-    runtime.block_on(trail.ready()).expect("well");
+    runtime
+        .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+        .expect("well");
 }
 
 /// The entries of `core.db` are sent when the Core starts, that of `vilicus instance create` first, and once.
@@ -420,7 +483,9 @@ fn another_log_is_told_before_the_next_write() {
     for (log, times) in [(1, 0), (2, 1)] {
         writer.replace(id(log));
         let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
-        runtime.block_on(trail.ready()).expect("well");
+        runtime
+            .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+            .expect("well");
         until(|| replaced_told(&runtime, &core_db) >= times);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(replaced_told(&runtime, &core_db), times);

@@ -6,6 +6,7 @@
 use std::convert::Infallible;
 use std::future::poll_fn;
 use std::io;
+use std::net::{IpAddr, Ipv6Addr};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
@@ -52,9 +53,10 @@ impl HttpLimits {
     };
 }
 
-/// Serves the API over `stream` until the client leaves, a limit ends it, or `closed` comes.
+/// Serves the API over `stream`, to a client at the address `from` ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes.
 pub(crate) async fn serve(
     stream: impl AsyncRead + AsyncWrite + Unpin,
+    from: Option<IpAddr>,
     core: Arc<Core>,
     limits: HttpLimits,
     closed: impl Future<Output = ()>,
@@ -65,7 +67,7 @@ pub(crate) async fn serve(
             let has_body = !request.body().is_end_stream();
             let (method, uri) = (request.method(), request.uri());
             let response = if has_one_host(request.headers()) {
-                api::answer(&core, method, uri, has_body).await
+                api::answer(&core, from, method, uri, has_body).await
             } else {
                 api::refusal(ApiError::BadHost)
             };
@@ -101,8 +103,29 @@ fn has_one_host(headers: &HeaderMap) -> bool {
     let (Some(host), None) = (hosts.next(), hosts.next()) else {
         return false;
     };
-    host.to_str()
-        .is_ok_and(|host| !host.contains('@') && host.parse::<Authority>().is_ok())
+    let host = host.to_str().ok().and_then(|host| host.parse().ok());
+    host.is_some_and(|host| is_host(&host))
+}
+
+/// A name or an address, alone or with a port: a browser sends nothing else, and the grammar of an authority has
+/// room for more.
+fn is_host(authority: &Authority) -> bool {
+    let host = authority.host();
+    let in_brackets = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
+    let is_known = match in_brackets {
+        Some(address) => address.parse::<Ipv6Addr>().is_ok(),
+        None => {
+            let is_of_name = |byte: u8| byte.is_ascii_alphanumeric() || b"-._".contains(&byte);
+            !host.is_empty() && host.bytes().all(is_of_name)
+        }
+    };
+    // What follows the host, or, with a user in front of it, something else.
+    let port = &authority.as_str()[host.len()..];
+    let is_port =
+        |port: &str| port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok();
+    is_known && (port.is_empty() || port.strip_prefix(':').is_some_and(is_port))
 }
 
 /// A stream of tokio as hyper reads and writes it.

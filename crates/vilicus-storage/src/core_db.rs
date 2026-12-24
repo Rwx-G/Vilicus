@@ -3,7 +3,8 @@
 //! the runtime policy, the accumulated uptime and the durable deadlines, the suspensions of the
 //! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
-//! acknowledged, the id of the log that has the others, and what the last check of its chain found.
+//! acknowledged, the id of the log that has the others, what the last check of its chain found, and which
+//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -57,7 +58,7 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
 /// household key is (D162). Without its audit entry a change made here would be hidden, and with an older
 /// id of the log so would be the log that took its place (D172), as with an older check what the last one
-/// found (D174).
+/// found (D174). With older numbers of the audit spool, so would be entries that were taken out of it (D173).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -69,6 +70,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ),
     ("audit_entries", "SELECT * FROM audit_entries"),
     ("audit_log", "SELECT * FROM audit_log"),
+    ("audit_spool", "SELECT * FROM audit_spool"),
     ("audit_check", "SELECT * FROM audit_check"),
     (
         "sqlite_sequence",
@@ -156,6 +158,13 @@ const SCHEMA: &str = "
     CREATE TABLE audit_log (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         log BLOB NOT NULL CHECK (length(log) = 16)
+    ) STRICT;
+    CREATE TABLE audit_spool (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        spool BLOB NOT NULL CHECK (length(spool) = 16),
+        slots INTEGER NOT NULL CHECK (slots > 0),
+        first INTEGER NOT NULL CHECK (first >= 0),
+        next INTEGER NOT NULL CHECK (next >= first)
     ) STRICT;
     CREATE TABLE audit_check (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -329,6 +338,21 @@ pub struct WrapperCounterRow {
     pub confirmed: Option<u64>,
     /// The counter a write in progress takes it to.
     pub intended: Option<u64>,
+}
+
+/// The audit spool, and which of its entries wait: from the number `first` to the one before `next`. A
+/// number is used once in the life of a spool, and the entry `number` is in the slot `number` modulo
+/// `slots`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditSpoolRow {
+    /// Its random id.
+    pub spool: [u8; 16],
+    /// How many slots its file has.
+    pub slots: u32,
+    /// The number of the oldest entry that waits.
+    pub first: u64,
+    /// The number of the next entry.
+    pub next: u64,
 }
 
 /// What the last check of the audit chain found.
@@ -1224,6 +1248,37 @@ impl CoreTables<'_> {
             )?;
         }
         Ok(before)
+    }
+
+    /// What is known of the audit spool; `None` when there never was one.
+    pub fn audit_spool(&self) -> Result<Option<AuditSpoolRow>> {
+        let column = |column| malformed("audit_spool", column);
+        let read = |row: &Row<'_>| {
+            let spool: Vec<u8> = row.get(0)?;
+            Ok(AuditSpoolRow {
+                spool: spool.try_into().map_err(|_| column("spool"))?,
+                slots: row.get(1)?,
+                first: unsigned(row.get(2)?, column("first"))?,
+                next: unsigned(row.get(3)?, column("next"))?,
+            })
+        };
+        let sql = "SELECT spool, slots, first, next FROM audit_spool";
+        Ok(self.rows(sql, [], read)?.pop())
+    }
+
+    /// Stores what is known of the audit spool.
+    pub fn set_audit_spool(&self, row: AuditSpoolRow) -> Result<()> {
+        let column = |column| malformed("audit_spool", column);
+        self.change_one(
+            "INSERT OR REPLACE INTO audit_spool (id, spool, slots, first, next) \
+             VALUES (1, ?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                row.spool,
+                row.slots,
+                signed(row.first, column("first"))?,
+                signed(row.next, column("next"))?
+            ],
+        )
     }
 
     /// Stores `check` in the place of the last one.

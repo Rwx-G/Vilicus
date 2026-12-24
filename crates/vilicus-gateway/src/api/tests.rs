@@ -24,7 +24,7 @@ fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Respons
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, method, &uri, has_body));
+        .block_on(answer(core, None, method, &uri, has_body));
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -307,7 +307,7 @@ fn another_answer_leaves_a_change_in_doubt_and_is_told_seldom() {
             (unanswered("/a/reading", false), ApiError::UnexpectedReply),
         ] {
             for _ in 0..3 {
-                assert_eq!(answer_of(&core, &route, false).await, Err(expected));
+                assert_eq!(answer_of(&core, None, &route, false).await, Err(expected));
             }
         }
     });

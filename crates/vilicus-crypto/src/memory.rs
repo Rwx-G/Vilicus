@@ -33,8 +33,9 @@
 //! no key operation returns a result computed from keys that were being wiped.
 //!
 //! SIGTERM leaves one kind of key: one its holder needs to end in order
-//! ([`SymmetricKey::keep_through_stop`](crate::SymmetricKey)), which is the MAC key of the `core.db`
-//! rows, without which the last alerts and the uptime could not be stored. It is wiped as its holder
+//! ([`SymmetricKey::keep_through_stop`](crate::SymmetricKey)). In the Core these are the MAC key of the
+//! `core.db` rows, without which the last alerts and the uptime could not be stored, and the key of the
+//! parameters in the last audit entries. Each is wiped as its holder
 //! drops it, and by [`wipe_key_memory_before_abort`] when that one never does. A panic wipes it with
 //! the others.
 //!
@@ -59,6 +60,7 @@ use argon2::Block;
 use zeroize::Zeroize;
 
 use crate::error::{CryptoError, KeyMemoryError};
+use crate::hierarchy::Role;
 use crate::key::KEY_LEN;
 
 pub(crate) mod terminal;
@@ -82,9 +84,16 @@ const FILE_KEYS_PER_ADULT: usize = 16;
 /// seal, the new key of an unwrap or a derivation, the key text of a file being keyed.
 const TRANSIENT_SLOTS_PER_ADULT: usize = 4;
 
-/// The keys of the instance itself: the instance key, the home partition root, the audit key, the
-/// MAC key of the `core.db` rows and the key of the temporary certificate.
-const INSTANCE_KEYS: usize = 5;
+/// The keys of the instance itself that the Core may hold at once, for as long as it runs. The audit writer, a
+/// process with a pool of its own, holds fewer.
+const INSTANCE_KEYS: &[Role] = &[
+    Role::InstanceKey,
+    Role::HomePartitionRoot,
+    Role::CoreRowsKey,
+    Role::AuditParametersKey,
+    Role::AuditSpoolKey,
+    Role::SetupCertificateKey,
+];
 
 /// The keys of the one enrollment the instance may hold until its token is spent: the key of the
 /// record set and the digest of the household key
@@ -99,7 +108,7 @@ const INSTANCE_TRANSIENT_SLOTS: usize = 5;
 /// pool holds exactly this many; one more is refused.
 pub const PLANNED_SLOTS: usize = PLANNED_ADULTS
     * (KEYS_PER_ADULT + FILE_KEYS_PER_ADULT + TRANSIENT_SLOTS_PER_ADULT)
-    + INSTANCE_KEYS
+    + INSTANCE_KEYS.len()
     + PENDING_ENROLLMENT_KEYS
     + INSTANCE_TRANSIENT_SLOTS;
 

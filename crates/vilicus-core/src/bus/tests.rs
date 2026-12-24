@@ -22,6 +22,7 @@ use vilicus_module_api::{
     Consumer, ConsumerHandler, DataType, Event, Field, FieldKind, ModuleCode, ModuleDeclaration,
     Records, Structured, Table, Topic, Value, WriteError,
 };
+use vilicus_proto::audit::AuditOutcome;
 use vilicus_storage::{
     DeliveryState, Handle, KeyEpoch, Migration, ModuleFile, OutboxState, Partition, SqlValue, Write,
 };
@@ -35,15 +36,15 @@ use super::{
     Link, LinkOutcome, LinkTable, MAX_DELIVERY_ATTEMPTS, deliver_outbox, purge_expired_outbox,
 };
 use crate::alert::{DeclaredName, InstanceAdminAlert};
-use crate::audit::tests::audited;
+use crate::audit::tests::{audited, hash_of, keyed_hashes};
 use crate::availability::{Fault, ModuleStates, MonotonicClock, Stage};
 use crate::boundary::Boundary;
 use crate::handlers::Handlers;
 use crate::record::tests::{KEY, create_sql, noon, raw_connection, raw_rows, scratch_dir};
-use crate::record::tests_call::{TestStamper, ella, member_id, noe};
+use crate::record::tests_call::{TestStamper, ella, member_id, noe, run_call};
 use crate::record::{
     Authority, Call, CallResult, Consumed, Invocation, RecordError, RecordProvenance, Stamper,
-    decode_inputs, run_call,
+    decode_inputs,
 };
 use crate::registry::{Registry, frozen, frozen_migrations};
 
@@ -250,6 +251,7 @@ impl Files {
             states: &self.states,
             budget: HANDLER_TIME_BUDGET,
             apis: None,
+            hashes: keyed_hashes(),
         }
     }
 
@@ -994,6 +996,22 @@ fn a_consumer_failing_an_event_five_times_dead_letters_it_and_later_events_proce
         1,
         "the consumer tolerates the gap"
     );
+    // Each refused reaction has its audit entry, whose parameter is the event (D176).
+    let entries = files.of("tasks").pending_audit_intents(0, 100);
+    let owed = entries.expect("read").into_iter().map(|row| {
+        let owed = crate::audit::OwedEntry::from_stored(&row.entry).expect("an entry");
+        owed.entry().clone()
+    });
+    let refused: Vec<_> = owed
+        .filter(|entry| entry.outcome != AuditOutcome::Done)
+        .collect();
+    assert_eq!(
+        refused.len(),
+        usize::try_from(MAX_DELIVERY_ATTEMPTS).expect("few")
+    );
+    for entry in refused {
+        assert_eq!(entry.parameters, hash_of(entry.id, &failing));
+    }
     assert!(
         deliver(&registry, &files, &mut code, &mut stamper)
             .deliveries
@@ -1524,7 +1542,11 @@ fn a_malformed_event_fails_its_deliveries_rather_than_block_the_outbox() {
         let entries = files.of("tasks").pending_audit_intents(0, 100);
         let of_broken = entries.expect("read").into_iter().filter(|row| {
             let owed = crate::audit::OwedEntry::from_stored(&row.entry).expect("an entry");
-            owed.entry().outcome == crate::audit::outcome::MALFORMED_EVENT
+            // Its parameter is the event, here as in the entry of one that is done.
+            let asked = [broken, sound].map(|event| hash_of(owed.entry().id, &event));
+            let is_malformed = owed.entry().outcome == crate::audit::outcome::MALFORMED_EVENT;
+            assert_eq!(owed.entry().parameters, asked[usize::from(!is_malformed)]);
+            is_malformed
         });
         assert_eq!(
             of_broken.count(),

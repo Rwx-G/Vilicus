@@ -94,7 +94,7 @@ So that members reach the Core over HTTPS without the Gateway ever deciding anyt
 
 **The end of the setup listener.** systemd holds the same socket, so closing it in the Gateway changes nothing for a client. The Gateway shuts it down, which ends it for every holder: the port then refuses connections. The open connections of the setup end too. A Gateway that starts later is given the ended socket, says once that it is closed, and leaves it. The socket unit does not start where `/var/lib/vilicus/setup-ended` exists, which Story 8.3 has the Core make. Behind a reverse proxy the Gateway ends the listener as it starts, and the README has the operator mask its unit.
 
-**Several requests at once.** One connection to the Core serves eight requests at once, one of them the Gateway's own question. Each answer finds its request by its id, and each exchange is a task that outlives the client who asked. A request that gets no answer in time retires the connection, on which those in progress go on.
+**Several requests at once.** One connection to the Core serves eight requests at once, one of them the Gateway's own question. Each answer finds its request by its id, and each exchange is a task that outlives the client who asked. No address has more than three of the seven places of clients. A request that gets no answer in time retires the connection, on which those in progress go on.
 
 **The temporary certificate** is written as DER in `vilicus-crypto` and signed by aws-lc-rs. What is signed was compared, byte for byte, with what `openssl req -x509` (OpenSSL 3.5.7) makes with the key of RFC 6979, A.2.5: this is the known answer of the test. curl and OpenSSL accept it in the VM for each address it names.
 
@@ -115,9 +115,19 @@ An independent review on 2026-12-24, on `0a505505`, found no way for a public pe
 | 5 | After the setup's end: a false error, accept errors five times a second, the port open again after a restart until the Core answers | **Fixed** in the Gateway: an ended listener is said to be closed, once, and accept errors are told seldom. The socket unit has a condition on `/var/lib/vilicus/setup-ended`. **Left to 8.3 (AC9):** the Core makes that file and restores its state. |
 | 6 | The Core tells the operator of any address the Gateway names, in a line without bound | **Fixed:** an address that is not private is refused, and the line has eight places at most. |
 | 7 | `Host` is not looked at | **Fixed** for none, several or a malformed one: 400. Which names are the instance's is Story 7.6, AC10. |
-| 8 | Private is the source address, not the network | **Stated** in T97 and the new R90. The README excludes an interface with `RestrictNetworkInterfaces=`, and the VM gate shows the neighbour of the review served without it and not with it. |
+| 8 | Private is the source address, not the network | **Stated** in T97 and the new R90. The README names the interfaces that may reach the Gateway with `RestrictNetworkInterfaces=`, and the VM gate shows the neighbour of the review served without it and not with it. |
 | 9 | The edit of D27 leaves a false sentence; the research notes have the old order alone | **Fixed.** |
 | 10 | Mutations that no test refuses | **Fixed:** each has a test. |
+
+**Round 2,** on `bd6f489c`: the code can merge, with five points left, all settled.
+
+| | Finding | Fate |
+|---|---|---|
+| A | After the merge with the audit spool the key pool is one slot short, and Git shows it in a comment only | **Fixed** in the merge: the keys of the instance are a list, whose length sizes the pool, and a test holds each of the six at once. |
+| B | `RestrictNetworkInterfaces=~wan0` lets in an interface made after the start | **Fixed:** the README, D177 and R90 name the interfaces that may, `lo lan0`. The VM gate makes the other one anew and finds it kept out. |
+| C | Seven requests of one device that leaves hold every place of clients | **Fixed:** three for each address, IPv6 by its network of 64 bits, and none counted for a reverse proxy. `[ASSUMPTION]` for the number. |
+| D | Some malformed hosts pass | **Fixed:** a host is a name of letters, digits, `-`, `.` and `_`, or an address, with a port that is a number or none. |
+| E | T13, the risks named here, and an edit that no longer applied | **Fixed.** |
 
 ## Deviations
 
@@ -156,7 +166,7 @@ All are provisional until the owner has read them. The groups of TLS are not amo
 
 ## Decision
 
-**D177** is drafted with its row, and with the edits it asks of D27, of the spine and of the sprint status, for whoever merges this branch. The risks R86 to R89 are in `doc/architecture.md`, and the threats T96 and T97 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
+**D177** is drafted with its row, and with the edits it asks of D27, of the spine and of the sprint status, for whoever merges this branch. The risks R86 to R90 are in `doc/architecture.md`, and the threats T96 and T97 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
 
 ## Result
 
@@ -171,11 +181,11 @@ All are provisional until the owner has read them. The groups of TLS are not amo
 | AC7 | **Pass**; the command is Story 11.2's | `the_shared_address_space_is_not_private`, `the_shared_address_space_is_for_the_overlay_alone`, `the_unit_of_an_overlay_is_bound_to_its_interface`. In the VM: refused by default, then served on the socket bound to the interface; the same address through another interface is not, nor is that peer elsewhere. |
 | AC8 | **Pass** | `the_address_rules_of_the_units_are_the_private_addresses`, `the_gateway_does_not_run_without_its_sockets`, and `check_units.py`, which refuses a socket without the rules. In the VM: systemd has the rules in force, and drops the public peer. |
 
-**Gates after the review,** on `015500d6`, the last commit that changes more than a script of the VM, from an LF export, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1705 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`. On `e6369264`, from which the groups of TLS, their tests, the VM gate and a design document differ: `ci/key_memory.py` (169 checks passed; the one of `coredumpctl` skipped, for want of it on this host), the argon2id and HPKE oracles, `cargo deny`, `cargo vet` and `cargo audit` (no advisory).
+**Gates,** on `aa76fddf`, the last commit before this file, with `31d3e3c4` of the epic merged, from an LF export, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1766 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`. On `75f266f9`, from which only a script of the VM differs: `ci/key_memory.py` (176 checks passed; the one of `coredumpctl` skipped, for want of it on this host), the argon2id and HPKE oracles, `cargo deny`, `cargo vet` and `cargo audit` (no advisory).
 
-**In the VM** (Debian 13, systemd 257, UEFI and a software TPM), with the release artefacts of `015500d6`: the smoke test passed, and in one round on one guest every release gate but the Gateway's own. That one passed twice in a row on another fresh guest, with its script of `6fbe37e7`, the one thing that commit changes. It had failed twice since the review, each time by a fault of its script: it asked for the temporary certificate a moment before the Core had given it to a Gateway that was ready, and it did not expect the word OpenSSL prints for "no group". No single round has all the gates passing on the final commit.
+**In the VM** (Debian 13, systemd 257, UEFI and a software TPM), with the release artefacts of `75f266f9`: the smoke test and every release gate passed in one round on one fresh guest, the scripts being those of `aa76fddf`. The Gateway's gate had failed four times since the first review, each time by a fault of its script: twice it did not wait for, or did not trust, the temporary certificate a Core makes at each start, once it did not expect the word OpenSSL prints for "no group", and once, in a container, it met a property systemd does not print.
 
-**Mutations.** 55 before the review, all refused in the end. 30 after it, on what the review changed and on its survivors: one survived at first, an exchange with the Core that ended with its client and gave its place back too soon. The test of a client that leaves refuses it now.
+**Mutations.** 55 before the review, all refused in the end. 40 after it, on what its two rounds changed and on its survivors: one survived at first, an exchange with the Core that ended with its client and gave its place back too soon. The test of a client that leaves refuses it now.
 
 **Each commit** of the review was linted, tested and checked alone, and passes. Of those before it, `2aedb872` and `50b7d865` failed their workspace tests once each, on a busy machine, most likely by the race of a test of `vilicus-egress` that `8ded7eb2` has fixed since.
 

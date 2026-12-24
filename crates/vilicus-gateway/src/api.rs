@@ -6,6 +6,8 @@
 //! type or a declared error, which only `vilicus-proto` makes. What hyper refuses itself
 //! has a status and no body, or no answer at all.
 
+use std::net::IpAddr;
+
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTIONS};
 use hyper::{Method, Response, StatusCode, Uri};
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
@@ -57,15 +59,16 @@ fn route(method: &Method, uri: &Uri) -> Result<&'static Route, Box<Response<Clie
     Ok(route)
 }
 
-/// Answers the request for `uri` with `method`.
+/// Answers the request for `uri` with `method`, of a client at the address `from` ([`Core::ask`]).
 pub(crate) async fn answer(
     core: &Core,
+    from: Option<IpAddr>,
     method: &Method,
     uri: &Uri,
     has_body: bool,
 ) -> Response<ClientJson> {
     match route(method, uri) {
-        Ok(route) => match answer_of(core, route, has_body).await {
+        Ok(route) => match answer_of(core, from, route, has_body).await {
             Ok(answer) => written(StatusCode::OK, answer),
             Err(error) => refusal(error),
         },
@@ -73,10 +76,15 @@ pub(crate) async fn answer(
     }
 }
 
-async fn answer_of(core: &Core, route: &Route, has_body: bool) -> Result<ClientJson, ApiError> {
+async fn answer_of(
+    core: &Core,
+    from: Option<IpAddr>,
+    route: &Route,
+    has_body: bool,
+) -> Result<ClientJson, ApiError> {
     // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
     let ask = (route.ask)(has_body.then_some(&[]))?;
-    match core.ask(ask).await {
+    match core.ask(from, ask).await {
         Ok(reply) => (route.answer)(&reply).ok_or_else(|| {
             core.other_answers.line(format_args!(
                 "the Core gave another answer than that to {}",

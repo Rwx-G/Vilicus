@@ -115,7 +115,7 @@ All are provisional until the owner has read them.
 
 ## Open points
 
-- **For the owner:** R71. Whether the hash of a parameter with few likely values needs a key. It is cheap to change before the first module ships, and not after.
+- **For the owner:** R71. Whether the hash of a parameter with few likely values needs a key. It is cheap to change before the first module ships, and not after. Settled by the owner on 2026-12-24: it gets one (D176), which replaces the hash of AC4.
 - **6.3:** the spool takes the place of the refusal in `Execution::act` and in the administration service: `Trail::ready` is the one question to change. `Trail::record` is where an entry that has no row goes into the spool. Order: the entries owed by files have their own time, and may come after later ones.
 - **6.3:** the log is checked before a write, and may fail after: the writer leaves, the disk is full or too slow. The write then stands with its entry owed; the spool does not change that. A story that replays a spool shares the one connection with new entries: a queue makes them wait, and `audit.busy` is what they get after 4 seconds.
 - **A command of the CLI** whose `COMMIT` in `core.db` is in that doubt is answered and recorded as failed: `core.db` does not tell the doubt apart yet. The next write to `core.db` settles it.

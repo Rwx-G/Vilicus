@@ -60,13 +60,22 @@ class MaintainerScriptsTest(unittest.TestCase):
                 self.assertIn("\nset -e\n", script)
 
     def test_only_the_target_is_started_and_stopped(self) -> None:
-        """AC7. chrony is not of Vilicus (AC8)."""
+        """AC7. chrony is not of Vilicus (AC8). A purge ends what systemd kept of units that are gone."""
         acts = []
         for script in SCRIPTS.values():
+            script = re.sub(r"\$\(systemctl list-units .*? --state=not-found [^)]*\)", "", script)
             acts += re.findall(r"(deb-systemd-invoke|systemctl)( --system)? ([a-z-]+)([^>|\n]*)", commands(script))
-        units = {(verb, unit.strip()) for _, _, verb, unit in acts}
+        units = {(verb, re.sub(r" 2$", "", unit).strip()) for _, _, verb, unit in acts}
         self.assertEqual(
-            units, {("daemon-reload", ""), ("restart", "chrony.service"), ("start", "vilicus.target"), ("stop", "vilicus.target")}
+            units,
+            {
+                ("daemon-reload", ""),
+                ("restart", "chrony.service"),
+                ("start", "vilicus.target"),
+                ("stop", "vilicus.target"),
+                ("stop", '"$unit"'),
+                ("reset-failed", '"$unit"'),
+            },
         )
 
     def test_the_units_that_have_something_to_run_are_enabled(self) -> None:
@@ -76,11 +85,29 @@ class MaintainerScriptsTest(unittest.TestCase):
         purged = re.search(r"deb-systemd-helper purge (.*) >", commands(SCRIPTS["postrm"]))
         self.assertEqual(set(purged.group(1).split()), installable)
 
-    def test_nothing_of_the_household_is_removed_or_changed(self) -> None:
-        """AC3 and AC4. The gates compare the files."""
-        for name, script in SCRIPTS.items():
+    CHANGES = r"\brm\b|\brmdir\b|\bmv\b|\bcp\b|\bfind\b|-R|--recursive|userdel|groupdel|deluser"
+
+    def test_nothing_of_the_household_is_removed_or_changed_unconfirmed(self) -> None:
+        """AC3, AC4 and AC11. The gates compare the files."""
+        unconfirmed, question, confirmed = SCRIPTS["postrm"].partition("\nif ! confirmed; then\n")
+        self.assertTrue(question)
+        for name, script in {**SCRIPTS, "postrm": unconfirmed}.items():
             with self.subTest(name):
-                self.assertNotRegex(commands(script), r"\brm\b|\brmdir\b|\bmv\b|\bcp\b|\bfind\b|-R|--recursive|userdel|deluser")
+                # The copy of the settings, which a purge would lose.
+                script = script.replace("cp --preserve --remove-destination --no-target-directory $settings $settings.kept", "")
+                self.assertNotRegex(commands(script), self.CHANGES)
+        self.assertRegex(commands(confirmed), self.CHANGES)
+
+    def test_no_command_that_goes_through_a_mount_is_given_to_the_operator(self) -> None:
+        """AC11. `rm` empties what is bind mounted in a directory, with --one-file-system too."""
+        readme = (bp.PACKAGING / "README.md").read_text(encoding="utf-8")
+        said = "\n".join(line for line in SCRIPTS["postrm"].splitlines() if "echo " in line)
+        for text in (readme, said):
+            self.assertNotRegex(text, r"\brm -")
+
+    def test_a_purge_knows_every_user_of_the_package(self) -> None:
+        made = re.findall(r"^u!? (\S+)", (bp.PACKAGING / "sysusers.d" / "vilicus.conf").read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertEqual(re.search(r'^users="(.*)"$', SCRIPTS["postrm"], re.MULTILINE).group(1).split(), made)
 
     @unittest.skipUnless(shutil.which("sh"), "sh is needed")
     def test_each_is_a_script(self) -> None:

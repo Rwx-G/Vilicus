@@ -27,6 +27,7 @@ use vilicus_types::{HANDLER_TIME_BUDGET, Id, ModuleName};
 use super::progress::InProgress;
 use super::{THREAD_STACK, commit_clock};
 use crate::api::{ApiFiles, Apis};
+use crate::audit::ParameterHashes;
 use crate::availability::ModuleStates;
 use crate::boundary::Boundary;
 use crate::log;
@@ -168,7 +169,8 @@ pub struct FileWriter {
 
 impl FileWriter {
     /// Starts the writer of `handle`'s file, which owns `handle` from now on. Its calls read the
-    /// files of `scope` through the typed APIs of `registry`'s modules. `states` counts the
+    /// files of `scope` through the typed APIs of `registry`'s modules, and their entries have
+    /// what `hashes` makes. `states` counts the
     /// handle's connection already, and is told when the thread closed it; `running` counts the
     /// thread until then.
     pub(super) fn spawn(
@@ -176,6 +178,7 @@ impl FileWriter {
         scope: Vec<ScopeFile>,
         registry: Registry,
         states: Arc<ModuleStates>,
+        hashes: ParameterHashes,
         running: InProgress,
     ) -> io::Result<Self> {
         let file = handle.file().clone();
@@ -189,7 +192,9 @@ impl FileWriter {
             .spawn(move || {
                 let _running = running;
                 // Nobody may be waiting for the report any more.
-                let _ = report.send(serve(handle, scope, registry, &states, jobs, &of_thread));
+                let _ = report.send(serve(
+                    handle, scope, registry, &states, &hashes, jobs, &of_thread,
+                ));
             })?;
         Ok(Self {
             file,
@@ -299,6 +304,7 @@ fn serve(
     scope: Vec<ScopeFile>,
     registry: Registry,
     states: &Arc<ModuleStates>,
+    hashes: &ParameterHashes,
     mut jobs: mpsc::Receiver<Job>,
     recorded: &Recorded,
 ) -> Result<(), vilicus_storage::Error> {
@@ -313,6 +319,7 @@ fn serve(
                     registry,
                     files: &readers,
                 }),
+                hashes,
             },
         };
         if catch_unwind(AssertUnwindSafe(|| job(&file))).is_err() {

@@ -96,14 +96,14 @@ development_status:
   5-4-systemd-units-and-sandbox-profile-check: done
   5-5-egress-proxy-with-per-caller-allowlists: done
   5-6-admin-socket-and-cli-framework: done
-  5-7-debian-package-install-remove-and-purge: review
+  5-7-debian-package-install-remove-and-purge: done
   epic-5-retrospective: optional
 
   epic-6: in-progress
   6-1-audit-writer-and-hmac-chain: done
   6-2-core-audit-append-path: done
-  6-3-audit-spool-and-emergency-set: ready-for-dev
-  6-4-audit-verify-from-the-host: review
+  6-3-audit-spool-and-emergency-set: done
+  6-4-audit-verify-from-the-host: done
   epic-6-retrospective: optional
 
   epic-7: backlog

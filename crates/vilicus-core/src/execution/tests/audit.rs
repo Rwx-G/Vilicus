@@ -10,7 +10,7 @@ use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
 
 use super::super::writer::RECORDED_AT_ONCE;
 use super::*;
-use crate::audit::{Audited, Authentication, Event as Recorded};
+use crate::audit::{Audited, Authentication, Event as Recorded, Standing};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::new_paths;
 use crate::core_db::{BesideNewCoreDb, create};
@@ -44,6 +44,7 @@ kinds!(
     AuditCheck,
     InstanceCreation,
     Unlock,
+    Lock,
     Recovery,
 );
 
@@ -64,6 +65,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         },
         Recorded::Authentication { how, .. } => match how {
             Authentication::Unlock => Kind::Unlock,
+            Authentication::Lock => Kind::Lock,
             Authentication::Recovery => Kind::Recovery,
         },
     }
@@ -172,10 +174,14 @@ impl Core {
                 assert!(matches!(unlocked, Ok(7)));
                 "member.unlock"
             }
+            Kind::Lock => {
+                self.wait(trail.locked(ella()));
+                "member.lock"
+            }
             Kind::Recovery => {
-                let refused = Err::<(), _>(RecoveryRefused::WrongSecret);
+                let refused = std::future::ready(Err::<(), _>(RecoveryRefused::WrongSecret));
                 let recovered = self.wait(trail.recovered(ella(), refused));
-                assert!(matches!(recovered, Err(RecoveryRefused::WrongSecret)));
+                assert!(matches!(recovered, Ok(Err(RecoveryRefused::WrongSecret))));
                 "member.recover"
             }
         }
@@ -197,7 +203,9 @@ fn each_kind_of_event_has_one_entry() {
         assert_eq!(entries.len(), 1, "{kind:?}: {entries:?}");
         assert_eq!(entries[0].action.as_str(), action, "{kind:?}");
         let principal = match kind {
-            Kind::Action | Kind::Refusal | Kind::Unlock | Kind::Recovery => Principal::Member,
+            Kind::Action | Kind::Refusal | Kind::Unlock | Kind::Lock | Kind::Recovery => {
+                Principal::Member
+            }
             Kind::Reaction => Principal::Event,
             Kind::ClockState
             | Kind::ClockAcknowledge
@@ -205,6 +213,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::InstanceCreation => Principal::Cli,
         };
         assert_eq!(entries[0].principal, principal, "{kind:?}");
+        assert_ne!(entries[0].parameters, ParametersHash::NONE, "{kind:?}");
     }
 }
 
@@ -223,7 +232,7 @@ fn an_unlock_is_recorded_with_its_outcome() {
     assert_eq!(entries[1].outcome, AuditOutcome::Done);
     for entry in &entries {
         assert_eq!((entry.member, entry.tier), (Some(ella()), Tier::HumanOnly));
-        assert_eq!(entry.parameters, entries[0].parameters);
+        assert_eq!(entry.parameters, hash_of_none(entry.id));
     }
 }
 
@@ -240,11 +249,18 @@ fn an_unlock_goes_on_while_the_writer_is_away() {
     assert!(begun.elapsed() < LONG);
 }
 
-/// Every tier but a read waits for the log before it begins (AD-17): with none, a read alone runs.
+/// What cannot be undone and what only a person may do wait for the log before they begin (AD-17), the others for a
+/// place for their entry: without a log these alone run, and without a spool either nothing does.
 #[test]
-fn every_tier_but_a_read_needs_the_log_to_begin() {
-    for tier in Tier::ALL.iter().copied() {
-        let instance = Instance::new(&format!("tier-{tier}").to_lowercase());
+fn no_tier_begins_without_a_place_for_its_entry() {
+    let cases = Tier::ALL.iter().copied();
+    for (tier, has_spool) in cases.flat_map(|tier| [(tier, true), (tier, false)]) {
+        let label = format!("tier-{tier}-{has_spool}").to_lowercase();
+        let instance = if has_spool {
+            Instance::with_a_spool(&label)
+        } else {
+            Instance::new(&label)
+        };
         let (writers, _) = instance.open();
         instance.writer.set(Mode::Refuses(AuditError::NoLog));
         let asked = Invocation {
@@ -268,8 +284,9 @@ fn every_tier_but_a_read_needs_the_log_to_begin() {
                 job.take().expect("once")(file, call, invocation)
             },
         ));
-        assert!(matches!(answer, Err(ActionError::Unaudited { .. })));
-        assert_eq!(has_run.load(Ordering::SeqCst), tier == Tier::Read, "{tier}");
+        let runs = has_spool && matches!(tier, Tier::Read | Tier::ReversibleWrite);
+        assert_eq!(answer.is_ok(), runs, "{tier}, {has_spool}");
+        assert_eq!(has_run.load(Ordering::SeqCst), runs, "{tier}, {has_spool}");
     }
 }
 
@@ -305,7 +322,6 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         panic!("a new call")
     };
     let entry = instance.writer.wait_for(1).remove(0);
-    let encoded = vilicus_proto::CanonicalBytes::encode(&parameters).expect("encoded");
     let expected = AuditEntry {
         id: entry.id,
         at: entry.at,
@@ -317,7 +333,7 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         action,
         tier: Tier::ReversibleWrite,
         identifiers: AuditIdentifiers::new(vec![done.changes[0].id]).expect("one"),
-        parameters: ParametersHash(vilicus_crypto::sha256(encoded.as_bytes())),
+        parameters: hash_of(entry.id, &parameters),
         taint: Taint::External,
         outcome: AuditOutcome::Done,
     };
@@ -571,19 +587,26 @@ fn no_seeded_secret_is_in_an_entry_or_a_line() {
     for seed in SEEDS {
         act(seed, seed).expect("done");
         act(seed, &seed.repeat(20)).expect_err("too long");
-        // The one thing that depends on what was typed, as AD-13 has it.
-        let encoded = vilicus_proto::CanonicalBytes::encode(&seed.to_owned()).expect("encoded");
-        let hash = vilicus_crypto::sha256(encoded.as_bytes());
+        // The one thing that depends on what was typed, as D176 has it, for an action that was done and one
+        // that was refused.
         for entry in writer.entries().iter().rev().take(2) {
-            assert_eq!(entry.parameters.0, hash);
+            assert_eq!(entry.parameters, hash_of(entry.id, &seed.to_owned()));
         }
     }
     for seed in SEEDS {
-        // Without its entry, which the log then names.
+        // With its entry in the spool.
         writer.set(Mode::Records);
-        core.wait(trail.append(&owed(1))).expect("recorded");
+        core.wait(trail.append(&owed(1), Standing::Ordinary))
+            .expect("recorded");
+        // What the last one left there is recorded, or the spool fills up.
+        while core
+            .wait(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+            .is_err()
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         writer.set(Mode::Refuses(AuditError::NotRecorded));
-        act(seed, seed).expect_err("not audited");
+        act(seed, seed).expect("spooled");
     }
     let entries = writer.entries();
     let lines = crate::log::captured::lines().concat();

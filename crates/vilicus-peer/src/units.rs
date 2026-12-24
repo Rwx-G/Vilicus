@@ -1,4 +1,5 @@
-//! How the cgroup of a unit is learnt: from the units helper, `vilicus-units` (D166).
+//! How the cgroup of a unit is learnt, and an instance started or stopped: by the units helper,
+//! `vilicus-units` (D166).
 //!
 //! The caller speaks no D-Bus and starts no process. It connects to a socket systemd listens on, and
 //! systemd starts the helper, as root, for this one question. One line goes out, one comes back:
@@ -9,7 +10,9 @@
 //! ```
 //!
 //! or `inactive`, `refused` and `failed`. Whatever is wrong is an error, on which nobody is let
-//! in; no path is made up. That the helper cannot be reached is told once, and that it is
+//! in; no path is made up. `start` and `stop` with the name of an instance are answered `queued`, `refused` or
+//! `failed`: none of them says that the instance runs or ended, which its cgroup alone tells ([`Changed`]). That
+//! the helper cannot be reached is told once, and that it is
 //! back: it is away while the package is upgraded, and for longer when its socket unit failed.
 //!
 //! An answer decides who is a peer, so who gives it is checked first: the directory of the socket is
@@ -32,6 +35,36 @@ const WRITABLE_BY_OTHERS: u32 = 0o022;
 /// Longest answer: a word, a path of the kernel's longest and the end of the line.
 const MAX_ANSWER_LEN: usize = 4096 + 64;
 
+/// What the Core may have done to an instance of an AI process or a plugin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// systemd starts it.
+    Start,
+    /// systemd stops it.
+    Stop,
+}
+
+impl Change {
+    /// The verb of the helper.
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+        }
+    }
+}
+
+/// What became of a [`Change`], as far as the helper's answer says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changed {
+    /// systemd has the job. Whether the instance then runs, or ended, is another question.
+    Queued,
+    /// The helper does not do this, so nothing was done.
+    Refused,
+    /// The helper answered `failed`, something else or nothing: systemd may have the job all the same.
+    Unknown,
+}
+
 /// The units helper, on one of its sockets.
 #[derive(Debug)]
 pub struct UnitsHelper {
@@ -53,12 +86,23 @@ impl UnitsHelper {
         }
     }
 
-    async fn ask(&self, unit: &PeerUnit) -> io::Result<String> {
+    /// Has systemd start or stop the instance `unit`. The caller bounds the wait: when it ends it, the outcome
+    /// is as little known as after [`Changed::Unknown`].
+    pub async fn change(&self, change: Change, unit: &PeerUnit) -> Changed {
+        match self.ask(change.verb(), unit).await.as_deref() {
+            Ok(b"queued\n") => Changed::Queued,
+            Ok(b"refused\n") => Changed::Refused,
+            _ => Changed::Unknown,
+        }
+    }
+
+    /// All the helper answers to `verb` with `unit`.
+    async fn ask(&self, verb: &str, unit: &PeerUnit) -> io::Result<Vec<u8>> {
         let reached = self.reach().await;
         self.tell_change(reached.as_ref().err());
         let stream = reached?;
-        write(&stream, format!("cgroup {unit}\n").as_bytes()).await?;
-        parse(&read(&stream).await?)
+        write(&stream, format!("{verb} {unit}\n").as_bytes()).await?;
+        read(&stream).await
     }
 
     /// A connection to the helper, once it is sure who listens.
@@ -101,7 +145,7 @@ impl UnitsHelper {
 
 impl UnitCgroups for UnitsHelper {
     fn control_group<'a>(&'a self, unit: &'a PeerUnit) -> ControlGroup<'a> {
-        Box::pin(self.ask(unit))
+        Box::pin(async move { parse(&self.ask("cgroup", unit).await?) })
     }
 }
 

@@ -1,16 +1,18 @@
 //! One call of a module through the typed record API (AD-9): every write of the call in one
 //! `BEGIN IMMEDIATE` transaction on the module file's write handle, each stamped by the Core and
 //! journaled in the same transaction (AD-26), the call deduplicated by its caller's `call_id`
-//! (AD-28), its effect intents, events and link requests written to the outbox (AD-10, AD-29)
-//! and the event it consumes recorded with it.
+//! (AD-28), its effect intents, events and link requests written to the outbox (AD-10, AD-29),
+//! the event it consumes recorded with it, and its audit entry left beside them until the audit log has
+//! it (AD-17).
 
 use vilicus_module_api::{
     EVENT_PAYLOAD_MAX_LEN, FieldKind, ModuleDeclaration, ReadRecord, Records, Table, Value,
     WriteError, Written, is_identifier, topic_module,
 };
+use vilicus_proto::audit::AuditOutcome;
 use vilicus_storage::{
-    AuthorityKind, CallKey, EffectIntent, EventIntent, Handle, JournalEntry, JournalRow,
-    LinkIntent, Role, SqlValue, Write,
+    AuditIntent, AuditIntentRow, AuthorityKind, CallKey, EffectIntent, EventIntent, Handle,
+    JournalEntry, JournalRow, LinkIntent, Role, SqlValue, Write,
 };
 use vilicus_types::{
     CallId, DataType, EffectiveTaint, Id, ModuleName, Principal, Rev, Source, Taint, UtcMillis,
@@ -23,6 +25,7 @@ use super::{
     RecordError, declared_table, from_stored, in_write_transaction, insert_row, update_row,
 };
 use crate::api::{self, ApiReads};
+use crate::audit::{Audited, Event, OwedEntry};
 
 /// Who makes a call and on what authority, as the pipeline established it (AD-8, AD-7). The
 /// module never sees it: the Core stamps each write of the call from it.
@@ -117,9 +120,9 @@ pub trait Stamper {
     fn id_random(&mut self) -> [u8; 10];
 }
 
-/// What one call is beside who makes it: the id its caller gave it, the hash of its request, and,
-/// for a consumer of an event, the delivery it reacts to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What one call is beside who makes it: the id its caller gave it, the hash of its request, for a
+/// consumer of an event the delivery it reacts to, and what its audit entry says of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invocation {
     /// The call's id: a UUIDv7 the caller generated before any queueing (AD-28), or a rule
     /// action's name-based id (AD-39). A second call of the same principal and `source` with this
@@ -132,6 +135,8 @@ pub struct Invocation {
     pub request_hash: Option<[u8; 32]>,
     /// The event an `Event` call consumes; `None` for every other principal (AD-27).
     pub delivery: Option<EventDelivery>,
+    /// The action its audit entry names, on every principal's call.
+    pub audited: Audited,
 }
 
 /// The delivery of one event to one consumer (AD-10, AD-27): the consumer records the event id
@@ -190,6 +195,8 @@ pub struct CallOutcome<T> {
     /// Every effect intent the call wrote; an effect whose key an earlier intent holds is that
     /// intent's, and not listed again.
     pub effects: Vec<RequestedEffect>,
+    /// The call's audit entry, which the file holds as well until the audit log is known to have it.
+    pub entry: OwedEntry,
 }
 
 /// What became of a call.
@@ -213,6 +220,9 @@ pub struct EarlierCall {
     pub changes: Vec<RecordChange>,
     /// Every effect intent it wrote, in order.
     pub effects: Vec<RequestedEffect>,
+    /// Its audit entry, when the audit log is not known to have it. The call that repeats it has none of
+    /// its own: it did nothing.
+    pub entry: Option<OwedEntry>,
 }
 
 /// Runs `body`, the module's code for one call, in one `BEGIN IMMEDIATE` transaction on
@@ -232,7 +242,9 @@ pub struct EarlierCall {
 /// [`CallResult::AlreadyConsumed`]. Each write of the call journals its record, before and after
 /// images, revisions, the call's principal, authority and member, and the provenance of its
 /// inputs, implicit ones included; a consumer's call records its event in `_consumed` before the
-/// commit.
+/// commit. The call's audit entry commits with it, also when it wrote nothing else, and is the outcome's
+/// ([`CallOutcome::entry`]): whoever made the call has it recorded ([`crate::audit`]). A call that is
+/// refused leaves none, and its entry is made by whoever answers the refusal.
 ///
 /// The call is refused before any write when its authority does not fit its principal, or a
 /// delivery its principal ([`RecordError::InconsistentCall`]).
@@ -294,6 +306,7 @@ pub(crate) fn run_call_reading<T>(
             refusal: None,
         };
         let returned = body(&mut records);
+        let random = records.stamper.id_random();
         let CallRecords {
             changes,
             effects,
@@ -307,14 +320,87 @@ pub(crate) fn run_call_reading<T>(
                 if let Some(delivery) = invocation.delivery {
                     handle.record_consumed(delivery.event, delivery.consumer, started)?;
                 }
+                let entry = leave_entry(handle, call, invocation, &changes, started, random)?;
                 Ok(CallResult::Committed(CallOutcome {
                     value,
                     changes,
                     effects,
+                    entry,
                 }))
             }
         }
     })
+}
+
+/// Writes the audit entry of `call`, which changed `changes` from `started` on, into the call's own
+/// transaction.
+fn leave_entry(
+    handle: &Handle<Write>,
+    call: &Call,
+    invocation: &Invocation,
+    changes: &[RecordChange],
+    started: UtcMillis,
+    random: [u8; 10],
+) -> Result<OwedEntry, RecordError> {
+    let event = Event::Call {
+        call,
+        audited: &invocation.audited,
+        changes,
+        outcome: AuditOutcome::Done,
+    };
+    let owed = event
+        .entry(started, random)
+        .map_err(|_| RecordError::NoAuditEntry)?;
+    keep_entry(handle, call, invocation, &owed)?;
+    Ok(owed)
+}
+
+/// Writes `owed`, the audit entry of a call, inside the transaction the caller holds.
+fn keep_entry(
+    handle: &Handle<Write>,
+    call: &Call,
+    invocation: &Invocation,
+    owed: &OwedEntry,
+) -> Result<(), RecordError> {
+    let stored = owed.to_stored().map_err(|_| RecordError::NoAuditEntry)?;
+    handle.append_audit_intent(&AuditIntent {
+        call: CallKey {
+            principal: call.principal,
+            source: &call.source,
+            call_id: invocation.call_id,
+        },
+        id: owed.entry().id,
+        action: owed.entry().action.as_str(),
+        entry: stored.as_bytes(),
+        created_at: owed.entry().at,
+    })?;
+    Ok(())
+}
+
+/// Leaves the audit entry of `call`, which did not commit and ended as `outcome`, in the file of `handle`,
+/// in a transaction of its own: for a call nobody waits for.
+pub(crate) fn leave_refusal(
+    handle: &Handle<Write>,
+    call: &Call,
+    invocation: &Invocation,
+    outcome: AuditOutcome,
+    stamper: &mut dyn Stamper,
+) -> Result<(), RecordError> {
+    let event = Event::Call {
+        call,
+        audited: &invocation.audited,
+        changes: &[],
+        outcome,
+    };
+    let owed = event
+        .entry(stamper.now(), stamper.id_random())
+        .map_err(|_| RecordError::NoAuditEntry)?;
+    in_write_transaction(handle, || keep_entry(handle, call, invocation, &owed))
+}
+
+/// The audit entry `row` holds.
+fn owed_entry(row: &AuditIntentRow) -> Result<OwedEntry, RecordError> {
+    OwedEntry::from_stored(&row.entry).ok_or(RecordError::NoAuditEntry)
 }
 
 /// The result of the earlier call of `key` in this file, if one wrote there: its journal rows and
@@ -351,6 +437,11 @@ fn earlier_call(
                 idempotency_key: effect.idempotency_key,
             })
             .collect(),
+        entry: handle
+            .audit_intent_of_call(key)?
+            .as_ref()
+            .map(owed_entry)
+            .transpose()?,
     }))
 }
 
@@ -399,6 +490,11 @@ fn journaled_authority(authority: &Authority) -> (AuthorityKind, Option<Id>) {
         Authority::Approved { member, .. } => (AuthorityKind::Approved, Some(member)),
         Authority::Unapproved { acting_for, .. } => (AuthorityKind::Unapproved, acting_for),
     }
+}
+
+/// The member an audit entry of a call names.
+pub(crate) fn call_member(authority: &Authority) -> Option<Id> {
+    journaled_authority(authority).1
 }
 
 /// The author of the call's writes, as the conventions give it: the member who made or approved
@@ -1255,6 +1351,7 @@ fn write_error(error: &RecordError) -> WriteError {
         | RecordError::InvalidLabel { .. }
         | RecordError::DataTypesBelowInputs { .. }
         | RecordError::InconsistentCall
+        | RecordError::NoAuditEntry
         | RecordError::Aborted(_)
         | RecordError::Storage(_) => WriteError::Failed,
     }

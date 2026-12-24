@@ -16,6 +16,7 @@ use super::journal::encode_row;
 use super::tests::{KEY, KEY_BYTES, module, noon, raw_connection, registry_of, scratch_dir};
 use super::tests_call::{ella, own_action};
 use super::{CallResult, Invocation, Stamper, journal_retention, purge_expired_journal, run_call};
+use crate::audit::tests::audited;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -134,6 +135,7 @@ fn commit<T>(
     body: impl FnOnce(&mut dyn vilicus_module_api::Records) -> Result<T, vilicus_module_api::WriteError>,
 ) -> T {
     let invocation = Invocation {
+        audited: audited(),
         call_id: call_id.into(),
         request_hash: None,
         delivery: None,
@@ -146,7 +148,12 @@ fn commit<T>(
         clock,
         body,
     ) {
-        Ok(CallResult::Committed(outcome)) => outcome.value,
+        Ok(CallResult::Committed(outcome)) => {
+            // As the Core does once the audit log has the entry, which goes by the call id until then.
+            let recorded = [outcome.entry.entry().id];
+            handle.remove_audit_intents(&recorded).expect("removed");
+            outcome.value
+        }
         _ => panic!("the call commits"),
     }
 }

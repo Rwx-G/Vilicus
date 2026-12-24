@@ -19,7 +19,7 @@ pub(crate) fn line(message: fmt::Arguments<'_>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Every line written so far by the tests of this process, whatever their thread.
 #[cfg(test)]

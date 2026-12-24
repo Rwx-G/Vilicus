@@ -95,6 +95,8 @@ This version makes no backup of its own, and a copy of a key that is sealed to a
 
 `/var/lib/vilicus/audit/audit.db` holds one entry for each action, chained by hashes under the audit key. The audit
 writer alone opens it, and only ever adds to it. `journalctl -u vilicus-audit` says when it records nothing, and why.
+The Core changes nothing that is not recorded: while the audit writer is stopped or records nothing, the Core refuses
+every change and every command, and says so. It needs no restart once the writer records again.
 
 - **The log is missing.** The writer begins no other, since the last one may only be misplaced, and records nothing.
   Put it back: the writer takes it up at the next entry. To give it up for a new log, which is a step of root and
@@ -180,6 +182,10 @@ minute, or the Core restarts, while the question waits, nothing is acknowledged:
 
 A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, and
 anything else with 1, "there is nothing to acknowledge" included.
+
+Each command the Core serves has its entry in the audit log, also one it refuses. One that did what it was asked but
+could not be recorded says both: the Core sends its entry again by itself. A command that does not reach the Core, one
+that is declined at its question for instance, has no entry of its own.
 
 If a command that asked for a secret is killed with `SIGKILL`, the terminal may stay without echo: `stty echo`
 brings it back.

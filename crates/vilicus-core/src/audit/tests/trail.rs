@@ -1,0 +1,249 @@
+//! The trail over a writer that comes, goes, refuses and is replaced.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use tokio::runtime::Runtime;
+
+use super::*;
+use crate::alert::{Alert, InstanceAdminAlert};
+use crate::clock::testing::SetClocks;
+use crate::core_db::tests::{new_paths, utc};
+use crate::core_db::{BesideNewCoreDb, create};
+use crate::record::tests::noon;
+use crate::sockets::tests::runtime;
+
+fn append(runtime: &Runtime, trail: &Trail, number: u8) -> Result<(), Unrecorded> {
+    runtime.block_on(trail.append(&owed(number)))
+}
+
+fn until(condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !condition() {
+        assert!(Instant::now() < deadline, "it never came true");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// An open `core.db` that was made as `vilicus instance create` makes it.
+fn core_db(runtime: &Runtime, label: &str) -> Arc<Opening> {
+    let paths = new_paths(label);
+    let clocks = Arc::new(SetClocks::at(noon()));
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+    let core_db = Arc::new(Opening::default());
+    core_db
+        .open(&paths, clocks, &Arc::new(Alerts::default()), ())
+        .expect("opened");
+    assert_eq!(owed_by_core(runtime, &core_db), 1, "its creation");
+    core_db
+}
+
+fn owed_by_core(runtime: &Runtime, core_db: &Opening) -> usize {
+    let core_db = core_db.get().expect("open");
+    runtime
+        .block_on(core_db.owed_entries())
+        .expect("read")
+        .len()
+}
+
+/// The connection is made before anything is recorded, and again when it ends: a writer told to stop waits for
+/// the Core only when it has one. There is never a second one, which could take the last place.
+#[test]
+fn one_connection_is_kept_open() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+    until(|| writer.connections() == (1, 1));
+    writer.hang_up();
+    until(|| writer.connections() == (1, 2));
+    append(&runtime, &trail, 1).expect("recorded");
+    writer.set(Mode::RecordsUnsaid);
+    let asked = runtime.spawn({
+        let trail = trail.clone();
+        async move { trail.append(&owed(2)).await }
+    });
+    writer.wait_sent(4);
+    writer.set(Mode::Records);
+    runtime.block_on(asked).expect("ran").expect("recorded");
+    assert_eq!(writer.entries().len(), 2);
+    assert_eq!(writer.most_at_once(), 1);
+}
+
+/// An entry whose answer was lost is sent again until it is known, and recorded once, the same to the byte.
+#[test]
+fn an_entry_sent_again_is_recorded_once() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+    let entry = owed(1);
+    let stored = entry.to_stored().expect("encoded");
+    let recovered = OwedEntry::from_stored(stored.as_bytes()).expect("decoded");
+    append(&runtime, &trail, 1).expect("recorded");
+    runtime
+        .block_on(trail.append(&recovered))
+        .expect("the same");
+    assert_eq!(writer.entries(), [entry.entry().clone()]);
+    let again = recovered.to_stored().expect("encoded");
+    assert_eq!(again.as_bytes(), stored.as_bytes());
+}
+
+/// A conflict is an error, and no illness of the writer.
+#[test]
+fn a_conflict_is_not_taken_for_recorded() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+    append(&runtime, &trail, 1).expect("recorded");
+    let audited = Audited::new(
+        ActionName::from_static("test.other"),
+        Tier::ReversibleWrite,
+        &true,
+    );
+    let event = Event::Command {
+        audited: &audited.expect("hashed"),
+        outcome: AuditOutcome::Done,
+    };
+    let other = event.entry(noon(), [1; 10]).expect("made");
+    assert_eq!(other.entry().id, owed(1).entry().id);
+    let refused = runtime.block_on(trail.append(&other));
+    assert_eq!(refused, Err(Unrecorded::Refused(AuditError::Conflict)));
+    let told = Alert::from(InstanceAdminAlert::AuditEntryRefused);
+    assert_eq!(alerts.raised(), [told]);
+    runtime.block_on(trail.ready()).expect("the writer is well");
+}
+
+/// Whatever the writer says of its log, no entry counts as recorded, the instance admin is told once, and the
+/// first entry it takes says that it is well again.
+#[test]
+fn a_writer_whose_log_is_ill_makes_the_trail_unready() {
+    for error in AuditError::ALL.iter().copied() {
+        let is_of_the_entry = matches!(error, AuditError::Conflict | AuditError::CallIdMismatch);
+        let (runtime, writer) = (runtime(), Writer::new());
+        let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+        writer.set(Mode::Refuses(error));
+        let refused = Err(Unrecorded::Refused(error));
+        assert_eq!(append(&runtime, &trail, 1), refused);
+        assert_eq!(append(&runtime, &trail, 1), refused);
+        let ready = runtime.block_on(trail.ready());
+        assert_eq!(ready.is_ok(), is_of_the_entry, "{error:?}");
+        let away = Alert::from(InstanceAdminAlert::AuditWriterAway);
+        let told = alerts
+            .raised()
+            .iter()
+            .filter(|raised| **raised == away)
+            .count();
+        assert_eq!(told, usize::from(!is_of_the_entry), "{error:?}");
+        writer.set(Mode::Records);
+        append(&runtime, &trail, 1).expect("recorded");
+        runtime.block_on(trail.ready()).expect("well again");
+    }
+}
+
+/// A writer that never answers holds nobody longer than the bound, however many wait for it.
+#[test]
+fn a_silent_writer_is_waited_for_within_the_bound() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SHORT);
+    append(&runtime, &trail, 1).expect("recorded");
+    writer.set(Mode::Silent);
+    let begun = Instant::now();
+    let waiting: Vec<_> = (2..12)
+        .map(|number| {
+            let trail = trail.clone();
+            runtime.spawn(async move { trail.append(&owed(number)).await })
+        })
+        .collect();
+    for waits in waiting {
+        assert_eq!(runtime.block_on(waits).expect("ran"), Err(Unrecorded::Away));
+    }
+    let took = begun.elapsed();
+    assert!(took >= SHORT.append, "{took:?}");
+    // One after the other they would take ten times the bound.
+    assert!(took < SHORT.append * 8, "{took:?}");
+    let lines = crate::log::captured::lines().concat();
+    let entry = owed(2).entry().id.to_string();
+    assert!(lines.contains(&entry), "what is not recorded is named");
+    // The connections nobody answered on are closed: the writer has few places.
+    writer.set(Mode::Records);
+    append(&runtime, &trail, 12).expect("recorded");
+    until(|| writer.connections().0 == 1);
+}
+
+/// The entries of `core.db` are sent when the Core starts, that of `vilicus instance create` first, and once.
+#[test]
+fn the_entries_of_core_db_are_sent_once() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-core-db");
+    writer.set(Mode::RecordsUnsaid);
+    // The Core ends after the entry was recorded, before it knows.
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), SHORT);
+    let sending = runtime.spawn(trail.clone().send_core_entries());
+    writer.wait_for(1);
+    sending.abort();
+    assert_eq!(owed_by_core(&runtime, &core_db), 1);
+    writer.set(Mode::Records);
+    for _ in 0..2 {
+        let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
+        let sending = runtime.spawn(trail.send_core_entries());
+        until(|| owed_by_core(&runtime, &core_db) == 0);
+        sending.abort();
+    }
+    let entries = writer.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].action.as_str(), "instance.create");
+    assert_eq!(entries[0].outcome, AuditOutcome::Done);
+}
+
+/// A log put in the place of another is told to the instance admin, also when the Core was started again
+/// between the two; the first log of an instance is not.
+#[test]
+fn another_log_is_told_to_the_instance_admin() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-log-replaced");
+    let told = || {
+        let alerts = runtime.block_on(core_db.get().expect("open").alerts());
+        let replaced = Alert::from(InstanceAdminAlert::AuditLogReplaced);
+        let alerts = alerts.expect("read");
+        alerts
+            .iter()
+            .filter(|queued| queued.alert == replaced)
+            .count()
+    };
+    for (log, times) in [(1, 0), (1, 0), (2, 1)] {
+        writer.replace(id(log));
+        // As a Core that starts.
+        let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
+        append(&runtime, &trail, log).expect("recorded");
+        // The note is made beside the entry: the next look at the file comes after it, or the one after.
+        until(|| told() >= times);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(told(), times);
+    }
+}
+
+/// AC1: of all the crates, the Core's alone names the socket or speaks the protocol of the writer, beside the
+/// writer itself and the crate that defines them.
+#[test]
+fn no_other_crate_has_a_way_to_the_writer() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut pending = vec![crates.canonicalize().expect("the crates")];
+    let mut found = std::collections::BTreeSet::new();
+    let root = pending[0].clone();
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(directory).expect("read") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = std::fs::read_to_string(&path).expect("text");
+                if text.contains("append.sock") || text.contains("AUDIT_PROTOCOL") {
+                    let within = path.strip_prefix(&root).expect("within");
+                    let name = within.iter().next().expect("a crate");
+                    found.insert(name.to_str().expect("UTF-8").to_owned());
+                }
+            }
+        }
+    }
+    let expected = ["vilicus-audit", "vilicus-core", "vilicus-proto"];
+    assert_eq!(
+        found.iter().collect::<Vec<_>>(),
+        expected.iter().collect::<Vec<_>>()
+    );
+}

@@ -34,16 +34,19 @@ use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
+use vilicus_proto::audit::AuditOutcome;
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal,
     SuspensionId, SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
-    HANDLER_TIME_BUDGET, Id, RuntimePolicyKey, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
+    ActionName, HANDLER_TIME_BUDGET, Id, RuntimePolicyKey, Tier, TimeZoneName,
+    UNLOCK_WINDOW_DEFAULT, UtcMillis,
 };
 
 use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
-use crate::alert::{AdultsAlert, Alert, Alerts};
+use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
+use crate::audit::{Audited, Event, OwedEntry};
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
@@ -62,6 +65,8 @@ const QUEUED_JOBS: usize = 64;
 
 /// The version of the instance key: the one version there is.
 pub(crate) const INSTANCE_KEY_VERSION: u32 = 1;
+
+const INSTANCE_CREATED: ActionName = ActionName::from_static("instance.create");
 
 /// Where the Core finds its instance key and its data.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +99,8 @@ pub enum CoreDbUnavailable {
     Refused(vilicus_storage::Error),
     /// Its thread did not start.
     Thread(io::Error),
+    /// The audit entry that says it was made could not be.
+    NoAuditEntry(io::Error),
     /// Another Core runs on the data directory.
     DataInUse(PathBuf),
     /// The data directory could not be locked against another Core.
@@ -115,7 +122,7 @@ impl CoreDbUnavailable {
                 error.is_environmental() && !matches!(error, vilicus_storage::Error::WrongKey)
             }
             Self::Thread(_) | Self::DataInUse(_) | Self::DataNotLocked(_) => true,
-            Self::AlreadyOpen => false,
+            Self::NoAuditEntry(_) | Self::AlreadyOpen => false,
         }
     }
 }
@@ -128,6 +135,7 @@ impl fmt::Display for CoreDbUnavailable {
                 .write_str("the instance key does not open it, or its first page is damaged"),
             Self::Refused(error) => write!(formatter, "{error}"),
             Self::Thread(error) => write!(formatter, "its thread did not start: {error}"),
+            Self::NoAuditEntry(error) => write!(formatter, "no audit entry could be made: {error}"),
             Self::DataInUse(data) => write!(formatter, "{} is another Core's", data.display()),
             Self::DataNotLocked(error) => {
                 write!(formatter, "the data directory cannot be locked: {error}")
@@ -218,8 +226,33 @@ pub(crate) fn create_under(
         BesideNewCoreDb::ExistingWrappers => None,
     };
     let now = clocks.read().wall;
-    let store = vilicus_storage::create_core(directory, &key, seal, time_zone, counter, now)?;
+    let mut store = vilicus_storage::create_core(directory, &key, seal, time_zone, counter, now)?;
+    // No audit writer runs now. The Core sends the entry once it starts.
+    let owed = creation_entry(time_zone, now).map_err(CoreDbUnavailable::NoAuditEntry)?;
+    store.transaction(|tables| keep_entry(tables, &owed))?;
     Ok(store.close()?)
+}
+
+/// The audit entry of `vilicus instance create`, for a household in `time_zone`.
+fn creation_entry(time_zone: &TimeZoneName, now: UtcMillis) -> io::Result<OwedEntry> {
+    let mut random = [0; 10];
+    os_random(&mut random).map_err(io::Error::other)?;
+    let zone = time_zone.as_str().to_owned();
+    let audited =
+        Audited::new(INSTANCE_CREATED, Tier::HumanOnly, &zone).map_err(io::Error::other)?;
+    let event = Event::Command {
+        audited: &audited,
+        outcome: AuditOutcome::Done,
+    };
+    event.entry(now, random).map_err(io::Error::other)
+}
+
+/// Stores `owed`, the entry of what this transaction changes.
+fn keep_entry(tables: &CoreTables<'_>, owed: &OwedEntry) -> Result<(), vilicus_storage::Error> {
+    let stored = owed
+        .to_stored()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    tables.append_audit_entry(owed.entry().id, stored.as_bytes())
 }
 
 /// Whether the `core.db` of `directory` opens under `instance`.
@@ -559,6 +592,7 @@ impl Keeper {
         id: SuspensionId,
         last_doubt: u64,
         by: Acknowledger,
+        owed: &OwedEntry,
     ) -> Result<(), CoreDbError> {
         // A doubt nobody was told of is written first. The clocks are acknowledged as this turn read them:
         // a movement after it is a doubt of its own.
@@ -571,7 +605,7 @@ impl Keeper {
             if time.last_doubt() != last_doubt {
                 return Err(CoreDbError::DoubtedAgain);
             }
-            Ok(())
+            Ok(keep_entry(tables, owed)?)
         })?;
         self.time.acknowledged(now);
         self.suspended.store(false, Ordering::SeqCst);
@@ -808,16 +842,60 @@ impl CoreDb {
     /// checked who that is: an adult who confirmed this very acknowledgement with a step-up (Story 11.9), or root on
     /// the administration socket (Story 5.6). No delay ends earlier for it
     /// ([`deadlines`](crate::deadlines)). It gives every deadline as it then stands; `None` when they
-    /// could not be read, which takes nothing back.
+    /// could not be read, which takes nothing back. `owed`, the audit entry that says it was done, is kept
+    /// with it: the caller has it recorded, then says so ([`entry_recorded`](Self::entry_recorded)).
     pub async fn acknowledge_suspension(
         &self,
         id: SuspensionId,
         last_doubt: u64,
         by: Acknowledger,
+        owed: OwedEntry,
     ) -> Result<Option<Vec<Deadline>>, CoreDbError> {
         self.run(move |keeper| {
-            keeper.acknowledge(id, last_doubt, by)?;
+            keeper.acknowledge(id, last_doubt, by, &owed)?;
             Ok(keeper.deadlines().ok())
+        })
+        .await
+    }
+
+    /// The audit entries of the changes made here that the audit log is not known to have, the oldest first.
+    pub(crate) async fn owed_entries(&self) -> Result<Vec<OwedEntry>, CoreDbError> {
+        let stored = self.read(|tables| tables.audit_entries()).await?;
+        let count = stored.len();
+        let owed: Vec<OwedEntry> = stored
+            .iter()
+            .filter_map(|(_, entry)| OwedEntry::from_stored(entry))
+            .collect();
+        if owed.len() < count {
+            log::line(format_args!(
+                "core.db: {} audit entries are of no form this version knows, and are not sent",
+                count - owed.len()
+            ));
+        }
+        Ok(owed)
+    }
+
+    /// Forgets the audit entry `id`: the audit log has it.
+    pub(crate) async fn entry_recorded(&self, id: Id) -> Result<(), CoreDbError> {
+        self.read(move |tables| tables.remove_audit_entry(id)).await
+    }
+
+    /// Keeps `log` as the audit log that takes the entries, and tells the instance admin when another one
+    /// did before.
+    pub(crate) async fn note_audit_log(&self, log: Id) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let now = keeper.clocks.read();
+            Ok(keeper.store.transaction(|tables| {
+                if tables
+                    .replace_audit_log(log)?
+                    .is_some_and(|before| before != log)
+                {
+                    let alert = Alert::from(InstanceAdminAlert::AuditLogReplaced);
+                    log::line(format_args!("{alert}"));
+                    queue::raise(tables, &alert, 1, now.wall)?;
+                }
+                Ok::<_, vilicus_storage::Error>(())
+            })?)
         })
         .await
     }

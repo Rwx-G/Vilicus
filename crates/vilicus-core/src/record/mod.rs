@@ -86,7 +86,7 @@ pub use call::{
     Authority, Call, CallOutcome, CallResult, Consumed, EarlierCall, EventDelivery, Invocation,
     MAX_WRITE_INPUTS, RecordChange, RequestedEffect, Stamper, run_call,
 };
-pub(crate) use call::{read_record, run_call_reading};
+pub(crate) use call::{call_member, leave_refusal, read_record, run_call_reading};
 pub use effect::{
     ReportTo, UnknownEffect, effects_to_perform, record_effect_outcome, retry_failed_effect,
 };
@@ -254,6 +254,9 @@ pub enum RecordError {
     },
     /// A read of a module whose file in the call's scope is not ready, or not open (AD-54).
     Unavailable(ModuleUnavailable),
+    /// The call's audit entry could not be made, or the one the file holds does not decode: nothing is
+    /// committed without one (AD-17).
+    NoAuditEntry,
     /// The module's code ended the call with its own error; the call was rolled back.
     Aborted(WriteError),
     /// The storage layer failed; the transaction was rolled back.
@@ -359,6 +362,7 @@ impl fmt::Display for RecordError {
                 )
             }
             Self::Unavailable(unavailable) => write!(formatter, "{unavailable}"),
+            Self::NoAuditEntry => formatter.write_str("the call has no audit entry"),
             Self::Aborted(error) => write!(formatter, "the module ended the call: {error}"),
             Self::Storage(error) => write!(formatter, "{error}"),
         }

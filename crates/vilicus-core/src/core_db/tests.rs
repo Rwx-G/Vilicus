@@ -11,6 +11,7 @@ use vilicus_types::{ADULT_VETO_DELAY, AlertDeliveryState, Partition, SuspensionC
 
 use super::*;
 use crate::alert::InstanceAdminAlert;
+use crate::audit::tests::owed;
 use crate::clock::testing::SetClocks;
 use crate::keys::tests::key_memory;
 use crate::record::tests::{noon, scratch_dir};
@@ -109,7 +110,7 @@ impl Core {
     /// Acknowledges the suspension `id` as the clocks stand.
     fn acknowledge(&self, id: SuspensionId, by: Acknowledger) -> Result<(), CoreDbError> {
         let last_doubt = self.wait(self.db.clock_state()).expect("read").last_doubt;
-        self.wait(self.db.acknowledge_suspension(id, last_doubt, by))
+        self.wait(self.db.acknowledge_suspension(id, last_doubt, by, owed(1)))
             .map(drop)
     }
 
@@ -371,7 +372,10 @@ fn a_doubt_just_before_an_acknowledgement_is_told() {
     let id = shown.suspension.expect("it lasts").id;
     core.clocks.move_wall(HOUR_MILLIS);
     let by = Acknowledger::InstanceAdmin;
-    let refused = core.wait(core.db.acknowledge_suspension(id, shown.last_doubt, by));
+    let refused = core.wait(
+        core.db
+            .acknowledge_suspension(id, shown.last_doubt, by, owed(1)),
+    );
     assert!(
         matches!(refused, Err(CoreDbError::DoubtedAgain)),
         "{refused:?}"
@@ -410,7 +414,10 @@ fn a_state_shown_by_the_core_before_is_not_acknowledged() {
     let id = shown.suspension.expect("it lasts").id;
     let core = again(core);
     let by = Acknowledger::InstanceAdmin;
-    let refused = core.wait(core.db.acknowledge_suspension(id, shown.last_doubt, by));
+    let refused = core.wait(
+        core.db
+            .acknowledge_suspension(id, shown.last_doubt, by, owed(1)),
+    );
     assert!(
         matches!(refused, Err(CoreDbError::DoubtedAgain)),
         "{refused:?}"

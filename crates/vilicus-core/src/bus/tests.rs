@@ -35,6 +35,7 @@ use super::{
     Link, LinkOutcome, LinkTable, MAX_DELIVERY_ATTEMPTS, deliver_outbox, purge_expired_outbox,
 };
 use crate::alert::{DeclaredName, InstanceAdminAlert};
+use crate::audit::tests::audited;
 use crate::availability::{Fault, ModuleStates, MonotonicClock, Stage};
 use crate::boundary::Boundary;
 use crate::handlers::Handlers;
@@ -399,6 +400,7 @@ fn run<T>(
 ) -> (CallId, Result<CallResult<T>, RecordError>) {
     let call_id = new_call_id(stamper);
     let invocation = Invocation {
+        audited: audited(),
         call_id,
         request_hash: None,
         delivery: None,
@@ -1960,6 +1962,7 @@ fn a_rule_and_an_ai_task_emit_events() {
         notes(),
         &rule,
         &Invocation {
+            audited: audited(),
             call_id: rule_call,
             request_hash: None,
             delivery: None,

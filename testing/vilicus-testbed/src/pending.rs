@@ -14,7 +14,7 @@ use crate::registry::HANDLERS;
 
 /// Runs the Core until SIGTERM, with the veto delay of one change pending.
 pub(crate) fn run() -> Result<(), StartError> {
-    run_with(HANDLERS, CorePaths::installed(), start)
+    run_with(HANDLERS, CorePaths::installed(), None, start)
 }
 
 async fn start(execution: Arc<Execution>) {

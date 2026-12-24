@@ -55,17 +55,19 @@ use vilicus_storage::{
 };
 use vilicus_types::{
     AvailabilityState, ClientFacingError, EVENT_DELIVERY_ATTEMPTS, Id, ModuleName,
-    OUTBOX_RETENTION, Principal, RetryClass, Source, UtcMillis,
+    OUTBOX_RETENTION, Principal, RetryClass, Source, Tier, UtcMillis,
 };
 
 use crate::alert::{DeclaredName, InstanceAdminAlert};
+use crate::audit::{Audited, outcome};
 use crate::availability::Fault;
 use crate::boundary::{Boundary, HandlerError};
+use crate::log;
 use crate::record::{
     Authority, Call, CallResult, Consumed, EventDelivery, Invocation, RecordError, Stamper,
-    decode_provenance,
+    decode_provenance, leave_refusal,
 };
-use crate::registry::Registry;
+use crate::registry::{Registry, action_name};
 
 /// The module files of the partition being delivered, as the Core holds them.
 pub trait ConsumerFiles {
@@ -618,7 +620,14 @@ impl<'a> Pass<'a> {
             read: Vec::new(),
             implicit_inputs: vec![emitting_record],
         };
+        // The event stands for what the consumer was given: the hash of its content would tell more.
+        let audited = action_name(module, consumer.name)
+            .and_then(|action| Audited::new(action, Tier::ReversibleWrite, &event.id).ok());
+        let Some(audited) = audited else {
+            return Attempt::Failed(FailureCause::Refused(RecordError::NoAuditEntry));
+        };
         let invocation = Invocation {
+            audited,
             call_id: event.call_id,
             request_hash: None,
             delivery: Some(EventDelivery {
@@ -642,7 +651,9 @@ impl<'a> Pass<'a> {
             self.stamper,
             |records| code.consume(module, consumer, &delivered, records),
         );
-        match attempt {
+        let refusal = attempt.as_ref().err().map(outcome::of_call);
+        let attempt = match attempt {
+            // Its entry is in the consumer's file, and is sent once the partition serves.
             Ok(result) => Attempt::Done(result),
             Err(HandlerError::Faulted { fault, alert }) => {
                 self.report.alerts.extend(alert.map(|alert| *alert));
@@ -661,7 +672,16 @@ impl<'a> Pass<'a> {
             }
             Err(HandlerError::Refused(error)) => Attempt::Failed(FailureCause::Refused(error)),
             Err(_) => Attempt::Failed(FailureCause::Refused(RecordError::InconsistentCall)),
+        };
+        if let (Attempt::Failed(_), Some(refusal)) = (&attempt, refusal)
+            && let Err(error) = leave_refusal(handle, &call, &invocation, refusal, self.stamper)
+        {
+            log::line(format_args!(
+                "{}: a failed delivery has no audit entry: {error}",
+                handle.file().file_name()
+            ));
         }
+        attempt
     }
 
     /// Records in the source file what became of one attempt, after the consumer's call ended.

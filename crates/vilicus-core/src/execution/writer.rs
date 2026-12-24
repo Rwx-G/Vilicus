@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, oneshot};
-use vilicus_storage::{FileKeying, Handle, ModuleFile, Partition, Read, Write};
-use vilicus_types::{HANDLER_TIME_BUDGET, ModuleName};
+use vilicus_storage::{AuditIntentRow, FileKeying, Handle, ModuleFile, Partition, Read, Write};
+use vilicus_types::{HANDLER_TIME_BUDGET, Id, ModuleName};
 
 use super::progress::InProgress;
 use super::{THREAD_STACK, commit_clock};
@@ -33,6 +33,16 @@ use crate::registry::Registry;
 /// Jobs a writer keeps waiting beside the one it runs; a further caller waits for room.
 /// `[ASSUMPTION]`, to be judged with the reference-host run of E32.
 pub(super) const QUEUED_JOBS: usize = 64;
+
+/// Entries the audit log took before the writer removes them from its file, in one commit for all. A crash
+/// before it only has them sent again. `[ASSUMPTION]`.
+const RECORDED_AT_ONCE: usize = 32;
+
+/// Entries read from the file at once.
+const ENTRIES_PAGE: u32 = 64;
+
+/// The audit entries of the file that the log has, and the file still.
+type Recorded = Arc<Mutex<Vec<Id>>>;
 
 type Job = Box<dyn FnOnce(&OpenFile<'_>) + Send>;
 
@@ -145,6 +155,7 @@ pub struct FileWriter {
     queue: Mutex<Option<mpsc::Sender<Job>>>,
     /// The thread's last word, taken by whoever closes the writer.
     closed: Mutex<Option<oneshot::Receiver<Result<(), vilicus_storage::Error>>>>,
+    recorded: Recorded,
 }
 
 impl FileWriter {
@@ -162,18 +173,21 @@ impl FileWriter {
         let file = handle.file().clone();
         let (queue, jobs) = mpsc::channel(QUEUED_JOBS);
         let (report, closed) = oneshot::channel();
+        let recorded = Recorded::default();
+        let of_thread = Arc::clone(&recorded);
         std::thread::Builder::new()
             .name(format!("writer-{}", file.module()))
             .stack_size(THREAD_STACK)
             .spawn(move || {
                 let _running = running;
                 // Nobody may be waiting for the report any more.
-                let _ = report.send(serve(handle, scope, registry, &states, jobs));
+                let _ = report.send(serve(handle, scope, registry, &states, jobs, &of_thread));
             })?;
         Ok(Self {
             file,
             queue: Mutex::new(Some(queue)),
             closed: Mutex::new(Some(closed)),
+            recorded,
         })
     }
 
@@ -219,6 +233,37 @@ impl FileWriter {
         result.await.map_err(|_| WriterError::Panicked)
     }
 
+    /// The audit log has the entry `id` of the file, which is removed from it later, with others.
+    pub(super) fn recorded(&self, id: Id) {
+        let is_due = {
+            let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+            recorded.push(id);
+            recorded.len() >= RECORDED_AT_ONCE
+        };
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (true, Some(queue)) = (is_due, &*queue) {
+            let recorded = Arc::clone(&self.recorded);
+            // With the queue full, the next entry does it, or the closing of the file.
+            let _ = queue.try_send(Box::new(move |file| {
+                forget_recorded(file.handle, &recorded)
+            }));
+        }
+    }
+
+    /// The audit entries of the file after position `after` that the log is not known to have, a page of
+    /// them.
+    pub(super) async fn owed_entries(
+        &self,
+        after: i64,
+    ) -> Result<Result<Vec<AuditIntentRow>, vilicus_storage::Error>, WriterError> {
+        let recorded = Arc::clone(&self.recorded);
+        let page = self.run(move |file| {
+            forget_recorded(file.handle, &recorded);
+            file.handle.pending_audit_intents(after, ENTRIES_PAGE)
+        });
+        page.await.map(|page| page.value)
+    }
+
     /// Takes no further job: the thread ends once it ran those it has, then closes its
     /// connections.
     pub(super) fn stop(&self) {
@@ -247,6 +292,7 @@ fn serve(
     registry: Registry,
     states: &Arc<ModuleStates>,
     mut jobs: mpsc::Receiver<Job>,
+    recorded: &Recorded,
 ) -> Result<(), vilicus_storage::Error> {
     let readers = Readers::new(scope, registry, Arc::clone(states));
     while let Some(job) = jobs.blocking_recv() {
@@ -268,11 +314,27 @@ fn serve(
             ));
         }
     }
+    forget_recorded(&handle, recorded);
     let read = readers.close();
     let file = handle.file().clone();
     let written = handle.close();
     states.connections_closed(file.module(), file.partition());
     read.and(written)
+}
+
+/// Removes the entries of `recorded` from the file of `handle`. Those it could not remove are sent again at
+/// the next unlock, and recorded once.
+fn forget_recorded(handle: &Handle<Write>, recorded: &Recorded) {
+    let recorded = std::mem::take(&mut *recorded.lock().unwrap_or_else(PoisonError::into_inner));
+    if recorded.is_empty() {
+        return;
+    }
+    if let Err(error) = handle.remove_audit_intents(&recorded) {
+        log::line(format_args!(
+            "{}: recorded audit entries stay in the file: {error}",
+            handle.file().file_name()
+        ));
+    }
 }
 
 /// The read connections of one thread, each opened at the first read of its file.

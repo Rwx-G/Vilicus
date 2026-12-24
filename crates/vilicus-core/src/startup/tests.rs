@@ -21,6 +21,7 @@ use super::{
     bring_up, open_files_with_space,
 };
 use crate::alert::InstanceAdminAlert;
+use crate::audit::tests::audited;
 use crate::availability::{ModuleStates, Stage, StageRefused};
 use crate::boundary::Boundary;
 use crate::bus::{ConsumerCode, DeliveryOutcome, Link, LinkTable};
@@ -145,6 +146,7 @@ fn add_note(registry: &Registry, file: &ModuleFile, stamper: &mut TestStamper) -
     };
     let now = stamper.now();
     let invocation = Invocation {
+        audited: audited(),
         call_id: CallId::from(Id::new_v7(now, stamper.id_random()).expect("after the epoch")),
         request_hash: None,
         delivery: None,

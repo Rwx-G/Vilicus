@@ -4,10 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
-use vilicus_types::{ADULT_VETO_DELAY, DeadlineKind, SuspensionCause, UtcMillis};
+use vilicus_proto::audit::{AuditEntry, AuditError};
+use vilicus_types::{ADULT_VETO_DELAY, DeadlineKind, Principal, SuspensionCause, UtcMillis};
 
 use super::*;
 use crate::alert::{AdultsAlert, Alert, Alerts};
+use crate::audit::Bounds;
+use crate::audit::tests::{Mode, PATIENT, SHORT, Writer, recording, trail_to};
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
@@ -15,6 +18,7 @@ use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
+use crate::sockets::tests::runtime;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const HOUR_MILLIS: i64 = 60 * 60 * 1000;
@@ -24,6 +28,7 @@ struct Core {
     runtime: Runtime,
     clocks: Arc<SetClocks>,
     service: AdminService,
+    writer: Writer,
 }
 
 impl Core {
@@ -36,14 +41,21 @@ impl Core {
         core_db
             .open(&paths, on, &Arc::new(Alerts::default()), ())
             .expect("opened");
+        let (runtime, writer) = (runtime(), Writer::new());
+        let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
         Self {
-            runtime: tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .expect("runtime"),
+            runtime,
             clocks,
-            service: AdminService::new(core_db),
+            service: AdminService::new(core_db, trail),
+            writer,
         }
+    }
+
+    /// Its trail waits as `bounds` says from now on.
+    fn wait_no_longer_than(&mut self, bounds: Bounds) {
+        let core_db = Arc::clone(&self.service.core_db);
+        let (trail, _) = trail_to(self.runtime.handle(), &self.writer, core_db, bounds);
+        self.service.trail = trail;
     }
 
     fn db(&self) -> &CoreDb {
@@ -198,10 +210,119 @@ fn a_clock_that_moved_again_is_not_acknowledged_unseen() {
 
 #[test]
 fn nothing_is_asked_of_a_core_db_that_is_not_open() {
-    let service = AdminService::new(Arc::default());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("runtime");
+    let runtime = runtime();
+    let service = AdminService::new(Arc::default(), recording(runtime.handle()));
     let refused = runtime.block_on(service.answer(AdminRequest::ClockState));
     assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen));
+}
+
+// The audit entry of a command (Story 6.2, AC3 and AC5)
+
+impl Core {
+    /// Every entry but those of the commands that only show the state.
+    fn entries(&self) -> Vec<AuditEntry> {
+        self.writer.forget("clock.state");
+        self.writer.entries()
+    }
+
+    fn owed(&self) -> usize {
+        let owed = self.runtime.block_on(self.db().owed_entries());
+        // That of the creation, which nothing sends here, is one.
+        owed.expect("read").len() - 1
+    }
+
+    fn suspended(label: &str) -> (Self, Suspension) {
+        let core = Self::new(label);
+        core.start(StartDeadline::AdultVeto { change: ella() });
+        core.clocks.move_wall(48 * HOUR_MILLIS);
+        let shown = core.state().suspension.expect("the clock jumped");
+        core.writer.forget("clock.state");
+        (core, shown)
+    }
+}
+
+/// Each command has its entry, done or refused, with the CLI as its principal, and none stays in `core.db`.
+#[test]
+fn every_command_has_its_entry() {
+    let (core, shown) = Core::suspended("admin-entries");
+    core.state();
+    let seen = core.writer.entries();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].action.as_str(), "clock.state");
+    assert_eq!(
+        (seen[0].tier, &seen[0].outcome),
+        (Tier::Read, &AuditOutcome::Done)
+    );
+    let acknowledge = |suspension| AdminRequest::ClockAcknowledge {
+        suspension,
+        last_doubt: shown.last_doubt,
+    };
+    let refused = core.answer(acknowledge(shown.id + 1));
+    assert_eq!(refused, Err(AdminRefused::NotSuspended));
+    core.answer(acknowledge(shown.id)).expect("acknowledged");
+    let entries = core.entries();
+    let outcomes: Vec<_> = entries.iter().map(|entry| entry.outcome.clone()).collect();
+    let not_suspended = AuditOutcome::Refused(AdminRefused::NotSuspended.code());
+    assert_eq!(outcomes, [not_suspended, AuditOutcome::Done]);
+    for entry in &entries {
+        assert_eq!(entry.action.as_str(), "clock.acknowledge");
+        assert_eq!((entry.principal, entry.member), (Principal::Cli, None));
+        assert_eq!(entry.tier, Tier::HumanOnly);
+    }
+    assert_ne!(entries[0].parameters, entries[1].parameters);
+    assert_eq!(core.owed(), 0);
+}
+
+/// While the writer is away nothing is acknowledged; the state is not shown without its entry either.
+#[test]
+fn no_command_changes_anything_while_the_audit_writer_is_away() {
+    let (mut core, shown) = Core::suspended("admin-away");
+    core.wait_no_longer_than(SHORT);
+    core.writer.set(Mode::Leaves);
+    let acknowledge = AdminRequest::ClockAcknowledge {
+        suspension: shown.id,
+        last_doubt: shown.last_doubt,
+    };
+    let refused = AdminRefused::NotRecorded;
+    assert_eq!(core.answer(acknowledge), Err(refused));
+    assert_eq!(refused.retry_class(), RetryClass::Retryable);
+    assert_eq!(core.answer(AdminRequest::ClockState), Err(refused));
+    assert_eq!(core.acknowledged_by_the_instance_admin(), 0);
+    assert_eq!(core.owed(), 0);
+}
+
+/// One that took effect and whose entry is not known to be recorded says so, and never that nothing changed;
+/// `core.db` holds the entry, which is sent and recorded once.
+#[test]
+fn a_command_without_its_entry_says_that_it_was_done() {
+    for (label, fails) in [
+        ("admin-unrecorded", Mode::Refuses(AuditError::NotRecorded)),
+        ("admin-unsaid", Mode::RecordsUnsaid),
+    ] {
+        let (mut core, shown) = Core::suspended(label);
+        core.wait_no_longer_than(SHORT);
+        // The connection is there, and the writer well, until the entry comes.
+        core.runtime
+            .block_on(core.service.trail.ready())
+            .expect("ready");
+        core.writer.set(fails);
+        let answer = core.answer(AdminRequest::ClockAcknowledge {
+            suspension: shown.id,
+            last_doubt: shown.last_doubt,
+        });
+        assert_eq!(answer, Err(AdminRefused::DoneUnrecorded));
+        assert_eq!(
+            AdminRefused::DoneUnrecorded.retry_class(),
+            RetryClass::NotRetryable
+        );
+        assert_eq!(core.acknowledged_by_the_instance_admin(), 1);
+        assert_eq!(core.owed(), 1);
+        core.writer.set(Mode::Records);
+        let sending = core
+            .runtime
+            .spawn(core.service.trail.clone().send_core_entries());
+        let entries = core.writer.wait_for(2);
+        assert_eq!(entries.len(), 2, "with that of the creation: {entries:?}");
+        sending.abort();
+    }
 }

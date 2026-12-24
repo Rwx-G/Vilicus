@@ -1,5 +1,5 @@
-//! A client of the audit writer, for the release gates on its sockets (Story 6.1): one entry the testbed's Core
-//! sends as the Core will (Story 6.2), and what any other process is told.
+//! A client of the audit writer, for the release gates on its sockets (Story 6.1): what a process that is
+//! not the Core is told when it sends an entry as the Core does.
 
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -20,11 +20,11 @@ const KIND: SocketKind = SocketKind::Control;
 const LONG: Duration = Duration::from_secs(10);
 
 /// A connection the writer took.
-pub(crate) struct Audit(UnixStream);
+struct Audit(UnixStream);
 
 impl Audit {
     /// Connects to the socket for entries at `path`.
-    pub(crate) fn connect(path: &str) -> io::Result<Self> {
+    fn connect(path: &str) -> io::Result<Self> {
         Self::speak(path, AUDIT_PROTOCOL)
     }
 
@@ -51,7 +51,7 @@ impl Audit {
     }
 
     /// Sends an entry of a call that ended, and says what the writer answers.
-    pub(crate) fn record(&mut self) -> io::Result<String> {
+    fn record(&mut self) -> io::Result<String> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now = now.map_err(io::Error::other)?;
         let now = i64::try_from(now.as_millis()).map_err(io::Error::other)?;

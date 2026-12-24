@@ -5,13 +5,12 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
 use tokio::time::sleep;
 use vilicus_crypto::testing::take_deepest_stack_use;
 use vilicus_crypto::{
@@ -24,16 +23,19 @@ use vilicus_module_api::{
     Value, WriteError,
 };
 use vilicus_proto::SocketKind;
+use vilicus_proto::audit::{AuditEntry, AuditError, AuditOutcome};
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_storage::{KeyEpoch, ModuleFile, Partition};
 use vilicus_types::{
-    ARGON2ID_QUEUE_WAIT, AvailabilityState, CallId, ClientError, ClientFacingError,
-    HANDLER_TIME_BUDGET, Id, ModuleName, Principal, Source, Taint, UtcMillis,
+    ARGON2ID_QUEUE_WAIT, AvailabilityState, CallId, ClientError, ClientFacingError, ErrorCode,
+    HANDLER_TIME_BUDGET, Id, ModuleName, Principal, RetryClass, Source, Taint, UtcMillis,
 };
 
 use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
+use crate::audit::tests::{Mode, PATIENT, SHORT, Writer, audited, owed};
+use crate::audit::{Bounds, OwedEntry, Unrecorded};
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
@@ -372,6 +374,7 @@ struct Instance {
     execution: Arc<Execution>,
     clock: Arc<HandClock>,
     files: Vec<ScopeFile>,
+    writer: Writer,
 }
 
 impl Instance {
@@ -380,16 +383,52 @@ impl Instance {
     }
 
     fn on_cores(cores: usize, files: Vec<ScopeFile>) -> Self {
+        Self::with(cores, files, Writer::new(), PATIENT)
+    }
+
+    /// One whose audit writer is `writer`, waited for as `bounds` says.
+    fn with(cores: usize, files: Vec<ScopeFile>, writer: Writer, bounds: Bounds) -> Self {
         let clock = Arc::new(HandClock::default());
         let states = Arc::new(ModuleStates::with_clock(Arc::<HandClock>::clone(&clock)));
-        let (runtime, execution) =
-            Execution::start(handlers(), states, permits(cores)).expect("started");
+        let (runtime, execution) = Execution::start(
+            handlers(),
+            states,
+            permits(cores),
+            writer.socket.clone(),
+            bounds,
+        )
+        .expect("started");
         Self {
             runtime,
             execution: Arc::new(execution),
             clock,
             files,
+            writer,
         }
+    }
+
+    /// The action that calls `tool` with `title` on `writers`, as the pipeline will.
+    fn act(
+        &self,
+        writers: &Arc<PartitionWriters>,
+        tool: &'static str,
+        title: &str,
+    ) -> impl Future<Output = Acted> + Send + 'static {
+        let (execution, writers) = (Arc::clone(&self.execution), Arc::clone(writers));
+        let job = asked_call(execution.handlers(), tool, title);
+        async move {
+            let asked = (own_action(), invocation());
+            execution
+                .act(ActionTimer::start(), &writers, &name("tasks"), asked, job)
+                .await
+        }
+    }
+
+    /// What the audit log says of each entry, in its order.
+    fn outcomes(&self, count: usize) -> Vec<AuditOutcome> {
+        let entries = self.writer.wait_for(count);
+        assert_eq!(entries.len(), count, "{entries:?}");
+        entries.into_iter().map(|entry| entry.outcome).collect()
     }
 
     fn partition(&self) -> Partition {
@@ -474,6 +513,29 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
 type Outcome = Result<CallResult<()>, HandlerError>;
 
+/// What [`Execution::act`] gives.
+type Acted = Result<(CallResult<()>, ActionLatency), ActionError<()>>;
+
+/// The job of an action that calls `tool`: the call it makes is the one the action is given.
+fn asked_call(
+    handlers: Handlers,
+    tool: &'static str,
+    title: &str,
+) -> impl FnOnce(&OpenFile<'_>, &Call, &Invocation) -> Outcome + Send + 'static {
+    let title = title.to_owned();
+    move |file, call, invocation| {
+        handlers.call_tool(
+            &file.boundary,
+            file.handle,
+            tool,
+            &[("title", Value::Text(title))],
+            call,
+            invocation,
+            &mut UniqueIds,
+        )
+    }
+}
+
 /// The job that calls `tool`, as the pipeline will.
 fn tool_call(
     handlers: Handlers,
@@ -541,6 +603,7 @@ impl Stamper for UniqueIds {
 /// A call id of its own for each call: an id seen before would answer the earlier call's result.
 fn invocation() -> Invocation {
     Invocation {
+        audited: audited(),
         call_id: CallId::from(Id::new_v7(noon(), unique_random()).expect("after the epoch")),
         request_hash: None,
         delivery: None,
@@ -573,8 +636,14 @@ async fn titles(writers: &PartitionWriters, module: &'static str) -> Vec<String>
 fn the_pool_has_a_permit_fewer_than_the_cores_and_at_least_one() {
     for (cores, expected) in [(1, 1), (2, 1), (3, 2), (4, 3), (16, 15)] {
         assert_eq!(pool_permits(permits(cores)), permits(expected));
-        let (runtime, execution) =
-            Execution::start(handlers(), still_states(), permits(cores)).expect("started");
+        let (runtime, execution) = Execution::start(
+            handlers(),
+            still_states(),
+            permits(cores),
+            Writer::new().socket,
+            PATIENT,
+        )
+        .expect("started");
         assert_eq!(execution.pool().size(), permits(expected));
         assert_eq!(execution.workers(), permits(cores));
         runtime.shutdown_background();
@@ -1411,22 +1480,9 @@ fn a_refused_opening_leaves_the_partition_locked_and_free() {
 fn an_action_whose_caller_left_is_audited() {
     let instance = Instance::new("action-caller-left");
     let (writers, _) = instance.open();
-    let handlers = instance.execution.handlers();
     let (started, open) = gate("caller left the action");
-    let (appended, entries) = mpsc::channel();
-    let action = instance.runtime.spawn({
-        let (execution, tasks) = (Arc::clone(&instance.execution), name("tasks"));
-        async move {
-            let append = move |outcome| async move {
-                appended.send(()).expect("the test waits");
-                Ok::<_, (_, ())>(outcome)
-            };
-            let job = tool_call(handlers, "block", "caller left the action");
-            let timer = ActionTimer::start();
-            let answer = execution.act(timer, &writers, &tasks, job, append).await;
-            answer.map(|_| ())
-        }
-    });
+    let acting = instance.act(&writers, "block", "caller left the action");
+    let action = instance.runtime.spawn(acting);
     started.recv_timeout(LONG).expect("the handler runs");
     action.abort();
     assert!(
@@ -1436,102 +1492,354 @@ fn an_action_whose_caller_left_is_audited() {
             .expect_err("left")
             .is_cancelled()
     );
+    assert!(instance.writer.entries().is_empty());
     open.send(()).expect("the handler waits");
-    entries.recv_timeout(LONG).expect("the entry is appended");
+    assert_eq!(instance.outcomes(1), [AuditOutcome::Done]);
 }
 
 /// The end of the process waits for the audit entry of an action whose write is committed, and takes
-/// no new action.
+/// no new action, whose refusal has its entry too (AC5).
 #[test]
 fn the_end_waits_for_the_audit_entry_of_an_action() {
     let instance = Instance::new("action-stop");
     let (writers, _) = instance.open();
-    let tasks = name("tasks");
-    let handlers = instance.execution.handlers();
-    let (asked, append_asked) = mpsc::channel();
-    let (acknowledge, acknowledged) = oneshot::channel::<()>();
-    let audited = Arc::new(AtomicBool::new(false));
-    let append = {
-        let audited = Arc::clone(&audited);
-        move |outcome| async move {
-            asked.send(()).expect("the test waits");
-            acknowledged.await.expect("acknowledged");
-            audited.store(true, Ordering::SeqCst);
-            Ok::<_, (_, ())>(outcome)
-        }
-    };
-    let action = begun(
-        &instance.runtime,
-        instance.execution.act(
-            ActionTimer::start(),
-            &writers,
-            &tasks,
-            tool_call(handlers, "add", "stopped before its entry"),
-            append,
-        ),
-    );
-    append_asked.recv_timeout(LONG).expect("the write is done");
+    instance.writer.set(Mode::Holds);
+    let acting = instance.act(&writers, "add", "stopped before its entry");
+    let action = instance.runtime.spawn(acting);
+    instance.writer.wait_sent(1);
     let mut stop = begun(&instance.runtime, instance.execution.stop(LONG));
     // Every file is closed long before, and the end still waits.
     until(|| instance.execution.threads_running() == 0);
+    let late = instance
+        .runtime
+        .spawn(instance.act(&writers, "add", "too late"));
     let early = instance
         .runtime
         .block_on(async { timeout_in(Duration::from_millis(50), &mut stop).await });
     assert!(early.is_none(), "the entry is not acknowledged");
-    let late = instance.runtime.block_on(instance.execution.act(
-        ActionTimer::start(),
-        &writers,
-        &tasks,
-        |_| (),
-        async |()| Ok::<_, ((), ())>(()),
-    ));
-    assert!(matches!(late, Err(ActionError::Stopping)));
-    acknowledge.send(()).expect("the append waits");
+    assert!(!action.is_finished(), "nor the action answered");
+    until(|| instance.execution.trail().actions().count() == 2);
+    instance.writer.set(Mode::Records);
     instance.runtime.block_on(stop);
-    assert!(audited.load(Ordering::SeqCst));
-    let (answer, _) = instance.runtime.block_on(action).expect("answered");
-    assert!(matches!(answer, Ok(CallResult::Committed(_))));
+    let outcomes = instance.outcomes(2);
+    assert_eq!(outcomes, [AuditOutcome::Done, refused("core.stopping")]);
+    let (answer, _) = instance
+        .runtime
+        .block_on(action)
+        .expect("ran")
+        .expect("answered");
+    assert!(matches!(answer, CallResult::Committed(_)));
+    let late = instance.runtime.block_on(late).expect("ran");
+    assert!(matches!(late, Err(ActionError::Refused(Refusal::Stopping))));
 }
 
-/// A refused audit entry comes with the outcome of its call, which says whether a write is
+fn refused(code: &'static str) -> AuditOutcome {
+    AuditOutcome::Refused(ErrorCode::from_static(code))
+}
+
+/// AC2: a write, its repetition, and a refusal of each kind that lets the module serve on leave one entry each,
+/// with the principal, the outcome and what was changed; the repetition did nothing, and has none.
+#[test]
+fn every_action_has_one_entry_with_its_outcome() {
+    let instance = Instance::new("action-entries");
+    let (writers, _) = instance.open();
+    let act = |title: &str| {
+        instance
+            .runtime
+            .block_on(instance.act(&writers, "add", title))
+    };
+    let (done, latency) = act("done").expect("done");
+    assert!(latency.audit > Duration::ZERO);
+    let CallResult::Committed(done) = done else {
+        panic!("a new call")
+    };
+    let invalid = act(&"long".repeat(100));
+    assert!(matches!(
+        invalid,
+        Err(ActionError::Refused(Refusal::Call(HandlerError::Refused(
+            RecordError::Invalid { .. }
+        ))))
+    ));
+    let absent = instance.runtime.block_on(instance.execution.act(
+        ActionTimer::start(),
+        &writers,
+        &ModuleName::from_static("absent"),
+        (own_action(), invocation()),
+        asked_call(instance.execution.handlers(), "add", "nowhere"),
+    ));
+    assert!(matches!(
+        absent,
+        Err(ActionError::Refused(Refusal::NotOpen))
+    ));
+    let entries = instance.writer.wait_for(3);
+    assert_eq!(entries.len(), 3);
+    for entry in &entries {
+        assert_eq!(entry.principal, Principal::Member);
+        assert_eq!(entry.member, Some(ella()));
+        assert_eq!(&entry.action, audited().action());
+        assert_eq!(entry.tier, Tier::ReversibleWrite);
+    }
+    assert_eq!(entries[0], *done.entry.entry());
+    assert_eq!(entries[0].identifiers.as_slice(), [done.changes[0].id]);
+    let outcomes: Vec<_> = entries.into_iter().map(|entry| entry.outcome).collect();
+    let expected = [
+        AuditOutcome::Done,
+        refused("record.invalid"),
+        refused("module.not_open"),
+    ];
+    assert_eq!(outcomes, expected);
+}
+
+/// A call asked again is answered with the first one's result, and the log keeps one entry; the second asking
+/// has the entry of the first recorded when that was not (AC6).
+#[test]
+fn an_action_asked_again_has_the_entry_of_the_first_recorded() {
+    let files = new_files(&scratch_dir("action-again"), Partition::Household);
+    let instance = Instance::with(4, files, Writer::new(), SHORT);
+    let (writers, _) = instance.open();
+    let asked = (own_action(), invocation());
+    let act = || {
+        let job = asked_call(instance.execution.handlers(), "add", "twice");
+        let (timer, tasks) = (ActionTimer::start(), name("tasks"));
+        let acting = instance
+            .execution
+            .act(timer, &writers, &tasks, asked.clone(), job);
+        instance.runtime.block_on(acting)
+    };
+    // The writer has it, and the Core does not know.
+    instance.writer.set(Mode::RecordsUnsaid);
+    assert!(matches!(
+        act(),
+        Err(ActionError::Unaudited {
+            outcome: Ok(CallResult::Committed(_)),
+            error: Unrecorded::Away
+        })
+    ));
+    instance.writer.set(Mode::Records);
+    for _ in 0..2 {
+        let (answer, _) = act().expect("answered");
+        assert!(matches!(answer, CallResult::Deduplicated(_)));
+    }
+    assert_eq!(instance.outcomes(1), [AuditOutcome::Done]);
+    let titles = instance.runtime.block_on(titles(&writers, "tasks"));
+    assert_eq!(titles, ["twice"]);
+}
+
+/// AC5: an entry that is not recorded comes with the outcome of its call, which says whether a write is
 /// committed: the error itself does not claim it.
 #[test]
 fn an_unaudited_action_gives_its_outcome() {
-    let instance = Instance::new("action-refused");
-    let (writers, _) = instance.open();
-    let handlers = instance.execution.handlers();
-    let unaudited = |title: &str| {
+    let unaudited = |label: &str, title: &str| {
+        let instance = Instance::new(label);
+        let (writers, _) = instance.open();
+        // Well until the call ran.
+        instance.writer.set(Mode::Refuses(AuditError::NotRecorded));
         let error = instance
             .runtime
-            .block_on(instance.execution.act(
-                ActionTimer::start(),
-                &writers,
-                &name("tasks"),
-                tool_call(handlers, "add", title),
-                async |outcome| Err::<Outcome, _>((outcome, "the audit writer is down")),
-            ))
+            .block_on(instance.act(&writers, "add", title))
             .expect_err("not audited");
         assert!(!error.to_string().contains("committed"), "{error}");
+        let kept = instance.runtime.block_on(titles(&writers, "tasks"));
         match error {
-            ActionError::Unaudited { outcome, .. } => outcome,
+            ActionError::Unaudited { outcome, error } => {
+                assert_eq!(error, Unrecorded::Refused(AuditError::NotRecorded));
+                (outcome, kept)
+            }
             other => panic!("{other:?}"),
         }
     };
-    let committed = unaudited("committed");
+    let (committed, kept) = unaudited("action-unaudited", "committed");
     assert!(matches!(committed, Ok(CallResult::Committed(_))));
-    let refused = unaudited(&"long".repeat(100));
+    assert_eq!(kept, ["committed"]);
+    let (refused, kept) = unaudited("action-refused", &"long".repeat(100));
     assert!(matches!(
         refused,
-        Err(HandlerError::Refused(RecordError::Invalid { .. }))
+        Err(Refusal::Call(HandlerError::Refused(
+            RecordError::Invalid { .. }
+        )))
     ));
-    assert_eq!(
-        instance.runtime.block_on(titles(&writers, "tasks")),
-        ["committed"]
-    );
+    assert!(kept.is_empty());
+}
+
+/// Before the spool of Story 6.3: while the writer is away no write runs, the refusal may be tried again, and
+/// it is taken once the writer is back.
+#[test]
+fn no_write_runs_while_the_audit_writer_is_away() {
+    for away in [Mode::Leaves, Mode::Silent] {
+        let files = new_files(&scratch_dir("action-away"), Partition::Household);
+        let instance = Instance::with(4, files, Writer::new(), SHORT);
+        let (writers, _) = instance.open();
+        instance.writer.set(away);
+        let begun = Instant::now();
+        let answer = instance
+            .runtime
+            .block_on(instance.act(&writers, "add", "never"));
+        assert!(begun.elapsed() < LONG);
+        let Err(ActionError::Unaudited {
+            outcome: Err(Refusal::Audit(error)),
+            ..
+        }) = answer
+        else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(error, Unrecorded::Away);
+        assert_eq!(error.retry_class(), RetryClass::Retryable);
+        // A file is read and written meanwhile, whatever the writer does.
+        assert!(
+            instance
+                .runtime
+                .block_on(titles(&writers, "tasks"))
+                .is_empty()
+        );
+        let raised = InstanceAdminAlert::AuditWriterAway.into();
+        let count = |alerts: &[Alert]| alerts.iter().filter(|alert| **alert == raised).count();
+        assert_eq!(count(&instance.raised()), 1, "told once");
+        instance.writer.set(Mode::Records);
+        until(|| {
+            instance
+                .runtime
+                .block_on(instance.execution.trail().ready())
+                .is_ok()
+        });
+        instance
+            .runtime
+            .block_on(instance.act(&writers, "add", "now"))
+            .expect("done");
+        assert_eq!(instance.outcomes(1), [AuditOutcome::Done]);
+    }
+}
+
+/// AC6: whatever moment the Core ends at between the commit of a write and the removal of its entry from the
+/// file, the entry is recorded once: at the next unlock, and not again at the one after.
+#[test]
+fn a_write_without_its_entry_has_it_once_at_the_next_unlock() {
+    for (label, ends) in [
+        // Before the entry was sent, and after it was recorded without a word.
+        ("unlock-unsent", Mode::Leaves),
+        ("unlock-unsaid", Mode::RecordsUnsaid),
+        ("unlock-refused", Mode::Refuses(AuditError::NotRecorded)),
+    ] {
+        let files = new_files(&scratch_dir(label), Partition::Household);
+        let writer = Writer::new();
+        {
+            let instance = Instance::with(4, files.clone(), writer.clone(), SHORT);
+            let (writers, _) = instance.open();
+            let (started, open) = gate(label);
+            let acting = instance.act(&writers, "block", label);
+            let action = instance.runtime.spawn(acting);
+            started.recv_timeout(LONG).expect("the handler runs");
+            writer.set(ends);
+            open.send(()).expect("the handler waits");
+            let answer = instance.runtime.block_on(action).expect("ran");
+            assert!(matches!(
+                answer,
+                Err(ActionError::Unaudited {
+                    outcome: Ok(CallResult::Committed(_)),
+                    ..
+                })
+            ));
+            instance.close(LONG);
+        }
+        writer.set(Mode::Records);
+        for _ in 0..2 {
+            let instance = Instance::with(4, files.clone(), writer.clone(), PATIENT);
+            let (writers, _) = instance.open();
+            let entries = writer.wait_for(1);
+            assert_eq!(entries.len(), 1, "{label}: {entries:?}");
+            assert_eq!(entries[0].outcome, AuditOutcome::Done);
+            until(|| instance.runtime.block_on(owed_in(&writers, "tasks")) == 0);
+            instance.close(LONG);
+        }
+        assert_eq!(writer.entries().len(), 1, "{label}");
+    }
+}
+
+/// How many audit entries `module`'s file holds that the log is not known to have.
+async fn owed_in(writers: &PartitionWriters, module: &str) -> usize {
+    let writer = writers.writer(&name(module)).expect("an open file");
+    let owed = writer.owed_entries(0).await.expect("open");
+    owed.expect("read").len()
+}
+
+/// Another entry under the id of one of the file is not "already recorded": it stays, the instance admin is
+/// told, and the next one is recorded all the same.
+#[test]
+fn an_entry_in_conflict_stays_and_holds_no_other_back() {
+    let instance = Instance::new("action-conflict");
+    let (writers, _) = instance.open();
+    instance.writer.set(Mode::Refuses(AuditError::Conflict));
+    let answer = instance
+        .runtime
+        .block_on(instance.act(&writers, "add", "in conflict"));
+    assert!(matches!(
+        answer,
+        Err(ActionError::Unaudited {
+            outcome: Ok(CallResult::Committed(_)),
+            error: Unrecorded::Refused(AuditError::Conflict)
+        })
+    ));
+    let raised = InstanceAdminAlert::AuditEntryRefused.into();
+    assert!(instance.raised().contains(&raised));
+    assert_eq!(instance.runtime.block_on(owed_in(&writers, "tasks")), 1);
+    // Told about one entry, the Core goes on writing.
+    let next = instance
+        .runtime
+        .block_on(instance.act(&writers, "add", "the next"));
+    assert!(matches!(
+        next,
+        Err(ActionError::Unaudited { outcome: Ok(_), .. })
+    ));
+    // The log has another entry under the id of the first: only the second can be sent.
+    let owed = instance.runtime.block_on(async {
+        let writer = writers.writer(&name("tasks")).expect("an open file");
+        writer.owed_entries(0).await.expect("open").expect("read")
+    });
+    let first = OwedEntry::from_stored(&owed[0].entry).expect("an entry");
+    instance.writer.plant(AuditEntry {
+        outcome: AuditOutcome::Unknown,
+        ..first.entry().clone()
+    });
+    instance.writer.set(Mode::Records);
+    drop(writers);
+    instance.close(LONG);
+    let (writers, _) = instance.open();
+    assert_eq!(instance.writer.wait_for(2)[1].id, owed[1].id);
+    until(|| instance.runtime.block_on(owed_in(&writers, "tasks")) == 1);
+}
+
+/// AC2: the reaction to an event has its entry, under the event principal and the name of its consumer, once
+/// the partition serves; so has the attempt that fails.
+#[test]
+fn a_reaction_to_an_event_has_its_entry() {
+    let instance = Instance::new("consumer-entry");
+    let (writers, _) = instance.open();
+    let handlers = instance.execution.handlers();
+    for title in ["reacts", "breaks its consumer"] {
+        let announced = instance
+            .runtime
+            .block_on(call(&writers, handlers, "notes", "announce", title));
+        announced.expect("ran").value.expect("committed");
+    }
+    instance.close(LONG);
+    instance.open();
+    let entries = instance.writer.wait_for(4);
+    let reactions: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.principal == Principal::Event)
+        .collect();
+    assert_eq!(reactions.len(), 2, "{entries:?}");
+    let outcome = |number: usize| reactions[number].outcome.clone();
+    assert_eq!(outcome(0), AuditOutcome::Done);
+    let panicked = AuditOutcome::Failed(ErrorCode::from_static("module.panicked"));
+    assert_eq!(outcome(1), panicked);
+    for reaction in reactions {
+        assert_eq!(reaction.action.as_str(), "tasks.react");
+        assert_eq!(reaction.tier, Tier::ReversibleWrite);
+    }
 }
 
 /// An action on a module that cannot serve is refused at once, though its writer is blocked by the
-/// call that never returned; a file with no writer has its own answer.
+/// call that never returned (AC5: with its entry).
 #[test]
 fn an_action_on_a_module_that_cannot_serve_is_refused_at_once() {
     let instance = Instance::new("action-unavailable");
@@ -1553,29 +1861,18 @@ fn an_action_on_a_module_that_cannot_serve_is_refused_at_once() {
         .clock
         .advance(HANDLER_TIME_BUDGET + Duration::from_millis(1));
     instance.execution.expire_overdue();
-    let answer = instance.runtime.block_on(async {
-        let tasks = name("tasks");
-        let action = instance.execution.act(
-            ActionTimer::start(),
-            &writers,
-            &tasks,
-            |_| (),
-            async |()| Ok::<_, ((), ())>(()),
-        );
-        timeout_in(LONG, action).await
-    });
-    assert!(matches!(answer, Some(Err(ActionError::Unavailable(_)))));
+    let action = instance.act(&writers, "add", "refused");
+    let answer = instance
+        .runtime
+        .block_on(async { timeout_in(LONG, action).await });
+    assert!(matches!(
+        answer,
+        Some(Err(ActionError::Refused(Refusal::Unavailable(_))))
+    ));
+    assert_eq!(instance.outcomes(1), [refused("module_unavailable")]);
     open.send(()).expect("the handler waits");
     let ended = instance.runtime.block_on(stuck).expect("ran").value;
     assert!(ended.is_err(), "past its budget: {ended:?}");
-    let missing = instance.runtime.block_on(instance.execution.act(
-        ActionTimer::start(),
-        &writers,
-        &ModuleName::from_static("absent"),
-        |_| (),
-        async |()| Ok::<_, ((), ())>(()),
-    ));
-    assert!(matches!(missing, Err(ActionError::NotOpen)));
 }
 
 // Actions asked over a socket (Story 5.3, AC9)
@@ -1585,7 +1882,6 @@ fn an_action_on_a_module_that_cannot_serve_is_refused_at_once() {
 struct Writes {
     execution: Arc<Execution>,
     writers: Arc<PartitionWriters>,
-    entries: mpsc::Sender<bool>,
 }
 
 impl Service for Writes {
@@ -1601,34 +1897,24 @@ impl Service for Writes {
         request: Request<Ask>,
     ) -> Result<String, ClientError> {
         let title = request.body.0;
-        let entries = self.entries.clone();
-        let append = async move |outcome: Outcome| {
-            let committed = matches!(outcome, Ok(CallResult::Committed(_)));
-            entries.send(committed).expect("the test waits");
-            Ok::<_, (_, ())>(outcome)
-        };
-        let job = tool_call(self.execution.handlers(), "block", &title);
+        let job = asked_call(self.execution.handlers(), "block", &title);
+        let asked = (own_action(), invocation());
         let tasks = name("tasks");
         let action = self
             .execution
-            .act(ActionTimer::start(), &self.writers, &tasks, job, append);
+            .act(ActionTimer::start(), &self.writers, &tasks, asked, job);
         match action.await {
             Ok(_) => Ok(title),
-            Err(ActionError::Unavailable(refused)) => Err(refused.to_client_error()),
+            Err(ActionError::Refused(Refusal::Unavailable(refused))) => {
+                Err(refused.to_client_error())
+            }
             Err(other) => panic!("{other:?}"),
         }
     }
 }
 
 /// An instance whose `tasks` one unit writes over its socket, with this process in the unit.
-fn written_over_a_socket(
-    label: &str,
-) -> (
-    Instance,
-    Arc<PartitionWriters>,
-    mpsc::Receiver<bool>,
-    PathBuf,
-) {
+fn written_over_a_socket(label: &str) -> (Instance, Arc<PartitionWriters>, PathBuf) {
     struct ThisProcess(PathBuf);
     impl UnitCgroups for ThisProcess {
         fn control_group<'a>(&'a self, _: &'a PeerUnit) -> ControlGroup<'a> {
@@ -1638,11 +1924,9 @@ fn written_over_a_socket(
     }
     let instance = Instance::new(label);
     let (writers, _) = instance.open();
-    let (sender, entries) = mpsc::channel();
     let service = Writes {
         execution: Arc::clone(&instance.execution),
         writers: Arc::clone(&writers),
-        entries: sender,
     };
     let directory = scratch();
     let group = directory.join("group");
@@ -1664,7 +1948,7 @@ fn written_over_a_socket(
         .listen_peer(unit, Arc::new(ThisProcess(group)), Arc::new(service))
         .expect("listening");
     let path = directory.join("peer").join(SOCKET_UNIT).join("core.sock");
-    (instance, writers, entries, path)
+    (instance, writers, path)
 }
 
 const SOCKET_UNIT: &str = "vilicus-gateway.service";
@@ -1680,7 +1964,7 @@ fn asking(path: &Path, title: &str) -> Client {
 #[test]
 fn a_client_that_leaves_during_its_write_leaves_it_written_and_audited() {
     const TITLE: &str = "left over a socket";
-    let (instance, writers, entries, path) = written_over_a_socket("socket-client-left");
+    let (instance, writers, path) = written_over_a_socket("socket-client-left");
     let (started, open) = gate(TITLE);
     let client = asking(&path, TITLE);
     started.recv_timeout(LONG).expect("the handler runs");
@@ -1694,9 +1978,9 @@ fn a_client_that_leaves_during_its_write_leaves_it_written_and_audited() {
             client
         })
         .collect();
-    assert!(entries.try_recv().is_err());
+    assert!(instance.writer.entries().is_empty());
     open.send(()).expect("the handler waits");
-    assert!(entries.recv_timeout(LONG).expect("the entry is appended"));
+    assert_eq!(instance.outcomes(1), [AuditOutcome::Done]);
     let titles = instance.runtime.block_on(titles(&writers, "tasks"));
     assert_eq!(titles, [TITLE]);
 }
@@ -1705,7 +1989,7 @@ fn a_client_that_leaves_during_its_write_leaves_it_written_and_audited() {
 #[test]
 fn a_client_of_a_module_that_cannot_serve_is_refused_at_once() {
     const STUCK: &str = "stuck over a socket";
-    let (instance, _writers, _entries, path) = written_over_a_socket("socket-unavailable");
+    let (instance, _writers, path) = written_over_a_socket("socket-unavailable");
     let (started, open) = gate(STUCK);
     let _stuck = asking(&path, STUCK);
     started.recv_timeout(LONG).expect("the handler runs");
@@ -1791,17 +2075,9 @@ fn a_held_key_is_its_file_s() {
 
 // The latency of an action (AC6)
 
-fn written(timing: WriteTiming) -> TimedWrite<&'static str> {
-    TimedWrite {
-        value: "answer",
-        timing,
-    }
-}
-
-/// AC6: the answer comes out only once the audit entry is acknowledged, whose time counts.
+/// AC6: the time of the acknowledgement counts.
 #[test]
-fn an_action_is_answered_and_counted_after_the_audit_acknowledgement() {
-    let (runtime, _) = pool(1);
+fn an_action_is_counted_with_its_audit_acknowledgement() {
     let latencies = ActionLatencies::default();
     assert_eq!(latencies.percentile(Stage::Total, 99), None);
     let timing = WriteTiming {
@@ -1812,46 +2088,17 @@ fn an_action_is_answered_and_counted_after_the_audit_acknowledgement() {
             duration: Duration::from_millis(7),
         },
     };
-    let audit = Duration::from_millis(60);
-    let (answer, latency) = runtime
-        .block_on(ActionTimer::start().written(written(timing)).acknowledged(
-            async |answer: &'static str| {
-                assert_eq!(answer, "answer", "the entry is built from the outcome");
-                sleep(audit).await;
-                Ok::<_, ()>(answer)
-            },
-            &latencies,
-        ))
-        .expect("acknowledged");
-    assert_eq!(answer, "answer");
-    assert_eq!(latency.write, timing);
-    assert!(latency.audit >= audit);
-    assert!(latency.total >= latency.audit);
+    let (timer, audit) = (ActionTimer::start(), Duration::from_millis(60));
+    let latency = timer.acknowledged(timing, audit, &latencies);
+    assert_eq!((latency.write, latency.audit), (timing, audit));
     assert_eq!(latencies.max(Stage::Commit), Duration::from_millis(7));
     assert_eq!(latencies.max(Stage::Queue), Duration::from_millis(3));
-    assert!(latencies.percentile(Stage::Total, 99) >= Some(audit));
-}
-
-#[test]
-fn an_action_whose_audit_entry_is_refused_is_not_answered() {
-    let (runtime, _) = pool(1);
-    let latencies = ActionLatencies::default();
-    let refused = runtime.block_on(
-        ActionTimer::start()
-            .written(written(WriteTiming::default()))
-            .acknowledged(async |_| Err("the audit writer is down"), &latencies),
-    );
-    assert_eq!(
-        refused.map(|(answer, _)| answer),
-        Err("the audit writer is down")
-    );
-    assert_eq!(latencies.percentile(Stage::Total, 50), None);
+    assert_eq!(latencies.max(Stage::Audit), audit);
 }
 
 /// Gate E32-4: a stalled commit is told from a long queue, in the stages and in the log.
 #[test]
 fn a_storage_stall_is_told_from_queueing() {
-    let (runtime, _) = pool(1);
     let latencies = ActionLatencies::default();
     let slow = Duration::from_millis(329);
     let stalled = WriteTiming {
@@ -1865,13 +2112,7 @@ fn a_storage_stall_is_told_from_queueing() {
     // Received long enough ago to be above the target, as such an action is.
     let action = ActionTimer::start();
     std::thread::sleep(ACTION_LATENCY_TARGET + Duration::from_millis(5));
-    runtime
-        .block_on(
-            action
-                .written(written(stalled))
-                .acknowledged(async |answer| Ok::<_, ()>(answer), &latencies),
-        )
-        .expect("acknowledged");
+    action.acknowledged(stalled, Duration::ZERO, &latencies);
     assert_eq!(latencies.max(Stage::Commit), slow);
     assert!(latencies.max(Stage::Queue) < Duration::from_millis(2));
     assert!(
@@ -1884,26 +2125,21 @@ fn a_storage_stall_is_told_from_queueing() {
 /// A percentile is that of the actions counted, rounded up to a step, never above the longest.
 #[test]
 fn a_percentile_is_rounded_up_to_its_step() {
-    let (runtime, _) = pool(1);
     let latencies = ActionLatencies::default();
     for millis in (1..=99).map(|_| 4).chain([400]) {
         let timing = WriteTiming {
             write: Duration::from_millis(millis),
             ..WriteTiming::default()
         };
-        runtime
-            .block_on(
-                ActionTimer::start()
-                    .written(written(timing))
-                    .acknowledged(async |answer| Ok::<_, ()>(answer), &latencies),
-            )
-            .expect("acknowledged");
+        ActionTimer::start().acknowledged(timing, Duration::ZERO, &latencies);
     }
     let percentile = |percent| latencies.percentile(Stage::Write, percent);
     assert_eq!(percentile(50), Some(Duration::from_millis(5)));
     assert_eq!(percentile(99), Some(Duration::from_millis(5)));
     assert_eq!(percentile(100), Some(Duration::from_millis(400)));
 }
+
+mod audit;
 
 /// A typed refusal of the record API keeps the writer serving: nothing is committed.
 #[test]

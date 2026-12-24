@@ -6,10 +6,12 @@
 //! It is never packaged: `ci/check_packaging.py` fails when it reaches a release artefact. Without
 //! an argument it exits with status 0; `vilicus-testbed core --hang main-loop` and `--hang workers`
 //! run the Core with the testbed's modules until it hangs, for the release gate that sees systemd
-//! restart it (Story 5.1); `core --stop-during-a-call <directory>` and `--stop-during-an-endless-call`
-//! run it for the tests of its end, on the `core.db` that `--create-core-db <directory>` made and
-//! `--read-core-db` reads, if one is there, and `core --without-storage` with a storage library that cannot
-//! be initialised. `core --peers <unit>...` opens a socket for each unit, for the release gate that has
+//! restart it (Story 5.1); `core --stop-during-a-call <directory> [<audit socket>]` and
+//! `--stop-during-an-endless-call <directory>` run it for the tests of its end, on the `core.db` that
+//! `--create-core-db <directory>` made and `--read-core-db` reads, if one is there, and
+//! `core --without-storage` with a storage library that cannot be initialised.
+//! `core --unlock <directory> <audit socket>` runs it on files that the next one unlocks again, for the test
+//! that kills it before it knows that an entry is recorded (Story 6.2). `core --peers <unit>...` opens a socket for each unit, for the release gate that has
 //! doubles and intruders connect to them (Story 5.3), and `core --pending-delay` starts a security delay, for
 //! the one that has the host's CLI end its suspension (Story 5.6). `audit --append <socket>` and `audit --status <socket>` ask the
 //! audit writer something as whoever runs them (Story 6.1). Later stories add the CI test key of D102 and the start of the doubles
@@ -51,6 +53,7 @@ fn main() -> ExitCode {
         ["core", "--stop-during-an-endless-call", directory] => {
             return ended(stop::run(directory, CallLength::Endless, None));
         }
+        ["core", "--unlock", directory, audit] => return ended(stop::unlock(directory, audit)),
         ["core", "--peers", ref units @ ..] => return ended(peers::run(units)),
         ["audit", "--append", socket] => return audit::append(socket),
         ["audit", "--status", socket] => return audit::status(socket),
@@ -74,7 +77,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "Usage: vilicus-testbed [core --hang main-loop|workers | core --stop-during-a-call \
                  <directory> [<audit socket>] | core --stop-during-an-endless-call <directory> | core \
-                 --create-core-db <directory> | core --read-core-db <directory> | core \
+                 --unlock <directory> <audit socket> | core --create-core-db <directory> | core --read-core-db <directory> | core \
                  --without-storage | core --peers <unit>... | core --pending-delay | audit \
                  --append|--status <socket>]"
             );

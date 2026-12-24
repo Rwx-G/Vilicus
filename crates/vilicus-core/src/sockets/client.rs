@@ -178,6 +178,14 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "core.db is not open, and the Core cannot do this without it. Its journal says why: \
              `journalctl -u vilicus-core`."
         }
+        "admin.not_recorded" => {
+            "The audit writer records nothing now, and the Core does nothing without a record. Nothing \
+             changed. See the log of vilicus-audit.service, then try again."
+        }
+        "admin.done_unrecorded" => {
+            "It was done. The audit log does not have it yet: the Core sends its entry again until it has. \
+             See the log of vilicus-audit.service."
+        }
         "admin.core_db_failed" => {
             "core.db could not be read or written. The journal of the Core says why: \
              `journalctl -u vilicus-core`."

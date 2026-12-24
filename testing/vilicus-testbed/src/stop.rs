@@ -1,5 +1,5 @@
 //! The Core stopped while a call of module code runs (Story 5.1): SIGTERM wipes its keys at once.
-//! A call that ends still commits, and its audit entry is asked for, before the files close and the
+//! A call that ends still commits, and its audit entry is acknowledged, before the files close and the
 //! process ends in order, with an alert raised after the wipe stored in `core.db`, if there is one; one
 //! that never ends has the process abort. `tests/stop.rs` sends the
 //! signal and reads what this process prints.
@@ -9,17 +9,25 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vilicus_core::alert::InstanceAdminAlert;
+use vilicus_core::audit::Audited;
+use vilicus_core::boundary::HandlerError;
 use vilicus_core::bus::{Link, LinkTable};
-use vilicus_core::execution::{ActionTimer, Execution, OpenFile, PartitionOpening};
+use vilicus_core::execution::{
+    ActionTimer, Execution, OpenFile, PartitionOpening, PartitionWriters, ScopeFile,
+};
 use vilicus_core::process::{StartError, run_with};
 use vilicus_core::record::{Authority, Call, CallResult, Consumed, Invocation, Stamper};
 use vilicus_core::startup::NothingToRekey;
-use vilicus_core::testing::{Partition, StorageError, core_paths, create_keyed_file};
+use vilicus_core::testing::{
+    KeyEpoch, ModuleFile, Partition, StorageError, TestKeyText, core_paths, create_keyed_file,
+    create_module_file, sqlcipher_key_text,
+};
 use vilicus_mod_reference::REFERENCE;
-use vilicus_module_api::Value;
-use vilicus_types::{CallId, Id, ModuleName, Principal, Source, Taint, UtcMillis};
+use vilicus_module_api::{Records, Value};
+use vilicus_types::{
+    ActionName, CallId, Id, ModuleName, Principal, Source, Taint, Tier, UtcMillis,
+};
 
-use crate::audit::Audit;
 use crate::registry::{HANDLERS, REGISTRY};
 
 /// How long the call runs once it wrote.
@@ -40,119 +48,177 @@ impl CallLength {
     }
 }
 
-/// Runs the Core over new files in `directory`, with one call running, until SIGTERM. The entry of the call
-/// goes to the audit writer that listens on `audit`, if one does, on a connection made before the call.
+/// Runs the Core over new files in `directory`, with one call running, until SIGTERM. Its entry goes to the
+/// audit writer that listens on `audit`. Without one the call is a read, by its tier: a host that may have no audit
+/// writer lets no other begin.
 pub(crate) fn run(
     directory: &str,
     length: CallLength,
     audit: Option<&str>,
 ) -> Result<(), StartError> {
     let directory = PathBuf::from(directory);
-    let audit = audit.map(str::to_owned);
-    run_with(HANDLERS, core_paths(&directory), move |execution| {
-        call(execution, directory, length, audit)
+    let tier = match audit {
+        Some(_) => Tier::ReversibleWrite,
+        None => Tier::Read,
+    };
+    let paths = core_paths(&directory);
+    run_with(
+        HANDLERS,
+        paths,
+        audit.map(PathBuf::from),
+        move |execution| call(execution, directory, length, tier),
+    )
+}
+
+/// Runs the Core over the files of `directory`, until it is stopped: files of a fixed key, which outlive this
+/// process. When they are new, one call writes to them, and its entry goes to the audit writer that listens on
+/// `audit`. The next process unlocks them again (Story 6.2, AC6).
+pub(crate) fn unlock(directory: &str, audit: &str) -> Result<(), StartError> {
+    let directory = PathBuf::from(directory);
+    let paths = core_paths(&directory);
+    let audit = Some(PathBuf::from(audit));
+    run_with(HANDLERS, paths, audit, move |execution| async move {
+        let member =
+            Id::from_bytes(*b"\x01\x7f\x22\xe2\x79\xb0\x7c\xc3\x98\xc4\xdc\x0c\x0c\x07\x39\x00")
+                .expect("an id");
+        let mut are_new = false;
+        let files = modules()
+            .map(|module| {
+                let file = ModuleFile::new(&directory, module, Partition::Member(member));
+                if !file.path().exists() {
+                    are_new = true;
+                    create_module_file(&file, &KEY, EPOCH).expect("created");
+                }
+                ScopeFile {
+                    file,
+                    key: Arc::new(KEY),
+                }
+            })
+            .collect();
+        let writers = opened(&execution, member, files).await;
+        println!("unlocked");
+        if are_new {
+            let write = |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+                add(file, call, invocation, || {})
+            };
+            act(&execution, &writers, member, Tier::ReversibleWrite, write).await;
+        }
     })
 }
 
-async fn call(
-    execution: Arc<Execution>,
-    directory: PathBuf,
-    length: CallLength,
-    audit: Option<String>,
-) {
-    // The writer looks for this process in the cgroup of the Core, which a retry gives time to know.
-    let mut audit = audit.map(|socket| {
-        let mut left = 50;
-        loop {
-            match Audit::connect(&socket) {
-                Ok(audit) => break audit,
-                Err(error) if left == 0 => panic!("the audit writer: {error}"),
-                Err(_) => std::thread::sleep(Duration::from_millis(100)),
-            }
-            left -= 1;
-        }
-    });
-    let mut stamps = Stamps(0);
-    let member = Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch");
-    let files: Vec<_> = REGISTRY
-        .modules()
-        .iter()
-        .map(|module| {
-            create_keyed_file(&directory, ModuleName::from_static(module.name), member)
-                .expect("created")
-        })
-        .collect();
+const KEY: TestKeyText = sqlcipher_key_text([0x4b; 32]);
+const EPOCH: KeyEpoch = KeyEpoch {
+    partition_root_version: 1,
+    generation: 0,
+};
+
+fn modules() -> impl Iterator<Item = ModuleName> {
+    let modules = REGISTRY.modules().iter();
+    modules.map(|module| ModuleName::from_static(module.name))
+}
+
+async fn opened(execution: &Execution, member: Id, files: Vec<ScopeFile>) -> Arc<PartitionWriters> {
     let opening = PartitionOpening {
         partition: Partition::Member(member),
-        files: files.clone(),
+        files,
         household: Vec::new(),
         rekey: Box::new(NothingToRekey),
         links: Box::new(NoLinks),
         stamper: Box::new(Stamps(100)),
     };
     let begun = execution.open_partition(opening).expect("begun");
-    let (writers, _) = begun.finished().await.expect("opened");
-    let module = ModuleName::from_static(REFERENCE.name);
-    let job = move |file: &OpenFile<'_>| {
-        let mut stamps = Stamps(200);
-        let invocation = Invocation {
-            call_id: CallId::from(
-                Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch"),
-            ),
-            request_hash: None,
-            delivery: None,
-        };
-        let own_action = Call {
-            principal: Principal::Member,
-            source: Source::Member(member),
-            session: Taint::Trusted,
-            consumed: Consumed::NOTHING,
-            authority: Authority::OwnAction { member },
-            read: Vec::new(),
-            implicit_inputs: Vec::new(),
-        };
-        file.boundary.run(
-            file.handle,
-            &REFERENCE,
-            &own_action,
-            &invocation,
-            &mut stamps,
-            |records| {
-                let fields = [
-                    ("title", Value::Text("kept".into())),
-                    ("status", Value::Text("open".into())),
-                    ("quantity", Value::Integer(1)),
-                ];
-                records.insert("items", &fields, &[])?;
-                println!("the call runs");
-                std::thread::sleep(length.duration());
-                Ok(())
-            },
-        )
-    };
-    // The end of the process waits for this entry, so the line is out before it.
+    begun.finished().await.expect("opened").0
+}
+
+async fn call(execution: Arc<Execution>, directory: PathBuf, length: CallLength, tier: Tier) {
+    let mut stamps = Stamps(0);
+    let member = Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch");
+    let files: Vec<_> = modules()
+        .map(|module| create_keyed_file(&directory, module, member).expect("created"))
+        .collect();
+    let writers = opened(&execution, member, files.clone()).await;
     let alerts = Arc::clone(execution.alerts());
-    let append = async move |outcome| {
+    let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+        let result = add(file, call, invocation, || {
+            println!("the call runs");
+            std::thread::sleep(length.duration());
+        });
+        // On the writer, whose end the process waits for: the line is out before it.
         alerts.raise(InstanceAdminAlert::CoreDbOpenedLate);
         let keys_wiped = matches!(
             files[0].key.lend_key_text(&mut |_| Ok(())),
             Err(StorageError::KeyUnavailable)
         );
-        let committed = matches!(outcome, Ok(CallResult::Committed(_)));
+        let committed = matches!(result, Ok(CallResult::Committed(_)));
         println!("committed: {committed}, keys wiped: {keys_wiped}");
-        if let Some(audit) = &mut audit {
-            println!(
-                "entry: {}",
-                audit.record().unwrap_or_else(|error| error.to_string())
-            );
-        }
-        Ok::<_, (_, StorageError)>(outcome)
+        result
     };
-    let (answer, _) = execution
-        .act(ActionTimer::start(), &writers, &module, job, append)
-        .await
-        .expect("answered");
-    answer.expect("committed");
+    act(&execution, &writers, member, tier, job).await;
+}
+
+/// Runs `job` as an action of `member` on the reference module. How it ended is in the audit log.
+async fn act(
+    execution: &Execution,
+    writers: &Arc<PartitionWriters>,
+    member: Id,
+    tier: Tier,
+    job: impl FnOnce(&OpenFile<'_>, &Call, &Invocation) -> Result<CallResult<()>, HandlerError>
+    + Send
+    + 'static,
+) {
+    let mut stamps = Stamps(200);
+    let action = ActionName::from_static("testbed.act");
+    let invocation = Invocation {
+        audited: Audited::new(action, tier, &"kept".to_owned()).expect("hashed"),
+        call_id: CallId::from(
+            Id::new_v7(stamps.now(), stamps.id_random()).expect("after the epoch"),
+        ),
+        request_hash: None,
+        delivery: None,
+    };
+    let own_action = Call {
+        principal: Principal::Member,
+        source: Source::Member(member),
+        session: Taint::Trusted,
+        consumed: Consumed::NOTHING,
+        authority: Authority::OwnAction { member },
+        read: Vec::new(),
+        implicit_inputs: Vec::new(),
+    };
+    let module = ModuleName::from_static(REFERENCE.name);
+    let asked = (own_action, invocation);
+    let acting = execution.act(ActionTimer::start(), writers, &module, asked, job);
+    if let Err(error) = acting.await {
+        println!("not answered: {error}");
+    }
+}
+
+/// Adds one record, then does `meanwhile` inside the call.
+fn add(
+    file: &OpenFile<'_>,
+    call: &Call,
+    invocation: &Invocation,
+    meanwhile: impl FnOnce(),
+) -> Result<CallResult<()>, HandlerError> {
+    let write = |records: &mut dyn Records| {
+        let fields = [
+            ("title", Value::Text("kept".into())),
+            ("status", Value::Text("open".into())),
+            ("quantity", Value::Integer(1)),
+        ];
+        records.insert("items", &fields, &[])?;
+        meanwhile();
+        Ok(())
+    };
+    let mut stamps = Stamps(300);
+    file.boundary.run(
+        file.handle,
+        &REFERENCE,
+        call,
+        invocation,
+        &mut stamps,
+        write,
+    )
 }
 
 struct NoLinks;

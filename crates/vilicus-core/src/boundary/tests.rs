@@ -25,6 +25,7 @@ use vilicus_types::{
 
 use super::{Boundary, HandlerError, in_module_code};
 use crate::alert::InstanceAdminAlert;
+use crate::audit::tests::audited;
 use crate::availability::{Fault, ModuleStates, MonotonicClock, Stage, StageRefused};
 use crate::handlers::{Handlers, HandlersError};
 use crate::record::tests::{KEY, create_sql, noon, raw_connection, raw_rows, scratch_dir};
@@ -241,6 +242,7 @@ fn invocation(stamper: &mut TestStamper) -> Invocation {
     let now = stamper.now();
     let id = Id::new_v7(now, stamper.id_random()).expect("after the epoch");
     Invocation {
+        audited: audited(),
         call_id: CallId::from(id),
         request_hash: None,
         delivery: None,

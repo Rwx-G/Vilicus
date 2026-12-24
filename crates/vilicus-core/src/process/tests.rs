@@ -11,6 +11,7 @@ use tokio::runtime::Runtime;
 use vilicus_types::{ModuleName, Partition};
 
 use super::*;
+use crate::audit::tests::{PATIENT, Writer, recording};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{self, BesideNewCoreDb};
@@ -27,7 +28,8 @@ fn started() -> (Runtime, Execution) {
     let registry = Registry::new(&[]).expect("no module");
     let handlers = Handlers::new(registry, &[]).expect("no code");
     let cores = NonZeroUsize::new(2).expect("two");
-    Execution::start(handlers, Arc::new(ModuleStates::new()), cores).expect("started")
+    let states = Arc::new(ModuleStates::new());
+    Execution::start(handlers, states, cores, Writer::new().socket, PATIENT).expect("started")
 }
 
 // The sockets at the start (Story 5.3)
@@ -57,7 +59,7 @@ fn the_sockets_are_made_before_the_loop() {
         &Arc::default(),
     );
     let sockets = sockets.expect("open").expect("there");
-    let admin = AdminService::new(Arc::default());
+    let admin = AdminService::new(Arc::default(), recording(runtime.handle()));
     listen_on(&sockets, admin, listen).expect("made");
     assert!(listened);
 }

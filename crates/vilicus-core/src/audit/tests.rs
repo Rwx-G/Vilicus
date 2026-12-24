@@ -1,0 +1,299 @@
+//! Story 6.2: the way of an entry to the audit log. The writer here is a thread of the test, which does as the
+//! test says; the product writer and the Core meet in the release gate.
+
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+
+use vilicus_proto::audit::{
+    AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditHash, AuditMessage, AuditPosition, AuditReceipt,
+    AuditReply, AuditRequest,
+};
+use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
+use vilicus_proto::{SocketKind, frame};
+use vilicus_types::{ActionName, Tier};
+
+use super::*;
+use crate::sockets::tests::scratch;
+
+const KIND: SocketKind = SocketKind::Control;
+
+/// Far above what any step of these tests takes.
+pub(crate) const LONG: Duration = Duration::from_secs(30);
+
+/// For a writer that answers, or that the test makes answer.
+pub(crate) const PATIENT: Bounds = Bounds {
+    append: LONG,
+    again: Duration::from_millis(10),
+    reconnect: Duration::from_millis(20),
+    owed: Duration::from_millis(50),
+};
+
+/// For one that does not.
+pub(crate) const SHORT: Bounds = Bounds {
+    append: Duration::from_millis(400),
+    ..PATIENT
+};
+
+/// What the writer does of an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Records,
+    Refuses(AuditError),
+    /// Reads, and never answers.
+    Silent,
+    /// Closes the connection on whatever it is asked.
+    Leaves,
+    /// Records the entry, and closes the connection in the place of the answer.
+    RecordsUnsaid,
+    /// Waits until the test sets another mode.
+    Holds,
+}
+
+struct Log {
+    mode: Mode,
+    id: Id,
+    entries: Vec<AuditEntry>,
+    /// Entries it was sent, whatever became of them.
+    sent: usize,
+    /// The connections that are open.
+    open: Vec<(usize, UnixStream)>,
+    /// How many were taken.
+    taken: usize,
+    most: usize,
+}
+
+/// An audit writer of the test.
+#[derive(Clone)]
+pub(crate) struct Writer {
+    pub(crate) socket: PathBuf,
+    log: Arc<(Mutex<Log>, Condvar)>,
+}
+
+impl Writer {
+    pub(crate) fn new() -> Self {
+        let socket = scratch().join("append.sock");
+        let listener = UnixListener::bind(&socket).expect("bound");
+        let log = Log {
+            mode: Mode::Records,
+            id: id(1),
+            entries: Vec::new(),
+            sent: 0,
+            open: Vec::new(),
+            taken: 0,
+            most: 0,
+        };
+        let writer = Self {
+            socket,
+            log: Arc::new((Mutex::new(log), Condvar::new())),
+        };
+        let serving = writer.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let serving = serving.clone();
+                let client = client.expect("a client");
+                std::thread::spawn(move || {
+                    let copy = client.try_clone().expect("a copy");
+                    let number = serving.took(copy);
+                    serving.serve(client);
+                    serving.log().open.retain(|(open, _)| *open != number);
+                });
+            }
+        });
+        writer
+    }
+
+    fn log(&self) -> MutexGuard<'_, Log> {
+        self.log.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn set(&self, mode: Mode) {
+        self.log().mode = mode;
+        self.log.1.notify_all();
+    }
+
+    /// Puts another log, an empty one, in the place of this one.
+    fn replace(&self, id: Id) {
+        let mut log = self.log();
+        log.id = id;
+        log.entries.clear();
+    }
+
+    /// Has the log hold `entry`, which no Core sent.
+    pub(crate) fn plant(&self, entry: AuditEntry) {
+        self.log().entries.push(entry);
+    }
+
+    /// Drops the entries of `action`, which the test does not count.
+    pub(crate) fn forget(&self, action: &str) {
+        self.log()
+            .entries
+            .retain(|entry| entry.action.as_str() != action);
+    }
+
+    pub(crate) fn entries(&self) -> Vec<AuditEntry> {
+        self.log().entries.clone()
+    }
+
+    /// The entries, once there are `count`.
+    pub(crate) fn wait_for(&self, count: usize) -> Vec<AuditEntry> {
+        self.wait(|log| log.entries.len() >= count).entries.clone()
+    }
+
+    /// Returns once `count` entries were sent.
+    pub(crate) fn wait_sent(&self, count: usize) {
+        drop(self.wait(|log| log.sent >= count));
+    }
+
+    fn wait(&self, is_so: impl Fn(&Log) -> bool) -> MutexGuard<'_, Log> {
+        let (log, late) = self
+            .log
+            .1
+            .wait_timeout_while(self.log(), LONG, |log| !is_so(log))
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(!late.timed_out(), "{} entries", log.entries.len());
+        log
+    }
+
+    fn took(&self, client: UnixStream) -> usize {
+        let mut log = self.log();
+        log.taken += 1;
+        let number = log.taken;
+        log.open.push((number, client));
+        log.most = log.most.max(log.open.len());
+        number
+    }
+
+    /// How many connections are open, and how many ever were.
+    fn connections(&self) -> (usize, usize) {
+        let log = self.log();
+        (log.open.len(), log.taken)
+    }
+
+    /// The most that were open at once.
+    fn most_at_once(&self) -> usize {
+        self.log().most
+    }
+
+    /// Ends the connections.
+    fn hang_up(&self) {
+        for (_, client) in &self.log().open {
+            client.shutdown(std::net::Shutdown::Both).expect("shut");
+        }
+    }
+
+    fn serve(&self, mut client: UnixStream) -> Option<()> {
+        let hello: Hello = frame::read_message(&mut client, KIND).ok()?;
+        assert_eq!(hello.protocol, AUDIT_PROTOCOL);
+        if self.log().mode == Mode::Leaves {
+            return None;
+        }
+        let accepted = HelloReply::Accepted(FIRST_VERSION);
+        frame::write_message(&mut client, KIND, &accepted).ok()?;
+        loop {
+            let asked: AuditMessage = frame::read_message(&mut client, KIND).ok()?;
+            let answer: AuditMessage = match asked {
+                Message::Ping => match self.log().mode {
+                    Mode::Leaves => return None,
+                    Mode::Silent => continue,
+                    _ => Message::Pong,
+                },
+                Message::Request(request) => {
+                    let AuditRequest::Append(entry) = request.body;
+                    assert_eq!(
+                        request.call_id,
+                        Some(entry.id),
+                        "the call id is the entry's"
+                    );
+                    match self.append(*entry) {
+                        Some(result) => Message::Response(Response {
+                            request_id: request.request_id,
+                            result: result.map_err(|error| error.to_client_error()),
+                        }),
+                        None if self.log().mode == Mode::Silent => continue,
+                        None => return None,
+                    }
+                }
+                other => panic!("the Core asks: {other:?}"),
+            };
+            frame::write_message(&mut client, KIND, &answer).ok()?;
+        }
+    }
+
+    /// What it answers to `entry`; nothing when it does not.
+    fn append(&self, entry: AuditEntry) -> Option<Result<AuditReply, AuditError>> {
+        self.log().sent += 1;
+        self.log.1.notify_all();
+        let mut log = self.wait(|log| log.mode != Mode::Holds);
+        match log.mode {
+            Mode::Refuses(error) => return Some(Err(error)),
+            Mode::Silent | Mode::Leaves => return None,
+            Mode::Records | Mode::RecordsUnsaid | Mode::Holds => {}
+        }
+        let place = match log.entries.iter().position(|known| known.id == entry.id) {
+            Some(place) if log.entries[place] != entry => return Some(Err(AuditError::Conflict)),
+            Some(place) => place,
+            None => {
+                log.entries.push(entry);
+                self.log.1.notify_all();
+                log.entries.len() - 1
+            }
+        };
+        if log.mode == Mode::RecordsUnsaid {
+            return None;
+        }
+        Some(Ok(AuditReply::Recorded(AuditReceipt {
+            log: log.id,
+            position: AuditPosition {
+                sequence: place as u64 + 1,
+                hash: AuditHash([0; AUDIT_HASH_LEN]),
+            },
+        })))
+    }
+}
+
+fn id(number: u8) -> Id {
+    Id::new_v7(vilicus_types::UtcMillis::UNIX_EPOCH, [number; 10]).expect("in range")
+}
+
+/// A trail to a writer that records everything, for a test about something else.
+pub(crate) fn recording(runtime: &Handle) -> Trail {
+    trail_to(runtime, &Writer::new(), Arc::default(), PATIENT).0
+}
+
+pub(crate) fn trail_to(
+    runtime: &Handle,
+    writer: &Writer,
+    core_db: Arc<Opening>,
+    bounds: Bounds,
+) -> (Trail, Arc<Alerts>) {
+    let alerts = Arc::new(Alerts::default());
+    let trail = Trail::start(
+        runtime,
+        writer.socket.clone(),
+        core_db,
+        Arc::clone(&alerts),
+        bounds,
+    );
+    (trail.expect("started"), alerts)
+}
+
+/// Something to record.
+pub(crate) fn owed(number: u8) -> OwedEntry {
+    let action = ActionName::from_static("test.owed");
+    let audited = Audited::new(action, Tier::ReversibleWrite, &u64::from(number)).expect("hashed");
+    let event = Event::Command {
+        audited: &audited,
+        outcome: AuditOutcome::Done,
+    };
+    event
+        .entry(crate::record::tests::noon(), [number; 10])
+        .expect("made")
+}
+
+/// What the audit entry of a call says in a test about something else.
+pub(crate) fn audited() -> Audited {
+    let action = ActionName::from_static("test.act");
+    Audited::new(action, Tier::ReversibleWrite, &true).expect("hashed")
+}
+
+mod trail;

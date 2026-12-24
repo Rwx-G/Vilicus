@@ -153,7 +153,7 @@ fn client(core: &Core, path: &Path, place: Duration) -> AdminClient {
 }
 
 fn admin() -> AdminService {
-    AdminService::new(Arc::default())
+    crate::sockets::tests::admin_service()
 }
 
 fn clock_state(client: &AdminClient) -> Result<vilicus_proto::admin::AdminReply, AskError> {

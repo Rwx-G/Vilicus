@@ -389,6 +389,12 @@ pub enum InstanceAdminAlert {
     /// The egress proxy failed its health check several times in a row: nobody goes out, or a caller does
     /// not (AD-16).
     EgressProxyAway,
+    /// The audit writer does not record: writes are refused until it does (AD-17).
+    AuditWriterAway,
+    /// The audit writer refused one entry for good: the log has another one under its id.
+    AuditEntryRefused,
+    /// Another audit log takes the entries than before. Nobody but an operator puts one in its place.
+    AuditLogReplaced,
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -612,6 +618,18 @@ impl fmt::Display for InstanceAdminAlert {
             Self::EgressProxyAway => formatter.write_str(
                 "the egress proxy does not work: no process of Vilicus reaches the network, or one of them \
                  does not; see the log of vilicus-egress.service",
+            ),
+            Self::AuditWriterAway => formatter.write_str(
+                "the audit writer does not record: writes are refused until it does; see the log of \
+                 vilicus-audit.service",
+            ),
+            Self::AuditEntryRefused => formatter.write_str(
+                "the audit log holds another entry under the id of one the Core made, which is not \
+                 recorded; the log of the Core says which",
+            ),
+            Self::AuditLogReplaced => formatter.write_str(
+                "another audit log took the place of the last one: if nobody meant it, look for the old \
+                 one in the backups",
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

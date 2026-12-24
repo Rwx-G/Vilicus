@@ -26,6 +26,7 @@
 use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -33,6 +34,7 @@ use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time::Instant;
 
 use crate::alert::Alerts;
+use crate::audit::{APPEND_SOCKET, Bounds, Trail};
 use crate::availability::ModuleStates;
 use crate::clock::Clocks;
 use crate::core_db::{ClockTrust, CoreDb, CoreDbUnavailable, CorePaths, Opening};
@@ -48,7 +50,7 @@ mod progress;
 mod tests;
 mod writer;
 
-pub use action::ActionError;
+pub use action::{ActionError, Refusal};
 pub use latency::{ACTION_LATENCY_TARGET, ActionLatencies, ActionLatency, ActionTimer, Stage};
 use partition::Partitions;
 pub use partition::{
@@ -56,7 +58,7 @@ pub use partition::{
     PartitionOpening, PartitionWriters,
 };
 pub use pool::{BlockingPool, DeriveError, PoolError};
-use progress::Progress;
+pub(crate) use progress::{InProgress, Progress};
 pub use writer::{Commits, FileWriter, OpenFile, ScopeFile, TimedWrite, WriteTiming, WriterError};
 
 /// Bytes of stack of every thread that may run a key operation or module code: the threads of the
@@ -103,6 +105,7 @@ pub struct Execution {
     partitions: Arc<Partitions>,
     alerts: Arc<Alerts>,
     core_db: Arc<Opening>,
+    trail: Trail,
     /// The threads that may hold a file or run a job: the pool's jobs, the writers, the deliveries.
     threads: Progress,
 }
@@ -118,11 +121,14 @@ impl fmt::Debug for Execution {
 
 impl Execution {
     /// The async runtime and the execution model over it, for `cores` cores: that many runtime
-    /// workers and [`pool_permits`] of them for the pool.
+    /// workers and [`pool_permits`] of them for the pool. The audit writer listens on `audit`, and is waited
+    /// for as `bounds` says.
     pub(crate) fn start(
         handlers: Handlers,
         states: Arc<ModuleStates>,
         cores: NonZeroUsize,
+        audit: PathBuf,
+        bounds: Bounds,
     ) -> io::Result<(Runtime, Self)> {
         let permits = pool_permits(cores);
         let runtime = Builder::new_multi_thread()
@@ -135,14 +141,27 @@ impl Execution {
             .build()?;
         let threads = Progress::new();
         let alerts = Arc::new(Alerts::default());
+        let core_db = Arc::<Opening>::default();
+        let trail = Trail::start(
+            runtime.handle(),
+            audit,
+            Arc::clone(&core_db),
+            Arc::clone(&alerts),
+            bounds,
+        )?;
         let execution = Self {
             runtime: runtime.handle().clone(),
             workers: cores,
             pool: BlockingPool::new(runtime.handle().clone(), permits, threads.clone()),
             handlers,
-            partitions: Arc::new(Partitions::new(Arc::clone(&states), Arc::clone(&alerts))),
+            partitions: Arc::new(Partitions::new(
+                Arc::clone(&states),
+                Arc::clone(&alerts),
+                trail.clone(),
+            )),
             alerts,
-            core_db: Arc::default(),
+            core_db,
+            trail,
             states,
             latencies: Arc::new(ActionLatencies::default()),
             threads,
@@ -150,12 +169,15 @@ impl Execution {
         Ok((runtime, execution))
     }
 
-    /// As [`start`](Self::start), for the cores this process may use.
+    /// As [`start`](Self::start), for the cores this process may use and the audit writer of the host, or
+    /// the one on `audit`.
     pub(crate) fn start_on_host(
         handlers: Handlers,
         states: Arc<ModuleStates>,
+        audit: Option<PathBuf>,
     ) -> io::Result<(Runtime, Self)> {
-        Self::start(handlers, states, cores()?)
+        let audit = audit.unwrap_or_else(|| APPEND_SOCKET.into());
+        Self::start(handlers, states, cores()?, audit, Bounds::CORE)
     }
 
     /// How many threads the async runtime runs its tasks on.
@@ -186,6 +208,16 @@ impl Execution {
     /// Where the Core's components raise their alerts.
     pub fn alerts(&self) -> &Arc<Alerts> {
         &self.alerts
+    }
+
+    /// The way to the audit log.
+    pub fn trail(&self) -> &Trail {
+        &self.trail
+    }
+
+    /// Has the audit entries `core.db` holds sent for as long as the Core runs.
+    pub(crate) fn send_core_entries(&self) {
+        self.runtime.spawn(self.trail.clone().send_core_entries());
     }
 
     /// `core.db`, when it is open.

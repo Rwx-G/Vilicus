@@ -23,6 +23,7 @@ use super::{
     RecordError, ReportTo, decode_row, effects_to_perform, record_effect_outcome,
     retry_failed_effect, run_call,
 };
+use crate::audit::tests::audited;
 
 fn key<'a>(call: &'a Call, invocation: &Invocation) -> CallKey<'a> {
     CallKey {
@@ -706,6 +707,7 @@ fn a_consumers_call_records_its_event_with_its_effect() {
         consumer: "notes",
     };
     let invocation = |call_id: Id| Invocation {
+        audited: audited(),
         call_id: call_id.into(),
         request_hash: None,
         delivery: Some(delivery),
@@ -758,6 +760,7 @@ fn a_consumers_call_records_its_event_with_its_effect() {
     assert!(!ran.get());
     assert_eq!(content(&handle), after);
     let other_consumer = Invocation {
+        audited: audited(),
         call_id: member_id(64).into(),
         request_hash: None,
         delivery: Some(EventDelivery {
@@ -774,6 +777,7 @@ fn a_consumers_call_records_its_event_with_its_effect() {
     ));
 
     let without_delivery = Invocation {
+        audited: audited(),
         call_id: member_id(65).into(),
         request_hash: None,
         delivery: None,
@@ -877,7 +881,7 @@ fn a_call_id_reused_for_another_request_is_refused() {
     let after = content(&handle);
     let reused = Invocation {
         request_hash: Some([2; 32]),
-        ..first
+        ..first.clone()
     };
     let outcome = run_call(&handle, module, &by, &reused, &mut stamper, body);
     assert!(
@@ -886,10 +890,10 @@ fn a_call_id_reused_for_another_request_is_refused() {
     );
     assert_eq!(content(&handle), after);
     for same in [
-        first,
+        first.clone(),
         Invocation {
             request_hash: None,
-            ..first
+            ..first.clone()
         },
     ] {
         assert!(matches!(
@@ -1025,6 +1029,7 @@ fn a_name_based_call_id_deduplicates_a_rule_action() {
     bytes[6] = 0x5b;
     bytes[8] = 0x9b;
     let invocation = Invocation {
+        audited: audited(),
         call_id: vilicus_types::CallId::from_bytes(bytes).expect("a version 5 UUID"),
         request_hash: None,
         delivery: None,

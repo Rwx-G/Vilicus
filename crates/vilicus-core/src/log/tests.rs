@@ -39,7 +39,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// The first form of `secret` that `text` holds.
-fn leaked(text: &str, secret: &[u8]) -> Option<&'static str> {
+pub(crate) fn leaked(text: &str, secret: &[u8]) -> Option<&'static str> {
     let lower = text.to_lowercase();
     if text
         .as_bytes()

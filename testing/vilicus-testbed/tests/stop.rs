@@ -1,22 +1,166 @@
 //! Story 5.1: SIGTERM during a call of module code. The keys are wiped at once. A call that ends
-//! commits, its audit entry is asked for, its file closes with an empty write-ahead log, and the Core
+//! commits, its audit entry is acknowledged, its file closes with an empty write-ahead log, and the Core
 //! ends with status 0. A call that never ends has the Core abort within its bound, with no core
 //! written; a Core whose storage library cannot be initialised never reports readiness.
+//! Story 6.2, AC6: a Core that is killed before it knows that the entry of a write is recorded has it recorded
+//! once, whatever the writer did of it.
 
 use std::io::{BufRead, BufReader, Lines, Read};
-use std::os::unix::net::UnixDatagram;
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use vilicus_proto::audit::{
+    AUDIT_HASH_LEN, AuditEntry, AuditHash, AuditMessage, AuditOutcome, AuditPosition, AuditReceipt,
+    AuditReply, AuditRequest,
+};
+use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
+use vilicus_proto::{SocketKind, frame};
+use vilicus_types::Id;
+
 const SIGABRT: i32 = 6;
+
+/// Far above what any step of these tests takes.
+const LONG: Duration = Duration::from_secs(30);
+
+/// The id of the writer's log.
+const LOG: [u8; 16] = *b"\x01\x7f\x22\xe2\x79\xb0\x7c\xc3\x98\xc4\xdc\x0c\x0c\x07\x39\x00";
+
+/// How the writer of the test does with an entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Records,
+    /// Keeps it, and never answers.
+    RecordsUnsaid,
+    /// Forgets it, and never answers.
+    Forgets,
+}
+
+struct Log {
+    /// How the writer does with the entries of `testbed.act`, and how many of these it was sent.
+    mode: Mode,
+    sent: usize,
+    entries: Vec<AuditEntry>,
+}
+
+/// An audit writer of the test.
+#[derive(Clone)]
+struct Writer(Arc<(Mutex<Log>, Condvar)>);
+
+impl Writer {
+    fn new(socket: &Path) -> Self {
+        let writer = Self(Arc::new((
+            Mutex::new(Log {
+                mode: Mode::Records,
+                sent: 0,
+                entries: Vec::new(),
+            }),
+            Condvar::new(),
+        )));
+        let listener = UnixListener::bind(socket).expect("bound");
+        let serving = writer.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let serving = serving.clone();
+                std::thread::spawn(move || serving.serve(client.expect("a client")));
+            }
+        });
+        writer
+    }
+
+    fn set(&self, mode: Mode) {
+        self.0.0.lock().expect("held").mode = mode;
+    }
+
+    fn serve(&self, mut client: UnixStream) -> Option<()> {
+        const KIND: SocketKind = SocketKind::Control;
+        let _: Hello = frame::read_message(&mut client, KIND).ok()?;
+        frame::write_message(&mut client, KIND, &HelloReply::Accepted(FIRST_VERSION)).ok()?;
+        loop {
+            let asked: AuditMessage = frame::read_message(&mut client, KIND).ok()?;
+            let answer: AuditMessage = match asked {
+                Message::Request(request) => {
+                    let AuditRequest::Append(entry) = request.body;
+                    let Some(sequence) = self.record(*entry) else {
+                        continue;
+                    };
+                    Message::Response(Response {
+                        request_id: request.request_id,
+                        result: Ok(AuditReply::Recorded(AuditReceipt {
+                            log: Id::from_bytes(LOG).expect("an id"),
+                            position: AuditPosition {
+                                sequence,
+                                hash: AuditHash([0; AUDIT_HASH_LEN]),
+                            },
+                        })),
+                    })
+                }
+                _ => Message::Pong,
+            };
+            frame::write_message(&mut client, KIND, &answer).ok()?;
+        }
+    }
+
+    /// The place of `entry`, when it is answered.
+    fn record(&self, entry: AuditEntry) -> Option<u64> {
+        let mut state = self.0.0.lock().expect("held");
+        let Log {
+            mode,
+            sent,
+            entries,
+        } = &mut *state;
+        let is_of_the_act = entry.action.as_str() == "testbed.act";
+        let mode = if is_of_the_act { *mode } else { Mode::Records };
+        *sent += usize::from(is_of_the_act);
+        self.0.1.notify_all();
+        if mode == Mode::Forgets {
+            return None;
+        }
+        let known = entries.iter().position(|known| known.id == entry.id);
+        if let Some(place) = known {
+            assert_eq!(entries[place], entry, "the same to the byte");
+        } else {
+            entries.push(entry);
+        }
+        (mode == Mode::Records).then_some(known.unwrap_or(entries.len() - 1) as u64 + 1)
+    }
+
+    /// Returns once `count` entries of the act were sent.
+    fn wait_sent(&self, count: usize) {
+        let state = self.0.0.lock().expect("held");
+        let waited = self
+            .0
+            .1
+            .wait_timeout_while(state, LONG, |state| state.sent < count);
+        assert!(!waited.expect("held").1.timed_out(), "{count} entries");
+    }
+
+    /// The outcomes recorded of `action`.
+    fn outcomes(&self, action: &str) -> Vec<AuditOutcome> {
+        let state = self.0.0.lock().expect("held");
+        let entries = state.entries.iter();
+        let of_action = entries.filter(|entry| entry.action.as_str() == action);
+        of_action.map(|entry| entry.outcome.clone()).collect()
+    }
+}
 
 /// The Core of the testbed with one call running over new files.
 struct Core {
     process: Child,
     lines: Lines<BufReader<ChildStdout>>,
     directory: PathBuf,
+}
+
+/// A directory of `label` with a new `core.db`, and one of its own for the socket of an audit writer.
+fn scratch(label: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("testbed{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("scratch directory");
+    testbed("--create-core-db", &directory);
+    directory
 }
 
 /// What the testbed prints for `option` on `directory`, in a process of its own.
@@ -39,27 +183,28 @@ fn uptime(stored: &str) -> u64 {
 }
 
 impl Core {
-    /// Returns once the call runs.
-    fn start(option: &str) -> Self {
-        let directory =
-            std::env::temp_dir().join(format!("testbed{option}-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("scratch directory");
-        testbed("--create-core-db", &directory);
+    /// Returns once the call runs, whose entry goes to the audit writer that listens on `audit`.
+    fn start(option: &str, directory: PathBuf, audit: Option<&Path>) -> Self {
+        let mut core = Self::spawn(option, directory, audit);
+        assert_eq!(core.line(), "the call runs");
+        core
+    }
+
+    fn spawn(option: &str, directory: PathBuf, audit: Option<&Path>) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
             .args(["core", option])
             .arg(&directory)
+            .args(audit)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("started");
         let lines = BufReader::new(process.stdout.take().expect("piped")).lines();
-        let mut core = Self {
+        Self {
             process,
             lines,
             directory,
-        };
-        assert_eq!(core.line(), "the call runs");
-        core
+        }
     }
 
     fn line(&mut self) -> String {
@@ -92,7 +237,11 @@ impl Drop for Core {
 
 #[test]
 fn a_call_running_at_sigterm_commits_after_the_keys_are_wiped() {
-    let mut core = Core::start("--stop-during-a-call");
+    let directory = scratch("--stop-during-a-call");
+    let socket = directory.join("append.sock");
+    let writer = Writer::new(&socket);
+    let mut core = Core::start("--stop-during-a-call", directory, Some(&socket));
+    assert!(writer.outcomes("testbed.act").is_empty());
     core.terminate();
     assert_eq!(core.line(), "committed: true, keys wiped: true");
     let status = core.process.wait().expect("ended");
@@ -104,6 +253,9 @@ fn a_call_running_at_sigterm_commits_after_the_keys_are_wiped() {
     // would say so, and leave its log behind.
     assert!(messages.contains("slow action"), "{messages}");
     assert_eq!(messages.lines().count(), 7, "{messages}");
+    // Story 6.2, AC5: with the keys wiped, before the process ended.
+    assert_eq!(writer.outcomes("testbed.act"), [AuditOutcome::Done]);
+    assert_eq!(writer.outcomes("instance.create"), [AuditOutcome::Done]);
     // Second review of Story 5.2, N1: the alert was raised after the wipe, and the call took 2 seconds
     // of an uptime that is saved each minute only.
     let stored = testbed("--read-core-db", &core.directory);
@@ -124,7 +276,8 @@ fn a_call_running_at_sigterm_commits_after_the_keys_are_wiped() {
 /// aborts, within its bound of 16 seconds, after its limit on core files was seen at zero.
 #[test]
 fn a_call_that_never_ends_has_the_core_abort_without_a_core_file() {
-    let mut core = Core::start("--stop-during-an-endless-call");
+    let option = "--stop-during-an-endless-call";
+    let mut core = Core::start(option, scratch(option), None);
     let limits = format!("/proc/{}/limits", core.process.id());
     let limits = std::fs::read_to_string(limits).expect("limits");
     let limit = limits
@@ -156,6 +309,46 @@ fn a_call_that_never_ends_has_the_core_abort_without_a_core_file() {
     // The writer of core.db was not the stuck one: it was told to stop after 10 seconds.
     let stored = testbed("--read-core-db", &core.directory);
     assert!(uptime(&stored) >= 9_900, "{stored}");
+}
+
+/// Story 6.2, AC6: SIGKILL between the commit of a write and the acknowledgement of its entry, which the log
+/// got or not. The next unlock has it recorded, and the one after does not send it again.
+#[test]
+fn a_core_killed_before_the_acknowledgement_has_the_entry_recorded_once() {
+    for (label, mode) in [
+        ("-kill-forgotten", Mode::Forgets),
+        ("-kill-unsaid", Mode::RecordsUnsaid),
+    ] {
+        let directory = scratch(label);
+        let socket = directory.join("append.sock");
+        let writer = Writer::new(&socket);
+        writer.set(mode);
+        let unlock = || Core::spawn("--unlock", directory.clone(), Some(&socket));
+        let mut killed = unlock();
+        assert_eq!(killed.line(), "unlocked");
+        writer.wait_sent(1);
+        killed.process.kill().expect("killed");
+        killed.process.wait().expect("ended");
+        // Its directory is that of the next ones.
+        std::mem::forget(killed);
+        writer.set(Mode::Records);
+        let mut sent = Vec::new();
+        for _ in 0..2 {
+            let mut core = unlock();
+            assert_eq!(core.line(), "unlocked");
+            writer.wait_sent(2);
+            // Time for an entry that is sent once more.
+            std::thread::sleep(Duration::from_millis(500));
+            core.terminate();
+            let status = core.process.wait().expect("ended");
+            assert_eq!(status.code(), Some(0), "{}", core.messages());
+            std::mem::forget(core);
+            sent.push(writer.0.0.lock().expect("held").sent);
+        }
+        assert_eq!(writer.outcomes("testbed.act"), [AuditOutcome::Done]);
+        assert_eq!(sent, [2, 2], "{label}: sent at the first unlock alone");
+        std::fs::remove_dir_all(&directory).expect("removed");
+    }
 }
 
 #[test]

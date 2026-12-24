@@ -1,20 +1,171 @@
 #!/bin/sh
-# Run by dpkg as root once the files are gone. Neither a removal nor a purge deletes anything of the household.
+# Run by dpkg as root once the files are gone. A removal deletes nothing of the household. A purge erases all of it
+# once that was confirmed twice at a terminal, and nothing otherwise (D170, point 6). It asks by itself: essential
+# packages alone are sure to be there by now, debconf is none, and no answer stored beforehand may count.
 set -e
 
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
   systemctl --system daemon-reload
 fi
+if [ "$1" != purge ]; then exit 0; fi
 
-if [ "$1" = purge ]; then
-  # What the package depends on may be gone by now.
-  if [ -x /usr/bin/deb-systemd-helper ]; then
-    deb-systemd-helper purge vilicus.target vilicus-core.service vilicus-audit.service vilicus-egress.service \
-      vilicus-units.socket vilicus-units-egress.socket vilicus-units-audit.socket vilicus-gateway.service vilicus-gateway.socket >/dev/null
-  fi
-  if [ -e /var/lib/vilicus ]; then
-    echo "vilicus: the data of the household stay in /var/lib/vilicus, and the keys that open them in"
-    echo "  /etc/credstore.encrypted. An installation takes them up again. To destroy both, for good, as root:"
-    echo "  rm -r /var/lib/vilicus /etc/credstore.encrypted/vilicus.instance-key /etc/credstore.encrypted/vilicus.audit-key"
-  fi
+data=/var/lib/vilicus
+store=/etc/credstore.encrypted
+# With the names that end with .new, which `vilicus instance create` gives until a key is in place.
+keys="$store/vilicus.instance-key $store/vilicus.instance-key.new $store/vilicus.audit-key $store/vilicus.audit-key.new"
+directories="$data /etc/vilicus /run/vilicus /run/vilicus-instance-create"
+users="vilicus-core vilicus-gateway vilicus-audit vilicus-egress"
+
+# Those of the paths given that are there, a link to nothing included.
+there() {
+  for path; do
+    if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\n' "$path"; fi
+  done
+}
+
+# What this host has, without an empty directory: dpkg removes that of the settings only after this script.
+found() {
+  for path in $(there $keys $directories); do
+    if [ -L "$path" ] || [ ! -d "$path" ] || [ -n "$(ls -A "$path")" ]; then printf '%s\n' "$path"; fi
+  done
+}
+
+keep() {
+  echo "vilicus: $1, so nothing of the household is erased. This host keeps:"
+  found | sed 's/^/  /'
+  echo "  the users vilicus-*"
+  echo "  An installation takes the household up again, with the default settings: dpkg removed its file in"
+  echo "  /etc/vilicus before this. To erase the household later, for good, install vilicus again and purge it at a"
+  echo "  terminal, or as root:"
+  echo "  rm -rf --one-file-system" $(found)
+  echo "  for user in $users; do userdel \$user; done"
+  exit 0
+}
+
+# Before a question is asked. dpkg keeps the package as removed but not purged, so that a purge can be run again.
+blocked() {
+  echo "vilicus: nothing of the household is erased: $1. Then run the purge again." >&2
+  exit 1
+}
+
+# Whether the line that is typed is `$1`, with its Enter: the end of the input or an interrupt gives another.
+typed() {
+  answer=$(dd bs=256 count=1 2>/dev/null || true; echo .)
+  [ -z "$interrupted" ] && [ "$answer" = "$1
+." ]
+}
+
+confirmed() {
+  interrupted=
+  trap 'interrupted=yes' HUP INT QUIT TERM
+  # Ctrl-C ends the line instead: as a signal it would also end what a host has dpkg report to, needrestart for
+  # one, and dpkg with it.
+  settings=$(stty -g)
+  trap 'stty "$settings" 2>/dev/null || true' EXIT
+  stty -isig eol '^C'
+  echo
+  echo "vilicus: THIS PURGE ERASES THE HOUSEHOLD OF THIS HOST, FOR GOOD:"
+  echo "  - the data of every member and of the household, and the audit log ($data)"
+  echo "  - the instance key and the audit key ($store/vilicus.*)"
+  echo "  - the settings (/etc/vilicus; dpkg has removed its own file there already)"
+  echo "  - the users vilicus-* of this host"
+  echo "This host has of them:"
+  found | sed 's/^/  /'
+  echo "Vilicus made no backup. Unless you made one yourself, nothing brings the household back."
+  echo
+  printf 'Erase it? Type yes to go on, or press Enter to keep it: '
+  typed yes || return 1
+  printf 'This cannot be undone. Type "erase everything" to erase it, or press Enter to keep it: '
+  typed "erase everything"
+}
+
+if [ -x /usr/bin/deb-systemd-helper ]; then
+  deb-systemd-helper purge vilicus.target vilicus-core.service vilicus-audit.service vilicus-egress.service \
+    vilicus-units.socket vilicus-units-egress.socket vilicus-units-audit.socket vilicus-gateway.service vilicus-gateway.socket >/dev/null
 fi
+
+if [ -z "$(there $keys $directories)" ] && [ -z "$(getent passwd $users)" ]; then exit 0; fi
+
+# apt gives this script a terminal of its own even where nobody has one, but leaves it the input apt has.
+if [ "$DEBIAN_FRONTEND" = noninteractive ] || [ ! -t 0 ] || [ ! -t 1 ]; then
+  keep "there is nobody at a terminal to confirm it"
+fi
+
+if [ -L $data ]; then blocked "$data is a link, which a purge does not follow. Put the directory itself there"; fi
+for directory in $directories; do
+  mounted=$(cut -d ' ' -f 5 /proc/self/mountinfo | grep "^$directory/" | xargs)
+  if [ -n "$mounted" ]; then blocked "something is mounted in $directory. Unmount $mounted"; fi
+done
+# prerm stopped Vilicus. This holds the lock of the Core and of `vilicus instance create` until the end.
+if [ -d $data ]; then
+  exec 9<$data
+  flock --nonblock 9 || blocked "a process still uses $data. Stop it"
+fi
+for user in $users; do
+  if number=$(id -u $user 2>/dev/null); then
+    running=$(grep -lE "^Uid:.*[[:space:]]$number([[:space:]]|\$)" /proc/[0-9]*/status 2>/dev/null | cut -d / -f 3 | xargs)
+    if [ -n "$running" ]; then blocked "the user $user still runs processes. End $running"; fi
+  fi
+done
+
+if ! confirmed; then
+  echo
+  keep "it was not confirmed"
+fi
+trap '' HUP INT QUIT TERM
+
+failed=
+# The keys first: whatever stops the rest, core.db and the audit log then open no more. `rm` follows no link.
+rm -f $keys || failed=yes
+rm -rf --one-file-system $directories || true
+for path in $(there $directories); do
+  # A file system of its own that is mounted there cannot be removed, only emptied.
+  if [ -d "$path" ] && [ -z "$(ls -A "$path")" ]; then
+    echo "vilicus: $path is empty, and stays: something is mounted there"
+  else
+    failed=yes
+  fi
+done
+
+if [ -d /run/systemd/system ]; then
+  # Units whose files are gone, but which systemd would show until the next boot, as failed or as done.
+  systemctl --system daemon-reload || true
+  for unit in $(systemctl list-units --all --plain --no-legend --state=not-found 'vilicus*' | cut -d ' ' -f 1); do
+    systemctl stop "$unit" 2>/dev/null || true
+    systemctl reset-failed "$unit" 2>/dev/null || true
+  done
+fi
+
+for user in $users; do
+  if entry=$(getent passwd $user); then
+    case $entry in
+      *:/:/usr/sbin/nologin) ;;
+      *)
+        echo "vilicus: the user $user stays: it is not as the package made it"
+        continue
+        ;;
+    esac
+    # It comes with the package passwd, which is not essential.
+    if ! command -v userdel >/dev/null; then
+      echo "vilicus: the user $user stays: this host has no userdel"
+      continue
+    fi
+    userdel $user || failed=yes
+  fi
+  if getent group $user >/dev/null; then groupdel $user || failed=yes; fi
+done
+
+if [ -n "$failed" ]; then
+  echo "vilicus: NOT ALL WAS ERASED: the messages above say why. Run the purge again to erase the rest. There is still:" >&2
+  there $keys $directories | sed 's/^/  /' >&2
+  exit 1
+fi
+
+echo "vilicus: the household is erased from this host. That overwrites nothing: an SSD, a snapshot or a copy of the"
+echo "  disk can still hold its files, the two sealed keys included. If the disk leaves your hands and was not"
+echo "  encrypted, erase the whole of it by the means of its maker."
+for place in /etc /run /usr/local/lib /usr/lib; do
+  for path in $(there $place/credstore/vilicus.* $place/credstore.encrypted/vilicus.*); do
+    echo "vilicus: $path stays: the package did not make it. It may hold a key: delete it yourself."
+  done
+done

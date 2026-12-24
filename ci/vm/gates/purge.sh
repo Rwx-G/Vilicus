@@ -1,0 +1,226 @@
+# Story 5.7, AC11: a purge erases the household once that was confirmed twice at a terminal, and nothing else ever.
+. "$(dirname "$0")/common.sh"
+. "$here/instance.sh"
+
+deb=$(echo "$package"/vilicus_*.deb)
+users="vilicus-core vilicus-gateway vilicus-audit vilicus-egress"
+aside=$(sudo mktemp -d /root/gate-purge-XXXXXX)
+cleanup() {
+  sudo pkill -u vilicus-core sleep 2>/dev/null || true
+  sudo chattr -i $data/fixed 2>/dev/null || true
+  sudo umount $data/mounted 2>/dev/null || true
+  sudo umount $data 2>/dev/null || true
+  if sudo test -L $data; then sudo unlink $data; fi
+  sudo find /etc/credstore -name vilicus.instance-key -delete
+  sudo usermod --shell /usr/sbin/nologin vilicus-egress 2>/dev/null || true
+  reset_units
+  sudo rm -rf --one-file-system "$aside"
+}
+trap cleanup EXIT
+
+first='Erase it? Type yes to go on'
+second='Type "erase everything" to erase it'
+as_dpkg="-- /usr/bin/dpkg --purge vilicus"
+as_apt="-- /usr/bin/env NEEDRESTART_SUSPEND=1 apt-get -y purge vilicus"
+# The script alone, as dpkg runs it, on a package that is removed: a refusal can be repeated so.
+script="/usr/bin/env DPKG_MAINTSCRIPT_PACKAGE=vilicus /var/lib/dpkg/info/vilicus.postrm purge"
+erases=(expect "THIS PURGE ERASES THE HOUSEHOLD" expect "$first" send 'yes\n' expect "$second" send 'erase everything\n'
+  expect "the household is erased")
+
+state() { dpkg-query --show --showformat='${db:Status-Abbrev}' vilicus 2>/dev/null || true; }
+purged() { case $(state) in "" | un*) echo "ok: $1: dpkg has nothing left to do" ;; *) failed "$1: dpkg has '$(state)'" ;; esac; }
+# After a refusal: with the package again, the instance is the one of before.
+comes_back() {
+  purged "$1"
+  unchanged "$1: the household is as it was" "$whole"
+  apt install "$deb" >/dev/null || failed "$1: the installation"
+  opens "$1, and installed again"
+  sudo systemctl stop vilicus.target
+  whole=$(household)
+}
+an_instance() {
+  apt install "$deb" >/dev/null || failed "the installation"
+  sudo systemctl stop vilicus.target
+  at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" \
+    -- /usr/bin/vilicus instance create
+  opens "the instance"
+  sudo systemctl stop vilicus.target
+}
+# The host but for what is of Vilicus, and for what dpkg, apt and useradd keep for themselves.
+rest_of_the_host() {
+  sudo find /etc /usr /var/lib /srv /root /home -xdev \( -path /var/lib/dpkg -o -path /var/lib/apt -o -path '*vilicus*' \
+    -o -path '/var/lib/systemd/timers' -o -path '/etc/passwd*' -o -path '/etc/group*' -o -path '/etc/shadow*' \
+    -o -path '/etc/gshadow*' -o -path '/etc/subuid*' -o -path '/etc/subgid*' -o -path /etc/.pwd.lock \) -prune \
+    -o -printf '%p %y %m %U %G %l\n' | sort
+  sudo find "$aside" -type f -exec sha256sum {} + | sort -k 2
+  getent passwd | grep -v '^vilicus-' || true
+  getent group | grep -v '^vilicus-' || true
+}
+files_of_nobody() { sudo find / -xdev \( -nouser -o -nogroup \) -print | sort | xargs; }
+nothing_stays() {
+  purged "$1"
+  is "$1: no file" "$(sudo find /etc /run /usr /var/lib /tmp /var/tmp -xdev \( -path /usr/lib/vilicus-gate -o -path '/run/sudo' \) \
+    -prune -o \( -name 'vilicus-*' -o -name 'vilicus.*' -o -name vilicus \) -print | xargs)" ""
+  is "$1: no user and no group" "$(getent passwd $users | xargs)$(getent group $users | xargs)" ""
+  is "$1: no unit" "$(systemctl list-units --all --plain --no-legend 'vilicus*' | xargs)" ""
+}
+
+# common.sh enabled it, not the package.
+sudo systemctl disable --quiet vilicus-gateway
+of_nobody=$(files_of_nobody)
+an_instance
+echo 'backup_schedule = 12' | sudo tee -a /etc/vilicus/vilicus.toml >/dev/null
+whole=$(household)
+log_id() { sudo journalctl --no-pager -o cat -u vilicus-audit | sed -n 's/^vilicus audit: the log \(.*\) is open, .*/\1/p' | tail -n 1; }
+log=$(log_id)
+
+# --- A removal says and asks nothing
+at_a_terminal "a removal" 0 -- /usr/bin/env NEEDRESTART_SUSPEND=1 apt-get -y remove vilicus
+is "it is removed, not purged" "$(state)" "rc "
+unchanged "a removal keeps all" "$whole"
+
+# --- Nobody at a terminal: nothing is asked, and nothing erased, whatever the input holds
+answers='yes\nerase everything\n'
+nobody="there is nobody at a terminal to confirm it, so nothing of the household is erased"
+at_a_terminal "DEBIAN_FRONTEND says so" 0 expect "$nobody" expect "rm -rf --one-file-system $sealed" \
+  -- /usr/bin/env DEBIAN_FRONTEND=noninteractive $script
+at_a_terminal "the answers come from a pipe" 0 expect "$nobody" -- /bin/sh -c "printf '$answers' | $script"
+at_a_terminal "nobody sees the questions" 0 expect "$nobody" -- /bin/sh -c "$script | cat"
+unchanged "none of them erased anything" "$whole"
+at_a_terminal "dpkg in a pipe" 0 expect "$nobody" -- /bin/sh -c "printf '$answers' | dpkg --purge vilicus"
+comes_back "dpkg in a pipe"
+# apt makes a terminal for dpkg even here, on which nobody would ever answer.
+at_a_terminal "apt without an input" 0 expect "$nobody" -- /bin/sh -c "NEEDRESTART_SUSPEND=1 apt-get -y purge vilicus </dev/null"
+comes_back "apt without an input"
+if ! shown=$(sudo setsid dpkg --purge vilicus </dev/null 2>&1); then failed "without any terminal: $shown"; fi
+echo "$shown" | grep -qF "$nobody" || failed "without any terminal: $shown"
+comes_back "without any terminal"
+
+# --- Any answer but the two
+sudo dpkg --remove vilicus >/dev/null
+kept="it was not confirmed, so nothing of the household is erased"
+for answer in '\n' 'y\n' 'no\n' 'yes please\n' 'erase everything\n' '\x04' 'yes\x04\x04' '\x03'; do
+  at_a_terminal "the first answer is $answer" 0 expect "$first" send "$answer" expect "$kept" expect "purge it at a" -- $script
+done
+for answer in '\n' 'yes\n' 'erase\n' 'erase everything!\n' '\x04' 'erase everything\x04\x04' '\x03' 'erase every\x03thing\n'; do
+  at_a_terminal "the second answer is $answer" 0 expect "$first" send 'yes\n' expect "$second" send "$answer" expect "$kept" -- $script
+done
+at_a_terminal "the terminal is as it was" 0 expect "$first" send '\x03' expect "$kept" expect "the same settings" \
+  -- /bin/sh -c "before=\$(stty -g); $script; test \$before = \$(stty -g) && echo the same settings"
+for signal in TERM HUP; do
+  at_a_terminal "SIG$signal, then the right answer" 0 expect "$first" send 'yes\n' expect "$second" signal $signal \
+    send 'erase everything\n' expect "$kept" -- $script
+done
+unchanged "none of them erased anything" "$whole"
+# shellcheck disable=SC2086
+at_a_terminal "an interrupt under dpkg" 0 expect "$first" send 'yes\n' expect "$second" send '\x03' expect "$kept" $as_dpkg
+comes_back "an interrupt under dpkg"
+# shellcheck disable=SC2086
+at_a_terminal "Enter under apt" 0 expect "$first" send '\n' expect "$kept" $as_apt
+comes_back "Enter under apt"
+# shellcheck disable=SC2086
+at_a_terminal "the end of the input under apt" 0 expect "$first" send 'yes\n' expect "$second" send '\x04' expect "$kept" $as_apt
+comes_back "the end of the input under apt"
+# apt keeps an interrupt for itself until dpkg ends, so the question stays there.
+# shellcheck disable=SC2086
+at_a_terminal "an interrupt, then Enter, under apt" 0 expect "$first" send 'yes\n' expect "$second" send '\x03' sleep 1 send '\n' \
+  expect "$kept" $as_apt
+comes_back "an interrupt, then Enter, under apt"
+
+# --- What a purge does not touch: it asks nothing, and can be run again
+blocked() {
+  # shellcheck disable=SC2086
+  at_a_terminal "$1" 1 expect "nothing of the household is erased: $2" expect "Then run the purge again" $as_dpkg
+  is "$1: dpkg can purge again" "$(state)" "pc "
+}
+sudo mkdir "$aside/elsewhere" $data/mounted
+echo canary | sudo tee "$aside/elsewhere/canary" >/dev/null
+sudo mount --bind "$aside/elsewhere" $data/mounted
+blocked "a directory of the host mounted in the data" "something is mounted in $data. Unmount $data/mounted"
+sudo umount $data/mounted
+sudo rmdir $data/mounted
+sudo mv $data "$aside/moved"
+sudo ln -s "$aside/moved" $data
+blocked "the data behind a link" "$data is a link"
+sudo unlink $data
+sudo mv "$aside/moved" $data
+sudo flock $data sleep 1000 &
+wait_for "the lock is held" sh -c "! sudo flock --nonblock $data true"
+blocked "a command that has the data" "a process still uses $data"
+sudo pkill -f '^sleep 1000$'
+sudo -u vilicus-core sleep 1001 &
+wait_for "a process of the Core's user" pgrep -u vilicus-core sleep
+blocked "a process of the Core's user" "the user vilicus-core still runs processes"
+sudo pkill -u vilicus-core sleep
+wait_for "it is gone" sh -c '! pgrep -u vilicus-core'
+unchanged "none of them erased anything" "$whole"
+
+# --- Confirmed twice: all of it goes, and nothing a link of it leads to
+sudo ln -s "$aside/elsewhere" $data/link
+sudo ln -s "$aside/elsewhere/canary" $data/audit/link
+sudo mkdir -p /etc/vilicus
+sudo ln -s "$aside/elsewhere" /etc/vilicus/link
+echo "# mine" | sudo tee /etc/vilicus/vilicus.toml.mine >/dev/null
+sudo touch $sealed.new $store/vilicus.audit-key.new
+echo "a copy" | sudo install -D -m 0600 /dev/stdin /etc/credstore/vilicus.instance-key
+echo "another's" | sudo tee $store/gate.other >/dev/null
+sudo touch $data/fixed
+sudo chattr +i $data/fixed
+before=$(rest_of_the_host)
+# shellcheck disable=SC2086
+at_a_terminal "a file that cannot be removed" 1 expect "$first" send 'yes\n' expect "$second" send 'erase everything\n' \
+  expect "NOT ALL WAS ERASED" expect "$data" $as_dpkg
+is "the keys went first" "$(sudo sh -c "ls $store/vilicus.*" 2>/dev/null || true)" ""
+is "dpkg can purge again" "$(state)" "pc "
+sudo chattr -i $data/fixed
+# shellcheck disable=SC2086
+at_a_terminal "the purge that ends it" 0 "${erases[@]}" expect "/etc/credstore/vilicus.instance-key stays" $as_dpkg
+sudo test -s /etc/credstore/vilicus.instance-key || failed "a file of the operator went"
+sudo find /etc/credstore -name vilicus.instance-key -delete
+nothing_stays "after both"
+now=$(rest_of_the_host)
+test "$before" = "$now" || failed "the host changed: $(diff <(echo "$before") <(echo "$now") || true)"
+echo "ok: the rest of the host is as it was"
+
+# --- The host is as one that never had it, and the package on it too
+an_instance
+is "nothing but a new instance" "$(sudo ls -A $data $store | xargs)" \
+  "$store: gate.other vilicus.audit-key vilicus.instance-key $data: audit core.db"
+is "with the settings of the package" "$(grep -c backup_schedule\ =\ 12 /etc/vilicus/vilicus.toml)" 0
+test "$(log_id)" != "$log" || failed "the audit log is the former one"
+sudo find $store -name gate.other -delete
+# shellcheck disable=SC2086
+at_a_terminal "a purge by apt of what runs" 0 "${erases[@]}" $as_apt
+nothing_stays "after apt"
+is "no file of a user that is gone" "$(files_of_nobody)" "$of_nobody"
+
+# --- A half made instance, on a package that was removed before
+apt install "$deb" >/dev/null
+sudo systemctl stop vilicus.target
+# shellcheck disable=SC2086
+sudo python3 "$here/pty_driver.py" "${to_zone[@]}" send 'Europe/Paris\n' sleep 0.3 signal KILL $create >/dev/null 2>&1 || true
+sudo mkdir -p /run/vilicus-instance-create
+sudo touch $data/core.db.new $sealed.new $store/vilicus.audit-key.new /run/vilicus-instance-create/core.db
+apt remove vilicus >/dev/null
+# shellcheck disable=SC2086
+at_a_terminal "a purge of a half made instance" 0 "${erases[@]}" $as_dpkg
+nothing_stays "after a half made instance"
+
+# --- No instance; the data on a file system of their own; a user the operator made his own
+apt install "$deb" >/dev/null
+sudo systemctl stop vilicus.target
+sudo mount -t tmpfs gate $data
+sudo touch $data/a-file
+sudo usermod --shell /bin/sh vilicus-egress
+sudo usermod --append --groups vilicus-audit nobody
+# shellcheck disable=SC2086
+at_a_terminal "a purge of a mounted directory" 0 "${erases[@]:0:10}" expect "$data is empty, and stays" \
+  expect "the user vilicus-egress stays" expect "the household is erased" $as_dpkg
+is "nothing is in it" "$(sudo ls -A $data)" ""
+is "that user alone stays" "$(getent passwd $users | cut -d : -f 1 | xargs) $(getent group $users | cut -d : -f 1 | xargs)" \
+  "vilicus-egress vilicus-egress"
+sudo umount $data
+# What the package had made there, under the mount.
+sudo rmdir $data/audit $data
+sudo userdel vilicus-egress
+nothing_stays "at the end"

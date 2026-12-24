@@ -313,9 +313,10 @@ is "and starts all again" "$(systemctl is-active vilicus.target)" active
 opens "after the installation over the data"
 unchanged "after the installation over the data" "$others" "${written[@]}"
 
+# Nobody can confirm it here. purge.sh has the purge that erases.
 operator "a purge" purge vilicus
 unchanged "after the purge" "$others" "${written[@]}"
-shows "rm -r /var/lib/vilicus $sealed $store/vilicus.audit-key"
+shows "there is nobody at a terminal to confirm it, so nothing of the household is erased"
 is "no settings stay" "$(ls -d /etc/vilicus /etc/chrony/conf.d/vilicus.conf 2>/dev/null || true)" ""
 is "nor a link to a unit" "$(links)" "$links_before"
 operator "an installation after the purge" install "$deb"
@@ -340,8 +341,9 @@ done
 sudo systemctl unmask --runtime --quiet $core
 operator "a second purge" purge vilicus
 # What the package said, for the operator to type.
-sudo sh -c "$(echo "$shown" | sed -n 's/^  \(rm -r .*\)/\1/p')"
+sudo sh -c "$(echo "$shown" | sed -n 's/^  \(rm -rf .*\|for user .*\)/\1/p')"
 is "nothing of the household stays" "$(sudo ls -d $data 2>/dev/null)$(sudo ls -A $store)" ""
+is "nor a user" "$(getent passwd | grep '^vilicus-' || true)$(getent group | grep '^vilicus-' || true)" ""
 
 # --- AC10: the package asks at a terminal
 # Without needrestart, which some images have, and which asks a question of its own.

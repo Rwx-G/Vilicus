@@ -322,7 +322,7 @@ jobs:
     name: End to end - Debian 13 VM smoke test
     runs-on: ubuntu-24.04
     # Above the sum of its steps' limits, with the build.
-    timeout-minutes: 105
+    timeout-minutes: 110
     env:
       VM_CPUS: "2"
       VM_MEMORY_MIB: "4096"
@@ -382,7 +382,7 @@ jobs:
       # package gates before the testbed artefact reaches the guest.
       - name: Release gates against the package and testbed artefacts (FR-109)
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        timeout-minutes: 40
+        timeout-minutes: 45
         run: python3 ci/release_gates.py run --out "$VM_RESULTS/release-gates"
       - name: Collect the guest facts and console
         if: always()

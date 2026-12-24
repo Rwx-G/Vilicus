@@ -43,6 +43,9 @@ wait_for "the writer's journal has it" said $audit '^vilicus audit: root had the
 # --- Who may not ask
 verifies "a user of the host" 4 $user
 shows "Only root"
+status=0
+sudo -u $user /usr/bin/vilicus audit compare </dev/null || status=$?
+is "nor compare, and it asks for no note" "$status" 4
 is "it left no entry" "$(entries)" 2
 status=0
 said=$(sudo /usr/bin/vilicus audit 2>&1) || status=$?
@@ -57,6 +60,7 @@ ended() { ! systemctl is-active --quiet $audit; }
 wait_for "the writer is dead" ended
 verifies "without the audit writer" 1
 shows "the audit writer does not run"
+verifies "a user of the host, without it" 4 $user
 override $audit
 sudo systemctl start $audit
 owed "the entry comes once the writer is back" 3
@@ -105,3 +109,20 @@ sudo systemctl start vilicus.target
 owed "the entry of the broken log is recorded once a log takes it" 8
 verifies "the log that was put back" 0
 is "its entry count" "$(count)" 8
+
+# --- The log is taken away: a break for the writer that had it open, and after a restart for a note alone
+sudo mkdir "$kept/away"
+sudo find $logs -name 'audit.db*' -exec mv -t "$kept/away" {} +
+verifies "a log taken away under the writer" 3
+shows "audit.db is not there, and it was"
+sudo systemctl stop vilicus.target $audit
+sudo systemctl start vilicus.target
+wait_for "the Core runs" systemctl is-active --quiet $core
+verifies "no log, and nobody knows of one" 1
+shows "there is no audit log"
+compare "a note knows of one" 3 "audit.db is not there, and it was"
+sudo systemctl stop vilicus.target $audit
+sudo find "$kept/away" -name 'audit.db*' -exec mv -t $logs {} +
+sudo systemctl start vilicus.target
+# Nine with the last check, and the three that no log took.
+owed "the entries of the checks without a log are recorded" 12

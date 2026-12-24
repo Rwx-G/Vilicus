@@ -765,6 +765,10 @@ dependencies = [
 [[package]]
 name = "vilicus-double-ai"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "vilicus-proto",
+]
 
 [[package]]
 name = "vilicus-double-channel"
@@ -797,6 +801,8 @@ name = "vilicus-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "serde",
+ "serde_json",
  "vilicus-egress",
  "vilicus-proto",
  "vilicus-types",
@@ -844,6 +850,7 @@ version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "minicbor",
+ "serde",
  "serde_json",
  "unicode-normalization",
  "vilicus-types",
@@ -862,6 +869,8 @@ dependencies = [
 name = "vilicus-testbed"
 version = "0.0.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "vilicus-core",
  "vilicus-mod-reference",
  "vilicus-module-api",

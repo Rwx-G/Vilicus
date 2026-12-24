@@ -3,6 +3,7 @@
 Description=Vilicus units helper
 # A failed instance is forgotten too: a caller must not make systemd keep one for each question.
 CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

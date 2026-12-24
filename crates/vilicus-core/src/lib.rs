@@ -52,6 +52,7 @@ pub mod execution;
 pub mod handlers;
 pub mod host_cli;
 pub mod instance;
+pub mod instances;
 pub mod keys;
 mod log;
 pub mod member_keys;

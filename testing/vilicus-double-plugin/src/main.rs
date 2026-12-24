@@ -2,23 +2,30 @@
 //! (`doc/architecture-spine.md` AD-2 and AD-12) while no shipped plugin exists.
 //!
 //! A test double is a separate executable under `testing/`, never packaged and run only with
-//! `vilicus-testbed` (`doc/prd.md` FR-109, D102). Without an argument it exits with status 0. For the
-//! release gate of Story 5.3 it plays a peer of the Core, and the processes that pass for one:
+//! `vilicus-testbed` (`doc/prd.md` FR-109, D102). Without an argument and under its own name it exits with
+//! status 0. Installed as `/usr/lib/vilicus/plugins/<name>`, where the unit template looks for a plugin, it is
+//! the plugin of that name: it connects to the socket of its unit and stays, as `stay` does (Story 10.1). For
+//! the release gates it also plays the processes that pass for a peer, or break the protocol:
 //!
 //! - `stay <socket> <unit>` connects as `unit`, prints `served` once the Core answered a `Ping`, and
 //!   connects again when the connection ends;
 //! - `once <socket> <unit> [admin]` prints `served`, or `refused` with its pid, and ends;
 //! - `knock <socket>` connects and ends a second later, without a word;
 //! - `leave-a-child <socket> <unit>` ends once served and leaves the connection to a child, which prints
-//!   `the child saw the end` when the Core closes it.
+//!   `the child saw the end` when the Core closes it;
+//! - `break <socket> <unit>` sends, each on a connection of its own, first frames that are no `Hello`, a
+//!   frame above the maximum, of which only the length exists, and a request of MCP as the first frame, without
+//!   a frame, and after a `Hello`. It prints `<what>: closed` for each the Core closed without an answer to it,
+//!   and `<what>: not refused` otherwise.
 //!
-//! Story 10.1 gives it the behaviour of a plugin.
+//! A plugin has no command yet, so a `Ping` is all that is asked.
 
 #![forbid(unsafe_code)]
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
@@ -30,6 +37,13 @@ use vilicus_proto::wire::{DecodeError, Wire};
 use vilicus_proto::{Cbor, FrameError, SocketKind};
 
 const KIND: SocketKind = SocketKind::Control;
+
+/// The name of this executable, and where its unit has the socket of the Core.
+const OWN_NAME: &str = env!("CARGO_BIN_NAME");
+const SOCKET: &str = "/run/vilicus/peer/core.sock";
+
+/// What an MCP client says first, as JSON-RPC 2.0.
+const MCP: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
 
 /// The body of a request, which the stories of the peers define. The double sends none yet.
 #[derive(Debug, PartialEq)]
@@ -55,11 +69,20 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match arguments[..] {
-        [] => {}
+        [] => {
+            let name = std::env::current_exe().ok();
+            let name = name.as_deref().and_then(Path::file_name);
+            if let Some(plugin) = name.and_then(|name| name.to_str())
+                && plugin != OWN_NAME
+            {
+                stay(SOCKET, &format!("vilicus-plugin@{plugin}.service"));
+            }
+        }
         ["stay", socket, unit] => stay(socket, unit),
         ["once", socket, unit] => once(socket, unit, PEER_PROTOCOL),
         ["once", socket, unit, "admin"] => once(socket, unit, ADMIN_PROTOCOL),
         ["knock", socket] => knock(socket),
+        ["break", socket, unit] => break_the_protocol(socket, unit),
         ["leave-a-child", socket, unit] => leave_a_child(socket, unit),
         ["wait-for-the-end"] => {
             let _ = io::stdin().read(&mut [0; 1]);
@@ -72,6 +95,15 @@ fn main() -> ExitCode {
 
 /// Connects as `unit` and has a `Ping` answered.
 fn served(socket: &str, unit: &str, protocol: &str) -> Result<UnixStream, FrameError> {
+    let mut stream = greeted(socket, unit, protocol)?;
+    write_message(&mut stream, KIND, &Message::<Unspecified, String>::Ping)?;
+    let answer: Message<Unspecified, String> = read_message(&mut stream, KIND)?;
+    assert_eq!(answer, Message::Pong);
+    Ok(stream)
+}
+
+/// Connects as `unit` and has its `Hello` accepted.
+fn greeted(socket: &str, unit: &str, protocol: &str) -> Result<UnixStream, FrameError> {
     let mut stream = UnixStream::connect(socket).map_err(FrameError::Io)?;
     let hello = Hello {
         protocol: protocol.to_owned(),
@@ -84,13 +116,54 @@ fn served(socket: &str, unit: &str, protocol: &str) -> Result<UnixStream, FrameE
     if reply != HelloReply::Accepted(FIRST_VERSION) {
         return Err(FrameError::Io(io::ErrorKind::PermissionDenied.into()));
     }
-    write_message(&mut stream, KIND, &Message::<Unspecified, String>::Ping)?;
-    let answer: Message<Unspecified, String> = read_message(&mut stream, KIND)?;
-    assert_eq!(answer, Message::Pong);
     Ok(stream)
 }
 
-fn stay(socket: &str, unit: &str) {
+fn break_the_protocol(socket: &str, unit: &str) {
+    let ping = Message::<Unspecified, String>::Ping;
+    let ping = vilicus_proto::wire::encode(&ping).expect("encoded");
+    let too_large = (KIND.max_message_len() + 1).to_be_bytes();
+    for (what, sent) in [
+        ("another first frame", framed(&ping)),
+        ("a frame too large", too_large.to_vec()),
+        ("MCP in a frame", framed(MCP)),
+        ("MCP without a frame", MCP.to_vec()),
+    ] {
+        let stream = UnixStream::connect(socket).expect("connected");
+        tell_whether_closed(what, stream, &sent);
+    }
+    let stream = greeted(socket, unit, PEER_PROTOCOL).expect("a Hello accepted");
+    tell_whether_closed("MCP after a Hello", stream, &framed(MCP));
+}
+
+fn framed(message: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(message.len()).expect("short").to_be_bytes();
+    [&length, message].concat()
+}
+
+/// Sends `sent`: the Core must close the connection within seconds, after at most the word that it refuses a
+/// `Hello`.
+fn tell_whether_closed(what: &str, mut stream: UnixStream, sent: &[u8]) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .expect("set");
+    let _ = stream.write_all(sent);
+    let mut answered = Vec::new();
+    let is_closed = match stream.read_to_end(&mut answered) {
+        Ok(_) => true,
+        Err(error) => error.kind() == io::ErrorKind::ConnectionReset,
+    };
+    let refusal = read_message::<HelloReply>(&mut answered.as_slice(), KIND);
+    let is_refusal = answered.is_empty() || matches!(refusal, Ok(HelloReply::Refused(_)));
+    let outcome = if is_closed && is_refusal {
+        "closed"
+    } else {
+        "not refused"
+    };
+    println!("{what}: {outcome}");
+}
+
+fn stay(socket: &str, unit: &str) -> ! {
     loop {
         if let Ok(mut stream) = served(socket, unit, PEER_PROTOCOL) {
             println!("served");
@@ -114,7 +187,13 @@ fn once(socket: &str, unit: &str, protocol: &str) {
 }
 
 fn leave_a_child(socket: &str, unit: &str) -> ! {
-    let stream = served(socket, unit, PEER_PROTOCOL).expect("served");
+    // The Core makes the socket once this process runs.
+    let stream = loop {
+        match served(socket, unit, PEER_PROTOCOL) {
+            Ok(stream) => break stream,
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
     let child = Command::new(std::env::current_exe().expect("this executable"))
         .arg("wait-for-the-end")
         .stdin(OwnedFd::from(stream))

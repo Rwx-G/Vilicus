@@ -7,7 +7,6 @@ unit=vilicus-plugin@told.service
 inactive_now() { ! systemctl is-active --quiet "$1"; }
 id vilicus-gate-user >/dev/null 2>&1 || sudo useradd --system vilicus-gate-user
 sudo systemctl start $core
-sudo mkdir -p "$run/peer/$unit" "$run/peer/vilicus-ai@absent.service"
 override $unit ExecStart= 'ExecStart=/usr/bin/sleep 600'
 unit_holds vilicus-units@check.service
 unit_holds vilicus-units.socket
@@ -45,8 +44,22 @@ is "its cgroup" "$(ask "cgroup $unit")" inactive
 is "start of an instance" "$(ask "start $unit")" queued
 wait_for "the instance runs" systemctl is-active --quiet $unit
 is "its cgroup again" "$(ask "cgroup $unit")" "active $path"
-is "start of an instance without an executable" "$(ask "start vilicus-ai@absent.service")" queued
-is "it does not run" "$(ask "cgroup vilicus-ai@absent.service")" inactive
+absent=vilicus-ai@absent.service
+is "start of an instance that ends at once" "$(ask "start $absent")" queued
+wait_for "it ended" said $absent "Failed with result 'exit-code'"
+is "it does not run" "$(ask "cgroup $absent")" inactive
+# It has its cgroup until its last process is gone, and is no unit that runs meanwhile.
+slow=vilicus-plugin@slow.service
+override $slow ExecStart= "ExecStart=/usr/bin/bash -c 'trap \"\" TERM; sleep 600'"
+is "start of an instance that ends slowly" "$(ask "start $slow")" queued
+wait_for "it runs" systemctl is-active --quiet $slow
+sleep 0.5
+is "its stop" "$(ask "stop $slow")" queued
+is "it ends" "$(ask "cgroup $slow")" "changing $(systemctl show --property=ControlGroup --value $slow)"
+is "a start while it ends" "$(ask "start $slow")" failed
+wait_ended() { test "$(ask "cgroup $slow")" = inactive; }
+for _ in $(seq 60); do wait_ended && break; sleep 0.25; done
+is "once it ended" "$(ask "cgroup $slow")" inactive
 is "another user stops nothing" "$(ask_as vilicus-gate-user "stop $unit
 ")" "Permission denied"
 is "a request without an end" "$(ask_as vilicus-core "cgroup $unit")" refused

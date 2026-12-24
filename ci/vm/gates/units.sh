@@ -26,6 +26,26 @@ is "the helper's socket runs" "$(systemctl is-active vilicus-units.socket)" acti
 is "root's directory, the Core's socket" "$(sudo stat -c '%a %U' /run/vilicus/units /run/vilicus/units/units.sock | xargs)" \
   "755 root 600 vilicus-core"
 
+# However often the target is started, nothing of it is given up. One socket has the limit systemd gives by
+# default, over a longer time, to show that these starts are enough to reach it.
+limited=vilicus-units-audit.socket
+often() { for _ in $(seq 7); do sudo systemctl stop vilicus.target; sudo systemctl start vilicus.target || true; done; }
+state() { systemctl show --property=ActiveState,Result --value "$1" | sort | xargs; }
+often
+for unit in $(cd "$files/packaging/systemd" && ls vilicus-*.socket | grep -v gateway); do
+  is "$unit after many starts" "$(state "$unit")" "active success"
+done
+for name in $static; do wait_for "vilicus-$name runs after many starts" systemctl is-active --quiet vilicus-$name; done
+sudo mkdir -p "$overrides/$limited.d"
+printf '%s\n' '[Unit]' StartLimitIntervalSec=600 StartLimitBurst=5 | sudo tee "$overrides/$limited.d/gate.conf" >/dev/null
+sudo systemctl daemon-reload
+often
+is "control: with a limit the socket stays failed" "$(state $limited)" "failed start-limit-hit"
+sudo rm -rf "${overrides:?}/$limited.d"
+sudo systemctl daemon-reload
+sudo systemctl reset-failed $limited
+sudo systemctl start vilicus.target
+
 sudo systemctl stop vilicus-gateway
 sudo systemctl start vilicus-gateway.socket
 is "the Gateway does not run before somebody connects" "$(systemctl is-active vilicus-gateway || true)" inactive
@@ -35,7 +55,6 @@ echo "ok: a connection starts the Gateway"
 
 for template in ai plugin; do
   unit=vilicus-$template@none.service
-  sudo mkdir -p "$run/peer/$unit"
   sudo systemctl start "$unit" 2>/dev/null || true
   sleep 1
   is "$unit has nothing to run" "$(systemctl is-active "$unit" || true)" inactive

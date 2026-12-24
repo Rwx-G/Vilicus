@@ -231,7 +231,7 @@ done
 if [ -d /run/systemd/system ]; then
   # Units whose files are gone, but which systemd would show until the next boot, as failed or as done.
   systemctl --system daemon-reload || true
-  for unit in $(systemctl list-units --all --plain --no-legend --state=not-found 'vilicus*' | cut -d ' ' -f 1); do
+  for unit in $(systemctl list-units --all --plain --no-legend --state=not-found 'vilicus*' 'run-vilicus-*' | cut -d ' ' -f 1); do
     systemctl stop "$unit" 2>/dev/null || true
     systemctl reset-failed "$unit" 2>/dev/null || true
   done

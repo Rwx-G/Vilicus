@@ -50,7 +50,6 @@ is "root opens it" "$(control root)" "connect:$admin: yes"
 is "a user of the host does not" "$(control $user)" "connect:$admin: no (EACCES)"
 for unit in vilicus-gateway vilicus-audit vilicus-egress vilicus-ai@probe vilicus-plugin@probe; do
   unit=$unit.service
-  sudo install -d -o vilicus-core -m 0755 "$run/peer/$unit"
   for account in own root; do
     who=
     test $account = own || who="User=root"

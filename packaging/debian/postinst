@@ -10,6 +10,10 @@ esac
 
 data=/var/lib/vilicus
 systemd-sysusers /usr/lib/sysusers.d/vilicus.conf
+if [ -d /run/systemd/system ]; then
+  # At a boot systemd does this itself.
+  systemd-tmpfiles --create /usr/lib/tmpfiles.d/vilicus.conf
+fi
 install -d -o vilicus-core -g vilicus-core -m 0711 $data
 # The Core's user owns the directory above, so a name that is there, a link for one, is left as it is.
 if mkdir -m 0700 $data/audit 2>/dev/null; then

@@ -15,6 +15,7 @@
 //! - [`secret`]: the frame that carries a passphrase.
 //! - [`egress`]: what the Core tells the egress proxy.
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
+//! - [`mcp`]: what an AI process asks the Core, in JSON.
 //! - [`canonical`]: the bytes that are hashed or signed.
 //!
 //! ```
@@ -39,6 +40,7 @@ pub mod audit;
 pub mod canonical;
 pub mod egress;
 pub mod frame;
+pub mod mcp;
 pub mod message;
 pub mod profile;
 pub mod secret;

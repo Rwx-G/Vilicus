@@ -4,6 +4,7 @@
 Description=Vilicus Gateway socket (the Gateway is not built in this version)
 After=vilicus.target
 PartOf=vilicus.target
+StartLimitIntervalSec=0
 
 [Socket]
 ListenStream=127.0.0.1:443

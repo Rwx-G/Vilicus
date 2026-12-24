@@ -65,7 +65,9 @@ Type=exec
 DynamicUser=yes
 PrivateUsers=yes
 ExecPaths=/usr
-BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+BindPaths=/run/vilicus/peer/%n:/run/vilicus/peer
+Slice=vilicus-instances.slice
+TimeoutStopSec=10
 MemoryMax=64M
 TasksMax=16
 '''
@@ -80,9 +82,9 @@ WantedBy=multi-user.target
 profile = "service"
 lines = '''
 [Unit]
-Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service
+Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount
 Requires=vilicus-filter-probe.service
-After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service vilicus-filter-probe.service time-sync.target
+After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-filter-probe.service time-sync.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
@@ -104,7 +106,7 @@ RuntimeDirectory=vilicus/core
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 BindReadOnlyPaths=/run/vilicus /run/systemd/notify
-BindPaths=/run/vilicus/core
+BindPaths=/run/vilicus/core /run/vilicus/peer
 ReadWritePaths=/var/lib/vilicus
 InaccessiblePaths=/var/lib/vilicus/audit
 ExecPaths=/usr/bin/vilicus /usr/lib
@@ -142,6 +144,7 @@ WantedBy=vilicus.target
 [unit."vilicus-gateway.socket"]
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 After=vilicus.target
 PartOf=vilicus.target
 [Socket]
@@ -225,33 +228,82 @@ IPAddressDeny = "the same: it judges each address itself, and this line keeps fr
 profile = "template"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 Requisite=vilicus-core.service
-After=vilicus-core.service
+Requires=vilicus-peer-directory@%N.service
+After=vilicus-core.service vilicus-peer-directory@%N.service
 CollectMode=inactive-or-failed
 [Service]
 User=va-%i
-SupplementaryGroups=vilicus-egress
 ExecStart=/usr/bin/vilicus ai %i
-LoadCredential=secret:vilicus-ai.%i
 '''
 
 [unit."vilicus-plugin@.service"]
 profile = "template"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 Requisite=vilicus-core.service
-After=vilicus-core.service
+Requires=vilicus-peer-directory@%N.service
+After=vilicus-core.service vilicus-peer-directory@%N.service
 CollectMode=inactive-or-failed
 [Service]
 User=vp-%i
-SupplementaryGroups=vilicus-egress
 ExecStart=/usr/lib/vilicus/plugins/%i
-LoadCredential=secret:vilicus-plugin.%i
+'''
+
+[unit."run-vilicus-peer.mount"]
+lines = '''
+[Unit]
+DefaultDependencies=no
+Conflicts=umount.target
+Before=umount.target
+After=vilicus.target
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+[Mount]
+What=tmpfs
+Where=/run/vilicus/peer
+Type=tmpfs
+Options=mode=0710,uid=0,gid=vilicus-core,nr_inodes=1024,size=1M,nosuid,nodev,noexec
+'''
+
+[unit."vilicus-peer-directory@.service"]
+profile = "service"
+lines = '''
+[Unit]
+Requires=run-vilicus-peer.mount
+After=run-vilicus-peer.mount
+StartLimitIntervalSec=0
+StopWhenUnneeded=yes
+PartOf=%i.service
+CollectMode=inactive-or-failed
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Slice=vilicus-instances.slice
+Group=vilicus-core
+RuntimeDirectory=vilicus/peer/%i.service
+RuntimeDirectoryMode=0775
+ExecStart=/usr/bin/true
+TimeoutStartSec=10
+BindPaths=/run/vilicus/peer/%i.service
+ExecPaths=/usr/bin/true /usr/lib
+MemoryMax=16M
+TasksMax=4
+'''
+
+[unit."vilicus-instances.slice"]
+lines = '''
+[Slice]
+MemoryMax=1024M
+TasksMax=256
 '''
 
 [unit."vilicus-units.socket"]
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 After=vilicus.target
 PartOf=vilicus.target
 [Socket]
@@ -275,6 +327,7 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 CollectMode=inactive-or-failed
 [Service]
 Type=simple
@@ -305,6 +358,7 @@ SystemCallFilter = "it needs no asynchronous input and output"
 [unit."vilicus-units-egress.socket"]
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 After=vilicus.target
 PartOf=vilicus.target
 [Socket]
@@ -328,6 +382,7 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 CollectMode=inactive-or-failed
 [Service]
 Type=simple
@@ -358,6 +413,7 @@ SystemCallFilter = "it needs no asynchronous input and output"
 [unit."vilicus-units-audit.socket"]
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 After=vilicus.target
 PartOf=vilicus.target
 [Socket]
@@ -381,6 +437,7 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 CollectMode=inactive-or-failed
 [Service]
 Type=simple
@@ -467,6 +524,7 @@ RestrictAddressFamilies = "the same"
 profile = "service"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 Wants=time-sync.target
 After=chrony.service
 Before=time-sync.target

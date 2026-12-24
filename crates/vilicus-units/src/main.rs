@@ -11,8 +11,8 @@
 //! arguments and an empty environment ([`systemctl`]); every wait has an end; no file is written; and
 //! the log says what was asked by its kind, never in the caller's words. A compromised Core gains nothing from
 //! an answer: the cgroup of a unit is in `/sys/fs/cgroup`, which every process of the host can read. It can
-//! start and stop those instances. A start has systemd act on no other unit; a compromised Core still chooses
-//! what the instance finds in its directory of the Core (R57).
+//! start and stop those instances. A start has systemd act on no other unit but the one that makes the directory of
+//! the instance, in which the Core writes and which it cannot replace (D175).
 //!
 //! The unit files give the whole command line, one of [`USAGE`]. It is no role
 //! of `vilicus`: that one links SQLCipher, the cryptographic library and an async runtime, none of which
@@ -84,8 +84,10 @@ const BOUNDS: Bounds = Bounds {
 /// What the caller is told, one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
-    /// The cgroup of the unit.
+    /// The cgroup of the unit, which is up.
     Active(String),
+    /// The cgroup of the unit, which starts or ends.
+    Changing(String),
     /// The unit has no cgroup: it does not run, or does not exist.
     Inactive,
     /// systemd took the start or the stop, and does it. Whether the unit then runs is another question.
@@ -101,6 +103,7 @@ impl Answer {
     fn line(&self) -> String {
         match self {
             Self::Active(path) => format!("active {path}\n"),
+            Self::Changing(path) => format!("changing {path}\n"),
             Self::Inactive => "inactive\n".to_owned(),
             Self::Queued => "queued\n".to_owned(),
             Self::Refused => "refused\n".to_owned(),
@@ -111,6 +114,7 @@ impl Answer {
     fn name(&self) -> &'static str {
         match self {
             Self::Active(_) => "active",
+            Self::Changing(_) => "changing",
             Self::Inactive => "inactive",
             Self::Queued => "queued",
             Self::Refused => "refused",
@@ -203,9 +207,10 @@ fn serve(
     let line = read_line(connection, bounds.request);
     match line.as_deref().and_then(parse) {
         Some(Question::ControlGroup(unit)) => {
-            let answer = match systemctl::control_group(systemctl, &unit, bounds.systemd) {
-                Some(path) if path.is_empty() => Answer::Inactive,
-                Some(path) => Answer::Active(path),
+            let answer = match systemctl::state(systemctl, &unit, bounds.systemd) {
+                Some(state) if state.control_group.is_empty() => Answer::Inactive,
+                Some(state) if state.is_active => Answer::Active(state.control_group),
+                Some(state) => Answer::Changing(state.control_group),
                 None => Answer::Failed,
             };
             (format!("cgroup {}", unit.kind()), answer)
@@ -234,7 +239,11 @@ fn read_line(mut connection: &UnixStream, bound: Duration) -> Option<Vec<u8>> {
         connection
             .set_read_timeout(Some(left.max(Duration::from_millis(1))))
             .ok()?;
-        let count = connection.read(buffer.get_mut(length..)?).ok()?;
+        let count = match connection.read(buffer.get_mut(length..)?) {
+            // A read with a time limit ends so once the process was stopped and goes on (signal(7)).
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            read => read.ok()?,
+        };
         if count == 0 {
             return None;
         }

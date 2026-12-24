@@ -159,6 +159,14 @@ independent = ["hpke-rs", "hpke-rs-crypto", "hpke-rs-rust-crypto", "hpke-rs-libc
 unvendored = "hpke-rs and the packages below it must not enter the workspace's Cargo.lock or vendor/ (D153); the oracle fetches them at its lockfile's checksums, and its job runs cargo audit on that lockfile"
 record = "cross-tests vilicus-crypto's HPKE against hpke-rs 0.8.0 with its RustCrypto and libcrux providers (D61)"
 
+# Story 10.1 (D175): the Core's messages of MCP against the client of rmcp, run by the mcp-oracle job.
+[oracle.mcp]
+path = "oracles/mcp"
+depends_on = ["proto", "types"]
+independent = ["rmcp"]
+unvendored = "rmcp and the packages below it must not enter the workspace's Cargo.lock or vendor/ (D175); the oracle fetches them at its lockfile's checksums, and its job runs cargo audit on that lockfile"
+record = "cross-tests the MCP messages of vilicus-proto against the client of rmcp 3.17.0 (D175)"
+
 # Packages that only the named workspace crates may declare as a dependency, each crate with its
 # reason: `linked` names those that may take the package as a normal or build dependency, `dev`
 # those that may take it as a dev-dependency. Any other declaration fails the check, whatever

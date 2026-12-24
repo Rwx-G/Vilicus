@@ -56,25 +56,41 @@ fn asked(script: &str) -> Answer {
     answered(format!("cgroup {UNIT}\n").as_bytes(), script, &PATIENT)
 }
 
+/// What `systemctl` writes of a unit.
+fn of_unit(state: &str, group: &str) -> String {
+    format!("echo ActiveState={state}; echo {group}")
+}
+
 #[test]
 fn a_question_is_answered_with_what_systemd_says() {
-    let active = asked("echo /system.slice/x.service");
-    assert_eq!(active, Answer::Active("/system.slice/x.service".to_owned()));
-    assert_eq!(active.line(), "active /system.slice/x.service\n");
-    assert_eq!(asked("echo"), Answer::Inactive);
-    assert_eq!(Answer::Inactive.line(), "inactive\n");
+    let group = "ControlGroup=/system.slice/x.service";
+    for state in ["active", "reloading", "refreshing"] {
+        let active = asked(&of_unit(state, group));
+        assert_eq!(active.line(), "active /system.slice/x.service\n");
+    }
+    let other_order = format!("echo {group}; echo ActiveState=active");
+    assert_eq!(asked(&other_order), asked(&of_unit("active", group)));
+    // A unit has its cgroup before it runs, and until its last process is gone.
+    for state in ["activating", "deactivating", "failed", "maintenance"] {
+        let changing = asked(&of_unit(state, group));
+        assert_eq!(changing.line(), "changing /system.slice/x.service\n");
+    }
+    for state in ["inactive", "failed", "deactivating", "active"] {
+        let answer = asked(&of_unit(state, "ControlGroup="));
+        assert_eq!(answer.line(), "inactive\n");
+    }
 }
 
 /// The program gets the arguments of this source and the unit, no variable, and no open door.
 #[test]
 fn the_program_is_run_with_fixed_arguments_and_an_empty_environment() {
-    let seen = |script: &str| match asked(script) {
+    let seen = |script: &str| match asked(&format!("echo ActiveState=active; {script}")) {
         Answer::Active(seen) => seen,
         other => panic!("{other:?}"),
     };
     assert_eq!(
-        seen(r#"echo "/$#$(printf ' %s' "$@")""#),
-        format!("/5 show --property=ControlGroup --value -- {UNIT}")
+        seen(r#"echo "ControlGroup=/$#$(printf ' %s' "$@")""#),
+        format!("/5 show --property=ActiveState --property=ControlGroup -- {UNIT}")
     );
     for (verb, mode) in [("start", "fail"), ("stop", "replace")] {
         let request = format!("{verb} {UNIT}\n");
@@ -86,10 +102,11 @@ fn the_program_is_run_with_fixed_arguments_and_an_empty_environment() {
     }
     // A shell sets three of its own.
     let own = "PWD=|SHLVL=|_=";
-    let variables = format!("echo \"/$(/usr/bin/env | /usr/bin/grep -vcE '^({own})')\"");
+    let variables =
+        format!("echo \"ControlGroup=/$(/usr/bin/env | /usr/bin/grep -vcE '^({own})')\"");
     assert_eq!(seen(&variables), "/0");
-    assert_eq!(seen("echo \"/$(pwd)\""), "//");
-    assert_eq!(seen("read -r line; echo \"/$?\""), "/1");
+    assert_eq!(seen("echo \"ControlGroup=/$(pwd)\""), "//");
+    assert_eq!(seen("read -r line; echo \"ControlGroup=/$?\""), "/1");
 }
 
 /// Queued is what `systemctl` said, never what the helper hoped. A failure leaves the outcome unknown: one
@@ -119,21 +136,26 @@ fn a_change_not_known_to_be_taken_is_a_failure() {
 }
 
 #[test]
-fn an_answer_of_systemd_that_is_not_one_path_is_a_failure() {
+fn an_answer_of_systemd_that_is_not_one_state_and_one_path_is_a_failure() {
     let long = "a".repeat(systemctl::MAX_PATH_LEN);
     for script in [
         "true",
         "exit 1",
-        "echo /x; exit 1",
-        "printf /x",
-        "echo x",
-        "echo /x; echo /y",
-        "printf '/x\\ty\\n'",
-        "printf '/\\377\\n'",
-        &format!("echo /{long}"),
+        "echo ActiveState=active; echo ControlGroup=/x; exit 1",
+        "echo ActiveState=active; printf ControlGroup=/x",
+        "echo ActiveState=active",
+        "echo ControlGroup=/x",
+        "echo ActiveState=active; echo ActiveState=active",
+        "echo ActiveState=active; echo ControlGroup=x",
+        "echo ActiveState=active; echo ControlGroup=/x; echo ControlGroup=/y",
+        "echo ActiveState=; echo ControlGroup=/x",
+        "echo ActiveState=Active; echo ControlGroup=/x",
+        "echo ActiveState=active; printf 'ControlGroup=/x\\ty\\n'",
+        "echo ActiveState=active; printf 'ControlGroup=/\\377\\n'",
+        &format!("echo ActiveState=active; echo ControlGroup=/{long}"),
         "kill -9 $$",
     ] {
-        assert_eq!(asked(script), Answer::Failed, "{script:.40}");
+        assert_eq!(asked(script), Answer::Failed, "{script:.60}");
     }
     // One without an end is cut, long before the time is up.
     let begun = Instant::now();
@@ -158,7 +180,9 @@ fn a_program_that_does_not_end_is_killed_in_time() {
         ..PATIENT
     };
     let request = format!("cgroup {UNIT}\n");
-    for script in ["exec sleep 60", "echo /x; exec >&-; exec sleep 60"] {
+    let said = of_unit("active", "ControlGroup=/x");
+    let stays = format!("{said}; exec >&-; exec sleep 60");
+    for script in ["exec sleep 60", &stays] {
         let begun = Instant::now();
         let answer = answered(request.as_bytes(), script, &bounds);
         assert_eq!(answer, Answer::Failed);
@@ -222,6 +246,48 @@ fn a_caller_that_left_is_refused() {
     let (caller, connection) = UnixStream::pair().expect("a pair");
     drop(caller);
     assert_eq!(read_line(&connection, LONG), None);
+}
+
+const READER_VAR: &str = "VILICUS_UNITS_READS_ITS_INPUT";
+
+/// The helper of the test below: it reads the line of the connection given as its input.
+#[test]
+fn reader_process() {
+    if std::env::var_os(READER_VAR).is_none() {
+        return;
+    }
+    let connection = io::stdin().as_fd().try_clone_to_owned().expect("an input");
+    println!("reading");
+    let line = read_line(&UnixStream::from(connection), LONG);
+    println!("line: {line:?}");
+}
+
+/// A host that suspends a process and has it go on, a debugger or `systemctl freeze` for one, has a read with
+/// a time limit end with `EINTR`: the question is still to come.
+#[test]
+fn a_helper_that_was_stopped_and_goes_on_still_reads_its_question() {
+    use std::io::BufRead;
+    let (caller, connection) = UnixStream::pair().expect("a pair");
+    let mut reader = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args(["--exact", "tests::reader_process", "--nocapture"])
+        .env(READER_VAR, "1")
+        .stdin(std::os::fd::OwnedFd::from(connection))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("started");
+    let output = io::BufReader::new(reader.stdout.take().expect("piped"));
+    let mut lines = output.lines().map(|line| line.expect("UTF-8"));
+    assert!(lines.any(|line| line.ends_with("reading")));
+    let signals = "for signal in STOP CONT STOP CONT; do sleep 0.2; kill -s $signal $0; done";
+    let sent = std::process::Command::new("sh")
+        .args(["-c", signals, &reader.id().to_string()])
+        .status();
+    assert!(sent.expect("sh").success());
+    (&caller).write_all(b"cgroup a\n").expect("sent");
+    let read = lines.find(|line| line.starts_with("line: "));
+    let expected = format!("line: {:?}", Some(b"cgroup a".to_vec()));
+    assert_eq!(read, Some(expected));
+    assert!(reader.wait().expect("ended").success());
 }
 
 /// The log names the verb and the kind of the unit, never the instance the caller chose.

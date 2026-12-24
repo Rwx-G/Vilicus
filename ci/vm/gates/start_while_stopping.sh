@@ -21,7 +21,6 @@ round() {
     --property=LimitMEMLOCK=64M $opt/vilicus-testbed core --create-core-db /var/lib/vilicus/work
   begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')
   sudo systemctl start vilicus.target
-  sudo mkdir -p "$run/peer/$unit"
   wait_for "the action" said $core '^the call runs$'
   is "$stopped: a start while the Core runs" "$(ask "start $unit")" queued
   wait_for "the instance" systemctl is-active --quiet $unit

@@ -3,6 +3,8 @@
 Description=Vilicus units helper socket
 After=vilicus.target
 PartOf=vilicus.target
+# However often the target is started: a socket at its limit would stay failed until somebody starts it again.
+StartLimitIntervalSec=0
 
 [Socket]
 ListenStream=/run/vilicus/units/units.sock

@@ -215,7 +215,12 @@ fn a_long_queue_is_no_illness_of_the_writer() {
             ..PATIENT
         };
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
-        until(|| writer.connections() == (1, 1));
+        // The connection is made whole, not only taken: an entry that comes meanwhile has another one made.
+        until(|| {
+            let ready = trail.ready(Tier::HumanOnly, Standing::Ordinary);
+            runtime.block_on(ready).is_ok()
+        });
+        assert_eq!(writer.connections(), (1, 1));
         writer.set(Mode::Slow(each));
         let recorded = at_once(&runtime, &trail, 60);
         assert!(recorded > 0, "{each:?}");

@@ -513,25 +513,33 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
         entries: 200,
         reserve: 2,
     };
+    // Time to begin the first, and for each write to a disk that may be busy.
     let bounds = Bounds {
         append: LONG,
-        ..SHORT
+        spool: Duration::from_secs(2),
+        whole: Duration::from_secs(3),
+        ..PATIENT
     };
     let core = Core::of_size(paths, Writer::new(), bounds, size);
     until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
     let taken = core.writer.connections().1;
-    core.writer.set(Mode::Slow(SHORT.whole / 15));
-    let asked: Vec<_> = (0..COUNT)
-        .map(|number| {
-            let trail = core.trail.clone();
-            let appending = async move { trail.append(&owed(number), ORDINARY).await };
-            core.runtime.spawn(appending)
-        })
-        .collect();
+    // The first is with the writer until nobody waits for any of them.
+    core.writer.set(Mode::Holds);
+    let ask = |number| {
+        let trail = core.trail.clone();
+        let appending = async move { trail.append(&owed(number), ORDINARY).await };
+        core.runtime.spawn(appending)
+    };
+    let mut asked = vec![ask(0)];
+    core.writer.wait_sent(1);
+    asked.extend((1..COUNT).map(ask));
     for appending in asked {
         let kept = core.runtime.block_on(appending).expect("ran");
-        assert!(matches!(kept, Ok(_) | Err(Unrecorded::Busy)), "{kept:?}");
+        assert_eq!(kept, Err(Unrecorded::Busy));
     }
+    // The second goes to the spool at once: it does not hold the writer's time of whoever asks next.
+    core.writer.set(Mode::RecordsUpTo(1));
+    until(|| core.waiting() == 1);
     core.writer.set(Mode::Records);
     core.writer.wait_for(COUNT.into());
     until(|| core.waiting() == 0);
@@ -553,13 +561,17 @@ fn a_writer_that_left_is_not_taken_for_a_slow_one() {
     writer.set(Mode::RecordsUnsaid);
     let appending = trail.clone();
     let appended = runtime.spawn(async move { appending.append(&owed(1), ORDINARY).await });
-    writer.wait_sent(1);
+    writer.wait_for(1);
+    // It left: one told to be silent before that would keep the connection.
+    until(|| writer.connections().0 == 0);
     writer.set(Mode::Silent);
     let appended = runtime.block_on(appended).expect("ran");
     assert_eq!(appended, Err(Unrecorded::Away));
     writer.set(Mode::Records);
-    let ready = runtime.block_on(trail.ready(Tier::HumanOnly, ORDINARY));
-    assert_eq!(ready, Ok(()));
+    until(|| {
+        let ready = trail.ready(Tier::HumanOnly, ORDINARY);
+        runtime.block_on(ready).is_ok()
+    });
 }
 
 /// Without `core.db` there is no spool: a write that can be undone needs the log as well.

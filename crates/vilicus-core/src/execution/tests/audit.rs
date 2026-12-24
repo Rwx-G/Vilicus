@@ -273,6 +273,13 @@ fn no_seeded_secret_is_in_an_entry_or_a_line() {
         writer.set(Mode::Records);
         core.wait(trail.append(&owed(1), Standing::Ordinary))
             .expect("recorded");
+        // What the last one left there is recorded, or the spool fills up.
+        while core
+            .wait(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+            .is_err()
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         writer.set(Mode::Refuses(AuditError::NotRecorded));
         act(seed, seed).expect("spooled");
     }

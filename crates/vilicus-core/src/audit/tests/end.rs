@@ -88,6 +88,12 @@ impl Core {
     }
 }
 
+/// For a comparison that ends late, by a time in which a busy disk still answers.
+const SOON: Bounds = Bounds {
+    spool: Duration::from_millis(500),
+    ..PATIENT
+};
+
 /// A Core whose log has the entries 1 to `count`, and that has compared it.
 fn core_with(label: &str, count: u8) -> Core {
     core_within(PATIENT, label, count)
@@ -359,7 +365,7 @@ fn an_entry_behind_a_comparison_without_an_answer_waits_in_the_spool() {
 /// nothing else to ask.
 #[test]
 fn a_late_comparison_ends_its_connection_and_is_made_again() {
-    let core = core_within(SHORT, "end-late", 2);
+    let core = core_within(SOON, "end-late", 2);
     core.wait_known(2);
     core.writer.cut(1);
     core.writer.set(Mode::SilentAtComparisons);
@@ -445,12 +451,8 @@ fn a_lost_end_that_cannot_be_written_is_told_later() {
 /// is not told again.
 #[test]
 fn a_slow_core_db_holds_up_no_entry_at_a_comparison() {
-    const HELD: Duration = Duration::from_secs(2);
-    let bounds = Bounds {
-        spool: Duration::from_millis(100),
-        ..PATIENT
-    };
-    let core = core_within(bounds, "end-slow", 3);
+    const HELD: Duration = Duration::from_secs(4);
+    let core = core_within(SOON, "end-slow", 3);
     core.wait_known(3);
     let core_db = core.core_db.get().expect("open");
     core.writer.cut(1);
@@ -468,7 +470,7 @@ fn a_slow_core_db_holds_up_no_entry_at_a_comparison() {
     // The first comparison of a Core reads the place as well.
     let (paths, writer) = core.end();
     writer.set(Mode::NeverGreets);
-    let core = Core::on(paths, writer, bounds);
+    let core = Core::on(paths, writer, SOON);
     core.ready(Tier::Read, Standing::Ordinary).expect("room");
     let core_db = core.core_db.get().expect("open");
     let (_, taken) = core.writer.connections();

@@ -2,10 +2,10 @@
 title: 'Plugin and AI process handshake with test doubles'
 epic: 10
 story: 1
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
-implements: [FR-25, FR-109, AD-12, AD-24, D19, D102, I24, D125]
+implements: [FR-25, FR-109, AD-12, AD-24, D19, D102, I24, D125, D175]
 ---
 
 # Story 10.1: Plugin and AI process handshake with test doubles
@@ -74,3 +74,100 @@ So that the internal app interfaces of V0.1 are proven by executables that run l
 - `doc/architecture-spine.md` AD-12, AD-24, AD-55
 - `doc/decisions.md` D19, D102, D125
 - `doc/ai-safety.md` section 3, I24
+
+
+## Implementation Notes
+
+**MCP (AC3, AC5).** The owner decided on 2026-12-24 for a server of the project's own on `serde_json`, with `rmcp` as a test oracle alone (D175, point 8). `vilicus_proto::mcp` reads a request and writes its answer: `server/discover`, `tools/list` and `tools/call` of the revision 2026-07-28. `crates/vilicus-core/src/sockets/mcp.rs` holds the conversation, on the same `Frames` and in the same `serve` as the CBOR one, so the bounds, the peer check and the end of a connection are one code. The tools come from outside, through the trait `Tools`: the testbed gives one, `repeat`. No tool of a module is served, since nothing says for whom before the capability token of Story 10.2.
+
+**What rmcp found.** Its client puts a `progressToken` in the `_meta` of every request, which the first version refused as unknown. The protocol defines the field and lets a server ignore it, so it is now read as a closed type and not used. Reading that code again showed that `null` passed for a field left out; it is refused now.
+
+**The directory of an instance (AC6).** `/run/vilicus/peer` is root's (`packaging/tmpfiles.d/vilicus.conf`). An instance requires `vilicus-peer-directory@<unit>.service`, whose `RuntimeDirectory=` has systemd make the directory of that instance in it, of root, with the Core's group. The Core writes in it, and cannot remove, rename or replace it. `Directory::peer` checks the owner, the modes and that neither is a link before it makes a socket. The directory goes with the instance.
+
+**Start and stop (AC1, AC7).** `vilicus-peer` asks the units helper, and gives three answers: queued, refused, unknown. `Instances` in `vilicus-core` asks for the cgroup after all but a refusal, until the instance runs or is gone. A start that is given up is followed by a stop, since the job may still run. No product path starts an instance yet: the testbed does (`core --instances`).
+
+**The order of a start.** The instance runs before its socket exists, since its directory comes with it. So an instance connects again until it can, as both doubles do.
+
+**The refusals (AC4).** The entry of an intruder is made where the alert is raised, in `Refusals`, and is as rare: one an hour for each socket and reason. `Event::Intrusion` is one more kind of the closed set of D172.
+
+**The slice (AC8).** `ci/check_units.py` holds the lines of the slice, and that both templates and the directory unit are in it. A slice weakened together with its declaration fails.
+
+**A fault found on the way.** The units helper refused a question when a signal had stopped it and let it go on, since a read with a time limit then ends with `EINTR`. Fixed in a commit of its own, with a test that stops a helper.
+
+**The limit of starts.** Two other stories met it: after a few quick starts of `vilicus.target` the sockets of the units helper stayed failed, at systemd's default limit, and the audit writer refused the Core. Every service and socket of the package now has `StartLimitIntervalSec=0`, as the owner chose for the services that restart (D167, point 7). `ci/check_units.py` asks it of each unit by its kind, not in its table, so that a new unit cannot forget it. The check of a flood on the helper's sockets also left out that of the audit writer; it is in now.
+
+## What earlier stories left to 10.1
+
+| Point | What became of it |
+|---|---|
+| 2.6: edges of AD-3 for doubles built on the SDK or `vilicus-ai` | None needed: neither crate has anything the doubles use yet |
+| 2.6: the testbed does not link the Gateway, audit and egress crates (FR-109) | Not touched: the doubles need none of them |
+| 3.10: the doubles call the reference module | Not done: a plugin has no command before Story 10.2, and the tools of a module need its token |
+| 5.3: `listen_peer` for the plugins | Done, through `Instances` |
+| 5.4: the member in a name, the path of a plugin, the caller of `start` and `stop`, R57, the slice, the credential | Done: AC6 to AC8 and D175 |
+| 5.5: the rules of an instance, and the bind of `egress/data` | An instance has neither the group nor a sight of the sockets of the proxy: none has a destination in this version. Story 10.11 gives it a directory with its one socket |
+| 5.5 AC6: the review of the allowlists | There is no allowlist to review. It goes to Story 10.11 with the first one |
+
+## Deviations
+
+- *AC3 says "through `rmcp`".* The server is our own (owner decision, D175, point 8). The amended text of AC3 is among the edits of D175.
+- *What of MCP is left out:* the `initialize` handshake of older revisions, notifications with cancellation among them, batches and progress. No story needs them now. A client that sends a notification has its connection closed. One connection has one request at a time.
+- *Stricter than the protocol.* MCP lets a client add keys to `_meta`, declare capabilities and describe itself further. Each is refused, `progressToken` excepted.
+- *AC5, "no Gateway route serves MCP", holds by absence.* The Gateway has no route before Story 7.1. The check of its route table comes with that table.
+- *AC5, "an MCP request is refused".* A socket that is not an AI process's does not know MCP when it sees it: the bytes are no `Hello`, and the connection is closed as for any other.
+- *AC4, "the refusal is audited".* The first of an hour for each socket and reason is, not each one (R82).
+- *Story 5.4 AC5* asks for one `LoadCredential=` in the templates. AC7 of this story removes it.
+- *D125 has the Core keep its runtime directory across restarts* so that what an instance mounts stays valid. It no longer depends on the Core: the instances stop with it, and their directories are systemd's.
+
+## Choices made without the owner
+
+All are proposals until the owner has read them. The MCP server of our own is not among them: the owner decided it.
+
+| Choice | Alternatives | What each costs |
+|---|---|---|
+| A unit of its own makes the directory of an instance | The units helper makes it; `ExecStartPre=+` in the templates; `RuntimeDirectory=` in the templates | One more unit for each instance, which runs `/usr/bin/true`. The helper would need a path to write and `CAP_CHOWN`; `ExecStartPre=+` runs as root with no sandbox; the last gives the directory to the instance |
+| The secrets come over the socket, and the credential goes | `LoadCredential=` | An instance has none before it connects. A credential would need a secret in a file, or a source the Core provides, which is R57 again, and a restart for each change |
+| The member of a name is 40 random bits of its id | A number given to each member; a hash | Two members would share a name once in 10^12. A number needs a table; a hash says no more |
+| 1024 MiB and 256 tasks for all instances | Higher, lower, or a slice for each kind | Sixteen instances at their bounds. A lower value refuses a household with several members sooner; the values are to measure with the first real instances |
+| 10 seconds for a start and 15 for a stop | Longer | A host under load may have a start given up, and then stopped |
+| One entry an hour for a refused intruder | One for each refusal; one with a count | Later ones are only in the log of the Core. One each lets the intruder fill the audit log |
+| An instance has no way to the proxy until it has a destination | Keep the group and mount `egress/data` whole | Story 10.11 has a directory to add. The other way shows each instance the sockets of the others |
+| `progressToken` is read and ignored | Refuse it as any other key | One more field in a closed type. Refusing it refuses every client built on `rmcp` |
+| A message that is no request closes the connection; a request that breaks the protocol is answered | Answer both, or close for both | An AI process must connect again after broken JSON. Without an id there is nothing to answer to |
+
+## Open points
+
+- **For the owner:** the choices above, the values of the slice first.
+- **10.2:** nothing gives a plugin a command yet; `PeerGreeting` answers `Ping` alone. The capability token of a call has no place in the closed `_meta` yet: 10.2 adds it.
+- **AD-53:** the version of MCP that the Claude connector speaks, and the keys it adds to `_meta`, are to be checked against the closed types before it is built.
+- **10.11:** the message that carries a secret, the directory with the one socket of the proxy, the rules of an instance and the review of its allowlist.
+- **The story that starts instances in the product** keeps for which member it started one, since the name has 40 bits of its id only, and decides what an idle one is (AD-24).
+- **7.1 and 14.1:** the check of the Gateway's route table for I24.
+- An instance that ends by itself is not started again: nothing watches it yet.
+
+## Result
+
+All commands ran on 2026-12-24, from LF exports, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a` with Rust 1.99.0, and in the Debian 13 VM. Unless it says otherwise they ran on `05407885`, the last commit before this file changed, which holds `feat/epic-6-audit` at `be300c62`, with Story 6.4.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 | **Pass** | In the VM, `testbed-instances`: the Core has systemd start and stop both doubles, the plugin from the shipped unit without a line changed. `check_packaging.py`: no release artefact holds or links a double. `an_instance_is_served_from_its_start_to_its_stop`. |
+| AC2 | **Pass** | In the VM, the plugin double is greeted, and another first frame and one that is too large are closed. The tests of the sockets have each refusal. |
+| AC3 | **Pass, with our own server in place of `rmcp`** (Deviations) | In the VM, the AI process double lists and calls its tool, and is refused another version, an unknown argument, a repeated one, an unknown parameter and an unknown method. `a_message_that_is_too_large_is_refused_before_it_is_read` sends the length alone. The tests of `vilicus_proto::mcp` have each closed object. The client of `rmcp` 3.17.0 understands each answer (`oracles/mcp`, 12 checks). |
+| AC4 | **Pass** (Deviations) | In the VM, processes of another unit are refused on the sockets of both instances, and the shipped audit writer has one entry more for each socket. |
+| AC5 | **Pass for the sockets; no Gateway route exists yet** (Deviations) | `a_request_of_mcp_is_refused_on_every_socket_that_serves_somebody`, `a_process_of_another_unit_is_not_heard`. In the VM, MCP is refused on the socket of the plugin, and on that of the AI process from any other unit. |
+| AC6 | **Pass** | In the VM, with a link to `/run` and then to `/`: the Core's user cannot put one before the start, and tries all along ten starts, in none of which the instance finds anything. The control sets up the arrangement before D175, where the same instance finds the host's `/run`, then its `/`. |
+| AC7 | **Pass** | `an_outcome_that_is_not_known_is_asked_of_the_cgroup`, `a_queued_job_is_not_an_instance_that_runs`, `what_the_helper_refuses_was_not_done`, `every_name_of_an_instance_fits`. The secrets come over the socket: `check_units.py` refuses a template with a credential. |
+| AC8 | **Pass** | `check_units.py` holds the slice and who is in it. In the VM, two instances within their own bounds reach that of the slice, for the tasks and for the memory. |
+
+**Gates**, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build` and `cargo test --workspace` (1637 passed, 8 ignored, plus the terminal tests), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check` and `build`, `check_fuzz_coverage.py`, `cargo deny`, `cargo vet`, `cargo audit` and the oracle of MCP, with no advisory on its lockfile. The oracles of HPKE and Argon2id and `key_memory.py` passed on `7ef5def5`; nothing they test changed since. Each commit up to `19483c21` was linted and tested alone. The fuzz target of MCP ran for 300 seconds without a finding, after its first run found a fault in its own check.
+
+**In the VM.** Two rounds of every release gate and the smoke test, each in a fresh guest. With a software TPM all passed. Without one all passed but `package-keys-are-sealed-to-the-tpm`, which needs one and says so. `package-units-hold-their-profile` stops and starts the target seven times in a row and finds no socket failed, with a control where one socket keeps a limit and does fail. An earlier round, on `7ef5def5`, had failed in two gates for faults of the tests: a double that did not wait for its socket, and an `ln` that put its link in the directory of the instance, where the Core may write.
+
+**Mutations.** 37, on `19483c21` and `7ef5def5`, each refused by a test or a check: 18 on the directories, the start and stop, the names, the units and the slice, and 19 on MCP. A socket that stays after a stop was refused only once its test was made stronger.
+
+**Not run:** the jobs on GitHub's runners (nothing was pushed) and the fuzz targets other than that of MCP.
+
+## Decision
+
+**D175** is drafted as Proposed, but for its point 8, which the owner decided, with R82, R83 and T92, the closure of R57 and the edits it asks of the other documents. The story stays in `review` until the owner has read it.

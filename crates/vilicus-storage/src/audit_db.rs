@@ -116,6 +116,7 @@ struct FileState {
     inode: u64,
     links: u64,
     len: u64,
+    modified: (i64, i64),
     changed: (i64, i64),
 }
 
@@ -128,6 +129,7 @@ impl FileState {
                 inode: found.ino(),
                 links: found.nlink(),
                 len: found.len(),
+                modified: (found.mtime(), found.mtime_nsec()),
                 changed: (found.ctime(), found.ctime_nsec()),
             })),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -462,17 +464,24 @@ impl AuditLog {
     ) -> Result<AuditChecked> {
         self.check()?;
         let checked = check_audit(&self.directory, key, check);
-        // As root, which the writer is not and a test may be, SQLite gives a write-ahead log it opens to the
-        // owner of the database, which moves its change time.
-        let now = Files::of(&self.directory)?;
-        let len = |files: Files| files.wal.map(|wal| wal.len);
-        if now.database == self.left.database
-            && is_same_file(now.wal, self.left.wal)
-            && len(now) == len(self.left)
-        {
-            self.left = now;
+        if ffi::is_root() {
+            self.take_over_new_owner()?;
         }
         checked
+    }
+
+    /// For the tests that run as root: the installed writer has a user of its own, and never comes here. SQLite
+    /// run as root gives a write-ahead log it opens to the owner of the database, which moves the change time
+    /// and nothing else. A write moves the time of the content too, and is no such change.
+    fn take_over_new_owner(&mut self) -> Result<()> {
+        let now = Files::of(&self.directory)?;
+        if let (Some(wal), Some(left)) = (now.wal, self.left.wal)
+            && wal.is_same_file(&left)
+            && wal.modified == left.modified
+        {
+            self.left.wal = Some(wal);
+        }
+        Ok(())
     }
 
     /// Writes into `audit.db`, which is as it was left, the records of the write-ahead log that this process
@@ -541,7 +550,7 @@ impl AuditLog {
     }
 }
 
-/// Records read in one transaction by [`check_audit`]: a longer one would keep SQLite from using the
+/// Most records read in one transaction by [`check_audit`]: a longer one would keep SQLite from using the
 /// write-ahead log again from its start.
 const CHECKED_AT_ONCE: usize = 512;
 
@@ -549,7 +558,7 @@ const CHECKED_AT_ONCE: usize = 512;
 const MAX_CHECKED_LEN: u32 = 1 << 20;
 
 /// Whether the content of the record of this number and this id is one a log has there.
-type IsRecord = dyn Fn(u64, &[u8], &[u8]) -> bool;
+type IsRecord<'a> = dyn Fn(u64, &[u8], &[u8]) -> bool + 'a;
 
 /// What a log is checked with.
 #[derive(Clone, Copy)]
@@ -557,12 +566,13 @@ pub struct AuditCheck<'a> {
     /// What computes the hashes.
     pub chain: &'a dyn AuditChain,
     /// Whether the content of the record of this number and this id is one a log has there.
-    pub is_record: &'a IsRecord,
+    pub is_record: &'a IsRecord<'a>,
     /// Where an earlier step ended; `None` begins with the opening.
     pub after: Option<&'a AuditHead>,
     /// Places the chain was seen to have. One before `after` is that step's to compare.
     pub seen: &'a [AuditHead],
-    /// How long to go on: a step ends after the first records it reads past that.
+    /// How long to go on: a step ends with the first record it reads past that, and reads one at least. The time
+    /// SQLCipher takes to open the file is not in it.
     pub time: Duration,
 }
 
@@ -593,7 +603,8 @@ pub enum AuditChecked {
 ///
 /// It reads the table. The index of the ids is not read: a damaged one makes an addition fail.
 ///
-/// An error means that the log is not there or could not be read now, and says nothing of the chain.
+/// An error means that the log is not there, is of a later version, or could not be read now, and says nothing of
+/// the chain.
 pub fn check_audit(
     directory: &Path,
     key: &dyn FileKeying,
@@ -623,11 +634,15 @@ fn unreadable(sequence: u64) -> AuditChecked {
 
 /// `error`, met at the record `sequence`, when it is one of the host; the flaw it shows otherwise.
 fn or_unreadable(error: Error, sequence: u64) -> Result<AuditChecked> {
-    // SQLCipher answers a wrong key and a damaged first page alike.
-    if error.is_environmental() && !matches!(error, Error::WrongKey) {
-        Err(error)
-    } else {
-        Ok(unreadable(sequence))
+    match error {
+        // SQLCipher answers a wrong key and a damaged first page alike.
+        Error::WrongKey => Ok(unreadable(sequence)),
+        // It was read under its key: this program is older than the one that wrote it.
+        Error::AuditDbSchemaVersion { found: Some(found) } if found > AUDIT_DB_SCHEMA_VERSION => {
+            Err(error)
+        }
+        error if error.is_environmental() => Err(error),
+        _ => Ok(unreadable(sequence)),
     }
 }
 
@@ -649,12 +664,12 @@ fn walk(connection: &Connection, check: &AuditCheck<'_>) -> Result<AuditChecked>
         last = Some(after.clone());
     }
     loop {
-        let read = match read_on(connection, check, &mut last) {
-            Ok(Ok(read)) => read,
+        let is_end = match read_on(connection, check, begun, &mut last) {
+            Ok(Ok(is_end)) => is_end,
             Ok(Err((sequence, flaw))) => return Ok(AuditChecked::Broken { sequence, flaw }),
             Err(error) => return or_unreadable(error, next(last.as_ref())),
         };
-        if read < CHECKED_AT_ONCE {
+        if is_end {
             break;
         }
         if let Some(last) = &last
@@ -703,18 +718,19 @@ fn rewritten(seen: &[AuditHead], here: &AuditHead) -> Option<AuditFlaw> {
 /// The number of the earliest record that does not hold, and why.
 type Break = (u64, AuditFlaw);
 
-/// Checks the records after `last`, as many as one transaction reads, and moves `last` over each that
-/// holds. How many there were.
+/// Checks the records after `last`, as many as one transaction reads or the time since `begun` allows, and moves
+/// `last` over each that holds. Whether it came to the end.
 fn read_on(
     connection: &Connection,
     check: &AuditCheck<'_>,
+    begun: Instant,
     last: &mut Option<AuditHead>,
-) -> Result<core::result::Result<usize, Break>> {
+) -> Result<core::result::Result<bool, Break>> {
     // From below the first number there may be, so that a record put before the opening is met.
     let from = match last {
         Some(last) => match i64::try_from(last.sequence) {
             Ok(number) if number < i64::MAX => number + 1,
-            _ => return Ok(Ok(0)),
+            _ => return Ok(Ok(true)),
         },
         None => i64::MIN,
     };
@@ -758,8 +774,11 @@ fn read_on(
         }
         *last = Some(here);
         read += 1;
+        if begun.elapsed() >= check.time {
+            return Ok(Ok(false));
+        }
     }
-    Ok(Ok(read))
+    Ok(Ok(read < CHECKED_AT_ONCE))
 }
 
 #[cfg(test)]

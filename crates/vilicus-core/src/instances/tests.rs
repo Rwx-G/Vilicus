@@ -16,6 +16,7 @@ use vilicus_types::{ClientError, UtcMillis};
 
 use super::*;
 use crate::sockets::Connection;
+use crate::sockets::race::{First, first};
 use crate::sockets::tests::{Client, Core, Helper, LIMITS, list, make_peer};
 
 const QUICK: Bounds = Bounds {
@@ -437,6 +438,56 @@ fn two_instances_of_one_name_never_share_a_process() {
     // It is free too once the instance ended by itself.
     host.units.end(second.unit().as_str());
     host.start(&first).expect("started");
+}
+
+/// Requests of a socket are dropped as their client leaves. Nobody would know of the instance.
+#[test]
+fn a_start_whose_caller_goes_away_is_undone() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    // It leaves as the start begins.
+    host.core.block_on(async {
+        let starting = host.instances.start(&plugin);
+        assert!(matches!(first(starting, async {}).await, First::B(())));
+    });
+    let mut asked = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !asked.contains(&"stop".to_owned()) || host.runs(&plugin) {
+        assert!(Instant::now() < deadline, "it still runs: {asked:?}");
+        std::thread::sleep(QUICK.again);
+        asked.extend(host.verbs());
+    }
+    assert!(asked.contains(&"start".to_owned()), "{asked:?}");
+    assert!(!host.core.sockets.is_listening(plugin.unit()));
+    // Its place is free, and a start that was heard stays.
+    host.start(&plugin).expect("started");
+    // One that leaves takes nothing from the one that stays.
+    let changes = &host.instances.changes;
+    let second = host.core.block_on(changes.start(&plugin)).expect("it runs");
+    host.core.block_on(changes.undo(&plugin, &second));
+    assert!(host.runs(&plugin));
+    host.connect(&plugin).expect("it is served");
+    // Nor does a late word from a start that was stopped since.
+    host.stop(&plugin).expect("stopped");
+    host.start(&plugin).expect("started again");
+    host.core.block_on(changes.undo(&plugin, &second));
+    assert!(host.runs(&plugin));
+}
+
+/// A stop goes on without whoever asked for it.
+#[test]
+fn a_stop_whose_caller_goes_away_is_done() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    host.start(&plugin).expect("started");
+    host.core.block_on(async {
+        // Once, so that the stop begins.
+        let stopping = host.instances.stop(&plugin);
+        assert!(matches!(first(stopping, async {}).await, First::B(())));
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while host.runs(&plugin) {
+        assert!(Instant::now() < deadline, "it still runs");
+        std::thread::sleep(QUICK.again);
+    }
 }
 
 /// The helper is away: what runs is left alone, and served as before.

@@ -18,7 +18,7 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 use tokio::time::{Instant, sleep, timeout};
 use vilicus_types::Id;
 
@@ -279,8 +279,17 @@ struct Changes<T> {
     helper: Arc<UnitsHelper>,
     tools: Arc<T>,
     /// The instances that are served. Locked for as long as a change lasts.
-    served: Mutex<HashMap<PeerUnit, Instance>>,
+    served: Mutex<HashMap<PeerUnit, Served>>,
     bounds: Bounds,
+}
+
+/// An instance that is served.
+struct Served {
+    instance: Instance,
+    /// Of this start of it, and no other.
+    start: Arc<()>,
+    /// How many asked for it, and heard that they have it or may still.
+    askers: usize,
 }
 
 impl<T: Tools> Instances<T> {
@@ -309,19 +318,42 @@ impl<T: Tools> Instances<T> {
 
     /// Has systemd start `instance`, and makes its socket. When this returns it ran and can connect; it may
     /// have ended since. One that is served already is left as it is.
+    ///
+    /// A caller that goes away before, as the request of a client that leaves does, undoes the start: nobody would
+    /// know of the instance to stop it. One that somebody else asked for stays.
     pub async fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
-        self.changes.start(instance).await
+        let (tell, told) = oneshot::channel();
+        let (hear, heard) = oneshot::channel();
+        let (changes, instance) = (Arc::clone(&self.changes), instance.clone());
+        tokio::spawn(async move {
+            let started = changes.start(&instance).await;
+            let start = started.as_ref().ok().cloned();
+            // The caller that went away is known by the next line.
+            let _ = tell.send(started.map(drop));
+            if let Some(start) = start
+                && heard.await.is_err()
+            {
+                changes.undo(&instance, &start).await;
+            }
+        });
+        // The task ends otherwise only with the runtime, or by a panic, which aborts (D131).
+        let started = told.await.unwrap_or(Err(NotStarted::DoesNotRun));
+        let _ = hear.send(());
+        started
     }
 
     /// Cuts `instance` off, its open connections included, then has systemd stop it. So it reaches nothing of the
-    /// Core from then on, also when nobody can say that it ended.
+    /// Core from then on, also when nobody can say that it ended. It goes on when its caller goes away.
     pub async fn stop(&self, instance: &Instance) -> Result<(), NotStopped> {
-        self.changes.stop(instance).await
+        let (changes, instance) = (Arc::clone(&self.changes), instance.clone());
+        let stopping = tokio::spawn(async move { changes.stop(&instance).await });
+        stopping.await.unwrap_or(Err(NotStopped::MayRun))
     }
 }
 
 impl<T: Tools> Changes<T> {
-    async fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
+    /// Gives what [`undo`](Self::undo) takes.
+    async fn start(&self, instance: &Instance) -> Result<Arc<()>, NotStarted> {
         let mut served = self.served.lock().await;
         let started = self.start_in(&mut served, instance).await;
         if let Err(error) = &started {
@@ -332,16 +364,17 @@ impl<T: Tools> Changes<T> {
 
     async fn start_in(
         &self,
-        served: &mut HashMap<PeerUnit, Instance>,
+        served: &mut HashMap<PeerUnit, Served>,
         instance: &Instance,
-    ) -> Result<(), NotStarted> {
+    ) -> Result<Arc<()>, NotStarted> {
         let unit = &instance.unit;
         let running = self.running(unit).await.ok_or(NotStarted::Unknown)?;
         if running != Running::No {
-            match served.get(unit) {
-                Some(other) if other != instance => return Err(NotStarted::NameTaken),
-                Some(_) if running == Running::Yes && self.sockets.is_listening(unit) => {
-                    return Ok(());
+            match served.get_mut(unit) {
+                Some(other) if other.instance != *instance => return Err(NotStarted::NameTaken),
+                Some(same) if running == Running::Yes && self.sockets.is_listening(unit) => {
+                    same.askers += 1;
+                    return Ok(Arc::clone(&same.start));
                 }
                 _ => {}
             }
@@ -360,19 +393,46 @@ impl<T: Tools> Changes<T> {
         } else {
             Err(NotStarted::DoesNotRun)
         };
-        if started.is_ok() {
-            served.insert(unit.clone(), instance.clone());
-            log::line(format_args!("{unit}: started"));
-        } else {
+        if let Err(error) = started {
             self.ask(Change::Stop, unit).await;
+            return Err(error);
         }
-        started
+        log::line(format_args!("{unit}: started"));
+        let start = Arc::default();
+        let one = Served {
+            instance: instance.clone(),
+            start: Arc::clone(&start),
+            askers: 1,
+        };
+        served.insert(unit.clone(), one);
+        Ok(start)
+    }
+
+    /// Stops the instance that `start` began, unless it was stopped since or somebody else asked for it.
+    async fn undo(&self, instance: &Instance, start: &Arc<()>) {
+        let mut served = self.served.lock().await;
+        let unit = &instance.unit;
+        let Some(one) = served.get_mut(unit) else {
+            return;
+        };
+        if !Arc::ptr_eq(&one.start, start) {
+            return;
+        }
+        one.askers -= 1;
+        if one.askers == 0 {
+            log::line(format_args!("{unit}: whoever started it went away"));
+            served.remove(unit);
+            self.sockets.cut_off(unit).await;
+            // Said by the log.
+            let _ = self.end(unit).await;
+        }
     }
 
     async fn stop(&self, instance: &Instance) -> Result<(), NotStopped> {
         let mut served = self.served.lock().await;
         let unit = &instance.unit;
-        if served.get(unit).is_some_and(|other| other != instance) {
+        let is_other = |other: &Served| other.instance != *instance;
+        if served.get(unit).is_some_and(is_other) {
             return Err(NotStopped::NameTaken);
         }
         served.remove(unit);

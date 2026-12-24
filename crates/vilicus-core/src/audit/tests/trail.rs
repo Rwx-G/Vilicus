@@ -262,6 +262,29 @@ fn a_writer_that_ends_at_an_entry_is_well_once_it_took_one() {
     runtime.block_on(trail.ready()).expect("well");
 }
 
+/// What only an entry ends is ended neither by another illness, which a check would end, nor by a connection.
+#[test]
+fn an_illness_that_lasts_until_an_entry_is_not_forgotten() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+    writer.set(Mode::Refuses(AuditError::NotRecorded));
+    let full = Err(Unrecorded::Refused(AuditError::NotRecorded));
+    assert_eq!(append(&runtime, &trail, 1), full);
+    let (_, taken) = writer.connections();
+    writer.hang_up();
+    until(|| writer.connections() == (1, taken + 1));
+    // The Core has yet to hear that it is taken.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(runtime.block_on(trail.ready()), full);
+    writer.set(Mode::Refuses(AuditError::NoLog));
+    let no_log = Err(Unrecorded::Refused(AuditError::NoLog));
+    assert_eq!(append(&runtime, &trail, 1), no_log);
+    writer.set(Mode::Records);
+    assert_eq!(runtime.block_on(trail.ready()), no_log);
+    append(&runtime, &trail, 1).expect("recorded");
+    runtime.block_on(trail.ready()).expect("well");
+}
+
 /// The entries of `core.db` are sent when the Core starts, that of `vilicus instance create` first, and once.
 #[test]
 fn the_entries_of_core_db_are_sent_once() {
@@ -387,6 +410,22 @@ fn replaced_told(runtime: &Runtime, core_db: &Opening) -> usize {
         .iter()
         .filter(|queued| queued.alert == replaced)
         .count()
+}
+
+/// The check before a write tells of another log, with no entry sent.
+#[test]
+fn another_log_is_told_before_the_next_write() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-log-checked");
+    for (log, times) in [(1, 0), (2, 1)] {
+        writer.replace(id(log));
+        let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
+        runtime.block_on(trail.ready()).expect("well");
+        until(|| replaced_told(&runtime, &core_db) >= times);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(replaced_told(&runtime, &core_db), times);
+    }
+    assert_eq!(writer.sent(), 0);
 }
 
 /// A log put in the place of another is told to the instance admin, also when the Core was started again

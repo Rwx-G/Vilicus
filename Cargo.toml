@@ -124,3 +124,6 @@ toml = { version = "=1.2.3", default-features = false, features = ["parse"] }
 # which ci/check_supply_chain.py checks (D177).
 rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
+# HTTP/1.1 of the Gateway (Story 7.1; owner approval 2026-12-24), pinned exactly: `server` and `http1`
+# alone, without hyper-util, http-body-util or a framework over it.
+hyper = { version = "=1.13.1", default-features = false, features = ["server", "http1"] }

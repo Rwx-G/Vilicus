@@ -78,6 +78,11 @@ version = "0.12.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by digest. cargo vet suggests `cargo vet diff block-buffer 0.10.4 0.12.1` (9 files changed, 964 insertions(+), 281 deletions(-))."
 
+[[exemptions.bytes]]
+version = "1.12.2"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. The buffers of hyper, a normal dependency of the Gateway's tree, so safe-to-deploy; required by http, http-body, hyper."
+
 [[exemptions.cc]]
 version = "1.11.1"
 criteria = "safe-to-deploy"
@@ -188,10 +193,35 @@ version = "0.15.3"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. The primitive source of D61 and D120 itself: a normal dependency of vilicus-crypto since Story 4.6, so safe-to-deploy; the HPKE of the household key wraps, reviewed in doc/qa/hpke-review-0.15.3.md, an internal review that no audit backs; required by vilicus-crypto."
 
+[[exemptions.http]]
+version = "1.6.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. The request and response types of hyper, a normal dependency of the Gateway's tree, so safe-to-deploy; required by http-body, hyper."
+
+[[exemptions.http-body]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. The body trait of hyper, a normal dependency of the Gateway's tree, so safe-to-deploy; required by hyper."
+
+[[exemptions.httparse]]
+version = "1.10.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Reads the head of an HTTP/1 message for hyper, a normal dependency of the Gateway's tree, so safe-to-deploy; required by hyper."
+
+[[exemptions.httpdate]]
+version = "1.0.4"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. The Date header of hyper, a normal dependency of the Gateway's tree, so safe-to-deploy; required by hyper."
+
 [[exemptions.hybrid-array]]
 version = "0.4.15"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.4), exempted at this exact version only. In the tree of argon2 0.6.0 (D129, usage rule U1 of doc/qa/argon2-review.md, which reviewed the code argon2 reaches in it); a normal dependency of vilicus-crypto since Story 4.4, so safe-to-deploy; also in the tree of hpke 0.15.3 since Story 4.6; required by block-buffer and crypto-common. cargo vet suggests `cargo vet inspect hybrid-array 0.4.15` (4817 lines)."
+
+[[exemptions.hyper]]
+version = "1.13.1"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. HTTP/1.1 of the Gateway with its server and http1 features only (owner approval 2026-12-24), a normal dependency of the Gateway's tree, so safe-to-deploy; required by vilicus-gateway."
 
 [[exemptions.inout]]
 version = "0.2.6"
@@ -200,8 +230,8 @@ notes = "Not reviewed in this project (Story 4.6), exempted at this exact versio
 
 [[exemptions.itoa]]
 version = "1.0.19"
-criteria = "safe-to-run"
-notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. Dev-dependency tree of vilicus-proto (vector generator and tests), never in a release artefact; required by serde_json., 291 deletions(-))."
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Stories 2.5 and 7.1), exempted at this exact version only. Writes the numbers of HTTP headers for hyper, a normal dependency of the Gateway's tree since Story 7.1, so safe-to-deploy; also in the tree of serde_json; required by hyper, serde_json."
 
 [[exemptions.jobserver]]
 version = "0.1.35"

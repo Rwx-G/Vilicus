@@ -20,5 +20,6 @@ undocumented_unsafe_blocks = "deny"
 
 [dependencies]
 vilicus-proto.workspace = true
+hyper.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true

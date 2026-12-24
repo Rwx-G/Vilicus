@@ -277,7 +277,9 @@ operator "a reinstallation beside the audit log of another user" install --reins
 shows "$data/audit belongs to root: the audit writer cannot write there"
 unchanged "whose it is" "$before" $data/core.db
 sudo chown vilicus-audit: $data/audit
-whole=$(household $data/audit/audit.db)
+# The Core makes its spool anew for a core.db that does not know it, when no entry waits there.
+alike=("$data/audit/audit.db" "$data/audit-spool")
+whole=$(household "${alike[@]}")
 
 # A household that lost its core.db.
 sudo mv $data/core.db /root/gate-kept
@@ -295,7 +297,7 @@ sudo find $data -name wrappers.db -delete
 opens "the new core.db under the key that was there"
 sudo systemctl stop vilicus.target
 sudo mv /root/gate-kept $data/core.db
-unchanged "the first one is back" "$whole" $data/audit/audit.db
+unchanged "the first one is back" "$whole" "${alike[@]}"
 
 # --- AC3: remove, reinstall, purge
 others=$(household "${written[@]}")

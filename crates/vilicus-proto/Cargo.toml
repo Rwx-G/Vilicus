@@ -15,9 +15,11 @@ workspace = true
 vilicus-types.workspace = true
 minicbor.workspace = true
 unicode-normalization.workspace = true
+# The messages of MCP (AD-12, D175).
+serde.workspace = true
+serde_json.workspace = true
 
 # Test data only: the E19 vector generator (examples/gen_vectors.rs) and the vector replay
-# (tests/canonical_vectors.rs). Neither reaches a release artefact.
+# (tests/canonical_vectors.rs), which read it with serde_json. Neither reaches a release artefact.
 [dev-dependencies]
-serde_json.workspace = true
 aws-lc-rs.workspace = true

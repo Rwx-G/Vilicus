@@ -300,6 +300,8 @@ sudo mv /root/gate-kept $data/core.db
 unchanged "the first one is back" "$whole" "${alike[@]}"
 
 # --- AC3: remove, reinstall, purge
+opens "the first core.db again"
+sudo systemctl stop vilicus.target
 others=$(household "${written[@]}")
 opens "before the removal"
 begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')

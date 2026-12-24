@@ -400,6 +400,12 @@ fn an_open_log_needs_the_chain_key_alone() {
 
 // Story 6.4: the check of the chain
 
+/// A step of one turn.
+const AT_ONCE: CheckTimes = CheckTimes {
+    step: Duration::ZERO,
+    hold: AUDIT_CHECK_HOLD,
+};
+
 /// What a whole check, in steps that end at once, finds. `noted` is a place seen before.
 fn check_chain(
     store: &Mutex<Store>,
@@ -407,7 +413,7 @@ fn check_chain(
 ) -> Result<AuditFinding, AuditError> {
     let mut step = AuditCheckStep { after: None, noted };
     loop {
-        match Store::check_chain(store, step, Duration::ZERO)? {
+        match Store::check_chain(store, step, AT_ONCE)? {
             AuditAdminReply::CheckedTo(place) => step.after = Some(place),
             AuditAdminReply::Found(finding) => return Ok(finding),
             other @ AuditAdminReply::Status { .. } => panic!("{other:?}"),
@@ -547,7 +553,7 @@ fn a_log_that_is_gone_is_a_break_for_whoever_knew_it() {
         after: Some(places[1]),
         noted: None,
     };
-    let found = Store::check_chain(&later, step, Duration::ZERO);
+    let found = Store::check_chain(&later, step, AT_ONCE);
     assert_eq!(found, gone.map(AuditAdminReply::Found), "between two steps");
 
     fs::write(directory.join(AUDIT_FILE_NAME), b"").expect("emptied");
@@ -653,6 +659,26 @@ fn a_check_leaves_the_store_to_others_between_two_turns() {
     });
 }
 
+/// The store is held as long as it is told, and one record at least is checked.
+#[test]
+fn a_check_holds_the_store_for_its_time() {
+    let (directory, _, places) = closed_with("check-hold", 2);
+    let store = store(&directory);
+    let times = CheckTimes {
+        step: Duration::ZERO,
+        hold: Duration::ZERO,
+    };
+    let mut step = AuditCheckStep::default();
+    for place in &places {
+        let answer = Store::check_chain(&store, step, times);
+        assert_eq!(answer, Ok(AuditAdminReply::CheckedTo(*place)));
+        step.after = Some(*place);
+    }
+    let answer = Store::check_chain(&store, step, times);
+    let is_whole = |head| matches!(head, AuditFinding::Whole { head, .. } if head == places[2]);
+    assert!(matches!(answer, Ok(AuditAdminReply::Found(found)) if is_whole(found)));
+}
+
 /// It ends with the turn in which its time is over.
 #[test]
 fn a_check_ends_when_its_time_is_over() {
@@ -698,7 +724,7 @@ fn how_long_a_large_log_takes() {
             let (begun, mut steps, mut longest) = (Instant::now(), 0, Duration::ZERO);
             loop {
                 let step_begun = Instant::now();
-                let answer = Store::check_chain(&store, step, AUDIT_CHECK_TIME).expect("checked");
+                let answer = Store::check_chain(&store, step, CheckTimes::WRITER).expect("checked");
                 (steps, longest) = (steps + 1, longest.max(step_begun.elapsed()));
                 match answer {
                     AuditAdminReply::CheckedTo(place) => step.after = Some(place),

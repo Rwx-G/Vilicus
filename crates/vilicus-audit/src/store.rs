@@ -48,6 +48,22 @@ use crate::log;
 // The protocol states the length of the hash the crate of the keys makes.
 const _: () = assert!(AUDIT_HASH_LEN == vilicus_proto::audit::AUDIT_HASH_LEN);
 
+/// How long a check goes on.
+#[derive(Clone, Copy)]
+struct CheckTimes {
+    /// Before it answers.
+    step: Duration,
+    /// With the store at a time.
+    hold: Duration,
+}
+
+impl CheckTimes {
+    const WRITER: Self = Self {
+        step: AUDIT_CHECK_TIME,
+        hold: AUDIT_CHECK_HOLD,
+    };
+}
+
 /// How long a check then leaves the store to whoever waits for it: without that it takes it again before they
 /// are awake, and an entry waits for the whole step.
 const LEFT_TO_OTHERS: Duration = Duration::from_millis(1);
@@ -302,7 +318,7 @@ impl Store {
     ) -> Result<AuditAdminReply, AuditError> {
         match request.body {
             AuditAdminRequest::Status => Self::held(store).status(),
-            AuditAdminRequest::Check(step) => Self::check_chain(store, step, AUDIT_CHECK_TIME),
+            AuditAdminRequest::Check(step) => Self::check_chain(store, step, CheckTimes::WRITER),
         }
     }
 
@@ -319,34 +335,38 @@ impl Store {
         })
     }
 
-    /// One step of the check of the chain, of about `time`.
+    /// One step of the check of the chain.
     fn check_chain(
         store: &Mutex<Self>,
         step: AuditCheckStep,
-        time: Duration,
+        times: CheckTimes,
     ) -> Result<AuditAdminReply, AuditError> {
         let noted = step.noted.as_ref().map(head);
         let mut after = step.after.as_ref().map(head);
-        let ended = in_turns(store, time, |store| {
-            Ok(match store.check_on(after.as_ref(), noted.as_ref())? {
-                AuditChecked::To(place) => {
-                    after = Some(place.clone());
-                    ControlFlow::Continue(place)
-                }
-                AuditChecked::Whole { opening, head } => ControlFlow::Break(AuditFinding::Whole {
-                    log: opening_of(&opening).ok_or(AuditError::NotChecked)?.log,
-                    head: position(&head)?,
-                }),
-                AuditChecked::NotAsNoted { opening, head } => {
-                    ControlFlow::Break(AuditFinding::NotAsNoted {
-                        log: opening_of(&opening).ok_or(AuditError::NotChecked)?.log,
-                        head: position(&head)?,
-                    })
-                }
-                AuditChecked::Broken { sequence, flaw } => {
-                    ControlFlow::Break(AuditFinding::Broken { sequence, flaw })
-                }
-            })
+        let ended = in_turns(store, times.step, |store| {
+            Ok(
+                match store.check_on(after.as_ref(), noted.as_ref(), times.hold)? {
+                    AuditChecked::To(place) => {
+                        after = Some(place.clone());
+                        ControlFlow::Continue(place)
+                    }
+                    AuditChecked::Whole { opening, head } => {
+                        ControlFlow::Break(AuditFinding::Whole {
+                            log: opening_of(&opening).ok_or(AuditError::NotChecked)?.log,
+                            head: position(&head)?,
+                        })
+                    }
+                    AuditChecked::NotAsNoted { opening, head } => {
+                        ControlFlow::Break(AuditFinding::NotAsNoted {
+                            log: opening_of(&opening).ok_or(AuditError::NotChecked)?.log,
+                            head: position(&head)?,
+                        })
+                    }
+                    AuditChecked::Broken { sequence, flaw } => {
+                        ControlFlow::Break(AuditFinding::Broken { sequence, flaw })
+                    }
+                },
+            )
         })?;
         let finding = match ended {
             ControlFlow::Continue(place) => {
@@ -373,12 +393,13 @@ impl Store {
         Ok(AuditAdminReply::Found(finding))
     }
 
-    /// Checks the chain from `after` on for [`AUDIT_CHECK_HOLD`]. It opens no log that is closed, and begins
+    /// Checks the chain from `after` on, for `hold` and the record it is at then. It opens no log that is closed, and begins
     /// none: it reads the files as they are.
     fn check_on(
         &mut self,
         after: Option<&AuditHead>,
         noted: Option<&AuditHead>,
+        hold: Duration,
     ) -> Result<AuditChecked, AuditError> {
         if let State::Open(open) = &self.state
             && let Err(error) = open.log.check()
@@ -407,7 +428,7 @@ impl Store {
             after,
             seen: end.as_slice(),
             noted,
-            time: AUDIT_CHECK_HOLD,
+            time: hold,
         };
         let checked = match &mut self.state {
             State::Open(open) => open.log.check_chain(&keys.database, &check),

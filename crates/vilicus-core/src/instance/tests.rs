@@ -231,10 +231,13 @@ fn nothing_that_is_there_is_replaced() {
         fs::write(&path, b"").expect("written");
         path
     }
-    let cases: [(&str, Plant); 12] = [
+    let cases: [(&str, Plant); 13] = [
         ("audit-log", |host| vec![put(host.data("audit/audit.db"))]),
         ("log-of-the-audit-log", |host| {
             vec![put(host.data("audit/audit.db-wal"))]
+        }),
+        ("index-of-the-audit-log", |host| {
+            vec![put(host.data("audit/audit.db-shm"))]
         }),
         ("key", |host| vec![put(host.sealed(INSTANCE_KEY))]),
         ("key-in-clear", |host| {
@@ -349,13 +352,21 @@ fn a_new_instance_lets_the_audit_writer_begin_a_log_once() {
         (directory.uid(), directory.gid(), 0)
     );
 
-    let host = Host::new("instance-with-a-log");
-    fs::write(host.sealed(AUDIT_KEY), turned(AUDIT_KEY, &[0x42; 32])).expect("written");
-    let log = host.data("audit/audit.db");
-    fs::write(&log, b"a log").expect("written");
-    host.create(&Turning::default()).expect("made");
-    assert_eq!(fs::read(&log).expect("read"), b"a log");
-    assert!(!host.data("audit").join(NEW_LOG_PERMIT).exists());
+    // Beside its audit key: a log, or what is left of one that was lost.
+    for name in AUDIT_FILES {
+        let host = Host::new("instance-with-a-log");
+        fs::write(host.sealed(AUDIT_KEY), turned(AUDIT_KEY, &[0x42; 32])).expect("written");
+        let log = host.data(AUDIT_DIRECTORY).join(name);
+        fs::write(&log, b"a log").expect("written");
+        let left = Creation::begin(host.places.clone())
+            .and_then(|creation| creation.left_of_the_audit_log())
+            .expect("looked");
+        let is_whole = name == AUDIT_FILES[0];
+        assert_eq!(left, if is_whole { vec![] } else { vec![log.clone()] });
+        host.create(&Turning::default()).expect("made");
+        assert_eq!(fs::read(&log).expect("read"), b"a log");
+        assert!(!host.data(AUDIT_DIRECTORY).join(NEW_LOG_PERMIT).exists());
+    }
 
     // A household that lost its core.db may have lost its log as well: nobody says so for it.
     let host = Host::new("instance-lost-permit");

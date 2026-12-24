@@ -23,4 +23,4 @@ pub use identity::{
     Waits,
 };
 pub use pidfd::{ProcessEnd, check_kernel};
-pub use units::{Change, Changed, UnitsHelper};
+pub use units::{Change, Changed, Running, UnitsHelper};

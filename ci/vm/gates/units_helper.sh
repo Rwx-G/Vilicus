@@ -48,6 +48,18 @@ absent=vilicus-ai@absent.service
 is "start of an instance that ends at once" "$(ask "start $absent")" queued
 wait_for "it ended" said $absent "Failed with result 'exit-code'"
 is "it does not run" "$(ask "cgroup $absent")" inactive
+# It has its cgroup until its last process is gone, and is no unit that runs meanwhile.
+slow=vilicus-plugin@slow.service
+override $slow ExecStart= "ExecStart=/usr/bin/bash -c 'trap \"\" TERM; sleep 600'"
+is "start of an instance that ends slowly" "$(ask "start $slow")" queued
+wait_for "it runs" systemctl is-active --quiet $slow
+sleep 0.5
+is "its stop" "$(ask "stop $slow")" queued
+is "it ends" "$(ask "cgroup $slow")" "changing $(systemctl show --property=ControlGroup --value $slow)"
+is "a start while it ends" "$(ask "start $slow")" failed
+wait_ended() { test "$(ask "cgroup $slow")" = inactive; }
+for _ in $(seq 60); do wait_ended && break; sleep 0.25; done
+is "once it ended" "$(ask "cgroup $slow")" inactive
 is "another user stops nothing" "$(ask_as vilicus-gate-user "stop $unit
 ")" "Permission denied"
 is "a request without an end" "$(ask_as vilicus-core "cgroup $unit")" refused

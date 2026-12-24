@@ -64,7 +64,9 @@ pub use mcp::Tools;
 pub use peer::PeerGreeting;
 pub use race::Stop;
 pub use refusal::Refusal;
-pub use vilicus_peer::{Change, Changed, ControlGroup, PeerUnit, UnitCgroups, UnitsHelper};
+pub use vilicus_peer::{
+    Change, Changed, ControlGroup, PeerUnit, Running, UnitCgroups, UnitsHelper,
+};
 
 use vilicus_peer::identity::{self, CGROUP_ROOT, Evidence, ExpectedUnit, Waits};
 use vilicus_peer::thread::{ClientStream, ClosedThere, SocketThread};

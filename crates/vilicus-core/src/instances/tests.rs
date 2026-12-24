@@ -1,13 +1,14 @@
 //! Story 10.1, AC1 and AC7: what the Core takes the answers of the units helper for. The helper and systemd are
 //! played here; the release gates have real ones.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::Permissions;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::sync::Mutex as StdMutex;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex as StdMutex, MutexGuard};
 
 use vilicus_proto::mcp::{Arguments, Fault, Object, Tool};
 use vilicus_proto::message::PEER_PROTOCOL;
@@ -15,9 +16,7 @@ use vilicus_types::ClientError;
 
 use super::*;
 use crate::sockets::Connection;
-use crate::sockets::tests::{Client, Core, Helper, LIMITS, make_peer};
-
-const GROUP: &str = "/vilicus.slice/vilicus-instances.slice/vilicus-plugin@played.service";
+use crate::sockets::tests::{Client, Core, Helper, LIMITS, list, make_peer};
 
 const QUICK: Bounds = Bounds {
     answer: Duration::from_secs(5),
@@ -61,40 +60,82 @@ const QUEUED: Job = Job {
     is_done: true,
 };
 
+/// Where systemd has the processes of `unit`.
+fn group_of(unit: &str) -> String {
+    format!("/vilicus.slice/vilicus-instances.slice/{unit}")
+}
+
+/// The units that systemd has, each with the word of the helper for it.
+#[derive(Clone)]
+struct Units {
+    peers: PathBuf,
+    cgroups: PathBuf,
+    said: Arc<StdMutex<HashMap<String, &'static str>>>,
+}
+
+impl Units {
+    /// Has `unit` run, with this process in it and a new directory, unless it is there.
+    fn run(&self, unit: &str) {
+        if self.said().contains_key(unit) {
+            return;
+        }
+        make_peer(&self.peers, unit);
+        list(&self.cgroups, &group_of(unit), &[std::process::id()]);
+        self.said().insert(unit.to_owned(), "active");
+    }
+
+    /// Has `unit` end, if it is there.
+    fn end(&self, unit: &str) {
+        if self.said().remove(unit).is_none() {
+            return;
+        }
+        let group = self.cgroups.join(&group_of(unit)[1..]);
+        for directory in [self.peers.join(unit), group] {
+            std::fs::remove_dir_all(directory).expect("removed");
+        }
+    }
+
+    fn said(&self) -> MutexGuard<'_, HashMap<String, &'static str>> {
+        self.said.lock().expect("units")
+    }
+}
+
 /// A Core on a host whose systemd does `start` and `stop`.
 struct Host {
     core: Core,
     helper: Helper,
     instances: Instances<NoTools>,
-    running: Arc<StdMutex<HashSet<String>>>,
+    units: Units,
 }
 
 impl Host {
     fn new(start: Job, stop: Job) -> Self {
         let core = Core::new(LIMITS);
-        core.list(GROUP, &[std::process::id()]);
-        let running: Arc<StdMutex<HashSet<String>>> = Arc::default();
-        let (peers, units) = (core.peers.clone(), Arc::clone(&running));
+        let units = Units {
+            peers: core.peers.clone(),
+            cgroups: core.cgroups.clone(),
+            said: Arc::default(),
+        };
+        let systemd = units.clone();
         let helper = Helper::answering(move |line, connection| {
             let (verb, unit) = line.split_once(' ').expect("a verb and a unit");
-            let mut units = units.lock().expect("units");
             let said = match verb {
                 "start" => {
-                    // A start of what runs does nothing.
-                    if start.is_done && units.insert(unit.to_owned()) {
-                        let _ = std::fs::remove_dir_all(peers.join(unit));
-                        make_peer(&peers, unit);
+                    if start.is_done {
+                        systemd.run(unit);
                     }
                     start.said.to_owned()
                 }
                 "stop" => {
-                    if stop.is_done && units.remove(unit) {
-                        std::fs::remove_dir_all(peers.join(unit)).expect("removed");
+                    if stop.is_done {
+                        systemd.end(unit);
                     }
                     stop.said.to_owned()
                 }
-                "cgroup" if units.contains(unit) => format!("active {GROUP}\n"),
-                "cgroup" => "inactive\n".to_owned(),
+                "cgroup" => match systemd.said().get(unit) {
+                    Some(said) => format!("{said} {}\n", group_of(unit)),
+                    None => "inactive\n".to_owned(),
+                },
                 other => panic!("{other}"),
             };
             let _ = connection.write_all(said.as_bytes());
@@ -105,7 +146,7 @@ impl Host {
             core,
             helper,
             instances,
-            running,
+            units,
         }
     }
 
@@ -118,8 +159,7 @@ impl Host {
     }
 
     fn runs(&self, instance: &Instance) -> bool {
-        let running = self.running.lock().expect("units");
-        running.contains(instance.unit().as_str())
+        self.units.said().contains_key(instance.unit().as_str())
     }
 
     fn connect(&self, instance: &Instance) -> std::io::Result<UnixStream> {
@@ -214,6 +254,22 @@ fn what_the_helper_refuses_was_not_done() {
     host.connect(&plugin).expect("it runs, so it is served");
 }
 
+/// systemd refuses a start while the unit ends (`--job-mode=fail`), and it has its cgroup until its last process is
+/// gone: 10 seconds, when one ignores the signal.
+#[test]
+fn an_instance_that_ends_is_none_that_was_started() {
+    let refused_by_systemd = Job {
+        said: "failed\n",
+        is_done: false,
+    };
+    let (host, plugin) = (Host::new(refused_by_systemd, QUEUED), plugin());
+    let unit = plugin.unit().as_str();
+    host.units.run(unit);
+    host.units.said().insert(unit.to_owned(), "changing");
+    assert!(matches!(host.start(&plugin), Err(NotStarted::DoesNotRun)));
+    assert!(host.connect(&plugin).is_err());
+}
+
 /// An instance without a socket is of no use to anybody.
 #[test]
 fn an_instance_whose_socket_cannot_be_made_is_stopped() {
@@ -233,7 +289,7 @@ fn an_instance_whose_socket_cannot_be_made_is_stopped() {
 fn an_instance_that_ended_by_itself_is_started_with_a_new_socket() {
     let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
     host.start(&plugin).expect("started");
-    host.running.lock().expect("units").clear();
+    host.units.end(plugin.unit().as_str());
     host.start(&plugin).expect("started again");
     host.connect(&plugin).expect("a socket");
 }
@@ -242,9 +298,7 @@ fn an_instance_that_ended_by_itself_is_started_with_a_new_socket() {
 #[test]
 fn an_instance_an_earlier_core_started_is_taken_as_it_is() {
     let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
-    let unit = plugin.unit().as_str();
-    make_peer(&host.core.peers, unit);
-    host.running.lock().expect("units").insert(unit.to_owned());
+    host.units.run(plugin.unit().as_str());
     host.start(&plugin).expect("taken");
     host.connect(&plugin).expect("a socket");
 }

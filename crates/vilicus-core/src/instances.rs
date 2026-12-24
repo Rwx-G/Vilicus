@@ -3,8 +3,8 @@
 //!
 //! The Core starts no process itself. It asks the units helper, whose answer says little: `queued` is a job of
 //! systemd, not an instance that runs, and `failed`, or a connection closed without an answer, says that nobody
-//! knows ([`Changed`]). So the Core asks for the cgroup of the unit after either, until it says what was wanted
-//! or a bound is over.
+//! knows ([`Changed`]). So the Core asks whether the unit runs after either, until it says what was wanted or a
+//! bound is over. An instance that ends has its cgroup until its last process is gone, and is none that runs.
 //!
 //! systemd makes the directory of an instance before the instance, and removes it after. So the Core makes the
 //! socket once the instance runs, and the instance tries to connect until the socket is there. What an instance
@@ -23,8 +23,8 @@ use vilicus_types::Id;
 
 use crate::log;
 use crate::sockets::{
-    Change, Changed, Limits, PeerGreeting, PeerUnit, SocketError, Sockets, Tools, UnitCgroups,
-    UnitsHelper,
+    Change, Changed, Limits, PeerGreeting, PeerUnit, Running, SocketError, Sockets, Tools,
+    UnitCgroups, UnitsHelper,
 };
 
 /// Longest name of an instance, which the units helper refuses beyond: systemd runs each under a user named
@@ -141,7 +141,7 @@ struct Bounds {
     start: Duration,
     /// For one to end, above `TimeoutStopSec=` of the templates.
     stop: Duration,
-    /// Time between two questions about its cgroup.
+    /// Time between two questions whether it runs.
     again: Duration,
 }
 
@@ -235,7 +235,7 @@ impl<T: Tools> Instances<T> {
     pub async fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
         let _changing = self.changing.lock().await;
         let unit = &instance.unit;
-        if self.sockets.is_listening(unit) && self.runs(unit).await == Some(true) {
+        if self.sockets.is_listening(unit) && self.running(unit).await == Some(Running::Yes) {
             return Ok(());
         }
         // That of an instance which ended by itself, in a directory that is gone.
@@ -243,7 +243,7 @@ impl<T: Tools> Instances<T> {
         if self.ask(Change::Start, unit).await == Changed::Refused {
             return Err(NotStarted::Refused);
         }
-        let started = if self.becomes(unit, true, self.bounds.start).await {
+        let started = if self.becomes(unit, Running::Yes, self.bounds.start).await {
             self.listen(instance).map_err(NotStarted::Socket)
         } else {
             Err(NotStarted::DoesNotRun)
@@ -264,7 +264,7 @@ impl<T: Tools> Instances<T> {
         let unit = &instance.unit;
         let stopped = if self.ask(Change::Stop, unit).await == Changed::Refused {
             Err(NotStopped::Refused)
-        } else if self.becomes(unit, false, self.bounds.stop).await {
+        } else if self.becomes(unit, Running::No, self.bounds.stop).await {
             self.sockets.close_peer(unit);
             Ok(())
         } else {
@@ -296,17 +296,16 @@ impl<T: Tools> Instances<T> {
             .unwrap_or(Changed::Unknown)
     }
 
-    /// Whether `unit` has a cgroup; `None` when nobody says.
-    async fn runs(&self, unit: &PeerUnit) -> Option<bool> {
-        let group = timeout(self.bounds.answer, self.helper.control_group(unit));
-        let group = group.await.ok()?.ok()?;
-        Some(!group.is_empty())
+    /// Whether `unit` runs; `None` when nobody says.
+    async fn running(&self, unit: &PeerUnit) -> Option<Running> {
+        let running = timeout(self.bounds.answer, self.helper.running(unit));
+        running.await.ok()?.ok()
     }
 
-    /// Whether systemd says within `bound` that `unit` runs, or does not, as `wanted`.
-    async fn becomes(&self, unit: &PeerUnit, wanted: bool, bound: Duration) -> bool {
+    /// Whether systemd says within `bound` that `unit` is as `wanted`.
+    async fn becomes(&self, unit: &PeerUnit, wanted: Running, bound: Duration) -> bool {
         let deadline = Instant::now() + bound;
-        while self.runs(unit).await != Some(wanted) {
+        while self.running(unit).await != Some(wanted) {
             if Instant::now() >= deadline {
                 return false;
             }

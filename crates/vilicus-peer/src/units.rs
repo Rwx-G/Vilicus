@@ -9,8 +9,8 @@
 //! active /system.slice/system-vilicus\x2dplugin.slice/vilicus-plugin@tasks.service
 //! ```
 //!
-//! or `inactive`, `refused` and `failed`. Whatever is wrong is an error, on which nobody is let
-//! in; no path is made up. `start` and `stop` with the name of an instance are answered `queued`, `refused` or
+//! or `changing` with a path for a unit that starts or ends, `inactive`, `refused` and `failed`. Whatever is wrong is
+//! an error, on which nobody is let in; no path is made up. `start` and `stop` with the name of an instance are answered `queued`, `refused` or
 //! `failed`: none of them says that the instance runs or ended, which its cgroup alone tells ([`Changed`]). That
 //! the helper cannot be reached is told once, and that it is
 //! back: it is away while the package is upgraded, and for longer when its socket unit failed.
@@ -65,6 +65,17 @@ pub enum Changed {
     Unknown,
 }
 
+/// Whether an instance runs, as systemd has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Running {
+    /// It is up.
+    Yes,
+    /// It has processes, and starts or ends.
+    Changing,
+    /// It has none.
+    No,
+}
+
 /// The units helper, on one of its sockets.
 #[derive(Debug)]
 pub struct UnitsHelper {
@@ -94,6 +105,11 @@ impl UnitsHelper {
             Ok(b"refused\n") => Changed::Refused,
             _ => Changed::Unknown,
         }
+    }
+
+    /// Whether `unit` runs. The caller bounds the wait.
+    pub async fn running(&self, unit: &PeerUnit) -> io::Result<Running> {
+        parse(&self.ask("cgroup", unit).await?).map(|(running, _)| running)
     }
 
     /// All the helper answers to `verb` with `unit`.
@@ -145,7 +161,8 @@ impl UnitsHelper {
 
 impl UnitCgroups for UnitsHelper {
     fn control_group<'a>(&'a self, unit: &'a PeerUnit) -> ControlGroup<'a> {
-        Box::pin(async move { parse(&self.ask("cgroup", unit).await?) })
+        // A unit that starts or ends has processes that connect, the Core among them.
+        Box::pin(async move { parse(&self.ask("cgroup", unit).await?).map(|(_, path)| path) })
     }
 }
 
@@ -180,15 +197,16 @@ async fn read(stream: &UnixStream) -> io::Result<Vec<u8>> {
     }
 }
 
-/// The path of an answer, empty for a unit that is not active.
-fn parse(answer: &[u8]) -> io::Result<String> {
+/// What an answer says of the unit, and its path, empty for one that does not run.
+fn parse(answer: &[u8]) -> io::Result<(Running, String)> {
     let line = str::from_utf8(answer)
         .ok()
         .and_then(|text| text.strip_suffix('\n'))
         .filter(|line| !line.contains(char::is_control));
     match line.map(|line| line.split_once(' ').unwrap_or((line, ""))) {
-        Some(("active", path)) if !path.is_empty() => Ok(path.to_owned()),
-        Some(("inactive", "")) => Ok(String::new()),
+        Some(("active", path)) if !path.is_empty() => Ok((Running::Yes, path.to_owned())),
+        Some(("changing", path)) if !path.is_empty() => Ok((Running::Changing, path.to_owned())),
+        Some(("inactive", "")) => Ok((Running::No, String::new())),
         _ => Err(io::ErrorKind::InvalidData.into()),
     }
 }
@@ -200,14 +218,18 @@ mod tests {
     #[test]
     fn one_whole_line_is_an_answer_and_nothing_else() {
         let path = r"/system.slice/system-vilicus\x2dplugin.slice/vilicus-plugin@a.service";
-        let active = parse(format!("active {path}\n").as_bytes());
-        assert_eq!(active.expect("a path"), path);
-        assert_eq!(parse(b"inactive\n").expect("none"), "");
+        for (word, running) in [("active", Running::Yes), ("changing", Running::Changing)] {
+            let told = parse(format!("{word} {path}\n").as_bytes());
+            assert_eq!(told.expect("a path"), (running, path.to_owned()));
+        }
+        let none = parse(b"inactive\n").expect("none");
+        assert_eq!(none, (Running::No, String::new()));
         for answer in [
             &b""[..],
             b"\n",
             b"active /x",
             b"active\n",
+            b"changing\n",
             b"active \n",
             b"active /x\n\n",
             b"active /x\nactive /y\n",

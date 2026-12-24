@@ -427,6 +427,14 @@ fn a_request_is_in_doubt_once_a_byte_of_it_left() {
         let nothing = end.try_read(&mut [0; 1]).expect_err("nothing came");
         assert_eq!(nothing.kind(), io::ErrorKind::WouldBlock);
 
+        // A Core that takes no byte any more, before the reader of the connection hears of it.
+        let (connection, end) = connected();
+        let end = end.into_std().expect("a socket");
+        end.shutdown(std::net::Shutdown::Read).expect("shut");
+        let error = peer.ask_on(&connection, &LOOK).await.expect_err("shut");
+        assert!(matches!(error, AskError::NotSent(_)), "{error}");
+        assert!(connection.waiting.has_ended());
+
         // More than the socket holds, and a Core that leaves in the middle.
         let (connection, end) = connected();
         let (one, on) = (Arc::clone(&peer), Arc::clone(&connection));

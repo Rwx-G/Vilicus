@@ -82,13 +82,19 @@ So that the internal app interfaces of V0.1 are proven by executables that run l
 
 **What rmcp found.** Its client puts a `progressToken` in the `_meta` of every request, which the first version refused as unknown. The protocol defines the field and lets a server ignore it, so it is now read as a closed type and not used. Reading that code again showed that `null` passed for a field left out; it is refused now.
 
-**The directory of an instance (AC6).** `/run/vilicus/peer` is root's (`packaging/tmpfiles.d/vilicus.conf`). An instance requires `vilicus-peer-directory@<unit>.service`, whose `RuntimeDirectory=` has systemd make the directory of that instance in it, of root, with the Core's group. The Core writes in it, and cannot remove, rename or replace it. `Directory::peer` checks the owner, the modes and that neither is a link before it makes a socket. The directory goes with the instance.
+**The directory of an instance (AC6).** `/run/vilicus/peer` is root's: `run-vilicus-peer.mount` mounts a file system in memory there, of 1024 inodes and 1 MiB, since systemd itself removes what the Core puts in these directories. An instance requires `vilicus-peer-directory@<unit>`, whose `RuntimeDirectory=` has systemd make the directory of that instance in it, of root, with the Core's group. The Core writes in it, and cannot remove, rename or replace it. `Directory::peer` checks the owner, the modes and that neither is a link before it makes a socket. The directory ends with its instance, and a restart of the instance makes it anew.
 
-**Start and stop (AC1, AC7).** `vilicus-peer` asks the units helper, and gives three answers: queued, refused, unknown. `Instances` in `vilicus-core` asks for the cgroup after all but a refusal, until the instance runs or is gone. A start that is given up is followed by a stop, since the job may still run. No product path starts an instance yet: the testbed does (`core --instances`).
+**Start and stop (AC1, AC7).** `vilicus-peer` asks the units helper, and gives three answers: queued, refused, unknown. `Instances` in `vilicus-core` then asks for the state of the unit after all but a refusal, until it is active or is gone. A start that is given up, or whose caller goes away, is followed by a stop, since the job may still run. A stop first closes the socket and ends its connections, then asks systemd: an instance that may still run is served no more.
+
+**What this Core did not start.** An instance that an earlier Core left, or that somebody started by hand, is stopped: `Instances` looks at once and every 30 seconds for the cgroups below the slice. A start of its name replaces it, so an instance never keeps what an earlier Core gave it.
+
+**Names.** An AI process is `<role>-<member>-<provider>`, a researcher `researcher-<task>` (AD-24). Whoever serves a connection gets the role, the member and the provider as types (`AiProcess`), not the name. A start whose name another process holds is refused.
+
+No product path starts an instance yet: the testbed does (`core --instances`).
 
 **The order of a start.** The instance runs before its socket exists, since its directory comes with it. So an instance connects again until it can, as both doubles do.
 
-**The refusals (AC4).** The entry of an intruder is made where the alert is raised, in `Refusals`, and is as rare: one an hour for each socket and reason. `Event::Intrusion` is one more kind of the closed set of D172.
+**The refusals (AC4).** The entry of an intruder is made where the alert is raised, in `Refusals`, and is as rare: one an hour for each socket and reason, from an entry that the log or the spool took. One that was lost is tried again with a later refusal. `Event::Intrusion` is one more kind of the closed set of D172.
 
 **The slice (AC8).** `ci/check_units.py` holds the lines of the slice, and that both templates and the directory unit are in it. A slice weakened together with its declaration fails.
 
@@ -119,6 +125,21 @@ So that the internal app interfaces of V0.1 are proven by executables that run l
 - *Story 5.4 AC5* asks for one `LoadCredential=` in the templates. AC7 of this story removes it.
 - *D125 has the Core keep its runtime directory across restarts* so that what an instance mounts stays valid. It no longer depends on the Core: the instances stop with it, and their directories are systemd's.
 
+## What the review found
+
+The review of `9e9aef81` had eight findings. All are settled; each has a test that fails without the change.
+
+| Finding | What became of it |
+|---|---|
+| 1. The Core's user nests directories, and systemd takes the memory of the host to remove them | `run-vilicus-peer.mount` bounds them. `testbed-instances` tries the attack, with a control where nothing bounds it |
+| 2. A stop that fails leaves the instance served | Cut off first, stopped then |
+| 3. Researchers are not named as AD-24 says, and two processes can share a name | `AiRole::Researcher` has its task; a name that is held is refused |
+| 4. A start is done for an instance that is ending | The units helper answers with the state of the unit, and only `active` counts |
+| 5. An entry that was lost silences the hour after it | The hour begins with an entry that was taken |
+| 6. A restart leaves the directory as it was, and a new Core does not know the instance | `PartOf=` makes the directory anew; what this Core did not start is stopped |
+| 7. The identity of an AI process is lost | `AiProcess` goes to whoever serves the connection. The tier and the taint of a call are criteria of Stories 10.2 and 10.3 |
+| 8. A start whose caller goes away is not undone | Each change runs in a task of its own, and such a start is stopped |
+
 ## Choices made without the owner
 
 All are proposals until the owner has read them. The MCP server of our own is not among them: the owner decided it.
@@ -127,6 +148,9 @@ All are proposals until the owner has read them. The MCP server of our own is no
 |---|---|---|
 | A unit of its own makes the directory of an instance | The units helper makes it; `ExecStartPre=+` in the templates; `RuntimeDirectory=` in the templates | One more unit for each instance, which runs `/usr/bin/true`. The helper would need a path to write and `CAP_CHOWN`; `ExecStartPre=+` runs as root with no sandbox; the last gives the directory to the instance |
 | The secrets come over the socket, and the credential goes | `LoadCredential=` | An instance has none before it connects. A credential would need a secret in a file, or a source the Core provides, which is R57 again, and a restart for each change |
+| What a Core did not start is stopped, within 30 seconds | Take it over; leave it until its name is started | An instance that the Core lost loses its work. Taking it over would trust a process whose directory and connections an earlier Core, perhaps compromised, had made |
+| 1024 inodes and 1 MiB for the directories of all instances | More; a quota for each | An instance needs three. A compromised Core can fill it and have no instance start, which it can do anyway |
+| A task is 80 bits of its id in a name, 74 of them random | All of it | The whole does not fit 28 characters. A collision is refused, not shared |
 | The member of a name is 40 random bits of its id | A number given to each member; a hash | Two members would share a name once in 10^12. A number needs a table; a hash says no more |
 | 1024 MiB and 256 tasks for all instances | Higher, lower, or a slice for each kind | Sixteen instances at their bounds. A lower value refuses a household with several members sooner; the values are to measure with the first real instances |
 | 10 seconds for a start and 15 for a stop | Longer | A host under load may have a start given up, and then stopped |
@@ -144,6 +168,9 @@ All are proposals until the owner has read them. The MCP server of our own is no
 - **The story that starts instances in the product** keeps for which member it started one, since the name has 40 bits of its id only, and decides what an idle one is (AD-24).
 - **7.1 and 14.1:** the check of the Gateway's route table for I24.
 - An instance that ends by itself is not started again: nothing watches it yet.
+- One start or stop runs at a time, so a plugin that does not start holds up the others for the 10 and 15 seconds of its bounds.
+- `Arguments::read` finds an unknown argument only where the type of the tool refuses one (`deny_unknown_fields`), and nothing checks that yet: a check comes with the first tool of a module (10.2).
+- `check_units.py` refuses a slice without a bound, not one that is too large: the value is left to the review of a change.
 
 ## Result
 

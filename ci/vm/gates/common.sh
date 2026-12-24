@@ -63,7 +63,11 @@ apt() { sudo env DEBIAN_FRONTEND=noninteractive apt-get -qq -y -o DPkg::Lock::Ti
 # gate before left. Every gate begins with everything stopped.
 install_shipped() {
   reset_units
-  sudo dpkg --purge vilicus >/dev/null 2>&1 || true
+  local said state
+  said=$(sudo dpkg --purge vilicus 2>&1) || true
+  # Were it still installed, apt would install nothing, and the data directory removed below would stay away.
+  state=$(dpkg-query --show --showformat='${db:Status-Status}' vilicus 2>/dev/null || true)
+  test "$state" != installed || failed "the purge of the package of the gate before: $said"
   sudo rm -rf --one-file-system /var/lib/vilicus \
     /etc/credstore.encrypted/vilicus.instance-key /etc/credstore.encrypted/vilicus.audit-key
   apt install "$package"/vilicus_*.deb || failed "the installation of the package"
@@ -86,6 +90,8 @@ ask() { ask_as vilicus-core "$1
 "; }
 
 trap reset_units EXIT
+# A gate that moves the clock by a day would start them, and the upgrade of the guest holds dpkg for minutes.
+sudo systemctl mask --quiet --runtime --now apt-daily.timer apt-daily-upgrade.timer
 # package.sh is about the installation, and makes its own.
 test -n "${gate_installs:-}" || install_shipped
 # The journal is read from a whole second on, in which the start that the installation made may have ended.

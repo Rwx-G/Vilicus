@@ -37,3 +37,14 @@ zeroize_derive = "procedural macro of zeroize's `zeroize_derive` feature, which 
 # vendored amalgamation of crates/vilicus-storage/sqlcipher/ (D143).
 libsqlite3-sys = "dependency of rusqlite with its `sqlcipher` and `bundled_bindings` features (no `bundled`): the build script copies the prebuilt bindings of its sqlcipher/ directory to OUT_DIR, probes pkg-config for a `sqlcipher` library (none in the pinned image or on the CI runner) and prints `rustc-link-lib=dylib=sqlcipher`, which resolves to the archive vilicus-storage builds; it compiles nothing, and it ships no SQLCipher source of its own; no network"
 vilicus-storage = "first-party build script (build.rs): compiles crates/vilicus-storage/sqlcipher/sqlite3.c, checked against its SHA256SUMS by ci/check_sqlcipher_source.py, with the system C compiler (CC or cc) and a fixed list of defines into OUT_DIR, archives it with ar (AR or ar) as libsqlcipher.a and links it whole with the system libcrypto; reads no CFLAGS and no LIBSQLITE3_FLAGS; no network"
+# rustls 0.23.49 of the Gateway (Story 7.1, D27), and what Cargo.lock holds with it and nothing compiles.
+rustls = "build script prints one cfg flag on a nightly compiler, and only with its `read_buf` feature, which is off; no network, no file written"
+ring = "never compiled: no feature of the workspace enables it, which ci/check_supply_chain.py checks (ci/primitive_sources.toml, D177)"
+windows_aarch64_gnullvm = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_aarch64_msvc = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_i686_gnu = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_i686_gnullvm = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_i686_msvc = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_x86_64_gnu = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_x86_64_gnullvm = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"
+windows_x86_64_msvc = "never compiled: only windows-targets 0.52.6 below ring depends on it (D177); build script prints one link search path"

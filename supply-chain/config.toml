@@ -159,6 +159,11 @@ criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Stories 2.5 and 3.7), exempted at this exact version only. A build dependency of aws-lc-sys, in the tree of aws-lc-rs 1.19.0 (spine Stack), a normal dependency of vilicus-crypto since Story 3.7, so safe-to-deploy; required by aws-lc-sys. cargo vet suggests `cargo vet inspect fs_extra 1.3.0` (12715 lines)."
 
 [[exemptions.getrandom]]
+version = "0.2.17"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by ring."
+
+[[exemptions.getrandom]]
 version = "0.4.3"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 2.5), exempted at this exact version only. In the build of aws-lc-sys 0.47.0 (spine Stack), through cc; required by jobserver. cargo vet suggests `cargo vet inspect getrandom 0.4.3` (4636 lines)."
@@ -233,6 +238,11 @@ version = "1.2.6"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 5.3), exempted at this exact version only. The readiness of sockets under tokio's `net` feature, which the Core's Unix sockets need (AD-12), a normal dependency of vilicus-core's tree, so safe-to-deploy; required by tokio."
 
+[[exemptions.once_cell]]
+version = "1.21.4"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. In the tree of rustls, a normal dependency of the Gateway's tree, so safe-to-deploy; required by rustls."
+
 [[exemptions.pin-project-lite]]
 version = "0.2.19"
 criteria = "safe-to-deploy"
@@ -258,6 +268,11 @@ version = "0.10.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); a normal dependency of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by hpke, x25519-dalek."
 
+[[exemptions.ring]]
+version = "0.17.14"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by rustls-webpki."
+
 [[exemptions.rusqlite]]
 version = "0.41.1"
 criteria = "safe-to-deploy"
@@ -267,6 +282,21 @@ notes = "Not reviewed in this project (Story 3.1), exempted at this exact versio
 version = "0.4.1"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. In the tree of hpke 0.15.3 (D61, D120); build-time code of vilicus-crypto's tree since Story 4.6, so safe-to-deploy; required by curve25519-dalek."
+
+[[exemptions.rustls]]
+version = "0.23.49"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. TLS 1.3 of the Gateway (D27, spine Stack; owner approval 2026-12-24) with its aws_lc_rs, prefer-post-quantum and std features only, a normal dependency of the Gateway's tree, so safe-to-deploy; required by tokio-rustls, vilicus-gateway."
+
+[[exemptions.rustls-pki-types]]
+version = "1.16.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. The key and certificate types of rustls and its PEM reader, a normal dependency of the Gateway's tree, so safe-to-deploy; required by rustls, rustls-webpki."
+
+[[exemptions.rustls-webpki]]
+version = "0.103.17"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. The X.509 certificates of rustls, a normal dependency of the Gateway's tree, so safe-to-deploy; required by rustls."
 
 [[exemptions.sd-notify]]
 version = "0.5.0"
@@ -343,6 +373,11 @@ version = "1.53.3"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 5.1), exempted at this exact version only. The async runtime of the Core (AD-9, spine Stack) with its rt-multi-thread, net, sync and time features only, a normal dependency of vilicus-core, so safe-to-deploy; required by vilicus-core. cargo vet suggests `cargo vet inspect tokio 1.53.3` (147936 lines)."
 
+[[exemptions.tokio-rustls]]
+version = "0.26.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. rustls over tokio's streams (owner approval 2026-12-24), a normal dependency of the Gateway's tree, so safe-to-deploy; required by vilicus-gateway."
+
 [[exemptions.toml]]
 version = "1.2.3+spec-1.1.0"
 criteria = "safe-to-deploy"
@@ -384,9 +419,59 @@ criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 5.3), exempted at this exact version only. In the lockfile for targets the Core is never built for, compiled into no Linux build; the criterion is what cargo vet asks of a crate of the lockfile, whatever its target; required by windows-sys."
 
 [[exemptions.windows-sys]]
+version = "0.52.0"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by ring."
+
+[[exemptions.windows-sys]]
 version = "0.61.2"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 5.3), exempted at this exact version only. In the lockfile for targets the Core is never built for, compiled into no Linux build; the criterion is what cargo vet asks of a crate of the lockfile, whatever its target; required by mio, socket2 and tokio."
+
+[[exemptions.windows-targets]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by windows-sys 0.52.0."
+
+[[exemptions.windows_aarch64_gnullvm]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by windows-targets."
+
+[[exemptions.windows_aarch64_msvc]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by windows-targets."
+
+[[exemptions.windows_i686_gnu]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by windows-targets."
+
+[[exemptions.windows_i686_gnullvm]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by windows-targets."
+
+[[exemptions.windows_i686_msvc]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by windows-targets."
+
+[[exemptions.windows_x86_64_gnu]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by windows-targets."
+
+[[exemptions.windows_x86_64_gnullvm]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by windows-targets."
+
+[[exemptions.windows_x86_64_msvc]]
+version = "0.52.6"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.1), exempted at this exact version only. Locked because rustls-webpki names the optional ring, and compiled into no build, which ci/check_supply_chain.py checks (D177); the criterion is what cargo vet asks of a crate of the lockfile; required by windows-targets."
 
 [[exemptions.winnow]]
 version = "1.0.5"

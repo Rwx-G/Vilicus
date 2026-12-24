@@ -274,4 +274,6 @@ On 2026-12-24, after the review of the purge, on 3c208210, whose Rust code is th
 
 **The review.** Its reproductions are tests of the gate, and each fails on the `postrm` of b622a983.
 
+**The second review** left five Low points, all settled. On 57eae831, with a release build that has the audit spool of Story 6.3, this gate and `package-installs-upgrades-and-goes` pass on a fresh guest with a software TPM; the other gates and a guest without a TPM were not run again. New in the gate: a mount on a key, a directory in the place of the copied settings, a chroot and the way out of it. Four more mutations: three are refused by the gate; the fourth, the sentence that names the way out taken away, is not, since no test reads it.
+
 **Gates**, all exit 0: `cargo fmt`, the CI unit tests (375), `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py` with the package, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`. **Not run**, since no Rust code, manifest or lockfile changed: `clippy`, `cargo test`, the oracles, `ci/key_memory.py`, `cargo deny`, `vet` and `audit`.

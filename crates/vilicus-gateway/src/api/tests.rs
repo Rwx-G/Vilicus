@@ -16,7 +16,7 @@ fn ask(core: &Core, method: &Method, path: &str) -> (StatusCode, Value) {
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, method, path, false));
+        .block_on(answer(core, None, method, path, false));
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -91,7 +91,13 @@ fn a_method_no_route_has_is_refused_and_the_others_named() {
     let response = Builder::new_current_thread()
         .build()
         .expect("runtime")
-        .block_on(answer(&core, &Method::DELETE, "/api/v1/instance", false));
+        .block_on(answer(
+            &core,
+            None,
+            &Method::DELETE,
+            "/api/v1/instance",
+            false,
+        ));
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(response.headers()[ALLOW], "GET");
 }

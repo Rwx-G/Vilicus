@@ -4,12 +4,15 @@
 use std::io::{Read, Write};
 use std::net::TcpListener as StdListener;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::Instant;
 
 use tokio::runtime::{Builder, Runtime};
 
 use super::*;
 use crate::address::tests::ip;
+use crate::client::{REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER};
 use crate::test_support::{
     Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, loopback, scratch,
     wait_until,
@@ -322,9 +325,9 @@ fn a_listener_that_ended_before_is_left_and_told_once() {
 #[test]
 fn a_kernel_that_hands_over_nothing_is_not_asked_without_end() {
     let shared = shared(true, LIMITS);
-    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let asked = AtomicUsize::new(0);
     let next = || {
-        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        asked.fetch_add(1, SeqCst);
         // EMFILE
         std::future::ready(Err(io::Error::from_raw_os_error(24)))
     };
@@ -582,6 +585,48 @@ fn the_answer_in_progress_ends_a_connection() {
     }
 }
 
+/// The connections of one device share its part of the requests to the Core; those of a reverse proxy, which has
+/// one address for all its clients, do not.
+#[test]
+fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
+    let certificate = Certificate::of_loopback();
+    for (kind, expected) in [
+        (Kind::Https, REQUESTS_OF_ONE_PEER),
+        (Kind::Proxy, REQUESTS_AT_ONCE - 1),
+    ] {
+        let now = AtomicUsize::new(0);
+        let most = Arc::new(AtomicUsize::new(0));
+        let highest = Arc::clone(&most);
+        let core = FakeCore::answering(move |request| {
+            Some(Ok(match request {
+                GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
+                GatewayRequest::Instance => {
+                    highest.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                    std::thread::sleep(SHORT);
+                    now.fetch_sub(1, SeqCst);
+                    GatewayReply::Instance(vilicus_proto::gateway::InstanceState {
+                        bootstrap_complete: false,
+                    })
+                }
+            }))
+        });
+        let instance = (kind == Kind::Https).then_some(&certificate);
+        let gateway = Gateway::new(&[kind], instance, core.socket.clone(), LIMITS);
+        let address = gateway.addresses[0];
+        std::thread::scope(|scope| {
+            for _ in 0..REQUESTS_AT_ONCE * 2 {
+                scope.spawn(|| match kind {
+                    Kind::Proxy => get(&mut gateway.tcp(), INSTANCE)
+                        .map(drop)
+                        .expect("answered"),
+                    _ => fetch(address, &certificate).map(drop).expect("answered"),
+                });
+            }
+        });
+        assert_eq!(most.load(SeqCst), expected, "{kind:?}");
+    }
+}
+
 /// RFC 9112, 3.2: which host a request is for is said once.
 #[test]
 fn a_request_without_one_host_is_refused() {
@@ -593,6 +638,12 @@ fn a_request_without_one_host_is_refused() {
         ("Host:\r\n", "400"),
         ("Host: user@example.com\r\n", "400"),
         ("Host: example.com/path\r\n", "400"),
+        ("Host: a:x\r\n", "400"),
+        ("Host: a:99999\r\n", "400"),
+        ("Host: a:+80\r\n", "400"),
+        ("Host: :80\r\n", "400"),
+        ("Host: a,b\r\n", "400"),
+        ("Host: [::x]\r\n", "400"),
         ("Host: example.com:8080\r\n", "200"),
         ("Host: [::1]:8080\r\n", "200"),
     ] {

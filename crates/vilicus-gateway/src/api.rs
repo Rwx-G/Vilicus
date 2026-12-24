@@ -4,6 +4,8 @@
 //! so the Gateway has no other way to the Core, and none of its paths leads to the MCP server, which has a
 //! socket of its own that this unit cannot reach.
 
+use std::net::IpAddr;
+
 use hyper::body::Bytes;
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTIONS};
 use hyper::{Method, Response, StatusCode};
@@ -127,9 +129,10 @@ fn route(
     Ok(route)
 }
 
-/// Answers the request for `path` with `method`.
+/// Answers the request for `path` with `method`, of a client at the address `from` ([`Core::ask`]).
 pub(crate) async fn answer(
     core: &Core,
+    from: Option<IpAddr>,
     method: &Method,
     path: &str,
     has_body: bool,
@@ -138,7 +141,7 @@ pub(crate) async fn answer(
         Ok(route) => route,
         Err(refusal) => return *refusal,
     };
-    match core.ask((route.request)()).await {
+    match core.ask(from, (route.request)()).await {
         Ok(reply) => match (route.reply)(&reply) {
             Some(value) => written(StatusCode::OK, serde_json::to_vec(&value)),
             None => {

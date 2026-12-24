@@ -6,19 +6,21 @@
 //! One connection serves several requests at once, each answer known by the id of its request, and is made
 //! again when it ended: the Core was restarted, for example. Each exchange is a task of its own, so a client
 //! that leaves before its answer takes nothing from the others: its exchange goes on to its end, and holds its
-//! place until then.
+//! place until then. No address has more than its share of the places, so one that asks and leaves, over and
+//! over, does not hold them all.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
+use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::crypto::aws_lc_rs;
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{Mutex, Semaphore, oneshot};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::timeout;
 use vilicus_proto::frame::{self, IncomingFrame};
 use vilicus_proto::gateway::{GatewayMessage, GatewayReply, GatewayRequest};
@@ -39,6 +41,9 @@ const KIND: SocketKind = SocketKind::Control;
 /// The requests in progress at once, as many as the Core takes on one connection: the crate of the executable,
 /// which knows both, checks it. One place is the Gateway's own.
 pub const REQUESTS_AT_ONCE: usize = 8;
+
+/// The most of them for clients of one address. `[ASSUMPTION]`.
+pub(crate) const REQUESTS_OF_ONE_PEER: usize = 3;
 
 /// How long a request waits for a place, how long the Core has to take a connection or a message, and how long
 /// to answer: longer than it gives itself. `[ASSUMPTION]`.
@@ -119,6 +124,23 @@ struct Connection {
     waiting: Arc<Waiting>,
 }
 
+/// The places each address may have at once. One that has no request in progress or waiting is forgotten.
+#[derive(Default)]
+struct Shares(std::sync::Mutex<HashMap<IpAddr, Weak<Semaphore>>>);
+
+impl Shares {
+    fn of(&self, peer: IpAddr) -> Arc<Semaphore> {
+        let mut shares = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        shares.retain(|_, share| share.strong_count() > 0);
+        if let Some(share) = shares.get(&peer).and_then(Weak::upgrade) {
+            return share;
+        }
+        let share = Arc::new(Semaphore::new(REQUESTS_OF_ONE_PEER));
+        shares.insert(peer, Arc::downgrade(&share));
+        share
+    }
+}
+
 /// The Core, as the Gateway reaches it.
 pub(crate) struct Core(Arc<Peer>);
 
@@ -128,6 +150,7 @@ struct Peer {
     current: Mutex<Option<Arc<Connection>>>,
     /// The places of the requests of clients.
     of_clients: Arc<Semaphore>,
+    of_peers: Shares,
     /// That of the question whom to serve, which waits for no client.
     of_the_gateway: Arc<Semaphore>,
     answer: Duration,
@@ -143,27 +166,51 @@ impl Core {
             socket,
             current: Mutex::default(),
             of_clients: Arc::new(Semaphore::new(REQUESTS_AT_ONCE - 1)),
+            of_peers: Shares::default(),
             of_the_gateway: Arc::new(Semaphore::new(1)),
             answer,
         }))
     }
 
-    /// Asks the Core for `request`. The exchange goes on when this is dropped before it is answered.
-    pub(crate) async fn ask(&self, request: GatewayRequest) -> Result<GatewayReply, AskError> {
-        let places = match request {
-            GatewayRequest::Listeners { .. } => &self.0.of_the_gateway,
-            GatewayRequest::Instance => &self.0.of_clients,
-        };
-        let place = timeout(PLACE, Arc::clone(places).acquire_owned())
+    /// Asks the Core for `request`, for a client at the address `from`; there is none for the Gateway itself and
+    /// for a reverse proxy, which has one address for all its clients. The exchange goes on when this is dropped
+    /// before it is answered.
+    pub(crate) async fn ask(
+        &self,
+        from: Option<IpAddr>,
+        request: GatewayRequest,
+    ) -> Result<GatewayReply, AskError> {
+        let places = timeout(PLACE, self.places(from, &request))
             .await
-            .map_err(|_| AskError::Late)?
-            .map_err(io::Error::other)?;
+            .map_err(|_| AskError::Late)??;
         let peer = Arc::clone(&self.0);
         let exchange = tokio::spawn(async move {
-            let _place = place;
+            let _places = places;
             peer.exchange(request).await
         });
         exchange.await.map_err(io::Error::other)?
+    }
+
+    /// A place in the share of the address, and only then one of all: who waits for the first holds none of the
+    /// second.
+    async fn places(
+        &self,
+        from: Option<IpAddr>,
+        request: &GatewayRequest,
+    ) -> io::Result<(Option<OwnedSemaphorePermit>, OwnedSemaphorePermit)> {
+        let all = match request {
+            GatewayRequest::Listeners { .. } => &self.0.of_the_gateway,
+            GatewayRequest::Instance => &self.0.of_clients,
+        };
+        let take = async |places: Arc<Semaphore>| {
+            let place = places.acquire_owned().await;
+            place.map_err(io::Error::other)
+        };
+        let of_share = match from {
+            Some(peer) => Some(take(self.0.of_peers.of(peer)).await?),
+            None => None,
+        };
+        Ok((of_share, take(Arc::clone(all)).await?))
     }
 }
 

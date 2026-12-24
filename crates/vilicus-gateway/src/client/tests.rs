@@ -27,7 +27,10 @@ fn requests_share_one_connection_that_names_the_unit() {
     let core = Core::at(fake.socket.clone(), ANSWER);
     runtime().block_on(async {
         for _ in 0..3 {
-            let reply = core.ask(GatewayRequest::Instance).await.expect("answered");
+            let reply = core
+                .ask(None, GatewayRequest::Instance)
+                .await
+                .expect("answered");
             assert_eq!(reply, INSTANCE);
         }
     });
@@ -48,7 +51,7 @@ fn a_connection_that_ended_is_made_again() {
     let core = Core::at(fake.socket.clone(), ANSWER);
     runtime().block_on(async {
         for _ in 0..2 {
-            assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+            assert!(core.ask(None, GatewayRequest::Instance).await.is_ok());
         }
     });
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 2);
@@ -61,7 +64,10 @@ fn a_core_that_is_away_or_leaves_is_told_as_such() {
     let leaving = Core::at(leaves.socket.clone(), ANSWER);
     runtime().block_on(async {
         for core in [&core, &leaving] {
-            let error = core.ask(GatewayRequest::Instance).await.expect_err("away");
+            let error = core
+                .ask(None, GatewayRequest::Instance)
+                .await
+                .expect_err("away");
             assert!(matches!(error, AskError::Away(_)), "{error}");
         }
     });
@@ -80,7 +86,7 @@ fn a_refusal_is_given_as_it_is() {
     let core = Core::at(fake.socket.clone(), ANSWER);
     runtime().block_on(async {
         for _ in 0..2 {
-            match core.ask(GatewayRequest::Instance).await {
+            match core.ask(None, GatewayRequest::Instance).await {
                 Err(AskError::Refused(refused)) => assert_eq!(refused, refusal),
                 other => panic!("{other:?}"),
             }
@@ -103,9 +109,12 @@ fn a_late_answer_ends_the_use_of_its_connection() {
     let core = Core::at(fake.socket.clone(), late);
     runtime().block_on(async {
         for _ in 0..2 {
-            let error = core.ask(GatewayRequest::Instance).await.expect_err("late");
+            let error = core
+                .ask(None, GatewayRequest::Instance)
+                .await
+                .expect_err("late");
             assert!(matches!(error, AskError::Late), "{error}");
-            assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+            assert!(core.ask(None, GatewayRequest::Instance).await.is_ok());
         }
     });
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 3);
@@ -146,10 +155,13 @@ fn each_request_gets_its_own_answer_whatever_the_order() {
     let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
     runtime().block_on(async {
         let slow = Arc::clone(&core);
-        let first = tokio::spawn(async move { slow.ask(GatewayRequest::Instance).await });
+        let first = tokio::spawn(async move { slow.ask(None, GatewayRequest::Instance).await });
         asked(&fake, 1).await;
         for expected in ["test.second", "test.third"] {
-            assert_eq!(code(core.ask(GatewayRequest::Instance).await), expected);
+            assert_eq!(
+                code(core.ask(None, GatewayRequest::Instance).await),
+                expected
+            );
         }
         assert!(!first.is_finished());
         go.send(()).expect("the Core waits");
@@ -184,15 +196,15 @@ fn a_client_that_leaves_costs_nobody_else() {
     let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
     runtime().block_on(async {
         let one = Arc::clone(&core);
-        let other = tokio::spawn(async move { one.ask(GatewayRequest::Instance).await });
+        let other = tokio::spawn(async move { one.ask(None, GatewayRequest::Instance).await });
         for left in 0..REQUESTS_AT_ONCE * 2 {
             let one = Arc::clone(&core);
-            let leaves = tokio::spawn(async move { one.ask(GatewayRequest::Instance).await });
+            let leaves = tokio::spawn(async move { one.ask(None, GatewayRequest::Instance).await });
             asked(&fake, left + 1).await;
             leaves.abort();
         }
         assert!(other.await.expect("ran").is_ok());
-        assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+        assert!(core.ask(None, GatewayRequest::Instance).await.is_ok());
     });
     assert!(most.load(Ordering::SeqCst) < REQUESTS_AT_ONCE);
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
@@ -218,18 +230,60 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
         let clients: Vec<_> = (0..REQUESTS_AT_ONCE * 3)
             .map(|_| {
                 let one = Arc::clone(&core);
-                tokio::spawn(async move { one.ask(GatewayRequest::Instance).await })
+                tokio::spawn(async move { one.ask(None, GatewayRequest::Instance).await })
             })
             .collect();
         asked(&fake, REQUESTS_AT_ONCE - 1).await;
         let question = GatewayRequest::Listeners { setup: Vec::new() };
-        assert!(core.ask(question).await.is_ok());
+        assert!(core.ask(None, question).await.is_ok());
         assert!(clients.iter().filter(|client| client.is_finished()).count() < REQUESTS_AT_ONCE);
         for client in clients {
             assert!(client.await.expect("ran").is_ok());
         }
     });
     assert_eq!(most.load(Ordering::SeqCst), REQUESTS_AT_ONCE - 1);
+}
+
+/// One device that sends requests and leaves holds its own share of the places, and no more: another is served
+/// meanwhile.
+#[test]
+fn one_address_has_its_share_of_the_places() {
+    let count = AtomicUsize::new(0);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let fake = FakeCore::answering(move |_| {
+        if count.fetch_add(1, Ordering::SeqCst) < REQUESTS_OF_ONE_PEER {
+            // Until the test is over with them.
+            let _ = wait.lock().expect("the wait").recv();
+        }
+        Some(Ok(INSTANCE))
+    });
+    let core = Arc::new(Core::at(fake.socket.clone(), ANSWER));
+    let [one, other] = [[10, 0, 0, 10], [10, 0, 0, 11]].map(|address| Some(address.into()));
+    runtime().block_on(async {
+        let of_one: Vec<_> = (0..REQUESTS_AT_ONCE * 2)
+            .map(|_| {
+                let core = Arc::clone(&core);
+                tokio::spawn(async move { core.ask(one, GatewayRequest::Instance).await })
+            })
+            .collect();
+        asked(&fake, REQUESTS_OF_ONE_PEER).await;
+        for left in &of_one {
+            left.abort();
+        }
+        for _ in 0..2 {
+            let served = timeout(SOON, core.ask(other, GatewayRequest::Instance)).await;
+            assert!(served.expect("served meanwhile").is_ok());
+        }
+        assert_eq!(fake.asked().len(), REQUESTS_OF_ONE_PEER + 2);
+        for _ in 0..REQUESTS_OF_ONE_PEER {
+            go.send(()).expect("the Core waits");
+        }
+        let again = timeout(SOON, core.ask(one, GatewayRequest::Instance)).await;
+        assert!(again.expect("a place is free again").is_ok());
+    });
+    let shares = core.0.of_peers.0.lock().expect("the shares");
+    assert_eq!(shares.len(), 1, "who has no request is forgotten");
 }
 
 /// A request the Core never answers ends alone: those beside it get their answers, and the next ones go over
@@ -245,11 +299,11 @@ fn a_late_answer_leaves_the_others_theirs() {
     let core = Arc::new(Core::at(fake.socket.clone(), Duration::from_millis(400)));
     runtime().block_on(async {
         let slow = Arc::clone(&core);
-        let late = tokio::spawn(async move { slow.ask(GatewayRequest::Instance).await });
+        let late = tokio::spawn(async move { slow.ask(None, GatewayRequest::Instance).await });
         asked(&fake, 1).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         // This one is answered after the first was given up.
-        assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+        assert!(core.ask(None, GatewayRequest::Instance).await.is_ok());
         assert!(matches!(late.await.expect("ran"), Err(AskError::Late)));
     });
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);

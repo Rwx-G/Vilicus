@@ -31,6 +31,7 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
     // Tried before anything is asked: nothing is made beside a key that does not open.
     let keys = KeysInPlace::of(&creation, &|name, key| creds.opens(name, key))?;
     let refused = |files: &[PathBuf]| Failure::NoInstance(refusal(files, &keys));
+    let left = creation.left_of_the_audit_log()?;
     let (time_zone, protection) = match creation.found() {
         Found::Files(files) => return Err(refused(files)),
         Found::LostCoreDb(key) if !keys.closed.is_empty() => {
@@ -40,14 +41,14 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
         Found::Unfinished => {
             start_command_key_memory()?;
             creation.finish(&creds)?;
-            return host.say(ENDED);
+            return host.say(&with_lost_log(ENDED, &left));
         }
         Found::LostCoreDb(key) => {
             host.confirm(&lost(key, &keys))?;
             let time_zone = time_zone(host, Path::new(ZONES))?;
             start_command_key_memory()?;
             creation.create(&time_zone, &creds)?;
-            return host.say(MADE_CORE_DB);
+            return host.say(&with_lost_log(MADE_CORE_DB, &left));
         }
         Found::Nothing => {
             let protection = protection(host, creds.tpm(), &mut || {
@@ -58,7 +59,21 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
     };
     start_command_key_memory()?;
     creation.create(&time_zone, &SystemdCreds::installed(protection))?;
-    host.say(MADE)
+    host.say(&with_lost_log(MADE, &left))
+}
+
+/// `made`, and that no audit log begins when `left` is what is left of one.
+fn with_lost_log(made: &str, left: &[PathBuf]) -> String {
+    if left.is_empty() {
+        return made.to_owned();
+    }
+    format!(
+        "{made}\
+         Nothing is recorded in an audit log yet: audit.db is missing, and this host has {} of it. Put audit.db \
+         back, or move that away and let another log begin: see \"The audit log\" in \
+         /usr/share/doc/vilicus/README.md.\n",
+        listed(left)
+    )
 }
 
 /// The keys this host has in place.
@@ -367,6 +382,15 @@ mod tests {
 
     fn paths(files: &[&str]) -> Vec<PathBuf> {
         files.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn what_is_left_of_a_lost_audit_log_is_said() {
+        const LEFT: &str = "/var/lib/vilicus/audit/audit.db-wal";
+        assert_eq!(with_lost_log(MADE, &[]), MADE);
+        let said = with_lost_log(MADE, &paths(&[LEFT]));
+        assert!(said.starts_with(MADE) && said.contains(LEFT), "{said}");
+        assert!(said.contains("audit.db is missing"), "{said}");
     }
 
     /// What is found is named, and each case says what to do.

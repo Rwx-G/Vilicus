@@ -233,8 +233,8 @@ fn without_a_key_nothing_is_begun_and_nothing_recorded() {
     assert_eq!(fs::read_dir(&directory).expect("listed").count(), 1);
 }
 
-/// Another key, or a damaged file: the log stays closed and as it is, also with a permit beside it, until
-/// the process starts again.
+/// Another key, or a damaged file: the log stays closed and as it is, until the process starts again. A permit
+/// beside it is used up: the log moved away to be looked at is not replaced.
 #[test]
 fn a_log_that_does_not_open_stays_as_it_is() {
     let (directory, mut store) = begun("damaged");
@@ -246,6 +246,12 @@ fn a_log_that_does_not_open_stays_as_it_is() {
 
     let mut other_key = Store::new(directory.clone(), Some(keys(8)));
     assert_eq!(append(&mut other_key, 2), Err(AuditError::Damaged));
+    assert!(!directory.join(NEW_LOG_PERMIT).exists());
+    let aside = directory.join("aside");
+    fs::rename(&log, &aside).expect("moved");
+    let mut store = Store::new(directory.clone(), Some(keys(7)));
+    assert_eq!(append(&mut store, 2), Err(AuditError::NoLog));
+    fs::rename(&aside, &log).expect("put back");
     fs::write(&log, vec![0x5a; whole.len()]).expect("damaged");
     let mut store = Store::new(directory.clone(), Some(keys(7)));
     assert_eq!(append(&mut store, 2), Err(AuditError::Damaged));
@@ -273,15 +279,35 @@ fn a_log_sealed_under_another_chain_key_is_refused() {
     assert_eq!(append(&mut store, 2), Err(AuditError::Damaged));
 }
 
-/// The last entries of a log beside a missing one are of a lost log.
+/// A log that opens and holds, but does not begin as one does.
+#[test]
+fn a_first_record_that_is_no_opening_is_refused() {
+    let directory = directory("no-opening");
+    let keys = keys(7);
+    let entry = CanonicalBytes::encode(&AuditRecord::Entry(Box::new(entry(1)))).expect("encoded");
+    let chain = Box::new(Chain(Arc::clone(&keys.chain)));
+    let log = create_audit(&directory, &keys.database, chain, id(1), entry.as_bytes());
+    log.expect("created").close().expect("closed");
+    let mut store = Store::new(directory, Some(keys));
+    assert_eq!(append(&mut store, 2), Err(AuditError::Damaged));
+}
+
+/// What SQLite kept beside a missing `audit.db` is a log that was lost: no permit begins another over it, and
+/// one is begun without a restart once root has moved it away.
 #[test]
 fn what_is_left_of_a_log_is_not_a_place_for_a_new_one() {
-    let directory = directory("left");
-    permit(&directory);
-    fs::write(directory.join("audit.db-wal"), b"left").expect("written");
-    let mut store = Store::new(directory.clone(), Some(keys(7)));
-    assert_eq!(append(&mut store, 1), Err(AuditError::Damaged));
-    assert!(!directory.join(vilicus_storage::AUDIT_FILE_NAME).exists());
+    for left in &vilicus_storage::AUDIT_FILES[1..] {
+        let directory = directory("left");
+        fs::write(directory.join(left), b"left").expect("written");
+        let mut store = Store::new(directory.clone(), Some(keys(7)));
+        assert_eq!(append(&mut store, 1), Err(AuditError::NoLog));
+        permit(&directory);
+        assert_eq!(append(&mut store, 1), Err(AuditError::NoLog), "{left}");
+        assert!(!directory.join(AUDIT_FILE_NAME).exists());
+        assert_eq!(fs::read(directory.join(left)).expect("kept"), b"left");
+        fs::rename(directory.join(left), directory.join("aside")).expect("moved");
+        assert_eq!(append(&mut store, 1).expect("recorded").sequence, 1);
+    }
 }
 
 /// An older copy of the log takes its name, or another process adds to it, while the writer has it open.
@@ -310,6 +336,15 @@ fn a_log_that_is_not_the_one_left_is_refused_while_the_writer_runs() {
         Err(AuditError::Damaged),
         "for good"
     );
+}
+
+/// Root is not shown the end of a log that is no longer there.
+#[test]
+fn the_status_is_of_the_files_in_place() {
+    let (directory, mut store) = begun("status");
+    append(&mut store, 1).expect("recorded");
+    fs::rename(directory.join(AUDIT_FILE_NAME), directory.join("moved")).expect("moved");
+    assert_eq!(status(&mut store), Err(AuditError::Damaged));
 }
 
 /// The chain key, and not the pool, decides whether an open log takes entries: the open file needs no key

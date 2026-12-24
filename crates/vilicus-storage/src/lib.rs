@@ -61,8 +61,8 @@ mod schema;
 mod wrappers;
 
 pub use audit_db::{
-    AUDIT_DB_SCHEMA_VERSION, AUDIT_FILE_NAME, AuditChain, AuditHead, AuditLog, NEW_LOG_PERMIT,
-    create_audit, open_audit,
+    AUDIT_DB_SCHEMA_VERSION, AUDIT_FILE_NAME, AUDIT_FILES, AuditChain, AuditHead, AuditLog,
+    NEW_LOG_PERMIT, create_audit, open_audit,
 };
 pub use audit_entry::{AuditIntent, AuditIntentRow};
 pub use authorizer::{CORE_PRIVATE_TABLES, CORE_TABLES};

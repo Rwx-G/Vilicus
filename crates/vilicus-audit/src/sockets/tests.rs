@@ -218,10 +218,11 @@ fn a_connection_ends_with_the_process_that_made_it() {
     };
     frame::write_message(&mut hello, KIND, &of_core).expect("framed");
     let hello: String = hello.iter().map(|byte| format!("{byte:02x}")).collect();
-    // The parent leaves once it was answered; the child then reads until the writer closes.
+    // The parent leaves once it was answered; the child then reads until the writer closes. A child has no alarm of
+    // its parent's.
     let script = r#"use Socket; $| = 1; alarm 30; <STDIN>; socket(my $s, AF_UNIX, SOCK_STREAM, 0);
         connect($s, pack_sockaddr_un($ARGV[0])) or die; syswrite($s, pack("H*", $ARGV[1]));
-        sysread($s, my $answer, 4096) or die; print "answered\n"; exit if fork;
+        sysread($s, my $answer, 4096) or die; print "answered\n"; exit if fork; alarm 30;
         print sysread($s, $answer, 1) ? "read\n" : "closed\n""#;
     let running = running("child", 1, own_uid(), LONG);
     let mut parent = std::process::Command::new("perl")
@@ -295,6 +296,51 @@ fn a_frame_too_long_or_that_does_not_come_closes_the_connection() {
     assert!(is_closed(&mut unfinished));
     assert!(is_closed(&mut silent));
     assert!(began.elapsed() >= PATIENCE - Duration::from_secs(1));
+}
+
+/// A client that asks and never takes the answers does not hold the writer.
+#[test]
+fn an_answer_that_nobody_takes_closes_the_connection() {
+    let running = for_core("untaken");
+    let mut core = Client::core(&running);
+    core.0.set_write_timeout(Some(LONG)).expect("set");
+    let mut pings = Vec::new();
+    for _ in 0..1024 {
+        frame::write_message(&mut pings, KIND, &AuditMessage::Ping).expect("framed");
+    }
+    let began = Instant::now();
+    // Both directions fill up, then the writer gives up its answer.
+    let error = loop {
+        if let Err(error) = io::Write::write_all(&mut core.0, &pings) {
+            break error;
+        }
+    };
+    // The end that closes with something left to read says so as a reset.
+    let is_closed =
+        [io::ErrorKind::BrokenPipe, io::ErrorKind::ConnectionReset].contains(&error.kind());
+    assert!(is_closed, "{error}");
+    assert!(began.elapsed() >= PATIENCE - Duration::from_secs(1));
+}
+
+/// A client past the places of the socket waits until one of them leaves.
+#[test]
+fn a_socket_serves_so_many_clients_at_once() {
+    let running = for_core("places");
+    let mut served: Vec<Client> = (0..CONNECTIONS).map(|_| Client::core(&running)).collect();
+    let mut next = Client::connect(&running, "append.sock").expect("connected");
+    next.send(&Hello {
+        protocol: AUDIT_PROTOCOL.to_owned(),
+        versions: vec![FIRST_VERSION],
+        unit: CORE_UNIT.to_owned(),
+        build: "test".to_owned(),
+    });
+    let short = Duration::from_millis(500);
+    next.0.set_read_timeout(Some(short)).expect("set");
+    let error = next.0.read(&mut [0]).expect_err("nobody answers");
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    served.pop();
+    next.0.set_read_timeout(Some(LONG)).expect("set");
+    assert_eq!(next.receive(), Some(HelloReply::Accepted(FIRST_VERSION)));
 }
 
 /// AC6: the word to stop closes the door and leaves the Core that is in.

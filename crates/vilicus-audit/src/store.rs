@@ -9,7 +9,8 @@
 //! The writer begins a log only when root left the file [`NEW_LOG_PERMIT`] beside where it goes, as
 //! `vilicus instance create` does. So a log that was lost is never replaced by an empty one that looks like
 //! it. The permit is good for one log: it is removed before the first entry is taken, and one found beside
-//! a log that is there is removed too.
+//! an `audit.db` is removed before that file is looked at, whatever its state. What SQLite keeps beside an
+//! `audit.db` that is gone is a log that was lost: none is begun until root has moved it away.
 
 use std::fs::{self, File};
 use std::io;
@@ -26,8 +27,8 @@ use vilicus_proto::audit::{
 use vilicus_proto::message::Request;
 use vilicus_proto::wire;
 use vilicus_storage::{
-    AuditChain, AuditHead, AuditLog, Error as StorageError, FileKeying, NEW_LOG_PERMIT,
-    create_audit, open_audit,
+    AUDIT_FILE_NAME, AuditChain, AuditHead, AuditLog, Error as StorageError, FileKeying,
+    NEW_LOG_PERMIT, create_audit, open_audit,
 };
 use vilicus_types::{Id, UtcMillis};
 
@@ -116,18 +117,19 @@ pub(crate) struct Store {
     keys: Option<Keys>,
     state: State,
     /// What the operator was last told, so that it is said once.
-    told: Option<AuditError>,
+    told: Option<NotOpen>,
 }
 
 /// Why a log is not open: what is answered, and what the operator is told.
+#[derive(PartialEq, Eq)]
 struct NotOpen(AuditError, String);
 
 impl From<StorageError> for NotOpen {
     fn from(error: StorageError) -> Self {
         let why = match error {
-            // What is left of a log beside a missing one is some of its last entries.
+            // Trying again changes neither: not the key of this file, or a file that came as one was begun.
             StorageError::WrongKey | StorageError::AlreadyExists(_) => AuditError::Damaged,
-            StorageError::AuditDbMissing(_) => AuditError::NoLog,
+            StorageError::AuditDbMissing(_) | StorageError::AuditDbLost(_) => AuditError::NoLog,
             StorageError::AuditEntryConflict => AuditError::Conflict,
             ref error if error.is_environmental() => AuditError::NotRecorded,
             _ => AuditError::Damaged,
@@ -184,18 +186,20 @@ impl Store {
     }
 
     /// Leaves the log closed for `why`, and gives the answer.
-    fn close_for(&mut self, NotOpen(why, detail): NotOpen) -> AuditError {
+    fn close_for(&mut self, not_open: NotOpen) -> AuditError {
+        let NotOpen(why, detail) = &not_open;
+        let why = *why;
         self.state = match why {
             AuditError::Damaged => State::Refused(why),
             _ => State::Closed,
         };
-        if self.told.replace(why) != Some(why) {
+        if self.told.as_ref() != Some(&not_open) {
             let directory = self.directory.display();
             match why {
                 AuditError::NoLog => log::line(format_args!(
                     "nothing is recorded: {detail}. No log is begun by itself, since the last one may only \
                      be lost: put it back, or have root make the file {NEW_LOG_PERMIT} in {directory} to \
-                     begin a new one"
+                     begin a new one, once what is left there of the old one is moved away"
                 )),
                 AuditError::Damaged => log::line(format_args!(
                     "nothing is recorded: {detail}. Keep {directory} as it is, find out what changed it, and \
@@ -205,6 +209,7 @@ impl Store {
                     "nothing is recorded for now: {detail}. It is tried again with each entry"
                 )),
             }
+            self.told = Some(not_open);
         }
         why
     }
@@ -240,8 +245,9 @@ impl Store {
                 match failed.0 {
                     AuditError::Damaged => Err(self.close_for(failed)),
                     why => {
-                        if why == AuditError::NotRecorded && self.told.replace(why) != Some(why) {
+                        if why == AuditError::NotRecorded && self.told.as_ref() != Some(&failed) {
                             log::line(format_args!("an entry was not recorded: {}", failed.1));
+                            self.told = Some(failed);
                         }
                         Err(why)
                     }
@@ -258,6 +264,13 @@ impl Store {
         match request.body {
             AuditAdminRequest::Status => {
                 let open = self.opened()?;
+                if let Err(error) = open.log.check() {
+                    let failed = NotOpen::from(error);
+                    return Err(match failed.0 {
+                        AuditError::Damaged => self.close_for(failed),
+                        why => why,
+                    });
+                }
                 Ok(AuditAdminReply::Status {
                     opening: open.opening,
                     head: position(open.log.head())?,
@@ -292,11 +305,21 @@ fn position(head: &AuditHead) -> Result<AuditPosition, AuditError> {
 fn open_or_begin(directory: &Path, keys: &Keys) -> Result<Open, NotOpen> {
     let chain = || Box::new(Chain(Arc::clone(&keys.chain)));
     let permit = directory.join(NEW_LOG_PERMIT);
-    let is_permitted = match fs::symlink_metadata(&permit) {
-        Ok(_) => true,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error.into()),
+    let is_there = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     };
+    let use_up = || {
+        fs::remove_file(&permit)?;
+        File::open(directory)?.sync_all()
+    };
+    let mut is_permitted = is_there(&permit)?;
+    if is_permitted && is_there(&directory.join(AUDIT_FILE_NAME))? {
+        // Left there, it would have this log replaced on the day it is moved away.
+        use_up()?;
+        is_permitted = false;
+    }
     let log = match open_audit(directory, &keys.database, chain()) {
         Err(StorageError::AuditDbMissing(_)) if is_permitted => {
             let opening = new_opening()?;
@@ -313,9 +336,8 @@ fn open_or_begin(directory: &Path, keys: &Keys) -> Result<Open, NotOpen> {
         opened => opened?,
     };
     if is_permitted {
-        // Before the first entry: left there, it would have a lost log replaced.
-        fs::remove_file(&permit)?;
-        File::open(directory)?.sync_all()?;
+        // Before the first entry.
+        use_up()?;
     }
     let Ok(AuditRecord::Opening(opening)) = wire::decode(log.opening()) else {
         let what = "the first record is not the opening of a log";

@@ -474,12 +474,14 @@ impl Wire for AuditAdminReply {
     }
 }
 
-/// Why the writer did not answer with what it was asked for.
+/// Why the writer did not answer with what it was asked for. Whatever the retry class, an entry that was not
+/// recorded is still owed to the log: one that is not retryable waits for a human, and is never dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditError {
     /// It has no audit key.
     NoKey,
-    /// There is no log, and nobody allowed a new one.
+    /// There is no log, and nobody allowed a new one. The writer looks again at each request, so an entry sent
+    /// again is recorded once root acted.
     NoLog,
     /// The log does not open under the key, or its chain does not hold. A human looks at it first.
     Damaged,
@@ -529,8 +531,8 @@ impl ClientFacingError for AuditError {
 
     fn retry_class(&self) -> RetryClass {
         match self {
-            Self::NotRecorded => RetryClass::Retryable,
-            Self::NoKey | Self::NoLog | Self::Damaged | Self::Conflict | Self::CallIdMismatch => {
+            Self::NotRecorded | Self::NoLog => RetryClass::Retryable,
+            Self::NoKey | Self::Damaged | Self::Conflict | Self::CallIdMismatch => {
                 RetryClass::NotRetryable
             }
         }
@@ -725,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn every_error_has_a_code_of_its_own_and_one_may_be_retried() {
+    fn every_error_has_a_code_of_its_own_and_those_tried_again_may_be_retried() {
         let codes: std::collections::HashSet<_> = AuditError::ALL
             .iter()
             .map(ClientFacingError::code)
@@ -733,7 +735,8 @@ mod tests {
         assert_eq!(codes.len(), AuditError::ALL.len());
         for error in AuditError::ALL {
             let is_retryable = error.retry_class() == RetryClass::Retryable;
-            assert_eq!(is_retryable, *error == AuditError::NotRecorded);
+            let is_tried_again = matches!(error, AuditError::NotRecorded | AuditError::NoLog);
+            assert_eq!(is_retryable, is_tried_again);
         }
     }
 }

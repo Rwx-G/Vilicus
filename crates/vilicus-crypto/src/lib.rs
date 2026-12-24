@@ -20,7 +20,8 @@
 //! - **Message authentication**: HMAC-SHA-256 from aws-lc-rs, for the MAC of the `wrappers.db`
 //!   record set ([`WrapperSetKey`]) and the tags that authenticate a member's public keys and the
 //!   household key they receive ([`HouseholdKey::admit`]), compared in constant time, and for the
-//!   hash chain of the audit log ([`AuditChainKey`]).
+//!   hash chain of the audit log ([`AuditChainKey`]) and what stands for parameters in its entries
+//!   ([`AuditParametersKey`]).
 //! - **Hashing**: SHA-256 from aws-lc-rs ([`sha256`]).
 //! - **Passphrase stretching**: Argon2id from the `argon2` crate, with the `blake2` crate it
 //!   depends on, under the exception to D28 that D129 records, with its `zeroize` feature alone
@@ -121,6 +122,7 @@
 //! | home partition root | [`HomePartitionRoot`] | the instance key, `vilicus/v1/partition/home` |
 //! | `core.db` key | [`DatabaseKey`] | the instance key, `vilicus/v1/core/db` |
 //! | `core.db` rows MAC key | [`CoreRowsKey`] | the instance key, `vilicus/v1/core/rows-mac` |
+//! | audit parameters key | [`AuditParametersKey`] | the instance key, `vilicus/v1/audit/parameters-mac` |
 //! | audit spool key | [`AuditSpoolKey`] | the instance key, `vilicus/v1/core/audit-spool` |
 //! | `audit.db` key | [`DatabaseKey`] | the audit key, `vilicus/v1/audit/db` |
 //! | audit chain key | [`AuditChainKey`] | the audit key, `vilicus/v1/audit/chain-mac` |
@@ -195,6 +197,7 @@ compile_error!("vilicus-crypto locks its key memory with Linux system calls; bui
 
 mod argon2id;
 mod audit_chain;
+mod audit_parameters;
 mod audit_spool;
 mod aws_lc;
 mod backup_key;
@@ -220,6 +223,7 @@ pub use argon2id::{
     derive_passphrase_kek, derive_recovery_kek, passphrase_salt,
 };
 pub use audit_chain::{AUDIT_HASH_LEN, AuditChainKey};
+pub use audit_parameters::AuditParametersKey;
 pub use audit_spool::{AUDIT_SPOOL_ID_LEN, AUDIT_SPOOL_SEAL_LEN, AuditSpoolKey, AuditSpoolPlace};
 pub use backup_key::{
     BACKUP_PUBLIC_KEY_LEN, BACKUP_PUBLIC_KEY_VERSION, BackupCost, BackupPrivateKey,

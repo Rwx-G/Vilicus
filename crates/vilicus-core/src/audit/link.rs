@@ -210,9 +210,9 @@ impl Link {
                 self.answer(asked).await;
                 answered += 1;
             }
-            // More than came, and in no less time, so that the spool empties while entries keep coming.
+            // Twice what came and one, in no less time, so that the spool empties while entries keep coming.
             let time = begun.elapsed().max(self.bounds.again);
-            self.send_waiting(answered + 1, time).await;
+            self.send_waiting(2 * answered + 1, time).await;
             self.compare().await;
         }
     }

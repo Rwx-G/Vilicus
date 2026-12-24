@@ -4,14 +4,15 @@
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Read as _;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use vilicus_crypto::InstanceKey;
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditCompared, AuditEntry, AuditHash, AuditMessage,
-    AuditPosition, AuditReceipt, AuditReply, AuditRequest,
+    AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
-use vilicus_proto::{SocketKind, frame};
+use vilicus_proto::{CanonicalBytes, SocketKind, Wire, frame};
 use vilicus_types::{ActionName, Tier};
 
 use super::*;
@@ -404,6 +405,40 @@ pub(crate) fn trail_to(
     (trail.expect("started"), alerts)
 }
 
+/// The instance key of the tests.
+pub(crate) fn instance_key() -> InstanceKey {
+    crate::keys::tests::key_memory();
+    InstanceKey::from_opened_credential(&mut &[0x42; 32][..], 1).expect("a key")
+}
+
+/// The hashes of a Core that has [`instance_key`].
+pub(crate) fn keyed_hashes() -> &'static ParameterHashes {
+    static KEYED: OnceLock<ParameterHashes> = OnceLock::new();
+    KEYED.get_or_init(|| {
+        let hashes = ParameterHashes::unkeyed();
+        hashes.key_from(&instance_key()).expect("keyed");
+        hashes
+    })
+}
+
+/// What stands for `parameters` in the entry `entry` of a Core that has [`instance_key`], as whoever holds that
+/// key makes it to check one.
+pub(crate) fn hash_of(entry: Id, parameters: &impl Wire) -> ParametersHash {
+    let canonical = CanonicalBytes::encode(parameters).expect("encoded");
+    hash_of_canonical(entry, canonical.as_bytes())
+}
+
+/// What stands for no parameters in the entry `entry` of the same Core.
+pub(crate) fn hash_of_none(entry: Id) -> ParametersHash {
+    hash_of_canonical(entry, &[0xa0])
+}
+
+fn hash_of_canonical(entry: Id, canonical: &[u8]) -> ParametersHash {
+    let key = instance_key().audit_parameters_key().expect("derived");
+    let hash = key.hash(entry, &vilicus_crypto::sha256(canonical));
+    ParametersHash(hash.expect("hashed"))
+}
+
 /// Something to record.
 pub(crate) fn owed(number: u8) -> OwedEntry {
     let action = ActionName::from_static("test.owed");
@@ -414,7 +449,7 @@ pub(crate) fn owed(number: u8) -> OwedEntry {
         outcome: AuditOutcome::Done,
     };
     event
-        .entry(crate::record::tests::noon(), [number; 10])
+        .entry(crate::record::tests::noon(), [number; 10], keyed_hashes())
         .expect("made")
 }
 
@@ -425,5 +460,6 @@ pub(crate) fn audited() -> Audited {
 }
 
 mod end;
+mod parameters;
 mod spool;
 mod trail;

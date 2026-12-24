@@ -16,6 +16,7 @@ use vilicus_crypto::{MemberDek, PartitionRoot};
 use vilicus_types::{Id, ModuleName, TimeZoneName};
 
 use crate::alert::queue::{self, QueuedAlert};
+use crate::audit::ParameterHashes;
 use crate::clock::HostClocks;
 use crate::core_db::{self, BesideNewCoreDb, CorePaths};
 use crate::execution::ScopeFile;
@@ -58,6 +59,11 @@ pub fn core_paths(directory: &Path) -> CorePaths {
         instance_key: directory.join("instance-key"),
         data: directory.to_owned(),
     }
+}
+
+/// What stands for parameters in the entries of a Core that has no instance key.
+pub fn unkeyed_parameter_hashes() -> ParameterHashes {
+    ParameterHashes::unkeyed()
 }
 
 /// Creates the instance key and the `core.db` of [`core_paths`], in a process of its own.

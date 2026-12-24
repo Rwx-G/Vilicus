@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vilicus_core::api::{ApiFiles, Apis, Layered, NoApiFiles};
-use vilicus_core::audit::Audited;
+use vilicus_core::audit::{Audited, ParameterHashes};
 use vilicus_core::availability::{Generation, ModuleStates, MonotonicClock};
 use vilicus_core::boundary::Boundary;
 use vilicus_core::bus::{DeliveryReport, Link, LinkTable, deliver_outbox};
@@ -18,6 +18,7 @@ use vilicus_core::registry::{FileToMigrate, Registry};
 use vilicus_core::startup::{BringUpReport, Delivery, NothingToRekey, PartitionFiles, bring_up};
 use vilicus_core::testing::{
     CallKey, KeyEpoch, ModuleFile, Partition, StorageError, create_module_file,
+    unkeyed_parameter_hashes,
 };
 use vilicus_module_api::Value;
 use vilicus_types::{
@@ -122,6 +123,8 @@ pub(crate) struct House {
     directory: PathBuf,
     pub(crate) states: ModuleStates,
     stamper: RefCell<TestStamper>,
+    /// No Core runs here.
+    hashes: ParameterHashes,
     pub(crate) links: RefCell<Links>,
     partitions: Vec<(Generation, PartitionFiles)>,
 }
@@ -147,6 +150,7 @@ impl House {
             directory,
             states: ModuleStates::with_clock(Arc::new(StillClock)),
             stamper: RefCell::new(TestStamper { issued: 0 }),
+            hashes: unkeyed_parameter_hashes(),
             links: RefCell::new(Links::default()),
             partitions: Vec::new(),
         }
@@ -188,6 +192,7 @@ impl House {
         let boundary = Boundary {
             states: &self.states,
             budget: HANDLER_TIME_BUDGET,
+            hashes: &self.hashes,
             apis: Some(Apis {
                 registry: *registry,
                 files: household,
@@ -260,6 +265,7 @@ impl House {
         body(&Boundary {
             states: &self.states,
             budget: HANDLER_TIME_BUDGET,
+            hashes: &self.hashes,
             apis: Some(Apis {
                 registry: *registry,
                 files: &files,

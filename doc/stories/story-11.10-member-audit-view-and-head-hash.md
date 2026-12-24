@@ -29,7 +29,7 @@ So that I can see after the fact what was done on my behalf and on the household
 **AC3 (NFR-2)**
 **Given** the audit view response
 **When** a seeded-secret test inspects it
-**Then** no sensitive parameter appears; parameters are shown only as their canonical hash
+**Then** no sensitive parameter appears; parameters are shown only as their keyed hash (D176)
 
 **AC4 (FR-32)**
 **Given** a running instance

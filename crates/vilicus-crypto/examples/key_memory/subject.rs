@@ -143,6 +143,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "instance-key" => instance_key(material, core),
         "new-credential" => new_credential(&file, core),
         "core-rows-mac" => core_rows_mac(material, core),
+        "audit-parameters" => audit_parameters(material, core),
         "audit-spool" => audit_spool(material, core),
         "audit-chain" => audit_chain(material, core),
         "set-mac" => set_mac(&file, core),
@@ -542,6 +543,39 @@ fn core_rows_mac(material_path: &Path, core: bool) -> Result<()> {
     Ok(())
 }
 
+/// D176: the instance key read from its credential derives the key of the parameters in audit entries, which
+/// hashes some. The default shape is as in [`core_rows_mac`].
+fn audit_parameters(material_path: &Path, core: bool) -> Result<()> {
+    let credential = material::credential_path(material_path);
+    if core {
+        let instance = InstanceKey::from_credential(&credential, 1)?;
+        let parameters_key = measured("parameters-key", || instance.audit_parameters_key())?;
+        measured("parameters-hash", || {
+            parameters_key.hash(material::member(), &[7; 32])
+        })?;
+        pause("LIVE");
+        drop((instance, parameters_key));
+    } else {
+        let read = std::fs::read(&credential)?;
+        let mut instance = vec![0_u8; 64];
+        instance[32..].copy_from_slice(&read);
+        drop(read);
+        say(&format!(
+            "PLANTED instance {:x}",
+            instance[32..].as_ptr().addr()
+        ));
+        let info = material::hkdf_info("vilicus/v1/audit/parameters-mac", &[]);
+        let (prk, parameters_key) = asis_derive(&instance[32..], &info)?;
+        let mac_key = hmac::Key::new(hmac::HMAC_SHA256, &parameters_key);
+        let tag = hmac::sign(&mac_key, &[7; 32]);
+        std::hint::black_box(&tag);
+        pause("LIVE");
+        drop((instance, prk, parameters_key, mac_key, tag));
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
 /// Story 6.3: the instance key read from its credential derives the key of the audit spool, which seals an
 /// entry and opens it. The default shape derives the same key on aws-lc-rs directly and keeps its
 /// AES-256-GCM key object until the drop.
@@ -620,20 +654,26 @@ fn audit_chain(material_path: &Path, core: bool) -> Result<()> {
     Ok(())
 }
 
-/// Story 5.2, N1: the instance key, the key of `core.db` and the MAC key of its rows are held as SIGTERM
-/// arrives. The MAC key still seals after the wipe, then is dropped as the writer of the file does; a
-/// second one never is, as when that writer is stuck, and goes with the wipe before an abort.
+/// Story 5.2, N1, and D176: the instance key, the key of `core.db`, the MAC key of its rows and the key of the
+/// parameters in audit entries are held as SIGTERM arrives. The two MAC keys still work after the wipe, then
+/// are dropped as their holders do; a second one of each never is, as when a holder is stuck, and goes with
+/// the wipe before an abort.
 fn sigterm_core_rows(material_path: &Path) -> Result<()> {
     let instance = InstanceKey::from_credential(&material::credential_path(material_path), 1)?;
     let file_key = instance.core_metadata_key()?;
     let (rows_key, stuck) = (instance.core_rows_key()?, instance.core_rows_key()?);
+    let parameters_key = instance.audit_parameters_key()?;
+    let stuck = (stuck, instance.audit_parameters_key()?);
     KEEPS_ROWS_KEY.store(true, Ordering::SeqCst);
     // The answer comes once the harness saw the wipe.
     pause("LIVE");
     let seals = rows_key.seal(&SET_RECORDS).is_ok();
+    let hashes = parameters_key.hash(material::member(), &[7; 32]).is_ok();
     let opens = file_key.with_sqlcipher_key_text(|_| ()).is_ok();
-    say(&format!("AFTER seals={seals} opens={opens}"));
-    drop(rows_key);
+    say(&format!(
+        "AFTER seals={seals} hashes={hashes} opens={opens}"
+    ));
+    drop((rows_key, parameters_key));
     pause("DROPPED");
     vilicus_crypto::wipe_key_memory_before_abort();
     pause("ABORTING");

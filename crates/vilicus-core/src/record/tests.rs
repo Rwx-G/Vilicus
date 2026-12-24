@@ -210,7 +210,7 @@ pub(super) fn registry_of(modules: Vec<&'static ModuleDeclaration>) -> Registry 
 }
 
 /// A new migrated file of `module` and its write handle.
-pub(super) fn open_new(
+pub(crate) fn open_new(
     module: &'static ModuleDeclaration,
     label: &str,
 ) -> (ModuleFile, Handle<Write>) {
@@ -309,7 +309,7 @@ fn with(
 /// Every row of every table of the file, the Core's and SQLite's own included. The Core tables
 /// no handle reads (the journal among them) are read through a connection of their own, keyed
 /// with [`KEY`] and without the storage layer: the committed state.
-pub(super) fn content(handle: &Handle<Write>) -> Vec<Vec<Vec<SqlValue>>> {
+pub(crate) fn content(handle: &Handle<Write>) -> Vec<Vec<Vec<SqlValue>>> {
     let raw = raw_connection(handle.file());
     handle
         .schema()

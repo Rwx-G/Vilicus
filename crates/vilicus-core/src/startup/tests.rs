@@ -21,13 +21,13 @@ use super::{
     bring_up, open_files_with_space,
 };
 use crate::alert::InstanceAdminAlert;
-use crate::audit::tests::audited;
+use crate::audit::tests::{audited, keyed_hashes};
 use crate::availability::{ModuleStates, Stage, StageRefused};
 use crate::boundary::Boundary;
 use crate::bus::{ConsumerCode, DeliveryOutcome, Link, LinkTable};
 use crate::record::tests::{KEY, create_sql, noon, scratch_dir};
-use crate::record::tests_call::{TestStamper, ella};
-use crate::record::{Authority, Call, CallResult, Consumed, Invocation, Stamper, run_call};
+use crate::record::tests_call::{TestStamper, ella, run_call};
+use crate::record::{Authority, Call, CallResult, Consumed, Invocation, Stamper};
 use crate::registry::{FileMigration, FileToMigrate, Registry, frozen, frozen_migrations};
 
 const EPOCH: KeyEpoch = KeyEpoch {
@@ -275,6 +275,7 @@ fn boundary(states: &ModuleStates) -> Boundary<'_> {
         states,
         budget: HANDLER_TIME_BUDGET,
         apis: None,
+        hashes: keyed_hashes(),
     }
 }
 

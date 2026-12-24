@@ -47,7 +47,7 @@ use vilicus_types::{
 
 use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
-use crate::audit::{Audited, Event, OwedEntry, Standing};
+use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing};
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
@@ -228,6 +228,10 @@ pub(crate) fn create_under(
     beside: BesideNewCoreDb,
     clocks: &dyn Clocks,
 ) -> Result<(), CoreDbUnavailable> {
+    let hashes = ParameterHashes::unkeyed();
+    hashes
+        .key_from(&instance)
+        .map_err(CoreDbUnavailable::NoInstanceKey)?;
     let (key, seal) = keys_of(instance)?;
     let counter = match beside {
         BesideNewCoreDb::NewWrappers => Some(0),
@@ -236,13 +240,17 @@ pub(crate) fn create_under(
     let now = clocks.read().wall;
     let mut store = vilicus_storage::create_core(directory, &key, seal, time_zone, counter, now)?;
     // No audit writer runs now. The Core sends the entry once it starts.
-    let owed = creation_entry(time_zone, now).map_err(CoreDbUnavailable::NoAuditEntry)?;
+    let owed = creation_entry(time_zone, now, &hashes).map_err(CoreDbUnavailable::NoAuditEntry)?;
     store.transaction(|tables| keep_entry(tables, &owed))?;
     Ok(store.close()?)
 }
 
 /// The audit entry of `vilicus instance create`, for a household in `time_zone`.
-fn creation_entry(time_zone: &TimeZoneName, now: UtcMillis) -> io::Result<OwedEntry> {
+fn creation_entry(
+    time_zone: &TimeZoneName,
+    now: UtcMillis,
+    hashes: &ParameterHashes,
+) -> io::Result<OwedEntry> {
     let mut random = [0; 10];
     os_random(&mut random).map_err(io::Error::other)?;
     let zone = time_zone.as_str().to_owned();
@@ -253,7 +261,7 @@ fn creation_entry(time_zone: &TimeZoneName, now: UtcMillis) -> io::Result<OwedEn
         standing: Standing::Ordinary,
         outcome: AuditOutcome::Done,
     };
-    event.entry(now, random).map_err(io::Error::other)
+    event.entry(now, random, hashes).map_err(io::Error::other)
 }
 
 /// Stores `owed`, the entry of what this transaction changes.
@@ -781,8 +789,13 @@ impl CoreDb {
         alerts: Arc<Alerts>,
         spool: SpoolSize,
         running: impl Send + 'static,
+        hashes: &ParameterHashes,
     ) -> Result<Self, CoreDbUnavailable> {
         let instance = instance_key_at(paths)?;
+        // Whatever becomes of the file.
+        hashes
+            .key_from(&instance)
+            .map_err(CoreDbUnavailable::NoInstanceKey)?;
         let spool_key = instance.audit_spool_key();
         let spool_key = spool_key.map_err(CoreDbUnavailable::NoInstanceKey)?;
         let spool = Spool::new(paths.data.clone(), spool_key, spool);

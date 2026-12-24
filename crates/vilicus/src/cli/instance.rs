@@ -270,7 +270,9 @@ fn time_zone(host: &mut dyn Host, zones: &Path) -> Result<TimeZoneName, Failure>
 
 #[cfg(test)]
 mod tests {
-    use vilicus_core::host_cli::{AdminReply, AdminRequest, SecretText};
+    use vilicus_core::host_cli::{
+        AdminReply, AdminRequest, AuditAdminReply, AuditAdminRequest, SecretText,
+    };
 
     use super::*;
 
@@ -317,6 +319,10 @@ mod tests {
 
         fn ask(&mut self, _: AdminRequest) -> Result<AdminReply, Failure> {
             panic!("this command does without the Core")
+        }
+
+        fn ask_audit_writer(&mut self, _: AuditAdminRequest) -> Result<AuditAdminReply, Failure> {
+            panic!("this command does without the audit writer")
         }
 
         fn ask_with_secret(

@@ -606,6 +606,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.replace_household_key_version(subject(1), 1)?;
         tables.append_audit_entry(subject(1), &[1])?;
         tables.replace_audit_log(subject(1))?;
+        tables.set_audit_check(&audit_check(1))?;
         Ok(id)
     });
     store.close().expect("closed");
@@ -628,6 +629,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.replace_household_key_version(subject(1), 2)?;
         tables.remove_audit_entry(subject(1))?;
         tables.replace_audit_log(subject(2))?;
+        tables.set_audit_check(&audit_check(2))?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -680,6 +682,39 @@ fn the_audit_entries_and_their_log_are_kept() {
         assert_eq!(tables.replace_audit_log(subject(4))?, Some(subject(4)));
         Ok(())
     });
+}
+
+/// A check that found the first `sequence` entries whole.
+fn audit_check(sequence: u64) -> AuditCheckRow {
+    AuditCheckRow {
+        checked_at: at(7),
+        result: AuditCheckResult::Whole {
+            log: subject(3),
+            sequence,
+            hash: vec![9; 36],
+        },
+    }
+}
+
+/// Story 6.4, AC3: the last check stays, whatever it found, and takes the place of the one before.
+#[test]
+fn the_last_check_of_the_audit_chain_is_kept() {
+    let (dir, mut store) = created("core-audit-check");
+    assert_eq!(within(&mut store, |tables| tables.audit_check()), None);
+    let broken = AuditFlaw::ALL.iter().map(|flaw| AuditCheckRow {
+        checked_at: at(8),
+        result: AuditCheckResult::Broken {
+            sequence: 4,
+            flaw: *flaw,
+        },
+    });
+    for check in broken.chain([audit_check(5)]) {
+        within(&mut store, |tables| tables.set_audit_check(&check));
+        store.close().expect("closed");
+        store = open_core(&dir, &KEY, seal()).expect("opened");
+        let kept = within(&mut store, |tables| tables.audit_check());
+        assert_eq!(kept, Some(check));
+    }
 }
 
 /// Who acknowledged a suspension is read back as it was given, for both of those who may.

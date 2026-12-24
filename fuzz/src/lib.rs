@@ -19,9 +19,9 @@ use std::process::ExitCode;
 
 use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
 use vilicus_proto::audit::{
-    AuditAdminReply, AuditAdminRequest, AuditEntry, AuditHash, AuditIdentifiers, AuditOpening,
-    AuditOutcome, AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest,
-    ParametersHash,
+    AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditEntry, AuditFinding, AuditHash,
+    AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt, AuditRecord,
+    AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -36,9 +36,9 @@ use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::wire::{self, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
-    ActionName, ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass, Id, MessageKey,
-    ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier,
-    UtcMillis,
+    ActionName, AuditFlaw, ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass, Id,
+    MessageKey, ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint,
+    Tier, UtcMillis,
 };
 
 /// Bytes per data item a decoded message may hold in memory, for the memory limit. Story 2.5
@@ -843,6 +843,9 @@ closed_types!(
     AuditReply,
     AuditAdminRequest,
     AuditAdminReply,
+    AuditCheckStep,
+    AuditFinding,
+    AuditFlaw,
     bool,
     u16,
     u64,

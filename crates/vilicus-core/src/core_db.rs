@@ -36,8 +36,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_storage::{
-    Acknowledger, AlertId, AlertRecipient, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal,
-    SuspensionId, SuspensionRow, WrapperCounterRow,
+    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, CoreStore, CoreTables,
+    DeadlineId, FileKeying, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, HANDLER_TIME_BUDGET, Id, RuntimePolicyKey, Tier, TimeZoneName,
@@ -901,6 +901,35 @@ impl CoreDb {
             })?)
         })
         .await
+    }
+
+    /// Keeps what a check of the audit chain found in the place of what the last one did; `None`, the chain
+    /// could not be checked, leaves that. `owed`, the audit entry of the check, is kept with it, as with
+    /// [`acknowledge_suspension`](Self::acknowledge_suspension).
+    pub(crate) async fn note_audit_check(
+        &self,
+        found: Option<AuditCheckResult>,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let checked_at = keeper.clocks.read().wall;
+            Ok(keeper.store.transaction(|tables| {
+                if let Some(result) = &found {
+                    tables.set_audit_check(&AuditCheckRow {
+                        checked_at,
+                        result: result.clone(),
+                    })?;
+                }
+                keep_entry(tables, &owed)
+            })?)
+        })
+        .await
+    }
+
+    /// How the audit chain stood when `vilicus audit verify` last had it checked, and when; `None` before the
+    /// first time. For the health of the instance (Story 11.1).
+    pub async fn audit_check(&self) -> Result<Option<AuditCheckRow>, CoreDbError> {
+        self.read(|tables| tables.audit_check()).await
     }
 
     /// Starts a durable deadline. It is kept once this returns.

@@ -70,6 +70,9 @@ impl Core {
         self.runtime.shutdown_background();
         self.core_db.stop();
         assert!(self.closed.recv_timeout(LONG).is_err(), "it only ends");
+        // The lock on the directory goes with the last who has it, a task that the runtime is ending perhaps.
+        drop(self.trail);
+        until(|| Arc::strong_count(&self.core_db) == 1);
         (self.paths, self.writer)
     }
 

@@ -13,6 +13,7 @@ use crate::argon2id::{CheckedCost, admit_derivation, derive_into};
 use crate::backup_key::BackupCost;
 use crate::backup_key::tests::BACKUP_SECRET;
 use crate::derive::derive_key;
+use crate::hierarchy::DERIVATIONS;
 use crate::hierarchy::sealed::{HoldsKey, token};
 use crate::memory::working_memory_wiped;
 use crate::test_support::{key_memory, written_secrets};
@@ -70,6 +71,24 @@ fn fill_class<const N: usize>(pool: &'static Pool, class: usize, planned: usize)
 fn the_pool_locks_its_stated_length_in_whole_pages() {
     let page = page_size().expect("known");
     assert_eq!(private_pool().len, KEY_POOL_LEN.next_multiple_of(page));
+}
+
+/// Each key the instance key gives is planned once in the pool, for as long as the Core runs, or is said here to
+/// live no longer than one operation. A key that comes from no other is not found by this, and is named here:
+/// that of the temporary certificate is drawn at random.
+#[test]
+fn each_key_of_the_instance_is_planned_or_transient() {
+    // The key of `core.db` goes once the file is open, that of a backup's seals once it is sealed.
+    let transient = [Role::CoreMetadataKey, Role::BackupCommitmentKey];
+    let derived = DERIVATIONS
+        .iter()
+        .filter(|derivation| derivation.parent == Role::InstanceKey)
+        .map(|derivation| derivation.child);
+    let expected: Vec<_> = std::iter::once(Role::InstanceKey)
+        .chain(derived.filter(|child| !transient.contains(child)))
+        .chain([Role::SetupCertificateKey])
+        .collect();
+    assert_eq!(INSTANCE_KEYS, expected);
 }
 
 #[test]
@@ -155,46 +174,16 @@ fn the_wipe_of_sigterm_leaves_a_kept_key_alone() {
     assert_eq!(kept.with_key(|_| ()), Err(KeyMemoryError::Wiped));
 }
 
-/// The pool is sized for each key of the instance: they exist at once, each in a slot of its own. A key added
-/// to the hierarchy goes here and in the list.
+/// N1, Story 6.1 and D176: the Core keeps the MAC keys of the `core.db` rows and of the parameters in audit
+/// entries, the audit writer that of its chain, and neither any other.
 #[test]
-fn the_keys_of_the_instance_are_those_the_pool_is_sized_for() {
-    let slot = |key: &SymmetricKey| key.slot().start().addr();
-    let instance = InstanceKey::from_key(SymmetricKey::generate().expect("key"), 1);
-    let home = instance.home_partition_root().expect("home root");
-    let audit = AuditKey::from_key(SymmetricKey::generate().expect("key"));
-    let rows = instance.core_rows_key().expect("rows key");
-    let spool = instance.audit_spool_key().expect("spool key");
-    let setup = SetupCertificate::issue(&[], vilicus_types::UtcMillis::UNIX_EPOCH).expect("issued");
-    let held = [
-        ("the instance key", slot(instance.symmetric(token()))),
-        ("the home partition root", slot(home.symmetric(token()))),
-        ("the audit key", slot(audit.symmetric(token()))),
-        (
-            "the MAC key of the `core.db` rows",
-            slot(rows.symmetric(token())),
-        ),
-        ("the key of the audit spool", slot(spool.symmetric(token()))),
-        (
-            "the key of the temporary certificate",
-            setup
-                .with_private_key(|key| key.as_ptr().addr())
-                .expect("lent"),
-        ),
-    ];
-    assert_eq!(held.map(|(name, _)| name), INSTANCE_KEYS);
-    let slots: std::collections::HashSet<usize> = held.iter().map(|(_, slot)| *slot).collect();
-    assert_eq!(slots.len(), INSTANCE_KEYS.len());
-}
-
-/// N1, and Story 6.1: each process keeps one MAC key, the Core that of the `core.db` rows and the audit
-/// writer that of its chain.
-#[test]
-fn only_the_key_of_the_core_rows_and_that_of_the_audit_chain_are_kept() {
+fn only_three_mac_keys_are_kept() {
     let instance = InstanceKey::from_key(SymmetricKey::generate().expect("key"), 1);
     let is_kept = |key: &SymmetricKey| key.slot().is_kept;
     let rows = instance.core_rows_key().expect("rows key");
     assert!(is_kept(rows.symmetric(token())));
+    let parameters = instance.audit_parameters_key().expect("parameters key");
+    assert!(is_kept(parameters.symmetric(token())));
     assert!(!is_kept(instance.symmetric(token())));
     let file = instance.core_metadata_key().expect("file key");
     assert!(!is_kept(file.symmetric(token())));
@@ -621,6 +610,12 @@ fn every_key_operation_is_within_the_scrub() {
     let seal_rows = canary::take_deepest();
     rows_key.verify(&rows_mac, &[b"row"]).expect("its own");
     let verify_rows = canary::take_deepest();
+    let parameters_key = instance_key.audit_parameters_key().expect("parameters key");
+    let derive_parameters_key = canary::take_deepest();
+    let entry = vilicus_types::Id::new_v7(vilicus_types::UtcMillis::UNIX_EPOCH, [1; 10]);
+    let hashed = parameters_key.hash(entry.expect("id"), &[7; 32]);
+    let hash_parameters = canary::take_deepest();
+    hashed.expect("hashed");
     let spool_key = instance_key.audit_spool_key().expect("spool key");
     let derive_spool_key = canary::take_deepest();
     let place = AuditSpoolPlace {
@@ -692,6 +687,8 @@ fn every_key_operation_is_within_the_scrub() {
         ("core rows key", derive_rows_key),
         ("core rows seal", seal_rows),
         ("core rows verify", verify_rows),
+        ("audit parameters key", derive_parameters_key),
+        ("audit parameters hash", hash_parameters),
         ("audit spool key", derive_spool_key),
         ("audit spool seal", seal_spooled),
         ("audit spool open", open_spooled),

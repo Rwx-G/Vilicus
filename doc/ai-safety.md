@@ -116,7 +116,7 @@ Taint is mandatory metadata on every record of every module, not only on memory.
 
 ### P9. Everything is audited
 
-Each proposal, validation, confirmation and execution is written to the tamper-evident log with: actor (member and assistant, or the rule, playbook, display or adapter principal), task, token id, action, tier, opaque identifiers and canonical parameter hash (not the parameters), taint, and outcome. Home rule runs and adapter reports are audited in aggregated entries per period; an action on a safety-relevant device is always an individual entry. Each computation of a disclosure grant is audited without its value (see D64). The household can review what the assistant did through the digest and module journals.
+Each proposal, validation, confirmation and execution is written to the tamper-evident log with: actor (member and assistant, or the rule, playbook, display or adapter principal), task, token id, action, tier, opaque identifiers and a keyed hash of the canonical parameters (not the parameters, D176), taint, and outcome. Home rule runs and adapter reports are audited in aggregated entries per period; an action on a safety-relevant device is always an individual entry. Each computation of a disclosure grant is audited without its value (see D64). The household can review what the assistant did through the digest and module journals.
 
 ### P10. Provider policy by data type
 

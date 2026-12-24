@@ -16,12 +16,12 @@ use super::journal::decode_inputs;
 use super::tests::{content, noon, open_new, raw_connection, raw_rows};
 use super::tests_call::{
     TestStamper, approved, ella, member_id, new_invocation, noe, note, notes_module, own_action,
-    provenance, task,
+    provenance, run_call, task,
 };
 use super::{
     Authority, Call, CallResult, Consumed, EventDelivery, Invocation, MAX_WRITE_INPUTS,
     RecordError, ReportTo, decode_row, effects_to_perform, record_effect_outcome,
-    retry_failed_effect, run_call,
+    retry_failed_effect,
 };
 use crate::audit::tests::audited;
 

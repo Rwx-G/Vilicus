@@ -22,6 +22,7 @@ use tokio::runtime::Handle;
 
 use super::{CoreDb, CoreDbUnavailable, CorePaths, SpoolSize, check_wrappers};
 use crate::alert::{Alerts, InstanceAdminAlert};
+use crate::audit::ParameterHashes;
 use crate::clock::Clocks;
 use crate::execution::THREAD_STACK;
 use crate::log;
@@ -63,6 +64,8 @@ pub(crate) struct Opening {
     /// The data directory, locked for as long as this lives.
     data: OnceLock<File>,
     open: OnceLock<CoreDb>,
+    /// Made under a key of the instance key, which the first attempt that reads it gives, open or not.
+    hashes: ParameterHashes,
     state: Mutex<State>,
 }
 
@@ -80,6 +83,7 @@ impl Opening {
             spool,
             data: OnceLock::new(),
             open: OnceLock::new(),
+            hashes: ParameterHashes::unkeyed(),
             state: Mutex::default(),
         }
     }
@@ -91,6 +95,11 @@ impl Opening {
     /// `core.db`, when it is open.
     pub(crate) fn get(&self) -> Option<&CoreDb> {
         self.open.get()
+    }
+
+    /// What stands for parameters in audit entries.
+    pub(crate) fn parameter_hashes(&self) -> &ParameterHashes {
+        &self.hashes
     }
 
     /// Opens it, once in the life of the process; a refusal that may pass is tried again
@@ -126,7 +135,14 @@ impl Opening {
         let clocks = Arc::clone(&attempt.clocks);
         let opened = self.lock(&attempt.paths.data).and_then(|()| {
             let alerts = Arc::clone(alerts);
-            CoreDb::open(&attempt.paths, clocks, alerts, self.spool, running)
+            CoreDb::open(
+                &attempt.paths,
+                clocks,
+                alerts,
+                self.spool,
+                running,
+                &self.hashes,
+            )
         });
         let mut state = self.state();
         if matches!(*state, State::Stopped) {

@@ -29,6 +29,7 @@
 //! was written in part was promised to nobody: it is the last, and the next one takes its place. One that was
 //! sent and not yet passed over is sent again, and the audit writer knows it by its id.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -239,12 +240,15 @@ impl Spool {
         // What waits, and how many entries are missing that nobody would look for any more.
         let (row, lost) = match (known, said) {
             // Entries prove which spool the file is, whatever its first slot says.
-            (Some(row), _) if own.numbers.is_some() => (Some(own.behind(row)), other.filled),
+            (Some(row), _) if own.numbers.is_some() => {
+                let row = own.behind(row);
+                (Some(row), other.beside(&own, &row))
+            }
             (_, Some(said)) if other.numbers.is_some() => (other.row(said), missing),
             // Each of its entries is found missing in its turn.
             (Some(row), None) if missing > 0 => (Some(row), 0),
             (Some(row), Some(_)) if said == known_as => (Some(row), 0),
-            (_, Some(_)) => (None, missing + other.filled),
+            (_, Some(_)) => (None, missing + other.filled.len() as u64),
             // What it held cannot be told: once.
             (_, None) => (None, 1),
         };
@@ -284,14 +288,15 @@ impl Spool {
                 Err(error) => {
                     // It would keep the spool from being opened for as long as the disk is so.
                     log::line(format_args!("audit: the spool, slot {slot}: {error}"));
-                    held.filled += 1;
+                    held.filled.insert(slot);
                     continue;
                 }
             };
-            held.filled += 1;
+            held.filled.insert(slot);
             if slot_of(slots, number) == slot && self.unsealed(spool, number, &sealed)?.is_some() {
                 let (first, last) = held.numbers.unwrap_or((number, number));
                 held.numbers = Some((first.min(number), last.max(number)));
+                held.opened.insert(slot);
             }
         }
         Ok(held)
@@ -502,8 +507,10 @@ impl Spool {
 struct Held {
     /// The lowest and the highest number of the entries that open.
     numbers: Option<(u64, u64)>,
+    /// The slots of these.
+    opened: BTreeSet<u32>,
     /// Slots with something in them, or that the disk cannot read.
-    filled: u64,
+    filled: BTreeSet<u32>,
 }
 
 impl Held {
@@ -516,6 +523,16 @@ impl Held {
             next,
             ..row
         }
+    }
+
+    /// How many slots have something that is no entry of the spool `own` and that nobody would look for: one
+    /// whose number waits by `row` is found missing in its turn.
+    fn beside(&self, own: &Self, row: &AuditSpoolRow) -> u64 {
+        let waiting: BTreeSet<_> = (row.first..row.next)
+            .map(|number| slot_of(row.slots, number))
+            .collect();
+        let is_beside = |slot: &&u32| !own.opened.contains(slot) && !waiting.contains(slot);
+        self.filled.iter().filter(is_beside).count() as u64
     }
 
     /// What waits in the spool `identity`, of which `core.db` knows nothing: all it holds.

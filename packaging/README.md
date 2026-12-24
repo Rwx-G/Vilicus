@@ -203,7 +203,7 @@ What stays, and is named at the end:
   one no longer can;
 - what lies under a file system mounted on `/var/lib/vilicus`: look there yourself;
 - every other `vilicus.*`, `vilicus-ai.*` and `vilicus-plugin.*` in the credential stores of systemd: a copy you made,
-  or a credential you gave a unit;
+  or a credential you gave a unit, the certificate of the instance and its key (`vilicus.tls-*`) among them;
 - a user of Vilicus whose home or shell you changed, and a group that is the primary group of another user. A user
   `vilicus-*` you had made yourself before the first installation, with `/` as its home and `nologin` as its shell,
   cannot be told from one of the package, and is erased.

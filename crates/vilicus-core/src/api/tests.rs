@@ -17,15 +17,15 @@ use vilicus_types::{
 };
 
 use super::{ApiFiles, Apis, read_scope};
-use crate::audit::tests::audited;
+use crate::audit::tests::{audited, keyed_hashes};
 use crate::availability::{ModuleStates, Stage, StageRefused};
 use crate::boundary::{Boundary, HandlerError};
 use crate::bus::{ConsumerCode, ConsumerFiles, DeliveryOutcome, Link, LinkTable, deliver_outbox};
 use crate::record::tests::{KEY, create_sql, noon, scratch_dir};
-use crate::record::tests_call::{TestStamper, ella, noe};
+use crate::record::tests_call::{TestStamper, ella, noe, run_call};
 use crate::record::{
     Authority, Call, CallResult, Consumed, Invocation, RecordError, RecordProvenance, Stamper,
-    decode_inputs, run_call,
+    decode_inputs,
 };
 use crate::registry::{Registry, frozen};
 
@@ -277,6 +277,7 @@ impl Fixture {
                 registry: self.registry,
                 files: &self.readers,
             }),
+            hashes: keyed_hashes(),
         }
     }
 

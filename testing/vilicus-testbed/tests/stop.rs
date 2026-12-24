@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditHash, AuditMessage, AuditOutcome, AuditPosition, AuditReceipt,
-    AuditReply, AuditRequest,
+    AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{SocketKind, frame};
@@ -269,6 +269,10 @@ fn a_call_running_at_sigterm_commits_after_the_keys_are_wiped() {
     // Story 6.2, AC5: with the keys wiped, before the process ended.
     assert_eq!(writer.outcomes("testbed.act"), [AuditOutcome::Done]);
     assert_eq!(writer.outcomes("instance.create"), [AuditOutcome::Done]);
+    // D176: the key of the parameters outlives the others, or the entry would say nothing of them.
+    for entry in &writer.0.0.lock().expect("held").entries {
+        assert_ne!(entry.parameters, ParametersHash::NONE, "{}", entry.action);
+    }
     // Second review of Story 5.2, N1: the alert was raised after the wipe, and the call took 2 seconds
     // of an uptime that is saved each minute only.
     let stored = testbed("--read-core-db", &core.directory);

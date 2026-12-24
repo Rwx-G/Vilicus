@@ -318,8 +318,8 @@ LimitMEMLOCK=*
 """),
     "vilicus-gateway.service": (SERVICE, MEMBER, RESTARTED, """
 [Unit]
-Requires=vilicus-gateway.socket vilicus-gateway-directory.service
-Wants=vilicus-gateway-setup.socket
+Requires=vilicus-gateway.socket
+Wants=vilicus-gateway-setup.socket vilicus-gateway-directory.service
 After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
 [Service]
 Type=notify
@@ -328,7 +328,7 @@ Group=vilicus-gateway
 ExecStart=/usr/bin/vilicus gateway
 ImportCredential=vilicus.tls-certificate
 ImportCredential=vilicus.tls-key
-BindPaths=/run/vilicus/peer/%n:/run/vilicus/peer
+BindPaths=-/run/vilicus/peer/%n:/run/vilicus/peer
 BindReadOnlyPaths=/run/systemd/notify
 PrivateUsers=yes
 LimitNOFILE=*

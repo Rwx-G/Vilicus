@@ -12,7 +12,7 @@ cleanup() {
   reset_units
   for name in home public overlay; do sudo ip netns delete "gate-$name" 2>/dev/null || true; done
   for name in gate-home gate-public tailscale0 gate-lone; do sudo ip link delete "$name" 2>/dev/null || true; done
-  sudo systemctl unmask --quiet vilicus-gateway-setup.socket
+  sudo systemctl unmask --quiet vilicus-gateway-setup.socket vilicus-gateway-directory.service
   sudo rm -rf "$work" "$setup_ended" "$operator"/vilicus-gateway*.d "$operator/vilicus-gateway-overlay.socket" \
     "$operator/vilicus.target.wants/vilicus-gateway-overlay.socket" \
     /etc/credstore/vilicus.tls-certificate /etc/credstore/vilicus.tls-key
@@ -187,6 +187,37 @@ echo "ok: the hook of a renewal that went wrong fails"
 install_certificate second second
 sudo systemctl restart vilicus-gateway
 is "and the next one is served" "$(here https://10.77.0.1 --cacert "$work/second.pem")" 200
+
+# --- Without the directory of the Core's socket: nobody is served, and everybody is told
+state_of() { ask_from home https://10.77.0.1 --cacert "$work/second.pem"; }
+unavailable() { test "$(state_of)" = 503; }
+served_again() { test "$(state_of)" = 200; }
+no_socket() { journal_of $core | grep -c "the Gateway has no socket, and nobody is served over the network: .*restart vilicus.target" || true; }
+without_directory() {
+  local what=$1 before
+  before=$(no_socket)
+  sudo systemctl restart vilicus.target
+  wait_for "$what: the Gateway answers" unavailable
+  is "$what: the Core is said to be unavailable" "$(grep -o 'gateway\.core_unavailable' "$work/body")" gateway.core_unavailable
+  is "$what: the Core and the Gateway run" "$(systemctl is-active $core vilicus-gateway.service | xargs)" "active active"
+  is "$what: the Core says why, once" "$(no_socket)" $((before + 1))
+  is "$what: there is no directory" "$(sudo test -e $own && echo there || true)" ""
+}
+recovers() {
+  sudo systemctl daemon-reload
+  sudo systemctl restart vilicus.target
+  wait_for "$1: the Gateway has the Core again" served_again
+  echo "ok: $1: both recover with the target"
+}
+sudo systemctl mask --quiet --now vilicus-gateway-directory.service
+without_directory "a directory unit that is masked"
+sudo systemctl unmask --quiet vilicus-gateway-directory.service
+recovers "a directory unit that is masked"
+override vilicus-gateway-directory.service ExecStart= ExecStart=/usr/bin/false
+without_directory "a directory unit that fails"
+is "it failed" "$(systemctl is-failed vilicus-gateway-directory.service || true)" failed
+sudo rm -r "$overrides/vilicus-gateway-directory.service.d"
+recovers "a directory unit that fails"
 
 # OpenSSL names a hybrid group, and tells a classical one by the key of the peer, a NIST curve by its X9.62 name.
 group() {

@@ -103,12 +103,13 @@ fn the_directories_of_the_peers_are_where_the_core_looks() {
     assert_eq!(value(mount, "Where"), PEERS_DIRECTORY);
     let options = value(mount, "Options");
     assert!(options.starts_with(&format!("mode=0710,uid=0,gid={group},")));
-    for peer in [
-        "vilicus-ai@.service",
-        "vilicus-plugin@.service",
-        crate::gateway::UNIT,
+    // The Gateway also runs without its directory, to answer that the Core is unavailable.
+    for (peer, if_there) in [
+        ("vilicus-ai@.service", ""),
+        ("vilicus-plugin@.service", ""),
+        (crate::gateway::UNIT, "-"),
     ] {
-        let mounted = format!("{PEERS_DIRECTORY}/%n:{PEERS_DIRECTORY}");
+        let mounted = format!("{if_there}{PEERS_DIRECTORY}/%n:{PEERS_DIRECTORY}");
         assert_eq!(value(peer, "BindPaths"), mounted, "{peer}");
     }
 }

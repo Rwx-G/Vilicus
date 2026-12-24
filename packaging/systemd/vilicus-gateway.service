@@ -3,8 +3,9 @@
 Description=Vilicus Gateway
 # It has no other way to the network than the sockets it is given, so it neither runs without them nor outlives
 # them. That of the setup may be gone: it ends once the instance has its certificate.
-Requires=vilicus-gateway.socket vilicus-gateway-directory.service
-Wants=vilicus-gateway-setup.socket
+Requires=vilicus-gateway.socket
+# Without the directory of the Core's socket it runs all the same, and answers that the Core is unavailable.
+Wants=vilicus-gateway-setup.socket vilicus-gateway-directory.service
 After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
 PartOf=vilicus.target
 StartLimitIntervalSec=0
@@ -24,9 +25,10 @@ Restart=on-failure
 RestartSec=1
 RestartSteps=5
 RestartMaxDelaySec=30
-# Of /run it sees the directory where the Core has a socket for it (vilicus-gateway-directory.service), and the one it tells systemd its state on.
+# Of /run it sees the directory where the Core has a socket for it, if there is one
+# (vilicus-gateway-directory.service), and the socket it tells systemd its state on.
 TemporaryFileSystem=/run:ro
-BindPaths=/run/vilicus/peer/%n:/run/vilicus/peer
+BindPaths=-/run/vilicus/peer/%n:/run/vilicus/peer
 BindReadOnlyPaths=/run/systemd/notify
 ExecPaths=/usr/bin/vilicus /usr/lib
 # Its two sockets on each of 256 addresses, a client that waits for its place on each, and the connections it

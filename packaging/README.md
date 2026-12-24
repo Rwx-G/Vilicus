@@ -273,8 +273,10 @@ removes it afterwards; a restart of the instance makes it anew. It runs nothing:
 directories are on `/run/vilicus/peer`, a small file system in memory that `run-vilicus-peer.mount` mounts before the
 Core starts. A Core that runs does not see a new one: after a stop of that unit by name, restart `vilicus.target`.
 The directory of the Gateway is there too, made by `vilicus-gateway-directory.service` before the Core starts. It stays
-when the Gateway or the Core alone is restarted. If it fails, the Core runs without the Gateway and says so in its
-journal, and the Gateway does not start: restart `vilicus.target` as well.
+when the Gateway or the Core alone is restarted. If that unit fails or is masked, nobody can use the instance over the
+network: the Gateway answers 503, `gateway.core_unavailable`, or nothing while the instance has no certificate, and the
+journal of the Core says "the Gateway has no socket" and why. The host's CLI works. Settle what the journal of
+`vilicus-gateway-directory` shows, then restart `vilicus.target`, which locks every member.
 
 Start and stop no instance by hand. A restart of the Core restarts the instances with it, and the Core stops, within half
 a minute, each one that it did not start itself, one that you restarted included.

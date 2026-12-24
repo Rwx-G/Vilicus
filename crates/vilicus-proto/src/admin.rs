@@ -3,6 +3,7 @@
 
 use vilicus_types::{DeadlineKind, SuspensionCause, UtcMillis};
 
+use crate::audit::AuditFinding;
 use crate::message::RequestBody;
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
@@ -20,13 +21,19 @@ pub enum AdminRequest {
         /// the Core was restarted, since.
         last_doubt: u64,
     },
+    /// Keep what a check of the audit chain found, which the CLI had the audit writer make: the Core has
+    /// no part in it, and is told so that it can say how the chain stands and record that it was checked.
+    AuditChecked {
+        /// `None` when the chain could not be checked.
+        finding: Option<AuditFinding>,
+    },
 }
 
 impl RequestBody for AdminRequest {
     fn writes(&self) -> bool {
         match self {
             Self::ClockState => false,
-            Self::ClockAcknowledge { .. } => true,
+            Self::ClockAcknowledge { .. } | Self::AuditChecked { .. } => true,
         }
     }
 }
@@ -45,6 +52,10 @@ impl Wire for AdminRequest {
                     ("last_doubt", last_doubt.to_cbor()),
                 ]),
             ),
+            Self::AuditChecked { finding } => {
+                let finding = finding.map(|finding| ("finding", finding.to_cbor()));
+                wire::tagged("audit_checked", wire::record(finding))
+            }
         }
     }
 
@@ -62,6 +73,12 @@ impl Wire for AdminRequest {
                 fields.finish()?;
                 Ok(request)
             }
+            "audit_checked" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let finding = fields.optional("finding")?;
+                fields.finish()?;
+                Ok(Self::AuditChecked { finding })
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -78,6 +95,8 @@ pub enum AdminReply {
         /// once the suspension had ended.
         delays: Option<Vec<PendingDelay>>,
     },
+    /// To [`AdminRequest::AuditChecked`]: it is kept.
+    AuditCheckKept,
 }
 
 impl Wire for AdminReply {
@@ -88,17 +107,18 @@ impl Wire for AdminReply {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
                 wire::tagged("clock_acknowledged", wire::record(delays))
             }
+            Self::AuditCheckKept => Cbor::from("audit_check_kept"),
         }
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         const TYPE: &str = "AdminReply";
         let read = wire::variant(value, TYPE)?;
-        let payload = read.payload(TYPE)?;
         match read.name {
-            "clock_state" => ClockState::from_cbor(payload).map(Self::ClockState),
+            "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
+            "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "clock_acknowledged" => {
-                let mut fields = Fields::open(payload, TYPE)?;
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let delays = fields.optional("delays")?;
                 fields.finish()?;
                 Ok(Self::ClockAcknowledged { delays })
@@ -225,12 +245,21 @@ mod tests {
     }
 
     #[test]
-    fn every_request_round_trips_and_the_one_that_changes_something_writes() {
+    fn every_request_round_trips_and_those_that_change_something_write() {
         let acknowledge = AdminRequest::ClockAcknowledge {
             suspension: 7,
             last_doubt: 8,
         };
-        for (request, writes) in [(AdminRequest::ClockState, false), (acknowledge, true)] {
+        let broken = AuditFinding::Broken {
+            sequence: 9,
+            flaw: vilicus_types::AuditFlaw::Hash,
+        };
+        let checked =
+            [None, Some(broken)].map(|finding| (AdminRequest::AuditChecked { finding }, true));
+        for (request, writes) in [(AdminRequest::ClockState, false), (acknowledge, true)]
+            .into_iter()
+            .chain(checked)
+        {
             let bytes = encode(&request).expect("in the profile");
             assert_eq!(decode::<AdminRequest>(&bytes), Ok(request));
             assert_eq!(request.writes(), writes);
@@ -255,7 +284,8 @@ mod tests {
         });
         let acknowledged = [None, Some(Vec::new()), Some(delays())]
             .map(|delays| AdminReply::ClockAcknowledged { delays });
-        for reply in states.chain(acknowledged) {
+        let kept = [AdminReply::AuditCheckKept];
+        for reply in states.chain(acknowledged).chain(kept) {
             let bytes = encode(&reply).expect("in the profile");
             assert_eq!(decode::<AdminReply>(&bytes), Ok(reply));
         }

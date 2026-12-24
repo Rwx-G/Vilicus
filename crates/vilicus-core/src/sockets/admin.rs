@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
-use vilicus_proto::audit::AuditOutcome;
+use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
-use vilicus_storage::{Acknowledger, SuspensionId};
+use vilicus_storage::{Acknowledger, AuditCheckResult, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
 };
@@ -186,6 +186,33 @@ impl AdminService {
                 };
                 Ok((reply, Some(owed)))
             }
+            AdminRequest::AuditChecked { finding } => {
+                let outcome = match &finding {
+                    Some(AuditFinding::Whole { .. }) => AuditOutcome::Done,
+                    Some(AuditFinding::Broken { flaw, .. })
+                        if flaw.is_against_an_earlier_place() =>
+                    {
+                        AuditOutcome::Failed(ErrorCode::from_static("audit.chain_changed"))
+                    }
+                    Some(AuditFinding::Broken { .. }) => {
+                        AuditOutcome::Failed(ErrorCode::from_static("audit.chain_broken"))
+                    }
+                    None => AuditOutcome::Failed(AuditError::NotChecked.code()),
+                };
+                let owed = entry_now(Event::Command { audited, outcome })?;
+                let found = finding.map(|finding| match finding {
+                    AuditFinding::Whole { log, head } => AuditCheckResult::Whole {
+                        log,
+                        sequence: head.sequence,
+                        hash: head.hash.0.to_vec(),
+                    },
+                    AuditFinding::Broken { sequence, flaw } => {
+                        AuditCheckResult::Broken { sequence, flaw }
+                    }
+                });
+                core_db.note_audit_check(found, owed.clone()).await?;
+                Ok((AdminReply::AuditCheckKept, Some(owed)))
+            }
         }
     }
 }
@@ -195,6 +222,9 @@ fn audited(request: &AdminRequest) -> Option<Audited> {
     let (action, tier) = match request {
         AdminRequest::ClockState => ("clock.state", Tier::Read),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly),
+        // It changes nothing but what the Core says of the log, and goes on while the log takes nothing: a
+        // broken chain is when it matters. Its entry waits in `core.db` then.
+        AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read),
     };
     Audited::new(ActionName::from_static(action), tier, request).ok()
 }

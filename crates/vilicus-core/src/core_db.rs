@@ -52,7 +52,7 @@ use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
 };
-use crate::execution::THREAD_STACK;
+use crate::execution::Threads;
 use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
@@ -730,14 +730,13 @@ pub struct CoreDb {
 }
 
 impl CoreDb {
-    /// Opens `core.db` at `paths` and starts its writer, which holds `running` until it has closed the
-    /// file.
+    /// Opens `core.db` at `paths` and starts its writer, one of `threads` until it has closed the file.
     pub(crate) fn open(
         paths: &CorePaths,
         clocks: Arc<dyn Clocks>,
         alerts: Arc<Alerts>,
         spool: SpoolSize,
-        running: impl Send + 'static,
+        threads: &Threads,
         hashes: &ParameterHashes,
     ) -> Result<Self, CoreDbUnavailable> {
         let instance = instance_key_at(paths)?;
@@ -754,11 +753,8 @@ impl CoreDb {
         let of_keeper = (Arc::clone(&alerts), Arc::clone(&suspended));
         let mut keeper = Keeper::resume(store, clocks, of_keeper.0, of_keeper.1, spool)?;
         let (queue, mut jobs) = mpsc::channel::<Job>(QUEUED_JOBS);
-        std::thread::Builder::new()
-            .name("core-db".to_owned())
-            .stack_size(THREAD_STACK)
-            .spawn(move || {
-                let _running = running;
+        threads
+            .spawn("core-db".to_owned(), move || {
                 while let Some(job) = jobs.blocking_recv() {
                     if catch_unwind(AssertUnwindSafe(|| job(&mut keeper))).is_err() {
                         log::line(format_args!("a job of the writer of core.db panicked"));

@@ -120,3 +120,9 @@ all_recorded() { test "$(counted)" = $((entries + 5)); }
 wait_for "what waited is recorded" all_recorded
 at_a_terminal "a command with the writer back" 1 expect "the security delays are not suspended" -- /usr/bin/vilicus clock acknowledge
 is "its entry comes after them, and none twice" "$(counted)" $((entries + 6))
+# The chain holds over what was recorded late, from the first entry to the last.
+status=0
+shown=$(sudo /usr/bin/vilicus audit verify </dev/null 2>&1) || status=$?
+echo "$shown"
+is "the chain is whole after the replay" "$status" 0
+is "up to its last entry" "$(sed -n 's/^  Entry count: //p' <<<"$shown")" $((entries + 6))

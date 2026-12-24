@@ -609,6 +609,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_end(subject(1), &head(1, 1))?;
         tables.set_audit_spool(SPOOL)?;
         tables.set_audit_check(&audit_check(1))?;
+        tables.set_audit_loss(&audit_loss(1))?;
         Ok(id)
     });
     store.close().expect("closed");
@@ -633,6 +634,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_end(subject(1), &head(2, 2))?;
         tables.set_audit_spool(AuditSpoolRow { next: 9, ..SPOOL })?;
         tables.set_audit_check(&audit_check(2))?;
+        tables.set_audit_loss(&audit_loss(2))?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -791,6 +793,40 @@ fn the_last_check_of_the_audit_chain_is_kept() {
         let kept = within(&mut store, |tables| tables.audit_check());
         assert_eq!(kept, Some(check));
     }
+}
+
+fn audit_loss(mark: u64) -> AuditLossRow {
+    AuditLossRow {
+        mark,
+        entries_before: 9,
+        entries_now: 4,
+        times: 3,
+        first_seen_at: at(5),
+        last_seen_at: at(6),
+        told_at: at(7),
+    }
+}
+
+/// D178: a loss of the audit log stays until it is acknowledged, whichever log takes the entries, and the next one
+/// takes its place.
+#[test]
+fn a_loss_of_the_audit_log_is_kept_until_it_is_removed() {
+    let (dir, mut store) = created("core-audit-loss");
+    within(&mut store, |tables| {
+        assert_eq!(tables.audit_loss()?, None);
+        tables.set_audit_loss(&audit_loss(1))?;
+        tables.set_audit_loss(&audit_loss(2))?;
+        tables.replace_audit_log(subject(1)).map(drop)
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.audit_loss()?, Some(audit_loss(2)));
+        tables.remove_audit_loss()?;
+        assert_eq!(tables.audit_loss()?, None);
+        assert!(tables.remove_audit_loss().is_err(), "there is none");
+        Ok(())
+    });
 }
 
 /// Who acknowledged a suspension is read back as it was given, for both of those who may.

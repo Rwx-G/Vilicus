@@ -59,8 +59,9 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
 /// household key is (D162). Without its audit entry a change made here would be hidden, and with an older
 /// id of the log so would be the log that took its place (D172), with an older place of its end what was cut
-/// from it (D178), as with an older check what the last one found (D174). With older numbers of the audit spool, so
-/// would be entries that were taken out of it (D173).
+/// from it (D178), as with an older check what the last one found (D174). Without the loss that nobody acknowledged,
+/// its alert would not come back. With older numbers of the audit spool, entries that were taken out of it would be
+/// hidden (D173).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -74,6 +75,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_log", "SELECT * FROM audit_log"),
     ("audit_spool", "SELECT * FROM audit_spool"),
     ("audit_check", "SELECT * FROM audit_check"),
+    ("audit_loss", "SELECT * FROM audit_loss"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -179,6 +181,16 @@ const SCHEMA: &str = "
         hash BLOB,
         flaw TEXT,
         CHECK ((log IS NULL) = (hash IS NULL) AND (log IS NULL) = (flaw IS NOT NULL))
+    ) STRICT;
+    CREATE TABLE audit_loss (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        mark INTEGER NOT NULL CHECK (mark >= 0),
+        entries_before INTEGER NOT NULL CHECK (entries_before >= 0),
+        entries_now INTEGER NOT NULL CHECK (entries_now >= 0),
+        times INTEGER NOT NULL CHECK (times >= 1),
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        told_at INTEGER NOT NULL
     ) STRICT;
 ";
 
@@ -388,6 +400,25 @@ pub enum AuditCheckResult {
         /// Why.
         flaw: AuditFlaw,
     },
+}
+
+/// Entries that the audit log lost, which nobody acknowledged yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditLossRow {
+    /// A random number that each further loss changes: an acknowledgement names it, and covers what was shown alone.
+    pub mark: u64,
+    /// How many entries the log had, at the largest of these losses.
+    pub entries_before: u64,
+    /// How many it had after that one.
+    pub entries_now: u64,
+    /// How many losses were seen since the last acknowledgement.
+    pub times: u32,
+    /// When the first of them was seen, on the wall clock.
+    pub first_seen_at: UtcMillis,
+    /// When the last one was.
+    pub last_seen_at: UtcMillis,
+    /// When the instance admin was last told of them.
+    pub told_at: UtcMillis,
 }
 
 /// What computes and checks the MAC of the rows that must agree, under a key this crate never holds.
@@ -1326,6 +1357,52 @@ impl CoreTables<'_> {
                 signed(row.next, column("next"))?
             ],
         )
+    }
+
+    /// The loss of the audit log that nobody acknowledged; `None` when there is none.
+    pub fn audit_loss(&self) -> Result<Option<AuditLossRow>> {
+        let column = |column| malformed("audit_loss", column);
+        let mut found = self.rows(
+            "SELECT mark, entries_before, entries_now, times, first_seen_at, last_seen_at, told_at
+             FROM audit_loss",
+            [],
+            |row| {
+                Ok(AuditLossRow {
+                    mark: unsigned(row.get(0)?, column("mark"))?,
+                    entries_before: unsigned(row.get(1)?, column("entries_before"))?,
+                    entries_now: unsigned(row.get(2)?, column("entries_now"))?,
+                    times: row.get(3)?,
+                    first_seen_at: instant(row.get(4)?, column("first_seen_at"))?,
+                    last_seen_at: instant(row.get(5)?, column("last_seen_at"))?,
+                    told_at: instant(row.get(6)?, column("told_at"))?,
+                })
+            },
+        )?;
+        Ok(found.pop())
+    }
+
+    /// Stores `loss` in the place of the one there is, if any.
+    pub fn set_audit_loss(&self, loss: &AuditLossRow) -> Result<()> {
+        let column = |column| malformed("audit_loss", column);
+        self.change_one(
+            "INSERT OR REPLACE INTO audit_loss
+             (id, mark, entries_before, entries_now, times, first_seen_at, last_seen_at, told_at)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                signed(loss.mark, column("mark"))?,
+                signed(loss.entries_before, column("entries_before"))?,
+                signed(loss.entries_now, column("entries_now"))?,
+                loss.times,
+                loss.first_seen_at.as_millis(),
+                loss.last_seen_at.as_millis(),
+                loss.told_at.as_millis(),
+            ],
+        )
+    }
+
+    /// Removes the loss there is, which was acknowledged.
+    pub fn remove_audit_loss(&self) -> Result<()> {
+        self.change_one("DELETE FROM audit_loss", [])
     }
 
     /// Stores `check` in the place of the last one.

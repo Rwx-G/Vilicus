@@ -144,6 +144,7 @@ WantedBy=vilicus.target
 [unit."vilicus-gateway.socket"]
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 After=vilicus.target
 PartOf=vilicus.target
 [Socket]
@@ -227,6 +228,7 @@ IPAddressDeny = "the same: it judges each address itself, and this line keeps fr
 profile = "template"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 Requisite=vilicus-core.service
 Requires=vilicus-peer-directory@%n.service
 After=vilicus-core.service vilicus-peer-directory@%n.service
@@ -240,6 +242,7 @@ ExecStart=/usr/bin/vilicus ai %i
 profile = "template"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 Requisite=vilicus-core.service
 Requires=vilicus-peer-directory@%n.service
 After=vilicus-core.service vilicus-peer-directory@%n.service
@@ -253,6 +256,7 @@ ExecStart=/usr/lib/vilicus/plugins/%i
 profile = "service"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 StopWhenUnneeded=yes
 CollectMode=inactive-or-failed
 [Service]
@@ -280,6 +284,7 @@ TasksMax=256
 [unit."vilicus-units.socket"]
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 After=vilicus.target
 PartOf=vilicus.target
 [Socket]
@@ -303,6 +308,7 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 CollectMode=inactive-or-failed
 [Service]
 Type=simple
@@ -333,6 +339,7 @@ SystemCallFilter = "it needs no asynchronous input and output"
 [unit."vilicus-units-egress.socket"]
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 After=vilicus.target
 PartOf=vilicus.target
 [Socket]
@@ -356,6 +363,7 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 CollectMode=inactive-or-failed
 [Service]
 Type=simple
@@ -386,6 +394,7 @@ SystemCallFilter = "it needs no asynchronous input and output"
 [unit."vilicus-units-audit.socket"]
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 After=vilicus.target
 PartOf=vilicus.target
 [Socket]
@@ -409,6 +418,7 @@ WantedBy=vilicus.target
 profile = "service"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 CollectMode=inactive-or-failed
 [Service]
 Type=simple
@@ -494,6 +504,7 @@ RestrictAddressFamilies = "the same"
 profile = "service"
 lines = '''
 [Unit]
+StartLimitIntervalSec=0
 Wants=time-sync.target
 After=chrony.service
 Before=time-sync.target

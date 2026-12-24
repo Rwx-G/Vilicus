@@ -8,6 +8,7 @@
 Description=Vilicus directory of %i
 StopWhenUnneeded=yes
 CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

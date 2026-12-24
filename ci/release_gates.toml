@@ -45,8 +45,8 @@ command = 'for executable in ./*; do "$executable" || exit 1; echo "$executable 
 # Story 5.4, AC1, AC4 and AC6.
 [gate.package-units-hold-their-profile]
 target = "package"
-checks = "systemd loads every line of the shipped units, gives each an exposure of 2.0 at most, and runs each static one under a user of its own"
-timeout = 180
+checks = "systemd loads every line of the shipped units, gives each an exposure of 2.0 at most, and runs each static one under a user of its own; however often the target is started, none stays failed"
+timeout = 360
 command = 'bash ../files/ci/gates/units.sh'
 
 # Stories 5.1 (AC1 and AC3) and 5.4 (AC7 and AC10).

@@ -15,6 +15,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import check_units as cu
 
@@ -378,8 +379,6 @@ class RulesTest(unittest.TestCase):
             (cu.AUDIT, "WantedBy", [], "Install"),
             (CORE, "PropagatesStopTo", [cu.AUDIT], "Unit"),
             (CORE, "OnFailure", ["reboot.target"], "Unit"),
-            (CORE, "StartLimitIntervalSec", [], "Unit"),
-            (cu.EGRESS, "StartLimitIntervalSec", ["10"], "Unit"),
             (cu.HELPER, "CollectMode", ["inactive"], "Unit"),
             (cu.HELPER, "CollectMode", [], "Unit"),
             (CORE, "Wants", [], "Unit"),
@@ -388,10 +387,7 @@ class RulesTest(unittest.TestCase):
             (cu.PROBE, "Wants", [], "Unit"),
             (cu.PROBE, "Requires", [cu.WITNESS], "Unit"),
             (cu.PROBE, "PartOf", [], "Unit"),
-            (cu.PROBE, "StartLimitIntervalSec", [], "Unit"),
-            (cu.WITNESS, "StartLimitIntervalSec", [], "Unit"),
             (CLOCK_WAIT, "Before", [], "Unit"),
-            (GATEWAY, "StartLimitIntervalSec", [], "Unit"),
             (cu.TARGET, "WantedBy", [], "Install"),
             (PLUGIN, "Requisite", [], "Unit"),
             (PLUGIN, "Requires", [CORE], "Unit"),
@@ -405,6 +401,19 @@ class RulesTest(unittest.TestCase):
         ):
             with self.subTest(unit=name, key=key, values=values):
                 self.assertTrue(self.broken(name, key, values, section))
+
+    def test_no_unit_whose_starts_systemd_counts_has_a_limit_of_them(self) -> None:
+        counted = [name for name in DECLARED if not name.endswith(cu.STARTS_ARE_NOT_COUNTED)]
+        self.assertIn(cu.AUDIT_HELPER_SOCKET, counted)
+        for name in counted:
+            for values in ([], ["10"], ["0", "10"]):
+                with self.subTest(unit=name, values=values):
+                    self.assertTrue(self.broken(name, "StartLimitIntervalSec", values, "Unit"))
+
+    def test_a_new_unit_is_asked_for_it_without_a_line_in_its_table(self) -> None:
+        for name in ("vilicus-new.socket", "vilicus-new.timer"):
+            with self.subTest(unit=name), mock.patch.dict(cu.UNITS, {name: ()}):
+                self.assertIn("StartLimitIntervalSec", cu.rule_violations(name, {}, [], REFERENCE)[0])
 
     def test_the_slice_of_the_instances_bounds_memory_and_tasks(self) -> None:
         for key, values in (

@@ -192,7 +192,7 @@ MemorySwapMax=0
 MemoryMax=*
 TasksMax=*
 """
-# Stopped and restarted with the target, and never given up (D167).
+# Stopped and restarted with the target (D167).
 MEMBER = """
 [Unit]
 PartOf=vilicus.target
@@ -200,8 +200,6 @@ PartOf=vilicus.target
 WantedBy=vilicus.target
 """
 RESTARTED = """
-[Unit]
-StartLimitIntervalSec=0
 [Service]
 Restart=on-failure
 RestartSec=*
@@ -418,8 +416,6 @@ ExecStart=/usr/lib/vilicus/vilicus-units answer-audit %i
     # The check of the address filter before the Core (AD-16, D168). The witness has no such filter (WITHOUT),
     # and the probe has nothing else that could refuse its datagram.
     WITNESS: (SERVICE, """
-[Unit]
-StartLimitIntervalSec=0
 [Service]
 Type=exec
 ExecStart=/usr/lib/vilicus/vilicus-units filter-witness
@@ -437,7 +433,6 @@ ExecPaths=/usr/lib
 Wants=vilicus-filter-witness.service
 After=vilicus-filter-witness.service
 PartOf=vilicus.target
-StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/vilicus/vilicus-units filter-probe
@@ -476,12 +471,20 @@ WITHOUT = {(WITNESS, "IPAddressDeny")}
 OTHERWISE = {(EGRESS, "IPAddressDeny")}
 
 
+# By default systemd leaves such a unit failed after five starts in ten seconds, whoever asked for them. No start
+# of Vilicus is given up (D167). It counts none of these two kinds.
+STARTS_ARE_NOT_COUNTED = (".target", ".slice")
+
+
 def rule_violations(name: str, lines: Lines, documented: list[tuple[str, str | None]], reference: Lines) -> list[str]:
     """Where `lines`, those of the unit `name`, are not what this check asks of it."""
     if name not in UNITS:
         return [f"units: {name}: has no table in ci/check_units.py"]
     service = name.endswith(".service")
     expected = dict(reference) if service else {}
+    # Asked of each unit here, not in its table, so that no new one can forget it.
+    if not name.endswith(STARTS_ARE_NOT_COUNTED):
+        expected["Unit", "StartLimitIntervalSec"] = ["0"]
     for table in UNITS[name]:
         expected |= parse(table)
     expected = {key: values for key, values in expected.items() if (name, key[1]) not in WITHOUT}

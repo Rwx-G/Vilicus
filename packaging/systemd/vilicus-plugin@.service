@@ -10,6 +10,7 @@ Requires=vilicus-peer-directory@%n.service
 After=vilicus-core.service vilicus-peer-directory@%n.service
 # The Core has the units helper start instances by name: systemd must not keep one that failed for each.
 CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec

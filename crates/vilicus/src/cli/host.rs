@@ -142,13 +142,18 @@ fn broken(sequence: u64, flaw: AuditFlaw, formatter: &mut fmt::Formatter<'_>) ->
         AuditFlaw::Hash => "it, or its hash, is not what the audit writer wrote",
         AuditFlaw::Content => "it is no entry this version knows, or not the one its place names",
         AuditFlaw::Cut => "the log ends before it, and the audit writer had it go on",
+        AuditFlaw::Gone => "audit.db is not there, and it was",
         AuditFlaw::Rewritten => "it, or one before it, is another one than the audit writer had",
+    };
+    let around = match flaw {
+        AuditFlaw::Gone => "",
+        _ => " The entries before it hold, and those after it were not looked at.",
     };
     write!(
         formatter,
-        "THE CHAIN OF THE AUDIT LOG IS BROKEN at entry {sequence}: {what}. The entries before it hold, and \
-         those after it were not looked at. Copy /var/lib/vilicus/audit away before anything else, and find \
-         out what changed it: see \"The audit log\" in /usr/share/doc/vilicus/README.md."
+        "THE CHAIN OF THE AUDIT LOG IS BROKEN at entry {sequence}: {what}.{around} Copy \
+         /var/lib/vilicus/audit away before anything else, and find out what changed it: see \"The audit log\" \
+         in /usr/share/doc/vilicus/README.md."
     )
 }
 

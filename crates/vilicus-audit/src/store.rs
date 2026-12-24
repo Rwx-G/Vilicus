@@ -18,6 +18,8 @@
 //! client asks for one after the other (D174). The store is held for [`AUDIT_CHECK_HOLD`] at a time, so that an
 //! entry is recorded between two; what is added before the check reached the end is checked with the rest.
 //! A break found that way does not close the log: what the household does goes on being recorded, after it.
+//! A log that is not there is broken when a place of it is known, to this process or from an operator's note.
+//! Without one, nothing tells it from a log that was never begun: that is no answer about a chain.
 
 use std::fs::{self, File};
 use std::io;
@@ -39,7 +41,7 @@ use vilicus_storage::{
     AUDIT_FILE_NAME, AuditChain, AuditCheck, AuditChecked, AuditHead, AuditLog,
     Error as StorageError, FileKeying, NEW_LOG_PERMIT, check_audit, create_audit, open_audit,
 };
-use vilicus_types::{Id, UtcMillis};
+use vilicus_types::{AuditFlaw, Id, UtcMillis};
 
 use crate::log;
 
@@ -411,13 +413,22 @@ impl Store {
             State::Open(open) => open.log.check_chain(&keys.database, &check),
             _ => check_audit(&self.directory, &keys.database, &check),
         };
-        checked.map_err(|error| match error {
-            StorageError::AuditDbMissing(_) | StorageError::AuditDbLost(_) => AuditError::NoLog,
-            error => {
-                log::line(format_args!("the chain was not checked: {error}"));
-                AuditError::NotChecked
+        // One that ended an earlier step was there a moment ago.
+        let was_there = end.is_some() || noted.is_some() || after.is_some();
+        match checked {
+            Err(StorageError::AuditDbMissing(_) | StorageError::AuditDbLost(_)) if was_there => {
+                let flaw = AuditFlaw::Gone;
+                Ok(AuditChecked::Broken { sequence: 0, flaw })
             }
-        })
+            Err(StorageError::AuditDbMissing(_) | StorageError::AuditDbLost(_)) => {
+                Err(AuditError::NoLog)
+            }
+            Err(error) => {
+                log::line(format_args!("the chain was not checked: {error}"));
+                Err(AuditError::NotChecked)
+            }
+            Ok(checked) => Ok(checked),
+        }
     }
 
     /// Closes the log for good.

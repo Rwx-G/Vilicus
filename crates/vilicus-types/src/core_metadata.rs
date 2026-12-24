@@ -58,16 +58,18 @@ closed_set! {
         Content => "content",
         /// The log ends before the entry, though its writer had it go on.
         Cut => "cut",
+        /// There is no log, though its writer had one, or an operator noted a place of it.
+        Gone => "gone",
         /// The entry holds, with another hash than its writer gave it: it, or one before it, was written again.
         Rewritten => "rewritten",
     }
 }
 
 impl AuditFlaw {
-    /// Whether the log holds by itself, and is only not the one its writer had.
+    /// Whether what is there holds by itself, or is nothing, and is only not the log that was there before.
     pub const fn is_against_an_earlier_place(self) -> bool {
         match self {
-            Self::Cut | Self::Rewritten => true,
+            Self::Cut | Self::Gone | Self::Rewritten => true,
             Self::Missing | Self::Unreadable | Self::Hash | Self::Content => false,
         }
     }

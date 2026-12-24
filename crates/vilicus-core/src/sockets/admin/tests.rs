@@ -470,7 +470,7 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
             failed("audit.note_differs"),
             is_whole.clone(),
         ),
-        (None, failed("audit.not_checked"), is_whole),
+        (None, failed("audit.not_checked"), is_whole.clone()),
         (
             broken(AuditFlaw::Hash),
             failed("audit.chain_broken"),
@@ -491,6 +491,12 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
             failed("audit.chain_changed"),
             is_broken(AuditFlaw::Cut),
         ),
+        (Some(whole(7)), AuditOutcome::Done, is_whole),
+        (
+            broken(AuditFlaw::Gone),
+            failed("audit.chain_changed"),
+            is_broken(AuditFlaw::Gone),
+        ),
     ] {
         assert_eq!(core.checked(finding), Ok(AdminReply::AuditCheckKept));
         let entry = core.writer.entries().pop().expect("an entry");
@@ -500,7 +506,7 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
         assert_eq!(core.chain(), Some((noon(), kept)));
         assert_eq!(core.owed(), 0);
     }
-    assert_eq!(core.writer.entries().len(), 7);
+    assert_eq!(core.writer.entries().len(), 9);
 }
 
 /// AC3: a broken log takes nothing. The Core keeps what was found all the same, and the entry waits in

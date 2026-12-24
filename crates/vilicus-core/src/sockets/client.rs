@@ -292,7 +292,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         }
         "audit.no_log" => {
             "there is no audit log: audit.db is missing. Its journal says more: `journalctl -u vilicus-audit`. \
-             If there was a log, it is lost, and this shows nothing of its chain."
+             If there was a log, it is lost: `vilicus audit compare` with a note of it says so."
         }
         "audit.not_checked" => {
             "the audit writer could not read the log now, which says nothing of its chain. Its journal says \

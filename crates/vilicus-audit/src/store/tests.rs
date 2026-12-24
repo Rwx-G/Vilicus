@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash};
 use vilicus_proto::message::Message;
-use vilicus_types::{ActionName, AuditFlaw, Principal, Taint, Tier};
+use vilicus_types::{ActionName, Principal, Taint, Tier};
 
 use super::*;
 
@@ -518,6 +518,42 @@ fn an_end_cut_while_the_writer_runs_is_found() {
     assert_eq!(refused, Err(AuditError::Damaged));
     let found = check_chain(&store(&directory), None);
     assert!(matches!(found, Ok(AuditFinding::Whole { head, .. }) if head.sequence == 2));
+}
+
+/// The log is taken away, or emptied, under a writer that has it open: that is a break, also at a second check, and
+/// the writer takes no entry and begins no other log. Another writer knows only by a note that there was one.
+#[test]
+fn a_log_that_is_gone_is_a_break_for_whoever_knew_it() {
+    let (directory, _, places) = closed_with("check-gone", 2);
+    let running = store(&directory);
+    append(&mut Store::held(&running), 3).expect("recorded");
+    let aside = self::directory("check-gone-aside");
+    for name in &vilicus_storage::AUDIT_FILES {
+        fs::rename(directory.join(name), aside.join(name)).expect("moved");
+    }
+    permit(&directory);
+    let gone = broken(0, AuditFlaw::Gone);
+    for _ in 0..2 {
+        assert_eq!(check_chain(&running, None), gone);
+    }
+    let refused = append(&mut Store::held(&running), 4);
+    assert_eq!(refused, Err(AuditError::Damaged));
+    assert!(!directory.join(AUDIT_FILE_NAME).exists());
+
+    let later = store(&directory);
+    assert_eq!(check_chain(&later, None), Err(AuditError::NoLog));
+    assert_eq!(check_chain(&later, Some(places[2])), gone);
+    let step = AuditCheckStep {
+        after: Some(places[1]),
+        noted: None,
+    };
+    let found = Store::check_chain(&later, step, Duration::ZERO);
+    assert_eq!(found, gone.map(AuditAdminReply::Found), "between two steps");
+
+    fs::write(directory.join(AUDIT_FILE_NAME), b"").expect("emptied");
+    for store in [&running, &later] {
+        assert_eq!(check_chain(store, None), broken(0, AuditFlaw::Unreadable));
+    }
 }
 
 /// The hash holds, and the record is not what its place has: another kind, or under another id.

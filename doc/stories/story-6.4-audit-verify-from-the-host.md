@@ -2,7 +2,7 @@
 title: 'Audit verify from the host'
 epic: 6
 story: 4
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-31, FR-3]
@@ -101,7 +101,7 @@ All are provisional until the owner has read them.
 
 ## Decision
 
-**D174** is recorded in `doc/decisions.md` as Proposed, with its risks, its threats and the edits it asks of the other documents. The story stays in `review` until the owner has read it.
+**D174** is recorded in `doc/decisions.md`, with its risks, its threats and the edits it asks of the other documents. The owner accepted it on 2026-12-24.
 
 ## Review
 

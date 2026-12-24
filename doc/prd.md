@@ -642,7 +642,7 @@ Every action, tool call, refusal, CLI command and authentication event is append
 
 **Consequences (testable):**
 - `vilicus audit verify` finds the earliest broken entry after a deliberate tampering. A log that is gone counts as broken when a place of it is known. `vilicus audit compare` also checks that the log still has an entry count and a head hash noted before, and says first that the note may be mistyped when it has not (D174).
-- When the audit writer is down, tier 0 and tier 1 actions continue while their audit entries are held in a bounded spool. When the spool is full, every write except the emergency set of `doc/architecture.md` section 17 is refused with a retryable error until the writer returns. `[ASSUMPTION]` The spool holds 10 000 entries.
+- When the audit writer is down, tier 0 and tier 1 actions continue while their audit entries are held in a bounded spool. Tier 0 takes a part of the spool only, and is refused once that is full. When the spool is full, every action except the emergency set of `doc/architecture.md` section 17 is refused. Both are retryable errors, until the writer returns. `[ASSUMPTION]` The spool holds 10 000 entries.
 - `audit.db` is a SQLCipher file under a key derived from the audit key, opened only by the audit writer (DC-69).
 
 #### FR-32: Anchoring without native devices [V0.1]

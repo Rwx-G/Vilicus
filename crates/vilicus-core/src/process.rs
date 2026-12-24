@@ -375,8 +375,9 @@ fn serve(
     ));
     initialise_storage().map_err(StartError::Storage)?;
     let states = Arc::new(ModuleStates::new());
+    let spool = settings.audit_spool_entries();
     let (runtime, execution) =
-        Execution::start_on_host(handlers, states, audit).map_err(StartError::Runtime)?;
+        Execution::start_on_host(handlers, states, audit, spool).map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
     let started = |runtime: &Runtime| {
         let directory = RuntimeDirectory {

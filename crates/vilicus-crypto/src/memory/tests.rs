@@ -18,9 +18,9 @@ use crate::memory::working_memory_wiped;
 use crate::test_support::{key_memory, written_secrets};
 use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{
-    Argon2idParams, AuditKey, BackupRun, BackupSecret, EnrollmentToken, FoundedHousehold,
-    InstanceKey, Kdf, KekDerivation, Label, MemberDek, MemberKeyPairs, MemberPrivateKey,
-    SymmetricKey, WrapParams, Wrapper, derive_backup_private_key,
+    AUDIT_SPOOL_ID_LEN, Argon2idParams, AuditKey, AuditSpoolPlace, BackupRun, BackupSecret,
+    EnrollmentToken, FoundedHousehold, InstanceKey, Kdf, KekDerivation, Label, MemberDek,
+    MemberKeyPairs, MemberPrivateKey, SymmetricKey, WrapParams, Wrapper, derive_backup_private_key,
 };
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
@@ -165,6 +165,8 @@ fn only_the_key_of_the_core_rows_and_that_of_the_audit_chain_are_kept() {
     assert!(!is_kept(instance.symmetric(token())));
     let file = instance.core_metadata_key().expect("file key");
     assert!(!is_kept(file.symmetric(token())));
+    let spool = instance.audit_spool_key().expect("spool key");
+    assert!(!is_kept(spool.symmetric(token())));
     let audit = AuditKey::from_key(SymmetricKey::generate().expect("key"));
     let chain = audit.chain_key().expect("chain key");
     assert!(is_kept(chain.symmetric(token())));
@@ -586,6 +588,16 @@ fn every_key_operation_is_within_the_scrub() {
     let seal_rows = canary::take_deepest();
     rows_key.verify(&rows_mac, &[b"row"]).expect("its own");
     let verify_rows = canary::take_deepest();
+    let spool_key = instance_key.audit_spool_key().expect("spool key");
+    let derive_spool_key = canary::take_deepest();
+    let place = AuditSpoolPlace {
+        spool: [1; AUDIT_SPOOL_ID_LEN],
+        sequence: 1,
+    };
+    let spooled = spool_key.seal(place, b"entry").expect("seal");
+    let seal_spooled = canary::take_deepest();
+    spool_key.open(place, &spooled).expect("its own");
+    let open_spooled = canary::take_deepest();
     let audit_key = AuditKey::from_key(SymmetricKey::generate().expect("generate"));
     canary::take_deepest();
     let chain_key = audit_key.chain_key().expect("chain key");
@@ -641,6 +653,9 @@ fn every_key_operation_is_within_the_scrub() {
         ("core rows key", derive_rows_key),
         ("core rows seal", seal_rows),
         ("core rows verify", verify_rows),
+        ("audit spool key", derive_spool_key),
+        ("audit spool seal", seal_spooled),
+        ("audit spool open", open_spooled),
         ("audit chain key", derive_chain_key),
         ("audit chain link", link_entry),
         ("audit chain verify", verify_entry),

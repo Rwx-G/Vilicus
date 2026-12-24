@@ -207,6 +207,7 @@ unit=vilicus-gate-endless
 sudo install -D -m 0755 ./vilicus-testbed /opt/vilicus-gate/vilicus-testbed
 sudo systemd-run --unit=$unit --property=Type=notify --property=DynamicUser=yes \
   --property=RuntimeDirectory=$unit --property=Restart=on-failure --property=TimeoutStopSec=30 \
+  --property="ExecStartPre=/opt/vilicus-gate/vilicus-testbed core --create-core-db /run/$unit" \
   /opt/vilicus-gate/vilicus-testbed core --stop-during-an-endless-call /run/$unit
 for _ in $(seq 30); do
   sudo journalctl --no-pager --unit=$unit | grep -qF "the call runs" && break
@@ -255,7 +256,7 @@ command = 'bash ../files/ci/gates/audit_writer.sh'
 # Story 5.4, AC8, and Story 6.1, AC6.
 [gate.testbed-audit-writer-stops-last]
 target = "testbed"
-checks = "when the target, the host or the operator stops the Core and the audit writer during an action, its entry is recorded, also when the audit writer is told to stop first; it alone fails and restarts without the Core, which records on, and does nothing while it is down"
+checks = "when the target, the host or the operator stops the Core and the audit writer during an action, its entry is recorded, also when the audit writer is told to stop first; it alone fails and restarts without the Core, which records on, and while it is down has its entries wait through a restart"
 # The writer told to stop alone waits for the Core, twice.
 timeout = 300
 command = 'bash ../files/ci/gates/audit_order.sh'

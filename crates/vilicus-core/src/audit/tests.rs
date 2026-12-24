@@ -1,12 +1,13 @@
 //! Story 6.2: the way of an entry to the audit log. The writer here is a thread of the test, which does as the
 //! test says; the product writer and the Core meet in the release gate.
 
+use std::io::Read as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditHash, AuditMessage, AuditPosition, AuditReceipt,
-    AuditReply, AuditRequest,
+    AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditEntry, AuditHash, AuditMessage, AuditPosition,
+    AuditReceipt, AuditReply, AuditRequest,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{SocketKind, frame};
@@ -23,6 +24,7 @@ pub(crate) const LONG: Duration = Duration::from_secs(30);
 /// For a writer that answers, or that the test makes answer.
 pub(crate) const PATIENT: Bounds = Bounds {
     append: LONG,
+    spool: Duration::from_secs(5),
     whole: LONG,
     again: Duration::from_millis(10),
     reconnect: Duration::from_millis(20),
@@ -32,7 +34,14 @@ pub(crate) const PATIENT: Bounds = Bounds {
 /// For one that does not.
 pub(crate) const SHORT: Bounds = Bounds {
     append: Duration::from_millis(400),
+    spool: Duration::from_millis(100),
     whole: Duration::from_millis(600),
+    ..PATIENT
+};
+
+/// For one that does not, beside a spool on a disk that may be busy.
+pub(crate) const SPOOLING: Bounds = Bounds {
+    append: SHORT.append,
     ..PATIENT
 };
 
@@ -45,12 +54,16 @@ pub(crate) enum Mode {
     Silent,
     /// Closes the connection on whatever it is asked.
     Leaves,
+    /// Takes connections, and does not answer their first word.
+    NeverGreets,
     /// Closes it on each entry, and answers a check.
     LeavesAtEntries,
     /// Records the entry, and closes the connection in the place of the answer.
     RecordsUnsaid,
     /// Waits until the test sets another mode.
     Holds,
+    /// Records until it has so many, then waits as well.
+    RecordsUpTo(usize),
     /// Records each entry after this time, and answers a check at once.
     Slow(Duration),
 }
@@ -195,7 +208,7 @@ impl Writer {
     }
 
     /// Ends the connections.
-    fn hang_up(&self) {
+    pub(crate) fn hang_up(&self) {
         for (_, client) in &self.log().open {
             client.shutdown(std::net::Shutdown::Both).expect("shut");
         }
@@ -205,6 +218,11 @@ impl Writer {
         let hello: Hello = frame::read_message(&mut client, KIND).ok()?;
         assert_eq!(hello.protocol, AUDIT_PROTOCOL);
         if self.log().mode == Mode::Leaves {
+            return None;
+        }
+        if self.log().mode == Mode::NeverGreets {
+            // Until the Core gives it up.
+            let _ = client.read(&mut [0]);
             return None;
         }
         let accepted = HelloReply::Accepted(FIRST_VERSION);
@@ -270,11 +288,20 @@ impl Writer {
             _ => Duration::ZERO,
         };
         std::thread::sleep(slow);
-        let mut log = self.wait(|log| log.mode != Mode::Holds);
+        let mut log = self.wait(|log| match log.mode {
+            Mode::Holds => false,
+            Mode::RecordsUpTo(most) => log.entries.len() < most,
+            _ => true,
+        });
         match log.mode {
             Mode::Refuses(error) => return Some(Err(error)),
             Mode::Silent | Mode::Leaves | Mode::LeavesAtEntries => return None,
-            Mode::Records | Mode::RecordsUnsaid | Mode::Holds | Mode::Slow(_) => {}
+            Mode::Records
+            | Mode::RecordsUnsaid
+            | Mode::RecordsUpTo(_)
+            | Mode::Holds
+            | Mode::NeverGreets
+            | Mode::Slow(_) => {}
         }
         let place = match log.entries.iter().position(|known| known.id == entry.id) {
             Some(place) if log.entries[place] != entry => return Some(Err(AuditError::Conflict)),
@@ -330,6 +357,7 @@ pub(crate) fn owed(number: u8) -> OwedEntry {
     let audited = Audited::new(action, Tier::ReversibleWrite, &u64::from(number)).expect("hashed");
     let event = Event::Command {
         audited: &audited,
+        standing: Standing::Ordinary,
         outcome: AuditOutcome::Done,
     };
     event
@@ -343,4 +371,5 @@ pub(crate) fn audited() -> Audited {
     Audited::new(action, Tier::ReversibleWrite, &true).expect("hashed")
 }
 
+mod spool;
 mod trail;

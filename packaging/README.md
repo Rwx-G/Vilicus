@@ -95,12 +95,24 @@ This version makes no backup of its own, and a copy of a key that is sealed to a
 
 `/var/lib/vilicus/audit/audit.db` holds one entry for each action, chained by hashes under the audit key. The audit
 writer alone opens it, and only ever adds to it. `journalctl -u vilicus-audit` says when it records nothing, and why.
-Before each change and each command that changes something, the Core asks the writer whether its log takes entries: it
-refuses while the writer is stopped, or has no key, no log or a damaged one, and says so. A disk that is full or too
-slow, or a writer that ends at each entry, shows only as an entry is sent: the changes that began before the Core found
-out stand, it keeps their entries and sends them again, and it begins no other until the log took an entry. It needs no
-restart once the writer records again.
+It needs no restart of the Core once it records again.
 
+Before each command and each action that cannot be undone or that only a person may do, the Core asks the writer whether
+its log takes entries. It refuses them while the writer is stopped, or has no key, no log or a damaged one, and says so.
+The entries of the rest wait, encrypted, in `/var/lib/vilicus/audit-spool`, and are recorded in their order once the
+writer is back. That file has room for `audit_spool_size` of them. Reads and refused requests take four fifths of it at
+most, and reads are refused beyond, but for `vilicus audit verify`; once it is full, everything else is refused too, but
+a member can still unlock and lock. Without that file, or with one that was changed, the entries that waited there are
+lost: the Core tells the instance admin, and goes on. An older `core.db` put back beside it loses none of them, so leave
+the file there; put back together, an older `core.db` and an older file lose what came since, and nothing tells. A disk
+that is full or too slow, or a writer that ends at each entry, shows only as an entry is sent: what began before the
+Core found out stands, and its entry waits as well.
+
+- **An entry that the writer neither takes nor refuses**, such as one it ends at each time, keeps all others waiting:
+  the journal of the Core says that the writer does not answer, and never that it records again, while that of the
+  writer shows it start each time. Look for a full disk or a damaged log first, which do the same: what waits is
+  recorded once that is over. If nothing else helps, stop `vilicus.target`, move `/var/lib/vilicus/audit-spool`
+  away, keep it, and start again: the Core makes a new one, and **every entry that waited is missing in the log**.
 - **To put a log back**, stop the writer first: it holds the files it opened, and one that is written over
   under it is at best refused. `audit.db-wal` holds the last entries until the writer stops well: keep it with the
   `audit.db` it was beside, and never put one beside another `audit.db`. As root, with the log in `/path/to/log` and
@@ -129,6 +141,8 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   takes any change by another process for damage, also of a mode, an owner or a hard link, and SQLite run by root
   changes one as it opens the log: copy the files and look at the copy. In one case the writer writes: when
   `audit.db-wal` alone was removed or replaced, its entries go into `audit.db`, and a restart goes on from them.
+  Before that restart, move away an `audit.db-wal` that was put in its place: with an older one there, the log would
+  go back to it.
 - **To check the log**, `vilicus audit verify` as root has the audit writer read it from its first entry to its
   last, while entries go on being recorded. It shows the entry count and the head hash, or the earliest entry that does
   not hold. A large log takes a while: the command says how far it is. Its result is in the journal of the audit writer

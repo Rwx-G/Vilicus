@@ -49,21 +49,64 @@ impl Audited {
     }
 }
 
-/// How a member showed who they are.
+/// Whether something is of the emergency set of `doc/architecture.md` section 17: the closed list of what goes
+/// on whatever becomes of its entry, so that a household is never locked out of its own instance, nor unable to
+/// stop something, by an audit writer that is down.
+///
+/// Each kind of thing the Core does is given its standing where it is defined, in a `match` that names them
+/// all: a new authentication ([`Authentication::standing`]), a new command of the CLI
+/// ([`crate::sockets::admin`]), and every other new [`Event`]. So the rest of the set of section 17, whose
+/// actions do not exist yet, cannot be built without a word on this. A call of module code is never of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Section 17 refuses it, by its tier, while its entry cannot be recorded, or cannot wait.
+    Ordinary,
+    /// It goes on. Its entry waits in the room of the spool that is kept for the set.
+    Emergency,
+}
+
+/// The part of the spool an entry may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Share {
+    /// That of what changed nothing: a read, and what was refused or failed.
+    NoEffect,
+    /// All that the operator set.
+    Write,
+    /// That and the reserve.
+    Emergency,
+}
+
+/// How a member came in or went out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Authentication {
-    /// With their passphrase.
+    /// They showed who they are, with their passphrase.
     Unlock,
-    /// With their recovery secret.
+    /// They locked what they had unlocked.
+    Lock,
+    /// They showed who they are, with their recovery secret.
     Recovery,
 }
 
 impl Authentication {
+    /// Every one, for the tests that go over them.
+    #[cfg(test)]
+    pub(crate) const ALL: &'static [Self] = &[Self::Unlock, Self::Lock, Self::Recovery];
+
     fn action(self) -> ActionName {
         ActionName::from_static(match self {
             Self::Unlock => "member.unlock",
+            Self::Lock => "member.lock",
             Self::Recovery => "member.recover",
         })
+    }
+
+    /// Section 17 names the cancellation of a recovery, and not a recovery: it is not urgent, since it waits
+    /// for days, and it is what an attacker with a stolen secret would try unseen.
+    pub(crate) const fn standing(self) -> Standing {
+        match self {
+            Self::Unlock | Self::Lock => Standing::Emergency,
+            Self::Recovery => Standing::Ordinary,
+        }
     }
 }
 
@@ -80,9 +123,10 @@ pub(crate) enum Event<'a> {
     /// A command of root on the host.
     Command {
         audited: &'a Audited,
+        standing: Standing,
         outcome: AuditOutcome,
     },
-    /// An attempt of `member` to show who they are, which let them in or did not.
+    /// An attempt of `member` to come in or to go out, which did or did not.
     Authentication {
         member: Id,
         how: Authentication,
@@ -91,6 +135,22 @@ pub(crate) enum Event<'a> {
 }
 
 impl Event<'_> {
+    /// The room its entry may take in the spool. What had no effect is no emergency: whoever types wrong
+    /// passphrases does not fill the room of the unlocks.
+    pub(crate) fn standing(&self) -> Standing {
+        let (standing, outcome) = match self {
+            Self::Call { outcome, .. } => (Standing::Ordinary, outcome),
+            Self::Command {
+                standing, outcome, ..
+            } => (*standing, outcome),
+            Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
+        };
+        match outcome {
+            AuditOutcome::Done => standing,
+            _ => Standing::Ordinary,
+        }
+    }
+
     /// Its entry, for something that happened at `at`, under an id made of `random`. The id is the Core's
     /// own, never one a client gave: a client could give that of another entry, and have its own refused.
     pub(crate) fn entry(self, at: UtcMillis, random: [u8; 10]) -> Result<OwedEntry, IdError> {
@@ -112,7 +172,9 @@ impl Event<'_> {
                 identifiers: changed(changes),
                 ..plain(id, at, audited, outcome)
             },
-            Self::Command { audited, outcome } => plain(id, at, audited, outcome),
+            Self::Command {
+                audited, outcome, ..
+            } => plain(id, at, audited, outcome),
             Self::Authentication {
                 member,
                 how,
@@ -185,6 +247,16 @@ impl OwedEntry {
     /// The entry.
     pub(crate) fn entry(&self) -> &AuditEntry {
         &self.0
+    }
+
+    /// The part of the spool it may take, `standing` being that of what it is about.
+    pub(crate) fn share(&self, standing: Standing) -> Share {
+        match (&self.0.outcome, standing, self.0.tier) {
+            (AuditOutcome::Refused(_) | AuditOutcome::Failed(_), ..)
+            | (_, Standing::Ordinary, Tier::Read) => Share::NoEffect,
+            (_, Standing::Emergency, _) => Share::Emergency,
+            (_, Standing::Ordinary, _) => Share::Write,
+        }
     }
 
     /// The entry as a file keeps it.

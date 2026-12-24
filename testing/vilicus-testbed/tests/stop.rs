@@ -4,6 +4,8 @@
 //! written; a Core whose storage library cannot be initialised never reports readiness.
 //! Story 6.2, AC6: a Core that is killed before it knows that the entry of a write is recorded has it recorded
 //! once, whatever the writer did of it.
+//! Story 6.3, AC1: a write is answered while the writer records nothing, and its entry, which waits in the spool,
+//! outlives the Core.
 
 use std::io::{BufRead, BufReader, Lines, Read};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
@@ -358,6 +360,51 @@ fn a_core_killed_before_the_acknowledgement_has_the_entry_recorded_once() {
         }
         assert_eq!(writer.outcomes("testbed.act"), [AuditOutcome::Done]);
         assert_eq!(sent, [2, 2], "{label}: sent at the first unlock alone");
+        std::fs::remove_dir_all(&directory).expect("removed");
+    }
+}
+
+/// Story 6.3, AC1: the entry waits in the spool as the Core is killed or stopped, and the next Core has it
+/// recorded once. After a stop it waits there alone, and is sent once. A killed Core may not have removed it from the
+/// file yet, from where it is sent too.
+#[test]
+fn an_entry_in_the_spool_outlives_the_core() {
+    for (label, is_killed) in [("-spool-killed", true), ("-spool-stopped", false)] {
+        let directory = scratch(label);
+        let socket = directory.join("append.sock");
+        let writer = Writer::new(&socket);
+        writer.set(Mode::Forgets);
+        let start = || Core::spawn("--unlock", directory.clone(), Some(&socket));
+        let mut first = start();
+        assert_eq!(first.line(), "unlocked");
+        assert_eq!(first.line(), "answered");
+        if is_killed {
+            first.process.kill().expect("killed");
+            first.process.wait().expect("ended");
+        } else {
+            first.terminate();
+            let status = first.process.wait().expect("ended");
+            assert_eq!(status.code(), Some(0), "{}", first.messages());
+        }
+        // Its directory is that of the next ones.
+        std::mem::forget(first);
+        assert!(writer.outcomes("testbed.act").is_empty(), "{label}");
+        writer.set(Mode::Records);
+        let before = writer.0.0.lock().expect("held").sent;
+        for _ in 0..2 {
+            let mut core = start();
+            assert_eq!(core.line(), "unlocked");
+            writer.wait_sent(before + 1);
+            // Time for an entry that is sent once more.
+            std::thread::sleep(Duration::from_millis(500));
+            core.terminate();
+            let status = core.process.wait().expect("ended");
+            assert_eq!(status.code(), Some(0), "{}", core.messages());
+            std::mem::forget(core);
+            let sent = writer.0.0.lock().expect("held").sent;
+            assert!(is_killed || sent == before + 1, "{label}: {sent}");
+        }
+        assert_eq!(writer.outcomes("testbed.act"), [AuditOutcome::Done]);
         std::fs::remove_dir_all(&directory).expect("removed");
     }
 }

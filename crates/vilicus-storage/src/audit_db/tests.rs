@@ -144,8 +144,9 @@ fn a_log_has_the_places_it_gave_and_no_other() {
     assert!(!has(&mut log, &places[3]));
     for number in 11..=14 {
         log.append(id(number), &[number]).expect("added");
+        // Also as another entry has its number, the last one or not.
+        assert!(!has(&mut log, &places[3]), "with {number}");
     }
-    assert!(!has(&mut log, &places[3]), "another entry has its number");
     assert!(has(&mut log, &places[1]));
 }
 

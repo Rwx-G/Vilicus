@@ -104,6 +104,7 @@ fn on_disk(core: &Core, label: &str) -> CorePaths {
 #[test]
 fn a_cut_end_is_told_once_and_the_log_takes_entries() {
     let core = core_with("end-cut", 3);
+    core.commit();
     core.restart_writer(|writer| writer.cut(1));
     assert_eq!(core.ends_lost(), [(3, 1)]);
     assert_eq!(core.append(4), Ok(Kept::InLog));
@@ -115,6 +116,20 @@ fn a_cut_end_is_told_once_and_the_log_takes_entries() {
     // What it has now is known in its turn.
     core.restart_writer(|writer| writer.cut(2));
     assert_eq!(core.ends_lost().len(), 2);
+}
+
+/// The place that was lost waits for no commit any more: none brings it back.
+#[test]
+fn a_lost_place_is_not_kept_later() {
+    let core = core_with("end-lost-later", 3);
+    core.writer.set(Mode::Leaves);
+    core.writer.hang_up();
+    until(|| core.writer.connections().0 == 0);
+    core.writer.cut(1);
+    core.writer.set(Mode::Records);
+    until(|| !core.ends_lost().is_empty());
+    core.commit();
+    assert_eq!(core.kept(), Some(1));
 }
 
 /// An older copy that grew past the last place known, with other entries, is not the log it was.

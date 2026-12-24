@@ -20,7 +20,8 @@ use std::process::ExitCode;
 use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditEntry, AuditHash, AuditIdentifiers, AuditOpening,
-    AuditOutcome, AuditPosition, AuditRecord, AuditReply, AuditRequest, ParametersHash,
+    AuditOutcome, AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest,
+    ParametersHash,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -838,6 +839,7 @@ closed_types!(
     AuditRecord,
     AuditRequest,
     AuditPosition,
+    AuditReceipt,
     AuditReply,
     AuditAdminRequest,
     AuditAdminReply,

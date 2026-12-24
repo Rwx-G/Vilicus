@@ -79,8 +79,10 @@ pub(crate) fn request(entry: AuditEntry) -> Request<AuditRequest> {
 }
 
 fn append(store: &mut Store, last: u8) -> Result<AuditPosition, AuditError> {
-    let AuditReply::Recorded(position) = store.append(request(entry(last)))?;
-    Ok(position)
+    let AuditReply::Recorded(receipt) = store.append(request(entry(last)))?;
+    let (opening, _) = status(store)?;
+    assert_eq!(receipt.log, opening.log);
+    Ok(receipt.position)
 }
 
 fn status(store: &mut Store) -> Result<(AuditOpening, AuditPosition), AuditError> {

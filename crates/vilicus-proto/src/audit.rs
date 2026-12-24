@@ -339,17 +339,45 @@ impl Wire for AuditPosition {
     }
 }
 
+/// Where an entry is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditReceipt {
+    /// The [`AuditOpening::log`] of the log that has it: another one than last time is another log.
+    pub log: Id,
+    /// Its place there.
+    pub position: AuditPosition,
+}
+
+impl Wire for AuditReceipt {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("log", self.log.to_cbor()),
+            ("position", self.position.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AuditReceipt")?;
+        let receipt = Self {
+            log: fields.required("log")?,
+            position: fields.required("position")?,
+        };
+        fields.finish()?;
+        Ok(receipt)
+    }
+}
+
 /// The writer's answer to the Core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditReply {
     /// The entry is on disk, at this place: since now, or since the first time it was sent.
-    Recorded(AuditPosition),
+    Recorded(AuditReceipt),
 }
 
 impl Wire for AuditReply {
     fn to_cbor(&self) -> Cbor {
         match self {
-            Self::Recorded(position) => wire::tagged("recorded", position.to_cbor()),
+            Self::Recorded(receipt) => wire::tagged("recorded", receipt.to_cbor()),
         }
     }
 
@@ -357,7 +385,7 @@ impl Wire for AuditReply {
         const TYPE: &str = "AuditReply";
         let read = wire::variant(value, TYPE)?;
         match read.name {
-            "recorded" => AuditPosition::from_cbor(read.payload(TYPE)?).map(Self::Recorded),
+            "recorded" => AuditReceipt::from_cbor(read.payload(TYPE)?).map(Self::Recorded),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -580,7 +608,10 @@ mod tests {
             round_trips(&outcome);
         }
         round_trips(&AuditRecord::Opening(opening()));
-        round_trips(&AuditReply::Recorded(position()));
+        round_trips(&AuditReply::Recorded(AuditReceipt {
+            log: opening().log,
+            position: position(),
+        }));
         round_trips(&AuditAdminRequest::Status.message(id(9)));
         round_trips(&AuditAdminReply::Status {
             opening: opening(),

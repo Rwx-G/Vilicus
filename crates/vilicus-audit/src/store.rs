@@ -21,7 +21,7 @@ use vilicus_crypto::{AUDIT_HASH_LEN, AuditChainKey, AuditKey, CryptoError, Datab
 use vilicus_proto::CanonicalBytes;
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditError, AuditHash, AuditOpening, AuditPosition,
-    AuditRecord, AuditReply, AuditRequest,
+    AuditReceipt, AuditRecord, AuditReply, AuditRequest,
 };
 use vilicus_proto::message::Request;
 use vilicus_proto::wire;
@@ -220,6 +220,7 @@ impl Store {
             return Err(AuditError::CallIdMismatch);
         }
         let open = self.opened()?;
+        let log = open.opening.log;
         let content = CanonicalBytes::encode(&AuditRecord::Entry(entry)).map_err(|error| {
             log::line(format_args!(
                 "an entry that was read is not written: {error}"
@@ -229,7 +230,10 @@ impl Store {
         match open.log.append(id, content.as_bytes()) {
             Ok(head) => {
                 self.told = None;
-                position(&head).map(AuditReply::Recorded)
+                Ok(AuditReply::Recorded(AuditReceipt {
+                    log,
+                    position: position(&head)?,
+                }))
             }
             Err(error) => {
                 let failed = NotOpen::from(error);

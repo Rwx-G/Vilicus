@@ -75,7 +75,9 @@ impl Audit {
         frame::write_message(&mut self.0, KIND, &entry.message(id)).map_err(io::Error::other)?;
         Ok(match self.receive()? {
             AuditMessage::Response(response) => match response.result {
-                Ok(AuditReply::Recorded(position)) => format!("recorded at {}", position.sequence),
+                Ok(AuditReply::Recorded(receipt)) => {
+                    format!("recorded at {}", receipt.position.sequence)
+                }
                 Err(error) => error.code.to_string(),
             },
             _ => "no answer".to_owned(),

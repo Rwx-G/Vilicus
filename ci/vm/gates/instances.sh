@@ -105,6 +105,7 @@ is "it has one for each socket" "$(entries)" $((before + 2))
 # --- Over a restart: a directory is new, and what this Core did not start is stopped
 times() { journal_of $core | grep -cE -- "$1" || true; }
 twice() { test "$(times "^vilicus core: $1: started\$")" = 2; }
+stopped_twice() { test "$(times "^vilicus core: $1: stopped\$")" = 2; }
 # The Core looks every half a minute.
 within_a_minute() {
   local what=$1
@@ -136,9 +137,11 @@ sudo rm -rf "${overrides:?}/$stranger.d"
 
 # --- AC1: stopped by the Core
 sudo touch $gate/stop
-wait_for "the Core stopped the plugin" said $core "^vilicus core: $plugin: stopped\$"
-wait_for "the Core stopped the AI process" said $core "^vilicus core: $ai: stopped\$"
-is "neither runs" "$(systemctl is-active $plugin $ai | xargs)" "inactive inactive"
+for unit in $plugin $ai; do
+  within_a_minute "the Core stops $unit" ended "$unit"
+  # Once for the one it replaced.
+  wait_for "it knows that $unit ended" stopped_twice "$unit"
+done
 for unit in $plugin $ai; do wait_for "the directory of $unit goes with it" gone "$peers/$unit"; done
 echo "ok: their directories went with them"
 sudo systemctl stop $core

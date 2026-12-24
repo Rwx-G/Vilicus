@@ -55,8 +55,6 @@ refusals! {
     PeerExited => "peer-exited",
     /// The client of the administration socket is not root.
     NotRoot => "not-root",
-    /// The process verified is of a unit to which this version serves nothing.
-    NothingServed => "nothing-served",
     /// No whole `Hello` came in time.
     HelloTimeout => "hello-timeout",
     /// The first frame is not a `Hello`.
@@ -169,7 +167,7 @@ impl fmt::Display for Refused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let what = match self.refusal {
             Refusal::HostShortage => "no client served",
-            Refusal::ProcessExited | Refusal::NothingServed => "closed",
+            Refusal::ProcessExited => "closed",
             _ => "refused",
         };
         write!(formatter, "{what} {}", self.refusal)?;

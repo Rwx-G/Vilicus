@@ -2,25 +2,23 @@
 //! or, on a peer socket, its process exits (AD-12, AD-24, D125).
 
 use std::collections::HashMap;
-use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::timeout;
 use vilicus_crypto::{CryptoError, IncomingSecret, SecretText};
-use vilicus_peer::thread::{ClientStream, is_passing};
+use vilicus_peer::thread::ClientStream;
 use vilicus_peer::{PeerUnit, ProcessEnd};
-use vilicus_proto::frame::{self, IncomingFrame};
 use vilicus_proto::message::{
     HelloReply, Message, ProtocolVersion, Request, RequestBody, Response, first_frame, negotiate,
 };
 use vilicus_proto::secret::IncomingSecretHead;
-use vilicus_proto::{FrameError, SocketKind, Wire, wire};
+use vilicus_proto::{SocketKind, Wire, wire};
 use vilicus_types::{ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass};
 
 use super::Limits;
+use super::frames::Frames;
 use super::race::{First, Stop, first};
 use super::refusal::Refusal;
 
@@ -176,11 +174,49 @@ impl ClientFacingError for NotServed {
     }
 }
 
+/// What is spoken on a socket, from the first frame of a verified client to the last.
+pub(super) trait Protocol: Send + Sync + 'static {
+    /// The kind of the socket, which bounds its frames.
+    const KIND: SocketKind;
+
+    /// Talks with the peer until it leaves; `Err` when the Core ends the connection for a fault of it.
+    /// Dropped, wherever it waits, when the process of the peer exits.
+    fn converse(
+        &self,
+        frames: &Frames,
+        connection: Arc<Connection>,
+        stop: Stop,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send;
+}
+
+/// CBOR with a handshake, as every socket but those of the AI processes has it.
+pub(super) struct Greeted<S>(pub(super) Arc<S>);
+
+impl<S: Service> Protocol for Greeted<S> {
+    const KIND: SocketKind = S::KIND;
+
+    async fn converse(
+        &self,
+        frames: &Frames,
+        connection: Arc<Connection>,
+        stop: Stop,
+    ) -> Result<(), Refusal> {
+        let conversation = Conversation {
+            limits: *frames.limits(),
+            frames,
+            service: Arc::clone(&self.0),
+            connection,
+            stop,
+        };
+        conversation.run().await
+    }
+}
+
 /// Serves `stream` until it ends; `Err` when the Core ends it for a fault of the peer. `process` is that
 /// of the peer, when the connection may not outlive it.
-pub(super) async fn serve<S: Service>(
+pub(super) async fn serve<P: Protocol>(
     stream: ClientStream,
-    service: Arc<S>,
+    protocol: &P,
     connection: Arc<Connection>,
     process: Option<&ProcessEnd>,
     stop: Stop,
@@ -193,37 +229,30 @@ pub(super) async fn serve<S: Service>(
             None => std::future::pending().await,
         }
     };
-    let conversation = Conversation {
-        stream,
-        service,
-        connection,
-        stop,
-        limits,
-        idle: process.is_none().then_some(limits.idle),
-    };
+    let idle = process.is_none().then_some(limits.idle);
+    let frames = Frames::new(stream, P::KIND, limits, idle);
+    let conversation = protocol.converse(&frames, connection, stop);
     // What the connection granted ends first, then the conversation, which owns the stream: declared after
     // it, this is dropped before it, also when the runtime drops this task.
     let _ends = EndsWith(end);
-    match first(exited, conversation.run()).await {
+    match first(exited, conversation).await {
         First::A(()) => Err(Refusal::ProcessExited),
         First::B(ended) => ended,
     }
 }
 
-struct Conversation<S> {
-    stream: ClientStream,
+struct Conversation<'a, S> {
+    frames: &'a Frames,
     service: Arc<S>,
     connection: Arc<Connection>,
     stop: Stop,
     limits: Limits,
-    /// How long a client may stay silent between two frames, where nothing else ends it.
-    idle: Option<Duration>,
 }
 
 /// A message to send, with the place of its request among those in progress.
 type Outgoing = (Vec<u8>, Option<OwnedSemaphorePermit>);
 
-impl<S: Service> Conversation<S> {
+impl<S: Service> Conversation<'_, S> {
     async fn run(&self) -> Result<(), Refusal> {
         match first(self.stop.begun(), self.handshake()).await {
             First::A(()) | First::B(Ok(false)) => return Ok(()),
@@ -238,7 +267,7 @@ impl<S: Service> Conversation<S> {
 
     /// Reads the peer's `Hello` and answers it. False when the peer left before it.
     async fn handshake(&self) -> Result<bool, Refusal> {
-        let hello = timeout(self.limits.hello, self.frame());
+        let hello = timeout(self.limits.hello, self.frames.next());
         let Some(message) = hello.await.map_err(|_| Refusal::HelloTimeout)?? else {
             return Ok(false);
         };
@@ -254,7 +283,7 @@ impl<S: Service> Conversation<S> {
             Err(refusal) => HelloReply::Refused(refusal),
         };
         let encoded = wire::encode(&reply).map_err(|_| Refusal::Io)?;
-        self.write(&encoded).await?;
+        self.frames.write(&encoded).await?;
         match reply {
             HelloReply::Accepted(_) => Ok(true),
             HelloReply::Refused(refusal) => Err(refusal.into()),
@@ -266,7 +295,7 @@ impl<S: Service> Conversation<S> {
         while let Some((message, place)) = to_send.recv().await {
             // The peer may send its next request as soon as it has this answer.
             drop(place);
-            self.write(&message).await?;
+            self.frames.write(&message).await?;
         }
         std::future::pending().await
     }
@@ -275,7 +304,7 @@ impl<S: Service> Conversation<S> {
     async fn receive(&self, outgoing: mpsc::Sender<Outgoing>) -> Result<(), Refusal> {
         let places = Arc::new(Semaphore::new(self.limits.requests));
         let mut requests = Requests::default();
-        while let Some(message) = self.frame().await? {
+        while let Some(message) = self.frames.next().await? {
             // A peer that always has a frame ready leaves the thread to the others between two.
             tokio::task::yield_now().await;
             let message: Message<S::Request, S::Reply> =
@@ -360,30 +389,6 @@ impl<S: Service> Conversation<S> {
         }
     }
 
-    /// Reads the next frame; `None` when the peer left between two. It waits for a first byte as long as
-    /// the peer's process lives or, where no process is watched, within a bound, and for the rest
-    /// within another.
-    async fn frame(&self) -> Result<Option<Vec<u8>>, Refusal> {
-        let begins = self.read_some(IncomingFrame::new(S::KIND));
-        let begun = match self.idle {
-            Some(idle) => timeout(idle, begins).await.map_err(|_| Refusal::Idle)?,
-            None => begins.await,
-        };
-        let Some(mut frame) = begun? else {
-            return Ok(None);
-        };
-        let rest = async {
-            while !frame.is_complete() {
-                frame = self.read_some(frame).await?.ok_or(Refusal::Io)?;
-            }
-            Ok(frame.into_message())
-        };
-        timeout(self.limits.frame, rest)
-            .await
-            .map_err(|_| Refusal::FrameTimeout)?
-            .map(Some)
-    }
-
     /// Reads the frame of a secret, which the client sends right after that of its request. It goes from
     /// the socket into the memory it stays in.
     async fn secret(&self) -> Result<SecretText, Refusal> {
@@ -394,6 +399,7 @@ impl<S: Service> Conversation<S> {
                     break usize::from(len);
                 }
                 let (read, count) = self
+                    .frames
                     .read_more(head, IncomingSecretHead::space)
                     .await?
                     .ok_or(Refusal::Io)?;
@@ -406,6 +412,7 @@ impl<S: Service> Conversation<S> {
             })?;
             while !incoming.space().is_empty() {
                 let (read, count) = self
+                    .frames
                     .read_more(incoming, IncomingSecret::space)
                     .await?
                     .ok_or(Refusal::Io)?;
@@ -417,56 +424,6 @@ impl<S: Service> Conversation<S> {
         timeout(self.limits.frame, secret)
             .await
             .map_err(|_| Refusal::FrameTimeout)?
-    }
-
-    /// Reads what is there into `frame`, once something is. `None` at the end of the stream.
-    async fn read_some(&self, frame: IncomingFrame) -> Result<Option<IncomingFrame>, Refusal> {
-        let Some((mut frame, count)) = self.read_more(frame, IncomingFrame::space).await? else {
-            return Ok(None);
-        };
-        frame.advance(count).map_err(|error| match error {
-            FrameError::TooLarge { .. } => Refusal::FrameTooLarge,
-            _ => Refusal::Io,
-        })?;
-        Ok(Some(frame))
-    }
-
-    /// Reads what is there into the `space` of `incoming`, once something is, and says how much. `None` at
-    /// the end of the stream.
-    async fn read_more<I: Send + 'static>(
-        &self,
-        incoming: I,
-        space: fn(&mut I) -> &mut [u8],
-    ) -> Result<Option<(I, usize)>, Refusal> {
-        match self.stream.read(incoming, space).await {
-            Ok((_, 0)) => Ok(None),
-            Ok(read) => Ok(Some(read)),
-            // A peer that left with something of the Core's unread.
-            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => Ok(None),
-            Err(_) => Err(Refusal::Io),
-        }
-    }
-
-    /// Writes `message` as a frame, within a bound: the peer must read.
-    async fn write(&self, message: &[u8]) -> Result<(), Refusal> {
-        let mut framed = Vec::with_capacity(frame::LENGTH_PREFIX_LEN + message.len());
-        frame::write_frame(&mut framed, S::KIND, message).map_err(|_| Refusal::Io)?;
-        let write = async {
-            let mut left = framed.as_slice();
-            while !left.is_empty() {
-                self.stream.get().writable().await?;
-                match self.stream.get().try_write(left) {
-                    Ok(count) => left = &left[count..],
-                    Err(error) if is_passing(&error) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(())
-        };
-        timeout(self.limits.reply, write)
-            .await
-            .map_err(|_| Refusal::ReplyTimeout)?
-            .map_err(|_: io::Error| Refusal::Io)
     }
 }
 
@@ -576,6 +533,7 @@ impl NotServed {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use vilicus_types::UtcMillis;
 

@@ -9,9 +9,12 @@ use std::os::unix::net::UnixStream;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use vilicus_proto::mcp::{Arguments, Fault, Object, Tool};
 use vilicus_proto::message::PEER_PROTOCOL;
+use vilicus_types::ClientError;
 
 use super::*;
+use crate::sockets::Connection;
 use crate::sockets::tests::{Client, Core, Helper, LIMITS, make_peer};
 
 const GROUP: &str = "/vilicus.slice/vilicus-instances.slice/vilicus-plugin@played.service";
@@ -27,6 +30,23 @@ fn plugin() -> Instance {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     Instance::plugin(&format!("played-{number}")).expect("a name")
+}
+
+struct NoTools;
+
+impl Tools for NoTools {
+    fn list(&self, _: &Connection) -> Vec<Tool> {
+        Vec::new()
+    }
+
+    async fn call(
+        &self,
+        _: &Arc<Connection>,
+        _: &str,
+        _: Arguments,
+    ) -> Result<Result<Object, ClientError>, Fault> {
+        Err(Fault::InvalidParams)
+    }
 }
 
 /// What systemd does with a job, and what the helper says of it.
@@ -45,7 +65,7 @@ const QUEUED: Job = Job {
 struct Host {
     core: Core,
     helper: Helper,
-    instances: Instances,
+    instances: Instances<NoTools>,
     running: Arc<StdMutex<HashSet<String>>>,
 }
 
@@ -80,7 +100,7 @@ impl Host {
             let _ = connection.write_all(said.as_bytes());
         });
         let sockets = Arc::clone(&core.sockets);
-        let instances = Instances::within(sockets, helper.client(), QUICK);
+        let instances = Instances::within(sockets, helper.client(), Arc::new(NoTools), QUICK);
         Self {
             core,
             helper,

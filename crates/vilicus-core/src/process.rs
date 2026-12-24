@@ -308,17 +308,18 @@ pub fn run_with_peers(
     })
 }
 
-/// [`run`], which starts `instances`, and stops them once the file `until` exists, for the release gate of
-/// Story 10.1. The log says how each went.
+/// [`run`], which starts `instances`, the AI processes with `tools`, and stops them once the file `until` exists,
+/// for the release gate of Story 10.1. The log says how each went.
 #[cfg(feature = "testing")]
-pub fn run_with_instances(
+pub fn run_with_instances<T: crate::sockets::Tools>(
     handlers: Handlers,
     instances: Vec<crate::instances::Instance>,
+    tools: Arc<T>,
     until: PathBuf,
 ) -> Result<(), StartError> {
     run_with_sockets(handlers, |sockets| async move {
         let helper = Arc::new(crate::sockets::units_helper());
-        let running = crate::instances::Instances::new(sockets, helper);
+        let running = crate::instances::Instances::new(sockets, helper, tools);
         // Each outcome is in the log.
         for one in &instances {
             let _ = running.start(one).await;

@@ -23,7 +23,8 @@ use vilicus_types::Id;
 
 use crate::log;
 use crate::sockets::{
-    Change, Changed, Limits, PeerGreeting, PeerUnit, SocketError, Sockets, UnitCgroups, UnitsHelper,
+    Change, Changed, Limits, PeerGreeting, PeerUnit, SocketError, Sockets, Tools, UnitCgroups,
+    UnitsHelper,
 };
 
 /// Longest name of an instance, which the units helper refuses beyond: systemd runs each under a user named
@@ -200,23 +201,30 @@ impl fmt::Display for NotStopped {
 impl std::error::Error for NotStopped {}
 
 /// Starts and stops the instances, one change at a time, each with its socket.
-pub struct Instances {
+pub struct Instances<T> {
     sockets: Arc<Sockets>,
     helper: Arc<UnitsHelper>,
+    tools: Arc<T>,
     changing: Mutex<()>,
     bounds: Bounds,
 }
 
-impl Instances {
-    /// With the sockets of the Core and the units helper of the host.
-    pub fn new(sockets: Arc<Sockets>, helper: Arc<UnitsHelper>) -> Self {
-        Self::within(sockets, helper, Bounds::CORE)
+impl<T: Tools> Instances<T> {
+    /// With the sockets of the Core, the units helper of the host, and the tools of the AI processes.
+    pub fn new(sockets: Arc<Sockets>, helper: Arc<UnitsHelper>, tools: Arc<T>) -> Self {
+        Self::within(sockets, helper, tools, Bounds::CORE)
     }
 
-    fn within(sockets: Arc<Sockets>, helper: Arc<UnitsHelper>, bounds: Bounds) -> Self {
+    fn within(
+        sockets: Arc<Sockets>,
+        helper: Arc<UnitsHelper>,
+        tools: Arc<T>,
+        bounds: Bounds,
+    ) -> Self {
         Self {
             sockets,
             helper,
+            tools,
             changing: Mutex::new(()),
             bounds,
         }
@@ -273,7 +281,9 @@ impl Instances {
         let unit = instance.unit.clone();
         let cgroups = Arc::clone(&self.helper) as Arc<dyn UnitCgroups>;
         match instance.kind {
-            Kind::Ai => self.sockets.listen_ai(unit, cgroups),
+            Kind::Ai => self
+                .sockets
+                .listen_ai(unit, cgroups, Arc::clone(&self.tools)),
             Kind::Plugin => self
                 .sockets
                 .listen_peer(unit, cgroups, Arc::new(PeerGreeting)),

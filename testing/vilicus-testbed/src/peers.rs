@@ -8,9 +8,11 @@ use std::time::Duration;
 
 use vilicus_core::instances::{AiRole, Instance};
 use vilicus_core::process::{StartError, run_with_instances, run_with_peers};
-use vilicus_core::sockets::{ControlGroup, PeerUnit, UnitCgroups, UnitsHelper, units_helper};
-
-use vilicus_types::Id;
+use vilicus_core::sockets::{
+    Connection, ControlGroup, PeerUnit, Tools, UnitCgroups, UnitsHelper, units_helper,
+};
+use vilicus_proto::mcp::{Arguments, Fault, Object, Tool};
+use vilicus_types::{ClientError, Id};
 
 use crate::registry::HANDLERS;
 
@@ -36,7 +38,46 @@ pub(crate) fn run_instances(until: &str, plugin: &str) -> Result<(), StartError>
     let plugin = Instance::plugin(plugin).expect("a name of a plugin");
     let member: Id = MEMBER.parse().expect("an id");
     let ai = Instance::ai(AiRole::Planner, member, "double").expect("a name of a provider");
-    run_with_instances(HANDLERS, vec![plugin, ai], until.into())
+    run_with_instances(HANDLERS, vec![plugin, ai], Arc::new(Repeat), until.into())
+}
+
+/// The one tool of the AI process double. No tool of a module is served before a capability token says whose it is
+/// (Story 10.2).
+struct Repeat;
+
+/// Its arguments, a closed type as those of every tool.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Repeated {
+    text: String,
+}
+
+impl Tools for Repeat {
+    fn list(&self, _: &Connection) -> Vec<Tool> {
+        vec![Tool {
+            name: "repeat",
+            description: "Gives the text back.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": { "text": { "type": "string" } },
+                "required": ["text"],
+                "additionalProperties": false,
+            }),
+        }]
+    }
+
+    async fn call(
+        &self,
+        _: &Arc<Connection>,
+        name: &str,
+        arguments: Arguments,
+    ) -> Result<Result<Object, ClientError>, Fault> {
+        if name != "repeat" {
+            return Err(Fault::InvalidParams);
+        }
+        let Repeated { text } = arguments.read()?;
+        Ok(Ok([("text".to_owned(), text.into())].into_iter().collect()))
+    }
 }
 
 /// The helper, asked once [`HOLD`] is gone.

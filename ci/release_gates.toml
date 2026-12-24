@@ -231,10 +231,10 @@ checks = "the Core, told by the units helper of each unit's cgroup, serves the u
 timeout = 300
 command = 'bash ../files/ci/gates/socket_peers.sh'
 
-# Story 10.1, AC1, AC2, AC4 to AC6 and AC8.
+# Story 10.1, AC1 to AC6 and AC8.
 [gate.testbed-instances]
 target = "testbed"
-checks = "the Core has systemd start and stop a plugin and an AI process, greets the one, refuses MCP and whoever breaks the protocol, and has the refusal of another unit in the audit log; no link of the Core's user has a directory of the host mounted in an instance; one slice bounds them all"
+checks = "the Core has systemd start and stop a plugin and an AI process, greets the one and gives the other its tools over MCP, refuses MCP from anybody else and whoever breaks the protocol, and has the refusal of another unit in the audit log; no link of the Core's user has a directory of the host mounted in an instance; one slice bounds them all"
 timeout = 300
 command = 'bash ../files/ci/gates/instances.sh'
 

@@ -41,7 +41,8 @@ fn helper_at(socket: PathBuf, owner: u32) -> UnitsHelper {
     })
 }
 
-const GROUP: &str = "/system.slice/system-vilicus\\x2dplugin.slice/vilicus-plugin@tasks.service";
+pub(crate) const GROUP: &str =
+    "/system.slice/system-vilicus\\x2dplugin.slice/vilicus-plugin@tasks.service";
 
 /// The bounds of these tests: far past [`LONG`], so that a connection a test sees close was closed for
 /// its own reason, and short where a test waits for one.
@@ -127,13 +128,13 @@ impl Service for Echo {
 }
 
 /// systemd, as the test plays it.
-struct Said {
+pub(crate) struct Said {
     group: Box<dyn Fn() -> io::Result<String> + Send + Sync>,
     asked: AtomicUsize,
 }
 
 impl Said {
-    fn new(group: impl Fn() -> io::Result<String> + Send + Sync + 'static) -> Arc<Self> {
+    pub(crate) fn new(group: impl Fn() -> io::Result<String> + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             group: Box::new(group),
             asked: AtomicUsize::new(0),
@@ -198,11 +199,11 @@ pub(crate) struct Core {
     pub(crate) peers: PathBuf,
     pub(crate) cgroups: PathBuf,
     /// Its unit, whose name no other test has, so that a line of the log is this test's.
-    unit: String,
+    pub(crate) unit: String,
     pub(crate) sockets: Arc<Sockets>,
     alerts: Arc<Alerts>,
-    writer: Writer,
-    stop: Stop,
+    pub(crate) writer: Writer,
+    pub(crate) stop: Stop,
     service: Arc<Echo>,
     ended: mpsc::Receiver<()>,
 }
@@ -258,7 +259,7 @@ impl Core {
     }
 
     /// A Core whose unit has this process in it.
-    fn with_this_process(limits: Limits) -> Self {
+    pub(crate) fn with_this_process(limits: Limits) -> Self {
         let core = Self::new(limits);
         core.list(GROUP, &[std::process::id()]);
         core.listen(&core.unit, Said::new(|| Ok(GROUP.to_owned())));
@@ -302,7 +303,7 @@ impl Core {
     }
 
     /// Waits for the line of `refusal` on the socket of `unit`.
-    fn refused(&self, unit: &str, refusal: Refusal) {
+    pub(crate) fn refused(&self, unit: &str, refusal: Refusal) {
         let start = format!("vilicus core: peer/{unit}: refused {refusal}");
         until(|| {
             crate::log::captured::lines()
@@ -1266,7 +1267,7 @@ fn admin_core_with(user: u32, limits: Limits) -> (Core, PathBuf) {
             listener,
             SocketName::Admin,
             Entry::User(user),
-            Some(Arc::new(admin_service())),
+            Greeted(Arc::new(admin_service())),
             Stop::default(),
         )
         .expect("served");
@@ -1389,8 +1390,8 @@ fn a_message_that_is_not_the_socket_s_ends_the_connection() {
     core.refused(&core.unit, Refusal::InvalidMessage);
 }
 
-/// What an MCP client says first (JSON-RPC 2.0), which only the socket of an AI process is to take (I24).
-const MCP: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+/// A request of MCP that is served on the socket of an AI process, and on no other (I24).
+pub(crate) const MCP: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
 
 /// On the socket of a plugin and on the administration socket, whether it comes first, in a frame or bare, or
 /// after a `Hello`. Neither service is asked anything.
@@ -1427,32 +1428,6 @@ fn a_request_of_mcp_is_refused_on_every_socket_that_serves_somebody() {
     }
     assert_eq!(core.asked(), 0);
     drop(admin);
-}
-
-/// The socket of an AI process: whoever is of its unit is let in no further than its verification, since
-/// nothing of this version speaks MCP, and anybody else is an intruder there as on any other.
-#[test]
-fn an_ai_process_is_verified_and_served_nothing() {
-    let core = Core::new(LIMITS);
-    let name = core.unit.replace("plugin", "ai");
-    make_peer(&core.peers, &name);
-    let unit = PeerUnit::parse(&name).expect("a unit");
-    let cgroups = Said::new(|| Ok(GROUP.to_owned()));
-    core.sockets.listen_ai(unit, cgroups).expect("listening");
-    core.list(GROUP, &[]);
-    assert!(Client::connect(&core.path(&name)).is_closed());
-    core.refused(&name, Refusal::OtherUnit);
-    core.list(GROUP, &[std::process::id()]);
-    let mut client = Client::connect(&core.path(&name));
-    let _ = frame::write_frame(&mut client.0, SocketKind::Control, MCP);
-    assert!(client.is_closed());
-    until(|| {
-        let line = format!("vilicus core: peer/{name}: closed nothing-served");
-        let lines = crate::log::captured::lines();
-        lines.iter().any(|said| said.starts_with(&line))
-    });
-    let entries = core.writer.wait_for(1);
-    assert_eq!(entries[0].principal, Principal::AiTask);
 }
 
 /// The refusal of an intruder is in the audit log, once for each kind and socket while it lasts, and that of

@@ -20,3 +20,6 @@ vilicus-module-api.workspace = true
 vilicus-types.workspace = true
 # What a client of the audit writer says, for the gates of Story 6.1: another crate vilicus-core reaches.
 vilicus-proto.workspace = true
+# The tool of the AI process double: its closed arguments and its schema (Story 10.1).
+serde.workspace = true
+serde_json.workspace = true

@@ -10,3 +10,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Its frames. The messages of MCP are written out in it, so that nothing the Core reads with has made them.
+vilicus-proto.workspace = true
+serde_json.workspace = true

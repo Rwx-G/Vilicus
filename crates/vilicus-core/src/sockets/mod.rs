@@ -8,12 +8,14 @@
 //!    keeps another, or the administrator, from being served. It has its own thread too, the only one
 //!    that reads or closes its clients: what they pass with their bytes can make that wait ([`vilicus_peer::thread`]).
 //! 2. **Verified**, before anything is read from it: a peer by its unit ([`vilicus_peer::identity`]), the
-//!    administrator as uid 0. A client refused here is sent nothing. On the socket of an AI process the
-//!    connection ends here ([`Sockets::listen_ai`]).
+//!    administrator as uid 0. A client refused here is sent nothing.
 //! 3. **Greeted**: its first frame is a `Hello` with the socket's protocol, a version the Core speaks
 //!    and, on a peer socket, the unit already verified.
 //! 4. **Served**: frames within the bounds of the socket's kind, requests answered by the socket's
 //!    [`Service`].
+//!
+//! An AI process speaks MCP instead, on its own socket alone (I24). Its requests are complete in
+//! themselves, so nothing greets first, and the socket's [`Tools`] answer (`mcp`).
 //!
 //! A peer connection also ends when the process verified exits, whoever still holds the socket. No
 //! process is watched on the administration socket, so a silent client there is closed in time. What was
@@ -46,6 +48,8 @@ pub(crate) mod admin;
 mod client;
 mod connection;
 mod directory;
+mod frames;
+mod mcp;
 pub(crate) mod peer;
 pub(crate) mod race;
 mod refusal;
@@ -56,6 +60,7 @@ pub(crate) mod tests;
 pub use client::{AdminClient, AskError, explain};
 pub use connection::{Connection, Peer, Service};
 pub use directory::{PEERS_DIRECTORY, Peers, RUNTIME_DIRECTORY, SocketError};
+pub use mcp::Tools;
 pub use peer::PeerGreeting;
 pub use race::Stop;
 pub use refusal::Refusal;
@@ -68,7 +73,9 @@ use crate::alert::{Alerts, SocketName};
 use crate::audit::Trail;
 use crate::log;
 
+use connection::{Greeted, Protocol};
 use directory::Directory;
+use mcp::Mcp;
 use race::{First, first};
 use refusal::{Refusals, Refused};
 use stuck::StuckWatch;
@@ -169,12 +176,11 @@ enum Entry {
 }
 
 /// One listening socket: what the task that accepts and the tasks of its connections share.
-struct Listening<S> {
+struct Listening<P> {
     name: SocketName,
     entry: Entry,
     alerts: Arc<Alerts>,
-    /// `None` where nothing is served to whoever is let in.
-    service: Option<Arc<S>>,
+    protocol: P,
     refusals: Refusals,
     stop: Stop,
     /// This socket alone closes.
@@ -182,7 +188,7 @@ struct Listening<S> {
     limits: Limits,
 }
 
-impl<S> Listening<S> {
+impl<P> Listening<P> {
     /// Whether nobody is accepted any more.
     fn is_over(&self) -> bool {
         self.stop.has_begun() || self.closed.has_begun()
@@ -242,7 +248,7 @@ impl Sockets {
             self.directory.admin()?,
             SocketName::Admin,
             Entry::User(ROOT),
-            Some(service),
+            Greeted(service),
             Stop::default(),
         )
     }
@@ -256,18 +262,18 @@ impl Sockets {
         cgroups: Arc<dyn UnitCgroups>,
         service: Arc<S>,
     ) -> Result<(), SocketError> {
-        self.listen_unit(unit, cgroups, Some(service))
+        self.listen_unit(unit, cgroups, Greeted(service))
     }
 
-    /// Makes the socket of `unit`, an AI process, as [`listen_peer`](Self::listen_peer) does. An AI process
-    /// speaks MCP (AD-12), which this version does not: whoever connects is verified, and then the connection
-    /// ends before anything is read from it. What serves MCP takes the place of that end.
-    pub fn listen_ai(
+    /// Makes the socket of `unit`, an AI process, as [`listen_peer`](Self::listen_peer) does, and serves MCP
+    /// with `tools` there.
+    pub fn listen_ai<T: Tools>(
         &self,
         unit: PeerUnit,
         cgroups: Arc<dyn UnitCgroups>,
+        tools: Arc<T>,
     ) -> Result<(), SocketError> {
-        self.listen_unit::<PeerGreeting>(unit, cgroups, None)
+        self.listen_unit(unit, cgroups, Mcp(tools))
     }
 
     /// Whether `unit` has a socket, where it looks for it: systemd makes another directory for a unit that it
@@ -286,11 +292,11 @@ impl Sockets {
         }
     }
 
-    fn listen_unit<S: Service>(
+    fn listen_unit<P: Protocol>(
         &self,
         unit: PeerUnit,
         cgroups: Arc<dyn UnitCgroups>,
-        service: Option<Arc<S>>,
+        protocol: P,
     ) -> Result<(), SocketError> {
         let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
         if peers.contains_key(&unit) {
@@ -303,19 +309,19 @@ impl Sockets {
             listener,
             SocketName::Peer(unit.clone()),
             Entry::Unit(expected),
-            service,
+            protocol,
             closed.clone(),
         )?;
         peers.insert(unit, closed);
         Ok(())
     }
 
-    fn serve<S: Service>(
+    fn serve<P: Protocol>(
         &self,
         listener: StdUnixListener,
         name: SocketName,
         entry: Entry,
-        service: Option<Arc<S>>,
+        protocol: P,
         closed: Stop,
     ) -> Result<(), SocketError> {
         let failed = |error| SocketError::Io {
@@ -327,7 +333,7 @@ impl Sockets {
         let thread = SocketThread::start().map_err(failed)?;
         let listening = Arc::new(Listening {
             entry,
-            service,
+            protocol,
             refusals: Refusals::new(
                 name.clone(),
                 &self.limits,
@@ -347,10 +353,10 @@ impl Sockets {
 
 /// Accepts the clients of one socket, each into a task of its own, until the Core stops or the socket is
 /// closed. The socket then closes, and so do the connections in its queue.
-async fn accept<S: Service>(
+async fn accept<P: Protocol>(
     listener: UnixListener,
     thread: Arc<SocketThread>,
-    listening: Arc<Listening<S>>,
+    listening: Arc<Listening<P>>,
 ) {
     // Closing it closes the clients in its queue.
     let listener = ClosedThere::new(listener, Arc::clone(&thread));
@@ -399,7 +405,7 @@ async fn accept<S: Service>(
 }
 
 /// Verifies the client of `stream`, before anything is read from it, then serves it.
-async fn client<S: Service>(stream: ClientStream, listening: Arc<Listening<S>>) {
+async fn client<P: Protocol>(stream: ClientStream, listening: Arc<Listening<P>>) {
     // The first thing done with it: the longer the wait, the likelier the process is gone.
     let evidence = match &listening.entry {
         Entry::Unit(_) => Evidence::of(stream.get()).map(Some),
@@ -422,10 +428,9 @@ async fn client<S: Service>(stream: ClientStream, listening: Arc<Listening<S>>) 
             }
             (Entry::Unit(_), None) => return Err(Refusal::NoPidfd.into()),
         };
-        let service = listening.service.as_ref().ok_or(Refusal::NothingServed)?;
         connection::serve(
             stream,
-            Arc::clone(service),
+            &listening.protocol,
             Arc::new(Connection::new(peer)),
             evidence.as_ref().map(|evidence| &evidence.end),
             listening.stop.clone(),

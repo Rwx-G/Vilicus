@@ -17,7 +17,7 @@ use vilicus_types::ClientFacingError;
 use super::*;
 use crate::alert::SocketName;
 use crate::sockets::admin::{ALL_REFUSED, AdminService};
-use crate::sockets::connection::NotServed;
+use crate::sockets::connection::{Greeted, NotServed};
 use crate::sockets::tests::{Ask, Client, Core, LIMITS, list, own_user, scratch};
 use crate::sockets::{Connection, ControlGroup, Entry, Service};
 
@@ -125,7 +125,7 @@ fn core<S: Service>(service: S, limits: Limits) -> (Core, PathBuf) {
             listener,
             SocketName::Admin,
             entry,
-            Some(Arc::new(service)),
+            Greeted(Arc::new(service)),
             crate::sockets::Stop::default(),
         )
         .expect("served");
@@ -489,7 +489,7 @@ fn what_is_no_secret_ends_the_connection() {
                 listener,
                 SocketName::Admin,
                 entry,
-                Some(Arc::clone(&service)),
+                Greeted(Arc::clone(&service)),
                 crate::sockets::Stop::default(),
             )
             .expect("served");

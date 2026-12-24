@@ -765,6 +765,10 @@ dependencies = [
 [[package]]
 name = "vilicus-double-ai"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "vilicus-proto",
+]
 
 [[package]]
 name = "vilicus-double-channel"
@@ -865,6 +869,8 @@ dependencies = [
 name = "vilicus-testbed"
 version = "0.0.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "vilicus-core",
  "vilicus-mod-reference",
  "vilicus-module-api",

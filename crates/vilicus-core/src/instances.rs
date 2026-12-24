@@ -179,11 +179,11 @@ impl fmt::Display for NotStarted {
 
 impl std::error::Error for NotStarted {}
 
-/// Why an instance is not known to have ended. It has its socket still.
+/// Why an instance is not known to have ended. It has no socket any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NotStopped {
-    /// The units helper refused it: nothing was done.
+    /// The units helper refused it: systemd did nothing.
     Refused,
     /// It runs, or nobody could say that it ended in time.
     MayRun,
@@ -239,7 +239,7 @@ impl<T: Tools> Instances<T> {
             return Ok(());
         }
         // That of an instance which ended by itself, in a directory that is gone.
-        self.sockets.close_peer(unit);
+        self.sockets.cut_off(unit).await;
         if self.ask(Change::Start, unit).await == Changed::Refused {
             return Err(NotStarted::Refused);
         }
@@ -258,14 +258,15 @@ impl<T: Tools> Instances<T> {
         started
     }
 
-    /// Has systemd stop `instance`, and closes its socket once it ended.
+    /// Cuts `instance` off, its open connections included, then has systemd stop it. So it reaches nothing of the
+    /// Core from then on, also when nobody can say that it ended.
     pub async fn stop(&self, instance: &Instance) -> Result<(), NotStopped> {
         let _changing = self.changing.lock().await;
         let unit = &instance.unit;
+        self.sockets.cut_off(unit).await;
         let stopped = if self.ask(Change::Stop, unit).await == Changed::Refused {
             Err(NotStopped::Refused)
         } else if self.becomes(unit, Running::No, self.bounds.stop).await {
-            self.sockets.close_peer(unit);
             Ok(())
         } else {
             Err(NotStopped::MayRun)

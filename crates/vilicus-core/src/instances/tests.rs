@@ -166,6 +166,12 @@ impl Host {
         UnixStream::connect(self.core.path(instance.unit().as_str()))
     }
 
+    /// Whether a client that connects now hears of the Core.
+    fn is_served(&self, instance: &Instance) -> bool {
+        let connected = self.connect(instance);
+        connected.is_ok_and(|socket| !Client(socket).is_closed())
+    }
+
     /// The verbs asked so far.
     fn verbs(&self) -> Vec<String> {
         let verb = |line: String| line.split(' ').next().expect("a verb").to_owned();
@@ -232,11 +238,31 @@ fn a_queued_job_is_not_an_instance_that_runs() {
     let verbs = host.verbs();
     assert_eq!(verbs.first().map(String::as_str), Some("start"));
     assert_eq!(verbs.last().map(String::as_str), Some("stop"));
+}
 
-    let (host, plugin) = (Host::new(QUEUED, lost), self::plugin());
-    host.start(&plugin).expect("started");
-    assert_eq!(host.stop(&plugin), Err(NotStopped::MayRun));
-    host.connect(&plugin).expect("it runs, so it is served");
+/// Whoever stops a compromised instance wants it cut off, whatever systemd and the helper then do.
+#[test]
+fn an_instance_that_may_still_run_is_served_no_more() {
+    for (said, expected) in [
+        ("queued\n", NotStopped::MayRun),
+        ("failed\n", NotStopped::MayRun),
+        ("", NotStopped::MayRun),
+        ("refused\n", NotStopped::Refused),
+    ] {
+        let not_done = Job {
+            said,
+            is_done: false,
+        };
+        let (host, plugin) = (Host::new(QUEUED, not_done), plugin());
+        host.start(&plugin).expect("started");
+        let unit = plugin.unit().as_str();
+        let mut open = Client::connect(&host.core.path(unit));
+        open.greet(unit);
+        assert_eq!(host.stop(&plugin), Err(expected), "{said:?}");
+        assert!(host.runs(&plugin));
+        assert!(open.is_closed(), "{said:?}");
+        assert!(!host.is_served(&plugin), "{said:?}");
+    }
 }
 
 #[test]
@@ -248,10 +274,6 @@ fn what_the_helper_refuses_was_not_done() {
     let (host, plugin) = (Host::new(refused, QUEUED), plugin());
     assert!(matches!(host.start(&plugin), Err(NotStarted::Refused)));
     assert_eq!(host.verbs(), ["start"], "nothing to wait for or to stop");
-    let (host, plugin) = (Host::new(QUEUED, refused), self::plugin());
-    host.start(&plugin).expect("started");
-    assert_eq!(host.stop(&plugin), Err(NotStopped::Refused));
-    host.connect(&plugin).expect("it runs, so it is served");
 }
 
 /// systemd refuses a start while the unit ends (`--job-mode=fail`), and it has its cgroup until its last process is

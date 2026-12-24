@@ -1268,7 +1268,7 @@ fn admin_core_with(user: u32, limits: Limits) -> (Core, PathBuf) {
             SocketName::Admin,
             Entry::User(user),
             Greeted(Arc::new(admin_service())),
-            Stop::default(),
+            &Served::new(),
         )
         .expect("served");
     let path = core.directory.join("admin/admin.sock");
@@ -1470,6 +1470,38 @@ fn the_refusal_of_an_intruder_is_audited_and_cannot_fill_the_log() {
     assert_ne!(entries[0].parameters, core.writer.entries()[0].parameters);
 }
 
+/// Whoever stops a compromised unit wants it to reach nothing from that moment, not from the end of its processes.
+#[test]
+fn a_unit_that_is_cut_off_loses_its_connections_and_what_they_were_granted() {
+    let core = Core::with_this_process(LIMITS);
+    let other = core.unit.replace("@t", "@kept");
+    core.listen(&other, Said::new(|| Ok(GROUP.to_owned())));
+    let mut kept = Client::connect(&core.path(&other));
+    kept.greet(&other);
+    let mut granted = core.greeted();
+    granted.ask(1, "bind");
+    assert!(granted.answer().result.is_ok());
+    // One request runs, and one client was not greeted yet.
+    granted.ask(2, "wait");
+    until(|| core.asked() == 2);
+    let mut silent = core.connect();
+    let unit = PeerUnit::parse(&core.unit).expect("a unit");
+    core.block_on(core.sockets.cut_off(&unit));
+    // Before it returned, not some time after.
+    core.ended.try_recv().expect("the grant was undone");
+    assert!(granted.is_closed());
+    assert!(silent.is_closed());
+    assert!(
+        Socket::connect(core.path(&core.unit)).map_or(true, |socket| Client(socket).is_closed())
+    );
+    kept.ask(3, "still served");
+    assert!(kept.answer().result.is_ok());
+    // It did nothing wrong.
+    let refused = format!("peer/{}: ", core.unit);
+    let lines = crate::log::captured::lines();
+    assert!(!lines.iter().any(|line| line.contains(&refused)));
+}
+
 /// A unit that ended may be started again, with another directory: its socket is closed alone, and made anew.
 #[test]
 fn the_socket_of_one_unit_closes_alone_and_is_made_again() {
@@ -1478,7 +1510,7 @@ fn the_socket_of_one_unit_closes_alone_and_is_made_again() {
     core.listen(&other, Said::new(|| Ok(GROUP.to_owned())));
     let unit = PeerUnit::parse(&core.unit).expect("a unit");
     assert!(core.sockets.is_listening(&unit));
-    core.sockets.close_peer(&unit);
+    core.block_on(core.sockets.cut_off(&unit));
     assert!(!core.sockets.is_listening(&unit));
     until(|| Socket::connect(core.path(&core.unit)).is_err());
     Client::connect(&core.path(&other)).greet(&other);

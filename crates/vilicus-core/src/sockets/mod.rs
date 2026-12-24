@@ -73,6 +73,7 @@ use vilicus_peer::thread::{ClientStream, ClosedThere, SocketThread};
 
 use crate::alert::{Alerts, SocketName};
 use crate::audit::Trail;
+use crate::execution::Progress;
 use crate::log;
 
 use connection::{Greeted, Protocol};
@@ -98,6 +99,10 @@ pub fn units_helper() -> UnitsHelper {
 /// Pause after the kernel refused to accept, when the Core has no descriptor left for example: the
 /// client waits in the queue meanwhile.
 const ACCEPT_AGAIN: Duration = Duration::from_millis(200);
+
+/// How long the connections of a unit that is cut off have to end. A task is dropped where it waits, and nothing of
+/// the Core holds a thread of the runtime for as long.
+const CUT_OFF: Duration = Duration::from_secs(2);
 
 /// What one client can take of the Core. `[ASSUMPTION]`: no document fixes these values. The first two
 /// also bound its memory: each request in progress holds a frame and may wait with another. They are
@@ -185,8 +190,10 @@ struct Listening<P> {
     protocol: P,
     refusals: Refusals,
     stop: Stop,
-    /// This socket alone closes.
+    /// This socket alone closes, and its connections end.
     closed: Stop,
+    /// Its connections.
+    open: Progress,
     limits: Limits,
 }
 
@@ -197,13 +204,28 @@ impl<P> Listening<P> {
     }
 }
 
+/// What cuts off the unit of a socket.
+struct Served {
+    closed: Stop,
+    open: Progress,
+}
+
+impl Served {
+    fn new() -> Self {
+        Self {
+            closed: Stop::default(),
+            open: Progress::new(),
+        }
+    }
+}
+
 /// The Core's sockets, in its runtime directory, which no other Core has while this lives.
 pub struct Sockets {
     runtime: Handle,
     directory: Directory,
     cgroup_root: PathBuf,
-    /// The units with a socket, and what closes it.
-    peers: Mutex<HashMap<PeerUnit, Stop>>,
+    /// The units with a socket.
+    peers: Mutex<HashMap<PeerUnit, Served>>,
     alerts: Arc<Alerts>,
     trail: Trail,
     stop: Stop,
@@ -251,7 +273,7 @@ impl Sockets {
             SocketName::Admin,
             Entry::User(ROOT),
             Greeted(service),
-            Stop::default(),
+            &Served::new(),
         )
     }
 
@@ -285,12 +307,21 @@ impl Sockets {
         peers.contains_key(unit) && self.directory.has_socket(unit)
     }
 
-    /// Closes the socket of `unit`, if it has one: nobody is accepted there any more. The connections of a
-    /// process of the unit end with that process.
-    pub(crate) fn close_peer(&self, unit: &PeerUnit) {
-        let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(closed) = peers.remove(unit) {
-            closed.begin();
+    /// Closes the socket of `unit`, if it has one, and ends its connections. Once this returns no request of them is
+    /// answered any more, and what was granted over them is undone. An action that began goes on to its audit entry.
+    pub(crate) async fn cut_off(&self, unit: &PeerUnit) {
+        let served = {
+            let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+            peers.remove(unit)
+        };
+        let Some(Served { closed, open }) = served else {
+            return;
+        };
+        closed.begin();
+        if !open.none(tokio::time::Instant::now() + CUT_OFF).await {
+            log::line(format_args!(
+                "peer/{unit}: closed, and a connection has not ended yet"
+            ));
         }
     }
 
@@ -306,15 +337,15 @@ impl Sockets {
         }
         let listener = self.directory.peer(&unit)?;
         let expected = ExpectedUnit::new(unit.clone(), cgroups, self.cgroup_root.clone());
-        let closed = Stop::default();
+        let served = Served::new();
         self.serve(
             listener,
             SocketName::Peer(unit.clone()),
             Entry::Unit(expected),
             protocol,
-            closed.clone(),
+            &served,
         )?;
-        peers.insert(unit, closed);
+        peers.insert(unit, served);
         Ok(())
     }
 
@@ -324,7 +355,7 @@ impl Sockets {
         name: SocketName,
         entry: Entry,
         protocol: P,
-        closed: Stop,
+        served: &Served,
     ) -> Result<(), SocketError> {
         let failed = |error| SocketError::Io {
             path: name.label().into(),
@@ -345,7 +376,8 @@ impl Sockets {
             name,
             alerts: Arc::clone(&self.alerts),
             stop: self.stop.clone(),
-            closed,
+            closed: served.closed.clone(),
+            open: served.open.clone(),
             limits: self.limits,
         });
         self.runtime.spawn(accept(listener, thread, listening));
@@ -368,10 +400,17 @@ async fn accept<P: Protocol>(
             let Ok(place) = Arc::clone(&places).acquire_owned().await else {
                 return;
             };
-            match listener.get().accept().await {
+            let accepted = listener.get().accept().await;
+            // Counted before the look below: whoever closes the socket waits for every connection that passed it.
+            let open = listening.open.begin();
+            match accepted {
                 Ok((stream, _)) if !listening.is_over() => {
                     let stream = ClientStream::new(stream, place, Arc::clone(&thread));
-                    tokio::spawn(client(stream, Arc::clone(&listening)));
+                    let listening = Arc::clone(&listening);
+                    tokio::spawn(async move {
+                        let _open = open;
+                        client(stream, listening).await;
+                    });
                 }
                 Ok((stream, _)) => {
                     drop(ClientStream::new(stream, place, Arc::clone(&thread)));
@@ -441,7 +480,8 @@ async fn client<P: Protocol>(stream: ClientStream, listening: Arc<Listening<P>>)
         .await
         .map_err(Refused::from)
     };
-    if let Err(refused) = ended.await {
+    // Dropped where it is when the unit is cut off.
+    if let First::B(Err(refused)) = first(listening.closed.begun(), ended).await {
         listening.refusals.record(refused, found);
     }
 }

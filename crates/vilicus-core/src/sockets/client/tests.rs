@@ -127,7 +127,7 @@ fn core<S: Service>(service: S, limits: Limits) -> (Core, PathBuf) {
             SocketName::Admin,
             entry,
             Greeted(Arc::new(service)),
-            crate::sockets::Stop::default(),
+            &crate::sockets::Served::new(),
         )
         .expect("served");
     let path = core.directory.join(directory::ADMIN_SOCKET_PATH);
@@ -510,7 +510,7 @@ fn what_is_no_secret_ends_the_connection() {
                 SocketName::Admin,
                 entry,
                 Greeted(Arc::clone(&service)),
-                crate::sockets::Stop::default(),
+                &crate::sockets::Served::new(),
             )
             .expect("served");
         let mut client = greeted(&core.directory.join(directory::ADMIN_SOCKET_PATH));

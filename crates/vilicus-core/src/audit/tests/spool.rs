@@ -513,6 +513,45 @@ fn a_client_that_never_pauses_does_not_keep_the_replay_from_going_on() {
     }
 }
 
+/// Clients that do nothing but write, without a pause, add an entry to the spool each time they are answered.
+/// It empties all the same, in about as many entries as it held.
+#[test]
+fn a_backlog_empties_faster_than_writes_add_to_it() {
+    const WAITING: u8 = 100;
+    let paths = new_paths("trail-writes-only");
+    let clocks = SetClocks::at(noon());
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+    let size = SpoolSize {
+        entries: 2_000,
+        reserve: 2,
+    };
+    let core = Core::of_size(paths, Writer::new(), SPOOLING, size);
+    core.lose_the_writer();
+    for number in 1..WAITING {
+        core.append(number).expect("room");
+    }
+    let clients: Vec<_> = (0..8)
+        .map(|_| {
+            let trail = core.trail.clone();
+            core.runtime.spawn(async move {
+                let mut added = 0;
+                while trail.append(&owed(200), ORDINARY).await.expect("kept") == Kept::Spooled {
+                    added += 1;
+                }
+                added
+            })
+        })
+        .collect();
+    core.writer.set(Mode::Records);
+    let added = clients.into_iter().map(|client| {
+        let ran = async { tokio::time::timeout(LONG, client).await };
+        core.runtime.block_on(ran).expect("in time").expect("ran")
+    });
+    let added: u32 = added.sum();
+    assert!(added < 3 * u32::from(WAITING), "{added} were added");
+    assert_recorded(&core.writer, (0..WAITING).chain([200]));
+}
+
 /// A writer that takes connections and does not greet holds up nobody who does not need it, however long the
 /// Core waits for its word.
 #[test]

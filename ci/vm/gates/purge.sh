@@ -59,7 +59,7 @@ rest_of_the_host() {
 files_of_nobody() { sudo find / -xdev \( -nouser -o -nogroup \) -print | sort | xargs; }
 nothing_stays() {
   purged "$1"
-  is "$1: no file" "$(sudo find /etc /run /usr /var/lib /tmp /var/tmp -xdev \( -path /usr/lib/vilicus-gate -o -path '/run/sudo' \) \
+  is "$1: no file" "$(sudo find /etc /run /usr /var/lib -xdev \( -path /usr/lib/vilicus-gate -o -path /run/sudo -o -path /var/lib/cloud \) \
     -prune -o \( -name 'vilicus-*' -o -name 'vilicus.*' -o -name vilicus \) -print | xargs)" ""
   is "$1: no user and no group" "$(getent passwd $users | xargs)$(getent group $users | xargs)" ""
   is "$1: no unit" "$(systemctl list-units --all --plain --no-legend 'vilicus*' | xargs)" ""

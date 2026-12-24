@@ -100,8 +100,8 @@ development_status:
   epic-5-retrospective: optional
 
   epic-6: in-progress
-  6-1-audit-writer-and-hmac-chain: review
-  6-2-core-audit-append-path: review
+  6-1-audit-writer-and-hmac-chain: done
+  6-2-core-audit-append-path: done
   6-3-audit-spool-and-emergency-set: ready-for-dev
   6-4-audit-verify-from-the-host: review
   epic-6-retrospective: optional

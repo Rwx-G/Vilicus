@@ -174,8 +174,8 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D168 | The egress proxy, its DNS client and the check of the address filter | Accepted |
 | D169 | The host's CLI: its prompt, its check of the Core and the frame of a secret | Accepted, amended by D172 |
 | D170 | The Debian package and the command that creates an instance | Proposed, amended by D171 and D172 |
-| D171 | The audit writer: its chain, its log and its stop | Proposed, amended by D172 |
-| D172 | The Core's way to the audit log | Proposed |
+| D171 | The audit writer: its chain, its log and its stop | Accepted, amended by D172 |
+| D172 | The Core's way to the audit log | Accepted |
 | D174 | The check of the audit chain from the host | Proposed |
 
 ## D1. Rust, single binary, no container requirement

@@ -10,9 +10,11 @@
 //! disk; until it comes the entry may or may not be there, and it is sent again **as it was**: the writer
 //! knows it by its id, and answers with the place it has.
 
+use core::time::Duration;
+
 use vilicus_types::{
-    ActionName, ClientFacingError, ErrorCode, Id, MessageKey, Principal, RetryClass, SHA256_LEN,
-    Taint, Tier, UtcMillis,
+    ActionName, AuditFlaw, ClientFacingError, ErrorCode, Id, MessageKey, Principal, RetryClass,
+    SHA256_LEN, Taint, Tier, UtcMillis,
 };
 
 use crate::message::{Message, Request, RequestBody};
@@ -27,6 +29,13 @@ pub const AUDIT_ADMIN_PROTOCOL: &str = "vilicus.audit_admin";
 
 /// Bytes of an [`AuditHash`].
 pub const AUDIT_HASH_LEN: usize = 36;
+
+/// How long the writer goes on with one [`AuditAdminRequest::Check`]: whoever asks waits for longer.
+/// `[ASSUMPTION]`
+pub const AUDIT_CHECK_TIME: Duration = Duration::from_secs(2);
+
+/// How long a check keeps an entry waiting at a time: the Core waits for longer. `[ASSUMPTION]`
+pub const AUDIT_CHECK_HOLD: Duration = Duration::from_millis(50);
 
 /// Every message of the append socket after the handshake.
 pub type AuditMessage = Message<AuditRequest, AuditReply>;
@@ -413,17 +422,119 @@ impl Wire for AuditReply {
     }
 }
 
+/// What the check of a whole chain found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditFinding {
+    /// Every record up to `head` holds. That the end was cut, or the file is an older copy of itself, does
+    /// not show in it (R68).
+    Whole {
+        /// The [`AuditOpening::log`] of the log.
+        log: Id,
+        /// Its last record when the check reached it.
+        head: AuditPosition,
+    },
+    /// As [`Whole`](Self::Whole), and [`AuditCheckStep::noted`] is no place of the chain: the note was mistyped, or
+    /// this is not the log it was taken from any more.
+    NotAsNoted {
+        /// The [`AuditOpening::log`] of the log.
+        log: Id,
+        /// Its last record when the check reached it.
+        head: AuditPosition,
+    },
+    /// Every record before `sequence` holds, and this one does not. None after it was looked at.
+    Broken {
+        /// The earliest record that does not hold. For [`AuditFlaw::Rewritten`] it, or one before it, is
+        /// another one than its writer had there.
+        sequence: u64,
+        /// Why.
+        flaw: AuditFlaw,
+    },
+}
+
+impl Wire for AuditFinding {
+    fn to_cbor(&self) -> Cbor {
+        let chain = |log: &Id, head: &AuditPosition| {
+            wire::record([("log", log.to_cbor()), ("head", head.to_cbor())])
+        };
+        match self {
+            Self::Whole { log, head } => wire::tagged("whole", chain(log, head)),
+            Self::NotAsNoted { log, head } => wire::tagged("not_as_noted", chain(log, head)),
+            Self::Broken { sequence, flaw } => wire::tagged(
+                "broken",
+                wire::record([("sequence", sequence.to_cbor()), ("flaw", flaw.to_cbor())]),
+            ),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AuditFinding";
+        let read = wire::variant(value, TYPE)?;
+        let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+        let finding = match read.name {
+            "whole" => Self::Whole {
+                log: fields.required("log")?,
+                head: fields.required("head")?,
+            },
+            "not_as_noted" => Self::NotAsNoted {
+                log: fields.required("log")?,
+                head: fields.required("head")?,
+            },
+            "broken" => Self::Broken {
+                sequence: fields.required("sequence")?,
+                flaw: fields.required("flaw")?,
+            },
+            _ => return Err(read.unknown(TYPE)),
+        };
+        fields.finish()?;
+        Ok(finding)
+    }
+}
+
+/// One step of the check of the whole chain. The writer keeps nothing between two: whoever asks gives back
+/// where the last one ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuditCheckStep {
+    /// The [`AuditAdminReply::CheckedTo`] of the step before; `None` begins at the opening.
+    pub after: Option<AuditPosition>,
+    /// A place a human noted, which the chain must still have. The same in every step of a check.
+    pub noted: Option<AuditPosition>,
+}
+
+impl Wire for AuditCheckStep {
+    fn to_cbor(&self) -> Cbor {
+        let place =
+            |name, place: &Option<AuditPosition>| place.map(|place| (name, place.to_cbor()));
+        wire::record(
+            [place("after", &self.after), place("noted", &self.noted)]
+                .into_iter()
+                .flatten(),
+        )
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AuditCheckStep")?;
+        let step = Self {
+            after: fields.optional("after")?,
+            noted: fields.optional("noted")?,
+        };
+        fields.finish()?;
+        Ok(step)
+    }
+}
+
 /// What root asks of the writer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditAdminRequest {
     /// Say which log is open and where it ends.
     Status,
+    /// Check the chain, for a bounded time.
+    Check(AuditCheckStep),
 }
 
 impl RequestBody for AuditAdminRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Status => false,
+            Self::Status | Self::Check(_) => false,
         }
     }
 }
@@ -443,6 +554,7 @@ impl Wire for AuditAdminRequest {
     fn to_cbor(&self) -> Cbor {
         match self {
             Self::Status => Cbor::from("status"),
+            Self::Check(step) => wire::tagged("check", step.to_cbor()),
         }
     }
 
@@ -451,6 +563,7 @@ impl Wire for AuditAdminRequest {
         let read = wire::variant(value, TYPE)?;
         match read.name {
             "status" => read.no_payload(TYPE).map(|()| Self::Status),
+            "check" => AuditCheckStep::from_cbor(read.payload(TYPE)?).map(Self::Check),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -466,6 +579,10 @@ pub enum AuditAdminReply {
         /// Its last place.
         head: AuditPosition,
     },
+    /// The chain holds up to this place, and goes on: ask for the next step.
+    CheckedTo(AuditPosition),
+    /// The check ended, with this.
+    Found(AuditFinding),
 }
 
 impl Wire for AuditAdminReply {
@@ -475,6 +592,8 @@ impl Wire for AuditAdminReply {
                 "status",
                 wire::record([("opening", opening.to_cbor()), ("head", head.to_cbor())]),
             ),
+            Self::CheckedTo(place) => wire::tagged("checked_to", place.to_cbor()),
+            Self::Found(finding) => wire::tagged("found", finding.to_cbor()),
         }
     }
 
@@ -491,6 +610,8 @@ impl Wire for AuditAdminReply {
                 fields.finish()?;
                 Ok(status)
             }
+            "checked_to" => AuditPosition::from_cbor(read.payload(TYPE)?).map(Self::CheckedTo),
+            "found" => AuditFinding::from_cbor(read.payload(TYPE)?).map(Self::Found),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -514,6 +635,8 @@ pub enum AuditError {
     Conflict,
     /// The call id of the request is not the entry's id.
     CallIdMismatch,
+    /// The log could not be read now, so its chain is neither known to hold nor to be broken.
+    NotChecked,
 }
 
 impl AuditError {
@@ -525,6 +648,7 @@ impl AuditError {
         Self::NotRecorded,
         Self::Conflict,
         Self::CallIdMismatch,
+        Self::NotChecked,
     ];
 }
 
@@ -537,6 +661,7 @@ impl ClientFacingError for AuditError {
             Self::NotRecorded => "audit.not_recorded",
             Self::Conflict => "audit.conflict",
             Self::CallIdMismatch => "audit.call_id_mismatch",
+            Self::NotChecked => "audit.not_checked",
         })
     }
 
@@ -548,12 +673,13 @@ impl ClientFacingError for AuditError {
             Self::NotRecorded => "error.audit.not_recorded",
             Self::Conflict => "error.audit.conflict",
             Self::CallIdMismatch => "error.audit.call_id_mismatch",
+            Self::NotChecked => "error.audit.not_checked",
         })
     }
 
     fn retry_class(&self) -> RetryClass {
         match self {
-            Self::NotRecorded | Self::NoLog => RetryClass::Retryable,
+            Self::NotRecorded | Self::NoLog | Self::NotChecked => RetryClass::Retryable,
             Self::NoKey | Self::Damaged | Self::Conflict | Self::CallIdMismatch => {
                 RetryClass::NotRetryable
             }
@@ -643,6 +769,30 @@ mod tests {
             opening: opening(),
             head: position(),
         });
+        let places = [None, Some(position())];
+        for (after, noted) in places
+            .iter()
+            .flat_map(|one| places.map(|other| (*one, other)))
+        {
+            let step = AuditCheckStep { after, noted };
+            round_trips(&AuditAdminRequest::Check(step).message(id(9)));
+        }
+        round_trips(&AuditAdminReply::CheckedTo(position()));
+        let broken = AuditFlaw::ALL.iter().map(|flaw| AuditFinding::Broken {
+            sequence: 7,
+            flaw: *flaw,
+        });
+        let whole = AuditFinding::Whole {
+            log: opening().log,
+            head: position(),
+        };
+        let not_as_noted = AuditFinding::NotAsNoted {
+            log: opening().log,
+            head: position(),
+        };
+        for finding in broken.chain([whole, not_as_noted]) {
+            round_trips(&AuditAdminReply::Found(finding));
+        }
     }
 
     /// AC4: the fields of architecture section 14 and no other. The values an action was given have no
@@ -759,7 +909,10 @@ mod tests {
         assert_eq!(codes.len(), AuditError::ALL.len());
         for error in AuditError::ALL {
             let is_retryable = error.retry_class() == RetryClass::Retryable;
-            let is_tried_again = matches!(error, AuditError::NotRecorded | AuditError::NoLog);
+            let is_tried_again = matches!(
+                error,
+                AuditError::NotRecorded | AuditError::NoLog | AuditError::NotChecked
+            );
             assert_eq!(is_retryable, is_tried_again);
         }
     }

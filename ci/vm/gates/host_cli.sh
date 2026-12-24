@@ -65,8 +65,10 @@ for unit in vilicus-gateway vilicus-audit vilicus-egress vilicus-ai@probe vilicu
 done
 begun=$(date '+%Y-%m-%d %H:%M:%S')
 
-if said=$(sudo -u $user /usr/bin/vilicus clock acknowledge 2>&1); then failed "a user of the host: $said"; fi
+status=0
+said=$(sudo -u $user /usr/bin/vilicus clock acknowledge 2>&1) || status=$?
 echo "$said"
+is "the status of a user of the host" "$status" 4
 echo "$said" | grep -q "root" || failed "a user of the host is not told why: $said"
 echo "ok: a user of the host is refused"
 runs "without core.db" 1 expect "core.db"

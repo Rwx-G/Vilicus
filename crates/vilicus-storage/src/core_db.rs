@@ -3,8 +3,8 @@
 //! the runtime policy, the accumulated uptime and the durable deadlines, the suspensions of the
 //! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
-//! acknowledged, the id of the log that has the others, and which entries of the audit spool
-//! ([`crate::AuditSpoolFile`]) wait.
+//! acknowledged, the id of the log that has the others, what the last check of its chain found, and which
+//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -35,8 +35,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use vilicus_types::{
-    AlertAudience, AlertDeliveryState, DeadlineKind, Id, RuntimePolicyKey, SuspensionCause,
-    TimeZoneName, UtcMillis,
+    AlertAudience, AlertDeliveryState, AuditFlaw, DeadlineKind, Id, RuntimePolicyKey,
+    SuspensionCause, TimeZoneName, UtcMillis,
 };
 
 use crate::authorizer::{self, Policy};
@@ -57,8 +57,8 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// together, `sqlite_sequence` keeps the id of a settled deadline from being given again, and the copy
 /// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
 /// household key is (D162). Without its audit entry a change made here would be hidden, and with an older
-/// id of the log so would be the log that took its place (D172). With older numbers of the audit spool, so
-/// would be entries that were taken out of it (D173).
+/// id of the log so would be the log that took its place (D172), as with an older check what the last one
+/// found (D174). With older numbers of the audit spool, so would be entries that were taken out of it (D173).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -71,6 +71,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_entries", "SELECT * FROM audit_entries"),
     ("audit_log", "SELECT * FROM audit_log"),
     ("audit_spool", "SELECT * FROM audit_spool"),
+    ("audit_check", "SELECT * FROM audit_check"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -164,6 +165,15 @@ const SCHEMA: &str = "
         slots INTEGER NOT NULL CHECK (slots > 0),
         first INTEGER NOT NULL CHECK (first >= 0),
         next INTEGER NOT NULL CHECK (next >= first)
+    ) STRICT;
+    CREATE TABLE audit_check (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        checked_at INTEGER NOT NULL,
+        sequence INTEGER NOT NULL CHECK (sequence >= 0),
+        log BLOB CHECK (length(log) = 16),
+        hash BLOB,
+        flaw TEXT,
+        CHECK ((log IS NULL) = (hash IS NULL) AND (log IS NULL) = (flaw IS NOT NULL))
     ) STRICT;
 ";
 
@@ -343,6 +353,36 @@ pub struct AuditSpoolRow {
     pub first: u64,
     /// The number of the next entry.
     pub next: u64,
+}
+
+/// What the last check of the audit chain found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditCheckRow {
+    /// When the Core was told, on the wall clock.
+    pub checked_at: UtcMillis,
+    /// What it was told.
+    pub result: AuditCheckResult,
+}
+
+/// How the audit chain stood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuditCheckResult {
+    /// Every entry held.
+    Whole {
+        /// The id of the log.
+        log: Id,
+        /// The number of its last entry.
+        sequence: u64,
+        /// The hash of that entry.
+        hash: Vec<u8>,
+    },
+    /// The chain was broken.
+    Broken {
+        /// The number of the earliest entry that did not hold.
+        sequence: u64,
+        /// Why.
+        flaw: AuditFlaw,
+    },
 }
 
 /// What computes and checks the MAC of the rows that must agree, under a key this crate never holds.
@@ -1239,6 +1279,60 @@ impl CoreTables<'_> {
                 signed(row.next, column("next"))?
             ],
         )
+    }
+
+    /// Stores `check` in the place of the last one.
+    pub fn set_audit_check(&self, check: &AuditCheckRow) -> Result<()> {
+        let (sequence, log, hash, flaw) = match &check.result {
+            AuditCheckResult::Whole {
+                log,
+                sequence,
+                hash,
+            } => (*sequence, Some(log.to_bytes()), Some(hash), None),
+            AuditCheckResult::Broken { sequence, flaw } => {
+                (*sequence, None, None, Some(flaw.as_str()))
+            }
+        };
+        let sequence = signed(sequence, malformed("audit_check", "sequence"))?;
+        self.change(
+            "INSERT OR REPLACE INTO audit_check (id, checked_at, sequence, log, hash, flaw)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![check.checked_at.as_millis(), sequence, log, hash, flaw],
+        )
+        .map(drop)
+    }
+
+    /// What the last check of the audit chain found; `None` when there was none.
+    pub fn audit_check(&self) -> Result<Option<AuditCheckRow>> {
+        let column = |column| malformed("audit_check", column);
+        let mut found = self.rows(
+            "SELECT checked_at, sequence, log, hash, flaw FROM audit_check",
+            [],
+            |row| {
+                let sequence = unsigned(row.get(1)?, column("sequence"))?;
+                Ok(AuditCheckRow {
+                    checked_at: instant(row.get(0)?, column("checked_at"))?,
+                    result: match (row.get(2)?, row.get(3)?, row.get::<_, Option<String>>(4)?) {
+                        (Some(log), Some(hash), None) => AuditCheckResult::Whole {
+                            log: id_of(log, || column("log"))?,
+                            sequence,
+                            hash,
+                        },
+                        (None, None, Some(flaw)) => AuditCheckResult::Broken {
+                            sequence,
+                            flaw: member_of(
+                                AuditFlaw::ALL,
+                                AuditFlaw::as_str,
+                                &flaw,
+                                column("flaw"),
+                            )?,
+                        },
+                        _ => return Err(column("flaw")),
+                    },
+                })
+            },
+        )?;
+        Ok(found.pop())
     }
 }
 

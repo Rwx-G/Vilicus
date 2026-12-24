@@ -7,8 +7,8 @@
 //!
 //! # What an open log checks, and what it does not
 //!
-//! Opening reads the opening record and the last one, not every one: the whole chain is `vilicus audit
-//! verify`'s (Story 6.4). At a start nothing in the files can tell that the end was cut or that they are an
+//! Opening reads the opening record and the last one, not every one: the whole chain is [`check_audit`]'s,
+//! which `vilicus audit verify` asks for (Story 6.4). At a start nothing in the files can tell that the end was cut or that they are an
 //! older copy of the whole: only a hash kept elsewhere does.
 //!
 //! While the log is open, only this process changes `audit.db` and `audit.db-wal`. It keeps the device,
@@ -39,10 +39,11 @@
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use vilicus_types::Id;
+use vilicus_types::{AuditFlaw, Id};
 
 use crate::authorizer::{self, Policy};
 use crate::connection;
@@ -117,6 +118,7 @@ struct FileState {
     inode: u64,
     links: u64,
     len: u64,
+    modified: (i64, i64),
     changed: (i64, i64),
 }
 
@@ -129,6 +131,7 @@ impl FileState {
                 inode: found.ino(),
                 links: found.nlink(),
                 len: found.len(),
+                modified: (found.mtime(), found.mtime_nsec()),
                 changed: (found.ctime(), found.ctime_nsec()),
             })),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -226,6 +229,38 @@ fn connect(path: &Path, key: &dyn FileKeying, access: OpenFlags) -> Result<Conne
     Ok(connection)
 }
 
+/// What SQLite will put beside the log of `directory` as it opens it, since it is not there.
+fn absent_beside(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut absent = Vec::new();
+    for name in &AUDIT_FILES[1..] {
+        let beside = directory.join(name);
+        if FileState::of(&beside)?.is_none() {
+            absent.push(beside);
+        }
+    }
+    Ok(absent)
+}
+
+/// Takes away what SQLite put beside a log: no more than an empty write-ahead log and its index.
+fn remove_made(made: &[PathBuf]) {
+    for beside in made {
+        let _ = handle::remove_if_present(beside);
+    }
+}
+
+/// A connection to the log at `path` that cannot write to it.
+fn connect_unchanged(path: &Path, key: &dyn FileKeying) -> Result<Connection> {
+    let connection = connect(path, key, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.pragma_update(None, "trusted_schema", false)?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if mode == "wal" {
+        Ok(connection)
+    } else {
+        Err(Error::AuditDbSchemaChanged)
+    }
+}
+
 /// Judges the log at `path` through a connection that cannot write to it, and, when it refuses the log, takes
 /// away what SQLite put beside it.
 fn judge_unchanged(
@@ -234,29 +269,24 @@ fn judge_unchanged(
     key: &dyn FileKeying,
     chain: &dyn AuditChain,
 ) -> Result<()> {
-    let mut made = Vec::new();
-    for name in &AUDIT_FILES[1..] {
-        let beside = directory.join(name);
-        if FileState::of(&beside)?.is_none() {
-            made.push(beside);
-        }
-    }
-    let judged = connect(path, key, OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|connection| {
-        connection.pragma_update(None, "trusted_schema", false)?;
-        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-        let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        if mode != "wal" {
-            return Err(Error::AuditDbSchemaChanged);
-        }
-        judge(&connection, chain).map(drop)
-    });
+    let made = absent_beside(directory)?;
+    let judged =
+        connect_unchanged(path, key).and_then(|connection| judge(&connection, chain).map(drop));
     if judged.is_err() {
-        for beside in made {
-            // Left there, it is no more than an empty write-ahead log and its index.
-            let _ = handle::remove_if_present(&beside);
-        }
+        remove_made(&made);
     }
     judged
+}
+
+/// The state of the `audit.db` at `path`, which is in `directory`.
+fn found_in(directory: &Path, path: &Path) -> Result<FileState> {
+    match FileState::of(path)? {
+        Some(found) => Ok(found),
+        None => Err(match left_of_a_lost_log(directory)? {
+            Some(left) => Error::AuditDbLost(left),
+            None => Error::AuditDbMissing(path.to_owned()),
+        }),
+    }
 }
 
 /// Opens `audit.db` in `directory` under `key` and `chain`. A log it refuses is as it was:
@@ -270,12 +300,7 @@ pub fn open_audit(
     chain: Box<dyn AuditChain>,
 ) -> Result<AuditLog> {
     let path = directory.join(AUDIT_FILE_NAME);
-    let Some(found) = FileState::of(&path)? else {
-        return Err(match left_of_a_lost_log(directory)? {
-            Some(left) => Error::AuditDbLost(left),
-            None => Error::AuditDbMissing(path),
-        });
-    };
+    let found = found_in(directory, &path)?;
     if found.len == 0 {
         // SQLite would take it for a new database, and write its first page.
         return Err(Error::AuditDbSchemaVersion { found: None });
@@ -300,9 +325,8 @@ pub fn open_audit(
     })
 }
 
-/// The content of the first record and the place of the last, once `connection` shows a log of this version
-/// and both hold. The connection does nothing from then on but read and add.
-fn judge(connection: &Connection, chain: &dyn AuditChain) -> Result<(Vec<u8>, AuditHead)> {
+/// Whether `connection` shows a log of this version. It does nothing from then on but read and add.
+fn judge_form(connection: &Connection) -> Result<()> {
     let version: Option<i64> = connection
         .query_row(
             "SELECT value FROM _meta WHERE key = 'audit_db_schema_version'",
@@ -323,6 +347,13 @@ fn judge(connection: &Connection, chain: &dyn AuditChain) -> Result<(Vec<u8>, Au
         return Err(Error::AuditDbSchemaChanged);
     }
     authorizer::install_direct(connection, Policy::Append)?;
+    Ok(())
+}
+
+/// The content of the first record and the place of the last, once `connection` shows a log of this version
+/// and both hold.
+fn judge(connection: &Connection, chain: &dyn AuditChain) -> Result<(Vec<u8>, AuditHead)> {
+    judge_form(connection)?;
     let opening = held(connection, chain, 0)?.entry;
     let last = last_sequence(connection)?;
     let head = AuditHead {
@@ -433,6 +464,35 @@ impl AuditLog {
         }
     }
 
+    /// Checks the chain, as [`check_audit`] does. It has a connection of its own for that: the page that
+    /// SQLCipher refuses would end the use of this one, and with it the additions.
+    pub fn check_chain(
+        &mut self,
+        key: &dyn FileKeying,
+        check: &AuditCheck<'_>,
+    ) -> Result<AuditChecked> {
+        self.check()?;
+        let checked = check_audit(&self.directory, key, check);
+        if ffi::is_root() {
+            self.take_over_new_owner()?;
+        }
+        checked
+    }
+
+    /// For the tests that run as root: the installed writer has a user of its own, and never comes here. SQLite
+    /// run as root gives a write-ahead log it opens to the owner of the database, which moves the change time
+    /// and nothing else. A write moves the time of the content too, and is no such change.
+    fn take_over_new_owner(&mut self) -> Result<()> {
+        let now = Files::of(&self.directory)?;
+        if let (Some(wal), Some(left)) = (now.wal, self.left.wal)
+            && wal.is_same_file(&left)
+            && wal.modified == left.modified
+        {
+            self.left.wal = Some(wal);
+        }
+        Ok(())
+    }
+
     /// Writes into `audit.db`, which is as it was left, the records of the write-ahead log that this process
     /// alone still reaches.
     fn merge_replaced_wal(&self) -> Error {
@@ -497,6 +557,256 @@ impl AuditLog {
     pub(crate) fn raw(&self) -> &Connection {
         &self.connection
     }
+}
+
+/// Most records read in one transaction by [`check_audit`]: a longer one would keep SQLite from using the
+/// write-ahead log again from its start.
+const CHECKED_AT_ONCE: usize = 512;
+
+/// Longest part of a record that is read: no message of the writer's socket is longer.
+const MAX_CHECKED_LEN: u32 = 1 << 20;
+
+/// Whether the content of the record of this number and this id is one a log has there.
+type IsRecord<'a> = dyn Fn(u64, &[u8], &[u8]) -> bool + 'a;
+
+/// What a log is checked with.
+#[derive(Clone, Copy)]
+pub struct AuditCheck<'a> {
+    /// What computes the hashes.
+    pub chain: &'a dyn AuditChain,
+    /// Whether the content of the record of this number and this id is one a log has there.
+    pub is_record: &'a IsRecord<'a>,
+    /// Where an earlier step ended; `None` begins with the opening.
+    pub after: Option<&'a AuditHead>,
+    /// Places the chain was seen to have. One before `after` is that step's to compare.
+    pub seen: &'a [AuditHead],
+    /// A place a human noted, which may be mistyped: it is compared once the chain is known to hold.
+    pub noted: Option<&'a AuditHead>,
+    /// How long to go on: a step ends with the first record it reads past that, and reads one at least. The time
+    /// SQLCipher takes to open the file is not in it.
+    pub time: Duration,
+}
+
+/// Where one step of the check of a log ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuditChecked {
+    /// The chain holds up to here, and may go on.
+    To(AuditHead),
+    /// The chain holds up to its last record, which is this one, in a log of this opening.
+    Whole {
+        /// The content of the first record.
+        opening: Vec<u8>,
+        /// The last record.
+        head: AuditHead,
+    },
+    /// As [`Whole`](Self::Whole), and the record that was noted is not there, or has another hash.
+    NotAsNoted {
+        /// The content of the first record.
+        opening: Vec<u8>,
+        /// The last record.
+        head: AuditHead,
+    },
+    /// The earliest record that does not hold, and why.
+    Broken {
+        /// Its number.
+        sequence: u64,
+        /// Why.
+        flaw: AuditFlaw,
+    },
+}
+
+/// Checks the chain of the `audit.db` in `directory` as `check` says, one record after the other, through a
+/// connection that cannot write. It holds one record in memory at a time, and the files are as they were after
+/// it. For an open log, [`AuditLog::check_chain`].
+///
+/// It reads the table. The index of the ids is not read: a damaged one makes an addition fail.
+///
+/// An error means that the log is not there, is of a later version, or could not be read now, and says nothing of
+/// the chain.
+pub fn check_audit(
+    directory: &Path,
+    key: &dyn FileKeying,
+    check: &AuditCheck<'_>,
+) -> Result<AuditChecked> {
+    let path = directory.join(AUDIT_FILE_NAME);
+    if found_in(directory, &path)?.len == 0 {
+        return Ok(unreadable(0));
+    }
+    let made = absent_beside(directory)?;
+    let checked = match connect_unchanged(&path, key)
+        .and_then(|connection| judge_form(&connection).map(|()| connection))
+    {
+        Ok(connection) => walk(&connection, check),
+        Err(error) => or_unreadable(error, 0),
+    };
+    remove_made(&made);
+    checked
+}
+
+fn unreadable(sequence: u64) -> AuditChecked {
+    AuditChecked::Broken {
+        sequence,
+        flaw: AuditFlaw::Unreadable,
+    }
+}
+
+/// `error`, met at the record `sequence`, when it is one of the host; the flaw it shows otherwise.
+fn or_unreadable(error: Error, sequence: u64) -> Result<AuditChecked> {
+    match error {
+        // SQLCipher answers a wrong key and a damaged first page alike.
+        Error::WrongKey => Ok(unreadable(sequence)),
+        // It was read under its key: this program is older than the one that wrote it.
+        Error::AuditDbSchemaVersion { found: Some(found) } if found > AUDIT_DB_SCHEMA_VERSION => {
+            Err(error)
+        }
+        error if error.is_environmental() => Err(error),
+        _ => Ok(unreadable(sequence)),
+    }
+}
+
+fn walk(connection: &Connection, check: &AuditCheck<'_>) -> Result<AuditChecked> {
+    let begun = Instant::now();
+    let mut last = None;
+    if let Some(after) = check.after {
+        // The caller gives it: what it says is looked for, not believed.
+        let flaw = match stored(connection, after.sequence) {
+            Ok(found) if found.hash != after.hash => Some(AuditFlaw::Hash),
+            Ok(_) => rewritten(check.seen, after),
+            Err(Error::AuditChainBroken { .. }) => Some(AuditFlaw::Missing),
+            Err(error) => return or_unreadable(error, after.sequence),
+        };
+        if let Some(flaw) = flaw {
+            let sequence = after.sequence;
+            return Ok(AuditChecked::Broken { sequence, flaw });
+        }
+        last = Some(after.clone());
+    }
+    loop {
+        let is_end = match read_on(connection, check, begun, &mut last) {
+            Ok(Ok(is_end)) => is_end,
+            Ok(Err((sequence, flaw))) => return Ok(AuditChecked::Broken { sequence, flaw }),
+            Err(error) => return or_unreadable(error, next(last.as_ref())),
+        };
+        if is_end {
+            break;
+        }
+        if let Some(last) = &last
+            && begun.elapsed() >= check.time
+        {
+            return Ok(AuditChecked::To(last.clone()));
+        }
+    }
+    let end = next(last.as_ref());
+    if check.seen.iter().any(|seen| seen.sequence >= end) {
+        let flaw = AuditFlaw::Cut;
+        return Ok(AuditChecked::Broken {
+            sequence: end,
+            flaw,
+        });
+    }
+    let Some(head) = last else {
+        let flaw = AuditFlaw::Missing;
+        return Ok(AuditChecked::Broken { sequence: 0, flaw });
+    };
+    let opening = match stored(connection, 0) {
+        Ok(first) => first.entry,
+        Err(Error::AuditChainBroken { .. }) => {
+            let flaw = AuditFlaw::Missing;
+            return Ok(AuditChecked::Broken { sequence: 0, flaw });
+        }
+        Err(error) => return or_unreadable(error, 0),
+    };
+    let is_as_noted = match check.noted {
+        Some(noted) => match stored(connection, noted.sequence) {
+            Ok(there) => there.hash == noted.hash,
+            Err(Error::AuditChainBroken { .. }) => false,
+            Err(error) => return or_unreadable(error, noted.sequence),
+        },
+        None => true,
+    };
+    Ok(if is_as_noted {
+        AuditChecked::Whole { opening, head }
+    } else {
+        AuditChecked::NotAsNoted { opening, head }
+    })
+}
+
+/// The number of the record after `last`.
+fn next(last: Option<&AuditHead>) -> u64 {
+    last.map_or(0, |last| last.sequence.saturating_add(1))
+}
+
+/// The flaw of `here`, whose hash holds, when one of `seen` had another there.
+fn rewritten(seen: &[AuditHead], here: &AuditHead) -> Option<AuditFlaw> {
+    seen.iter()
+        .any(|seen| seen.sequence == here.sequence && seen.hash != here.hash)
+        .then_some(AuditFlaw::Rewritten)
+}
+
+/// The number of the earliest record that does not hold, and why.
+type Break = (u64, AuditFlaw);
+
+/// Checks the records after `last`, as many as one transaction reads or the time since `begun` allows, and moves
+/// `last` over each that holds. Whether it came to the end.
+fn read_on(
+    connection: &Connection,
+    check: &AuditCheck<'_>,
+    begun: Instant,
+    last: &mut Option<AuditHead>,
+) -> Result<core::result::Result<bool, Break>> {
+    // From below the first number there may be, so that a record put before the opening is met.
+    let from = match last {
+        Some(last) => match i64::try_from(last.sequence) {
+            Ok(number) if number < i64::MAX => number + 1,
+            _ => return Ok(Ok(true)),
+        },
+        None => i64::MIN,
+    };
+    // A part that is too long is not brought into memory.
+    let mut statement = connection.prepare(
+        "SELECT sequence, id,
+            CASE WHEN length(entry) <= ?2 THEN entry END, CASE WHEN length(hash) <= ?2 THEN hash END
+         FROM entries WHERE sequence >= ?1 ORDER BY sequence LIMIT ?3",
+    )?;
+    let mut rows = statement.query(rusqlite::params![
+        from,
+        MAX_CHECKED_LEN,
+        i64::try_from(CHECKED_AT_ONCE).unwrap_or(i64::MAX)
+    ])?;
+    let mut read = 0;
+    while let Some(row) = rows.next()? {
+        let expected = next(last.as_ref());
+        let is_expected = match u64::try_from(row.get::<_, i64>(0)?) {
+            Ok(number) if number > expected => return Ok(Err((expected, AuditFlaw::Missing))),
+            Ok(number) => number == expected,
+            Err(_) => false,
+        };
+        let part = |column| row.get_ref(column).map(|value| value.as_blob().ok());
+        let (Some(id), Some(entry), Some(hash), true) = (part(1)?, part(2)?, part(3)?, is_expected)
+        else {
+            return Ok(Err((expected, AuditFlaw::Content)));
+        };
+        let previous = last.as_ref().map_or(&[][..], |last| &last.hash);
+        if !check.chain.verify(hash, expected, previous, entry)? {
+            return Ok(Err((expected, AuditFlaw::Hash)));
+        }
+        if !(check.is_record)(expected, id, entry) {
+            return Ok(Err((expected, AuditFlaw::Content)));
+        }
+        let here = AuditHead {
+            sequence: expected,
+            hash: hash.to_vec(),
+        };
+        if let Some(flaw) = rewritten(check.seen, &here) {
+            return Ok(Err((expected, flaw)));
+        }
+        *last = Some(here);
+        read += 1;
+        if begun.elapsed() >= check.time {
+            return Ok(Ok(false));
+        }
+    }
+    Ok(Ok(read < CHECKED_AT_ONCE))
 }
 
 #[cfg(test)]

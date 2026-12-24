@@ -2,7 +2,7 @@
 title: 'Audit writer and HMAC chain'
 epic: 6
 story: 1
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-31, AD-17, D22, D114, DC-69, D125]
@@ -163,7 +163,7 @@ An independent review on 2026-12-24, on 90347d56, found nothing Critical or High
 
 ## Decision
 
-**D171** is recorded in `doc/decisions.md` as Proposed, with its risks, its threats and the edits it asks of the other documents. The story stays in `review` until the owner has read it.
+**D171** is recorded in `doc/decisions.md`, with its risks, its threats and the edits it asks of the other documents. The owner accepted it on 2026-12-24.
 
 ## Result
 

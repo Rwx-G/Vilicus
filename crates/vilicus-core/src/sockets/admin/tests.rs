@@ -5,8 +5,10 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
-use vilicus_proto::audit::{AuditEntry, AuditError};
-use vilicus_types::{ADULT_VETO_DELAY, DeadlineKind, Principal, SuspensionCause, UtcMillis};
+use vilicus_proto::audit::{AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition};
+use vilicus_types::{
+    ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, Principal, SuspensionCause, UtcMillis,
+};
 
 use super::*;
 use crate::alert::{AdultsAlert, Alert, Alerts};
@@ -14,7 +16,7 @@ use crate::audit::Bounds;
 use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, trail_to};
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
-use crate::core_db::tests::{new_paths, utc};
+use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::record::tests::noon;
@@ -35,10 +37,14 @@ struct Core {
 
 impl Core {
     fn new(label: &str) -> Self {
+        Self::over(label, Opening::default())
+    }
+
+    fn over(label: &str, core_db: Opening) -> Self {
         let paths = new_paths(label);
         let clocks = Arc::new(SetClocks::at(noon()));
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
-        let core_db = Arc::new(Opening::default());
+        let core_db = Arc::new(core_db);
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
         core_db
             .open(&paths, on, &Arc::new(Alerts::default()), ())
@@ -442,4 +448,122 @@ fn a_command_without_its_entry_says_that_it_was_done() {
         assert_eq!(entries.len(), 2, "with that of the creation: {entries:?}");
         sending.abort();
     }
+}
+
+// Story 6.4: what a check of the audit chain found
+
+fn whole(sequence: u64) -> AuditFinding {
+    AuditFinding::Whole {
+        log: ella(),
+        head: AuditPosition {
+            sequence,
+            hash: AuditHash([9; AUDIT_HASH_LEN]),
+        },
+    }
+}
+
+impl Core {
+    fn checked(&self, finding: Option<AuditFinding>) -> Result<AdminReply, AdminRefused> {
+        self.answer(AdminRequest::AuditChecked { finding })
+    }
+
+    /// What the Core says of the chain.
+    fn chain(&self) -> Option<(UtcMillis, AuditCheckResult)> {
+        let kept = self.runtime.block_on(self.db().audit_check());
+        kept.expect("read").map(|row| (row.checked_at, row.result))
+    }
+}
+
+/// AC3: the Core keeps how the chain stood, and the check has its entry with what came of it. One that could
+/// not be made, or a note that does not match, has its entry, and takes nothing back.
+#[test]
+fn a_check_of_the_chain_is_kept_with_its_entry() {
+    let core = Core::new("admin-check");
+    assert_eq!(core.chain(), None);
+    let failed = |code| AuditOutcome::Failed(ErrorCode::from_static(code));
+    let broken = |flaw| Some(AuditFinding::Broken { sequence: 4, flaw });
+    let is_broken = |flaw| AuditCheckResult::Broken { sequence: 4, flaw };
+    let is_whole = AuditCheckResult::Whole {
+        log: ella(),
+        sequence: 7,
+        hash: vec![9; AUDIT_HASH_LEN],
+    };
+    let AuditFinding::Whole { log, head } = whole(9) else {
+        panic!("another finding")
+    };
+    let not_as_noted = AuditFinding::NotAsNoted { log, head };
+    for (finding, outcome, kept) in [
+        (Some(whole(7)), AuditOutcome::Done, is_whole.clone()),
+        (
+            Some(not_as_noted),
+            failed("audit.note_differs"),
+            is_whole.clone(),
+        ),
+        (None, failed("audit.not_checked"), is_whole.clone()),
+        (
+            broken(AuditFlaw::Hash),
+            failed("audit.chain_broken"),
+            is_broken(AuditFlaw::Hash),
+        ),
+        (
+            None,
+            failed("audit.not_checked"),
+            is_broken(AuditFlaw::Hash),
+        ),
+        (
+            Some(not_as_noted),
+            failed("audit.note_differs"),
+            is_broken(AuditFlaw::Hash),
+        ),
+        (
+            broken(AuditFlaw::Cut),
+            failed("audit.chain_changed"),
+            is_broken(AuditFlaw::Cut),
+        ),
+        (Some(whole(7)), AuditOutcome::Done, is_whole),
+        (
+            broken(AuditFlaw::Gone),
+            failed("audit.chain_changed"),
+            is_broken(AuditFlaw::Gone),
+        ),
+    ] {
+        assert_eq!(core.checked(finding), Ok(AdminReply::AuditCheckKept));
+        let entry = core.writer.entries().pop().expect("an entry");
+        assert_eq!(entry.action.as_str(), "audit.verify");
+        assert_eq!((entry.principal, entry.tier), (Principal::Cli, Tier::Read));
+        assert_eq!(entry.outcome, outcome);
+        assert_eq!(core.chain(), Some((noon(), kept)));
+        assert_eq!(core.owed(), 0);
+    }
+    assert_eq!(core.writer.entries().len(), 9);
+}
+
+/// AC3: a broken log takes nothing. The Core keeps what was found all the same. The entries wait in the spool
+/// until a log takes them, and in `core.db` once the spool has no room for one.
+#[test]
+fn a_broken_log_does_not_lose_the_check_that_found_it() {
+    let mut core = Core::over("admin-check-refused", Opening::new(SMALL));
+    core.wait_no_longer_than(SPOOLING);
+    core.writer.set(Mode::Refuses(AuditError::Damaged));
+    let flaw = AuditFlaw::Unreadable;
+    // Four fifths of six have a place there.
+    for (sequence, owed) in [0, 0, 0, 0, 1, 2].into_iter().enumerate() {
+        let sequence = sequence as u64;
+        let finding = AuditFinding::Broken { sequence, flaw };
+        let answer = core.checked(Some(finding));
+        assert_eq!(answer, Err(AdminRefused::DoneUnrecorded));
+        let kept = AuditCheckResult::Broken { sequence, flaw };
+        assert_eq!(core.chain(), Some((noon(), kept)));
+        assert_eq!(core.owed(), owed, "{sequence}");
+    }
+    core.writer.set(Mode::Records);
+    let sending = core
+        .runtime
+        .spawn(core.service.trail.clone().send_core_entries());
+    let entries = core.writer.wait_for(7);
+    let checks = entries
+        .iter()
+        .filter(|entry| entry.action.as_str() == "audit.verify");
+    assert_eq!(checks.count(), 6, "beside that of the creation");
+    sending.abort();
 }

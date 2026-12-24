@@ -51,6 +51,13 @@ So that I can see at the host whether services, members, migrations, the audit c
 **When** it finishes
 **Then** an audit entry records the command and its outcome
 
+**AC7 (Story 6.4) (D174, R79)**
+**Given** an instance whose Core and audit writer run
+**When** a week passed since the last check of the audit chain, whoever asked for it
+**Then** the chain is checked without anyone asking, and also after the host was off when the check was due
+**And** a chain that is broken alerts the instance admin, once until it is whole again or another log began, and so does a check that could not run for two weeks
+**And** the status gives the date and the result of the last check, says when that result is from before the log was lost, and whether the log takes entries now
+
 **Dependencies:**
 - Story 6.4 (audit chain state)
 - Story 8.1 (notification delivery failures)

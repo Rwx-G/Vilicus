@@ -88,4 +88,6 @@ ask() { ask_as vilicus-core "$1
 trap reset_units EXIT
 # package.sh is about the installation, and makes its own.
 test -n "${gate_installs:-}" || install_shipped
+# The journal is read from a whole second on, in which the start that the installation made may have ended.
+sleep 1
 begun=$(date '+%Y-%m-%d %H:%M:%S')

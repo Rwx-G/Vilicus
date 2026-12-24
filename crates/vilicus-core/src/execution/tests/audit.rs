@@ -1,10 +1,13 @@
 //! Story 6.2, AC2 to AC4 over a whole Core: one entry for each kind of thing it records, and no secret in
 //! any entry or line of the log.
 
-use vilicus_proto::admin::{AdminReply, AdminRequest};
-use vilicus_proto::audit::AuditEntry;
-use vilicus_types::TimeZoneName;
+use std::sync::atomic::AtomicBool;
 
+use vilicus_proto::admin::{AdminReply, AdminRequest};
+use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, ParametersHash};
+use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
+
+use super::super::writer::RECORDED_AT_ONCE;
 use super::*;
 use crate::audit::{Audited, Authentication, Event as Recorded};
 use crate::clock::testing::SetClocks;
@@ -12,6 +15,8 @@ use crate::core_db::tests::new_paths;
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::log::tests::leaked;
+use crate::record::RecordProvenance;
+use crate::record::tests_call::{ai_task, task};
 use crate::recovery::RecoveryRefused;
 use crate::sockets::admin::AdminService;
 use crate::unlock::UnlockRefused;
@@ -220,6 +225,134 @@ fn an_unlock_goes_on_while_the_writer_is_away() {
     let unlocked = instance.runtime.block_on(trail.unlocked(ella(), Ok(7)));
     assert!(matches!(unlocked, Ok(7)));
     assert!(begun.elapsed() < LONG);
+}
+
+/// Every tier but a read waits for the log before it begins (AD-17): with none, a read alone runs.
+#[test]
+fn every_tier_but_a_read_needs_the_log_to_begin() {
+    for tier in Tier::ALL.iter().copied() {
+        let instance = Instance::new(&format!("tier-{tier}").to_lowercase());
+        let (writers, _) = instance.open();
+        instance.writer.set(Mode::Refuses(AuditError::NoLog));
+        let asked = Invocation {
+            audited: Audited::new(audited().action().clone(), tier, &true).expect("hashed"),
+            ..invocation()
+        };
+        let has_run = Arc::new(AtomicBool::new(false));
+        let runs = Arc::clone(&has_run);
+        let mut job = Some(asked_call(
+            instance.execution.handlers(),
+            "add",
+            "by its tier",
+        ));
+        let answer = instance.runtime.block_on(instance.execution.act(
+            ActionTimer::start(),
+            &writers,
+            &name("tasks"),
+            (own_action(), asked),
+            move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+                runs.store(true, Ordering::SeqCst);
+                job.take().expect("once")(file, call, invocation)
+            },
+        ));
+        assert!(matches!(answer, Err(ActionError::Unaudited { .. })));
+        assert_eq!(has_run.load(Ordering::SeqCst), tier == Tier::Read, "{tier}");
+    }
+}
+
+/// The whole entry of what an assistant did on a task, in a session that read what a stranger wrote (P9).
+#[test]
+fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
+    let instance = Instance::new("entry-tainted");
+    let (writers, _) = instance.open();
+    let task = task();
+    let call = Call {
+        implicit_inputs: vec![RecordProvenance {
+            id: owed(42).entry().id,
+            labels: RecordLabels::TRUSTED,
+            author: Some(ella()),
+            data_types: vec![DataType::Meals],
+            free_text: Vec::new(),
+        }],
+        ..ai_task(Taint::External)
+    };
+    let action = ActionName::from_static("tasks.add");
+    let parameters = "a parameter".to_owned();
+    let asked = Invocation {
+        audited: Audited::new(action.clone(), Tier::ReversibleWrite, &parameters).expect("hashed"),
+        ..invocation()
+    };
+    let job = asked_call(instance.execution.handlers(), "add", "by an assistant");
+    let tasks = name("tasks");
+    let acting = instance
+        .execution
+        .act(ActionTimer::start(), &writers, &tasks, (call, asked), job);
+    let (answer, _) = instance.runtime.block_on(acting).expect("done");
+    let CallResult::Committed(done) = answer else {
+        panic!("a new call")
+    };
+    let entry = instance.writer.wait_for(1).remove(0);
+    let encoded = vilicus_proto::CanonicalBytes::encode(&parameters).expect("encoded");
+    let expected = AuditEntry {
+        id: entry.id,
+        at: entry.at,
+        principal: Principal::AiTask,
+        member: Some(ella()),
+        assistant: None,
+        task: Some(task),
+        capability_token: None,
+        action,
+        tier: Tier::ReversibleWrite,
+        identifiers: AuditIdentifiers::new(vec![done.changes[0].id]).expect("one"),
+        parameters: ParametersHash(vilicus_crypto::sha256(encoded.as_bytes())),
+        taint: Taint::External,
+        outcome: AuditOutcome::Done,
+    };
+    assert_eq!(entry, expected);
+}
+
+/// The entries the file of `tasks` holds, acknowledged or not.
+fn rows(instance: &Instance, writers: &PartitionWriters) -> usize {
+    let writer = writers.writer(&name("tasks")).expect("an open file");
+    let read = writer.run(|file| file.handle.pending_audit_intents(0, 1000));
+    let read = instance.runtime.block_on(read).expect("ran").value;
+    read.expect("read").len()
+}
+
+/// A file that stays open does not keep the entries the log has: they go, many at once.
+#[test]
+fn acknowledged_entries_leave_a_file_that_stays_open() {
+    let instance = Instance::new("entries-removed");
+    let (writers, _) = instance.open();
+    let act = |number: usize| {
+        let act = instance.act(&writers, "add", &format!("title {number}"));
+        instance.runtime.block_on(act).expect("done");
+    };
+    (1..RECORDED_AT_ONCE).for_each(act);
+    assert_eq!(rows(&instance, &writers), RECORDED_AT_ONCE - 1);
+    act(RECORDED_AT_ONCE);
+    assert_eq!(rows(&instance, &writers), 0);
+}
+
+/// Those that are left go as the file closes.
+#[test]
+fn acknowledged_entries_leave_a_file_that_closes() {
+    let instance = Instance::new("entries-closed");
+    let (writers, _) = instance.open();
+    let act = instance.act(&writers, "add", "the last");
+    instance.runtime.block_on(act).expect("done");
+    assert_eq!(rows(&instance, &writers), 1);
+    drop(writers);
+    instance.close(LONG);
+    let tasks = instance.files.iter();
+    let tasks = tasks
+        .map(|scope| &scope.file)
+        .find(|file| file.module() == &name("tasks"))
+        .expect("a file");
+    let handle = vilicus_storage::open::<vilicus_storage::Write>(tasks, &KEY).expect("opened");
+    let left = handle.pending_audit_intents(0, 1000).expect("read");
+    handle.close().expect("closed");
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// Review L2: a job that commits, then gives an error, has the one entry of what it committed, and nobody is

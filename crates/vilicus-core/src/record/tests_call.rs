@@ -88,7 +88,7 @@ pub(crate) fn noe() -> Id {
     member_id(2)
 }
 
-pub(super) fn task() -> Id {
+pub(crate) fn task() -> Id {
     member_id(9)
 }
 
@@ -145,7 +145,7 @@ pub(super) fn consumed_in(session: Taint) -> Consumed {
 }
 
 /// An AI task acting for Ella, its writes unapproved.
-pub(super) fn ai_task(session: Taint) -> Call {
+pub(crate) fn ai_task(session: Taint) -> Call {
     Call {
         principal: Principal::AiTask,
         source: Source::AiTask(task()),

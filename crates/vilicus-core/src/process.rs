@@ -282,7 +282,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// [`run`], with a socket for each of `units`, whose cgroups `cgroups` tells: the doubles of the peers
 /// whose stories are not built connect to them in the release gate of Story 5.3. They serve the
-/// handshake and `Ping`. The gate has systemd start the units, and each socket is made once its directory is.
+/// handshake and `Ping`. The gate has systemd start the units, and each socket is made once its directory is,
+/// and again once systemd made another one, for a unit that it started again.
 #[cfg(feature = "testing")]
 pub fn run_with_peers(
     handlers: Handlers,
@@ -290,19 +291,24 @@ pub fn run_with_peers(
     cgroups: Arc<dyn crate::sockets::UnitCgroups>,
 ) -> Result<(), StartError> {
     run_with_sockets(handlers, |sockets| async move {
-        let mut waiting = units;
-        while !waiting.is_empty() {
-            waiting.retain(|unit| {
+        let has_directory = |unit: &crate::sockets::PeerUnit| {
+            Path::new(crate::sockets::PEERS_DIRECTORY)
+                .join(unit.as_str())
+                .is_dir()
+        };
+        loop {
+            for unit in &units {
+                // Without a directory nothing is cut off: the gate looks at how a connection ends by itself.
+                if sockets.is_listening(unit) || !has_directory(unit) {
+                    continue;
+                }
+                sockets.cut_off(unit).await;
                 let service = Arc::new(crate::sockets::PeerGreeting);
                 match sockets.listen_peer(unit.clone(), Arc::clone(&cgroups), service) {
-                    Err(SocketError::NoDirectory(_)) => true,
-                    Err(error) => {
-                        log::line(format_args!("{unit}: no socket: {error}"));
-                        false
-                    }
-                    Ok(()) => false,
+                    Ok(()) | Err(SocketError::NoDirectory(_)) => {}
+                    Err(error) => log::line(format_args!("{unit}: no socket: {error}")),
                 }
-            });
+            }
             tokio::time::sleep(LOOK_AGAIN).await;
         }
     })

@@ -10,9 +10,9 @@
 //! Core that could put a link in the place of one would choose what root mounts there (R57). That directory is
 //! root's, and nobody but root and the group of the Core gets through it. systemd makes one directory in it for
 //! an instance, before the instance starts, and removes it afterwards. The Core makes files there, no more than the
-//! file system they are on holds, and cannot replace the directory. It makes `core.sock` under another name first, as in `new/`: a move from one of its
-//! mounts to the other is none the kernel does. The socket is open to every user, since a peer runs under
-//! another one: what keeps the others out is the directory of root.
+//! file system they are on holds, and cannot replace the directory. It makes `core.sock` under another name first,
+//! as in `new/`: a move from one of its mounts to the other is none the kernel does. The socket is open to every
+//! user, since a peer runs under another one: what keeps the others out is the directory of root.
 //!
 //! The move takes the place of whatever has that name, a socket the last Core left or a link, without
 //! following it, and in one step: at no time does the path lead to a socket with another mode.

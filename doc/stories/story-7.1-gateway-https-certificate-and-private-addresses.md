@@ -2,7 +2,7 @@
 title: 'Gateway HTTPS, certificate and private addresses'
 epic: 7
 story: 1
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-4, FR-6, FR-65, AD-14, AD-22, AD-55, D27, D51, E3, D137, D138, DC-78, DC-79]
@@ -19,8 +19,8 @@ So that members reach the Core over HTTPS without the Gateway ever deciding anyt
 **AC1 (AD-55, AD-22, D27)**
 **Given** the package is installed and the Gateway unit is socket activated
 **When** a browser connects over HTTPS
-**Then** TLS 1.3 only is served by rustls with the aws-lc-rs provider, whose key exchange groups list X25519MLKEM768 first, then X25519, secp256r1 and secp384r1; rustls as a TLS 1.3 server takes the first group of the client's list that it supports, so the hybrid exchange is used when the client lists it first, and a client without it connects classically (E3, D27 clarified; the server does not force the hybrid group, which would need custom TLS code)
-**And** a test, in the shape of `spikes/hybrid-kex/tests/handshake.rs`, shows a default rustls client getting X25519MLKEM768, X25519-only and P-256-only clients connecting, the server following the client's group order, and a TLS 1.2-only client refused
+**Then** TLS 1.3 only is served by rustls with the aws-lc-rs provider, whose key exchange groups are X25519MLKEM768, X25519 and secp256r1, in that order; rustls chooses the group, so the hybrid exchange is used whenever the client lists it, and a client without it connects with the first of the two others it lists (E3, D27 as amended by D177, decided by the owner on 2026-12-24)
+**And** a test, in the shape of `spikes/hybrid-kex/tests/handshake.rs`, shows a default rustls client getting X25519MLKEM768, X25519-only and P-256-only clients connecting, a client with P-384 alone refused, one that offers X25519, P-256 and P-384 connecting without a second round trip, and a TLS 1.2-only client refused
 **And** the Gateway holds no address family of its own beyond the socket passed by systemd
 
 **AC2 (FR-65, AD-22, D51)**
@@ -166,7 +166,7 @@ The implementer made them. **The owner accepted D177 on 2026-12-24,** with three
 
 ## Decision
 
-**D177,** accepted by the owner on 2026-12-24, is drafted with its row, and with the edits it asks of D27, of the spine and of the sprint status, for whoever merges this branch. The risks R86 to R90 are in `doc/architecture.md`, and the threats T96 and T97 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
+**D177** is recorded in `doc/decisions.md`, with the edits it asked of D27 and of the spine. The risks R86 to R90 are in `doc/architecture.md`, and the threats T96 and T97 in `doc/threat-model.md`. The owner accepted it on 2026-12-24.
 
 ## Result
 

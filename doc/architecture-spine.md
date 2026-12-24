@@ -196,7 +196,7 @@ flowchart BT
 
 - **Binds:** FR-1 to FR-3, FR-53, FR-54, FR-111, DC-63, DC-68
 - **Prevents:** processes and packaging scripts disagreeing on where state, sockets and secrets live.
-- **Rule:** non-secret configuration in `/etc/vilicus/vilicus.toml`, which with its directory belongs to root and is writable by nobody else: a missing file gives the defaults, and one that is refused keeps the Core from starting (D164); install-time secrets through systemd credentials; runtime secrets as AD-25; data in `/var/lib/vilicus` owned by the Core's static user, with `audit.db` in a subdirectory owned by the audit writer's user; sockets in `/run/vilicus`; runtime policy in `core.db`. No process reads a secret from an environment variable or a command-line argument. The instance key credential is sealed, on a host with a TPM, to the TPM's Secure Boot policy only (PCR 7), so kernel updates do not lock the house; a live image signed under the same Secure Boot authorities can unseal it (R50), and a pcrlock hook re-seals it before a Secure Boot database or SBAT update; after an unseal failure the instance admin restores the instance key from a backup with the backup private key, per the recovery runbook [ADOPTED, D96, D108]. Secrets that let a device open the house (AD-25) are sealed to PCR 7 plus a signed PCR 11 policy (unified kernel images measured by `systemd-measure`), which E31 tests on Debian 13 [ADOPTED, D108]. The Gateway's TLS certificate and key are a systemd credential of the Gateway unit; renewal hooks run `systemctl reload-or-restart vilicus-gateway`. Confirmed values are named constants in `vilicus-types`; only the backup schedule, the certificate alert lead time and the audit spool size are operator-tunable in `vilicus.toml` (D113). `[ASSUMPTION]` on the paths.
+- **Rule:** non-secret configuration in `/etc/vilicus/vilicus.toml`, which with its directory belongs to root and is writable by nobody else: a missing file gives the defaults, and one that is refused keeps the Core from starting (D164); install-time secrets through systemd credentials; runtime secrets as AD-25; data in `/var/lib/vilicus` owned by the Core's static user, with `audit.db` in a subdirectory owned by the audit writer's user; sockets in `/run/vilicus`; runtime policy in `core.db`. No process reads a secret from an environment variable or a command-line argument. The instance key credential is sealed, on a host with a TPM, to the TPM's Secure Boot policy only (PCR 7), so kernel updates do not lock the house; a live image signed under the same Secure Boot authorities can unseal it (R50), and a pcrlock hook re-seals it before a Secure Boot database or SBAT update; after an unseal failure the instance admin restores the instance key from a backup with the backup private key, per the recovery runbook [ADOPTED, D96, D108]. Secrets that let a device open the house (AD-25) are sealed to PCR 7 plus a signed PCR 11 policy (unified kernel images measured by `systemd-measure`), which E31 tests on Debian 13 [ADOPTED, D108]. The Gateway's TLS certificate and key are the systemd credentials `vilicus.tls-certificate` and `vilicus.tls-key` of the Gateway unit; renewal hooks run `systemctl reload-or-restart vilicus-gateway`. Confirmed values are named constants in `vilicus-types`; only the backup schedule, the certificate alert lead time and the audit spool size are operator-tunable in `vilicus.toml` (D113). `[ASSUMPTION]` on the paths.
 
 ### AD-23: Schema changes move forward only, per file [ADOPTED]
 
@@ -413,6 +413,8 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | Path | Listener | Clients | Protocol | Identity check | Permissions |
 | --- | --- | --- | --- | --- | --- |
 | `core/peer/<unit>/core.sock` | Core | One peer instance (Gateway, AI process, plugin, adapter, fetcher, `vilicus wg`) | CBOR (AD-12); MCP for AI processes | Unit name by `SO_PEERPIDFD` (AD-24) | Reachable only by that unit |
+| TCP 443 of the private addresses of the host (`vilicus-gateway.socket`) | systemd, for the Gateway | Browsers and apps | HTTPS (AD-14) | TLS, then the Core; peers by address until the bootstrap (D177) | `IPAddressAllow=` of the socket unit |
+| TCP 8444 of the same (`vilicus-gateway-setup.socket`), until the instance certificate is installed | systemd, for the Gateway | The operator's browser | HTTPS with the temporary certificate (D138) | Private addresses alone | The same |
 | `core/session/<id>.sock` | Core | `vilicus mcp-bridge` of one connector child (AD-53) | MCP | Connector unit by `SO_PEERPIDFD`, bound to one session token | Reachable only by that connector unit |
 | `core/admin/admin.sock` | Core | Root CLI | CBOR | uid 0 by `SO_PEERCRED`; the CLI checks that the Core's unit listens before it sends a byte (D169) | Directory of the Core's user, mode 0700 |
 | `units/units.sock` | systemd, for the units helper | Core only | One line of text each way (D166) | uid of the Core's user by `SO_PEERCRED` | Socket of the Core's user, mode 0600, in a directory of root |
@@ -462,13 +464,14 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | Debian target | 13 (trixie), amd64 for V0.1 |
 | OpenSSL (system, for SQLCipher and webauthn-rs) | Debian 13 libssl3, 3.5 LTS line |
 | tokio | 1.53.3, features `rt-multi-thread`, `net`, `sync`, `time` |
-| axum / hyper | 0.8.9 / 1.12.0 |
-| rustls (aws-lc-rs provider) / tokio-rustls | 0.23.46 / 0.26.6 |
+| hyper, features `server` and `http1`, with no framework above it (D177) | 1.13.1 |
+| rustls (aws-lc-rs provider, without `tls12`) / tokio-rustls | 0.23.49 / 0.26.6 |
+| serde_json (the JSON of the client API) | 1.0.157 |
 | rusqlite with `sqlcipher` (links the SQLCipher of `vilicus-storage`, D143, D157) | 0.41.1 |
 | SQLCipher (vendored amalgamation, built by `vilicus-storage`, D143, D157) | 4.20.0 (tag v4.20.0) |
 | webauthn-rs | 0.5.5 (feature `danger-allow-state-serialisation`, for the step-up challenge only) |
 | argon2 | 0.6.0, pinned exactly, without the `parallel` feature |
-| aws-lc-rs (AES-256-GCM, HKDF) | as pulled by rustls 0.23.46 |
+| aws-lc-rs (AES-256-GCM, HKDF, and the ECDSA P-256 of the temporary certificate, D177) | 1.19.0, as pulled by rustls |
 | zeroize | 1.9.1 |
 | rmcp | 3.5.1 (MCP 2026-07-28) |
 | opaque-ke / @serenity-kit/opaque | 4.0.1 / 1.1.0 |

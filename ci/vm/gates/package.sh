@@ -108,7 +108,7 @@ for delay in 0 0.05 0.1 0.15 0.2 0.25 0.3 0.35 0.4 0.5 0.55 0.6 0.65 0.7 1; do
   sudo test -e $sealed || continue
   opens "the instance of a command that was killed as it ended"
   sudo systemctl stop vilicus.target
-  sudo find $data $store \( -name 'core.db*' -o -name 'vilicus.*' -o -name 'audit.db*' -o -name new-log \) -delete
+  sudo find $data $store \( -name 'core.db*' -o -name 'vilicus.*' -o -name 'audit.db*' -o -name 'audit-spool*' -o -name new-log \) -delete
 done
 if sudo test -e $data/core.db; then
   # shellcheck disable=SC2086

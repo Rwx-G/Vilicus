@@ -1874,6 +1874,9 @@ fn a_panic_of_the_core_is_not_counted_as_a_consumers_failure() {
         fn id_random(&mut self) -> [u8; 10] {
             self.inner.id_random()
         }
+        fn parameter_hashes(&self) -> crate::audit::ParameterHashes {
+            self.inner.parameter_hashes()
+        }
     }
     let (registry, files, mut stamper) = standard("core-panic");
     let handle = files.of("notes");

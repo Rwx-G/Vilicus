@@ -34,9 +34,15 @@ pub type AuditMessage = Message<AuditRequest, AuditReply>;
 /// Every message of the administration socket after the handshake.
 pub type AuditAdminMessage = Message<AuditAdminRequest, AuditAdminReply>;
 
-/// SHA-256 of an action's parameters in their canonical encoding.
+/// What stands for an action's parameters: an HMAC-SHA-256 under a key of the Core, over the id of the entry
+/// and the SHA-256 of their canonical encoding (D176). The audit writer cannot check it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParametersHash(pub [u8; SHA256_LEN]);
+
+impl ParametersHash {
+    /// In place of the hash where the Core had no key to make it: the entry says nothing of the parameters.
+    pub const NONE: Self = Self([0; SHA256_LEN]);
+}
 
 impl Wire for ParametersHash {
     fn to_cbor(&self) -> Cbor {

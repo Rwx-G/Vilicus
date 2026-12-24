@@ -19,7 +19,7 @@ use vilicus_types::{
 };
 
 use super::connection::{Connection, Service};
-use crate::audit::{Audited, Event, OwedEntry, Trail, Unrecorded, entry_now, outcome};
+use crate::audit::{Audited, Event, OwedEntry, Trail, Unrecorded, outcome};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 
@@ -183,7 +183,7 @@ impl AdminService {
                 suspension,
                 last_doubt,
             } => {
-                let owed = entry_now(Event::Command {
+                let owed = self.trail.made(Event::Command {
                     audited,
                     outcome: AuditOutcome::Done,
                 })?;

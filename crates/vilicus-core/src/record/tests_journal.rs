@@ -23,6 +23,7 @@ use super::{
     RecordError, ReportTo, decode_row, effects_to_perform, record_effect_outcome,
     retry_failed_effect, run_call,
 };
+use crate::audit::ParameterHashes;
 use crate::audit::tests::audited;
 
 fn key<'a>(call: &'a Call, invocation: &Invocation) -> CallKey<'a> {
@@ -380,6 +381,10 @@ impl super::Stamper for RacingClock {
 
     fn id_random(&mut self) -> [u8; 10] {
         super::Stamper::id_random(&mut self.0)
+    }
+
+    fn parameter_hashes(&self) -> ParameterHashes {
+        super::Stamper::parameter_hashes(&self.0)
     }
 }
 

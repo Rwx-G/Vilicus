@@ -8,9 +8,8 @@
 //!
 //! Names the code declares, opaque identifiers, and one hash. What a client gave, its text, a path or a
 //! secret, has no way in: an outcome is a code of a closed set ([`outcome`]), and parameters are hashed
-//! ([`Audited`]). A secret is not even among the parameters: its hash could be guessed at leisure by whoever
-//! reads the log. So can that of any other parameter with few likely values: the log is as confidential as
-//! that (`doc/architecture.md` section 14).
+//! ([`Audited`]) under a key of the Core ([`ParameterHashes`]), so that whoever has the log alone cannot try
+//! likely values against it. A secret is not even among the parameters: who also has the key could.
 //!
 //! # What is committed is never without its entry
 //!
@@ -62,7 +61,7 @@ pub(crate) mod outcome;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use entry::{Audited, OwedEntry};
+pub use entry::{Audited, OwedEntry, ParameterHashes};
 pub(crate) use entry::{Authentication, Event};
 use link::{Ask, Asked, Link};
 
@@ -217,6 +216,11 @@ impl Trail {
         })))
     }
 
+    /// What stands for the parameters of an action in its entry.
+    pub fn parameter_hashes(&self) -> &ParameterHashes {
+        self.0.core_db.parameter_hashes()
+    }
+
     /// What the end of the process waits for.
     pub(crate) fn actions(&self) -> &Progress {
         &self.0.actions
@@ -265,7 +269,7 @@ impl Trail {
             how,
             outcome,
         };
-        let Ok(owed) = made(event) else { return };
+        let Ok(owed) = self.made(event) else { return };
         // To its end when whoever unlocks leaves, and before that of the process.
         let (trail, running) = (self.clone(), self.begin());
         let recording = tokio::spawn(async move {
@@ -277,9 +281,15 @@ impl Trail {
         let _ = recording.await;
     }
 
+    /// The entry of `event`, which happened now. The log of the Core tells when there is none.
+    pub(crate) fn made(&self, event: Event<'_>) -> Result<OwedEntry, Unrecorded> {
+        entry_now(event, self.parameter_hashes())
+            .inspect_err(|error| log::line(format_args!("audit: {error}")))
+    }
+
     /// Records what happened: returns once its entry is in the log.
     pub(crate) async fn record(&self, event: Event<'_>) -> Result<(), Unrecorded> {
-        self.append(&made(event)?).await
+        self.append(&self.made(event)?).await
     }
 
     /// Returns once `owed` is in the log, since now or since an earlier attempt.
@@ -358,16 +368,11 @@ impl Trail {
     }
 }
 
-/// [`entry_now`], which the log of the Core tells of when there is none.
-fn made(event: Event<'_>) -> Result<OwedEntry, Unrecorded> {
-    entry_now(event).inspect_err(|error| log::line(format_args!("audit: {error}")))
-}
-
 /// The entry of `event`, which happened now, on the clock and the generator of the host.
-pub(crate) fn entry_now(event: Event<'_>) -> Result<OwedEntry, Unrecorded> {
+fn entry_now(event: Event<'_>, hashes: &ParameterHashes) -> Result<OwedEntry, Unrecorded> {
     let mut random = [0; 10];
     vilicus_crypto::os_random(&mut random).map_err(|_| Unrecorded::NotMade)?;
     event
-        .entry(HostClocks::default().read().wall, random)
+        .entry(HostClocks::default().read().wall, random, hashes)
         .map_err(|_| Unrecorded::NotMade)
 }

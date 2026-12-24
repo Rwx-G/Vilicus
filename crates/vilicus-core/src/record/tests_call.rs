@@ -21,6 +21,7 @@ use super::{
     Authority, Call, CallOutcome, CallResult, Consumed, EventDelivery, Invocation, RecordChange,
     RecordError, RecordProvenance, Stamper, check_stored_rows, insert, run_call,
 };
+use crate::audit::ParameterHashes;
 use crate::audit::tests::audited;
 
 const NOTE_FIELDS: &[Field] = &[
@@ -118,6 +119,10 @@ impl Stamper for TestStamper {
         let mut random = [0; 10];
         random[6..].copy_from_slice(&self.issued.to_be_bytes());
         random
+    }
+
+    fn parameter_hashes(&self) -> ParameterHashes {
+        ParameterHashes::default()
     }
 }
 
@@ -743,6 +748,10 @@ impl Stamper for PanickingStamper {
 
     fn id_random(&mut self) -> [u8; 10] {
         self.0.id_random()
+    }
+
+    fn parameter_hashes(&self) -> ParameterHashes {
+        self.0.parameter_hashes()
     }
 }
 

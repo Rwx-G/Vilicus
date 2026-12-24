@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vilicus_core::api::{ApiFiles, Apis, Layered, NoApiFiles};
-use vilicus_core::audit::Audited;
+use vilicus_core::audit::{Audited, ParameterHashes};
 use vilicus_core::availability::{Generation, ModuleStates, MonotonicClock};
 use vilicus_core::boundary::Boundary;
 use vilicus_core::bus::{DeliveryReport, Link, LinkTable, deliver_outbox};
@@ -61,6 +61,10 @@ impl Stamper for TestStamper {
         let mut random = [0; 10];
         random[6..].copy_from_slice(&self.issued.to_be_bytes());
         random
+    }
+
+    fn parameter_hashes(&self) -> ParameterHashes {
+        ParameterHashes::default()
     }
 }
 

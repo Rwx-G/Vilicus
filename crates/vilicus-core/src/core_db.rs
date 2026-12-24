@@ -46,7 +46,7 @@ use vilicus_types::{
 
 use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
-use crate::audit::{Audited, Event, OwedEntry};
+use crate::audit::{Audited, Event, OwedEntry, ParameterHashes};
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
@@ -159,11 +159,15 @@ struct CoreKey(DatabaseKey);
 /// The key of the MAC over the rows that must agree, held until the file closes, past the wipe of SIGTERM.
 struct CoreRowSeal(CoreRowsKey);
 
-/// Both keys, derived from the instance key of `paths`, which is wiped as this returns.
-fn keys_at(paths: &CorePaths) -> Result<(CoreKey, Box<dyn RowSeal>), CoreDbUnavailable> {
+fn instance_key_at(paths: &CorePaths) -> Result<InstanceKey, CoreDbUnavailable> {
     InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)
         .map_err(CoreDbUnavailable::NoInstanceKey)
-        .and_then(keys_of)
+}
+
+/// Both keys, derived from the instance key of `paths`, which is wiped as this returns.
+#[cfg(any(test, feature = "testing"))]
+fn keys_at(paths: &CorePaths) -> Result<(CoreKey, Box<dyn RowSeal>), CoreDbUnavailable> {
+    instance_key_at(paths).and_then(keys_of)
 }
 
 /// Both keys, derived from `instance`, which is wiped as this returns.
@@ -220,6 +224,10 @@ pub(crate) fn create_under(
     beside: BesideNewCoreDb,
     clocks: &dyn Clocks,
 ) -> Result<(), CoreDbUnavailable> {
+    let hashes = ParameterHashes::default();
+    hashes
+        .key_from(&instance)
+        .map_err(CoreDbUnavailable::NoInstanceKey)?;
     let (key, seal) = keys_of(instance)?;
     let counter = match beside {
         BesideNewCoreDb::NewWrappers => Some(0),
@@ -228,13 +236,17 @@ pub(crate) fn create_under(
     let now = clocks.read().wall;
     let mut store = vilicus_storage::create_core(directory, &key, seal, time_zone, counter, now)?;
     // No audit writer runs now. The Core sends the entry once it starts.
-    let owed = creation_entry(time_zone, now).map_err(CoreDbUnavailable::NoAuditEntry)?;
+    let owed = creation_entry(time_zone, now, &hashes).map_err(CoreDbUnavailable::NoAuditEntry)?;
     store.transaction(|tables| keep_entry(tables, &owed))?;
     Ok(store.close()?)
 }
 
 /// The audit entry of `vilicus instance create`, for a household in `time_zone`.
-fn creation_entry(time_zone: &TimeZoneName, now: UtcMillis) -> io::Result<OwedEntry> {
+fn creation_entry(
+    time_zone: &TimeZoneName,
+    now: UtcMillis,
+    hashes: &ParameterHashes,
+) -> io::Result<OwedEntry> {
     let mut random = [0; 10];
     os_random(&mut random).map_err(io::Error::other)?;
     let zone = time_zone.as_str().to_owned();
@@ -244,7 +256,7 @@ fn creation_entry(time_zone: &TimeZoneName, now: UtcMillis) -> io::Result<OwedEn
         audited: &audited,
         outcome: AuditOutcome::Done,
     };
-    event.entry(now, random).map_err(io::Error::other)
+    event.entry(now, random, hashes).map_err(io::Error::other)
 }
 
 /// Stores `owed`, the entry of what this transaction changes.
@@ -712,8 +724,14 @@ impl CoreDb {
         clocks: Arc<dyn Clocks>,
         alerts: Arc<Alerts>,
         running: impl Send + 'static,
+        hashes: &ParameterHashes,
     ) -> Result<Self, CoreDbUnavailable> {
-        let (key, seal) = keys_at(paths)?;
+        let instance = instance_key_at(paths)?;
+        // Whatever becomes of the file.
+        hashes
+            .key_from(&instance)
+            .map_err(CoreDbUnavailable::NoInstanceKey)?;
+        let (key, seal) = keys_of(instance)?;
         let store = vilicus_storage::open_core(&paths.data, &key, seal)?;
         let suspended = Arc::new(AtomicBool::new(true));
         let mut keeper =

@@ -34,8 +34,10 @@ use vilicus_types::{
 use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
-use crate::audit::tests::{Mode, PATIENT, SHORT, Writer, audited, owed};
-use crate::audit::{Bounds, OwedEntry, Unrecorded};
+use crate::audit::tests::{
+    Mode, PATIENT, SHORT, Writer, audited, hash_of, hash_of_none, instance_key, keyed_hashes, owed,
+};
+use crate::audit::{Bounds, OwedEntry, ParameterHashes, Unrecorded};
 use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
@@ -398,6 +400,8 @@ impl Instance {
             bounds,
         )
         .expect("started");
+        let hashes = execution.trail().parameter_hashes();
+        hashes.key_from(&instance_key()).expect("keyed");
         Self {
             runtime,
             execution: Arc::new(execution),
@@ -597,6 +601,10 @@ impl Stamper for UniqueIds {
 
     fn id_random(&mut self) -> [u8; 10] {
         unique_random()
+    }
+
+    fn parameter_hashes(&self) -> ParameterHashes {
+        keyed_hashes()
     }
 }
 

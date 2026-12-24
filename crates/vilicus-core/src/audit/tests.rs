@@ -97,9 +97,10 @@ impl Writer {
             for client in listener.incoming() {
                 let serving = serving.clone();
                 let client = client.expect("a client");
+                // Counted here, in the order the Core made them: a thread of their own could count one the
+                // Core gave up after the one that followed it.
+                let number = serving.took(client.try_clone().expect("a copy"));
                 std::thread::spawn(move || {
-                    let copy = client.try_clone().expect("a copy");
-                    let number = serving.took(copy);
                     serving.serve(client);
                     serving.log().open.retain(|(open, _)| *open != number);
                     serving.log.1.notify_all();

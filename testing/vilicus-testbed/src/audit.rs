@@ -95,6 +95,7 @@ impl Audit {
                 Ok(AuditAdminReply::Status { opening, head }) => {
                     format!("log {} at {}", opening.log, head.sequence)
                 }
+                Ok(_) => "no status".to_owned(),
                 Err(error) => error.code.to_string(),
             },
             _ => "no answer".to_owned(),

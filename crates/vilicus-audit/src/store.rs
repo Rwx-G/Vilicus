@@ -11,24 +11,31 @@
 //! it. The permit is good for one log: it is removed before the first entry is taken, and one found beside
 //! an `audit.db` is removed before that file is looked at, whatever its state. What SQLite keeps beside an
 //! `audit.db` that is gone is a log that was lost: none is begun until root has moved it away.
+//!
+//! # The check of the chain
+//!
+//! `vilicus audit verify` has the whole chain checked, open or closed, in steps of [`CHECK_TIME`] that the
+//! client asks for one after the other (D174). The store is held for [`CHECKED_AT_ONCE`] at a time, so that an
+//! entry is recorded between two; what is added before the check reached the end is checked with the rest.
+//! A break found that way does not close the log: what the household does goes on being recorded, after it.
 
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vilicus_crypto::{AUDIT_HASH_LEN, AuditChainKey, AuditKey, CryptoError, DatabaseKey};
 use vilicus_proto::CanonicalBytes;
 use vilicus_proto::audit::{
-    AuditAdminReply, AuditAdminRequest, AuditError, AuditHash, AuditOpening, AuditPosition,
-    AuditReceipt, AuditRecord, AuditReply, AuditRequest,
+    AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditError, AuditFinding, AuditHash,
+    AuditOpening, AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest,
 };
 use vilicus_proto::message::Request;
 use vilicus_proto::wire;
 use vilicus_storage::{
-    AUDIT_FILE_NAME, AuditChain, AuditHead, AuditLog, Error as StorageError, FileKeying,
-    NEW_LOG_PERMIT, create_audit, open_audit,
+    AUDIT_FILE_NAME, AuditChain, AuditCheck, AuditChecked, AuditHead, AuditLog,
+    Error as StorageError, FileKeying, NEW_LOG_PERMIT, check_audit, create_audit, open_audit,
 };
 use vilicus_types::{Id, UtcMillis};
 
@@ -36,6 +43,15 @@ use crate::log;
 
 // The protocol states the length of the hash the crate of the keys makes.
 const _: () = assert!(AUDIT_HASH_LEN == vilicus_proto::audit::AUDIT_HASH_LEN);
+
+/// How long one step of a check goes on: well within what a client waits for an answer. `[ASSUMPTION]`
+const CHECK_TIME: Duration = Duration::from_secs(2);
+
+/// How long a check keeps an entry waiting. `[ASSUMPTION]`
+const CHECKED_AT_ONCE: Duration = Duration::from_millis(50);
+
+/// How long it then leaves the store to whoever waits for it.
+const LEFT_TO_OTHERS: Duration = Duration::from_millis(1);
 
 /// The keys of the log, both derived from the audit key, which is dropped.
 pub(crate) struct Keys {
@@ -118,6 +134,8 @@ pub(crate) struct Store {
     state: State,
     /// What the operator was last told, so that it is said once.
     told: Option<NotOpen>,
+    /// The end of the log that this process found moved: where it must still go to.
+    lost_end: Option<AuditHead>,
 }
 
 /// Why a log is not open: what is answered, and what the operator is told.
@@ -156,6 +174,7 @@ impl Store {
             keys,
             state,
             told: None,
+            lost_end: None,
         }
     }
 
@@ -189,10 +208,13 @@ impl Store {
     fn close_for(&mut self, not_open: NotOpen) -> AuditError {
         let NotOpen(why, detail) = &not_open;
         let why = *why;
-        self.state = match why {
+        let next = match why {
             AuditError::Damaged => State::Refused(why),
             _ => State::Closed,
         };
+        if let State::Open(open) = std::mem::replace(&mut self.state, next) {
+            self.lost_end = Some(open.log.head().clone());
+        }
         if self.told.as_ref() != Some(&not_open) {
             let directory = self.directory.display();
             match why {
@@ -258,25 +280,123 @@ impl Store {
 
     /// Answers root.
     pub(crate) fn administer(
-        &mut self,
+        store: &Mutex<Self>,
         request: Request<AuditAdminRequest>,
     ) -> Result<AuditAdminReply, AuditError> {
         match request.body {
-            AuditAdminRequest::Status => {
-                let open = self.opened()?;
-                if let Err(error) = open.log.check() {
-                    let failed = NotOpen::from(error);
-                    return Err(match failed.0 {
-                        AuditError::Damaged => self.close_for(failed),
-                        why => why,
-                    });
-                }
-                Ok(AuditAdminReply::Status {
-                    opening: open.opening,
-                    head: position(open.log.head())?,
-                })
-            }
+            AuditAdminRequest::Status => Self::held(store).status(),
+            AuditAdminRequest::Check(step) => Self::check(store, step, CHECK_TIME),
         }
+    }
+
+    /// `store`, for this thread alone.
+    pub(crate) fn held(store: &Mutex<Self>) -> MutexGuard<'_, Self> {
+        store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn status(&mut self) -> Result<AuditAdminReply, AuditError> {
+        let open = self.opened()?;
+        if let Err(error) = open.log.check() {
+            let failed = NotOpen::from(error);
+            return Err(match failed.0 {
+                AuditError::Damaged => self.close_for(failed),
+                why => why,
+            });
+        }
+        Ok(AuditAdminReply::Status {
+            opening: open.opening,
+            head: position(open.log.head())?,
+        })
+    }
+
+    /// One step of the check of the chain, of about `time`.
+    fn check(
+        store: &Mutex<Self>,
+        step: AuditCheckStep,
+        time: Duration,
+    ) -> Result<AuditAdminReply, AuditError> {
+        let begun = Instant::now();
+        let noted = step.noted.as_ref().map(head);
+        let mut after = step.after.as_ref().map(head);
+        loop {
+            let checked = Self::held(store).check_on(after.as_ref(), noted.as_ref())?;
+            let finding = match checked {
+                AuditChecked::To(place) if begun.elapsed() >= time => {
+                    return position(&place).map(AuditAdminReply::CheckedTo);
+                }
+                AuditChecked::To(place) => {
+                    after = Some(place);
+                    std::thread::sleep(LEFT_TO_OTHERS);
+                    continue;
+                }
+                AuditChecked::Whole { opening, head } => AuditFinding::Whole {
+                    log: opening_of(&opening).ok_or(AuditError::NotChecked)?.log,
+                    head: position(&head)?,
+                },
+                AuditChecked::Broken { sequence, flaw } => AuditFinding::Broken { sequence, flaw },
+            };
+            match &finding {
+                AuditFinding::Whole { log, head } => log::line(format_args!(
+                    "root had the chain checked: the log {log} is whole, entries={}",
+                    head.sequence
+                )),
+                AuditFinding::Broken { sequence, flaw } => log::line(format_args!(
+                    "root had the chain checked: it is broken at entry {sequence}: {flaw}. Keep {} as it is, \
+                     and find out what changed it",
+                    Self::held(store).directory.display()
+                )),
+            }
+            return Ok(AuditAdminReply::Found(finding));
+        }
+    }
+
+    /// Checks the chain from `after` on for [`CHECKED_AT_ONCE`]. It opens no log that is closed, and begins
+    /// none: it reads the files as they are.
+    fn check_on(
+        &mut self,
+        after: Option<&AuditHead>,
+        noted: Option<&AuditHead>,
+    ) -> Result<AuditChecked, AuditError> {
+        if let State::Open(open) = &self.state
+            && let Err(error) = open.log.check()
+        {
+            let failed = NotOpen::from(error);
+            if failed.0 != AuditError::Damaged {
+                return Err(AuditError::NotChecked);
+            }
+            // The files that are there now are checked as those of a closed log.
+            self.close_for(failed);
+        }
+        let Some(keys) = &self.keys else {
+            return Err(match self.state {
+                State::Refused(AuditError::NoKey) => AuditError::NoKey,
+                _ => AuditError::NotChecked,
+            });
+        };
+        let end = match &self.state {
+            State::Open(open) => Some(open.log.head().clone()),
+            _ => self.lost_end.clone(),
+        };
+        let seen: Vec<AuditHead> = end.into_iter().chain(noted.cloned()).collect();
+        let chain = Chain(Arc::clone(&keys.chain));
+        let check = AuditCheck {
+            chain: &chain,
+            is_record: &is_record,
+            after,
+            seen: &seen,
+            time: CHECKED_AT_ONCE,
+        };
+        let checked = match &mut self.state {
+            State::Open(open) => open.log.check_chain(&keys.database, &check),
+            _ => check_audit(&self.directory, &keys.database, &check),
+        };
+        checked.map_err(|error| match error {
+            StorageError::AuditDbMissing(_) | StorageError::AuditDbLost(_) => AuditError::NoLog,
+            error => {
+                log::line(format_args!("the chain was not checked: {error}"));
+                AuditError::NotChecked
+            }
+        })
     }
 
     /// Closes the log for good.
@@ -292,6 +412,31 @@ impl Store {
             }
         }
     }
+}
+
+fn head(place: &AuditPosition) -> AuditHead {
+    AuditHead {
+        sequence: place.sequence,
+        hash: place.hash.0.to_vec(),
+    }
+}
+
+/// What `record` opens, if it is the first record of a log.
+fn opening_of(record: &[u8]) -> Option<AuditOpening> {
+    match wire::decode(record) {
+        Ok(AuditRecord::Opening(opening)) => Some(opening),
+        _ => None,
+    }
+}
+
+/// Whether `content`, in the row of `id`, is what a log has at `sequence`.
+fn is_record(sequence: u64, id: &[u8], content: &[u8]) -> bool {
+    let named = match wire::decode(content) {
+        Ok(AuditRecord::Opening(opening)) if sequence == 0 => opening.log,
+        Ok(AuditRecord::Entry(entry)) if sequence > 0 => entry.id,
+        _ => return false,
+    };
+    named.to_bytes().as_slice() == id
 }
 
 fn position(head: &AuditHead) -> Result<AuditPosition, AuditError> {
@@ -339,7 +484,7 @@ fn open_or_begin(directory: &Path, keys: &Keys) -> Result<Open, NotOpen> {
         // Before the first entry.
         use_up()?;
     }
-    let Ok(AuditRecord::Opening(opening)) = wire::decode(log.opening()) else {
+    let Some(opening) = opening_of(log.opening()) else {
         let what = "the first record is not the opening of a log";
         return Err(NotOpen(AuditError::Damaged, what.to_owned()));
     };

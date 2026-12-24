@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash};
 use vilicus_proto::message::Message;
-use vilicus_types::{ActionName, Principal, Taint, Tier};
+use vilicus_types::{ActionName, AuditFlaw, Principal, Taint, Tier};
 
 use super::*;
 
@@ -86,16 +86,13 @@ fn append(store: &mut Store, last: u8) -> Result<AuditPosition, AuditError> {
 }
 
 fn status(store: &mut Store) -> Result<(AuditOpening, AuditPosition), AuditError> {
-    let request = Request {
-        request_id: id(251),
-        call_id: None,
-        body: AuditAdminRequest::Status,
-    };
-    let AuditAdminReply::Status { opening, head } = store.administer(request)?;
-    Ok((opening, head))
+    match store.status()? {
+        AuditAdminReply::Status { opening, head } => Ok((opening, head)),
+        other => panic!("{other:?}"),
+    }
 }
 
-/// Every record, with its hash checked by the chain key from the first one on, as Story 6.4 will.
+/// Every record, with its hash checked by the chain key from the first one on, apart from the check of Story 6.4.
 fn verified_records(directory: &Path) -> Vec<AuditRecord> {
     let keys = keys(7);
     let mut log = open_audit(
@@ -354,4 +351,230 @@ fn an_open_log_needs_the_chain_key_alone() {
     let (_directory, mut store) = begun("after-wipe");
     store.keys = None;
     assert_eq!(append(&mut store, 1).expect("recorded").sequence, 1);
+}
+
+// Story 6.4: the check of the chain
+
+/// What a whole check, in steps that end at once, finds. `noted` is a place seen before.
+fn check(store: &Mutex<Store>, noted: Option<AuditPosition>) -> Result<AuditFinding, AuditError> {
+    let mut step = AuditCheckStep { after: None, noted };
+    loop {
+        match Store::check(store, step, Duration::ZERO)? {
+            AuditAdminReply::CheckedTo(place) => step.after = Some(place),
+            AuditAdminReply::Found(finding) => return Ok(finding),
+            other @ AuditAdminReply::Status { .. } => panic!("{other:?}"),
+        }
+    }
+}
+
+fn broken(sequence: u64, flaw: AuditFlaw) -> Result<AuditFinding, AuditError> {
+    Ok(AuditFinding::Broken { sequence, flaw })
+}
+
+/// A store that is closed, of a log with `count` entries.
+fn closed_with(label: &str, count: u8) -> (PathBuf, AuditOpening, Vec<AuditPosition>) {
+    let (directory, mut store) = begun(label);
+    let (opening, start) = status(&mut store).expect("open");
+    let entries = (1..=count).map(|last| append(&mut store, last).expect("recorded"));
+    let places = std::iter::once(start).chain(entries).collect();
+    store.close();
+    (directory, opening, places)
+}
+
+fn store(directory: &Path) -> Mutex<Store> {
+    Mutex::new(Store::new(directory.to_owned(), Some(keys(7))))
+}
+
+/// AC1: of an open log and of one this process has not opened, which stays closed.
+#[test]
+fn a_whole_chain_is_found_whole() {
+    let (directory, opening, places) = closed_with("check-whole", 3);
+    let store = store(&directory);
+    let whole = |head| {
+        let log = opening.log;
+        Ok(AuditFinding::Whole { log, head })
+    };
+    assert_eq!(check(&store, None), whole(places[3]));
+    assert!(matches!(Store::held(&store).state, State::Closed));
+    append(&mut Store::held(&store), 4).expect("recorded");
+    let head = status(&mut Store::held(&store)).expect("open").1;
+    assert_eq!(check(&store, None), whole(head));
+    for noted in &places {
+        assert_eq!(check(&store, Some(*noted)), whole(head));
+    }
+    // The log goes on, and its files are those it left.
+    append(&mut Store::held(&store), 5).expect("recorded");
+}
+
+/// AC2 is `vilicus-storage`'s (`audit_db`): here, what the writer gives it finds the changes too.
+#[test]
+fn a_place_that_is_not_in_the_chain_is_found() {
+    let (directory, _, places) = closed_with("check-noted", 3);
+    let store = store(&directory);
+    let far = AuditPosition {
+        sequence: 9,
+        ..places[3]
+    };
+    assert_eq!(check(&store, Some(far)), broken(4, AuditFlaw::Cut));
+    let other = AuditPosition {
+        sequence: 2,
+        ..places[3]
+    };
+    assert_eq!(check(&store, Some(other)), broken(2, AuditFlaw::Rewritten));
+}
+
+/// The log is damaged for the writer: root sees where, and it stays closed.
+#[test]
+fn a_log_that_does_not_open_is_checked() {
+    let (directory, _, places) = closed_with("check-damaged", 3);
+    let log = directory.join(AUDIT_FILE_NAME);
+    let whole = fs::read(&log).expect("read");
+    fs::write(&log, vec![0x5a; whole.len()]).expect("damaged");
+    let store = store(&directory);
+    let refused = append(&mut Store::held(&store), 4);
+    assert_eq!(refused, Err(AuditError::Damaged));
+    assert_eq!(check(&store, None), broken(0, AuditFlaw::Unreadable));
+    fs::write(&log, &whole).expect("put back");
+    let found = check(&store, Some(places[3])).expect("checked");
+    assert!(matches!(found, AuditFinding::Whole { head, .. } if head == places[3]));
+    let refused = append(&mut Store::held(&store), 4);
+    assert_eq!(refused, Err(AuditError::Damaged), "for this process");
+}
+
+/// An older copy is put in the place of the log while the writer has it open: the end it had is missing, also
+/// at a second check. Another writer sees nothing (R68).
+#[test]
+fn an_end_cut_while_the_writer_runs_is_found() {
+    let (directory, _, _) = closed_with("check-cut", 2);
+    let log = directory.join(AUDIT_FILE_NAME);
+    let older = directory.join("older");
+    fs::copy(&log, &older).expect("copied");
+    let running = store(&directory);
+    append(&mut Store::held(&running), 3).expect("recorded");
+    fs::rename(&older, &log).expect("put back");
+    for name in &vilicus_storage::AUDIT_FILES[1..] {
+        fs::rename(
+            directory.join(name),
+            directory.join(format!("{name}-aside")),
+        )
+        .expect("moved");
+    }
+    for _ in 0..2 {
+        assert_eq!(check(&running, None), broken(3, AuditFlaw::Cut));
+    }
+    let refused = append(&mut Store::held(&running), 4);
+    assert_eq!(refused, Err(AuditError::Damaged));
+    let found = check(&store(&directory), None);
+    assert!(matches!(found, Ok(AuditFinding::Whole { head, .. }) if head.sequence == 2));
+}
+
+/// The hash holds, and the record is not what its place has: another kind, or under another id.
+#[test]
+fn a_record_is_that_of_its_place_and_its_row() {
+    let opening = AuditOpening {
+        log: id(1),
+        opened_at: UtcMillis::UNIX_EPOCH,
+    };
+    let encoded = |record: &AuditRecord| {
+        let encoded = CanonicalBytes::encode(record).expect("encoded");
+        encoded.as_bytes().to_vec()
+    };
+    let opening = encoded(&AuditRecord::Opening(opening));
+    let entry = encoded(&AuditRecord::Entry(Box::new(entry(1))));
+    let (own, other) = (id(1).to_bytes(), id(2).to_bytes());
+    assert!(is_record(0, &own, &opening) && is_record(1, &own, &entry));
+    assert!(!is_record(1, &own, &opening) && !is_record(0, &own, &entry));
+    assert!(!is_record(0, &other, &opening) && !is_record(1, &other, &entry));
+    assert!(!is_record(1, &own, b"none") && !is_record(1, &own[..15], &entry));
+}
+
+/// Nothing to check: no chain is said to be broken, and none is begun.
+#[test]
+fn what_cannot_be_checked_is_not_said_to_be_broken() {
+    let directory = directory("check-none");
+    let no_key = Mutex::new(Store::new(directory.clone(), None));
+    assert_eq!(check(&no_key, None), Err(AuditError::NoKey));
+    permit(&directory);
+    let no_log = store(&directory);
+    assert_eq!(check(&no_log, None), Err(AuditError::NoLog));
+    assert!(directory.join(NEW_LOG_PERMIT).exists() && !directory.join(AUDIT_FILE_NAME).exists());
+    append(&mut Store::held(&no_log), 1).expect("begun");
+    Store::held(&no_log).close();
+    assert_eq!(check(&no_log, None), Err(AuditError::NotChecked));
+}
+
+/// Entries are recorded while a check goes on, which ends at a place the log had meanwhile.
+#[test]
+fn entries_are_recorded_during_a_check() {
+    let (_directory, mut store) = begun("check-meanwhile");
+    for last in 1..=100 {
+        append(&mut store, last).expect("recorded");
+    }
+    let store = Mutex::new(store);
+    std::thread::scope(|scope| {
+        let checking = scope.spawn(|| {
+            let sequence_of = |_| match check(&store, None).expect("checked") {
+                AuditFinding::Whole { head, .. } => head.sequence,
+                other @ AuditFinding::Broken { .. } => panic!("{other:?}"),
+            };
+            (0..10).map(sequence_of).collect::<Vec<_>>()
+        });
+        for last in 101..=200 {
+            append(&mut Store::held(&store), last).expect("recorded");
+        }
+        let heads = checking.join().expect("checked");
+        assert!(heads.is_sorted() && heads[0] >= 100, "{heads:?}");
+    });
+}
+
+/// D174 has the figures: how long the check of a million entries takes, and how long it keeps an entry waiting.
+#[test]
+#[ignore = "a measurement, for a release build: --release -- --ignored --nocapture"]
+fn how_long_a_large_log_takes() {
+    const COUNT: u32 = 1_000_000;
+    let (directory, mut store) = begun("large");
+    let numbered = |number: u32| {
+        let mut random = [0; 10];
+        random[6..].copy_from_slice(&number.to_be_bytes());
+        AuditEntry {
+            id: Id::new_v7(UtcMillis::UNIX_EPOCH, random).expect("an id"),
+            ..entry(1)
+        }
+    };
+    for number in 1..=COUNT {
+        store.append(request(numbered(number))).expect("recorded");
+    }
+    let len = fs::metadata(directory.join(AUDIT_FILE_NAME))
+        .expect("there")
+        .len();
+    let store = Mutex::new(store);
+    std::thread::scope(|scope| {
+        let checking = scope.spawn(|| {
+            let mut step = AuditCheckStep::default();
+            let (begun, mut steps, mut longest) = (Instant::now(), 0, Duration::ZERO);
+            loop {
+                let step_begun = Instant::now();
+                let answer = Store::check(&store, step, CHECK_TIME).expect("checked");
+                (steps, longest) = (steps + 1, longest.max(step_begun.elapsed()));
+                match answer {
+                    AuditAdminReply::CheckedTo(place) => step.after = Some(place),
+                    whole => return (begun.elapsed(), steps, longest, whole),
+                }
+            }
+        });
+        let (mut waited, mut added) = (Duration::ZERO, 0);
+        while !checking.is_finished() {
+            added += 1;
+            let begun = Instant::now();
+            let recorded = Store::held(&store).append(request(numbered(COUNT + added)));
+            recorded.expect("recorded");
+            waited = waited.max(begun.elapsed());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (time, steps, longest, whole) = checking.join().expect("checked");
+        println!(
+            "{COUNT} entries, {len} bytes: {time:?} in {steps} steps, the longest {longest:?}; {added} entries \
+             added meanwhile, the longest wait {waited:?}; {whole:?}"
+        );
+    });
 }

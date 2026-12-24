@@ -214,7 +214,9 @@ impl Link {
             AuditError::NoKey
             | AuditError::NoLog
             | AuditError::Damaged
-            | AuditError::NotRecorded => {
+            | AuditError::NotRecorded
+            // Said to root alone.
+            | AuditError::NotChecked => {
                 self.ail(why, format_args!("its log says more"));
             }
             // About this entry alone.

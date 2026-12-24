@@ -9,7 +9,9 @@ use std::time::Instant;
 
 use tokio::runtime::Runtime;
 use vilicus_peer::ControlGroup;
-use vilicus_proto::audit::{AuditAdminMessage, AuditEntry, AuditMessage, AuditPosition};
+use vilicus_proto::audit::{
+    AuditAdminMessage, AuditCheckStep, AuditEntry, AuditFinding, AuditMessage, AuditPosition,
+};
 use vilicus_proto::message::Hello;
 use vilicus_types::RetryClass;
 
@@ -34,6 +36,7 @@ struct Running {
     stop: Stop,
     served: tokio::task::JoinHandle<io::Result<()>>,
     store: Arc<Mutex<Store>>,
+    writer: Arc<Writer>,
 }
 
 const WAITS: Waits = Waits {
@@ -63,11 +66,12 @@ fn running(label: &str, pid: u32, admin: u32, last_entries: Duration) -> Running
         stop.clone(),
     )
     .expect("a writer");
+    let writer = Arc::new(writer);
     let runtime = Runtime::new().expect("a runtime");
     let served = {
         let _entered = runtime.enter();
         let sockets = Sockets::listen(&directory).expect("listening");
-        runtime.spawn(Arc::new(writer).serve(sockets, last_entries))
+        runtime.spawn(Arc::clone(&writer).serve(sockets, last_entries))
     };
     Running {
         runtime,
@@ -76,6 +80,7 @@ fn running(label: &str, pid: u32, admin: u32, last_entries: Duration) -> Running
         stop,
         served,
         store,
+        writer,
     }
 }
 
@@ -171,8 +176,47 @@ fn the_core_appends_and_root_sees_where_the_log_ends() {
     let Some(AuditAdminMessage::Response(response)) = admin.receive() else {
         panic!("no answer");
     };
-    let AuditAdminReply::Status { head, .. } = response.result.expect("open");
+    let AuditAdminReply::Status { opening, head } = response.result.expect("open") else {
+        panic!("no status");
+    };
     assert_eq!((response.request_id, head), (id(9), second));
+
+    // Story 6.4: the chain, on the same connection.
+    let step = AuditCheckStep::default();
+    admin.send(&AuditAdminRequest::Check(step).message(id(10)));
+    let Some(AuditAdminMessage::Response(response)) = admin.receive() else {
+        panic!("no answer");
+    };
+    let log = opening.log;
+    let whole = AuditAdminReply::Found(AuditFinding::Whole { log, head });
+    assert_eq!(response.result, Ok(whole));
+}
+
+/// Story 6.4: a check that goes on keeps what else root asks waiting, and not the Core: the writer has one
+/// thread for each.
+#[test]
+fn root_is_answered_one_question_at_a_time() {
+    let running = for_core("turns");
+    let asking = |last| {
+        let admin = Client::connect(&running, "admin/admin.sock").expect("connected");
+        let (mut admin, _) = admin.hello(AUDIT_ADMIN_PROTOCOL, "cli");
+        admin.send(&AuditAdminRequest::Check(AuditCheckStep::default()).message(id(last)));
+        admin
+    };
+    let turn = running.runtime.block_on(running.writer.root_turn.acquire());
+    let mut admin = asking(9);
+    let wait = Duration::from_millis(300);
+    admin.0.set_read_timeout(Some(wait)).expect("set");
+    let waited = admin.0.read(&mut [0]).expect_err("no answer");
+    assert_eq!(waited.kind(), io::ErrorKind::WouldBlock);
+    let mut core = Client::core(&running);
+    assert!(matches!(core.append(entry(1)), Some(Ok(_))));
+    drop(turn);
+    admin.0.set_read_timeout(Some(LONG)).expect("set");
+    assert!(matches!(
+        admin.receive(),
+        Some(AuditAdminMessage::Response(_))
+    ));
 }
 
 /// AC1: a process the kernel does not list in the Core's cgroup reads not even a refusal.
@@ -183,18 +227,19 @@ fn a_process_of_another_unit_is_refused_on_the_append_socket() {
     let (mut client, reply) = client.hello(AUDIT_PROTOCOL, CORE_UNIT);
     assert_eq!(reply, None);
     assert_eq!(client.append(entry(1)), None);
-    let store = running.store.lock().expect("held");
-    assert_eq!(store_entries(store), 0);
+    assert_eq!(store_entries(&running.store), 0);
 }
 
-fn store_entries(mut store: std::sync::MutexGuard<'_, Store>) -> u64 {
-    let status = store.administer(Request {
+fn store_entries(store: &Mutex<Store>) -> u64 {
+    let status = Request {
         request_id: id(1),
         call_id: None,
         body: AuditAdminRequest::Status,
-    });
-    let AuditAdminReply::Status { head, .. } = status.expect("open");
-    head.sequence
+    };
+    match Store::administer(store, status).expect("open") {
+        AuditAdminReply::Status { head, .. } => head.sequence,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// AC1: any user but root, the Core's unit included.
@@ -362,7 +407,7 @@ fn a_writer_that_stops_serves_the_core_it_has_until_it_leaves() {
     let served = running.runtime.block_on(running.served);
     served.expect("ran").expect("served");
     assert!(Instant::now() < deadline, "it waited for its bound");
-    assert_eq!(store_entries(running.store.lock().expect("held")), 1);
+    assert_eq!(store_entries(&running.store), 1);
 }
 
 #[test]

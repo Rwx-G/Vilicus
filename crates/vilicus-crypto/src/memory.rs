@@ -82,9 +82,16 @@ const FILE_KEYS_PER_ADULT: usize = 16;
 /// seal, the new key of an unwrap or a derivation, the key text of a file being keyed.
 const TRANSIENT_SLOTS_PER_ADULT: usize = 4;
 
-/// The keys of the instance itself: the instance key, the home partition root, the audit key, the
-/// MAC key of the `core.db` rows and the key of the temporary certificate.
-const INSTANCE_KEYS: usize = 5;
+/// The keys of the instance itself, each on a line of its own: two branches that add one each leave both
+/// after their merge, where a number would hide one of them.
+const INSTANCE_KEYS: &[&str] = &[
+    "the instance key",
+    "the home partition root",
+    "the audit key",
+    "the MAC key of the `core.db` rows",
+    "the key of the audit spool",
+    "the key of the temporary certificate",
+];
 
 /// The keys of the one enrollment the instance may hold until its token is spent: the key of the
 /// record set and the digest of the household key
@@ -99,7 +106,7 @@ const INSTANCE_TRANSIENT_SLOTS: usize = 5;
 /// pool holds exactly this many; one more is refused.
 pub const PLANNED_SLOTS: usize = PLANNED_ADULTS
     * (KEYS_PER_ADULT + FILE_KEYS_PER_ADULT + TRANSIENT_SLOTS_PER_ADULT)
-    + INSTANCE_KEYS
+    + INSTANCE_KEYS.len()
     + PENDING_ENROLLMENT_KEYS
     + INSTANCE_TRANSIENT_SLOTS;
 

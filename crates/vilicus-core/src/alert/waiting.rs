@@ -137,6 +137,14 @@ impl Alerts {
         waiting.alerts.iter().map(|one| one.alert.clone()).collect()
     }
 
+    /// How many times `alert` was raised, as far as it waits.
+    #[cfg(test)]
+    pub(crate) fn times_of(&self, alert: &Alert) -> u32 {
+        let waiting = self.waiting();
+        let same = waiting.alerts.iter().filter(|one| one.alert == *alert);
+        same.map(|one| one.times).sum()
+    }
+
     /// How many times the waiting alerts were raised, all together.
     #[cfg(test)]
     pub(crate) fn times_raised(&self) -> u32 {

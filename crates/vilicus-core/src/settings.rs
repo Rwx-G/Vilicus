@@ -39,8 +39,8 @@ const BACKUP_HOURS: RangeInclusive<u32> = 1..=7 * 24;
 const LEAD_TIME_DAYS: RangeInclusive<u32> = 1..=90;
 
 /// Entries of the audit spool. `[ASSUMPTION]`, bounded below so that the setting cannot switch the
-/// spool off (FR-31).
-const SPOOL_ENTRIES: RangeInclusive<u32> = 1_000..=1_000_000;
+/// spool off (FR-31), and above because the file has all its space as it is made (D173).
+const SPOOL_ENTRIES: RangeInclusive<u32> = 1_000..=100_000;
 
 /// The operator's settings, each within its bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]

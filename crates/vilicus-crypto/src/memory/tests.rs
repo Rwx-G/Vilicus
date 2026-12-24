@@ -18,9 +18,10 @@ use crate::memory::working_memory_wiped;
 use crate::test_support::{key_memory, written_secrets};
 use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{
-    Argon2idParams, AuditKey, BackupRun, BackupSecret, EnrollmentToken, FoundedHousehold,
-    InstanceKey, Kdf, KekDerivation, Label, MemberDek, MemberKeyPairs, MemberPrivateKey,
-    SetupCertificate, SymmetricKey, WrapParams, Wrapper, derive_backup_private_key,
+    AUDIT_SPOOL_ID_LEN, Argon2idParams, AuditKey, AuditSpoolPlace, BackupRun, BackupSecret,
+    EnrollmentToken, FoundedHousehold, InstanceKey, Kdf, KekDerivation, Label, MemberDek,
+    MemberKeyPairs, MemberPrivateKey, SetupCertificate, SymmetricKey, WrapParams, Wrapper,
+    derive_backup_private_key,
 };
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
@@ -154,6 +155,38 @@ fn the_wipe_of_sigterm_leaves_a_kept_key_alone() {
     assert_eq!(kept.with_key(|_| ()), Err(KeyMemoryError::Wiped));
 }
 
+/// The pool is sized for each key of the instance: they exist at once, each in a slot of its own. A key added
+/// to the hierarchy goes here and in the list.
+#[test]
+fn the_keys_of_the_instance_are_those_the_pool_is_sized_for() {
+    let slot = |key: &SymmetricKey| key.slot().start().addr();
+    let instance = InstanceKey::from_key(SymmetricKey::generate().expect("key"), 1);
+    let home = instance.home_partition_root().expect("home root");
+    let audit = AuditKey::from_key(SymmetricKey::generate().expect("key"));
+    let rows = instance.core_rows_key().expect("rows key");
+    let spool = instance.audit_spool_key().expect("spool key");
+    let setup = SetupCertificate::issue(&[], vilicus_types::UtcMillis::UNIX_EPOCH).expect("issued");
+    let held = [
+        ("the instance key", slot(instance.symmetric(token()))),
+        ("the home partition root", slot(home.symmetric(token()))),
+        ("the audit key", slot(audit.symmetric(token()))),
+        (
+            "the MAC key of the `core.db` rows",
+            slot(rows.symmetric(token())),
+        ),
+        ("the key of the audit spool", slot(spool.symmetric(token()))),
+        (
+            "the key of the temporary certificate",
+            setup
+                .with_private_key(|key| key.as_ptr().addr())
+                .expect("lent"),
+        ),
+    ];
+    assert_eq!(held.map(|(name, _)| name), INSTANCE_KEYS);
+    let slots: std::collections::HashSet<usize> = held.iter().map(|(_, slot)| *slot).collect();
+    assert_eq!(slots.len(), INSTANCE_KEYS.len());
+}
+
 /// N1, and Story 6.1: each process keeps one MAC key, the Core that of the `core.db` rows and the audit
 /// writer that of its chain.
 #[test]
@@ -165,6 +198,8 @@ fn only_the_key_of_the_core_rows_and_that_of_the_audit_chain_are_kept() {
     assert!(!is_kept(instance.symmetric(token())));
     let file = instance.core_metadata_key().expect("file key");
     assert!(!is_kept(file.symmetric(token())));
+    let spool = instance.audit_spool_key().expect("spool key");
+    assert!(!is_kept(spool.symmetric(token())));
     let audit = AuditKey::from_key(SymmetricKey::generate().expect("key"));
     let chain = audit.chain_key().expect("chain key");
     assert!(is_kept(chain.symmetric(token())));
@@ -586,6 +621,16 @@ fn every_key_operation_is_within_the_scrub() {
     let seal_rows = canary::take_deepest();
     rows_key.verify(&rows_mac, &[b"row"]).expect("its own");
     let verify_rows = canary::take_deepest();
+    let spool_key = instance_key.audit_spool_key().expect("spool key");
+    let derive_spool_key = canary::take_deepest();
+    let place = AuditSpoolPlace {
+        spool: [1; AUDIT_SPOOL_ID_LEN],
+        sequence: 1,
+    };
+    let spooled = spool_key.seal(place, b"entry").expect("seal");
+    let seal_spooled = canary::take_deepest();
+    spool_key.open(place, &spooled).expect("its own");
+    let open_spooled = canary::take_deepest();
     let audit_key = AuditKey::from_key(SymmetricKey::generate().expect("generate"));
     canary::take_deepest();
     let chain_key = audit_key.chain_key().expect("chain key");
@@ -647,6 +692,9 @@ fn every_key_operation_is_within_the_scrub() {
         ("core rows key", derive_rows_key),
         ("core rows seal", seal_rows),
         ("core rows verify", verify_rows),
+        ("audit spool key", derive_spool_key),
+        ("audit spool seal", seal_spooled),
+        ("audit spool open", open_spooled),
         ("audit chain key", derive_chain_key),
         ("audit chain link", link_entry),
         ("audit chain verify", verify_entry),

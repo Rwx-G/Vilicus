@@ -6,8 +6,8 @@
 //! no way through [`Execution::act`] without an entry: the call's own is part of what a committed call gives,
 //! and that of a refusal is made here, whatever refused.
 //!
-//! A write, and any human-only action, is not begun while the audit writer records nothing
-//! ([`crate::audit`]). A read is: it changes nothing, and is not answered without its entry either.
+//! While the audit writer records nothing, an action is begun or not by its tier ([`Trail::ready`]). No call of
+//! module code is of the emergency set.
 
 use std::fmt;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use vilicus_proto::audit::AuditOutcome;
 use vilicus_types::{ClientFacingError, ModuleName, Tier};
 
 use super::{ActionLatency, ActionTimer, Execution, OpenFile, PartitionWriters, WriterError};
-use crate::audit::{Event, OwedEntry, Trail, Unrecorded, outcome};
+use crate::audit::{Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
 use crate::availability::ModuleUnavailable;
 use crate::boundary::HandlerError;
 use crate::log;
@@ -33,7 +33,7 @@ pub enum Refusal {
     NotOpen,
     /// The module cannot serve now: nothing ran.
     Unavailable(ModuleUnavailable),
-    /// The audit writer records nothing now: nothing ran, and the action may be tried again.
+    /// The entry of the action could not be recorded now: nothing ran, and it may be tried again.
     Audit(Unrecorded),
     /// The file's writer did not take the call: nothing ran.
     Writer(WriterError),
@@ -74,13 +74,13 @@ impl fmt::Display for Refusal {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ActionError<T> {
-    /// It had no effect, and the audit log says so.
+    /// It had no effect, and the audit log says so, or will once the writer is back.
     Refused(Refusal),
     /// It ended, and its audit entry is not known to be recorded. What a read gave is not to leave the Core then
     /// (D172, point 4): the outcome is here to tell a call that was done, not to be answered with.
     Unaudited {
         /// How it ended: it alone says whether a write is committed. The entry of a committed one is in its
-        /// file, and is sent again.
+        /// file or in the spool, and is sent again.
         outcome: Result<CallResult<T>, Refusal>,
         /// Why the entry is not recorded.
         error: Unrecorded,
@@ -106,11 +106,11 @@ impl<T> fmt::Display for ActionError<T> {
 
 impl<T: fmt::Debug> std::error::Error for ActionError<T> {}
 
-/// Whether an action may begin while the audit writer records nothing.
+/// Whether an action of `tier` is done only once its entry is in the log: the spool is not enough.
 fn needs_the_log(tier: Tier) -> bool {
     match tier {
-        Tier::Read => false,
-        Tier::ReversibleWrite | Tier::Irreversible | Tier::HumanOnly => true,
+        Tier::Read | Tier::ReversibleWrite => false,
+        Tier::Irreversible | Tier::HumanOnly => true,
     }
 }
 
@@ -151,9 +151,8 @@ impl Execution {
             if let Some(refusal) = refused {
                 return Err(refuse(&trail, &asked, refusal).await);
             }
-            if needs_the_log(asked.1.audited.tier())
-                && let Err(error) = trail.ready().await
-            {
+            let tier = asked.1.audited.tier();
+            if let Err(error) = trail.ready(tier, Standing::Ordinary).await {
                 return Err(refuse(&trail, &asked, Refusal::Audit(error)).await);
             }
             let Some(writer) = writers.writer(&module) else {
@@ -187,16 +186,26 @@ impl Execution {
             let appending = Instant::now();
             if let Some(owed) = owed_by(&result) {
                 let recorded = match owed {
-                    Ok(owed) => trail.append(owed).await.map(|()| owed.entry().id),
+                    Ok(owed) => {
+                        let kept = trail.append(owed, Standing::Ordinary).await;
+                        kept.map(|kept| (owed.entry().id, kept))
+                    }
                     Err(error) => Err(error),
                 };
-                match recorded {
-                    Ok(entry) => writer.recorded(entry),
+                let error = match recorded {
+                    Ok((entry, kept)) => {
+                        writer.recorded(entry);
+                        let is_short = kept == Kept::Spooled && needs_the_log(tier);
+                        is_short.then_some(Unrecorded::Away)
+                    }
                     Err(error) => {
                         writers.owe_entries();
-                        let outcome = Ok(result);
-                        return Err(ActionError::Unaudited { outcome, error });
+                        Some(error)
                     }
+                };
+                if let Some(error) = error {
+                    let outcome = Ok(result);
+                    return Err(ActionError::Unaudited { outcome, error });
                 }
             }
             let latency = action.acknowledged(written.timing, appending.elapsed(), &latencies);
@@ -236,7 +245,7 @@ async fn refuse<T>(
     };
     match (trail.record(event).await, refusal) {
         (_, Refusal::Writer(WriterError::Panicked)) => ActionError::Unknown,
-        (Ok(()), refusal) => ActionError::Refused(refusal),
+        (Ok(_), refusal) => ActionError::Refused(refusal),
         (Err(error), refusal) => ActionError::Unaudited {
             outcome: Err(refusal),
             error,

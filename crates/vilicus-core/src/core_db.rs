@@ -17,7 +17,8 @@
 //! wait are stored and the deadlines looked at, in one commit. What cannot be written changes nothing:
 //! no deadline ends, and the next turn tries again. Every other operation waits a bounded time to be
 //! begun, then is refused as [`CoreDbError::Busy`] and never runs; an alert is not one, and waits in
-//! memory instead ([`Alerts`]).
+//! memory instead ([`Alerts`]). The same thread has the audit entries that wait for the audit writer
+//! ([`spool`]).
 //!
 //! It is the last to stop, so that the alerts of the end are stored, and then saves the uptime. The key
 //! its transactions need outlives the wipe of SIGTERM until then (`vilicus_crypto::CoreRowsKey`).
@@ -46,7 +47,7 @@ use vilicus_types::{
 
 use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
-use crate::audit::{Audited, Event, OwedEntry};
+use crate::audit::{Audited, Event, OwedEntry, Standing};
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
@@ -57,7 +58,10 @@ use crate::log;
 use crate::member_keys::LastConfirmedVersion;
 
 mod opening;
+mod spool;
 pub(crate) use opening::Opening;
+use spool::Spool;
+pub(crate) use spool::{NoEntry, SpoolRefused, SpoolSize, SpoolState, Spooled};
 
 /// Jobs the writer keeps waiting beside the one it runs; a further caller waits for room.
 /// `[ASSUMPTION]`, as for a module file.
@@ -159,11 +163,15 @@ struct CoreKey(DatabaseKey);
 /// The key of the MAC over the rows that must agree, held until the file closes, past the wipe of SIGTERM.
 struct CoreRowSeal(CoreRowsKey);
 
-/// Both keys, derived from the instance key of `paths`, which is wiped as this returns.
-fn keys_at(paths: &CorePaths) -> Result<(CoreKey, Box<dyn RowSeal>), CoreDbUnavailable> {
+fn instance_key_at(paths: &CorePaths) -> Result<InstanceKey, CoreDbUnavailable> {
     InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)
         .map_err(CoreDbUnavailable::NoInstanceKey)
-        .and_then(keys_of)
+}
+
+/// Both keys, derived from the instance key of `paths`, which is wiped as this returns.
+#[cfg(any(test, feature = "testing"))]
+fn keys_at(paths: &CorePaths) -> Result<(CoreKey, Box<dyn RowSeal>), CoreDbUnavailable> {
+    instance_key_at(paths).and_then(keys_of)
 }
 
 /// Both keys, derived from `instance`, which is wiped as this returns.
@@ -242,6 +250,7 @@ fn creation_entry(time_zone: &TimeZoneName, now: UtcMillis) -> io::Result<OwedEn
         Audited::new(INSTANCE_CREATED, Tier::HumanOnly, &zone).map_err(io::Error::other)?;
     let event = Event::Command {
         audited: &audited,
+        standing: Standing::Ordinary,
         outcome: AuditOutcome::Done,
     };
     event.entry(now, random).map_err(io::Error::other)
@@ -272,9 +281,13 @@ pub(crate) fn create(
     beside: BesideNewCoreDb,
     clocks: &dyn Clocks,
 ) -> Result<(), CoreDbUnavailable> {
-    let instance = InstanceKey::from_credential(&paths.instance_key, INSTANCE_KEY_VERSION)
-        .map_err(CoreDbUnavailable::NoInstanceKey)?;
-    create_under(instance, &paths.data, time_zone, beside, clocks)
+    create_under(
+        instance_key_at(paths)?,
+        &paths.data,
+        time_zone,
+        beside,
+        clocks,
+    )
 }
 
 /// The file of `paths`, opened outside a Core.
@@ -473,6 +486,7 @@ struct Keeper {
     suspended: Arc<AtomicBool>,
     /// The last turn failed: said once, not at each turn.
     is_failing: bool,
+    spool: Spool,
 }
 
 impl Keeper {
@@ -482,6 +496,7 @@ impl Keeper {
         clocks: Arc<dyn Clocks>,
         alerts: Arc<Alerts>,
         suspended: Arc<AtomicBool>,
+        spool: Spool,
     ) -> Result<Self, vilicus_storage::Error> {
         let now = clocks.read();
         let (clock, interrupted, unknown) = store.transaction(|tables| {
@@ -510,6 +525,7 @@ impl Keeper {
             alerts,
             suspended,
             is_failing: false,
+            spool,
         };
         keeper.try_turn(true)?;
         Ok(keeper)
@@ -574,6 +590,7 @@ impl Keeper {
                 self.is_failing = true;
             }
         }
+        self.settle_spool();
     }
 
     /// The clocks as they stand now, once what they show was written.
@@ -711,13 +728,18 @@ impl CoreDb {
         paths: &CorePaths,
         clocks: Arc<dyn Clocks>,
         alerts: Arc<Alerts>,
+        spool: SpoolSize,
         running: impl Send + 'static,
     ) -> Result<Self, CoreDbUnavailable> {
-        let (key, seal) = keys_at(paths)?;
+        let instance = instance_key_at(paths)?;
+        let spool_key = instance.audit_spool_key();
+        let spool_key = spool_key.map_err(CoreDbUnavailable::NoInstanceKey)?;
+        let spool = Spool::new(paths.data.clone(), spool_key, spool);
+        let (key, seal) = keys_of(instance)?;
         let store = vilicus_storage::open_core(&paths.data, &key, seal)?;
         let suspended = Arc::new(AtomicBool::new(true));
-        let mut keeper =
-            Keeper::resume(store, clocks, Arc::clone(&alerts), Arc::clone(&suspended))?;
+        let of_keeper = (Arc::clone(&alerts), Arc::clone(&suspended));
+        let mut keeper = Keeper::resume(store, clocks, of_keeper.0, of_keeper.1, spool)?;
         let (queue, mut jobs) = mpsc::channel::<Job>(QUEUED_JOBS);
         std::thread::Builder::new()
             .name("core-db".to_owned())

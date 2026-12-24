@@ -37,7 +37,7 @@ use crate::alert::Alerts;
 use crate::audit::{APPEND_SOCKET, Bounds, Trail};
 use crate::availability::ModuleStates;
 use crate::clock::Clocks;
-use crate::core_db::{ClockTrust, CoreDb, CoreDbUnavailable, CorePaths, Opening};
+use crate::core_db::{ClockTrust, CoreDb, CoreDbUnavailable, CorePaths, Opening, SpoolSize};
 use crate::handlers::Handlers;
 
 mod action;
@@ -122,13 +122,14 @@ impl fmt::Debug for Execution {
 impl Execution {
     /// The async runtime and the execution model over it, for `cores` cores: that many runtime
     /// workers and [`pool_permits`] of them for the pool. The audit writer listens on `audit`, and is waited
-    /// for as `bounds` says.
+    /// for as `bounds` says; the spool of its entries is of the size `spool`.
     pub(crate) fn start(
         handlers: Handlers,
         states: Arc<ModuleStates>,
         cores: NonZeroUsize,
         audit: PathBuf,
         bounds: Bounds,
+        spool: SpoolSize,
     ) -> io::Result<(Runtime, Self)> {
         let permits = pool_permits(cores);
         let runtime = Builder::new_multi_thread()
@@ -141,7 +142,7 @@ impl Execution {
             .build()?;
         let threads = Progress::new();
         let alerts = Arc::new(Alerts::default());
-        let core_db = Arc::<Opening>::default();
+        let core_db = Arc::new(Opening::new(spool));
         let trail = Trail::start(
             runtime.handle(),
             audit,
@@ -170,14 +171,16 @@ impl Execution {
     }
 
     /// As [`start`](Self::start), for the cores this process may use and the audit writer of the host, or
-    /// the one on `audit`.
+    /// the one on `audit`, with a spool of `spool_entries`.
     pub(crate) fn start_on_host(
         handlers: Handlers,
         states: Arc<ModuleStates>,
         audit: Option<PathBuf>,
+        spool_entries: u32,
     ) -> io::Result<(Runtime, Self)> {
         let audit = audit.unwrap_or_else(|| APPEND_SOCKET.into());
-        Self::start(handlers, states, cores()?, audit, Bounds::CORE)
+        let spool = SpoolSize::of(spool_entries);
+        Self::start(handlers, states, cores()?, audit, Bounds::CORE, spool)
     }
 
     /// How many threads the async runtime runs its tasks on.

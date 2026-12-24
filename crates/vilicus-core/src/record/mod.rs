@@ -627,9 +627,9 @@ struct OpenTransaction<'a> {
 impl OpenTransaction<'_> {
     fn commit(mut self) -> Result<(), RecordError> {
         let started = Instant::now();
-        let committed = self.handle.execute_batch("COMMIT");
-        commit_clock::record(started.elapsed());
-        committed?;
+        let committed = self.handle.commit();
+        commit_clock::record(started.elapsed(), &committed);
+        committed.map_err(|failed| failed.error)?;
         self.open = false;
         Ok(())
     }

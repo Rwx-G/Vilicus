@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, oneshot};
-use vilicus_storage::{AuditIntentRow, FileKeying, Handle, ModuleFile, Partition, Read, Write};
+use vilicus_storage::{
+    AuditIntentRow, CommitError, FileKeying, Handle, ModuleFile, Partition, Read, Write,
+};
 use vilicus_types::{HANDLER_TIME_BUDGET, Id, ModuleName};
 
 use super::progress::InProgress;
@@ -80,22 +82,28 @@ impl fmt::Debug for ScopeFile {
 /// an upper bound of the time in `fsync`, which SQLite does not report apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Commits {
-    /// How many.
+    /// How many: a `COMMIT` that failed is none.
     pub count: u32,
-    /// Their time in `COMMIT`, together.
+    /// Whether one failed, and may have left its transaction in the file all the same
+    /// ([`CommitError::is_in_doubt`]).
+    pub is_one_in_doubt: bool,
+    /// The time in `COMMIT`, together, with that of those that failed.
     pub duration: Duration,
 }
 
 impl Commits {
     pub(super) const NONE: Self = Self {
         count: 0,
+        is_one_in_doubt: false,
         duration: Duration::ZERO,
     };
 
-    /// These, and one more that took `duration`.
-    pub(super) fn and(self, duration: Duration) -> Self {
+    /// These, and one more that took `duration` and ended as `committed`.
+    pub(super) fn and(self, duration: Duration, committed: &Result<(), CommitError>) -> Self {
+        let is_in_doubt = matches!(committed, Err(failed) if failed.is_in_doubt);
         Self {
-            count: self.count.saturating_add(1),
+            count: self.count.saturating_add(u32::from(committed.is_ok())),
+            is_one_in_doubt: self.is_one_in_doubt || is_in_doubt,
             duration: self.duration.saturating_add(duration),
         }
     }

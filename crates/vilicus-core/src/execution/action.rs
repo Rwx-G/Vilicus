@@ -85,8 +85,8 @@ pub enum ActionError<T> {
         /// Why the entry is not recorded.
         error: Unrecorded,
     },
-    /// Nobody knows whether it had its effect: the Core panicked in it, gave an error after it committed, or
-    /// ended without waiting for it any longer. The same call asked again tells. The Core process aborts on a
+    /// Nobody knows whether it had its effect: the Core panicked in it, gave an error after it committed, lost
+    /// the disk as it committed, or ended without waiting for it any longer. The same call asked again tells. The Core process aborts on a
     /// panic before this is returned (D131).
     Unknown,
 }
@@ -172,6 +172,14 @@ impl Execution {
                         "{module}: an action committed and gave an error, which is not its outcome: {error}"
                     ));
                     writers.owe_entries();
+                    return Err(ActionError::Unknown);
+                }
+                Err(error) if written.timing.commits.is_one_in_doubt => {
+                    // Its entry is beside what it wrote, or neither is there: an entry of its own could be
+                    // false.
+                    log::line(format_args!(
+                        "{module}: nobody knows whether an action is committed: {error}"
+                    ));
                     return Err(ActionError::Unknown);
                 }
                 Err(error) => return Err(refuse(&trail, &asked, Refusal::Call(error)).await),

@@ -2222,6 +2222,7 @@ fn an_action_is_counted_with_its_audit_acknowledgement() {
         write: Duration::from_millis(9),
         commits: Commits {
             count: 1,
+            is_one_in_doubt: false,
             duration: Duration::from_millis(7),
         },
     };
@@ -2243,6 +2244,7 @@ fn a_storage_stall_is_told_from_queueing() {
         write: slow,
         commits: Commits {
             count: 1,
+            is_one_in_doubt: false,
             duration: slow,
         },
     };

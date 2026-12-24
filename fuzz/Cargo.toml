@@ -15,6 +15,9 @@ workspace = true
 vilicus-types.workspace = true
 # Its sample of the client API, which only this feature shows (Story 7.2).
 vilicus-proto = { workspace = true, features = ["testing"] }
+# The closed arguments the target of the MCP messages reads, and its second reading of what was accepted.
+serde.workspace = true
+serde_json.workspace = true
 # Its reader of DNS answers (Story 5.5, D168), which only this feature shows.
 vilicus-egress = { workspace = true, features = ["testing"] }
 libfuzzer-sys = { workspace = true, optional = true }

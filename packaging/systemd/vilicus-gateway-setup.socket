@@ -12,6 +12,7 @@ After=sysinit.target vilicus.target vilicus-gateway-addresses.service
 Conflicts=shutdown.target
 Before=shutdown.target
 PartOf=vilicus.target
+StartLimitIntervalSec=0
 # The Core makes this file once the setup ended (Story 8.3): the port is then not opened again at any start.
 ConditionPathExists=!/var/lib/vilicus/setup-ended
 

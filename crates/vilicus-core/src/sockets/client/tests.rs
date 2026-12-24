@@ -18,7 +18,7 @@ use vilicus_types::ClientFacingError;
 use super::*;
 use crate::alert::SocketName;
 use crate::sockets::admin::{ALL_REFUSED, AdminService};
-use crate::sockets::connection::NotServed;
+use crate::sockets::connection::{Greeted, NotServed};
 use crate::sockets::tests::{Ask, Client, Core, LIMITS, list, own_user, scratch};
 use crate::sockets::{Connection, ControlGroup, Entry, Service};
 
@@ -122,7 +122,13 @@ fn core<S: Service>(service: S, limits: Limits) -> (Core, PathBuf) {
     let listener = core.sockets.directory.admin().expect("made");
     let entry = Entry::User(own_user());
     core.sockets
-        .serve(listener, SocketName::Admin, entry, Arc::new(service))
+        .serve(
+            listener,
+            SocketName::Admin,
+            entry,
+            Greeted(Arc::new(service)),
+            &crate::sockets::Served::new(),
+        )
         .expect("served");
     let path = core.directory.join(directory::ADMIN_SOCKET_PATH);
     (core, path)
@@ -499,7 +505,13 @@ fn what_is_no_secret_ends_the_connection() {
         let listener = core.sockets.directory.admin().expect("made");
         let entry = Entry::User(own_user());
         core.sockets
-            .serve(listener, SocketName::Admin, entry, Arc::clone(&service))
+            .serve(
+                listener,
+                SocketName::Admin,
+                entry,
+                Greeted(Arc::clone(&service)),
+                &crate::sockets::Served::new(),
+            )
             .expect("served");
         let mut client = greeted(&core.directory.join(directory::ADMIN_SOCKET_PATH));
         send_unlock(&mut client);

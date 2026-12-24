@@ -19,8 +19,8 @@ testing = []
 [dependencies]
 vilicus-types.workspace = true
 minicbor.workspace = true
-# The JSON of the client API (Story 7.2): the only crate that reads or writes it. serde_json also reads and
-# writes the E19 vectors, in examples/gen_vectors.rs and tests/canonical_vectors.rs.
+# The JSON of the client API (Story 7.2) and the messages of MCP (AD-12, D175): the only crate that reads or writes
+# either. serde_json also reads and writes the E19 vectors, in examples/gen_vectors.rs and tests/canonical_vectors.rs.
 serde.workspace = true
 serde_json.workspace = true
 unicode-normalization.workspace = true

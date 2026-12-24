@@ -1,7 +1,7 @@
 # Story 5.3, AC1 to AC4 and AC6 to AC8, and Story 5.4, AC5 and AC10: who the Core lets in on its sockets, seen
 # by systemd's own cgroups. Each check prints its name:
 #
-# - the directories and sockets with their owner and modes, there once the unit is ready;
+# - the directories and sockets with their owner and modes;
 # - the unit is served;
 # - refused by the Core, each with the pid the intruder printed: another unit, one of the very user the
 #   unit runs as, a delegated cgroup whose last part is the unit's name, a process outside any unit, and
@@ -62,21 +62,24 @@ printf '%s\n' '#!/bin/bash' "wanted=\$(cat $gate/pid)" 'for _ in $(seq 2000); do
   "if [ \$! = \$wanted ]; then touch $gate/reused; wait; fi" 'kill $!; done' \
   | sudo tee $opt/reuse >/dev/null
 sudo chmod 0755 $opt/reuse
-printf '%s\n' '[Unit]' "Requires=$core" "After=$core" '[Service]' "ExecStart=$opt/reuse" \
+made=$(directory_unit $reuse)
+printf '%s\n' '[Unit]' "Requires=$core $made" "After=$core $made" '[Service]' "ExecStart=$opt/reuse" \
   | sudo tee $overrides/$reuse >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl start $core
 unit_holds $core ExecStart BindReadOnlyPaths
-modes=$(cd / && sudo stat -c '%a %U %n' /run/vilicus $run/peer $run/peer/$ref $run/peer/$ref/core.sock $run/admin $run/admin/admin.sock)
-echo "$modes"
-test "$modes" = "755 root /run/vilicus
-700 vilicus-core $run/peer
-755 vilicus-core $run/peer/$ref
-666 vilicus-core $run/peer/$ref/core.sock
-700 vilicus-core $run/admin
-600 vilicus-core $run/admin/admin.sock" || failed modes
 sudo systemctl stop vilicus-units.socket
 sudo systemctl start $ref
+has_socket() { sudo test -S "$peers/$1/core.sock"; }
+wait_for "the Core makes the socket of the unit" has_socket $ref
+modes=$(cd / && sudo stat -c '%a %U %G %n' /run/vilicus $peers $peers/$ref $peers/$ref/core.sock $run/admin $run/admin/admin.sock)
+echo "$modes"
+test "$modes" = "755 root root /run/vilicus
+710 root vilicus-core $peers
+775 root vilicus-core $peers/$ref
+666 vilicus-core vilicus-core $peers/$ref/core.sock
+700 vilicus-core vilicus-core $run/admin
+600 vilicus-core vilicus-core $run/admin/admin.sock" || failed modes
 wait_for "no helper" said $core "^vilicus core: peer/$ref: refused cgroup-unknown \\(errno 2\\), pid $(main_pid $ref),"
 echo "ok: without the units helper nobody is let in"
 wait_for "the Core says so" said $core "^vilicus core: the units helper is away:"
@@ -91,9 +94,12 @@ echo "ok: an executable outside /usr does not start"
 sudo systemctl start $neighbour
 test "$(uid_of $neighbour)" != "$(uid_of $ref)" || failed "two instances under one user"
 echo "ok: each instance runs under a user of its own"
+# That of `reuse` is there from now on, with the socket, and before its unit.
+sudo systemd-run --quiet --unit=vilicus-gate-keeps --property=Requires="$made" --property=After="$made" sleep infinity
+wait_for "the Core makes the other socket" has_socket $reuse
 for unit in ref reuse; do
   sudo mkdir -p $gate/$unit
-  sudo mount --bind $run/peer/vilicus-plugin@$unit.service $gate/$unit
+  sudo mount --bind $peers/vilicus-plugin@$unit.service $gate/$unit
 done
 socket=$gate/ref/core.sock
 intrude() { name=$1; shift; sudo systemd-run --quiet --wait --pipe --unit=vilicus-gate-$name "$@"; }
@@ -135,12 +141,12 @@ sudo systemctl start $fork
 wait_for "the child sees the end" said $fork '^the child saw the end$'
 echo "ok: the connection ends with the process verified"
 pid=$(main_pid $ref)
-inode=$(sudo stat -c %i $run/peer/$ref)
+inode=$(sudo stat -c %i $peers/$ref)
 before=$(served)
 sudo systemctl restart --job-mode=ignore-dependencies $core
 wait_for "the plugin is served again" again
 test "$(main_pid $ref)" = "$pid" || failed "another process of the plugin"
-test "$(sudo stat -c %i $run/peer/$ref)" = "$inode" || failed "another directory"
+test "$(sudo stat -c %i $peers/$ref)" = "$inode" || failed "another directory"
 echo "ok: the Core restarted alone, and the same plugin is served again"
 before=$(served)
 second=$(sudo -u vilicus-core timeout 20 $opt/vilicus-testbed core --peers $ref 2>&1) && failed "a second Core"

@@ -319,7 +319,7 @@ fn argument_names(arguments: &str) -> Vec<String> {
 }
 
 fn wire_types_of(sources: &[Source]) -> BTreeSet<String> {
-    let private = |name: &str| {
+    let is_declared = |name: &str, public: bool| {
         sources.iter().any(|source| {
             ["struct", "enum", "type", "union"].iter().any(|keyword| {
                 source
@@ -330,11 +330,13 @@ fn wire_types_of(sources: &[Source]) -> BTreeSet<String> {
                             .chars()
                             .next();
                         !next.is_some_and(is_identifier_char)
-                            && !source.text[..at].ends_with("pub ")
+                            && source.text[..at].ends_with("pub ") == public
                     })
             })
         })
     };
+    // A private type hides no public one of the same name in another module.
+    let private = |name: &str| is_declared(name, false) && !is_declared(name, true);
     let mut found = BTreeSet::new();
     for source in sources {
         let text = &source.text;
@@ -540,6 +542,19 @@ fn the_scan_finds_decoders_however_they_are_written() {
 fn a_file_is_left_out_only_when_its_module_is_for_tests() {
     let code = "mod shipped;\n#[cfg(test)]\nmod tests;\n#[cfg(test)] mod printer;\n#[cfg(test)]\nmod inline {}\n#[cfg(test)]\nuse a::b;\nmod last;\n// #[cfg(test)]\nmod commented;\n#[cfg(any(test, feature = \"testing\"))]\npub mod sample;\n#[cfg(feature = \"other\")]\npub mod kept;";
     assert_eq!(modules_for_tests(code), ["tests", "printer", "sample"]);
+}
+
+#[test]
+fn a_private_type_hides_no_public_one_of_its_name() {
+    let source = |module: &str, code: &str| Source {
+        module: module.to_owned(),
+        text: scanned(code),
+    };
+    let sources = [
+        source("a", "pub struct Call; impl Wire for Call {}"),
+        source("b", "struct Call;"),
+    ];
+    assert_eq!(wire_types_of(&sources), BTreeSet::from(["Call".to_owned()]));
 }
 
 #[test]

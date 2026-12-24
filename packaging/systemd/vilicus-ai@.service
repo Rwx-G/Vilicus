@@ -1,29 +1,33 @@
 # One AI process, vilicus-ai@<role>-<member>-<provider>. This version has none: `vilicus` knows no such role,
-# so an instance ends at once with a usage error. Story 10.1 builds the first one.
+# so an instance ends at once with a usage error. A secret it needs comes over its socket, from the Core (D175).
 [Unit]
 Description=Vilicus AI process %i (not built in this version)
 # A Core that runs is checked for and never started: the Core has root start instances, and must not come
 # back that way once it was stopped. An instance stops and restarts with it.
 Requisite=vilicus-core.service
-After=vilicus-core.service
+# This has systemd make the directory of the instance, before it starts and for as long as it runs.
+Requires=vilicus-peer-directory@%N.service
+After=vilicus-core.service vilicus-peer-directory@%N.service
 # The Core has the units helper start instances by name: systemd must not keep one that failed for each.
 CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
+# The Core has systemd start instances: this bounds them all together (D175).
+Slice=vilicus-instances.slice
+# The Core waits for longer than this for the end of an instance.
+TimeoutStopSec=10
 DynamicUser=yes
 # Without a name of its own, systemd would give every instance the one of the template, so one user for them
 # all. A user name has 31 characters at most: an instance whose name is longer does not start.
 User=va-%i
-# It opens the directory of the callers' sockets of the egress proxy, for the units that see it (D168).
-SupplementaryGroups=vilicus-egress
 ExecStart=/usr/bin/vilicus ai %i
-# None of this name is made by this version, and without it the unit starts all the same.
-LoadCredential=secret:vilicus-ai.%i
-# An empty /run with this unit's own directory of the Core in it: the system bus, systemd's private socket,
-# the journal's sockets and the socket of every other unit are not there to connect to.
+# An empty /run with this unit's own directory in it: the system bus, systemd's private socket, the journal's
+# sockets and the socket of every other unit are not there to connect to. Whoever can write in the directory
+# above the source chooses what is mounted here: that is root alone (D175).
 TemporaryFileSystem=/run:ro
-BindPaths=/run/vilicus/core/peer/%n:/run/vilicus/peer
+BindPaths=/run/vilicus/peer/%n:/run/vilicus/peer
 ExecPaths=/usr
 # The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
 UMask=0077

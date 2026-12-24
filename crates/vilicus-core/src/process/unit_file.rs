@@ -5,7 +5,7 @@
 use vilicus_types::ARGON2ID_MEMORY_BUDGET_KIB;
 
 use super::*;
-use crate::sockets::HELPER_SOCKET;
+use crate::sockets::{HELPER_SOCKET, PEERS_DIRECTORY};
 
 const HELPER: &str = "vilicus-units.socket";
 
@@ -58,7 +58,8 @@ fn systemd_waits_longer_than_an_orderly_end_takes() {
 fn the_directories_the_key_and_the_socket_are_where_the_core_looks() {
     let runtime = format!("/run/{}", value(UNIT, "RuntimeDirectory"));
     assert_eq!(runtime, RUNTIME_DIRECTORY);
-    assert_eq!(value(UNIT, "BindPaths"), RUNTIME_DIRECTORY);
+    let written = format!("{RUNTIME_DIRECTORY} {PEERS_DIRECTORY}");
+    assert_eq!(value(UNIT, "BindPaths"), written);
     let paths = CorePaths::installed();
     assert_eq!(Path::new(&value(UNIT, "ReadWritePaths")), paths.data);
     let credential = value(UNIT, "ImportCredential");
@@ -69,4 +70,46 @@ fn the_directories_the_key_and_the_socket_are_where_the_core_looks() {
     );
     assert_eq!(value(HELPER, "ListenStream"), HELPER_SOCKET);
     assert_eq!(value(HELPER, "SocketUser"), value(UNIT, "User"));
+}
+
+/// The directory of the peers is root's, mounted or not, and systemd makes the one of each, in which the group of the
+/// Core writes.
+#[test]
+fn the_directories_of_the_peers_are_where_the_core_looks() {
+    const MADE_BY: &str = "vilicus-peer-directory@.service";
+    let group = value(UNIT, "Group");
+    for (made_by, unit) in [
+        (MADE_BY, "%i.service"),
+        ("vilicus-gateway-directory.service", crate::gateway::UNIT),
+    ] {
+        let made = format!("/run/{}", value(made_by, "RuntimeDirectory"));
+        assert_eq!(made, format!("{PEERS_DIRECTORY}/{unit}"));
+        assert_eq!(value(made_by, "Group"), group);
+    }
+    let above = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packaging/tmpfiles.d/vilicus.conf"
+    );
+    let above = std::fs::read_to_string(above).expect("read");
+    let above: Vec<Vec<&str>> = above
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    let root = ["d", "/run/vilicus", "0755", "root", "root", "-"];
+    let peers = ["d", PEERS_DIRECTORY, "0710", "root", &group, "-"];
+    assert_eq!(above, [root, peers]);
+    let mount = "run-vilicus-peer.mount";
+    assert_eq!(value(mount, "Where"), PEERS_DIRECTORY);
+    let options = value(mount, "Options");
+    assert!(options.starts_with(&format!("mode=0710,uid=0,gid={group},")));
+    // The Gateway also runs without its directory, to answer that the Core is unavailable.
+    for (peer, if_there) in [
+        ("vilicus-ai@.service", ""),
+        ("vilicus-plugin@.service", ""),
+        (crate::gateway::UNIT, "-"),
+    ] {
+        let mounted = format!("{if_there}{PEERS_DIRECTORY}/%n:{PEERS_DIRECTORY}");
+        assert_eq!(value(peer, "BindPaths"), mounted, "{peer}");
+    }
 }

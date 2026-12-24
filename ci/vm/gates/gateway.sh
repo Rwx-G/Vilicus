@@ -12,7 +12,7 @@ cleanup() {
   reset_units
   for name in home public overlay; do sudo ip netns delete "gate-$name" 2>/dev/null || true; done
   for name in gate-home gate-public tailscale0 gate-lone; do sudo ip link delete "$name" 2>/dev/null || true; done
-  sudo systemctl unmask --quiet vilicus-gateway-setup.socket
+  sudo systemctl unmask --quiet vilicus-gateway-setup.socket vilicus-gateway-directory.service
   sudo rm -rf "$work" "$setup_ended" "$operator"/vilicus-gateway*.d "$operator/vilicus-gateway-overlay.socket" \
     "$operator/vilicus.target.wants/vilicus-gateway-overlay.socket" \
     /etc/credstore/vilicus.tls-certificate /etc/credstore/vilicus.tls-key
@@ -72,7 +72,12 @@ private 443 | grep -q "10.77.0.1:443" || failed "the gate has no private address
 private 443 | grep -qF "[fd00:77::1]:443" || failed "the gate has no unique local address"
 is "systemd found no cycle" "$(sudo journalctl --no-pager -o cat --since "$begun" -t systemd | grep -c 'ordering cycle' || true)" 0
 # shellcheck disable=SC2086
-python3 "$files/ci/check_units.py" --loaded $sockets vilicus-gateway.service vilicus-gateway-addresses.service || failed "the profile"
+python3 "$files/ci/check_units.py" --loaded $sockets vilicus-gateway.service vilicus-gateway-addresses.service \
+  vilicus-gateway-directory.service || failed "the profile"
+# Root's, as that of an instance (D175): the Core puts its socket there, and nothing in the place of the directory.
+own=$peers/vilicus-gateway.service
+is "the directory of the Core's socket" "$(cd / && sudo stat -c '%a %U %G' $peers $own $own/core.sock | xargs)" \
+  "710 root vilicus-core 775 root vilicus-core 666 vilicus-core vilicus-core"
 
 # --- AC4 and AC6: an instance that is not set up
 fingerprint_of() { openssl x509 -noout -fingerprint -sha256 | cut -d= -f2; }
@@ -85,6 +90,16 @@ fingerprint=$(fingerprint_of <"$work/temporary.pem")
 test -n "$fingerprint" || failed "no temporary certificate"
 said $core "$fingerprint" || failed "the Core did not print $fingerprint"
 echo "ok: the Core printed the fingerprint of the temporary certificate"
+# Each of the two alone, started again: the directory stays, and the Core has its socket there.
+directory=$(sudo stat -c %i $own)
+sudo systemctl restart $core
+answers() { test "$(here https://127.0.0.1:8444 -k)" = 200; }
+wait_for "the Gateway finds the Core that was started again" answers
+sudo systemctl restart vilicus-gateway
+wait_for "and is itself started again" answers
+is "in the same directory" "$(sudo stat -c %i $own)" "$directory"
+wait_for "the setup has its certificate" serves 10.77.0.1:8444
+served 10.77.0.1:8444 >"$work/temporary.pem"
 names=$(openssl x509 -noout -ext subjectAltName <"$work/temporary.pem" | tail -n +2 | tr -d ' ' | tr ',' '\n')
 is "its names are addresses" "$(echo "$names" | grep -vc '^IPAddress:' || true)" 0
 is "one for each" "$(echo "$names" | wc -l)" "$(private 8444 | wc -w)"
@@ -172,6 +187,37 @@ echo "ok: the hook of a renewal that went wrong fails"
 install_certificate second second
 sudo systemctl restart vilicus-gateway
 is "and the next one is served" "$(here https://10.77.0.1 --cacert "$work/second.pem")" 200
+
+# --- Without the directory of the Core's socket: nobody is served, and everybody is told
+state_of() { ask_from home https://10.77.0.1 --cacert "$work/second.pem"; }
+unavailable() { test "$(state_of)" = 503; }
+served_again() { test "$(state_of)" = 200; }
+no_socket() { journal_of $core | grep -c "the Gateway has no socket, and nobody is served over the network: .*restart vilicus.target" || true; }
+without_directory() {
+  local what=$1 before
+  before=$(no_socket)
+  sudo systemctl restart vilicus.target
+  wait_for "$what: the Gateway answers" unavailable
+  is "$what: the Core is said to be unavailable" "$(grep -o 'gateway\.core_unavailable' "$work/body" | sort -u)" gateway.core_unavailable
+  is "$what: the Core and the Gateway run" "$(systemctl is-active $core vilicus-gateway.service | xargs)" "active active"
+  is "$what: the Core says why, once" "$(no_socket)" $((before + 1))
+  is "$what: there is no directory" "$(sudo test -e $own && echo there || true)" ""
+}
+recovers() {
+  sudo systemctl daemon-reload
+  sudo systemctl restart vilicus.target
+  wait_for "$1: the Gateway has the Core again" served_again
+  echo "ok: $1: both recover with the target"
+}
+sudo systemctl mask --quiet --now vilicus-gateway-directory.service
+without_directory "a directory unit that is masked"
+sudo systemctl unmask --quiet vilicus-gateway-directory.service
+recovers "a directory unit that is masked"
+override vilicus-gateway-directory.service ExecStart= ExecStart=/usr/bin/false
+without_directory "a directory unit that fails"
+is "it failed" "$(systemctl is-failed vilicus-gateway-directory.service || true)" failed
+sudo rm -r "$overrides/vilicus-gateway-directory.service.d"
+recovers "a directory unit that fails"
 
 # OpenSSL names a hybrid group, and tells a classical one by the key of the peer, a NIST curve by its X9.62 name.
 group() {

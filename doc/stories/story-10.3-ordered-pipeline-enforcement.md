@@ -66,6 +66,12 @@ So that a wrong or hostile call is stopped before it touches my data.
 **Then** the event is moved to the dead letters with an alert, and the consumer's later events proceed: the attempt is recorded before the consumer runs
 **And** an orderly stop during a delivery, and a consumer that waits for a file not ready, count no attempt, and an event that a crash interrupted is delivered at the next start while attempts are left (test each)
 
+**AC10 (Story 10.1) (AD-8, I18)**
+**Given** a tool that an AI process calls over MCP
+**When** the call reaches the module
+**Then** it went through the declared action of the module (`Execution::act`), with the tier of the capability matrix and the taint of the session, and has its audit entry
+**And** nothing implements a tool in another way: the type of a tool leads to a declared action, so one that reads or writes by itself does not compile, or a static check refuses it
+
 **Dependencies:**
 - Story 10.2 (capability tokens)
 - Story 3.8 (events and outbox)

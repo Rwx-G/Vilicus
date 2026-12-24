@@ -54,6 +54,13 @@ So that a component can never exceed the task, partitions and actions it was giv
 **When** the process the Core verified for that connection exits, even while another process still holds the socket (Story 5.3 AC6)
 **Then** the Core closes the connection and revokes every token bound to it at once, and a later call with such a token is refused and audited
 
+**AC8 (Story 10.1) (AD-11, AD-24)**
+**Given** two AI processes of different members, and two researchers of one member
+**When** each calls a tool
+**Then** the tool is given the role, the member and the provider of the process, and the scope of its token, as types: nothing reads them from the name of the unit
+**And** a role that may have no tool, the reader for one, is given an empty list, and each call of it is refused and audited
+**And** the arguments of every tool of a module are of a type that refuses an unknown field, which a check holds for all of them
+
 **Dependencies:**
 - Story 10.1 (peer handshake and doubles)
 - Story 9.1 (a member to act for)

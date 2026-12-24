@@ -15,6 +15,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import check_units as cu
 
@@ -87,7 +88,8 @@ class FilesTest(unittest.TestCase):
 
     def test_an_added_line_is_found(self) -> None:
         for name in DECLARED:
-            section = "Service" if name in SERVICES else "Socket" if name.endswith(".socket") else "Install"
+            kind = name.rpartition(".")[2].capitalize()
+            section = kind if kind in ("Service", "Socket", "Slice", "Mount") else "Install"
             for line in ("AmbientCapabilities=CAP_NET_ADMIN", "ExecStartPre=+/bin/true", "IPAddressAllow=localhost", "UnknownKey=1"):
                 with self.subTest(unit=name, line=line):
                     self.change(name, f"[{section}]\n", f"[{section}]\n{line}\n")
@@ -255,7 +257,25 @@ class RulesTest(unittest.TestCase):
             (CORE, "SupplementaryGroups", ["vilicus-egress vilicus-audit adm"]),
             (audit, "SupplementaryGroups", ["vilicus-core"]),
             (GATEWAY, "SupplementaryGroups", ["vilicus-audit"]),
-            (PLUGIN, "SupplementaryGroups", ["vilicus-egress vilicus-audit"]),
+            (PLUGIN, "SupplementaryGroups", ["vilicus-egress"]),
+            (PLUGIN, "Slice", []),
+            (PLUGIN, "Slice", ["system.slice"]),
+            (PLUGIN, "TimeoutStopSec", []),
+            (PLUGIN, "BindPaths", ["/run/vilicus/core/peer/%n:/run/vilicus/peer"]),
+            (PLUGIN, "RuntimeDirectory", ["vilicus/peer/%n"]),
+            (cu.PEER_DIRECTORY, "RuntimeDirectory", ["vilicus/peer"]),
+            (cu.GATEWAY_DIRECTORY, "RuntimeDirectory", ["vilicus/peer"]),
+            (cu.GATEWAY_DIRECTORY, "Slice", [cu.INSTANCES]),
+            (cu.GATEWAY_DIRECTORY, "User", ["vilicus-core"]),
+            (GATEWAY, "BindPaths", ["/run/vilicus/core/peer/%n:/run/vilicus/peer"]),
+            (GATEWAY, "BindPaths", ["/run/vilicus/peer/%n:/run/vilicus/peer"]),
+            (cu.PEER_DIRECTORY, "BindPaths", ["/run/vilicus/peer"]),
+            (cu.PEER_DIRECTORY, "RuntimeDirectoryMode", ["0777"]),
+            (cu.PEER_DIRECTORY, "RuntimeDirectoryPreserve", ["yes"]),
+            (cu.PEER_DIRECTORY, "User", ["vilicus-core"]),
+            (cu.PEER_DIRECTORY, "Group", []),
+            (cu.PEER_DIRECTORY, "ExecStart", ["/usr/bin/vilicus core"]),
+            (cu.PEER_DIRECTORY, "Slice", []),
             (audit, "RuntimeDirectoryMode", ["0755"]),
             (audit, "BindPaths", ["/run/vilicus"]),
             (audit, "ReadWritePaths", ["/var/lib/vilicus"]),
@@ -328,6 +348,7 @@ class RulesTest(unittest.TestCase):
             (PLUGIN, "BindPaths", ["/run/vilicus"]),
             (PLUGIN, "ReadWritePaths", ["/var/lib/vilicus"]),
             (PLUGIN, "LoadCredential", ["secret:vilicus.instance-key"]),
+            (PLUGIN, "LoadCredential", ["secret:vilicus-plugin.%i"]),
             (GATEWAY, "BindPaths", ["/run/vilicus/core"]),
             (GATEWAY, "PrivateNetwork", ["no"]),
             (GATEWAY, "RestrictAddressFamilies", ["AF_UNIX AF_INET"]),
@@ -368,8 +389,6 @@ class RulesTest(unittest.TestCase):
             (cu.AUDIT, "WantedBy", [], "Install"),
             (CORE, "PropagatesStopTo", [cu.AUDIT], "Unit"),
             (CORE, "OnFailure", ["reboot.target"], "Unit"),
-            (CORE, "StartLimitIntervalSec", [], "Unit"),
-            (cu.EGRESS, "StartLimitIntervalSec", ["10"], "Unit"),
             (cu.HELPER, "CollectMode", ["inactive"], "Unit"),
             (cu.HELPER, "CollectMode", [], "Unit"),
             (CORE, "Wants", [], "Unit"),
@@ -378,17 +397,32 @@ class RulesTest(unittest.TestCase):
             (cu.PROBE, "Wants", [], "Unit"),
             (cu.PROBE, "Requires", [cu.WITNESS], "Unit"),
             (cu.PROBE, "PartOf", [], "Unit"),
-            (cu.PROBE, "StartLimitIntervalSec", [], "Unit"),
-            (cu.WITNESS, "StartLimitIntervalSec", [], "Unit"),
             (cu.WITNESS, "PartOf", [], "Unit"),
             (CLOCK_WAIT, "Before", [], "Unit"),
-            (GATEWAY, "StartLimitIntervalSec", [], "Unit"),
             (GATEWAY, "Requires", [], "Unit"),
             (cu.GATEWAY_SOCKET, "DefaultDependencies", [], "Unit"),
             (cu.GATEWAY_SOCKET, "After", [f"sysinit.target {cu.TARGET}"], "Unit"),
             (cu.TARGET, "WantedBy", [], "Install"),
             (PLUGIN, "Requisite", [], "Unit"),
             (PLUGIN, "Requires", [CORE], "Unit"),
+            (PLUGIN, "Requires", [], "Unit"),
+            (PLUGIN, "After", [CORE], "Unit"),
+            (cu.PEER_DIRECTORY, "StopWhenUnneeded", [], "Unit"),
+            (cu.GATEWAY_DIRECTORY, "StartLimitIntervalSec", [], "Unit"),
+            (cu.GATEWAY_DIRECTORY, "PartOf", [f"{GATEWAY}"], "Unit"),
+            (cu.GATEWAY_DIRECTORY, "Requires", [], "Unit"),
+            (cu.GATEWAY_SOCKET, "StartLimitIntervalSec", [], "Unit"),
+            (cu.SETUP_SOCKET, "StartLimitIntervalSec", [], "Unit"),
+            (GATEWAY, "Requires", [f"{cu.GATEWAY_SOCKET} {cu.GATEWAY_DIRECTORY}"], "Unit"),
+            (GATEWAY, "Wants", [cu.SETUP_SOCKET], "Unit"),
+            (cu.PEER_DIRECTORY, "PartOf", [], "Unit"),
+            (cu.PEER_DIRECTORY, "Requires", [], "Unit"),
+            (cu.PEER_DIRECTORY, "After", [], "Unit"),
+            (cu.PEERS_MOUNT, "PartOf", [], "Unit"),
+            (cu.PEERS_MOUNT, "Where", ["/run/vilicus"], "Mount"),
+            (cu.PEERS_MOUNT, "Type", ["ramfs"], "Mount"),
+            (cu.PEERS_MOUNT, "ExecStart", ["/usr/bin/true"], "Service"),
+            (CORE, "After", ["vilicus.target"], "Unit"),
             (PLUGIN, "Wants", [CORE], "Unit"),
             (PLUGIN, "After", ["time-sync.target"], "Unit"),
             (cu.TARGET, "WantedBy", ["graphical.target"], "Install"),
@@ -396,6 +430,43 @@ class RulesTest(unittest.TestCase):
         ):
             with self.subTest(unit=name, key=key, values=values):
                 self.assertTrue(self.broken(name, key, values, section))
+
+    def test_no_unit_whose_starts_systemd_counts_has_a_limit_of_them(self) -> None:
+        counted = [name for name in DECLARED if not name.endswith(cu.STARTS_ARE_NOT_COUNTED)]
+        self.assertIn(cu.AUDIT_HELPER_SOCKET, counted)
+        for name in counted:
+            for values in ([], ["10"], ["0", "10"]):
+                with self.subTest(unit=name, values=values):
+                    self.assertTrue(self.broken(name, "StartLimitIntervalSec", values, "Unit"))
+
+    def test_a_new_unit_is_asked_for_it_without_a_line_in_its_table(self) -> None:
+        for name in ("vilicus-new.socket", "vilicus-new.timer"):
+            with self.subTest(unit=name), mock.patch.dict(cu.UNITS, {name: ()}):
+                self.assertIn("StartLimitIntervalSec", cu.rule_violations(name, {}, [], REFERENCE)[0])
+
+    def test_the_slice_of_the_instances_bounds_memory_and_tasks(self) -> None:
+        for key, values in (
+            ("MemoryMax", []),
+            ("MemoryMax", ["infinity"]),
+            ("MemoryMax", ["50%"]),
+            ("TasksMax", []),
+            ("TasksMax", ["infinity"]),
+            ("MemoryHigh", ["1M"]),
+        ):
+            with self.subTest(key=key, values=values):
+                self.assertTrue(self.broken(cu.INSTANCES, key, values, "Slice"))
+
+    def test_the_directories_of_the_instances_are_bounded_and_root_s(self) -> None:
+        options = DECLARED[cu.PEERS_MOUNT]["Mount", "Options"][0].split(",")
+        for option in options:
+            with self.subTest(without=option):
+                left = ",".join(other for other in options if other != option)
+                self.assertTrue(self.broken(cu.PEERS_MOUNT, "Options", [left], "Mount"))
+        for option in ("mode=0770", "gid=vilicus-egress", "nr_inodes=0", "nr_inodes=1000000", "size=50%", "exec"):
+            with self.subTest(option=option):
+                key = option.partition("=")[0]
+                others = [other for other in options if other.partition("=")[0] != key]
+                self.assertTrue(self.broken(cu.PEERS_MOUNT, "Options", [",".join([*others, option])], "Mount"))
 
     def test_a_socket_holds_what_its_rules_allow(self) -> None:
         gateway = "vilicus-gateway.socket"
@@ -449,8 +520,8 @@ class RulesTest(unittest.TestCase):
             units[helper]["Service", "RuntimeMaxSec"] = ["long"]
             self.assertIn("no usable limits", cu.flood_violations(units, socket, helper)[0])
 
-    def test_the_whole_check_bounds_both_sockets_of_the_helper(self) -> None:
-        for name in (cu.HELPER_SOCKET, cu.EGRESS_HELPER_SOCKET):
+    def test_the_whole_check_bounds_every_socket_of_the_helper(self) -> None:
+        for name in (cu.HELPER_SOCKET, cu.EGRESS_HELPER_SOCKET, cu.AUDIT_HELPER_SOCKET):
             config = copy.deepcopy(CONFIG)
             lines = config["unit"][name]["lines"]
             config["unit"][name]["lines"] = lines.replace("MaxConnections=128", "MaxConnections=80")
@@ -494,6 +565,8 @@ class RulesTest(unittest.TestCase):
         self.assertGreater(len(measured), 30)
         # The same directory, read-only here.
         self.assertEqual(measured.pop(("Service", "TemporaryFileSystem")), ["/run"])
+        # The same place in the unit, of a directory the Core cannot replace (D175).
+        self.assertEqual(measured.pop(("Service", "BindPaths")), ["/run/vilicus/core/peer/%n:/run/vilicus/peer"])
         for name in ("vilicus-ai@.service", PLUGIN):
             self.assertEqual(DECLARED[name][("Service", "TemporaryFileSystem")], ["/run:ro"])
             for key, values in measured.items():
@@ -554,7 +627,7 @@ class SystemdTest(unittest.TestCase):
 
     def test_what_systemd_loaded_is_compared_line_by_line(self) -> None:
         gateway = (GATEWAY, cu.GATEWAY_SOCKET, cu.SETUP_SOCKET, "vilicus-gateway-addresses.service")
-        for name in (CORE, cu.EGRESS, cu.PROBE, cu.WITNESS, *gateway):
+        for name in (CORE, cu.EGRESS, cu.PROBE, cu.WITNESS, cu.INSTANCES, cu.PEERS_MOUNT, *gateway):
             whole = self.shown(name)
             self.assertEqual(cu.loaded_violations(name, DECLARED[name], whole), [])
             for key in whole:
@@ -610,6 +683,26 @@ class SystemdTest(unittest.TestCase):
         ):
             with self.subTest(other):
                 self.assertNotEqual(condition(other), declared)
+
+    def test_the_options_of_a_mount_are_read_as_the_kernel_shows_them(self) -> None:
+        name = cu.PEERS_MOUNT
+        shown = "rw,nosuid,nodev,noexec,relatime,size=1024k,nr_inodes=1024,mode=710,gid=998"
+        with mock.patch.object(cu, "group_id", lambda group: {"vilicus-core": "998"}[group]):
+            whole = {**self.shown(name), "Options": shown}
+            self.assertEqual(cu.loaded_violations(name, DECLARED[name], whole), [])
+            for change in (("size=1024k", "size=2048k"), (",nr_inodes=1024", ""), ("mode=710", "mode=770"), ("gid=998", "gid=0"), (",nodev", "")):
+                with self.subTest(change=change):
+                    changed = {**whole, "Options": shown.replace(*change)}
+                    self.assertTrue(cu.loaded_violations(name, DECLARED[name], changed))
+
+    def test_an_instance_is_held_to_the_file_of_its_template(self) -> None:
+        for unit, file in {
+            CORE: CORE,
+            "vilicus-plugin@tasks.service": "vilicus-plugin@.service",
+            "vilicus-peer-directory@vilicus-plugin@tasks.service": "vilicus-peer-directory@.service",
+        }.items():
+            with self.subTest(unit):
+                self.assertEqual(cu.file_of(unit), file)
 
     def test_the_loaded_filter_is_read_call_by_call(self) -> None:
         name = "vilicus-core.service"

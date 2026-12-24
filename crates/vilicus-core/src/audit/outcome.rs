@@ -4,6 +4,7 @@
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_types::{ClientFacingError, ErrorCode};
 
+use crate::alert::Intruder;
 use crate::availability::Fault;
 use crate::boundary::HandlerError;
 use crate::keys::KeyError;
@@ -35,6 +36,15 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::DoneUnrecorded
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
     }
+}
+
+/// Of a connection to a socket of the Core.
+pub(crate) fn of_intruder(intruder: Intruder) -> AuditOutcome {
+    refused(match intruder {
+        Intruder::OtherUnit => "socket.other_unit",
+        Intruder::OtherUnitDeclared => "socket.other_unit_declared",
+        Intruder::NotRoot => "socket.not_root",
+    })
 }
 
 /// Of a call that did not commit.

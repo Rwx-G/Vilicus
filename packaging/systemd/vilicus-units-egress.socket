@@ -3,6 +3,7 @@
 Description=Vilicus units helper socket of the egress proxy
 After=vilicus.target
 PartOf=vilicus.target
+StartLimitIntervalSec=0
 
 [Socket]
 ListenStream=/run/vilicus/units/egress.sock

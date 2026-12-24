@@ -24,8 +24,9 @@ env:
 # without touching the others. No job waits for another: one run shows every failing gate, and
 # the fuzz job alone sets its length. Job names read `<group> - <what it proves>`; the decisions
 # behind a job are in the comment above it. Jobs that build on the runner install the toolchain
-# rust-toolchain.toml names; key-memory, argon2id, hpke-oracle and sqlcipher-regenerate run in a container of
-# the pinned image instead, and web in one of the Node image web/check.sh pins. Cargo tools come from .github/actions/cargo-tool at the versions of
+# rust-toolchain.toml names; key-memory, argon2id, hpke-oracle, mcp-oracle and sqlcipher-regenerate run in a
+# container of the pinned image instead, and web in one of the Node image web/check.sh pins. Cargo tools come from
+# .github/actions/cargo-tool at the versions of
 # the spine's Stack table, which ci/test_check_supply_chain.py compares with the `with:` blocks
 # below.
 jobs:
@@ -208,7 +209,7 @@ jobs:
   fuzz:
     name: Fuzz - vilicus-proto decoders
     runs-on: ubuntu-24.04
-    timeout-minutes: 255
+    timeout-minutes: 275
     env:
       FUZZ_TOOLCHAIN: nightly-2026-10-01
       FUZZ_OUT: ${{ github.workspace }}/fuzz-results
@@ -279,6 +280,28 @@ jobs:
           persist-credentials: false
       - name: Check the web client in containers
         run: bash web/check.sh
+
+  # Story 10.1 (D175): the Core's messages of MCP against the client of rmcp.
+  mcp-oracle:
+    name: Test - MCP cross-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the MCP oracle
+        run: bash oracles/mcp/run.sh
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: ./.github/actions/cargo-tool
+        with:
+          tool: cargo-audit
+          version: 0.22.2
+      - name: Advisories on the oracle lockfile
+        run: |
+          cargo audit --file oracles/mcp/Cargo.lock --json > "$RUNNER_TEMP/mcp-oracle-audit.json" || true
+          python3 ci/check_audit_report.py oracles/mcp/audit-exceptions.toml "$RUNNER_TEMP/mcp-oracle-audit.json"
 
   # D143: regenerates the vendored SQLCipher amalgamation from its official release tag and
   # compares it byte for byte with the committed files, which ci/check_sqlcipher_source.py only

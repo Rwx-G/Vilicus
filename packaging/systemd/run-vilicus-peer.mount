@@ -1,0 +1,24 @@
+# The directory of the directories of the AI processes and plugins (vilicus-peer-directory@.service), on a file
+# system of its own. The Core writes in each of those, and systemd removes each with what is in it, itself and in one
+# go: without a bound a compromised Core could nest so many directories that this takes the memory of the host. The
+# instances need a few files each (D175).
+#
+# systemd wants the path of the mount for the name of the unit.
+[Unit]
+Description=Vilicus directories of the AI processes and plugins
+# Not a file system of the host, which every service would wait for as it starts.
+DefaultDependencies=no
+Conflicts=umount.target
+Before=umount.target
+After=vilicus.target
+# So nothing is left there once Vilicus was stopped, and an upgrade of this file takes effect.
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+
+[Mount]
+What=tmpfs
+Where=/run/vilicus/peer
+Type=tmpfs
+# Root's, so that nobody else puts something in the place of a directory in it: systemd mounts each into its
+# instance. The group of the Core gets through, and nobody else reaches the sockets there.
+Options=mode=0710,uid=0,gid=vilicus-core,nr_inodes=1024,size=1M,nosuid,nodev,noexec

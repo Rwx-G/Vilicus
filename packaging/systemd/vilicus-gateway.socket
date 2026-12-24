@@ -11,6 +11,7 @@ After=sysinit.target vilicus.target vilicus-gateway-addresses.service
 Conflicts=shutdown.target
 Before=shutdown.target
 PartOf=vilicus.target
+StartLimitIntervalSec=0
 
 [Socket]
 ListenStream=127.0.0.1:443

@@ -165,6 +165,7 @@ After=sysinit.target vilicus.target
 Conflicts=shutdown.target
 Before=shutdown.target
 PartOf=vilicus.target
+StartLimitIntervalSec=0
 
 [Socket]
 Service=vilicus-gateway.service

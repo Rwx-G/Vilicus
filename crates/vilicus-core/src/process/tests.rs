@@ -55,28 +55,6 @@ fn optional(path: &Path) -> RuntimeDirectory<'_> {
     }
 }
 
-/// They are there when the function returns, which is before readiness: the administration socket, then
-/// what the caller adds.
-#[test]
-fn the_sockets_are_made_before_the_loop() {
-    let (runtime, directory) = (runtime(), scratch());
-    let mut listened = false;
-    let listen = |_: &Sockets| {
-        listened = directory.join("admin/admin.sock").exists();
-        Ok(())
-    };
-    let sockets = open_directory(
-        runtime.handle(),
-        &optional(&directory),
-        Stop::default(),
-        &Arc::default(),
-    );
-    let sockets = sockets.expect("open").expect("there");
-    let admin = AdminService::new(Arc::default(), recording(runtime.handle()));
-    listen_on(&sockets, admin, listen).expect("made");
-    assert!(listened);
-}
-
 /// The signal stops the sockets, also when the loop is over.
 #[test]
 fn sigterm_stops_the_sockets_and_the_loop() {
@@ -103,6 +81,7 @@ fn a_core_without_its_directory_goes_on_outside_its_unit_only() {
             &directory,
             Stop::default(),
             &Arc::default(),
+            &recording(runtime.handle()),
         )
     };
     let absent = directory.join("absent");
@@ -163,7 +142,7 @@ fn a_stop_outlasts_the_destructors_of_the_threads_that_use_a_database() {
     let started = until_ended(runtime, &execution, |runtime| {
         let stop = Stop::default();
         let directory = optional(&directory);
-        let sockets = prepare(runtime, &execution, &paths, &directory, &stop, |_| Ok(()))?;
+        let sockets = prepare(runtime, &execution, &paths, &directory, &stop)?;
         is_over = Some(destructor_of_core_db(runtime, &execution));
         Ok(sockets)
     });
@@ -179,10 +158,10 @@ fn a_failed_start_outlasts_the_destructors_of_the_threads_that_use_a_database() 
     let refused = until_ended(runtime, &execution, |runtime| {
         let stop = Stop::default();
         let directory = optional(&directory);
-        prepare(runtime, &execution, &paths, &directory, &stop, |_| {
-            is_over = Some(destructor_of_core_db(runtime, &execution));
-            Err(SocketError::NoDirectory(paths.data.clone()))
-        })
+        prepare(runtime, &execution, &paths, &directory, &stop)?;
+        is_over = Some(destructor_of_core_db(runtime, &execution));
+        let refused = SocketError::NoDirectory(paths.data.clone());
+        Err::<(), _>(StartError::Sockets(refused))
     });
     refused.expect_err("refused");
     assert!(is_over.expect("asked").load(Ordering::SeqCst));
@@ -236,9 +215,12 @@ fn a_second_core_opens_no_file_of_the_first() {
     let prepare = |runtime: &Runtime, execution: &Execution, directory: &Path| {
         let stop = Stop::default();
         let directory = optional(directory);
-        prepare(runtime, execution, &paths, &directory, &stop, |_| Ok(()))
+        prepare(runtime, execution, &paths, &directory, &stop)
     };
     let _first = prepare(&first_runtime, &first, &directory).expect("started");
+    assert!(first.core_db().is_some());
+    let admin = directory.join("admin/admin.sock");
+    assert!(admin.exists(), "made before the loop, so before readiness");
     // It makes its spool once core.db is open.
     let spool = first.core_db().expect("open").spool_state();
     first_runtime.block_on(spool).expect("a spool");
@@ -264,6 +246,22 @@ fn a_second_core_opens_no_file_of_the_first() {
     assert!(before == files_of(&paths), "a file of the first changed");
 }
 
+/// The host of the tests has no directory of the peers: the Core serves its CLI all the same.
+#[test]
+fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
+    let (directory, paths) = installed("no-gateway");
+    let (runtime, execution) = started();
+    let started = |runtime: &Runtime| {
+        let directory = optional(&directory);
+        let sockets = prepare(runtime, &execution, &paths, &directory, &Stop::default())?;
+        listen_gateway(sockets.as_ref().expect("open"));
+        Ok(())
+    };
+    until_ended(runtime, &execution, started).expect("started");
+    let lines = crate::log::captured::lines().concat();
+    assert!(lines.contains("the Gateway has no socket"), "{lines}");
+}
+
 /// The next Core has the data as soon as the last one ended.
 #[test]
 fn the_data_directory_is_free_once_its_core_ended() {
@@ -273,7 +271,7 @@ fn the_data_directory_is_free_once_its_core_ended() {
         let started = |runtime: &Runtime| {
             let stop = Stop::default();
             let directory = optional(&directory);
-            prepare(runtime, &execution, &paths, &directory, &stop, |_| Ok(()))
+            prepare(runtime, &execution, &paths, &directory, &stop)
         };
         until_ended(runtime, &execution, started).expect("started");
         assert!(execution.core_db().is_some());
@@ -290,7 +288,7 @@ fn a_start_that_fails_beside_an_open_core_db_waits_for_its_end() {
     let refused = until_ended(runtime, &execution, |runtime| {
         let stop = Stop::default();
         let directory = optional(&directory);
-        prepare(runtime, &execution, &paths, &directory, &stop, |_| Ok(()))
+        prepare(runtime, &execution, &paths, &directory, &stop)
     });
     let refused = refused.expect_err("refused");
     assert!(

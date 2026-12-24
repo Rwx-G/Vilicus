@@ -52,8 +52,8 @@ command = 'for executable in ./*; do "$executable" || exit 1; echo "$executable 
 # Story 5.4, AC1, AC4 and AC6.
 [gate.package-units-hold-their-profile]
 target = "package"
-checks = "systemd loads every line of the shipped units, gives each an exposure of 2.0 at most, and runs each static one under a user of its own"
-timeout = 180
+checks = "systemd loads every line of the shipped units, gives each an exposure of 2.0 at most, and runs each static one under a user of its own; however often the target is started, none stays failed"
+timeout = 360
 command = 'bash ../files/ci/gates/units.sh'
 
 # Stories 5.1 (AC1 and AC3) and 5.4 (AC7 and AC10).
@@ -172,7 +172,7 @@ refused "its directory does not belong to root"
 # Story 7.1.
 [gate.package-gateway]
 target = "package"
-checks = "the shipped sockets listen on the private addresses of the host alone; an instance that is not set up serves a temporary certificate for its addresses whose fingerprint the Core printed; the operator's certificate is served, and its renewal after a reload-or-restart; the hybrid group is negotiated and TLS 1.2 refused; public peers and those of an overlay network the operator did not name are refused; a reverse proxy gets plain HTTP on the loopback"
+checks = "the shipped sockets listen on the private addresses of the host alone; an instance that is not set up serves a temporary certificate for its addresses whose fingerprint the Core printed; the operator's certificate is served, and its renewal after a reload-or-restart; the hybrid group is negotiated and TLS 1.2 refused; public peers and those of an overlay network the operator did not name are refused; a reverse proxy gets plain HTTP on the loopback; without the directory of the Core's socket the Gateway answers that the Core is unavailable, the Core says why, and both recover"
 timeout = 420
 command = 'bash ../files/ci/gates/gateway.sh'
 
@@ -245,6 +245,13 @@ target = "testbed"
 checks = "the Core, told by the units helper of each unit's cgroup, serves the unit a socket belongs to and root, and refuses every other process, a reused pid and a user manager's cgroup of the same name"
 timeout = 300
 command = 'bash ../files/ci/gates/socket_peers.sh'
+
+# Story 10.1, AC1 to AC6 and AC8.
+[gate.testbed-instances]
+target = "testbed"
+checks = "the Core has systemd start and stop a plugin and an AI process, greets the one and gives the other its tools over MCP, refuses MCP from anybody else and whoever breaks the protocol, and has the refusal of another unit in the audit log; no link of the Core's user has a directory of the host mounted in an instance; one slice bounds them all, and one mount what the Core puts in their directories; nothing is left there over a restart, and what the Core did not start is stopped"
+timeout = 600
+command = 'bash ../files/ci/gates/instances.sh'
 
 # Stories 5.3 and 5.4 (AC3 and AC10), D166.
 [gate.testbed-units-helper]

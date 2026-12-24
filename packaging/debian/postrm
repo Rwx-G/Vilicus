@@ -4,8 +4,19 @@
 # packages alone are sure to be there by now, debconf is none, and no answer stored beforehand may count.
 set -e
 
-if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-  systemctl --system daemon-reload
+settings=/etc/vilicus/vilicus.toml
+if [ "$1" = remove ]; then
+  # Each purge removes first, and dpkg then deletes this file before it calls the purge below. A copy of what the
+  # operator changed outlives that; the name is none of those dpkg deletes with the file.
+  if [ -f $settings ]; then
+    shipped=$(dpkg-query --show --showformat='${Conffiles}\n' vilicus 2>/dev/null | grep -F " $settings " | cut -d ' ' -f 3)
+    if [ "$(md5sum <$settings | cut -d ' ' -f 1)" != "$shipped" ]; then
+      cp --preserve --remove-destination $settings $settings.kept || echo "vilicus: $settings was not copied" >&2
+    fi
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload
+  fi
 fi
 if [ "$1" != purge ]; then exit 0; fi
 
@@ -57,7 +68,8 @@ keep() {
   elif [ -e $data/core.db ]; then
     echo "  An installation takes the household up again."
   fi
-  echo "  dpkg removed /etc/vilicus/vilicus.toml before this, and an installation brings the default one."
+  echo "  dpkg removed $settings before this, and an installation brings the default one."
+  if [ -e $settings.kept ]; then echo "  What you had changed is in $settings.kept: copy it over that one yourself."; fi
   echo "  To erase the household later, for good, install vilicus again and purge it at a terminal. Do not use rm for"
   echo "  it: it would also empty whatever is bind mounted in these directories."
   exit 0

@@ -317,7 +317,9 @@ unchanged "after the installation over the data" "$others" "${written[@]}"
 operator "a purge" purge vilicus
 unchanged "after the purge" "$others" "${written[@]}"
 shows "there is nobody at a terminal to confirm it, so nothing of the household is erased"
-is "no settings stay" "$(ls -d /etc/vilicus /etc/chrony/conf.d/vilicus.conf 2>/dev/null || true)" ""
+is "the settings the operator changed stay as a copy alone" \
+  "$(ls /etc/vilicus/* /etc/chrony/conf.d/vilicus.conf 2>/dev/null || true) $(sha256sum </etc/vilicus/vilicus.toml.kept)" \
+  "/etc/vilicus/vilicus.toml.kept ${settings%% *}  -"
 is "nor a link to a unit" "$(links)" "$links_before"
 operator "an installation after the purge" install "$deb"
 opens "after the installation after the purge"

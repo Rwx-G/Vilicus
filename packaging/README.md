@@ -158,7 +158,9 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   household back, and this version makes none.
 - Any other answer, Enter, the end of the input or an interrupt keeps the household, and the purge still ends. Under
   apt an interrupt does not reach the question: press Enter. What is typed before a question shows does not answer it.
-- dpkg removes `/etc/vilicus/vilicus.toml` before the package can ask: copy it first if you changed it.
+- dpkg removes `/etc/vilicus/vilicus.toml` before the package can ask. If you had changed it, a copy is left as
+  `/etc/vilicus/vilicus.toml.kept`, a mere removal leaving one too. Nothing reads or restores that copy: after another
+  installation, copy it over the default file yourself. A confirmed purge erases it.
 - **Without a terminal nothing is erased**, since nobody can confirm it: with `DEBIAN_FRONTEND=noninteractive`, or when
   the input or the output of dpkg, of apt or of aptitude is a pipe or a file. `apt purge -y` at a terminal still asks.
   No answer can be given beforehand, by debconf or otherwise.

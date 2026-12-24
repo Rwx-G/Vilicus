@@ -74,6 +74,7 @@ sudo systemctl disable --quiet vilicus-gateway
 of_nobody=$(files_of_nobody)
 an_instance
 echo 'backup_schedule = 12' | sudo tee -a $settings >/dev/null
+changed=$(cat $settings)
 whole=$(household)
 log_id() { sudo journalctl --no-pager -o cat -u vilicus-audit | sed -n 's/^vilicus audit: the log \(.*\) is open, .*/\1/p' | tail -n 1; }
 log=$(log_id)
@@ -91,8 +92,10 @@ at_a_terminal "DEBIAN_FRONTEND says so" 0 expect "$nobody" expect "$sealed" \
 at_a_terminal "the answers come from a pipe" 0 expect "$nobody" -- /bin/sh -c "printf '$answers' | $script"
 at_a_terminal "nobody sees the questions" 0 expect "$nobody" -- /bin/sh -c "$script | cat"
 unchanged "none of them erased anything" "$whole"
-at_a_terminal "dpkg in a pipe" 0 expect "$nobody" -- /bin/sh -c "printf '$answers' | dpkg --purge vilicus"
+at_a_terminal "dpkg in a pipe" 0 expect "$nobody" expect "What you had changed is in $settings.kept" -- /bin/sh -c "printf '$answers' | dpkg --purge vilicus"
+is "the changed settings are kept beside" "$(ls /etc/vilicus) $(cat $settings.kept)" "vilicus.toml.kept $changed"
 comes_back "dpkg in a pipe"
+is "the default ones are in place" "$(grep -c 'backup_schedule = 12' $settings) $(cat $settings.kept)" "0 $changed"
 # apt makes a terminal for dpkg even here, on which nobody would ever answer.
 at_a_terminal "apt without an input" 0 expect "$nobody" -- /bin/sh -c "NEEDRESTART_SUSPEND=1 apt-get -y purge vilicus </dev/null"
 comes_back "apt without an input"
@@ -307,9 +310,10 @@ sudo userdel gate-shares
 sudo groupdel vilicus-core
 nothing_stays "after no instance"
 
-# --- A group that is left is not passed over
+# --- Settings nobody changed leave no copy, and a group that is left is not passed over
 apt install "$deb" >/dev/null
 sudo dpkg --remove vilicus >/dev/null
+is "no copy of the default settings" "$(ls /etc/vilicus)" vilicus.toml
 sudo find $data /run/vilicus -delete
 for user in $users; do sudo userdel $user; done
 sudo groupadd --system vilicus-core

@@ -240,6 +240,36 @@ fn a_long_queue_is_no_illness_of_the_writer() {
     }
 }
 
+/// A writer that left, and came back too late for an entry, did not have its whole time: that is no disk too
+/// slow, and it is well as soon as its log answers.
+#[test]
+fn a_writer_that_came_back_is_not_taken_for_a_slow_one() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let time = Duration::from_secs(2);
+    let bounds = Bounds {
+        append: time,
+        whole: LONG,
+        ..PATIENT
+    };
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
+    runtime
+        .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+        .expect("well");
+    writer.set(Mode::Leaves);
+    let asking = trail.clone();
+    let asked = runtime.spawn(async move { asking.append(&owed(1), Standing::Ordinary).await });
+    writer.wait_sent(1);
+    // One told to be silent before it left would keep the connection.
+    until(|| writer.connections().0 == 0);
+    writer.set(Mode::Silent);
+    let answer = runtime.block_on(asked).expect("ran");
+    assert_eq!(answer, Err(Unrecorded::Away));
+    writer.set(Mode::Records);
+    runtime
+        .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+        .expect("well");
+}
+
 /// The entries of `core.db` are sent when the Core starts, that of `vilicus instance create` first, and once.
 #[test]
 fn the_entries_of_core_db_are_sent_once() {

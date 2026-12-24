@@ -548,32 +548,6 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
     assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 0);
 }
 
-/// A writer that left, and for which the time runs out at the next attempt, is away and not slow: a check that it
-/// answers well is enough for the next action.
-#[test]
-fn a_writer_that_left_is_not_taken_for_a_slow_one() {
-    let (runtime, writer) = (runtime(), Writer::new());
-    let bounds = Bounds {
-        again: SHORT.append / 4,
-        ..SHORT
-    };
-    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
-    writer.set(Mode::RecordsUnsaid);
-    let appending = trail.clone();
-    let appended = runtime.spawn(async move { appending.append(&owed(1), ORDINARY).await });
-    writer.wait_for(1);
-    // It left: one told to be silent before that would keep the connection.
-    until(|| writer.connections().0 == 0);
-    writer.set(Mode::Silent);
-    let appended = runtime.block_on(appended).expect("ran");
-    assert_eq!(appended, Err(Unrecorded::Away));
-    writer.set(Mode::Records);
-    until(|| {
-        let ready = trail.ready(Tier::HumanOnly, ORDINARY);
-        runtime.block_on(ready).is_ok()
-    });
-}
-
 /// Without `core.db` there is no spool: a write that can be undone needs the log as well.
 #[test]
 fn no_core_db_is_no_spool() {

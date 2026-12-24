@@ -52,6 +52,15 @@ impl Core {
         recorded.expect("written");
     }
 
+    /// Returns once the Core knows the entry `count` as the last one, in memory and in `core.db`. Where `core.db` has
+    /// little time to answer, the first comparison may end late, and the entries before the next one are not known.
+    fn wait_known(&self, count: u64) {
+        until(|| {
+            self.commit();
+            self.kept() == Some(count)
+        });
+    }
+
     /// Stops the writer, does `meanwhile`, and starts it again. Returns once the log was compared, and what the
     /// Core did of it is in `core.db`.
     fn restart_writer(&self, meanwhile: impl FnOnce(&Writer)) {
@@ -351,6 +360,7 @@ fn an_entry_behind_a_comparison_without_an_answer_waits_in_the_spool() {
 #[test]
 fn a_late_comparison_ends_its_connection_and_is_made_again() {
     let core = core_within(SHORT, "end-late", 2);
+    core.wait_known(2);
     core.writer.cut(1);
     core.writer.set(Mode::SilentAtComparisons);
     core.writer.hang_up();
@@ -441,7 +451,7 @@ fn a_slow_core_db_holds_up_no_entry_at_a_comparison() {
         ..PATIENT
     };
     let core = core_within(bounds, "end-slow", 3);
-    core.commit();
+    core.wait_known(3);
     let core_db = core.core_db.get().expect("open");
     core.writer.cut(1);
     let before = core.writer.compared();

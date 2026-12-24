@@ -37,6 +37,13 @@ checks = "the package installs on a Debian 13 host without chrony, upgrades, sur
 timeout = 900
 command = 'bash ../files/ci/gates/package.sh'
 
+# Story 5.7, AC11.
+[gate.package-purge-erases-once-confirmed]
+target = "package"
+checks = "a purge erases the household, its keys and the users of the package once that was confirmed twice at a terminal, and nothing else of the host; without a terminal, at any other answer and beside a link, a mount or a process it erases nothing, and the instance can be used again"
+timeout = 900
+command = 'bash ../files/ci/gates/purge.sh'
+
 [gate.testbed-executables-start]
 target = "testbed"
 checks = "vilicus-testbed and every test double start on Debian 13 and exit 0, each as its own executable"

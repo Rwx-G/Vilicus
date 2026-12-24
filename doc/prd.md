@@ -168,7 +168,7 @@ The operator can install, upgrade and remove Vilicus with the system package man
 
 **Consequences (testable):**
 - `apt install ./vilicus_<version>.deb` on a clean Debian 13 system leaves the Core, Gateway, audit writer and egress proxy running as separate systemd services under unprivileged accounts. `[ASSUMPTION]` amd64 in V0.1, arm64 before V1; other distributions are decided for V1.
-- Removing the package stops the services and leaves the data directory in place; purging is a separate explicit step.
+- Removing the package stops the services and leaves the data directory in place; purging is a separate explicit step, which erases the household once it was confirmed twice at a terminal, and keeps it otherwise (D170).
 
 #### FR-2: Process model and sandbox profile [V0.1]
 

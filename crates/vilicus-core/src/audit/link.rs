@@ -150,6 +150,8 @@ impl Link {
                 ..
             })
         );
+        // One that lost its connection first had less than its whole time after it.
+        let mut had_its_time = true;
         loop {
             let error = match timeout_at(until, self.exchange(ask)).await {
                 Ok(Ok(log)) => {
@@ -166,11 +168,14 @@ impl Link {
             if is_tried_once || Instant::now() + self.bounds.again >= until {
                 let ailing = Ailing {
                     why: Unrecorded::Away,
-                    is_until_an_entry: is_append && error.kind() == io::ErrorKind::TimedOut,
+                    is_until_an_entry: is_append
+                        && had_its_time
+                        && error.kind() == io::ErrorKind::TimedOut,
                 };
                 self.ail(ailing, format_args!("{error}"));
                 return Err(Unrecorded::Away);
             }
+            had_its_time = false;
             sleep(self.bounds.again).await;
         }
     }

@@ -164,17 +164,15 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   given beforehand, by debconf or otherwise.
 
 After a purge that kept the household, an installation takes it up again. To erase it later, install the package
-again and purge it at a terminal, or do it as root, which asks nothing:
-
-```
-rm -rf --one-file-system /etc/credstore.encrypted/vilicus.instance-key* /etc/credstore.encrypted/vilicus.audit-key* \
-  /var/lib/vilicus /etc/vilicus /run/vilicus /run/vilicus-instance-create
-for user in vilicus-core vilicus-gateway vilicus-audit vilicus-egress; do userdel $user; done
-```
+again and purge it at a terminal. There is no command for it here on purpose: `rm`, with `--one-file-system` too, goes
+through a bind mount and empties the directory of the host that is mounted there.
 
 A purge refuses, and erases nothing, when `/var/lib/vilicus` is a link, when something is mounted inside a directory
-it would erase, or while a process uses the data. It says which; set that right and run it again. It follows no link
-out of the directories. A file it cannot remove makes it fail: run it again as well.
+it would erase or cannot be ruled out, as in a chroot without `/proc`, or while a process uses the data. It says which;
+set that right and run it again. It looks before the questions and once more after them. Then it erases in a view of
+the mounts of its own: something mounted in that last moment is unmounted by it, and not erased. The data may have a
+file system of their own, mounted on `/var/lib/vilicus` and owned by `vilicus-core`. It follows no link out of the
+directories. A file it cannot remove makes it fail: run it again as well.
 
 What an erasure is, and is not:
 

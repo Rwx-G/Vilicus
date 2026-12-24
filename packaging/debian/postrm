@@ -36,16 +36,60 @@ keep() {
   echo "  the users vilicus-*"
   echo "  An installation takes the household up again, with the default settings: dpkg removed its file in"
   echo "  /etc/vilicus before this. To erase the household later, for good, install vilicus again and purge it at a"
-  echo "  terminal, or as root:"
-  echo "  rm -rf --one-file-system" $(found)
-  echo "  for user in $users; do userdel \$user; done"
+  echo "  terminal. Do not use rm for it: it would also empty whatever is bind mounted in these directories."
   exit 0
 }
 
-# Before a question is asked. dpkg keeps the package as removed but not purged, so that a purge can be run again.
+# Before anything is erased. dpkg keeps the package as removed but not purged, so that a purge can be run again.
 blocked() {
   echo "vilicus: nothing of the household is erased: $1. Then run the purge again." >&2
   exit 1
+}
+
+# Refuses when a file system is mounted in a directory to erase, or cannot be ruled out. `rm --one-file-system` is no
+# guard: a bind mount can be of the same file system.
+guard_mounts() {
+  for table in /proc/self/mountinfo /proc/$PPID/mountinfo; do
+    for directory in $directories; do
+      # Of a link, the link alone would go.
+      if [ -L $directory ]; then continue; fi
+      real=$(realpath -m $directory)
+      seen=
+      if [ -r $table ]; then
+        while read -r _ _ _ _ point _; do
+          seen=yes
+          # Spaces and backslashes are octal there.
+          case $point in *\\*) point=$(printf '%b' "$(printf '%s' "$point" | sed 's/\\/\\0/g')") ;; esac
+          case $point in
+            "$real"/*) blocked "something is mounted in $directory. Unmount $point" ;;
+            "$real")
+              # The data may have a file system of their own.
+              if [ $directory != $data ] || [ "$(stat -c %U $data)" != vilicus-core ]; then
+                blocked "something is mounted on $directory that is not of Vilicus. Unmount $point"
+              fi
+              ;;
+          esac
+        done <$table
+      fi
+      if [ -z "$seen" ]; then blocked "this host does not tell what is mounted. Mount /proc"; fi
+    done
+  done
+}
+
+guard() {
+  if [ -L $data ]; then blocked "$data is a link, which a purge does not follow. Put the directory itself there"; fi
+  guard_mounts
+  # prerm stopped Vilicus. This holds the lock of the Core and of `vilicus instance create` until the end.
+  if [ -d $data ]; then
+    exec 9<$data
+    flock --nonblock 9 || blocked "a process still uses $data. Stop it"
+  fi
+  for user in $users; do
+    if number=$(id -u $user 2>/dev/null); then
+      running=$(grep -lE "^Uid:.*[[:space:]]$number([[:space:]]|\$)" /proc/[0-9]*/status 2>/dev/null | cut -d / -f 3 | xargs)
+      if [ -n "$running" ]; then blocked "the user $user still runs processes. End $running"; fi
+    fi
+  done
 }
 
 # Whether the line that is typed is `$1`, with its Enter: the end of the input or an interrupt gives another.
@@ -91,28 +135,22 @@ if [ "$DEBIAN_FRONTEND" = noninteractive ] || [ ! -t 0 ] || [ ! -t 1 ]; then
   keep "there is nobody at a terminal to confirm it"
 fi
 
-if [ -L $data ]; then blocked "$data is a link, which a purge does not follow. Put the directory itself there"; fi
-for directory in $directories; do
-  mounted=$(cut -d ' ' -f 5 /proc/self/mountinfo | grep "^$directory/" | xargs)
-  if [ -n "$mounted" ]; then blocked "something is mounted in $directory. Unmount $mounted"; fi
-done
-# prerm stopped Vilicus. This holds the lock of the Core and of `vilicus instance create` until the end.
-if [ -d $data ]; then
-  exec 9<$data
-  flock --nonblock 9 || blocked "a process still uses $data. Stop it"
+# In a view of the mounts of its own, which nobody else changes: what is mounted on the host from here on, `rm` cannot
+# reach. The guard still looks at that of the host too, by the parent of this process.
+if [ "$2" != in-its-own-view ]; then
+  unshare --mount --propagation private true 2>/dev/null ||
+    blocked "this system gives a purge no view of the mounts of its own. Purge on the host itself, not in a chroot"
+  exec unshare --mount --propagation private /bin/sh "$0" purge in-its-own-view
 fi
-for user in $users; do
-  if number=$(id -u $user 2>/dev/null); then
-    running=$(grep -lE "^Uid:.*[[:space:]]$number([[:space:]]|\$)" /proc/[0-9]*/status 2>/dev/null | cut -d / -f 3 | xargs)
-    if [ -n "$running" ]; then blocked "the user $user still runs processes. End $running"; fi
-  fi
-done
+guard
 
 if ! confirmed; then
   echo
   keep "it was not confirmed"
 fi
 trap '' HUP INT QUIT TERM
+# The answers can have taken long.
+guard
 
 failed=
 # The keys first: whatever stops the rest, core.db and the audit log then open no more. `rm` follows no link.

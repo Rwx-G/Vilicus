@@ -98,6 +98,13 @@ class MaintainerScriptsTest(unittest.TestCase):
                 self.assertNotRegex(commands(script), self.CHANGES)
         self.assertRegex(commands(confirmed), self.CHANGES)
 
+    def test_no_command_that_goes_through_a_mount_is_given_to_the_operator(self) -> None:
+        """AC11. `rm` empties what is bind mounted in a directory, with --one-file-system too."""
+        readme = (bp.PACKAGING / "README.md").read_text(encoding="utf-8")
+        said = "\n".join(line for line in SCRIPTS["postrm"].splitlines() if "echo " in line)
+        for text in (readme, said):
+            self.assertNotRegex(text, r"\brm -")
+
     def test_a_purge_knows_every_user_of_the_package(self) -> None:
         made = re.findall(r"^u!? (\S+)", (bp.PACKAGING / "sysusers.d" / "vilicus.conf").read_text(encoding="utf-8"), re.MULTILINE)
         self.assertEqual(re.search(r'^users="(.*)"$', SCRIPTS["postrm"], re.MULTILINE).group(1).split(), made)

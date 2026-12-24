@@ -8,8 +8,8 @@ aside=$(sudo mktemp -d /root/gate-purge-XXXXXX)
 cleanup() {
   sudo pkill -u vilicus-core sleep 2>/dev/null || true
   sudo chattr -i $data/fixed 2>/dev/null || true
-  sudo umount $data/mounted 2>/dev/null || true
-  sudo umount $data 2>/dev/null || true
+  local path
+  for path in $data/mounted "$data/l'album de l'été" $data; do sudo umount "$path" 2>/dev/null || true; done
   if sudo test -L $data; then sudo unlink $data; fi
   sudo find /etc/credstore -name vilicus.instance-key -delete
   sudo usermod --shell /usr/sbin/nologin vilicus-egress 2>/dev/null || true
@@ -82,7 +82,7 @@ unchanged "a removal keeps all" "$whole"
 # --- Nobody at a terminal: nothing is asked, and nothing erased, whatever the input holds
 answers='yes\nerase everything\n'
 nobody="there is nobody at a terminal to confirm it, so nothing of the household is erased"
-at_a_terminal "DEBIAN_FRONTEND says so" 0 expect "$nobody" expect "rm -rf --one-file-system $sealed" \
+at_a_terminal "DEBIAN_FRONTEND says so" 0 expect "$nobody" expect "$sealed" \
   -- /usr/bin/env DEBIAN_FRONTEND=noninteractive $script
 at_a_terminal "the answers come from a pipe" 0 expect "$nobody" -- /bin/sh -c "printf '$answers' | $script"
 at_a_terminal "nobody sees the questions" 0 expect "$nobody" -- /bin/sh -c "$script | cat"
@@ -128,17 +128,67 @@ at_a_terminal "an interrupt, then Enter, under apt" 0 expect "$first" send 'yes\
 comes_back "an interrupt, then Enter, under apt"
 
 # --- What a purge does not touch: it asks nothing, and can be run again
+the_host_has_its_file() { is "$1: the host has its file" "$(sudo cat "$aside/elsewhere/canary" || true)" canary; }
 blocked() {
   # shellcheck disable=SC2086
-  at_a_terminal "$1" 1 expect "nothing of the household is erased: $2" expect "Then run the purge again" $as_dpkg
+  at_a_terminal "$1" 1 expect "nothing of the household is erased: $2" expect "Then run the purge again" ${3:-$as_dpkg}
   is "$1: dpkg can purge again" "$(state)" "pc "
+  the_host_has_its_file "$1"
 }
 sudo mkdir "$aside/elsewhere" $data/mounted
 echo canary | sudo tee "$aside/elsewhere/canary" >/dev/null
 sudo mount --bind "$aside/elsewhere" $data/mounted
 blocked "a directory of the host mounted in the data" "something is mounted in $data. Unmount $data/mounted"
+# Where nobody can confirm it, whatever is told to type must not empty that directory either.
+# shellcheck disable=SC2086
+if ! shown=$(sudo $script </dev/null 2>&1); then failed "a mount and no terminal: $shown"; fi
+sudo sh -c "$(echo "$shown" | sed -n 's/^  \(rm .*\)/\1/p')"
+the_host_has_its_file "a mount and no terminal"
+# Without /proc, as in a chroot of a rescue system.
+sudo tee "$aside/no-proc" >/dev/null <<'SCRIPT'
+umount --lazy /proc
+exec dpkg --purge vilicus
+SCRIPT
+blocked "a system without /proc" "this host does not tell what is mounted" "-- /usr/bin/unshare --mount /bin/sh $aside/no-proc"
+# The same host, on which /var is a link.
+sudo tee "$aside/var-is-a-link" >/dev/null <<'SCRIPT'
+set -e
+root=$1/root
+mkdir "$root"
+mount -t tmpfs gate "$root"
+for path in /*; do
+  if [ -L "$path" ]; then
+    ln -s "$(readlink "$path")" "$root$path"
+  elif [ "$path" = /var ]; then
+    mkdir "$root/real-var"
+    mount --rbind /var "$root/real-var"
+    ln -s real-var "$root/var"
+  elif [ -d "$path" ]; then
+    mkdir "$root$path"
+    mount --rbind "$path" "$root$path"
+  fi
+done
+exec chroot "$root" /usr/bin/dpkg --purge vilicus
+SCRIPT
+blocked "a host whose /var is a link" "something is mounted in $data. Unmount /real-var/lib/vilicus/mounted" \
+  "-- /usr/bin/unshare --mount /bin/sh $aside/var-is-a-link $aside"
+sudo umount $data/mounted
+odd="$data/l'album de l'été"
+sudo mkdir "$odd"
+sudo mount --bind "$aside/elsewhere" "$odd"
+blocked "a mount with an odd name" "something is mounted in $data. Unmount $odd"
+sudo umount "$odd"
+sudo rmdir "$odd"
+{ sleep 3; sudo mount --bind "$aside/elsewhere" $data/mounted; } &
+# shellcheck disable=SC2086
+at_a_terminal "a mount made during the questions" 1 expect "$first" sleep 6 send 'yes\n' expect "$second" \
+  send 'erase everything\n' expect "nothing of the household is erased: something is mounted in $data" $as_dpkg
+the_host_has_its_file "a mount made during the questions"
 sudo umount $data/mounted
 sudo rmdir $data/mounted
+sudo mount -t tmpfs gate $data
+blocked "a disk of the host in place of the data" "something is mounted on $data that is not of Vilicus"
+sudo umount $data
 sudo mv $data "$aside/moved"
 sudo ln -s "$aside/moved" $data
 blocked "the data behind a link" "$data is a link"
@@ -209,7 +259,7 @@ nothing_stays "after a half made instance"
 # --- No instance; the data on a file system of their own; a user the operator made his own
 apt install "$deb" >/dev/null
 sudo systemctl stop vilicus.target
-sudo mount -t tmpfs gate $data
+sudo mount -t tmpfs -o "uid=$(id -u vilicus-core)" gate $data
 sudo touch $data/a-file
 sudo usermod --shell /bin/sh vilicus-egress
 sudo usermod --append --groups vilicus-audit nobody
@@ -223,4 +273,22 @@ sudo umount $data
 # What the package had made there, under the mount.
 sudo rmdir $data/audit $data
 sudo userdel vilicus-egress
-nothing_stays "at the end"
+nothing_stays "after no instance"
+
+# --- What is mounted after the last look: `rm` waits for it here
+apt install "$deb" >/dev/null
+sudo dpkg --remove vilicus >/dev/null
+sudo mkdir $data/mounted "$aside/bin"
+sudo tee "$aside/bin/rm" >/dev/null <<SCRIPT
+#!/bin/sh
+test -e $aside/late || nsenter --mount=/proc/1/ns/mnt mount --bind $aside/elsewhere $data/mounted
+touch $aside/late
+exec /usr/bin/rm "\$@"
+SCRIPT
+sudo chmod 0755 "$aside/bin/rm"
+at_a_terminal "a mount made after the last look" 0 "${erases[@]}" \
+  -- /usr/bin/env "PATH=$aside/bin:/usr/sbin:/usr/bin:/sbin:/bin" $script
+sudo test -e "$aside/late" || failed "nothing was mounted"
+the_host_has_its_file "a mount made after the last look"
+sudo dpkg --purge vilicus </dev/null
+nothing_stays "after a late mount"

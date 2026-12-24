@@ -123,7 +123,7 @@ An independent review on 2026-12-24, on `0a505505`, found no way for a public pe
 
 | | Finding | Fate |
 |---|---|---|
-| A | After the merge with the audit spool the key pool is one slot short, and Git shows it in a comment only | **Fixed** in the merge: the keys of the instance are a list, whose length sizes the pool, and a test holds each of the six at once. |
+| A | After the merge with the audit spool the key pool is one slot short, and Git shows it in a comment only | **Fixed** in the merge: the keys of the instance are a list, whose length sizes the pool. The keyed hash (D176) brought the same with a test on the derivations; its form is kept, with the key of the temporary certificate named in both the list and the test, since it is drawn at random and derived from none. |
 | B | `RestrictNetworkInterfaces=~wan0` lets in an interface made after the start | **Fixed:** the README, D177 and R90 name the interfaces that may, `lo lan0`. The VM gate makes the other one anew and finds it kept out. |
 | C | Seven requests of one device that leaves hold every place of clients | **Fixed:** three for each address, IPv6 by its network of 64 bits, and none counted for a reverse proxy. `[ASSUMPTION]` for the number. |
 | D | Some malformed hosts pass | **Fixed:** a host is a name of letters, digits, `-`, `.` and `_`, or an address, with a port that is a number or none. |
@@ -141,7 +141,7 @@ An independent review on 2026-12-24, on `0a505505`, found no way for a public pe
 
 ## Choices made without the owner
 
-All are provisional until the owner has read them. The groups of TLS are not among them: the owner decided on 2026-12-24 (Deviations, AC1).
+The implementer made them. **The owner accepted D177 on 2026-12-24,** with three of them put by name: the private addresses listed at the start, with a fixed address advised (R87); the setup on port 8444 with its temporary certificate; and a Gateway that stops on a wrong pair of certificate and key. The groups of TLS the owner decided the same day (Deviations, AC1). What D177 does not say stays provisional: that the state of the instance is told without a sign-in.
 
 | Choice | Alternatives | What each costs |
 |---|---|---|
@@ -157,7 +157,7 @@ All are provisional until the owner has read them. The groups of TLS are not amo
 
 ## Open points
 
-- **For the owner:** the choices above, all but the groups.
+- **For the owner:** whether the state of the instance may be told without a sign-in, as now.
 - **8.2 and 8.3** call `Setup::bootstrap_completed` and `Setup::certificate_installed`, and must tell the Core at each of its starts: neither is stored yet. 8.3 (AC9) also makes the file that keeps the setup's port closed for good.
 - **11.2** writes `/etc/systemd/system/<socket>.d/addresses.conf` and `vilicus-gateway-overlay.socket` (`overlay_unit`). When the interface of an overlay is missing at the start, the Gateway waits for it for as long as systemd does. To end an overlay the socket must be stopped, not only disabled: a restart of the target restarts it.
 - **7.6 (AC10), or the first route that tells more:** which `Host` a request names is not checked, only that it names one. A page of another site whose name leads to a private address can read `/api/v1/instance`.
@@ -166,7 +166,7 @@ All are provisional until the owner has read them. The groups of TLS are not amo
 
 ## Decision
 
-**D177** is drafted with its row, and with the edits it asks of D27, of the spine and of the sprint status, for whoever merges this branch. The risks R86 to R90 are in `doc/architecture.md`, and the threats T96 and T97 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
+**D177,** accepted by the owner on 2026-12-24, is drafted with its row, and with the edits it asks of D27, of the spine and of the sprint status, for whoever merges this branch. The risks R86 to R90 are in `doc/architecture.md`, and the threats T96 and T97 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
 
 ## Result
 
@@ -181,9 +181,9 @@ All are provisional until the owner has read them. The groups of TLS are not amo
 | AC7 | **Pass**; the command is Story 11.2's | `the_shared_address_space_is_not_private`, `the_shared_address_space_is_for_the_overlay_alone`, `the_unit_of_an_overlay_is_bound_to_its_interface`. In the VM: refused by default, then served on the socket bound to the interface; the same address through another interface is not, nor is that peer elsewhere. |
 | AC8 | **Pass** | `the_address_rules_of_the_units_are_the_private_addresses`, `the_gateway_does_not_run_without_its_sockets`, and `check_units.py`, which refuses a socket without the rules. In the VM: systemd has the rules in force, and drops the public peer. |
 
-**Gates,** on `aa76fddf`, the last commit before this file, with `31d3e3c4` of the epic merged, from an LF export, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1766 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`. On `75f266f9`, from which only a script of the VM differs: `ci/key_memory.py` (176 checks passed; the one of `coredumpctl` skipped, for want of it on this host), the argon2id and HPKE oracles, `cargo deny`, `cargo vet` and `cargo audit` (no advisory).
+**Gates,** on `3954d8b4`, with `abd8bf39` of the epic merged, from which only documents differ since, from an LF export, in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1779 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `ci/key_memory.py` (182 checks passed; the one of `coredumpctl` skipped, for want of it on this host), the argon2id and HPKE oracles, `cargo deny`, `cargo vet` and `cargo audit` (no advisory).
 
-**In the VM** (Debian 13, systemd 257, UEFI and a software TPM), with the release artefacts of `75f266f9`: the smoke test and every release gate passed in one round on one fresh guest, the scripts being those of `aa76fddf`. The Gateway's gate had failed four times since the first review, each time by a fault of its script: twice it did not wait for, or did not trust, the temporary certificate a Core makes at each start, once it did not expect the word OpenSSL prints for "no group", and once, in a container, it met a property systemd does not print.
+**In the VM** (Debian 13, systemd 257, UEFI and a software TPM), with the release artefacts of `3954d8b4`: the smoke test and every release gate passed in one round on one fresh guest. The gate of the purge has `setup-ended`, the drop-ins made for the sockets, the two credentials of the certificate and a drop-in of the operator on its host: the first two go, the others stay, and the credentials are named. The Gateway's gate had failed several times since the first review, each time by a fault of its script, such as a certificate it did not wait for.
 
 **Mutations.** 55 before the review, all refused in the end. 40 after it, on what its two rounds changed and on its survivors: one survived at first, an exchange with the Core that ended with its client and gave its place back too soon. The test of a client that leaves refuses it now.
 

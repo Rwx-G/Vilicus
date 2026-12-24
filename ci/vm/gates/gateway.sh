@@ -161,7 +161,7 @@ is "its socket is bound to the interface" "$(sudo ss -Hltn 'sport = :443' | awk 
 is "a peer of the overlay is served" "$(ask_from overlay https://100.64.0.7 --cacert "$work/second.pem")" 200
 is "nobody else has that address, through another interface" "$(ask_from home https://100.64.0.7 -k)" 000
 is "and that peer is served nowhere else" "$(ask_from overlay https://10.77.0.1 -k)" 000
-sudo systemctl disable --quiet vilicus-gateway-overlay.socket
+sudo systemctl disable --quiet --now vilicus-gateway-overlay.socket
 
 # --- AC2: behind a reverse proxy, as packaging/README.md says it
 sudo mkdir -p "$operator/vilicus-gateway.socket.d"

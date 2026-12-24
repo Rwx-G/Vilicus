@@ -314,7 +314,7 @@ nothing_stays "after no instance"
 apt install "$deb" >/dev/null
 sudo dpkg --remove vilicus >/dev/null
 is "no copy of the default settings" "$(ls /etc/vilicus)" vilicus.toml
-sudo find $data /run/vilicus -delete
+sudo find $data /run/vilicus /etc/vilicus -delete
 for user in $users; do sudo userdel $user; done
 sudo groupadd --system vilicus-core
 at_a_terminal "a group alone" 0 expect "the group vilicus-core" "${erases[@]:2}" $as_dpkg

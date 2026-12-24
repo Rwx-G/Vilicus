@@ -5,12 +5,15 @@
 work=$(mktemp -d)
 sockets="vilicus-gateway.socket vilicus-gateway-setup.socket"
 operator=/etc/systemd/system
+# What Story 8.3 has the Core make once the setup ended.
+setup_ended=/var/lib/vilicus/setup-ended
 cleanup() {
   local name
   reset_units
   for name in home public overlay; do sudo ip netns delete "gate-$name" 2>/dev/null || true; done
   for name in gate-home gate-public tailscale0 gate-lone; do sudo ip link delete "$name" 2>/dev/null || true; done
-  sudo rm -rf "$work" "$operator"/vilicus-gateway*.d "$operator/vilicus-gateway-overlay.socket" \
+  sudo systemctl unmask --quiet vilicus-gateway-setup.socket
+  sudo rm -rf "$work" "$setup_ended" "$operator"/vilicus-gateway*.d "$operator/vilicus-gateway-overlay.socket" \
     "$operator/vilicus.target.wants/vilicus-gateway-overlay.socket" \
     /etc/credstore/vilicus.tls-certificate /etc/credstore/vilicus.tls-key
   sudo systemctl daemon-reload
@@ -85,8 +88,39 @@ is "and gets the state of the instance" "$(cat "$work/body")" '{"bootstrap_compl
 is "a private peer reaches the setup" "$(ask_from home https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
 is "443 has no certificate to serve" "$(here https://10.77.0.1 -k)" 000
 is "a public peer does not reach the setup" "$(ask_from public https://10.77.0.1:8444 -k)" 000
+is "a request that names no host is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H Host:)" 400
 hidden_key() { sudo journalctl --no-pager -o cat --since "$begun" -u 'vilicus-*' | grep -c 'PRIVATE KEY' || true; }
 is "no key in the journal" "$(hidden_key)" 0
+
+# --- A neighbour on the network of another interface that took a private address, and what keeps it out
+sudo ip -n gate-public address add 10.9.9.9/32 dev far
+sudo ip route add 10.9.9.9/32 dev gate-public
+from_there() { ask_from public https://10.77.0.1:8444 --cacert "$work/temporary.pem" --interface 10.9.9.9; }
+is "the source address alone says who is private" "$(from_there)" 200
+for socket in $sockets; do
+  sudo mkdir -p "$operator/$socket.d"
+  printf '%s\n' '[Socket]' 'RestrictNetworkInterfaces=~gate-public' | sudo tee "$operator/$socket.d/interfaces.conf" >/dev/null
+done
+sudo systemctl daemon-reload
+sudo systemctl restart vilicus.target
+wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
+served 10.77.0.1:8444 >"$work/temporary.pem"
+is "an interface the operator excluded reaches nothing" "$(from_there)" 000
+is "and the others do" "$(ask_from home https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
+for socket in $sockets; do sudo rm -r "$operator/$socket.d"; done
+sudo ip route delete 10.9.9.9/32 dev gate-public
+
+# --- AC6: once the Core said for good that the setup ended, the port stays closed at each start
+sudo touch "$setup_ended"
+sudo systemctl daemon-reload
+sudo systemctl restart vilicus.target
+wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
+is "no port for a setup that ended" "$(listens 8444) $(systemctl is-active vilicus-gateway-setup.socket || true)" " inactive"
+sudo systemctl restart vilicus-gateway
+is "nor once the Gateway is started again" "$(listens 8444)" ""
+sudo rm "$setup_ended"
+sudo systemctl restart vilicus.target
+wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 
 # --- AC1 and AC2: the certificate of the operator
 certificate() {
@@ -173,6 +207,16 @@ wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 is "the proxy is served in plain HTTP" "$(here http://127.0.0.1:8080)" 200
 is "with no certificate" "$(here https://127.0.0.1:8080 -k) $(listens 443)" "000 "
 is "and nobody else is" "$(ask_from home http://10.77.0.1:8080)" 000
+no_setup() {
+  is "$1" "$(listens 8444) $(here https://127.0.0.1:8444 -k) $(ask_from home https://10.77.0.1:8444 -k)" " 000 000"
+}
+wait_for "the setup listener is closed" said vilicus-gateway "the setup listener on 10.77.0.1:8444 is closed"
+no_setup "nor is a certificate of the setup"
+sudo systemctl mask --quiet --now vilicus-gateway-setup.socket
+sudo systemctl restart vilicus.target
+wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
+no_setup "nor with its socket masked, as the README has it"
+is "and the proxy is still served" "$(here http://127.0.0.1:8080)" 200
 printf '%s\n' '[Socket]' ListenStream= ListenStream=10.77.0.1:8080 FileDescriptorName=proxy \
   | sudo tee "$operator/vilicus-gateway.socket.d/addresses.conf" >/dev/null
 sudo systemctl daemon-reload

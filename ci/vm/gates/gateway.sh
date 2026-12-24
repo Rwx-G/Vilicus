@@ -117,7 +117,11 @@ install_certificate second second
 sudo systemctl restart vilicus-gateway
 is "and the next one is served" "$(here https://10.77.0.1 --cacert "$work/second.pem")" 200
 
-group() { openssl s_client -connect 10.77.0.1:443 "$@" </dev/null 2>/dev/null | sed -n 's/^Negotiated TLS1.3 group: //p'; }
+# OpenSSL names a hybrid group, and tells a classical one by the key of the peer, a NIST curve by its X9.62 name.
+group() {
+  openssl s_client -connect 10.77.0.1:443 "$@" </dev/null 2>/dev/null \
+    | sed -nE 's/^Negotiated TLS1.3 group: //p; s/^Peer Temp Key: (ECDH, )?([^,]+),.*/\2/p' | sed 's/prime256v1/secp256r1/'
+}
 is "a client of OpenSSL gets the hybrid group" "$(group)" X25519MLKEM768
 for one in X25519 secp256r1 secp384r1; do is "one that has $one alone connects" "$(group -groups $one)" $one; done
 if openssl s_client -connect 10.77.0.1:443 -tls1_2 </dev/null >"$work/old" 2>&1; then failed "TLS 1.2 is accepted"; fi
@@ -134,7 +138,7 @@ sudo systemctl daemon-reload
 sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 is "the file of the operator takes the place of the generated one" "$(listens 443)" "0.0.0.0:443"
-wait_for "a private peer is served there" test "$(ask_from home https://10.77.0.1 --cacert "$work/second.pem")" = 200
+is "a private peer is served there" "$(ask_from home https://10.77.0.1 --cacert "$work/second.pem")" 200
 is "the Gateway refuses a public peer before the bootstrap" "$(ask_from public https://192.0.2.1 -k)" 000
 said vilicus-gateway "https: refused a connection from 192.0.2.77" || failed "it was not the Gateway"
 # It tells one of them every ten seconds.

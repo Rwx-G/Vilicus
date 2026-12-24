@@ -56,8 +56,8 @@ pub(super) enum Need {
     Log,
     /// It does, or the spool has room.
     LogOrRoom,
-    /// The spool has room, whatever the log does; the log takes entries where there is no spool.
-    Room,
+    /// The spool has room, whatever the log does, or the log takes entries: asked only when it has none.
+    RoomOrLog,
 }
 
 pub(super) struct Asked {
@@ -382,13 +382,8 @@ impl Link {
             Backlog::None => None,
             Backlog::Known(state) => Some(state.has_room),
         };
-        match (need, has_room) {
-            (Need::Room, Some(true)) => return Ok(Kept::Spooled),
-            (Need::Room, Some(false)) => {
-                self.say_full();
-                return Err(Unrecorded::SpoolFull);
-            }
-            _ => {}
+        if (need, has_room) == (Need::RoomOrLog, Some(true)) {
+            return Ok(Kept::Spooled);
         }
         let recorded = if self.waiting() > 0 {
             Err(self.why_or(Unrecorded::CatchingUp))
@@ -399,7 +394,7 @@ impl Link {
         };
         match (recorded, need, has_room) {
             (Ok(()), ..) | (Err(_), Need::LogOrRoom, Some(true)) => Ok(Kept::InLog),
-            (Err(_), Need::LogOrRoom, Some(false)) => {
+            (Err(_), Need::LogOrRoom | Need::RoomOrLog, Some(false)) => {
                 self.say_full();
                 Err(Unrecorded::SpoolFull)
             }
@@ -446,9 +441,12 @@ impl Link {
         }
     }
 
-    /// Learns how the spool stands, when that is not known, by `until` or a little later.
+    /// Learns how the spool stands, when that is not known, by `until` or a little later. One in which nothing
+    /// waits and that has no room is one that `core.db` could not be told of, which may be over.
     async fn look(&mut self, until: Instant) {
-        if matches!(self.backlog, Backlog::Known(_)) {
+        if let Backlog::Known(state) = self.backlog
+            && (state.waiting > 0 || state.has_room)
+        {
             return;
         }
         let until = until.max(Instant::now()) + self.bounds.spool;

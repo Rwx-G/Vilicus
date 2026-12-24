@@ -696,9 +696,40 @@ fn a_core_db_that_cannot_be_written_loses_no_entry() {
     assert_eq!((state.waiting, state.has_room), (0, true));
     let altered = Alert::from(InstanceAdminAlert::AuditSpoolAltered);
     assert_eq!(keeper.alerts.raised(), [altered], "told all the same");
-    spool(&mut keeper, 6).expect("the sixth place");
+    let state = spool(&mut keeper, 6).expect("the sixth place");
+    assert!(!state.has_room, "as the next one is answered");
     assert_eq!(spool(&mut keeper, 7), Err(SpoolRefused::Full));
     disk.fill(false);
     assert!(pass(&mut keeper, 5).has_room);
     spool(&mut keeper, 7).expect("free again");
+}
+
+/// The review of Story 6.3, M2: when `core.db` could not be told that the last entries were sent, a turn of its
+/// writer tells it once it can be written, and the places are free again.
+#[test]
+fn a_spool_that_core_db_could_not_be_told_of_is_free_again() {
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let (mut keeper, disk) = crate::core_db::tests::keeper_on_a_disk("spool-settled", &clocks);
+    let state = |keeper: &mut Keeper| keeper.with_spool(|_, _, _| Ok(())).expect("open").1;
+    for number in 1..=6 {
+        let append = |spool: &mut Spool, ring: &mut Ring, parts: &mut KeeperParts<'_>| {
+            spool.append(ring, &owed(number), Standing::Ordinary, parts)
+        };
+        keeper.with_spool(append).expect("spooled");
+    }
+    disk.fill(true);
+    let pass = |spool: &mut Spool, ring: &mut Ring, parts: &mut KeeperParts<'_>| {
+        spool.passed(ring, 6, 0, parts);
+        Ok(())
+    };
+    keeper.with_spool(pass).expect("open");
+    keeper.turn(false);
+    let stuck = SpoolState {
+        waiting: 0,
+        has_room: false,
+    };
+    assert_eq!(state(&mut keeper), stuck);
+    disk.fill(false);
+    keeper.turn(false);
+    assert!(state(&mut keeper).has_room);
 }

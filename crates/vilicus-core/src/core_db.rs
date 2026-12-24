@@ -590,6 +590,7 @@ impl Keeper {
                 self.is_failing = true;
             }
         }
+        self.settle_spool();
     }
 
     /// The clocks as they stand now, once what they show was written.

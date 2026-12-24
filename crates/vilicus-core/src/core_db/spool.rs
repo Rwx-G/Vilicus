@@ -115,9 +115,16 @@ pub(crate) struct Spooled {
 struct Ring {
     file: AuditSpoolFile,
     row: AuditSpoolRow,
+    /// The row as `core.db` has it; `None` when it has none, or one that the file outlived.
+    kept: Option<AuditSpoolRow>,
+}
+
+impl Ring {
     /// The first number as `core.db` has it: a slot is written again only once its entry is passed over there,
     /// or a crash would have it wait again.
-    kept_first: u64,
+    fn kept_first(&self) -> u64 {
+        self.kept.map_or(self.row.first, |kept| kept.first)
+    }
 }
 
 /// The spool of the writer thread.
@@ -226,13 +233,9 @@ impl Spool {
                 unknown.min(waiting_of(&row))
             ));
         }
-        let kept_first = row.first;
-        let mut ring = Ring {
-            file,
-            row,
-            kept_first,
-        };
-        if known != Some(row) || lost > 0 {
+        let kept = known.filter(|known| *known == row);
+        let mut ring = Ring { file, row, kept };
+        if kept.is_none() || lost > 0 {
             self.keep(&mut ring, lost, keeper);
         }
         Ok(ring)
@@ -297,7 +300,7 @@ impl Spool {
         Ok(Ring {
             file,
             row,
-            kept_first: 0,
+            kept: Some(row),
         })
     }
 
@@ -314,12 +317,10 @@ impl Spool {
     }
 
     fn state(&self, ring: &Ring) -> SpoolState {
-        let Ring {
-            row, kept_first, ..
-        } = ring;
+        let row = &ring.row;
         SpoolState {
-            waiting: row.next - row.first,
-            has_room: row.next - kept_first < self.limit(row, Standing::Ordinary),
+            waiting: waiting_of(row),
+            has_room: row.next - ring.kept_first() < self.limit(row, Standing::Ordinary),
         }
     }
 
@@ -354,7 +355,7 @@ impl Spool {
     }
 
     /// Has `core.db` keep where `ring` stands, and tells of `altered` entries in the same commit. What fails
-    /// is made good by the next one, or found as the spool is opened.
+    /// is made good by the next one, by [`settle`](Self::settle), or found as the spool is opened.
     fn keep(&mut self, ring: &mut Ring, altered: u64, keeper: &mut KeeperParts<'_>) {
         let (row, now) = (ring.row, keeper.wall);
         let kept = keeper.store.transaction(|tables| {
@@ -363,7 +364,7 @@ impl Spool {
         });
         match kept {
             Ok(()) => {
-                ring.kept_first = row.first;
+                ring.kept = Some(row);
                 self.is_failing = false;
             }
             Err(error) => {
@@ -383,7 +384,7 @@ impl Spool {
         keeper: &mut KeeperParts<'_>,
     ) -> Result<(), SpoolRefused> {
         let number = ring.row.next;
-        if number - ring.kept_first >= self.limit(&ring.row, standing) {
+        if number - ring.kept_first() >= self.limit(&ring.row, standing) {
             return Err(SpoolRefused::Full);
         }
         let place = AuditSpoolPlace {
@@ -435,8 +436,22 @@ impl Spool {
     fn passed(&mut self, ring: &mut Ring, next: u64, altered: u64, keeper: &mut KeeperParts<'_>) {
         ring.row.first = next.clamp(ring.row.first, ring.row.next);
         self.keep(ring, altered, keeper);
-        if ring.row.first == ring.row.next
-            && ring.kept_first == ring.row.first
+        self.renew(ring, keeper);
+    }
+
+    /// Has `core.db` keep where the spool stands when it could not before: the places of what was sent are free
+    /// again only then, and nothing else would do it once nothing waits.
+    fn settle(&mut self, ring: &mut Ring, keeper: &mut KeeperParts<'_>) {
+        if ring.kept != Some(ring.row) {
+            self.keep(ring, 0, keeper);
+            self.renew(ring, keeper);
+        }
+    }
+
+    /// Gives an empty spool the size it is to have.
+    fn renew(&mut self, ring: &mut Ring, keeper: &mut KeeperParts<'_>) {
+        if waiting_of(&ring.row) == 0
+            && ring.kept == Some(ring.row)
             && !self.is_as_wanted(&ring.file, &ring.row)
         {
             match self.made(keeper.store, 0, keeper.wall) {
@@ -503,6 +518,17 @@ struct KeeperParts<'a> {
 }
 
 impl Keeper {
+    /// Makes good what `core.db` could not be told of the spool, if it is open.
+    pub(super) fn settle_spool(&mut self) {
+        if self.spool.ring.is_some() {
+            // There is one: it is not refused.
+            let _ = self.with_spool(|spool, ring, keeper| {
+                spool.settle(ring, keeper);
+                Ok(())
+            });
+        }
+    }
+
     fn with_spool<T>(
         &mut self,
         work: impl FnOnce(&mut Spool, &mut Ring, &mut KeeperParts<'_>) -> Result<T, SpoolRefused>,
@@ -535,7 +561,11 @@ impl CoreDb {
 
     /// How the spool stands.
     pub(crate) async fn spool_state(&self) -> Result<SpoolState, SpoolRefused> {
-        let ((), state) = self.with_spool(|_, _, _| Ok(())).await?;
+        let settle = |spool: &mut Spool, ring: &mut Ring, keeper: &mut KeeperParts<'_>| {
+            spool.settle(ring, keeper);
+            Ok(())
+        };
+        let ((), state) = self.with_spool(settle).await?;
         Ok(state)
     }
 

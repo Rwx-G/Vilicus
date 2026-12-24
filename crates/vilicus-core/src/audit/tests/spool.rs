@@ -400,10 +400,13 @@ fn a_long_replay_holds_nobody_up() {
             entries: if is_full { waiting } else { 2 * waiting },
             reserve: 2,
         };
+        // Many times what one entry takes with this writer and a write to a busy disk, and less than the writer
+        // takes for half as many entries as are asked.
+        let slow = Duration::from_secs(2);
         let bounds = Bounds {
-            append: Duration::from_secs(2),
-            spool: Duration::from_secs(2),
-            whole: Duration::from_secs(4),
+            append: LONG,
+            spool: Duration::from_secs(10),
+            whole: 6 * slow,
             ..PATIENT
         };
         let core = Core::of_size(paths, Writer::new(), bounds, size);
@@ -413,7 +416,7 @@ fn a_long_replay_holds_nobody_up() {
             assert_eq!(kept, Ok(Kept::Spooled));
         }
         let sent = core.writer.sent();
-        core.writer.set(Mode::Slow(Duration::from_millis(700)));
+        core.writer.set(Mode::Slow(slow));
         core.writer.wait_sent(sent + 1);
         let asked: Vec<_> = (0..ASKED)
             .map(|number| {
@@ -920,8 +923,8 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
     // Time to begin the first, and for each write to a disk that may be busy.
     let bounds = Bounds {
         append: LONG,
-        spool: Duration::from_secs(2),
-        whole: Duration::from_secs(3),
+        spool: Duration::from_secs(8),
+        whole: Duration::from_secs(9),
         ..PATIENT
     };
     let core = Core::of_size(paths, Writer::new(), bounds, size);

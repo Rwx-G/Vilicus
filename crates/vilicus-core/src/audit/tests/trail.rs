@@ -291,7 +291,12 @@ fn a_connection_begun_before_the_writer_was_back_refuses_nothing() {
 #[test]
 fn a_writer_that_ends_at_an_entry_is_well_once_it_took_one() {
     let (runtime, writer) = (runtime(), Writer::new());
-    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SHORT);
+    // Whoever asks waits longer than the writer has.
+    let bounds = Bounds {
+        append: Duration::from_secs(1),
+        ..PATIENT
+    };
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
     writer.set(Mode::LeavesAtEntries);
     runtime
         .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))

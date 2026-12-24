@@ -172,7 +172,8 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   it and after a restart, until `vilicus audit acknowledge` at a terminal: it shows how many entries there were and were
   left, and when the Core saw it. Another loss before that waits with the first one, and is told within the hour, with
   the numbers of the largest; the journal of the Core has each. The largest is a whole log that another one replaced,
-  then an older copy that grew since, of which nobody knows how many entries are gone. One after that is a new alert.
+  which is told at once, then an older copy that grew since, of which nobody knows how many entries are gone. One after
+  the acknowledgement is a new alert.
 - **"The audit writer does not say whether the audit log still has its last entries"**: for five minutes, no comparison of
   the log with the place the Core keeps came to an end. Entries may be recorded all the same, and a log that was cut
   meanwhile is not noticed. The journal of the Core has why the first attempt failed, and says when the log is

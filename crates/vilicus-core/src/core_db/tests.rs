@@ -1245,6 +1245,8 @@ fn an_acknowledgement_covers_what_was_shown_alone() {
     let shown = core.loss().expect("lost");
     core.pass(MOMENT);
     core.lose(9, 8);
+    let first_since = core.clocks.read().wall;
+    core.pass(MOMENT);
     core.lose(7, 5);
     assert_eq!(core.told_lost(), (end_lost(500, 3), 1));
     assert!(core.acknowledge_loss(shown.mark).expect("as shown"));
@@ -1252,9 +1254,12 @@ fn an_acknowledgement_covers_what_was_shown_alone() {
     assert!(matches!(again, Err(CoreDbError::LostAgain)), "once");
     assert_eq!(core.told_lost(), (end_lost(7, 5), 2));
     let since = core.loss().expect("lost since");
-    let now = core.clocks.read().wall;
     assert_eq!((since.entries_before, since.entries_now), (Some(7), 5));
-    assert_eq!((since.times, since.first_seen_at), (2, now));
+    assert_eq!((since.times, since.first_seen_at), (2, first_since));
+    assert_eq!(since.last_seen_at, core.clocks.read().wall);
+    core.lose(4, 3);
+    let since = core.loss().expect("lost since");
+    assert_eq!((since.times, since.first_seen_at), (3, first_since));
 
     let core = core.restart();
     assert!(!core.acknowledge_loss(since.mark).expect("nothing since"));
@@ -1295,7 +1300,10 @@ fn a_flapping_log_is_told_once_an_hour_and_can_be_acknowledged() {
         flap();
         assert!(core.acknowledge_loss(loss.mark).expect("as shown"));
     }
+    core.loss().expect("shown before the others came");
+    flap();
     let last = core.loss().expect("lost");
+    assert_eq!(last.times, 40);
     assert!(!core.acknowledge_loss(last.mark).expect("as shown"));
     assert_eq!(core.loss(), None);
 }
@@ -1319,16 +1327,24 @@ fn the_largest_loss_is_the_one_that_is_kept() {
         core.lose(before, now);
         assert_eq!(kept(), (false, Some(expected.0), expected.1));
     }
+    assert_eq!(core.told_lost(), (end_lost(500, 3), 1), "one in the hour");
     core.wait(core.db.note_audit_log(noe())).expect("kept");
     assert_eq!(kept(), (true, Some(60), 0));
+    let told = || {
+        let queued = core.queued();
+        queued.iter().map(|one| one.times).collect::<Vec<_>>()
+    };
+    assert_eq!(told(), [1, 1], "a whole log does not wait for it");
     let of_the_new_one = AuditReceipt {
         log: noe(),
         ..end_of_a_log(1)
     };
     core.wait(core.db.note_audit_end(of_the_new_one, Some(1_000)))
         .expect("kept");
+    core.wait(core.db.note_audit_log(ella())).expect("kept");
     assert_eq!(kept(), (true, Some(60), 0));
-    assert_eq!(core.loss().map(|loss| loss.times), Some(7));
+    assert_eq!(core.loss().map(|loss| loss.times), Some(8));
+    assert_eq!(told(), [1, 1], "and is told once in the hour as well");
 }
 
 #[test]

@@ -606,12 +606,15 @@ impl Loss {
             first_seen_at: kept.map_or(now, |kept| kept.first_seen_at),
             last_seen_at: now,
             told_at: kept.map_or(now, |kept| kept.told_at),
-            told_times: kept.map_or(0, |kept| kept.told_times),
+            // The loss of a whole log does not wait because a small one was told before it. That is so once.
+            told_times: kept
+                .filter(|kept| kept.is_replaced == is_replaced)
+                .map_or(0, |kept| kept.told_times),
         }
     }
 }
 
-/// Tells the instance admin of `loss` if they were not yet, if there was one more since for
+/// Tells the instance admin of `loss` if they were not yet, or not that a whole log is gone, if there was one more since for
 /// [`FURTHER_LOSS_TOLD`], or if they were [`LOSS_TOLD_AGAIN`] ago. It gives the row as it is then, and the alert.
 /// After a clock that was wrong the time from the last one says nothing, whichever way it was: it is told, and counts
 /// from now on.

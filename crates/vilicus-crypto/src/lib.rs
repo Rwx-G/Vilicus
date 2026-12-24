@@ -11,7 +11,8 @@
 //! `aws-lc-sys` backend, for each one it uses (D28: no home-made cryptography).
 //!
 //! - **Key wrapping**: AES-256-GCM from aws-lc-rs, with a 96-bit nonce drawn from the CSPRNG of
-//!   aws-lc-rs for each wrap ([`Wrapper::wrap_key`]).
+//!   aws-lc-rs for each wrap ([`Wrapper::wrap_key`]). The entries of the Core's audit spool are sealed
+//!   the same way ([`AuditSpoolKey`]).
 //! - **Key derivation**: HKDF-SHA-256 from aws-lc-rs, with no salt, a 32-byte output and an
 //!   `info` made of a versioned [`Label`] and its end byte, then each context part preceded by
 //!   its length, so that no two derivations share an `info`; each derivation is one of the key
@@ -120,6 +121,7 @@
 //! | home partition root | [`HomePartitionRoot`] | the instance key, `vilicus/v1/partition/home` |
 //! | `core.db` key | [`DatabaseKey`] | the instance key, `vilicus/v1/core/db` |
 //! | `core.db` rows MAC key | [`CoreRowsKey`] | the instance key, `vilicus/v1/core/rows-mac` |
+//! | audit spool key | [`AuditSpoolKey`] | the instance key, `vilicus/v1/core/audit-spool` |
 //! | `audit.db` key | [`DatabaseKey`] | the audit key, `vilicus/v1/audit/db` |
 //! | audit chain key | [`AuditChainKey`] | the audit key, `vilicus/v1/audit/chain-mac` |
 //! | module file key | [`FileKey`] | its partition's root ([`PartitionRoot`]), `vilicus/v1/db/` |
@@ -193,6 +195,7 @@ compile_error!("vilicus-crypto locks its key memory with Linux system calls; bui
 
 mod argon2id;
 mod audit_chain;
+mod audit_spool;
 mod aws_lc;
 mod backup_key;
 mod backup_seal;
@@ -217,6 +220,7 @@ pub use argon2id::{
     derive_passphrase_kek, derive_recovery_kek, passphrase_salt,
 };
 pub use audit_chain::{AUDIT_HASH_LEN, AuditChainKey};
+pub use audit_spool::{AUDIT_SPOOL_ID_LEN, AUDIT_SPOOL_SEAL_LEN, AuditSpoolKey, AuditSpoolPlace};
 pub use backup_key::{
     BACKUP_PUBLIC_KEY_LEN, BACKUP_PUBLIC_KEY_VERSION, BackupCost, BackupPrivateKey,
     BackupPublicKey, derive_backup_private_key, derive_new_backup_public_key,

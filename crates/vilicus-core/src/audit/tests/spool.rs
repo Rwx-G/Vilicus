@@ -290,15 +290,19 @@ fn a_core_that_stops_leaves_what_waits_and_sends_the_rest() {
     for number in 1..=3 {
         core.append(number).expect("spooled");
     }
+    // This wipe takes the key of their parameters too, which a stop leaves.
+    let last = [4, 5, 6].map(owed);
     core.writer.set(Mode::Records);
     vilicus_crypto::wipe_key_memory_before_abort();
     let core_db = core.core_db.get().expect("open");
     let page = core.runtime.block_on(core_db.spooled());
     assert_eq!(page.err(), Some(SpoolRefused::Over));
-    for number in 4..=6 {
-        assert_eq!(core.append(number), Ok(Kept::InLog));
+    for owed in &last {
+        let kept = core.runtime.block_on(core.trail.append(owed, ORDINARY));
+        assert_eq!(kept, Ok(Kept::InLog));
     }
-    assert_recorded(&core.writer, 4..=6);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(core.writer.entries(), last.map(|owed| owed.entry().clone()));
     assert_eq!(core.waiting(), 4, "for the next Core");
     // This process ends with the test: no thread may use the cryptography of a file by then.
     core.end();
@@ -399,10 +403,13 @@ fn a_long_replay_holds_nobody_up() {
             entries: if is_full { waiting } else { 2 * waiting },
             reserve: 2,
         };
+        // Many times what one entry takes with this writer and a write to a busy disk, and less than the writer
+        // takes for half as many entries as are asked.
+        let slow = Duration::from_secs(2);
         let bounds = Bounds {
-            append: Duration::from_secs(2),
-            spool: Duration::from_secs(2),
-            whole: Duration::from_secs(4),
+            append: LONG,
+            spool: Duration::from_secs(10),
+            whole: 6 * slow,
             ..PATIENT
         };
         let core = Core::of_size(paths, Writer::new(), bounds, size);
@@ -412,7 +419,7 @@ fn a_long_replay_holds_nobody_up() {
             assert_eq!(kept, Ok(Kept::Spooled));
         }
         let sent = core.writer.sent();
-        core.writer.set(Mode::Slow(Duration::from_millis(700)));
+        core.writer.set(Mode::Slow(slow));
         core.writer.wait_sent(sent + 1);
         let asked: Vec<_> = (0..ASKED)
             .map(|number| {
@@ -510,6 +517,45 @@ fn a_client_that_never_pauses_does_not_keep_the_replay_from_going_on() {
         }
         assert_recorded(&core.writer, (0..WAITING).chain([200]));
     }
+}
+
+/// Clients that do nothing but write, without a pause, add an entry to the spool each time they are answered.
+/// It empties all the same, in about as many entries as it held.
+#[test]
+fn a_backlog_empties_faster_than_writes_add_to_it() {
+    const WAITING: u8 = 100;
+    let paths = new_paths("trail-writes-only");
+    let clocks = SetClocks::at(noon());
+    create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
+    let size = SpoolSize {
+        entries: 2_000,
+        reserve: 2,
+    };
+    let core = Core::of_size(paths, Writer::new(), SPOOLING, size);
+    core.lose_the_writer();
+    for number in 1..WAITING {
+        core.append(number).expect("room");
+    }
+    let clients: Vec<_> = (0..8)
+        .map(|_| {
+            let trail = core.trail.clone();
+            core.runtime.spawn(async move {
+                let mut added = 0;
+                while trail.append(&owed(200), ORDINARY).await.expect("kept") == Kept::Spooled {
+                    added += 1;
+                }
+                added
+            })
+        })
+        .collect();
+    core.writer.set(Mode::Records);
+    let added = clients.into_iter().map(|client| {
+        let ran = async { tokio::time::timeout(LONG, client).await };
+        core.runtime.block_on(ran).expect("in time").expect("ran")
+    });
+    let added: u32 = added.sum();
+    assert!(added < 3 * u32::from(WAITING), "{added} were added");
+    assert_recorded(&core.writer, (0..WAITING).chain([200]));
 }
 
 /// A writer that takes connections and does not greet holds up nobody who does not need it, however long the
@@ -647,6 +693,27 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             0
         };
         assert_eq!(of_the_set, expected, "{how:?}");
+    }
+}
+
+/// D176: what the Core records of itself while the writer is away waits with the hash under its key.
+#[test]
+fn what_waits_has_the_keyed_hash_of_its_parameters() {
+    let core = Core::new("trail-spooled-hash", SPOOLING);
+    core.lose_the_writer();
+    let wrong = Err::<(), _>(UnlockRefused::WrongPassphrase);
+    let trail = &core.trail;
+    core.runtime.block_on(async {
+        trail.unlocked(ella(), wrong).await.expect_err("refused");
+        trail.unlocked(ella(), Ok(())).await.expect("unlocked");
+        trail.locked(ella()).await;
+    });
+    assert_eq!(core.waiting(), 4);
+    core.writer.set(Mode::Records);
+    let entries = core.writer.wait_for(4);
+    for entry in &entries[1..] {
+        assert_eq!(entry.member, Some(ella()));
+        assert_eq!(entry.parameters, hash_of_none(entry.id));
     }
 }
 
@@ -859,8 +926,8 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
     // Time to begin the first, and for each write to a disk that may be busy.
     let bounds = Bounds {
         append: LONG,
-        spool: Duration::from_secs(2),
-        whole: Duration::from_secs(3),
+        spool: Duration::from_secs(8),
+        whole: Duration::from_secs(9),
         ..PATIENT
     };
     let core = Core::of_size(paths, Writer::new(), bounds, size);

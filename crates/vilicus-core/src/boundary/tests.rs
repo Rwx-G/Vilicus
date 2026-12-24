@@ -25,7 +25,7 @@ use vilicus_types::{
 
 use super::{Boundary, HandlerError, in_module_code};
 use crate::alert::InstanceAdminAlert;
-use crate::audit::tests::audited;
+use crate::audit::tests::{audited, keyed_hashes};
 use crate::availability::{Fault, ModuleStates, MonotonicClock, Stage, StageRefused};
 use crate::handlers::{Handlers, HandlersError};
 use crate::record::tests::{KEY, create_sql, noon, raw_connection, raw_rows, scratch_dir};
@@ -319,6 +319,7 @@ impl Fixture {
             states: &self.states,
             budget: BUDGET,
             apis: None,
+            hashes: keyed_hashes(),
         }
     }
 
@@ -851,6 +852,7 @@ fn a_call_still_running_past_its_deadline_is_expired_by_the_supervisor() {
                 states: states_of_the_handler,
                 budget: BUDGET,
                 apis: None,
+                hashes: keyed_hashes(),
             };
             let result = boundary.run(
                 &tasks,

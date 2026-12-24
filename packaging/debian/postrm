@@ -1,20 +1,290 @@
 #!/bin/sh
-# Run by dpkg as root once the files are gone. Neither a removal nor a purge deletes anything of the household.
+# Run by dpkg as root once the files are gone. A removal deletes nothing of the household. A purge erases all of it
+# once that was confirmed twice at a terminal, and nothing otherwise (D170, point 6). It asks by itself: essential
+# packages alone are sure to be there by now, debconf is none, and no answer stored beforehand may count.
 set -e
 
-if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-  systemctl --system daemon-reload
+settings=/etc/vilicus/vilicus.toml
+if [ "$1" = remove ]; then
+  # Each purge removes first, and dpkg then deletes this file before it calls the purge below. A copy of what the
+  # operator changed outlives that; the name is none of those dpkg deletes with the file.
+  if [ -f $settings ]; then
+    shipped=$(dpkg-query --show --showformat='${Conffiles}\n' vilicus 2>/dev/null | grep -F " $settings " | cut -d ' ' -f 3)
+    if [ "$(md5sum <$settings | cut -d ' ' -f 1)" != "$shipped" ]; then
+      cp --preserve --remove-destination --no-target-directory $settings $settings.kept || echo "vilicus: $settings was not copied" >&2
+    fi
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload
+  fi
+fi
+if [ "$1" != purge ]; then exit 0; fi
+
+data=/var/lib/vilicus
+store=/etc/credstore.encrypted
+# With the names that end with .new, which `vilicus instance create` gives until a key is in place.
+keys="$store/vilicus.instance-key $store/vilicus.instance-key.new $store/vilicus.audit-key $store/vilicus.audit-key.new"
+directories="$data /etc/vilicus /run/vilicus /run/vilicus-instance-create"
+users="vilicus-core vilicus-gateway vilicus-audit vilicus-egress"
+# Where systemd takes a credential from.
+stores="/etc /run /usr/local/lib /usr/lib"
+
+# Those of the paths given that are there, a link to nothing included.
+there() {
+  for path; do
+    if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\n' "$path"; fi
+  done
+}
+
+# What this host has, without an empty directory: dpkg removes that of the settings only after this script.
+found() {
+  for path in $(there $keys $directories); do
+    if [ -L "$path" ] || [ ! -d "$path" ] || [ -n "$(ls -A "$path")" ]; then printf '%s\n' "$path"; fi
+  done
+}
+
+accounts() {
+  for user in $users; do
+    if getent passwd $user >/dev/null; then echo "the user $user"; fi
+    if getent group $user >/dev/null; then echo "the group $user"; fi
+  done
+}
+
+has_instance_key() {
+  for place in $stores; do
+    if [ -n "$(there $place/credstore/vilicus.instance-key $place/credstore.encrypted/vilicus.instance-key)" ]; then return 0; fi
+  done
+  return 1
+}
+
+keep() {
+  echo "vilicus: $1, so nothing of the household is erased. This host keeps:"
+  { found; accounts; } | sed 's/^/  /'
+  if ! has_instance_key; then
+    # The package makes the directory of the audit log itself.
+    if ls -A $data $data/audit 2>/dev/null | grep -qvE '^(audit|/.*:|)$'; then
+      echo "  The instance key is gone: no installation of this version opens this household again."
+    fi
+  elif [ -e $data/core.db ]; then
+    echo "  An installation takes the household up again."
+  fi
+  echo "  dpkg removed $settings before this, and an installation brings the default one."
+  if [ -e $settings.kept ]; then echo "  What you had changed is in $settings.kept: copy it over that one yourself."; fi
+  echo "  To erase the household later, for good, install vilicus again and purge it at a terminal. Do not use rm for"
+  echo "  it: it would also empty whatever is bind mounted in these directories."
+  exit 0
+}
+
+# Before anything is erased. dpkg keeps the package as removed but not purged, so that a purge can be run again.
+blocked() {
+  echo "vilicus: nothing of the household is erased: $1. Then run the purge again." >&2
+  exit 1
+}
+
+# Refuses when something is mounted in a directory to erase or on a key, or cannot be ruled out. `rm --one-file-system` is no
+# guard: a bind mount can be of the same file system.
+guard_mounts() {
+  for table in /proc/self/mountinfo /proc/$PPID/mountinfo; do
+    for erased in $keys $directories; do
+      # Of a link, the link alone would go.
+      if [ -L $erased ]; then continue; fi
+      real=$(realpath -m $erased)
+      seen=
+      if [ -r $table ]; then
+        while read -r _ _ _ _ point _; do
+          seen=yes
+          # Spaces and backslashes are octal there.
+          case $point in *\\*) point=$(printf '%b' "$(printf '%s' "$point" | sed 's/\\/\\0/g')") ;; esac
+          case $point in
+            "$real"/*) blocked "something is mounted in $erased. Unmount $point" ;;
+            "$real")
+              data_is_mounted=yes
+              # The data may have a file system of their own.
+              if [ $erased != $data ] || [ "$(stat -c %U $data)" != vilicus-core ]; then
+                blocked "something is mounted on $erased that is not of Vilicus. Unmount $point"
+              fi
+              ;;
+          esac
+        done <$table
+      fi
+      if [ -z "$seen" ]; then blocked "this host does not tell what is mounted. Mount /proc"; fi
+    done
+  done
+}
+
+guard() {
+  if [ -L $data ]; then blocked "$data is a link, which a purge does not follow. Put the directory itself there"; fi
+  guard_mounts
+  # prerm stopped Vilicus. This holds the lock of the Core and of `vilicus instance create` until the end.
+  if [ -d $data ]; then
+    exec 9<$data
+    flock --nonblock 9 || blocked "a process still uses $data. Stop it"
+  fi
+  for user in $users; do
+    if number=$(id -u $user 2>/dev/null); then
+      running=$(grep -lE "^Uid:.*[[:space:]]$number([[:space:]]|\$)" /proc/[0-9]*/status 2>/dev/null | cut -d / -f 3 | xargs)
+      if [ -n "$running" ]; then blocked "the user $user still runs processes. End $running"; fi
+    fi
+  done
+}
+
+# What the erasure does not reach, and may hold a key or data.
+out_of_reach() {
+  for key in $keys; do
+    if [ -L $key ]; then echo "vilicus: $key is a link: what it leads to stays, $(realpath -m $key). Delete that yourself."; fi
+  done
+  if [ -n "$data_is_mounted" ]; then
+    echo "vilicus: a file system is mounted on $data: what lies under it was not looked at. Unmount it and look."
+  fi
+}
+
+# Whether `$2` is typed at the question `$1`, with its Enter: the end of the input or an interrupt gives another line.
+typed() {
+  # What was typed before the question shows does not answer it.
+  stty -icanon min 0 time 0
+  dd of=/dev/null 2>/dev/null || true
+  stty icanon
+  printf '%s' "$1"
+  answer=$(dd bs=256 count=1 2>/dev/null || true; echo .)
+  [ -z "$interrupted" ] && [ "$answer" = "$2
+." ]
+}
+
+# apt gives dpkg a terminal of its own, and copies what it shows to where its own output goes.
+apt_shows_it() {
+  front_end=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$PPID/status 2>/dev/null)
+  case $(cat "/proc/$front_end/comm" 2>/dev/null) in
+    apt | apt-get | aptitude*)
+      case $(readlink "/proc/$front_end/fd/1") in /dev/pts/* | /dev/tty* | /dev/console) ;; *) return 1 ;; esac
+      ;;
+  esac
+}
+
+confirmed() {
+  interrupted=
+  trap 'interrupted=yes' HUP INT QUIT TERM
+  # Ctrl-C ends the line instead: as a signal it would also end what a host has dpkg report to, needrestart for
+  # one, and dpkg with it.
+  terminal=$(stty -g)
+  trap 'stty "$terminal" 2>/dev/null || true' EXIT
+  stty -isig eol '^C'
+  echo
+  echo "vilicus: THIS PURGE ERASES THE HOUSEHOLD OF THIS HOST, FOR GOOD:"
+  echo "  - the data of every member and of the household, and the audit log ($data)"
+  echo "  - the instance key and the audit key ($store/vilicus.*)"
+  echo "  - the settings (/etc/vilicus; dpkg has removed vilicus.toml there already)"
+  echo "  - the users and groups of Vilicus"
+  echo "This host has of them:"
+  { found; accounts; } | sed 's/^/  /'
+  out_of_reach
+  echo "Vilicus made no backup. Unless you made one yourself, nothing brings the household back."
+  echo
+  typed 'Erase it? Type yes to go on, or press Enter to keep it: ' yes || return 1
+  typed 'This cannot be undone. Type "erase everything" to erase it, or press Enter to keep it: ' "erase everything"
+}
+
+if [ -x /usr/bin/deb-systemd-helper ]; then
+  deb-systemd-helper purge vilicus.target vilicus-core.service vilicus-audit.service vilicus-egress.service \
+    vilicus-units.socket vilicus-units-egress.socket vilicus-units-audit.socket vilicus-gateway.service vilicus-gateway.socket >/dev/null
 fi
 
-if [ "$1" = purge ]; then
-  # What the package depends on may be gone by now.
-  if [ -x /usr/bin/deb-systemd-helper ]; then
-    deb-systemd-helper purge vilicus.target vilicus-core.service vilicus-audit.service vilicus-egress.service \
-      vilicus-units.socket vilicus-units-egress.socket vilicus-units-audit.socket vilicus-gateway.service vilicus-gateway.socket >/dev/null
-  fi
-  if [ -e /var/lib/vilicus ]; then
-    echo "vilicus: the data of the household stay in /var/lib/vilicus, and the keys that open them in"
-    echo "  /etc/credstore.encrypted. An installation takes them up again. To destroy both, for good, as root:"
-    echo "  rm -r /var/lib/vilicus /etc/credstore.encrypted/vilicus.instance-key /etc/credstore.encrypted/vilicus.audit-key"
-  fi
+if [ -z "$(there $keys $directories; accounts)" ]; then exit 0; fi
+
+# The input stays the one apt has, also where apt gives this script a terminal nobody is at.
+if [ "$DEBIAN_FRONTEND" = noninteractive ] || [ ! -t 0 ] || [ ! -t 1 ] || ! apt_shows_it; then
+  keep "there is nobody at a terminal to confirm it"
 fi
+
+# In a view of the mounts of its own, which nobody else changes: what is mounted on the host from here on, `rm` cannot
+# reach. The guard still looks at that of the host too, by the parent of this process.
+if [ "$2" != in-its-own-view ]; then
+  unshare --mount --propagation private true 2>/dev/null ||
+    blocked "this system gives a purge no view of the mounts of its own, as in a chroot. Do it on the host itself, or
+  set DEBIAN_FRONTEND=noninteractive to end the purge and keep the household"
+  exec unshare --mount --propagation private /bin/sh "$0" purge in-its-own-view
+fi
+data_is_mounted=
+guard
+
+if ! confirmed; then
+  echo
+  keep "it was not confirmed"
+fi
+trap '' HUP INT QUIT TERM
+# The answers can have taken long.
+guard
+not_reached=$(out_of_reach)
+
+failed=
+# The keys first: whatever stops the rest, core.db and the audit log then open no more. `rm` follows no link.
+rm -f $keys || failed=yes
+rm -rf --one-file-system $directories || true
+for path in $(there $directories); do
+  # A file system of its own that is mounted there cannot be removed, only emptied.
+  if [ -d "$path" ] && [ -z "$(ls -A "$path")" ]; then
+    echo "vilicus: $path is empty, and stays: something is mounted there"
+  else
+    failed=yes
+  fi
+done
+
+if [ -d /run/systemd/system ]; then
+  # Units whose files are gone, but which systemd would show until the next boot, as failed or as done.
+  systemctl --system daemon-reload || true
+  for unit in $(systemctl list-units --all --plain --no-legend --state=not-found 'vilicus*' | cut -d ' ' -f 1); do
+    systemctl stop "$unit" 2>/dev/null || true
+    systemctl reset-failed "$unit" 2>/dev/null || true
+  done
+fi
+
+# Files that stay keep their owner: a later user of the host could get its number.
+if [ -n "$failed" ]; then users_to_erase=; else users_to_erase=$users; fi
+for user in $users_to_erase; do
+  if entry=$(getent passwd $user); then
+    case $entry in
+      *:/:/usr/sbin/nologin) ;;
+      *)
+        echo "vilicus: the user $user stays: it is not as the package made it"
+        continue
+        ;;
+    esac
+    # It comes with the package passwd, which is not essential.
+    if ! command -v userdel >/dev/null; then
+      echo "vilicus: the user $user stays: this host has no userdel"
+      continue
+    fi
+    userdel $user || failed=yes
+  fi
+  if entry=$(getent group $user); then
+    number=$(echo "$entry" | cut -d : -f 3)
+    others=$(getent passwd | cut -d : -f 1,4 | grep ":$number\$" | cut -d : -f 1 | xargs)
+    if [ -n "$others" ]; then
+      echo "vilicus: the group $user stays: it is the primary group of $others"
+    else
+      groupdel $user || failed=yes
+    fi
+  fi
+done
+
+if [ -n "$failed" ]; then
+  echo "vilicus: NOT ALL WAS ERASED: the messages above say why. Run the purge again to erase the rest. There is still:" >&2
+  { there $keys $directories; accounts; } | sed 's/^/  /' >&2
+  # The next purge no longer finds a link that went.
+  if [ -n "$not_reached" ]; then echo "$not_reached" >&2; fi
+  exit 1
+fi
+
+echo "vilicus: the household is erased from this host. That overwrites nothing: an SSD, a snapshot or a copy of the"
+echo "  disk can still hold its files, the two sealed keys included. If the disk leaves your hands and was not"
+echo "  encrypted, erase the whole of it by the means of its maker."
+if [ -n "$not_reached" ]; then echo "$not_reached"; fi
+for place in $stores; do
+  for store in $place/credstore $place/credstore.encrypted; do
+    # The last two are the names the units of AI processes and of plugins have.
+    for path in $store/vilicus.* $store/vilicus-ai.* $store/vilicus-plugin.*; do
+      if [ -e "$path" ] || [ -L "$path" ]; then
+        echo "vilicus: $path stays: the package did not make it. It may hold a key: delete it yourself."
+      fi
+    done
+  done
+done

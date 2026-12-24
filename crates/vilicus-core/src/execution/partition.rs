@@ -781,6 +781,7 @@ fn deliver(delivering: Delivering, handlers: Handlers, threads: &Threads, runtim
         mut stamper,
     } = delivering;
     let states = Arc::clone(&life.owner.states);
+    let hashes = life.owner.trail.parameter_hashes().clone();
     let registry = handlers.registry();
     let household_readers = Readers::new(household.clone(), registry, Arc::clone(&states));
     let mut code = Watched {
@@ -796,6 +797,7 @@ fn deliver(delivering: Delivering, handlers: Handlers, threads: &Threads, runtim
                 registry,
                 files: &household_readers,
             }),
+            hashes: &hashes,
         },
         life.generation,
         &open,
@@ -829,6 +831,7 @@ fn deliver(delivering: Delivering, handlers: Handlers, threads: &Threads, runtim
             scope.clone(),
             registry,
             Arc::clone(&states),
+            hashes.clone(),
             threads,
         ) {
             Ok(writer) => writers.writers.push(writer),

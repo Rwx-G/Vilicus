@@ -19,7 +19,7 @@ use vilicus_types::{
 };
 
 use super::connection::{Connection, Service};
-use crate::audit::{Audited, Event, OwedEntry, Trail, Unrecorded, entry_now};
+use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, entry_now};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 
@@ -36,10 +36,10 @@ pub(crate) enum AdminRefused {
     NotSuspended,
     /// The clocks came in doubt again, or the Core was restarted, since the operator was shown them.
     DoubtedAgain,
-    /// The audit writer records nothing now, and no command runs without its entry.
+    /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
-    /// It was done, and its audit entry is not known to be recorded yet. `core.db` has it, and it is sent
-    /// again.
+    /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
+    /// is sent again.
     DoneUnrecorded,
 }
 
@@ -116,27 +116,35 @@ impl AdminService {
 
     /// Answers `request` once its entry is recorded.
     pub(crate) async fn answer(&self, request: AdminRequest) -> Result<AdminReply, AdminRefused> {
-        let audited = audited(&request).ok_or(AdminRefused::NotRecorded)?;
-        let answered = self.run(request, &audited).await;
+        let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
+        let answered = self.run(request, &audited, standing).await;
         let outcome = match answered {
             Ok((reply, Some(owed))) => {
-                if self.trail.append(&owed).await.is_err() {
+                let Ok(kept) = self.trail.append(&owed, standing).await else {
                     self.trail.owes_core_entry();
                     return Err(AdminRefused::DoneUnrecorded);
-                }
+                };
                 if let Some(core_db) = self.core_db.get()
                     && core_db.entry_recorded(owed.entry().id).await.is_err()
                 {
                     // It is sent again, and recorded once.
                     self.trail.owes_core_entry();
                 }
-                return Ok(reply);
+                return match (kept, standing) {
+                    (Kept::Spooled, Standing::Ordinary) => Err(AdminRefused::DoneUnrecorded),
+                    (Kept::Spooled, Standing::Emergency) | (Kept::InLog, _) => Ok(reply),
+                };
             }
             Ok((_, None)) => AuditOutcome::Done,
             Err(ref refused) => AuditOutcome::Refused(refused.code()),
         };
         let audited = &audited;
-        let recorded = self.trail.record(Event::Command { audited, outcome }).await;
+        let event = Event::Command {
+            audited,
+            standing,
+            outcome,
+        };
+        let recorded = self.trail.record(event).await;
         // A refusal is one whether or not its entry is recorded, which the log says.
         let (reply, _) = answered?;
         recorded?;
@@ -147,10 +155,9 @@ impl AdminService {
         &self,
         request: AdminRequest,
         audited: &Audited,
+        standing: Standing,
     ) -> Result<Answered, AdminRefused> {
-        if audited.tier() != Tier::Read {
-            self.trail.ready().await?;
-        }
+        self.trail.ready(audited.tier(), standing).await?;
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
         match request {
             AdminRequest::ClockState => {
@@ -174,6 +181,7 @@ impl AdminService {
             } => {
                 let owed = entry_now(Event::Command {
                     audited,
+                    standing,
                     outcome: AuditOutcome::Done,
                 })?;
                 let id = SuspensionId::from_i64(suspension);
@@ -190,13 +198,16 @@ impl AdminService {
     }
 }
 
-/// What the entry of `request` says. A secret that comes with a command is no part of its request.
-fn audited(request: &AdminRequest) -> Option<Audited> {
-    let (action, tier) = match request {
-        AdminRequest::ClockState => ("clock.state", Tier::Read),
-        AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly),
+/// What the entry of `request` says, and whether the command is of the emergency set. A secret that comes with
+/// a command is no part of its request.
+fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
+    use Standing::Ordinary;
+    let (action, tier, standing) = match request {
+        AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
+        AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
     };
-    Audited::new(ActionName::from_static(action), tier, request).ok()
+    let audited = Audited::new(ActionName::from_static(action), tier, request).ok()?;
+    Some((audited, standing))
 }
 
 /// The security delays among `deadlines` that are not over.

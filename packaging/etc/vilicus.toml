@@ -9,5 +9,7 @@
 # Days of warning before the certificate of the instance expires, 1 to 90.
 #certificate_alert_lead_time = 14
 
-# Audit entries kept while the audit writer is down, 1000 to 1000000.
+# Their file in /var/lib/vilicus takes its space from the start: 2 KiB for each, and for the 1000 more that
+# are left to the emergency set. A new value changes its size once it is empty.
+# Audit entries kept while the audit writer is down, 1000 to 100000.
 #audit_spool_size = 10000

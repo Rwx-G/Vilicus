@@ -14,7 +14,9 @@ use crate::record::tests::noon;
 use crate::sockets::tests::runtime;
 
 fn append(runtime: &Runtime, trail: &Trail, number: u8) -> Result<(), Unrecorded> {
-    runtime.block_on(trail.append(&owed(number)))
+    runtime
+        .block_on(trail.append(&owed(number), Standing::Ordinary))
+        .map(|kept| assert_eq!(kept, Kept::InLog))
 }
 
 fn until(condition: impl Fn() -> bool) {
@@ -59,7 +61,7 @@ fn one_connection_is_kept_open() {
     writer.set(Mode::RecordsUnsaid);
     let asked = runtime.spawn({
         let trail = trail.clone();
-        async move { trail.append(&owed(2)).await }
+        async move { trail.append(&owed(2), Standing::Ordinary).await }
     });
     writer.wait_sent(4);
     writer.set(Mode::Records);
@@ -78,7 +80,7 @@ fn an_entry_sent_again_is_recorded_once() {
     let recovered = OwedEntry::from_stored(stored.as_bytes()).expect("decoded");
     append(&runtime, &trail, 1).expect("recorded");
     runtime
-        .block_on(trail.append(&recovered))
+        .block_on(trail.append(&recovered, Standing::Ordinary))
         .expect("the same");
     assert_eq!(writer.entries(), [entry.entry().clone()]);
     let again = recovered.to_stored().expect("encoded");
@@ -98,15 +100,18 @@ fn a_conflict_is_not_taken_for_recorded() {
     );
     let event = Event::Command {
         audited: &audited.expect("hashed"),
+        standing: Standing::Ordinary,
         outcome: AuditOutcome::Done,
     };
     let other = event.entry(noon(), [1; 10]).expect("made");
     assert_eq!(other.entry().id, owed(1).entry().id);
-    let refused = runtime.block_on(trail.append(&other));
+    let refused = runtime.block_on(trail.append(&other, Standing::Ordinary));
     assert_eq!(refused, Err(Unrecorded::Refused(AuditError::Conflict)));
     let told = Alert::from(InstanceAdminAlert::AuditEntryRefused);
     assert_eq!(alerts.raised(), [told]);
-    runtime.block_on(trail.ready()).expect("the writer is well");
+    runtime
+        .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+        .expect("the writer is well");
 }
 
 /// Whatever the writer says of its log, no entry counts as recorded, the instance admin is told once, and the
@@ -121,7 +126,7 @@ fn a_writer_whose_log_is_ill_makes_the_trail_unready() {
         let refused = Err(Unrecorded::Refused(error));
         assert_eq!(append(&runtime, &trail, 1), refused);
         assert_eq!(append(&runtime, &trail, 1), refused);
-        let ready = runtime.block_on(trail.ready());
+        let ready = runtime.block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary));
         assert_eq!(ready.is_ok(), is_of_the_entry, "{error:?}");
         let away = Alert::from(InstanceAdminAlert::AuditWriterAway);
         let told = alerts
@@ -132,7 +137,9 @@ fn a_writer_whose_log_is_ill_makes_the_trail_unready() {
         assert_eq!(told, usize::from(!is_of_the_entry), "{error:?}");
         writer.set(Mode::Records);
         append(&runtime, &trail, 1).expect("recorded");
-        runtime.block_on(trail.ready()).expect("well again");
+        runtime
+            .block_on(trail.ready(Tier::HumanOnly, Standing::Ordinary))
+            .expect("well again");
     }
 }
 
@@ -147,7 +154,7 @@ fn a_silent_writer_is_waited_for_within_the_bound() {
     let waiting: Vec<_> = (2..12)
         .map(|number| {
             let trail = trail.clone();
-            runtime.spawn(async move { trail.append(&owed(number)).await })
+            runtime.spawn(async move { trail.append(&owed(number), Standing::Ordinary).await })
         })
         .collect();
     for waits in waiting {

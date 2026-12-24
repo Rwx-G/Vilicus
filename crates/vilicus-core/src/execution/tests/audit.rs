@@ -6,7 +6,7 @@ use vilicus_proto::audit::AuditEntry;
 use vilicus_types::TimeZoneName;
 
 use super::*;
-use crate::audit::{Audited, Authentication, Event as Recorded};
+use crate::audit::{Audited, Authentication, Event as Recorded, Standing};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::new_paths;
 use crate::core_db::{BesideNewCoreDb, create};
@@ -37,6 +37,7 @@ kinds!(
     ClockAcknowledge,
     InstanceCreation,
     Unlock,
+    Lock,
     Recovery,
 );
 
@@ -56,6 +57,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         },
         Recorded::Authentication { how, .. } => match how {
             Authentication::Unlock => Kind::Unlock,
+            Authentication::Lock => Kind::Lock,
             Authentication::Recovery => Kind::Recovery,
         },
     }
@@ -157,10 +159,14 @@ impl Core {
                 assert!(matches!(unlocked, Ok(7)));
                 "member.unlock"
             }
+            Kind::Lock => {
+                self.wait(trail.locked(ella()));
+                "member.lock"
+            }
             Kind::Recovery => {
-                let refused = Err::<(), _>(RecoveryRefused::WrongSecret);
+                let refused = std::future::ready(Err::<(), _>(RecoveryRefused::WrongSecret));
                 let recovered = self.wait(trail.recovered(ella(), refused));
-                assert!(matches!(recovered, Err(RecoveryRefused::WrongSecret)));
+                assert!(matches!(recovered, Ok(Err(RecoveryRefused::WrongSecret))));
                 "member.recover"
             }
         }
@@ -182,7 +188,9 @@ fn each_kind_of_event_has_one_entry() {
         assert_eq!(entries.len(), 1, "{kind:?}: {entries:?}");
         assert_eq!(entries[0].action.as_str(), action, "{kind:?}");
         let principal = match kind {
-            Kind::Action | Kind::Refusal | Kind::Unlock | Kind::Recovery => Principal::Member,
+            Kind::Action | Kind::Refusal | Kind::Unlock | Kind::Lock | Kind::Recovery => {
+                Principal::Member
+            }
             Kind::Reaction => Principal::Event,
             Kind::ClockState | Kind::ClockAcknowledge | Kind::InstanceCreation => Principal::Cli,
         };
@@ -261,11 +269,12 @@ fn no_seeded_secret_is_in_an_entry_or_a_line() {
         }
     }
     for seed in SEEDS {
-        // Without its entry, which the log then names.
+        // With its entry in the spool.
         writer.set(Mode::Records);
-        core.wait(trail.append(&owed(1))).expect("recorded");
+        core.wait(trail.append(&owed(1), Standing::Ordinary))
+            .expect("recorded");
         writer.set(Mode::Refuses(AuditError::NotRecorded));
-        act(seed, seed).expect_err("not audited");
+        act(seed, seed).expect("spooled");
     }
     let entries = writer.entries();
     let lines = crate::log::captured::lines().concat();

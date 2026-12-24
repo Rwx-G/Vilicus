@@ -5,8 +5,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditHash, AuditMessage, AuditPosition, AuditReceipt,
-    AuditReply, AuditRequest,
+    AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditEntry, AuditHash, AuditMessage, AuditPosition,
+    AuditReceipt, AuditReply, AuditRequest,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::{SocketKind, frame};
@@ -23,6 +23,7 @@ pub(crate) const LONG: Duration = Duration::from_secs(30);
 /// For a writer that answers, or that the test makes answer.
 pub(crate) const PATIENT: Bounds = Bounds {
     append: LONG,
+    spool: LONG,
     again: Duration::from_millis(10),
     reconnect: Duration::from_millis(20),
     owed: Duration::from_millis(50),
@@ -47,6 +48,8 @@ pub(crate) enum Mode {
     RecordsUnsaid,
     /// Waits until the test sets another mode.
     Holds,
+    /// Records until it has so many, then waits as well.
+    RecordsUpTo(usize),
 }
 
 struct Log {
@@ -140,6 +143,11 @@ impl Writer {
         self.wait(|log| log.entries.len() >= count).entries.clone()
     }
 
+    /// How many entries were sent so far.
+    pub(crate) fn sent(&self) -> usize {
+        self.log().sent
+    }
+
     /// Returns once `count` entries were sent.
     pub(crate) fn wait_sent(&self, count: usize) {
         drop(self.wait(|log| log.sent >= count));
@@ -183,7 +191,7 @@ impl Writer {
     }
 
     /// Ends the connections.
-    fn hang_up(&self) {
+    pub(crate) fn hang_up(&self) {
         for (_, client) in &self.log().open {
             client.shutdown(std::net::Shutdown::Both).expect("shut");
         }
@@ -231,11 +239,15 @@ impl Writer {
     fn append(&self, entry: AuditEntry) -> Option<Result<AuditReply, AuditError>> {
         self.log().sent += 1;
         self.log.1.notify_all();
-        let mut log = self.wait(|log| log.mode != Mode::Holds);
+        let mut log = self.wait(|log| match log.mode {
+            Mode::Holds => false,
+            Mode::RecordsUpTo(most) => log.entries.len() < most,
+            _ => true,
+        });
         match log.mode {
             Mode::Refuses(error) => return Some(Err(error)),
             Mode::Silent | Mode::Leaves => return None,
-            Mode::Records | Mode::RecordsUnsaid | Mode::Holds => {}
+            Mode::Records | Mode::RecordsUnsaid | Mode::RecordsUpTo(_) | Mode::Holds => {}
         }
         let place = match log.entries.iter().position(|known| known.id == entry.id) {
             Some(place) if log.entries[place] != entry => return Some(Err(AuditError::Conflict)),
@@ -291,6 +303,7 @@ pub(crate) fn owed(number: u8) -> OwedEntry {
     let audited = Audited::new(action, Tier::ReversibleWrite, &u64::from(number)).expect("hashed");
     let event = Event::Command {
         audited: &audited,
+        standing: Standing::Ordinary,
         outcome: AuditOutcome::Done,
     };
     event
@@ -304,4 +317,5 @@ pub(crate) fn audited() -> Audited {
     Audited::new(action, Tier::ReversibleWrite, &true).expect("hashed")
 }
 
+mod spool;
 mod trail;

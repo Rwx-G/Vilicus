@@ -9,6 +9,7 @@ use tokio::runtime::Runtime;
 use vilicus_storage::{ClockRow, Error};
 use vilicus_types::{ADULT_VETO_DELAY, AlertDeliveryState, Partition, SuspensionCause};
 
+pub(crate) use super::spool::tests::SMALL;
 use super::*;
 use crate::alert::InstanceAdminAlert;
 use crate::audit::tests::owed;
@@ -71,7 +72,7 @@ impl Core {
     fn on(paths: CorePaths, clocks: Arc<SetClocks>, alerts: Arc<Alerts>) -> Self {
         let (running, writer) = channel::<()>();
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
-        let db = CoreDb::open(&paths, on, Arc::clone(&alerts), running).expect("opened");
+        let db = CoreDb::open(&paths, on, Arc::clone(&alerts), SMALL, running).expect("opened");
         Self {
             runtime: runtime(),
             paths,
@@ -141,7 +142,7 @@ fn faulted() -> InstanceAdminAlert {
 
 fn open_at(paths: &CorePaths) -> CoreDbUnavailable {
     let clocks = Arc::new(SetClocks::at(noon()));
-    CoreDb::open(paths, clocks, Arc::new(Alerts::default()), ()).expect_err("refused")
+    CoreDb::open(paths, clocks, Arc::new(Alerts::default()), SMALL, ()).expect_err("refused")
 }
 
 /// AC1: a `core.db` that is missing, damaged, empty or under another key is refused with its reason,
@@ -321,6 +322,11 @@ impl Doubting {
         let paths = new_paths(label);
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &**clocks).expect("created");
         let (key, seal) = keys_at(&paths).expect("the keys");
+        let spool_key = instance_key_at(&paths).and_then(|instance| {
+            let spool_key = instance.audit_spool_key();
+            spool_key.map_err(CoreDbUnavailable::NoInstanceKey)
+        });
+        let spool = Spool::new(paths.data.clone(), spool_key.expect("a key"), SMALL);
         let doubting = Self {
             seal: Arc::new(Mutex::new(seal)),
             is_mixed: Arc::default(),
@@ -330,11 +336,25 @@ impl Doubting {
             .expect("opened");
         let suspended = Arc::new(AtomicBool::new(true));
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(clocks);
-        let keeper =
-            Keeper::resume(store, on, Arc::default(), Arc::clone(&suspended)).expect("resumed");
+        let keeper = Keeper::resume(store, on, Arc::default(), Arc::clone(&suspended), spool)
+            .expect("resumed");
         assert!(!suspended.load(Ordering::SeqCst));
         (keeper, doubting, suspended)
     }
+}
+
+/// The disk of a [`Keeper`], which the test fills.
+pub(crate) struct Disk(Doubting);
+
+impl Disk {
+    pub(crate) fn fill(&self, is_full: bool) {
+        self.0.is_full.store(is_full, Ordering::SeqCst);
+    }
+}
+
+pub(in crate::core_db) fn keeper_on_a_disk(label: &str, clocks: &Arc<SetClocks>) -> (Keeper, Disk) {
+    let (keeper, seal, _) = Doubting::keeper(label, clocks);
+    (keeper, Disk(seal))
 }
 
 /// Review I1: a delay whose clocks come to disagree counts as suspended although it cannot be written.

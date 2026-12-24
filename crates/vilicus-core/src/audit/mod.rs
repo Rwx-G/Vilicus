@@ -22,14 +22,21 @@
 //! never taken for it: the row stays, and the instance admin is told.
 //!
 //! What had no effect leaves no row: the entry of a refusal is lost with a Core that ends before it is
-//! acknowledged.
+//! acknowledged or in the spool.
 //!
 //! # A writer that does not answer
 //!
-//! There is no spool yet (Story 6.3), which is a spool that is always full, and `doc/architecture.md`
-//! section 17 says what is done then. The writer is asked whether it is there before a write runs
-//! ([`Trail::ready`]). When it is not, nothing runs and the refusal may be tried again. When it leaves after
-//! that, the caller is told so with the outcome of the call, which stands. An unlock goes on without it.
+//! `doc/architecture.md` section 17 says what is done then, by tier. An entry waits in the spool of `core.db`
+//! ([`crate::core_db`]), on the disk, and the ones after it behind it; they are sent in that order once the
+//! writer is back, before any new one. Its row in a file goes once it is there.
+//!
+//! What must not happen without a place for its entry asks before it begins ([`Trail::ready`]): what cannot be
+//! undone and what only a person may do need the log itself, and nothing waiting before it; a write that can be
+//! undone needs the log or room in the spool; the emergency set ([`Standing`]) needs neither. A refusal may be
+//! tried again. When the writer leaves after that, an action that needs the log is answered with its outcome,
+//! which stands, and with the word that its entry is not known to be recorded.
+//!
+//! Without an open `core.db`, and once the Core stops, there is no spool, and every write needs the log.
 
 use std::fmt;
 use std::io;
@@ -41,10 +48,10 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep};
 use vilicus_peer::thread::SocketThread;
-use vilicus_proto::audit::{AuditEntry, AuditError, AuditOutcome};
-use vilicus_types::{ClientFacingError, ErrorCode, Id, MessageKey, RetryClass};
+use vilicus_proto::audit::{AuditError, AuditOutcome};
+use vilicus_types::{ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, Tier};
 
-use crate::alert::Alerts;
+use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::clock::{Clocks, HostClocks};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::execution::{InProgress, Progress};
@@ -61,8 +68,8 @@ pub(crate) mod outcome;
 pub(crate) mod tests;
 
 pub use entry::{Audited, OwedEntry};
-pub(crate) use entry::{Authentication, Event};
-use link::{Ask, Asked, Link};
+pub(crate) use entry::{Authentication, Event, Standing};
+use link::{Ask, Asked, Link, Need, Room};
 
 /// The writer's socket for entries, in the directory systemd makes for its unit.
 pub(crate) const APPEND_SOCKET: &str = "/run/vilicus/audit/append.sock";
@@ -75,17 +82,21 @@ const QUEUED: usize = 64;
 pub(crate) struct Bounds {
     /// From the request to append an entry to its acknowledgement. `[ASSUMPTION]`.
     pub(crate) append: Duration,
+    /// What is left after that to have the entry wait in the spool. `[ASSUMPTION]`.
+    pub(crate) spool: Duration,
     /// Time before the next attempt while that lasts.
     pub(crate) again: Duration,
     /// Time before the next one while nothing is asked.
     pub(crate) reconnect: Duration,
-    /// Time before entries that could not be sent are tried again. `[ASSUMPTION]`.
+    /// Time before entries that a file has and that could not be sent are tried again, and before the first
+    /// one of the spool is, after a writer that took it and did not answer. `[ASSUMPTION]`.
     pub(crate) owed: Duration,
 }
 
 impl Bounds {
     pub(crate) const CORE: Self = Self {
         append: Duration::from_secs(3),
+        spool: Duration::from_secs(1),
         again: Duration::from_millis(100),
         reconnect: Duration::from_secs(1),
         owed: Duration::from_secs(30),
@@ -94,9 +105,19 @@ impl Bounds {
 
 // A call that began just before SIGTERM still has its entry within the end of the process.
 const _: () = assert!(
-    vilicus_types::HANDLER_TIME_BUDGET.as_secs() + Bounds::CORE.append.as_secs()
+    vilicus_types::HANDLER_TIME_BUDGET.as_secs()
+        + Bounds::CORE.append.as_secs()
+        + Bounds::CORE.spool.as_secs()
         < CLOSE_BOUND.as_secs()
 );
+
+/// Where an entry is on the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    InLog,
+    /// In the spool, from where it is sent.
+    Spooled,
+}
 
 /// Why an entry is not known to be in the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +126,10 @@ pub enum Unrecorded {
     Away,
     /// The writer answered with this.
     Refused(AuditError),
+    /// The writer is back, and records the entries that waited for it first.
+    CatchingUp,
+    /// The writer does not record, and the spool has no room for the entry.
+    SpoolFull,
     /// The entry could not be made: the clock of the host is before 1970, or it gives no random number.
     NotMade,
 }
@@ -114,8 +139,24 @@ impl fmt::Display for Unrecorded {
         match self {
             Self::Away => formatter.write_str("the audit writer does not answer"),
             Self::Refused(error) => write!(formatter, "the audit writer refused: {}", error.code()),
+            Self::CatchingUp => {
+                formatter.write_str("the audit writer records the entries that waited for it first")
+            }
+            Self::SpoolFull => formatter.write_str(
+                "the audit writer does not record, and the spool of its entries is full",
+            ),
             Self::NotMade => formatter.write_str("no audit entry could be made"),
         }
+    }
+}
+
+impl Unrecorded {
+    /// The writer refused this entry for good, and takes the next ones.
+    fn is_of_the_entry(self) -> bool {
+        matches!(
+            self,
+            Self::Refused(AuditError::Conflict | AuditError::CallIdMismatch)
+        )
     }
 }
 
@@ -127,6 +168,8 @@ impl ClientFacingError for Unrecorded {
         match self {
             Self::Away => ErrorCode::from_static("audit.away"),
             Self::Refused(error) => error.code(),
+            Self::CatchingUp => ErrorCode::from_static("audit.catching_up"),
+            Self::SpoolFull => ErrorCode::from_static("audit.spool_full"),
             Self::NotMade => ErrorCode::from_static("audit.not_made"),
         }
     }
@@ -135,6 +178,8 @@ impl ClientFacingError for Unrecorded {
         match self {
             Self::Away => MessageKey::from_static("error.audit.away"),
             Self::Refused(error) => error.message_key(),
+            Self::CatchingUp => MessageKey::from_static("error.audit.catching_up"),
+            Self::SpoolFull => MessageKey::from_static("error.audit.spool_full"),
             Self::NotMade => MessageKey::from_static("error.audit.not_made"),
         }
     }
@@ -152,6 +197,7 @@ pub struct Trail(Arc<Shared>);
 struct Shared {
     link: mpsc::Sender<Asked>,
     core_db: Arc<Opening>,
+    alerts: Arc<Alerts>,
     /// What the end of the process waits for, within [`CLOSE_BOUND`].
     actions: Progress,
     /// Told when an entry `core.db` holds could not be sent.
@@ -176,11 +222,18 @@ impl Trail {
     ) -> io::Result<Self> {
         let (link, asked) = mpsc::channel(QUEUED);
         let thread = SocketThread::start()?;
-        let serving = Link::new(socket, thread, alerts, Arc::clone(&core_db), bounds);
+        let serving = Link::new(
+            socket,
+            thread,
+            Arc::clone(&alerts),
+            Arc::clone(&core_db),
+            bounds,
+        );
         runtime.spawn(serving.serve(asked));
         Ok(Self(Arc::new(Shared {
             link,
             core_db,
+            alerts,
             actions: Progress::new(),
             owed: Notify::new(),
             bounds,
@@ -197,13 +250,19 @@ impl Trail {
         self.0.actions.begin()
     }
 
-    /// Whether an entry could be recorded now, asked before what must not happen without one.
-    pub(crate) async fn ready(&self) -> Result<(), Unrecorded> {
-        self.ask(Ask::Presence).await
+    /// Whether something of `tier` and `standing` may begin now, as far as its entry goes: asked before it
+    /// does.
+    pub(crate) async fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {
+        let need = match (standing, tier) {
+            (Standing::Emergency, _) | (Standing::Ordinary, Tier::Read) => return Ok(()),
+            (Standing::Ordinary, Tier::ReversibleWrite) => Need::LogOrRoom,
+            (Standing::Ordinary, Tier::Irreversible | Tier::HumanOnly) => Need::Log,
+        };
+        self.ask(Ask::Presence(need)).await.map(drop)
     }
 
     /// Records how the unlock of `member` ended, and gives `unlock` back. A member unlocks also while the
-    /// writer is away, after the wait for it: the entry is then lost, and the log of the Core says so.
+    /// writer is away and the spool is full: the instance admin is told of an entry that is lost then.
     pub async fn unlocked<T>(
         &self,
         member: Id,
@@ -214,16 +273,29 @@ impl Trail {
         unlock
     }
 
-    /// Records how the use of the recovery secret of `member` ended, as [`unlocked`](Self::unlocked) does.
+    /// Records that `member` locked what they had unlocked, which nothing refuses.
+    pub async fn locked(&self, member: Id) {
+        self.authenticated(member, Authentication::Lock, AuditOutcome::Done)
+            .await;
+    }
+
+    /// Has `member` try their recovery secret, records how it ended, and gives what it gave. `attempt` is not
+    /// begun while the writer records nothing: the refusal, which has its entry, may be tried again.
     pub async fn recovered<T>(
         &self,
         member: Id,
-        recovery: Result<T, RecoveryRefused>,
-    ) -> Result<T, RecoveryRefused> {
+        attempt: impl Future<Output = Result<T, RecoveryRefused>>,
+    ) -> Result<Result<T, RecoveryRefused>, Unrecorded> {
+        let how = Authentication::Recovery;
+        if let Err(error) = self.ready(Tier::HumanOnly, how.standing()).await {
+            let refused = AuditOutcome::Refused(error.code());
+            self.authenticated(member, how, refused).await;
+            return Err(error);
+        }
+        let recovery = attempt.await;
         let outcome = outcome::of_recovery(&recovery);
-        self.authenticated(member, Authentication::Recovery, outcome)
-            .await;
-        recovery
+        self.authenticated(member, how, outcome).await;
+        Ok(recovery)
     }
 
     async fn authenticated(&self, member: Id, how: Authentication, outcome: AuditOutcome) {
@@ -236,18 +308,39 @@ impl Trail {
         let _ = self.record(event).await;
     }
 
-    /// Records what happened: returns once its entry is in the log.
-    pub(crate) async fn record(&self, event: Event<'_>) -> Result<(), Unrecorded> {
-        let owed = entry_now(event).inspect_err(|error| {
-            log::line(format_args!("audit: {error}"));
-        })?;
-        self.append(&owed).await
+    /// Records what happened: returns once its entry is in the log or in the spool.
+    pub(crate) async fn record(&self, event: Event<'_>) -> Result<Kept, Unrecorded> {
+        let standing = event.standing();
+        let recorded = match entry_now(event) {
+            Ok(owed) => self.append(&owed, standing).await,
+            Err(error) => {
+                log::line(format_args!("audit: {error}"));
+                Err(error)
+            }
+        };
+        if recorded.is_err() && standing == Standing::Emergency {
+            self.0.alerts.raise(InstanceAdminAlert::AuditEntryLost);
+        }
+        recorded
     }
 
-    /// Returns once `owed` is in the log, since now or since an earlier attempt.
-    pub(crate) async fn append(&self, owed: &OwedEntry) -> Result<(), Unrecorded> {
-        let entry: AuditEntry = owed.entry().clone();
-        let appended = self.ask(Ask::Append(Box::new(entry))).await;
+    /// Returns once `owed`, the entry of something of `standing`, is in the log, since now or since an earlier
+    /// attempt, or in the spool.
+    pub(crate) async fn append(
+        &self,
+        owed: &OwedEntry,
+        standing: Standing,
+    ) -> Result<Kept, Unrecorded> {
+        self.send(owed, Room::Spool(standing)).await
+    }
+
+    /// Returns once `owed`, which a file has and which is sent again from there, is in the log.
+    pub(crate) async fn append_from_file(&self, owed: &OwedEntry) -> Result<(), Unrecorded> {
+        self.send(owed, Room::File).await.map(drop)
+    }
+
+    async fn send(&self, owed: &OwedEntry, room: Room) -> Result<Kept, Unrecorded> {
+        let appended = self.ask(Ask::Append(owed.clone(), room)).await;
         if let Err(error) = &appended {
             let entry = owed.entry();
             log::line(format_args!(
@@ -258,7 +351,7 @@ impl Trail {
         appended
     }
 
-    async fn ask(&self, ask: Ask) -> Result<(), Unrecorded> {
+    async fn ask(&self, ask: Ask) -> Result<Kept, Unrecorded> {
         let until = Instant::now() + self.0.bounds.append;
         let (reply, answer) = oneshot::channel();
         let asked = Asked { ask, until, reply };
@@ -298,7 +391,7 @@ impl Trail {
 
     async fn send_entries_of(&self, core_db: &CoreDb) -> Result<(), CoreDbError> {
         for owed in core_db.owed_entries().await? {
-            match self.append(&owed).await {
+            match self.append_from_file(&owed).await {
                 Ok(()) => core_db.entry_recorded(owed.entry().id).await?,
                 // The writer keeps the one it has, whatever is asked: the next ones are not held back.
                 Err(Unrecorded::Refused(AuditError::Conflict)) => {}

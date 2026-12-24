@@ -273,7 +273,8 @@ fn every_command_has_its_entry() {
     assert_eq!(core.owed(), 0);
 }
 
-/// While the writer is away nothing is acknowledged; the state is not shown without its entry either.
+/// While the writer is away nothing is acknowledged, a person's own action as it is, and the refusal may be tried
+/// again; the state is shown, and both have their entries once the writer is back (Story 6.3, AC3).
 #[test]
 fn no_command_changes_anything_while_the_audit_writer_is_away() {
     let (mut core, shown) = Core::suspended("admin-away");
@@ -286,13 +287,19 @@ fn no_command_changes_anything_while_the_audit_writer_is_away() {
     let refused = AdminRefused::NotRecorded;
     assert_eq!(core.answer(acknowledge), Err(refused));
     assert_eq!(refused.retry_class(), RetryClass::Retryable);
-    assert_eq!(core.answer(AdminRequest::ClockState), Err(refused));
+    core.answer(AdminRequest::ClockState).expect("shown");
     assert_eq!(core.acknowledged_by_the_instance_admin(), 0);
     assert_eq!(core.owed(), 0);
+    let before = core.writer.entries().len();
+    core.writer.set(Mode::Records);
+    let entries = core.writer.wait_for(before + 2).split_off(before);
+    let refused = AuditOutcome::Refused(refused.code());
+    let outcomes: Vec<_> = entries.iter().map(|entry| entry.outcome.clone()).collect();
+    assert_eq!(outcomes, [refused, AuditOutcome::Done]);
 }
 
 /// One that took effect and whose entry is not known to be recorded says so, and never that nothing changed;
-/// `core.db` holds the entry, which is sent and recorded once.
+/// the spool holds the entry, which is sent and recorded once.
 #[test]
 fn a_command_without_its_entry_says_that_it_was_done() {
     for (label, fails) in [
@@ -303,7 +310,11 @@ fn a_command_without_its_entry_says_that_it_was_done() {
         core.wait_no_longer_than(SHORT);
         // The connection is there, and the writer well, until the entry comes.
         core.runtime
-            .block_on(core.service.trail.ready())
+            .block_on(
+                core.service
+                    .trail
+                    .ready(Tier::HumanOnly, Standing::Ordinary),
+            )
             .expect("ready");
         core.writer.set(fails);
         let answer = core.answer(AdminRequest::ClockAcknowledge {
@@ -316,7 +327,7 @@ fn a_command_without_its_entry_says_that_it_was_done() {
             RetryClass::NotRetryable
         );
         assert_eq!(core.acknowledged_by_the_instance_admin(), 1);
-        assert_eq!(core.owed(), 1);
+        assert_eq!(core.owed(), 0, "it waits in the spool, and nowhere else");
         core.writer.set(Mode::Records);
         let sending = core
             .runtime

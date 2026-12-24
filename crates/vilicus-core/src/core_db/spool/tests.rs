@@ -1,0 +1,512 @@
+//! Story 6.3: the audit spool on the disk, through crashes and changes made behind the Core's back.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+
+use tokio::runtime::Runtime;
+use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome};
+use vilicus_storage::{AUDIT_SPOOL_ENTRY_MAX_LEN, AUDIT_SPOOL_FILE_NAME, CORE_FILE_NAME};
+use vilicus_types::{ActionName, ErrorCode, Id, Tier};
+
+use super::*;
+use crate::alert::queue::QueuedAlert;
+use crate::audit::tests::{LONG, owed};
+use crate::clock::testing::SetClocks;
+use crate::core_db::tests::{new_paths, utc};
+use crate::core_db::{BesideNewCoreDb, CorePaths, create};
+use crate::record::tests::noon;
+
+/// The size of the spool of a test.
+pub(crate) const SMALL: SpoolSize = SpoolSize {
+    entries: 6,
+    reserve: 2,
+};
+
+/// Bytes of a slot of the file.
+const SLOT: usize = 2048;
+
+/// A `core.db` and its spool, opened and closed as the test says.
+struct Files {
+    paths: CorePaths,
+    clocks: Arc<SetClocks>,
+    runtime: Runtime,
+}
+
+struct Opened<'a> {
+    files: &'a Files,
+    db: CoreDb,
+    closed: Receiver<()>,
+}
+
+impl Files {
+    fn new(label: &str) -> Self {
+        let paths = new_paths(label);
+        let clocks = Arc::new(SetClocks::at(noon()));
+        create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime");
+        Self {
+            paths,
+            clocks,
+            runtime,
+        }
+    }
+
+    fn open(&self, size: SpoolSize) -> Opened<'_> {
+        let (running, closed) = channel::<()>();
+        let clocks = Arc::<SetClocks>::clone(&self.clocks);
+        let db = CoreDb::open(&self.paths, clocks, Arc::default(), size, running).expect("opened");
+        Opened {
+            files: self,
+            db,
+            closed,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.paths.data.join(name)
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        fs::read(self.path(AUDIT_SPOOL_FILE_NAME)).expect("read")
+    }
+
+    fn put(&self, bytes: &[u8]) {
+        fs::write(self.path(AUDIT_SPOOL_FILE_NAME), bytes).expect("written");
+    }
+}
+
+impl Opened<'_> {
+    fn state(&self) -> Result<SpoolState, SpoolRefused> {
+        self.files.runtime.block_on(self.db.spool_state())
+    }
+
+    fn spool(&self, number: u8) -> Result<SpoolState, SpoolRefused> {
+        self.spool_as(number, Standing::Ordinary)
+    }
+
+    fn spool_as(&self, number: u8, standing: Standing) -> Result<SpoolState, SpoolRefused> {
+        let spooling = self.db.spool(owed(number), standing);
+        self.files.runtime.block_on(spooling)
+    }
+
+    fn page(&self) -> Vec<Spooled> {
+        self.files
+            .runtime
+            .block_on(self.db.spooled())
+            .expect("read")
+    }
+
+    fn pass(&self, next: u64, altered: u64) -> SpoolState {
+        let passing = self.db.spool_passed(next, altered);
+        self.files.runtime.block_on(passing).expect("passed")
+    }
+
+    /// The entries that wait, each by the number [`owed`] made it of, or `None` when it is altered.
+    fn waiting(&self) -> Vec<Option<u8>> {
+        let numbered: Vec<_> = (0..=20).map(owed).collect();
+        let number = |entry: OwedEntry| {
+            let place = numbered.iter().position(|known| *known == entry);
+            u8::try_from(place.expect("one of the test's")).expect("small")
+        };
+        let page = self.page();
+        page.into_iter().map(|one| one.entry.map(number)).collect()
+    }
+
+    /// How many times the instance admin was told of an altered entry.
+    fn told(&self) -> u32 {
+        let alerts: Vec<QueuedAlert> = self.files.runtime.block_on(self.db.alerts()).expect("read");
+        let altered = Alert::from(InstanceAdminAlert::AuditSpoolAltered);
+        let told = alerts.iter().filter(|queued| queued.alert == altered);
+        told.map(|queued| queued.times).sum()
+    }
+
+    fn close(self) {
+        self.db.stop();
+        let ended = self.closed.recv_timeout(LONG);
+        assert!(ended.is_err(), "it only ends");
+    }
+}
+
+fn some(numbers: impl IntoIterator<Item = u8>) -> Vec<Option<u8>> {
+    numbers.into_iter().map(Some).collect()
+}
+
+/// AC1: the entries wait in the order they came, also through a restart, until they are passed over.
+#[test]
+fn entries_wait_in_their_order_through_a_restart() {
+    let files = Files::new("spool-order");
+    let core = files.open(SMALL);
+    let empty = SpoolState {
+        waiting: 0,
+        has_room: true,
+    };
+    assert_eq!(core.state(), Ok(empty));
+    for number in 1..=3 {
+        let state = core.spool(number).expect("spooled");
+        assert_eq!(state.waiting, u64::from(number));
+    }
+    assert_eq!(core.pass(1, 0).waiting, 2);
+    core.close();
+    let core = files.open(SMALL);
+    assert_eq!(core.state().expect("open").waiting, 2);
+    core.spool(4).expect("spooled");
+    assert_eq!(core.waiting(), some([2, 3, 4]));
+    let numbers: Vec<_> = core.page().iter().map(|one| one.number).collect();
+    assert_eq!(numbers, [1, 2, 3], "a number is never used again");
+    assert_eq!(core.pass(4, 0), empty);
+    core.close();
+    let core = files.open(SMALL);
+    assert_eq!(core.state(), Ok(empty));
+    assert_eq!(core.told(), 0);
+}
+
+/// AC4: an entry of any kind has the operator's room, one of the emergency set that and the reserve, and the
+/// reserve ends too. A place is free again once its entry is passed over.
+#[test]
+fn a_full_spool_refuses_and_keeps_its_reserve() {
+    let files = Files::new("spool-full");
+    let core = files.open(SMALL);
+    for number in 1..=6 {
+        assert_eq!(core.spool(number).expect("room").has_room, number < 6);
+    }
+    assert_eq!(core.spool(7), Err(SpoolRefused::Full));
+    for number in 7..=8 {
+        let state = core.spool_as(number, Standing::Emergency).expect("reserve");
+        assert!(!state.has_room);
+    }
+    let no_reserve = core.spool_as(9, Standing::Emergency);
+    assert_eq!(no_reserve, Err(SpoolRefused::Full));
+    assert_eq!(core.waiting(), some(1..=8), "nothing was written over");
+    assert!(!core.pass(2, 0).has_room);
+    assert!(core.pass(3, 0).has_room);
+    core.spool(9).expect("room");
+    assert_eq!(core.waiting(), some(4..=9));
+}
+
+/// The ring goes round many times.
+#[test]
+fn a_slot_is_used_again_once_its_entry_is_passed_over() {
+    let files = Files::new("spool-ring");
+    let core = files.open(SMALL);
+    let mut next = 0;
+    for round in 0..9 {
+        for number in 1..=5 {
+            core.spool(number + round).expect("room");
+        }
+        assert_eq!(core.waiting(), some(1 + round..=5 + round));
+        next += 5;
+        assert_eq!(core.pass(next, 0).waiting, 0);
+    }
+    assert_eq!(core.told(), 0);
+}
+
+/// AC5: whatever was done to the file, an entry that is not as it was written is not given back, the others
+/// are, and each is counted.
+#[test]
+fn an_entry_changed_on_the_disk_is_found_and_the_others_are_not_lost() {
+    let slot = |number: usize| (number + 1) * SLOT;
+    let flipped = |bytes: &mut Vec<u8>, at: usize| bytes[at] ^= 1;
+    type Change<'a> = &'a dyn Fn(&mut Vec<u8>);
+    let cases: [(&str, Change<'_>, &[u8]); 9] = [
+        ("byte", &|bytes| flipped(bytes, slot(1) + 60), &[2]),
+        ("number", &|bytes| flipped(bytes, slot(1) + 7), &[2]),
+        ("length", &|bytes| flipped(bytes, slot(1) + 9), &[2]),
+        ("removed", &|bytes| bytes[slot(2)..slot(3)].fill(0), &[3]),
+        ("first", &|bytes| bytes[slot(0)..slot(1)].fill(0), &[1]),
+        ("last", &|bytes| bytes[slot(4)..slot(5)].fill(0), &[5]),
+        ("cut", &|bytes| bytes.truncate(slot(3) + 10), &[4, 5]),
+        (
+            "swapped",
+            &|bytes| {
+                let (one, other) = bytes.split_at_mut(slot(2));
+                one[slot(1)..].swap_with_slice(&mut other[..SLOT]);
+            },
+            &[2, 3],
+        ),
+        (
+            "renumbered",
+            // The next entry in the place of this one, under its number.
+            &|bytes| {
+                bytes.copy_within(slot(2)..slot(3), slot(1));
+                bytes[slot(1) + 7] = 1;
+            },
+            &[2],
+        ),
+    ];
+    for (name, change, lost) in cases {
+        let files = Files::new(&format!("spool-altered-{name}"));
+        let core = files.open(SMALL);
+        for number in 1..=5 {
+            core.spool(number).expect("spooled");
+        }
+        core.close();
+        let mut bytes = files.bytes();
+        change(&mut bytes);
+        files.put(&bytes);
+        let core = files.open(SMALL);
+        let expected: Vec<_> = (1..=5)
+            .map(|number| (!lost.contains(&number)).then_some(number))
+            .collect();
+        assert_eq!(core.waiting(), expected, "{name}");
+        assert_eq!(core.pass(5, lost.len() as u64).waiting, 0);
+        core.close();
+        // Once, also after a restart.
+        let core = files.open(SMALL);
+        assert_eq!(core.told() as usize, lost.len(), "{name}");
+        core.spool(6).expect("spooled");
+        assert_eq!(core.waiting(), some([6]), "{name}");
+    }
+}
+
+/// An older copy of the file has none of the entries that came after it, and one that is gone has none: each is
+/// missed.
+#[test]
+fn an_older_file_or_none_is_found() {
+    let files = Files::new("spool-older");
+    let core = files.open(SMALL);
+    for number in 1..=2 {
+        core.spool(number).expect("spooled");
+    }
+    core.close();
+    let older = files.bytes();
+    let core = files.open(SMALL);
+    core.pass(2, 0);
+    for number in 3..=5 {
+        core.spool(number).expect("spooled");
+    }
+    core.close();
+    files.put(&older);
+    let core = files.open(SMALL);
+    assert_eq!(core.waiting(), [None, None, None]);
+    core.pass(5, 3);
+    assert_eq!(core.told(), 3);
+    core.spool(6).expect("spooled");
+    core.spool(7).expect("spooled");
+    core.close();
+    fs::remove_file(files.path(AUDIT_SPOOL_FILE_NAME)).expect("removed");
+    let core = files.open(SMALL);
+    assert_eq!(core.state().expect("a new one").waiting, 0);
+    assert_eq!(core.told(), 5);
+    core.spool(8).expect("spooled");
+    assert_eq!(core.waiting(), some([8]));
+    core.close();
+    // The file of another spool has none of this one's.
+    files.put(&older);
+    let core = files.open(SMALL);
+    assert_eq!(core.waiting(), [None]);
+}
+
+/// A crash after the entry was written and before `core.db` knew: the file is one entry ahead.
+#[test]
+fn an_entry_core_db_does_not_know_yet_is_found() {
+    let files = Files::new("spool-ahead");
+    let core = files.open(SMALL);
+    core.spool(1).expect("spooled");
+    core.close();
+    let before = fs::read(files.path(CORE_FILE_NAME)).expect("read");
+    let core = files.open(SMALL);
+    core.spool(2).expect("spooled");
+    core.spool(3).expect("spooled");
+    core.close();
+    fs::write(files.path(CORE_FILE_NAME), before).expect("written");
+    for _ in 0..2 {
+        let core = files.open(SMALL);
+        assert_eq!(core.waiting(), some([1, 2, 3]));
+        core.close();
+    }
+}
+
+/// A crash before the file has the whole entry: nobody was told that it waits, and the next one takes its
+/// place.
+#[test]
+fn an_entry_written_in_part_is_none() {
+    let files = Files::new("spool-torn");
+    let core = files.open(SMALL);
+    core.spool(1).expect("spooled");
+    core.close();
+    let before = fs::read(files.path(CORE_FILE_NAME)).expect("read");
+    let core = files.open(SMALL);
+    core.spool(2).expect("spooled");
+    core.close();
+    fs::write(files.path(CORE_FILE_NAME), before).expect("written");
+    let mut bytes = files.bytes();
+    bytes[2 * SLOT + 100..3 * SLOT].fill(0);
+    files.put(&bytes);
+    let core = files.open(SMALL);
+    assert_eq!(core.waiting(), some([1]));
+    core.spool(3).expect("spooled");
+    assert_eq!(core.waiting(), some([1, 3]));
+    assert_eq!(core.told(), 0);
+}
+
+/// With a new `core.db` under the same instance key, the entries of the file wait again, those that were sent
+/// as well; under another key none is read, and the instance admin is told.
+#[test]
+fn the_file_outlives_its_core_db() {
+    let files = Files::new("spool-new-core-db");
+    let renew = || {
+        fs::remove_file(files.path(CORE_FILE_NAME)).expect("removed");
+        let beside = BesideNewCoreDb::ExistingWrappers;
+        create(&files.paths, &utc(), beside, &*files.clocks).expect("created");
+    };
+    let core = files.open(SMALL);
+    for number in 1..=7 {
+        core.spool_as(number, Standing::Emergency).expect("spooled");
+    }
+    core.pass(4, 0);
+    for number in 8..=10 {
+        core.spool_as(number, Standing::Emergency).expect("spooled");
+    }
+    core.close();
+    renew();
+    let core = files.open(SMALL);
+    // The first two were written over.
+    assert_eq!(core.waiting(), some(3..=10));
+    core.close();
+    fs::write(&files.paths.instance_key, [0x43; 32]).expect("written");
+    renew();
+    let core = files.open(SMALL);
+    assert_eq!(core.state().expect("a new one").waiting, 0);
+    assert_eq!(core.told(), 8);
+}
+
+/// AC2: a smaller setting loses nothing: it refuses until fewer wait. The file takes its new size once it is
+/// empty, whichever way the setting went.
+#[test]
+fn another_size_applies_without_losing_an_entry() {
+    let slots_of = |files: &Files| files.bytes().len() / SLOT - 1;
+    let files = Files::new("spool-resized");
+    let core = files.open(SMALL);
+    for number in 1..=5 {
+        core.spool(number).expect("spooled");
+    }
+    core.close();
+    let smaller = SpoolSize {
+        entries: 2,
+        ..SMALL
+    };
+    let core = files.open(smaller);
+    assert!(!core.state().expect("open").has_room);
+    assert_eq!(core.spool(6), Err(SpoolRefused::Full));
+    core.spool_as(6, Standing::Emergency).expect("reserve");
+    assert_eq!(core.waiting(), some(1..=6));
+    assert_eq!(slots_of(&files), 8);
+    assert!(!core.pass(4, 0).has_room, "two wait");
+    assert!(core.pass(5, 0).has_room);
+    assert_eq!(core.pass(6, 0).waiting, 0);
+    assert_eq!(slots_of(&files), 4);
+    core.spool(7).expect("spooled");
+    core.close();
+    let core = files.open(SMALL);
+    assert_eq!(core.waiting(), some([7]));
+    core.spool(8).expect("spooled");
+    // No more than the file of the smaller size has.
+    assert_eq!(core.spool(9), Err(SpoolRefused::Full));
+    core.pass(2, 0);
+    assert_eq!(slots_of(&files), 8);
+    core.close();
+    // An empty one takes it as it is opened.
+    let core = files.open(smaller);
+    core.state().expect("open");
+    assert_eq!(slots_of(&files), 4);
+    assert_eq!(core.told(), 0);
+}
+
+/// A file that cannot be made is no spool, for a time, and is said once.
+#[test]
+fn a_file_that_cannot_be_made_is_tried_again_later() {
+    let files = Files::new("spool-unmade");
+    let path = files.path(AUDIT_SPOOL_FILE_NAME);
+    fs::create_dir(&path).expect("made");
+    let core = files.open(SMALL);
+    assert_eq!(core.state(), Err(SpoolRefused::Unavailable));
+    fs::remove_dir(&path).expect("removed");
+    assert_eq!(core.spool(1), Err(SpoolRefused::Unavailable));
+    files.clocks.pass(RETRY_WAIT);
+    core.spool(1).expect("spooled");
+    let lines = crate::log::captured::lines().concat();
+    assert_eq!(lines.matches("there is no spool").count(), 1, "{lines}");
+}
+
+/// The longest entry there can be has its place.
+#[test]
+fn the_longest_entry_fits_a_slot() {
+    let longest = "a".repeat(64);
+    let id = |number: u8| Id::new_v7(noon(), [number; 10]).expect("in range");
+    let entry = AuditEntry {
+        assistant: Some(id(1)),
+        task: Some(id(2)),
+        member: Some(id(3)),
+        capability_token: Some(id(4)),
+        action: ActionName::parse(&longest).expect("a name"),
+        tier: Tier::ReversibleWrite,
+        identifiers: AuditIdentifiers::new((0..64).map(id).collect()).expect("the most"),
+        outcome: AuditOutcome::Refused(ErrorCode::parse(&longest).expect("a code")),
+        ..owed(1).entry().clone()
+    };
+    assert!(AuditIdentifiers::new((0..65).map(id).collect()).is_none());
+    let stored = vilicus_proto::CanonicalBytes::encode(&entry).expect("encoded");
+    let length = stored.as_bytes().len() + vilicus_crypto::AUDIT_SPOOL_SEAL_LEN;
+    // With what a further field of an entry would take.
+    assert!(length + 128 <= AUDIT_SPOOL_ENTRY_MAX_LEN, "{length}");
+    let owed = OwedEntry::from_stored(stored.as_bytes()).expect("decoded");
+    let files = Files::new("spool-longest");
+    let core = files.open(SMALL);
+    let spooling = core.db.spool(owed.clone(), Standing::Ordinary);
+    files.runtime.block_on(spooling).expect("spooled");
+    assert_eq!(core.page()[0].entry, Some(owed));
+}
+
+/// Nothing of an entry can be read on the disk.
+#[test]
+fn the_file_does_not_show_its_entries() {
+    let files = Files::new("spool-sealed");
+    let core = files.open(SMALL);
+    core.spool(1).expect("spooled");
+    let action = b"test.owed";
+    let holds = |path: &Path| {
+        let bytes = fs::read(path).expect("read");
+        bytes.windows(action.len()).any(|part| part == action)
+    };
+    assert!(!holds(&files.path(AUDIT_SPOOL_FILE_NAME)));
+}
+
+/// While `core.db` cannot be written, entries still wait, and no slot is written over that `core.db` thinks
+/// waits.
+#[test]
+fn a_core_db_that_cannot_be_written_loses_no_entry() {
+    let clocks = Arc::new(SetClocks::at(noon()));
+    let (mut keeper, disk) = crate::core_db::tests::keeper_on_a_disk("spool-disk-full", &clocks);
+    let spool = |keeper: &mut Keeper, number: u8| {
+        let append = |spool: &mut Spool, ring: &mut Ring, parts: &mut KeeperParts<'_>| {
+            spool.append(ring, &owed(number), Standing::Ordinary, parts)
+        };
+        keeper.with_spool(append).map(|((), state)| state)
+    };
+    let pass = |keeper: &mut Keeper, next: u64| {
+        let pass = |spool: &mut Spool, ring: &mut Ring, parts: &mut KeeperParts<'_>| {
+            spool.passed(ring, next, 1, parts);
+            Ok(())
+        };
+        keeper.with_spool(pass).expect("open").1
+    };
+    for number in 1..=4 {
+        spool(&mut keeper, number).expect("spooled");
+    }
+    disk.fill(true);
+    spool(&mut keeper, 5).expect("the file has its space");
+    let state = pass(&mut keeper, 5);
+    assert_eq!((state.waiting, state.has_room), (0, true));
+    let altered = Alert::from(InstanceAdminAlert::AuditSpoolAltered);
+    assert_eq!(keeper.alerts.raised(), [altered], "told all the same");
+    spool(&mut keeper, 6).expect("the sixth place");
+    assert_eq!(spool(&mut keeper, 7), Err(SpoolRefused::Full));
+    disk.fill(false);
+    assert!(pass(&mut keeper, 5).has_room);
+    spool(&mut keeper, 7).expect("free again");
+}

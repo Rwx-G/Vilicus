@@ -13,7 +13,7 @@ use vilicus_types::{ModuleName, Partition};
 use super::*;
 use crate::audit::tests::{Mode, PATIENT, Writer, recording};
 use crate::clock::testing::SetClocks;
-use crate::core_db::tests::{new_paths, utc};
+use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{self, BesideNewCoreDb};
 use crate::deadlines::StartDeadline;
 use crate::keys::tests::key_memory;
@@ -33,7 +33,15 @@ fn started_with(writer: &Writer) -> (Runtime, Execution) {
     let handlers = Handlers::new(registry, &[]).expect("no code");
     let cores = NonZeroUsize::new(2).expect("two");
     let states = Arc::new(ModuleStates::new());
-    Execution::start(handlers, states, cores, writer.socket.clone(), PATIENT).expect("started")
+    Execution::start(
+        handlers,
+        states,
+        cores,
+        writer.socket.clone(),
+        PATIENT,
+        SMALL,
+    )
+    .expect("started")
 }
 
 // The sockets at the start (Story 5.3)

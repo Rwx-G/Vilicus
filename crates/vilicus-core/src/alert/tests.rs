@@ -126,6 +126,9 @@ fn samples() -> Vec<Alert> {
         .into(),
         InstanceAdminAlert::CoreDbOpenedLate.into(),
         InstanceAdminAlert::EgressProxyAway.into(),
+        InstanceAdminAlert::AuditWriterAway.into(),
+        InstanceAdminAlert::AuditEntryRefused.into(),
+        InstanceAdminAlert::AuditLogReplaced.into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
     let unit = PeerUnit::parse("vilicus-ai@assistant-1-local.service").expect("a unit");
@@ -242,7 +245,7 @@ fn a_stored_alert_that_was_not_written_so_is_refused() {
 }
 
 #[test]
-fn what_every_adult_is_told_the_sockets_and_a_loss_are_about_security() {
+fn what_every_adult_is_told_the_sockets_the_audit_log_and_a_loss_are_about_security() {
     for alert in samples() {
         let told_to_adults = alert.audience() == AlertAudience::EveryAdult;
         let counts_losses = alert == InstanceAdminAlert::AlertsDropped.into();
@@ -252,7 +255,15 @@ fn what_every_adult_is_told_the_sockets_and_a_loss_are_about_security() {
                 InstanceAdminAlert::IntruderRefused { .. } | InstanceAdminAlert::SocketStuck { .. }
             )
         );
-        let is_security = told_to_adults || counts_losses || of_a_socket;
+        let of_the_audit_log = matches!(
+            alert,
+            Alert::InstanceAdmin(
+                InstanceAdminAlert::AuditWriterAway
+                    | InstanceAdminAlert::AuditEntryRefused
+                    | InstanceAdminAlert::AuditLogReplaced
+            )
+        );
+        let is_security = told_to_adults || counts_losses || of_a_socket || of_the_audit_log;
         assert_eq!(alert.is_security(), is_security);
     }
 }

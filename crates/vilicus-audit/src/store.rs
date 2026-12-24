@@ -21,8 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use vilicus_crypto::{AUDIT_HASH_LEN, AuditChainKey, AuditKey, CryptoError, DatabaseKey};
 use vilicus_proto::CanonicalBytes;
 use vilicus_proto::audit::{
-    AuditAdminReply, AuditAdminRequest, AuditError, AuditHash, AuditOpening, AuditPosition,
-    AuditRecord, AuditReply, AuditRequest,
+    AuditAdminReply, AuditAdminRequest, AuditEntry, AuditError, AuditHash, AuditOpening,
+    AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest,
 };
 use vilicus_proto::message::Request;
 use vilicus_proto::wire;
@@ -214,17 +214,36 @@ impl Store {
         why
     }
 
+    /// The open log, whose end is where it was left.
+    fn checked(&mut self) -> Result<&mut Open, AuditError> {
+        if let Err(error) = self.opened()?.log.check() {
+            let failed = NotOpen::from(error);
+            return Err(match failed.0 {
+                AuditError::Damaged => self.close_for(failed),
+                why => why,
+            });
+        }
+        self.opened()
+    }
+
     /// Answers the Core.
-    pub(crate) fn append(
+    pub(crate) fn serve(
         &mut self,
         request: Request<AuditRequest>,
     ) -> Result<AuditReply, AuditError> {
-        let AuditRequest::Append(entry) = request.body;
-        let id = entry.id;
-        if request.call_id != Some(id) {
-            return Err(AuditError::CallIdMismatch);
+        match request.body {
+            AuditRequest::Append(entry) if request.call_id == Some(entry.id) => self.append(entry),
+            AuditRequest::Append(_) => Err(AuditError::CallIdMismatch),
+            AuditRequest::Check => self
+                .checked()
+                .map(|open| AuditReply::Ready(open.opening.log)),
         }
+    }
+
+    fn append(&mut self, entry: Box<AuditEntry>) -> Result<AuditReply, AuditError> {
+        let id = entry.id;
         let open = self.opened()?;
+        let log = open.opening.log;
         let content = CanonicalBytes::encode(&AuditRecord::Entry(entry)).map_err(|error| {
             log::line(format_args!(
                 "an entry that was read is not written: {error}"
@@ -234,7 +253,10 @@ impl Store {
         match open.log.append(id, content.as_bytes()) {
             Ok(head) => {
                 self.told = None;
-                position(&head).map(AuditReply::Recorded)
+                Ok(AuditReply::Recorded(AuditReceipt {
+                    log,
+                    position: position(&head)?,
+                }))
             }
             Err(error) => {
                 let failed = NotOpen::from(error);
@@ -259,14 +281,7 @@ impl Store {
     ) -> Result<AuditAdminReply, AuditError> {
         match request.body {
             AuditAdminRequest::Status => {
-                let open = self.opened()?;
-                if let Err(error) = open.log.check() {
-                    let failed = NotOpen::from(error);
-                    return Err(match failed.0 {
-                        AuditError::Damaged => self.close_for(failed),
-                        why => why,
-                    });
-                }
+                let open = self.checked()?;
                 Ok(AuditAdminReply::Status {
                     opening: open.opening,
                     head: position(open.log.head())?,

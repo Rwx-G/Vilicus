@@ -1,0 +1,591 @@
+//! Story 6.2, AC2 to AC4 over a whole Core: one entry for each kind of thing it records, and no secret in
+//! any entry or line of the log.
+
+use std::sync::atomic::AtomicBool;
+
+use vilicus_proto::admin::{AdminReply, AdminRequest};
+use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, ParametersHash};
+use vilicus_storage::CommitError;
+use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
+
+use super::super::writer::RECORDED_AT_ONCE;
+use super::*;
+use crate::audit::{Audited, Authentication, Event as Recorded};
+use crate::clock::testing::SetClocks;
+use crate::core_db::tests::new_paths;
+use crate::core_db::{BesideNewCoreDb, create};
+use crate::deadlines::StartDeadline;
+use crate::log::tests::leaked;
+use crate::record::RecordProvenance;
+use crate::record::tests_call::{ai_task, task};
+use crate::recovery::RecoveryRefused;
+use crate::sockets::admin::AdminService;
+use crate::unlock::UnlockRefused;
+
+/// Declares the kinds with the list of all of them.
+macro_rules! kinds {
+    ($($kind:ident),+ $(,)?) => {
+        /// What the Core records, told apart by what makes it.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Kind { $($kind),+ }
+
+        impl Kind {
+            const ALL: &'static [Self] = &[$(Self::$kind),+];
+        }
+    };
+}
+
+kinds!(
+    Action,
+    Refusal,
+    Reaction,
+    ClockState,
+    ClockAcknowledge,
+    InstanceCreation,
+    Unlock,
+    Recovery,
+);
+
+/// A new variant of an event, of a request of the CLI or of an authentication does not compile here until it
+/// has its kind, and a new kind not until [`Core::cause`] makes it happen.
+fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
+    match event {
+        Recorded::Call { call, outcome, .. } => match (call.principal, outcome) {
+            (Principal::Event, _) => Kind::Reaction,
+            (_, AuditOutcome::Done) => Kind::Action,
+            _ => Kind::Refusal,
+        },
+        Recorded::Command { .. } => match request {
+            Some(AdminRequest::ClockState) => Kind::ClockState,
+            Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
+            None => Kind::InstanceCreation,
+        },
+        Recorded::Authentication { how, .. } => match how {
+            Authentication::Unlock => Kind::Unlock,
+            Authentication::Recovery => Kind::Recovery,
+        },
+    }
+}
+
+const _: fn(&Recorded<'_>, Option<&AdminRequest>) -> Kind = kind;
+
+/// A Core with a household partition and `core.db`, all of whose entries go to one writer.
+struct Core {
+    instance: Instance,
+    writers: Arc<PartitionWriters>,
+    clocks: Arc<SetClocks>,
+    admin: AdminService,
+}
+
+impl Core {
+    fn new(label: &str) -> Self {
+        let instance = Instance::new(label);
+        let (writers, _) = instance.open();
+        let paths = new_paths(&format!("{label}-core"));
+        let clocks = Arc::new(SetClocks::at(noon()));
+        let zone = TimeZoneName::parse("UTC").expect("a name");
+        create(&paths, &zone, BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
+        let core_db = instance.execution.core_db_opening();
+        let on = Arc::<SetClocks>::clone(&clocks);
+        let alerts = Arc::new(Alerts::default());
+        core_db.open(&paths, on, &alerts, ()).expect("opened");
+        let admin = AdminService::new(core_db, instance.execution.trail().clone());
+        Self {
+            instance,
+            writers,
+            clocks,
+            admin,
+        }
+    }
+
+    fn wait<T>(&self, future: impl Future<Output = T>) -> T {
+        self.instance.runtime.block_on(future)
+    }
+
+    /// Makes `kind` happen once, and gives the action its entry is to name.
+    fn cause(&self, kind: Kind) -> &'static str {
+        let trail = self.instance.execution.trail();
+        match kind {
+            Kind::Action => {
+                let acting = self.instance.act(&self.writers, "add", "an action");
+                self.wait(acting).expect("done");
+                "test.act"
+            }
+            Kind::Refusal => {
+                let too_long = "long".repeat(100);
+                let acting = self.instance.act(&self.writers, "add", &too_long);
+                self.wait(acting).expect_err("refused");
+                "test.act"
+            }
+            Kind::Reaction => {
+                // Written before the partition opens again, which delivers it.
+                let handlers = self.instance.execution.handlers();
+                let announced = call(&self.writers, handlers, "notes", "announce", "an event");
+                let announced = self.wait(announced).expect("ran").value.expect("done");
+                assert!(matches!(announced, CallResult::Committed(_)));
+                self.instance.close(LONG);
+                self.instance.open();
+                // The entry of the call that announced comes with it, and is not what is counted.
+                self.instance.writer.wait_for(2);
+                self.instance.writer.forget(audited().action().as_str());
+                "tasks.react"
+            }
+            Kind::ClockState => {
+                let asked = self.admin.answer(AdminRequest::ClockState);
+                self.wait(asked).expect("answered");
+                "clock.state"
+            }
+            Kind::ClockAcknowledge => {
+                let core_db = self.instance.execution.core_db_opening();
+                let veto = StartDeadline::AdultVeto { change: ella() };
+                let started = core_db.get().expect("open").start_deadline(veto);
+                self.wait(started).expect("started");
+                self.clocks.move_wall(48 * 60 * 60 * 1000);
+                let state = self.wait(self.admin.answer(AdminRequest::ClockState));
+                let Ok(AdminReply::ClockState(state)) = state else {
+                    panic!("{state:?}")
+                };
+                self.instance.writer.forget("clock.state");
+                let shown = state.suspension.expect("the clock jumped");
+                let acknowledge = AdminRequest::ClockAcknowledge {
+                    suspension: shown.id,
+                    last_doubt: shown.last_doubt,
+                };
+                self.wait(self.admin.answer(acknowledge)).expect("done");
+                "clock.acknowledge"
+            }
+            Kind::InstanceCreation => {
+                self.instance.execution.send_core_entries();
+                "instance.create"
+            }
+            Kind::Unlock => {
+                let unlocked = self.wait(trail.unlocked(ella(), Ok(7)));
+                assert!(matches!(unlocked, Ok(7)));
+                "member.unlock"
+            }
+            Kind::Recovery => {
+                let refused = Err::<(), _>(RecoveryRefused::WrongSecret);
+                let recovered = self.wait(trail.recovered(ella(), refused));
+                assert!(matches!(recovered, Err(RecoveryRefused::WrongSecret)));
+                "member.recover"
+            }
+        }
+    }
+}
+
+/// AC2, AC3: each kind of thing the Core records has one entry, with its principal.
+#[test]
+fn each_kind_of_event_has_one_entry() {
+    for kind in Kind::ALL {
+        let core = Core::new(&format!("kind-{kind:?}").to_lowercase());
+        let action = core.cause(*kind);
+        let writer = &core.instance.writer;
+        let is_there = |entry: &AuditEntry| entry.action.as_str() == action;
+        until(|| writer.entries().iter().any(is_there));
+        // Time for a second one.
+        std::thread::sleep(Duration::from_millis(50));
+        let entries = writer.entries();
+        assert_eq!(entries.len(), 1, "{kind:?}: {entries:?}");
+        assert_eq!(entries[0].action.as_str(), action, "{kind:?}");
+        let principal = match kind {
+            Kind::Action | Kind::Refusal | Kind::Unlock | Kind::Recovery => Principal::Member,
+            Kind::Reaction => Principal::Event,
+            Kind::ClockState | Kind::ClockAcknowledge | Kind::InstanceCreation => Principal::Cli,
+        };
+        assert_eq!(entries[0].principal, principal, "{kind:?}");
+    }
+}
+
+/// AC3: an unlock that failed says why, and the entry of a passphrase says nothing of it.
+#[test]
+fn an_unlock_is_recorded_with_its_outcome() {
+    let core = Core::new("unlock-entries");
+    let trail = core.instance.execution.trail();
+    let wrong = Err::<(), _>(UnlockRefused::WrongPassphrase);
+    let unlocked = core.wait(trail.unlocked(ella(), wrong));
+    assert!(matches!(unlocked, Err(UnlockRefused::WrongPassphrase)));
+    let done = core.wait(trail.unlocked(ella(), Ok(())));
+    assert!(done.is_ok());
+    let entries = core.instance.writer.wait_for(2);
+    assert_eq!(entries[0].outcome, refused("unlock.wrong_passphrase"));
+    assert_eq!(entries[1].outcome, AuditOutcome::Done);
+    for entry in &entries {
+        assert_eq!((entry.member, entry.tier), (Some(ella()), Tier::HumanOnly));
+        assert_eq!(entry.parameters, entries[0].parameters);
+    }
+}
+
+/// A member unlocks while the writer is away: the unlock is neither refused nor held longer than the bound.
+#[test]
+fn an_unlock_goes_on_while_the_writer_is_away() {
+    let files = new_files(&scratch_dir("unlock-away"), Partition::Household);
+    let instance = Instance::with(4, files, Writer::new(), SHORT);
+    instance.writer.set(Mode::Silent);
+    let begun = Instant::now();
+    let trail = instance.execution.trail();
+    let unlocked = instance.runtime.block_on(trail.unlocked(ella(), Ok(7)));
+    assert!(matches!(unlocked, Ok(7)));
+    assert!(begun.elapsed() < LONG);
+}
+
+/// Every tier but a read waits for the log before it begins (AD-17): with none, a read alone runs.
+#[test]
+fn every_tier_but_a_read_needs_the_log_to_begin() {
+    for tier in Tier::ALL.iter().copied() {
+        let instance = Instance::new(&format!("tier-{tier}").to_lowercase());
+        let (writers, _) = instance.open();
+        instance.writer.set(Mode::Refuses(AuditError::NoLog));
+        let asked = Invocation {
+            audited: Audited::new(audited().action().clone(), tier, &true).expect("hashed"),
+            ..invocation()
+        };
+        let has_run = Arc::new(AtomicBool::new(false));
+        let runs = Arc::clone(&has_run);
+        let mut job = Some(asked_call(
+            instance.execution.handlers(),
+            "add",
+            "by its tier",
+        ));
+        let answer = instance.runtime.block_on(instance.execution.act(
+            ActionTimer::start(),
+            &writers,
+            &name("tasks"),
+            (own_action(), asked),
+            move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+                runs.store(true, Ordering::SeqCst);
+                job.take().expect("once")(file, call, invocation)
+            },
+        ));
+        assert!(matches!(answer, Err(ActionError::Unaudited { .. })));
+        assert_eq!(has_run.load(Ordering::SeqCst), tier == Tier::Read, "{tier}");
+    }
+}
+
+/// The whole entry of what an assistant did on a task, in a session that read what a stranger wrote (P9).
+#[test]
+fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
+    let instance = Instance::new("entry-tainted");
+    let (writers, _) = instance.open();
+    let task = task();
+    let call = Call {
+        implicit_inputs: vec![RecordProvenance {
+            id: owed(42).entry().id,
+            labels: RecordLabels::TRUSTED,
+            author: Some(ella()),
+            data_types: vec![DataType::Meals],
+            free_text: Vec::new(),
+        }],
+        ..ai_task(Taint::External)
+    };
+    let action = ActionName::from_static("tasks.add");
+    let parameters = "a parameter".to_owned();
+    let asked = Invocation {
+        audited: Audited::new(action.clone(), Tier::ReversibleWrite, &parameters).expect("hashed"),
+        ..invocation()
+    };
+    let job = asked_call(instance.execution.handlers(), "add", "by an assistant");
+    let tasks = name("tasks");
+    let acting = instance
+        .execution
+        .act(ActionTimer::start(), &writers, &tasks, (call, asked), job);
+    let (answer, _) = instance.runtime.block_on(acting).expect("done");
+    let CallResult::Committed(done) = answer else {
+        panic!("a new call")
+    };
+    let entry = instance.writer.wait_for(1).remove(0);
+    let encoded = vilicus_proto::CanonicalBytes::encode(&parameters).expect("encoded");
+    let expected = AuditEntry {
+        id: entry.id,
+        at: entry.at,
+        principal: Principal::AiTask,
+        member: Some(ella()),
+        assistant: None,
+        task: Some(task),
+        capability_token: None,
+        action,
+        tier: Tier::ReversibleWrite,
+        identifiers: AuditIdentifiers::new(vec![done.changes[0].id]).expect("one"),
+        parameters: ParametersHash(vilicus_crypto::sha256(encoded.as_bytes())),
+        taint: Taint::External,
+        outcome: AuditOutcome::Done,
+    };
+    assert_eq!(entry, expected);
+}
+
+/// The entries the file of `tasks` holds, acknowledged or not.
+fn rows(instance: &Instance, writers: &PartitionWriters) -> usize {
+    let writer = writers.writer(&name("tasks")).expect("an open file");
+    let read = writer.run(|file| file.handle.pending_audit_intents(0, 1000));
+    let read = instance.runtime.block_on(read).expect("ran").value;
+    read.expect("read").len()
+}
+
+/// A file that stays open does not keep the entries the log has: they go, many at once.
+#[test]
+fn acknowledged_entries_leave_a_file_that_stays_open() {
+    let instance = Instance::new("entries-removed");
+    let (writers, _) = instance.open();
+    let act = |number: usize| {
+        let act = instance.act(&writers, "add", &format!("title {number}"));
+        instance.runtime.block_on(act).expect("done");
+    };
+    (1..RECORDED_AT_ONCE).for_each(act);
+    assert_eq!(rows(&instance, &writers), RECORDED_AT_ONCE - 1);
+    act(RECORDED_AT_ONCE);
+    assert_eq!(rows(&instance, &writers), 0);
+}
+
+/// Those that are left go as the file closes.
+#[test]
+fn acknowledged_entries_leave_a_file_that_closes() {
+    let instance = Instance::new("entries-closed");
+    let (writers, _) = instance.open();
+    let act = instance.act(&writers, "add", "the last");
+    instance.runtime.block_on(act).expect("done");
+    assert_eq!(rows(&instance, &writers), 1);
+    drop(writers);
+    instance.close(LONG);
+    let tasks = instance.files.iter();
+    let tasks = tasks
+        .map(|scope| &scope.file)
+        .find(|file| file.module() == &name("tasks"))
+        .expect("a file");
+    let handle = vilicus_storage::open::<vilicus_storage::Write>(tasks, &KEY).expect("opened");
+    let left = handle.pending_audit_intents(0, 1000).expect("read");
+    handle.close().expect("closed");
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Review L2: a job that commits, then gives an error, has the one entry of what it committed, and nobody is
+/// told that it was refused.
+#[test]
+fn an_action_that_fails_after_it_committed_is_not_recorded_as_refused() {
+    let instance = Instance::new("action-late-error");
+    let (writers, _) = instance.open();
+    let job = asked_call(instance.execution.handlers(), "add", "committed");
+    let tasks = name("tasks");
+    let acting = instance.execution.act(
+        ActionTimer::start(),
+        &writers,
+        &tasks,
+        (own_action(), invocation()),
+        move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+            job(file, call, invocation)?;
+            Err::<CallResult<()>, _>(HandlerError::UnknownHandler)
+        },
+    );
+    let answer = instance.runtime.block_on(acting);
+    assert!(matches!(answer, Err(ActionError::Unknown)), "{answer:?}");
+    let entries = instance.writer.wait_for(1);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(instance.writer.entries(), entries);
+    assert_eq!(entries[0].outcome, AuditOutcome::Done);
+}
+
+/// Review N1: a `COMMIT` that fails and leaves nothing is a failure like another, with its entry. Here it leaves
+/// its transaction open.
+#[test]
+fn an_action_whose_commit_is_refused_has_the_entry_of_its_failure() {
+    let instance = Instance::new("commit-refused");
+    let (writers, _) = instance.open();
+    let file = instance.files.iter().map(|scope| &scope.file);
+    let mut file = file.filter(|file| file.module() == &name("tasks"));
+    crate::record::tests::raw_connection(file.next().expect("a file"))
+        .execute_batch(
+            "CREATE TABLE probe (id INTEGER PRIMARY KEY, \
+                 other INTEGER REFERENCES probe (id) DEFERRABLE INITIALLY DEFERRED); \
+             CREATE TRIGGER probed AFTER INSERT ON tasks \
+                 BEGIN INSERT INTO probe (other) VALUES (-1); END;",
+        )
+        .expect("added");
+    for _ in 0..2 {
+        fails_at_its_commit(&instance, &writers);
+    }
+    assert_eq!(
+        instance.runtime.block_on(titles(&writers, "tasks")),
+        [""; 0]
+    );
+}
+
+/// Acts once, whose `COMMIT` fails, and checks what is told and recorded of it.
+fn fails_at_its_commit(instance: &Instance, writers: &Arc<PartitionWriters>) {
+    let before = instance.writer.entries().len();
+    let act = instance.act(writers, "add", "not committed");
+    let answer = instance.runtime.block_on(act);
+    assert!(
+        matches!(
+            answer,
+            Err(ActionError::Refused(Refusal::Call(HandlerError::Refused(
+                RecordError::Storage(_)
+            ))))
+        ),
+        "{answer:?}"
+    );
+    let entries = instance.writer.entries();
+    assert_eq!(entries.len(), before + 1);
+    assert_eq!(
+        entries[before].outcome,
+        AuditOutcome::Failed(ErrorCode::from_static("storage.failed"))
+    );
+}
+
+/// Tells the test below that it is the process whose files cannot grow.
+const SMALL_FILES: &str = "VILICUS_TEST_SMALL_FILES";
+
+/// The same where the write-ahead log can take no more, as past a quota: the limit of the size of a file makes
+/// the kernel refuse the write of a `COMMIT`, in a process of its own.
+#[test]
+fn an_action_the_disk_has_no_room_for_has_the_entry_of_its_failure() {
+    if std::env::var_os(SMALL_FILES).is_none() {
+        let limited = "trap '' XFSZ; ulimit -f 2048; exec \"$0\" \"$@\"";
+        let ran = std::process::Command::new("sh")
+            .args(["-c", limited])
+            .arg(std::env::current_exe().expect("this test"))
+            .args(["--exact", "--nocapture"])
+            .arg("execution::tests::audit::an_action_the_disk_has_no_room_for_has_the_entry_of_its_failure")
+            .env(SMALL_FILES, "1")
+            .output()
+            .expect("ran");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    let instance = Instance::new("commit-no-room");
+    let (writers, _) = instance.open();
+    let (mut kept, title) = (0, "long ".repeat(30));
+    let act = || instance.act(&writers, "add", &title);
+    while instance.runtime.block_on(act()).is_ok() {
+        kept += 1;
+    }
+    assert!(kept > 0);
+    for _ in 0..4 {
+        fails_at_its_commit(&instance, &writers);
+    }
+    let titles = instance.runtime.block_on(titles(&writers, "tasks"));
+    assert_eq!(titles.len(), kept);
+    // This process ends with the test: no thread may use the cryptography of the file by then.
+    drop(writers);
+    instance.close(LONG);
+}
+
+/// A `COMMIT` that may have left its transaction in the file is answered as unknown, and the log is told
+/// neither of a refusal nor of a write.
+#[test]
+fn an_action_whose_commit_is_in_doubt_is_unknown() {
+    let instance = Instance::new("commit-in-doubt");
+    let (writers, _) = instance.open();
+    let tasks = name("tasks");
+    let acting = instance.execution.act(
+        ActionTimer::start(),
+        &writers,
+        &tasks,
+        (own_action(), invocation()),
+        |_: &OpenFile<'_>, _: &Call, _: &Invocation| {
+            let failed = CommitError {
+                error: vilicus_storage::Error::NoTransaction,
+                is_in_doubt: true,
+            };
+            commit_clock::record(Duration::ZERO, &Err(failed));
+            Err::<CallResult<()>, _>(HandlerError::UnknownHandler)
+        },
+    );
+    let answer = instance.runtime.block_on(acting);
+    assert!(matches!(answer, Err(ActionError::Unknown)), "{answer:?}");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(instance.writer.entries(), []);
+}
+
+/// Review L6: a call asked again is committed, also when the entry the first left cannot be read.
+#[test]
+fn a_repeated_call_whose_entry_is_unreadable_is_still_committed() {
+    let instance = Instance::new("action-again-unreadable");
+    let (writers, _) = instance.open();
+    let asked = (own_action(), invocation());
+    let act = || {
+        let job = asked_call(instance.execution.handlers(), "add", "once");
+        let (timer, tasks) = (ActionTimer::start(), name("tasks"));
+        let asked = asked.clone();
+        let acting = instance.execution.act(timer, &writers, &tasks, asked, job);
+        instance.runtime.block_on(acting)
+    };
+    instance.writer.set(Mode::Refuses(AuditError::Conflict));
+    act().expect_err("not audited");
+    let file = instance.files.iter().map(|scope| &scope.file);
+    let mut file = file.filter(|file| file.module() == &name("tasks"));
+    crate::record::tests::raw_connection(file.next().expect("a file"))
+        .execute_batch("UPDATE _outbox SET payload = x'00' WHERE kind = 'audit'")
+        .expect("damaged");
+    let answer = act();
+    let Err(ActionError::Unaudited { outcome, error }) = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(matches!(outcome, Ok(CallResult::Deduplicated(_))));
+    assert_eq!(error, Unrecorded::Unreadable);
+}
+
+/// AC4: what a client typed, a passphrase given at the wrong prompt among it, is in no entry and no line of
+/// the log, whether its action was done, refused, answered without its entry or failed.
+#[test]
+fn no_seeded_secret_is_in_an_entry_or_a_line() {
+    const SEEDS: [&str; 4] = [
+        "seeded: correct horse battery staple",
+        "SEED1-ABCDE-FGHJK-MNPQR",
+        "vlc_seeded_token_0123456789",
+        "seeded content of a record",
+    ];
+    let core = Core::new("seeded-entries");
+    let (writer, trail) = (&core.instance.writer, core.instance.execution.trail());
+    let act = |seed: &str, title: &str| {
+        let parameters = seed.to_owned();
+        let action = audited().action().clone();
+        let asked = Audited::new(action, Tier::ReversibleWrite, &parameters).expect("hashed");
+        let asked = Invocation {
+            audited: asked,
+            ..invocation()
+        };
+        core.wait(core.instance.execution.act(
+            ActionTimer::start(),
+            &core.writers,
+            &name("tasks"),
+            (own_action(), asked),
+            asked_call(core.instance.execution.handlers(), "add", title),
+        ))
+    };
+    for seed in SEEDS {
+        act(seed, seed).expect("done");
+        act(seed, &seed.repeat(20)).expect_err("too long");
+        // The one thing that depends on what was typed, as AD-13 has it.
+        let encoded = vilicus_proto::CanonicalBytes::encode(&seed.to_owned()).expect("encoded");
+        let hash = vilicus_crypto::sha256(encoded.as_bytes());
+        for entry in writer.entries().iter().rev().take(2) {
+            assert_eq!(entry.parameters.0, hash);
+        }
+    }
+    for seed in SEEDS {
+        // Without its entry, which the log then names.
+        writer.set(Mode::Records);
+        core.wait(trail.append(&owed(1))).expect("recorded");
+        writer.set(Mode::Refuses(AuditError::NotRecorded));
+        act(seed, seed).expect_err("not audited");
+    }
+    let entries = writer.entries();
+    let lines = crate::log::captured::lines().concat();
+    for seed in SEEDS {
+        assert_eq!(leaked(&lines, seed.as_bytes()), None);
+        for entry in &entries {
+            let sent = vilicus_proto::CanonicalBytes::encode(entry).expect("encoded");
+            assert!(
+                !sent
+                    .as_bytes()
+                    .windows(seed.len())
+                    .any(|part| part == seed.as_bytes())
+            );
+            assert_eq!(leaked(&format!("{entry:?}"), seed.as_bytes()), None);
+        }
+    }
+}

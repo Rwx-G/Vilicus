@@ -19,7 +19,7 @@
 //!   the record's table, id and revisions, its before and after images and the provenance of the
 //!   write's inputs, written in the transaction of the write (AD-26, AD-28, FR-29). The unique
 //!   index on the call's key and the change's position holds every call to one set of rows;
-//! - `_outbox`, the effect intents, events and link requests a call commits with its writes
+//! - `_outbox`, the effect intents, events, link requests and audit entry a call commits with its writes
 //!   (AD-10, AD-28, AD-29), with the call's key and request hash and the member it names; an
 //!   effect intent also has the adult to report an `unknown` outcome to first when no member is
 //!   named, and is unique by its effect's name and its business idempotency key; an event has its

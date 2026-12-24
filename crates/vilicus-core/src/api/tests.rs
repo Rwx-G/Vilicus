@@ -17,6 +17,7 @@ use vilicus_types::{
 };
 
 use super::{ApiFiles, Apis, read_scope};
+use crate::audit::tests::audited;
 use crate::availability::{ModuleStates, Stage, StageRefused};
 use crate::boundary::{Boundary, HandlerError};
 use crate::bus::{ConsumerCode, ConsumerFiles, DeliveryOutcome, Link, LinkTable, deliver_outbox};
@@ -284,6 +285,7 @@ impl Fixture {
         let now = stamper.now();
         let id = Id::new_v7(now, stamper.id_random()).expect("after the epoch");
         Invocation {
+            audited: audited(),
             call_id: CallId::from(id),
             request_hash: None,
             delivery: None,
@@ -383,6 +385,7 @@ fn plugin_write(
     };
     let now = stamper.now();
     let invocation = Invocation {
+        audited: audited(),
         call_id: CallId::from(Id::new_v7(now, stamper.id_random()).expect("after the epoch")),
         request_hash: None,
         delivery: None,

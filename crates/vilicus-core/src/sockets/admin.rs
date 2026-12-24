@@ -3,22 +3,29 @@
 //! Whoever is served here is root on the host ([`Peer::Root`](super::Peer::Root)), and acts as the
 //! instance admin. That is all the socket says of them: a command that acts for a member carries that
 //! member's passphrase, which the Core verifies (AD-8).
+//!
+//! Each request leaves one entry in the audit log, with the command and how it ended, refusals included
+//! (AD-17). It runs in a task of its own, which goes on to its entry when the CLI leaves.
 
 use std::sync::Arc;
 
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
+use vilicus_proto::audit::{AuditError, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
 use vilicus_storage::{Acknowledger, SuspensionId};
-use vilicus_types::{ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass};
+use vilicus_types::{
+    ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
+};
 
 use super::connection::{Connection, Service};
+use crate::audit::{Audited, Event, OwedEntry, Trail, Unrecorded, entry_now, outcome};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 
-/// Why a command was refused. Nothing changed.
+/// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AdminRefused {
+pub(crate) enum AdminRefused {
     /// `core.db` is not open.
     CoreDbNotOpen,
     /// The writer of `core.db` has too much to do.
@@ -29,6 +36,19 @@ pub(super) enum AdminRefused {
     NotSuspended,
     /// The clocks came in doubt again, or the Core was restarted, since the operator was shown them.
     DoubtedAgain,
+    /// The audit writer records nothing now, and no command runs without its entry.
+    NotRecorded,
+    /// It was done, and its audit entry is not known to be recorded yet. `core.db` has it, and it is sent
+    /// again.
+    DoneUnrecorded,
+    /// It was done, and the audit log has another entry under the id of its own, which is never recorded.
+    DoneConflict,
+}
+
+impl From<Unrecorded> for AdminRefused {
+    fn from(_: Unrecorded) -> Self {
+        Self::NotRecorded
+    }
 }
 
 impl From<CoreDbError> for AdminRefused {
@@ -51,6 +71,9 @@ impl ClientFacingError for AdminRefused {
             Self::CoreDbFailed => "admin.core_db_failed",
             Self::NotSuspended => "admin.not_suspended",
             Self::DoubtedAgain => "admin.doubted_again",
+            Self::NotRecorded => "admin.not_recorded",
+            Self::DoneUnrecorded => "admin.done_unrecorded",
+            Self::DoneConflict => "admin.done_conflict",
         })
     }
 
@@ -61,35 +84,90 @@ impl ClientFacingError for AdminRefused {
             Self::CoreDbFailed => "error.admin.core_db_failed",
             Self::NotSuspended => "error.admin.not_suspended",
             Self::DoubtedAgain => "error.admin.doubted_again",
+            Self::NotRecorded => "error.admin.not_recorded",
+            Self::DoneUnrecorded => "error.admin.done_unrecorded",
+            Self::DoneConflict => "error.admin.done_conflict",
         })
     }
 
     fn retry_class(&self) -> RetryClass {
         match self {
-            Self::CoreDbNotOpen | Self::Busy | Self::CoreDbFailed => RetryClass::Retryable,
-            Self::NotSuspended | Self::DoubtedAgain => RetryClass::NotRetryable,
+            Self::CoreDbNotOpen | Self::Busy | Self::CoreDbFailed | Self::NotRecorded => {
+                RetryClass::Retryable
+            }
+            Self::NotSuspended | Self::DoubtedAgain | Self::DoneUnrecorded | Self::DoneConflict => {
+                RetryClass::NotRetryable
+            }
         }
     }
 }
 
 /// The service of the administration socket.
+#[derive(Clone)]
 pub(crate) struct AdminService {
     core_db: Arc<Opening>,
+    trail: Trail,
 }
 
+/// What a request gave, and its audit entry when the change it made keeps it in `core.db`.
+type Answered = (AdminReply, Option<OwedEntry>);
+
 impl AdminService {
-    /// The service over what `core_db` holds once it is open.
-    pub(crate) fn new(core_db: Arc<Opening>) -> Self {
-        Self { core_db }
+    /// The service over what `core_db` holds once it is open, whose commands `trail` records.
+    pub(crate) fn new(core_db: Arc<Opening>, trail: Trail) -> Self {
+        Self { core_db, trail }
     }
 
-    async fn answer(&self, request: AdminRequest) -> Result<AdminReply, AdminRefused> {
+    /// Answers `request` once its entry is recorded.
+    pub(crate) async fn answer(&self, request: AdminRequest) -> Result<AdminReply, AdminRefused> {
+        let audited = audited(&request).ok_or(AdminRefused::NotRecorded)?;
+        let answered = self.run(request, &audited).await;
+        let outcome = match answered {
+            Ok((reply, Some(owed))) => {
+                match self.trail.append(&owed).await {
+                    Ok(()) => {}
+                    // Sent again it is refused again: `core.db` keeps it, and the instance admin is told.
+                    Err(Unrecorded::Refused(AuditError::Conflict)) => {
+                        return Err(AdminRefused::DoneConflict);
+                    }
+                    Err(_) => {
+                        self.trail.owes_core_entry();
+                        return Err(AdminRefused::DoneUnrecorded);
+                    }
+                }
+                if let Some(core_db) = self.core_db.get()
+                    && core_db.entry_recorded(owed.entry().id).await.is_err()
+                {
+                    // It is sent again, and recorded once.
+                    self.trail.owes_core_entry();
+                }
+                return Ok(reply);
+            }
+            Ok((_, None)) => AuditOutcome::Done,
+            Err(refused) => outcome::of_command(refused),
+        };
+        let audited = &audited;
+        let recorded = self.trail.record(Event::Command { audited, outcome }).await;
+        // A refusal is one whether or not its entry is recorded, which the log says.
+        let (reply, _) = answered?;
+        recorded?;
+        Ok(reply)
+    }
+
+    async fn run(
+        &self,
+        request: AdminRequest,
+        audited: &Audited,
+    ) -> Result<Answered, AdminRefused> {
+        if audited.tier() != Tier::Read {
+            self.trail.ready().await?;
+        }
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
         match request {
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
                 let last_doubt = state.last_doubt;
-                Ok(AdminReply::ClockState(ClockState {
+                let reply = AdminReply::ClockState(ClockState {
                     now: state.now,
                     suspension: state.suspension.map(|row| Suspension {
                         id: row.id.as_i64(),
@@ -98,22 +176,38 @@ impl AdminService {
                         last_doubt,
                     }),
                     delays: pending(&state.deadlines),
-                }))
+                });
+                Ok((reply, None))
             }
             AdminRequest::ClockAcknowledge {
                 suspension,
                 last_doubt,
             } => {
+                let owed = entry_now(Event::Command {
+                    audited,
+                    outcome: AuditOutcome::Done,
+                })?;
                 let id = SuspensionId::from_i64(suspension);
+                let by = Acknowledger::InstanceAdmin;
                 let deadlines = core_db
-                    .acknowledge_suspension(id, last_doubt, Acknowledger::InstanceAdmin)
+                    .acknowledge_suspension(id, last_doubt, by, owed.clone())
                     .await?;
-                Ok(AdminReply::ClockAcknowledged {
+                let reply = AdminReply::ClockAcknowledged {
                     delays: deadlines.as_deref().map(pending),
-                })
+                };
+                Ok((reply, Some(owed)))
             }
         }
     }
+}
+
+/// What the entry of `request` says. A secret that comes with a command is no part of its request.
+fn audited(request: &AdminRequest) -> Option<Audited> {
+    let (action, tier) = match request {
+        AdminRequest::ClockState => ("clock.state", Tier::Read),
+        AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly),
+    };
+    Audited::new(ActionName::from_static(action), tier, request).ok()
 }
 
 /// The security delays among `deadlines` that are not over.
@@ -140,9 +234,14 @@ impl Service for AdminService {
         _: &Arc<Connection>,
         request: Request<AdminRequest>,
     ) -> Result<AdminReply, ClientError> {
-        self.answer(request.body)
-            .await
-            .map_err(|refused| refused.to_client_error())
+        let (service, running) = (self.clone(), self.trail.begin());
+        let answering = tokio::spawn(async move {
+            let _running = running;
+            service.answer(request.body).await
+        });
+        // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
+        let answer = answering.await.unwrap_or(Err(AdminRefused::CoreDbFailed));
+        answer.map_err(|refused| refused.to_client_error())
     }
 }
 
@@ -198,12 +297,15 @@ impl Service for PeerGreeting {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 5] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 8] = [
     AdminRefused::CoreDbNotOpen,
     AdminRefused::Busy,
     AdminRefused::CoreDbFailed,
     AdminRefused::NotSuspended,
     AdminRefused::DoubtedAgain,
+    AdminRefused::NotRecorded,
+    AdminRefused::DoneUnrecorded,
+    AdminRefused::DoneConflict,
 ];
 
 #[cfg(test)]

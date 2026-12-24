@@ -29,7 +29,7 @@ use crate::journal::{
 };
 
 /// The `kind` of an effect intent row of `_outbox`; events and link requests have their own
-/// (`event.rs`).
+/// (`event.rs`), and so has a call's audit entry (`audit_entry.rs`).
 const EFFECT_KIND: &str = "effect";
 
 /// Where an effect intent stands.

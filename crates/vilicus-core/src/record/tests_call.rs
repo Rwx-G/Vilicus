@@ -21,6 +21,7 @@ use super::{
     Authority, Call, CallOutcome, CallResult, Consumed, EventDelivery, Invocation, RecordChange,
     RecordError, RecordProvenance, Stamper, check_stored_rows, insert, run_call,
 };
+use crate::audit::tests::audited;
 
 const NOTE_FIELDS: &[Field] = &[
     Field {
@@ -87,7 +88,7 @@ pub(crate) fn noe() -> Id {
     member_id(2)
 }
 
-pub(super) fn task() -> Id {
+pub(crate) fn task() -> Id {
     member_id(9)
 }
 
@@ -144,7 +145,7 @@ pub(super) fn consumed_in(session: Taint) -> Consumed {
 }
 
 /// An AI task acting for Ella, its writes unapproved.
-pub(super) fn ai_task(session: Taint) -> Call {
+pub(crate) fn ai_task(session: Taint) -> Call {
     Call {
         principal: Principal::AiTask,
         source: Source::AiTask(task()),
@@ -220,6 +221,7 @@ pub(super) fn new_invocation(call: &Call) -> Invocation {
         Id::new_v7(noon(), random).expect("after the epoch")
     };
     Invocation {
+        audited: audited(),
         call_id: id(0xca).into(),
         request_hash: None,
         delivery: (call.principal == Principal::Event).then(|| EventDelivery {

@@ -9,42 +9,31 @@
 //! again.
 //!
 //! The proxy is the process most exposed to the network, so nothing of it is trusted here: its answers are
-//! read within the bounds of the socket's kind and by a thread of their own ([`vilicus_peer::thread`]), and
-//! none of them changes what the Core does. Who it is comes from the directory of its socket, which systemd
-//! makes for its user: nobody else can write there, and the process that listens is of that user.
+//! read as those of any other process ([`crate::outgoing`]), and none of them changes what the Core does.
 
-use std::fs::{self, Metadata};
 use std::io;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::UnixStream;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
-use tokio::time::{Instant, sleep, sleep_until, timeout};
-use vilicus_peer::thread::{ClientStream, SocketThread, is_passing};
+use tokio::time::{Instant, sleep, sleep_until};
+use vilicus_peer::thread::SocketThread;
 use vilicus_proto::egress::{
     EGRESS_PROTOCOL, EgressCaller, EgressMessage, EgressReply, EgressRequest, EgressRules,
 };
-use vilicus_proto::frame::{self, IncomingFrame};
-use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message};
-use vilicus_proto::{SocketKind, Wire, wire};
-use vilicus_types::{Id, UtcMillis};
+use vilicus_proto::message::Message;
 
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::log;
+use crate::outgoing::Outgoing;
 use crate::process::UNIT;
 use crate::sockets::Stop;
 use crate::sockets::race::{First, first};
 
 /// The control socket of the proxy, in the directory systemd makes for its unit.
 const CONTROL_SOCKET: &str = "/run/vilicus/egress/control.sock";
-
-const KIND: SocketKind = SocketKind::Control;
-
-const WRITABLE_BY_OTHERS: u32 = 0o022;
 
 /// Checks failed in a row before the instance admin is told.
 const FAILURES: u32 = 3;
@@ -89,6 +78,7 @@ impl EgressProxy {
         let watched = Watched {
             socket,
             thread: SocketThread::start()?,
+            places: Arc::new(Semaphore::new(1)),
             alerts,
             bounds,
         };
@@ -125,6 +115,8 @@ struct Watched {
     socket: PathBuf,
     /// Reads and closes the connections.
     thread: Arc<SocketThread>,
+    /// One: there is one connection at a time.
+    places: Arc<Semaphore>,
     alerts: Arc<Alerts>,
     bounds: Bounds,
 }
@@ -150,7 +142,7 @@ impl Watched {
         let mut proxy = self.connect().await?;
         proxy.configure(rules).await?;
         loop {
-            let news = first(rules.changed(), proxy.over());
+            let news = first(rules.changed(), proxy.0.over());
             match first(sleep_until(checks.next), news).await {
                 First::A(()) => {
                     // A proxy that is ill in part keeps its rules: the end of the connection would cut
@@ -172,33 +164,11 @@ impl Watched {
     }
 
     async fn connect(&self) -> io::Result<Proxy> {
-        let owner = owner_of(&self.socket)?;
-        let answer = self.bounds.answer;
-        let stream = timeout(answer, UnixStream::connect(&self.socket)).await??;
-        if stream.peer_cred()?.uid() != owner {
-            return Err(io::Error::other("another user listens there"));
-        }
-        let place = Arc::new(Semaphore::new(1))
-            .try_acquire_owned()
-            .map_err(io::Error::other)?;
-        let proxy = Proxy {
-            stream: ClientStream::new(stream, place, Arc::clone(&self.thread)),
-            answer,
-            asked: 0,
-        };
-        proxy.greet().await?;
-        Ok(proxy)
+        let (thread, places, answer) = (&self.thread, &self.places, self.bounds.answer);
+        Outgoing::connect(&self.socket, EGRESS_PROTOCOL, thread, places, answer)
+            .await
+            .map(Proxy)
     }
-}
-
-/// The user who alone can have made `socket`, by its directory. Reads the memory of `/run`, never a disk.
-fn owner_of(socket: &Path) -> io::Result<u32> {
-    let directory = fs::symlink_metadata(socket.parent().unwrap_or(Path::new("/")))?;
-    let is_private = |found: &Metadata| found.is_dir() && found.mode() & WRITABLE_BY_OTHERS == 0;
-    if !is_private(&directory) || !fs::symlink_metadata(socket)?.file_type().is_socket() {
-        return Err(io::Error::other("no socket that its owner alone can make"));
-    }
-    Ok(directory.uid())
 }
 
 /// The checks of the proxy's health: when the next one is due, and how many failed since the last that
@@ -259,28 +229,9 @@ impl Checks {
 }
 
 /// A connection to the proxy.
-struct Proxy {
-    stream: ClientStream,
-    /// Wait for each answer.
-    answer: Duration,
-    /// How many requests were sent.
-    asked: u64,
-}
+struct Proxy(Outgoing);
 
 impl Proxy {
-    async fn greet(&self) -> io::Result<()> {
-        let hello = Hello {
-            protocol: EGRESS_PROTOCOL.to_owned(),
-            versions: vec![FIRST_VERSION],
-            unit: UNIT.to_owned(),
-            build: env!("CARGO_PKG_VERSION").to_owned(),
-        };
-        match self.exchange(&hello).await? {
-            HelloReply::Accepted(FIRST_VERSION) => Ok(()),
-            _ => Err(io::Error::other("it does not speak this version")),
-        }
-    }
-
     /// Gives the last rules.
     async fn configure(&mut self, rules: &mut watch::Receiver<EgressRules>) -> io::Result<()> {
         let rules = Box::new(rules.borrow_and_update().clone());
@@ -294,12 +245,8 @@ impl Proxy {
 
     /// Sends `request`, which must be answered with `expected`, or refused: then this gives false.
     async fn ask(&mut self, request: EgressRequest, expected: EgressReply) -> io::Result<bool> {
-        self.asked += 1;
-        // Of this connection only, where nothing else asks: a count tells the answers apart.
-        let mut count = [0; 10];
-        count[2..].copy_from_slice(&self.asked.to_be_bytes());
-        let id = Id::new_v7(UtcMillis::UNIX_EPOCH, count).map_err(io::Error::other)?;
-        match self.exchange(&request.message(id)).await? {
+        let id = self.0.next_request()?;
+        match self.0.exchange(&request.message(id)).await? {
             EgressMessage::Response(response) if response.request_id == id => {
                 match response.result {
                     Ok(reply) if reply == expected => Ok(true),
@@ -312,51 +259,6 @@ impl Proxy {
             | Message::Cancel(_)
             | Message::Ping
             | Message::Pong => Err(io::Error::other("it answered nothing that was asked")),
-        }
-    }
-
-    async fn exchange<T: Wire>(&self, message: &impl Wire) -> io::Result<T> {
-        let mut framed = Vec::new();
-        frame::write_message(&mut framed, KIND, message).map_err(io::Error::other)?;
-        let exchange = async {
-            self.write(&framed).await?;
-            self.read().await
-        };
-        let answer = timeout(self.answer, exchange).await??;
-        wire::decode_with_max_items(&answer, KIND.max_items()).map_err(io::Error::other)
-    }
-
-    async fn write(&self, mut left: &[u8]) -> io::Result<()> {
-        while !left.is_empty() {
-            self.stream.get().writable().await?;
-            match self.stream.get().try_write(left) {
-                Ok(count) => left = &left[count..],
-                Err(error) if is_passing(&error) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    }
-
-    async fn read(&self) -> io::Result<Vec<u8>> {
-        let mut frame = IncomingFrame::new(KIND);
-        while !frame.is_complete() {
-            let (read, count) = self.stream.read(frame, IncomingFrame::space).await?;
-            frame = read;
-            if count == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            frame.advance(count).map_err(io::Error::other)?;
-        }
-        Ok(frame.into_message())
-    }
-
-    /// Returns why the connection is over, as nothing is asked on it: the proxy has nothing to say then.
-    async fn over(&self) -> io::Error {
-        match self.stream.read([0; 1], |byte| byte).await {
-            Ok((_, 0)) => io::Error::other("it left"),
-            Ok(_) => io::Error::other("it spoke unasked"),
-            Err(error) => error,
         }
     }
 }

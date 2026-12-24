@@ -35,6 +35,7 @@ use super::{
     Link, LinkOutcome, LinkTable, MAX_DELIVERY_ATTEMPTS, deliver_outbox, purge_expired_outbox,
 };
 use crate::alert::{DeclaredName, InstanceAdminAlert};
+use crate::audit::tests::audited;
 use crate::availability::{Fault, ModuleStates, MonotonicClock, Stage};
 use crate::boundary::Boundary;
 use crate::handlers::Handlers;
@@ -399,6 +400,7 @@ fn run<T>(
 ) -> (CallId, Result<CallResult<T>, RecordError>) {
     let call_id = new_call_id(stamper);
     let invocation = Invocation {
+        audited: audited(),
         call_id,
         request_hash: None,
         delivery: None,
@@ -1518,6 +1520,17 @@ fn a_malformed_event_fails_its_deliveries_rather_than_block_the_outbox() {
             2,
             "{damage}: one per consumer"
         );
+        // Each attempt has its audit entry, in the file of the consumer (Story 6.2).
+        let entries = files.of("tasks").pending_audit_intents(0, 100);
+        let of_broken = entries.expect("read").into_iter().filter(|row| {
+            let owed = crate::audit::OwedEntry::from_stored(&row.entry).expect("an entry");
+            owed.entry().outcome == crate::audit::outcome::MALFORMED_EVENT
+        });
+        assert_eq!(
+            of_broken.count(),
+            usize::try_from(MAX_DELIVERY_ATTEMPTS).expect("few"),
+            "{damage}"
+        );
         assert!(
             handle.pending_outbox(0, 100).expect("read").is_empty(),
             "{damage}"
@@ -1960,6 +1973,7 @@ fn a_rule_and_an_ai_task_emit_events() {
         notes(),
         &rule,
         &Invocation {
+            audited: audited(),
             call_id: rule_call,
             request_hash: None,
             delivery: None,

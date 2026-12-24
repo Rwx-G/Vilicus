@@ -128,8 +128,19 @@ impl ClientStream {
         &self.0.get().0
     }
 
+    /// Returns once no [`read`](Self::read) that was given up is left on the thread. Such a one may still
+    /// take what comes, and nobody gets it: whoever gave one up waits here before it asks for an answer.
+    pub async fn settled(&self) -> io::Result<()> {
+        let (reached, is_reached) = oneshot::channel();
+        self.0.thread.run(move || {
+            let _ = reached.send(());
+        });
+        is_reached.await.map_err(io::Error::other)
+    }
+
     /// Reads into the `space` of `buffer` what is there, once something is, and gives the buffer back
-    /// with how many bytes came: none at the end of the stream.
+    /// with how many bytes came: none at the end of the stream. One that is given up before it ends may
+    /// take bytes with it ([`settled`](Self::settled)).
     pub async fn read<B: Send + 'static>(
         &self,
         mut buffer: B,

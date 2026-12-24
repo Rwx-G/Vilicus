@@ -67,7 +67,7 @@ use vilicus_storage::{
     CORE_SCHEMA_VERSION, FileKeying, FrozenMigration, Handle, Inspect, KeyEpoch, Migration,
     MigrationTrack, ModuleFile, Partition, Read,
 };
-use vilicus_types::ModuleName;
+use vilicus_types::{ActionName, ModuleName};
 
 use crate::alert::InstanceAdminAlert;
 
@@ -122,6 +122,51 @@ pub enum RegistryError {
         /// The topic.
         topic: &'static str,
     },
+    /// The name of a tool or a consumer, after its module's, is longer than an audit entry takes.
+    ActionNameTooLong {
+        /// The module.
+        module: &'static str,
+        /// The tool or the consumer.
+        name: &'static str,
+    },
+}
+
+/// The action an audit entry names for `name`, a tool or a consumer of `module`; `None` for a name no
+/// registered module has.
+///
+/// ```
+/// use vilicus_core::registry::action_name;
+/// # use vilicus_module_api::ModuleDeclaration;
+/// # const TASKS: ModuleDeclaration = ModuleDeclaration {
+/// #     name: "tasks", tables: &[], fts5_tables: &[], migrations: &[], matrix_sections: &[],
+/// #     tools: &[], topics: &[], consumers: &[], queries: &[],
+/// # };
+/// assert_eq!(action_name(&TASKS, "add").unwrap().as_str(), "tasks.add");
+/// ```
+pub fn action_name(module: &ModuleDeclaration, name: &str) -> Option<ActionName> {
+    ActionName::parse(&format!("{}.{name}", module.name)).ok()
+}
+
+/// The first tool or consumer of `module` that [`action_name`] has no room for.
+const fn unnamed_action(module: &ModuleDeclaration) -> Option<&'static str> {
+    const fn is_too_long(module: &str, name: &str) -> bool {
+        module.len() + 1 + name.len() > ActionName::MAX_LEN
+    }
+    let mut index = 0;
+    while index < module.tools.len() {
+        if is_too_long(module.name, module.tools[index].name) {
+            return Some(module.tools[index].name);
+        }
+        index += 1;
+    }
+    let mut index = 0;
+    while index < module.consumers.len() {
+        if is_too_long(module.name, module.consumers[index].name) {
+            return Some(module.consumers[index].name);
+        }
+        index += 1;
+    }
+    None
 }
 
 impl RegistryError {
@@ -134,6 +179,9 @@ impl RegistryError {
             Self::UnknownTopic { .. } => "a consumer consumes a topic no module emits",
             Self::ConsumerNotAllowed { .. } => {
                 "a consumer consumes a topic whose access list does not name its module"
+            }
+            Self::ActionNameTooLong { .. } => {
+                "the name of a tool or a consumer is too long for an audit entry"
             }
         }
     }
@@ -151,6 +199,9 @@ impl fmt::Display for RegistryError {
             }
             Self::UnknownTopic { module, topic } | Self::ConsumerNotAllowed { module, topic } => {
                 write!(formatter, "{}: {module} ({topic})", self.rule())
+            }
+            Self::ActionNameTooLong { module, name } => {
+                write!(formatter, "{}: {module} ({name})", self.rule())
             }
         }
     }
@@ -317,6 +368,12 @@ impl Registry {
                 return Err(RegistryError::Declaration {
                     module: module.name,
                     error,
+                });
+            }
+            if let Some(name) = unnamed_action(module) {
+                return Err(RegistryError::ActionNameTooLong {
+                    module: module.name,
+                    name,
                 });
             }
             let mut other = index + 1;

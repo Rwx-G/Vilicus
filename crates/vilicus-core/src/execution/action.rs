@@ -1,118 +1,245 @@
-//! One action, from its write to its audit entry (AD-9, D136; Story 5.1, AC6 and review M4).
+//! One action, from its write to its audit entry (AD-9, AD-17, D136; Stories 5.1 and 6.2).
 //!
-//! An action runs in a task of its own. So once its write is asked for, it goes on to the append of
-//! its audit entry even when whoever asked for it left, and the end of the process waits for it. The
-//! order is held here and nowhere else: the outcome is given out once the entry is acknowledged.
+//! An action runs in a task of its own. So once its write is asked for, it goes on to the acknowledgement
+//! of its audit entry even when whoever asked for it left, and the end of the process waits for it. The
+//! order is held here and nowhere else: the outcome is given out once the entry is in the audit log. There is
+//! no way through [`Execution::act`] without an entry: the call's own is part of what a committed call gives,
+//! and that of a refusal is made here, whatever refused.
+//!
+//! A write, and any human-only action, is not begun while the audit writer records nothing
+//! ([`crate::audit`]). A read is: it changes nothing, and is not answered without its entry either.
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
 
-use vilicus_types::ModuleName;
+use vilicus_proto::audit::AuditOutcome;
+use vilicus_types::{ClientFacingError, ModuleName, Tier};
 
-use super::{
-    ActionLatency, ActionTimer, Execution, OpenFile, PartitionWriters, PoolError, WriterError,
-};
+use super::{ActionLatency, ActionTimer, Execution, OpenFile, PartitionWriters, WriterError};
+use crate::audit::{Event, OwedEntry, Trail, Unrecorded, outcome};
 use crate::availability::ModuleUnavailable;
+use crate::boundary::HandlerError;
 use crate::log;
+use crate::record::{Call, CallResult, Invocation};
 
-/// Why an action is not answered with its outcome.
+/// Why an action had no effect.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum ActionError<T, E> {
+pub enum Refusal {
     /// The Core is stopping: nothing ran.
     Stopping,
     /// The module's file has no writer: nothing ran.
     NotOpen,
     /// The module cannot serve now: nothing ran.
     Unavailable(ModuleUnavailable),
-    /// The writer gave no result.
+    /// The audit writer records nothing now: nothing ran, and the action may be tried again.
+    Audit(Unrecorded),
+    /// The file's writer did not take the call: nothing ran.
     Writer(WriterError),
-    /// The call ran and its audit entry was refused.
-    Unaudited {
-        /// What the call gave: it alone says whether a write is committed.
-        outcome: T,
-        /// Why the entry was refused.
-        error: E,
-    },
-    /// The Core panicked in the action's task. The Core process aborts before this is returned
-    /// (D131).
-    Panicked,
+    /// The call was refused or failed, and was rolled back.
+    Call(HandlerError),
 }
 
-impl<T, E: fmt::Display> fmt::Display for ActionError<T, E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Refusal {
+    /// How the action's audit entry says it ended.
+    fn outcome(&self) -> AuditOutcome {
         match self {
-            Self::Stopping => write!(formatter, "{}", PoolError::Stopping),
-            Self::NotOpen => formatter.write_str("the module's file is not open"),
-            Self::Unavailable(error) => write!(formatter, "{error}"),
-            Self::Writer(error) => write!(formatter, "{error}"),
-            Self::Unaudited { error, .. } => {
-                write!(
-                    formatter,
-                    "the call ran, its audit entry was refused: {error}"
-                )
-            }
-            Self::Panicked => formatter.write_str("the action panicked"),
+            Self::Stopping => outcome::refused("core.stopping"),
+            Self::NotOpen => outcome::refused("module.not_open"),
+            Self::Unavailable(unavailable) => AuditOutcome::Refused(unavailable.code()),
+            Self::Audit(error) => AuditOutcome::Refused(error.code()),
+            Self::Writer(WriterError::Closed) => outcome::refused("module.closed"),
+            Self::Writer(WriterError::Busy) => outcome::refused("module.busy"),
+            Self::Writer(WriterError::Panicked) => AuditOutcome::Unknown,
+            Self::Call(error) => outcome::of_call(error),
         }
     }
 }
 
-impl<T: fmt::Debug, E: fmt::Debug + fmt::Display> std::error::Error for ActionError<T, E> {}
+impl fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stopping => formatter.write_str("the Core is stopping"),
+            Self::NotOpen => formatter.write_str("the module's file is not open"),
+            Self::Unavailable(error) => write!(formatter, "{error}"),
+            Self::Audit(error) => write!(formatter, "{error}"),
+            Self::Writer(error) => write!(formatter, "{error}"),
+            Self::Call(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+/// Why an action is not answered with what its call gave.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ActionError<T> {
+    /// It had no effect, and the audit log says so.
+    Refused(Refusal),
+    /// It ended, and its audit entry is not known to be recorded. What a read gave is not to leave the Core then
+    /// (D172, point 4): the outcome is here to tell a call that was done, not to be answered with.
+    Unaudited {
+        /// How it ended: it alone says whether a write is committed. The entry of a committed one is in its
+        /// file, and is sent again.
+        outcome: Result<CallResult<T>, Refusal>,
+        /// Why the entry is not recorded.
+        error: Unrecorded,
+    },
+    /// Nobody knows whether it had its effect: the Core panicked in it, gave an error after it committed, lost
+    /// the disk as it committed, or ended without waiting for it any longer. The same call asked again tells. The Core process aborts on a
+    /// panic before this is returned (D131).
+    Unknown,
+}
+
+impl<T> fmt::Display for ActionError<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(refusal) => write!(formatter, "{refusal}"),
+            Self::Unaudited { error, .. } => write!(
+                formatter,
+                "the action ended, and its audit entry is not known to be recorded: {error}"
+            ),
+            Self::Unknown => formatter.write_str("nobody knows how the action ended"),
+        }
+    }
+}
+
+impl<T: fmt::Debug> std::error::Error for ActionError<T> {}
+
+/// Whether an action may begin while the audit writer records nothing.
+fn needs_the_log(tier: Tier) -> bool {
+    match tier {
+        Tier::Read => false,
+        Tier::ReversibleWrite | Tier::Irreversible | Tier::HumanOnly => true,
+    }
+}
 
 impl Execution {
-    /// Runs `job` on the writer of `module`'s file, then `append`, which takes the outcome and gives
-    /// it back, once the audit writer acknowledged its entry or with why it was refused, records the
-    /// action's latency from `action`, and returns the outcome. The action goes on when the caller
-    /// stops waiting. Refused at once when the Core stops or the module cannot serve, and nothing
-    /// ran then. The end of the process waits for the entry, not for the answer to reach a client,
-    /// who asks again with the same call id.
-    pub async fn act<T, E, F>(
+    /// Runs `job`, which makes the call it is given on the writer of `module`'s file, has the audit log take
+    /// the action's entry, records the action's latency from `action`, and returns what the call gave. The
+    /// action goes on when the caller stops waiting. Refused at once, with an entry, when the Core stops or
+    /// the module cannot serve, and nothing ran then. The end of the process waits for the entry, not for
+    /// the answer to reach a client, who asks again with the same call id.
+    ///
+    /// The tier is the word of whoever makes the invocation: `job` can write under [`Tier::Read`], and is then
+    /// begun without the audit log.
+    pub async fn act<T: Send + 'static>(
         &self,
         action: ActionTimer,
         writers: &Arc<PartitionWriters>,
         module: &ModuleName,
-        job: impl FnOnce(&OpenFile<'_>) -> T + Send + 'static,
-        append: impl FnOnce(T) -> F + Send + 'static,
-    ) -> Result<(T, ActionLatency), ActionError<T, E>>
-    where
-        T: Send + 'static,
-        E: Send + 'static,
-        F: Future<Output = Result<T, (T, E)>> + Send,
-    {
-        let Some(running) = self.partitions.begin_action() else {
-            return Err(ActionError::Stopping);
+        (call, invocation): (Call, Invocation),
+        job: impl FnOnce(&OpenFile<'_>, &Call, &Invocation) -> Result<CallResult<T>, HandlerError>
+        + Send
+        + 'static,
+    ) -> Result<(CallResult<T>, ActionLatency), ActionError<T>> {
+        let (running, is_stopping) = self.partitions.begin_action();
+        let state = self.states.state(module, writers.partition());
+        let refused = if is_stopping {
+            Some(Refusal::Stopping)
+        } else if writers.writer(module).is_none() {
+            Some(Refusal::NotOpen)
+        } else {
+            ModuleUnavailable::of(module.clone(), writers.partition(), state)
+                .map(Refusal::Unavailable)
         };
-        let partition = writers.partition();
-        let state = self.states.state(module, partition);
-        if writers.writer(module).is_none() {
-            return Err(ActionError::NotOpen);
-        }
-        if let Some(refused) = ModuleUnavailable::of(module.clone(), partition, state) {
-            return Err(ActionError::Unavailable(refused));
-        }
-        let latencies = Arc::clone(&self.latencies);
-        let writers = Arc::clone(writers);
-        let module = module.clone();
-        self.runtime
-            .spawn(async move {
-                let _running = running;
-                let writer = writers.writer(&module).ok_or(ActionError::NotOpen)?;
-                let written = writer.run(job).await.map_err(ActionError::Writer)?;
-                let acknowledged = action.written(written).acknowledged(append, &latencies);
-                acknowledged.await.map_err(|(outcome, error)| {
+        let (latencies, trail) = (Arc::clone(&self.latencies), self.trail.clone());
+        let (writers, module) = (Arc::clone(writers), module.clone());
+        let acting = async move {
+            let _running = running;
+            let asked = Arc::new((call, invocation));
+            if let Some(refusal) = refused {
+                return Err(refuse(&trail, &asked, refusal).await);
+            }
+            if needs_the_log(asked.1.audited.tier())
+                && let Err(error) = trail.ready().await
+            {
+                return Err(refuse(&trail, &asked, Refusal::Audit(error)).await);
+            }
+            let Some(writer) = writers.writer(&module) else {
+                return Err(refuse(&trail, &asked, Refusal::NotOpen).await);
+            };
+            let made = Arc::clone(&asked);
+            let written = match writer.run(move |file| job(file, &made.0, &made.1)).await {
+                Ok(written) => written,
+                Err(error) => return Err(refuse(&trail, &asked, Refusal::Writer(error)).await),
+            };
+            let result = match written.value {
+                Ok(result) => result,
+                Err(error) if written.timing.commits.count > 0 => {
+                    // The call left its entry with what it committed: that of a refusal would deny it.
                     log::line(format_args!(
-                        "{module}: a call ran and its audit entry was refused"
+                        "{module}: an action committed and gave an error, which is not its outcome: {error}"
                     ));
-                    ActionError::Unaudited { outcome, error }
-                })
-            })
+                    writers.owe_entries();
+                    return Err(ActionError::Unknown);
+                }
+                Err(error) if written.timing.commits.is_one_in_doubt => {
+                    // Its entry is beside what it wrote, or neither is there: an entry of its own could be
+                    // false.
+                    log::line(format_args!(
+                        "{module}: nobody knows whether an action is committed: {error}"
+                    ));
+                    return Err(ActionError::Unknown);
+                }
+                Err(error) => return Err(refuse(&trail, &asked, Refusal::Call(error)).await),
+            };
+            let appending = Instant::now();
+            if let Some(owed) = owed_by(&result) {
+                let recorded = match owed {
+                    Ok(owed) => trail.append(owed).await.map(|()| owed.entry().id),
+                    Err(error) => Err(error),
+                };
+                match recorded {
+                    Ok(entry) => writer.recorded(entry),
+                    Err(error) => {
+                        writers.owe_entries();
+                        let outcome = Ok(result);
+                        return Err(ActionError::Unaudited { outcome, error });
+                    }
+                }
+            }
+            let latency = action.acknowledged(written.timing, appending.elapsed(), &latencies);
+            Ok((result, latency))
+        };
+        self.runtime
+            .spawn(acting)
             .await
-            .unwrap_or_else(|error| {
-                Err(if error.is_panic() {
-                    ActionError::Panicked
-                } else {
-                    ActionError::Stopping
-                })
-            })
+            .unwrap_or(Err(ActionError::Unknown))
+    }
+}
+
+/// The entry of a call that did not fail, unless the log has it.
+fn owed_by<T>(result: &CallResult<T>) -> Option<Result<&OwedEntry, Unrecorded>> {
+    match result {
+        CallResult::Committed(outcome) => Some(Ok(&outcome.entry)),
+        // The entry of the call it repeats: this one did nothing.
+        CallResult::Deduplicated(earlier) => {
+            let entry = earlier.entry.as_ref()?;
+            Some(entry.as_ref().map_err(|error| *error))
+        }
+        CallResult::AlreadyConsumed => None,
+    }
+}
+
+/// Records that the action was refused, and gives what it is answered with.
+async fn refuse<T>(
+    trail: &Trail,
+    (call, invocation): &(Call, Invocation),
+    refusal: Refusal,
+) -> ActionError<T> {
+    let event = Event::Call {
+        call,
+        audited: &invocation.audited,
+        changes: &[],
+        outcome: refusal.outcome(),
+    };
+    match (trail.record(event).await, refusal) {
+        (_, Refusal::Writer(WriterError::Panicked)) => ActionError::Unknown,
+        (Ok(()), refusal) => ActionError::Refused(refusal),
+        (Err(error), refusal) => ActionError::Unaudited {
+            outcome: Err(refusal),
+            error,
+        },
     }
 }

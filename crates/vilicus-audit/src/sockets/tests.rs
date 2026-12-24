@@ -138,7 +138,8 @@ impl Client {
             panic!("no answer");
         };
         Some(match response.result {
-            Ok(AuditReply::Recorded(position)) => Ok(position),
+            Ok(AuditReply::Recorded(receipt)) => Ok(receipt.position),
+            Ok(other) => panic!("{other:?}"),
             Err(error) => Err(error.code.to_string()),
         })
     }

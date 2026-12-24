@@ -203,7 +203,7 @@ impl std::error::Error for StartError {}
 pub fn run(handlers: Handlers) -> Result<(), StartError> {
     let paths = CorePaths::installed();
     let initialise = vilicus_storage::initialise;
-    serve(handlers, paths, initialise, |_| Ok(()), |_, _| {})
+    serve(handlers, paths, None, initialise, |_| Ok(()), |_, _| {})
 }
 
 /// [`run`], with a storage library that cannot be initialised.
@@ -211,7 +211,7 @@ pub fn run(handlers: Handlers) -> Result<(), StartError> {
 pub fn run_without_storage(handlers: Handlers) -> Result<(), StartError> {
     let refused = || Err(vilicus_storage::Error::KeyUnavailable);
     let paths = CorePaths::installed();
-    serve(handlers, paths, refused, |_| Ok(()), |_, _| {})
+    serve(handlers, paths, None, refused, |_| Ok(()), |_, _| {})
 }
 
 /// What a release gate makes the Core do wrong, to see systemd restart it (Story 5.1, AC3).
@@ -231,6 +231,7 @@ pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> 
     serve(
         handlers,
         CorePaths::installed(),
+        None,
         vilicus_storage::initialise,
         |_| Ok(()),
         move |turn, execution| {
@@ -252,17 +253,20 @@ pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> 
 }
 
 /// [`run`] on the files of `paths`, with the task `work` makes run beside the loop once the Core is
-/// ready: what a gate makes it do before it stops it.
+/// ready: what a gate makes it do before it stops it. Its audit entries go to the socket `audit`, or to that of
+/// the host.
 #[cfg(feature = "testing")]
 pub fn run_with<F: Future<Output = ()> + Send + 'static>(
     handlers: Handlers,
     paths: CorePaths,
+    audit: Option<PathBuf>,
     work: impl FnOnce(Arc<Execution>) -> F,
 ) -> Result<(), StartError> {
     let mut work = Some(work);
     serve(
         handlers,
         paths,
+        audit,
         vilicus_storage::initialise,
         |_| Ok(()),
         move |_, execution| {
@@ -292,17 +296,20 @@ pub fn run_with_peers(
     serve(
         handlers,
         paths,
+        None,
         vilicus_storage::initialise,
         listen,
         |_, _| {},
     )
 }
 
-/// [`run`] on the files of `paths`, with `initialise_storage` in the place of the storage layer's, the
-/// peer sockets `listen` makes, and `at_turn` called at each turn of the loop with its number, from 1.
+/// [`run`] on the files of `paths`, with `audit` in the place of the audit writer's socket,
+/// `initialise_storage` in the place of the storage layer's, the peer sockets `listen` makes, and `at_turn`
+/// called at each turn of the loop with its number, from 1.
 fn serve(
     handlers: Handlers,
     paths: CorePaths,
+    audit: Option<PathBuf>,
     initialise_storage: impl FnOnce() -> Result<(), vilicus_storage::Error>,
     listen: impl FnOnce(&Sockets) -> Result<(), SocketError>,
     mut at_turn: impl FnMut(u64, &Arc<Execution>),
@@ -320,7 +327,7 @@ fn serve(
     initialise_storage().map_err(StartError::Storage)?;
     let states = Arc::new(ModuleStates::new());
     let (runtime, execution) =
-        Execution::start_on_host(handlers, states).map_err(StartError::Runtime)?;
+        Execution::start_on_host(handlers, states, audit).map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
     let started = |runtime: &Runtime| {
         let directory = RuntimeDirectory {
@@ -451,6 +458,7 @@ fn prepare(
              {next}"
         ));
     }
+    execution.send_core_entries();
     runtime.block_on(check_wrappers(
         &paths.data,
         execution.core_db(),
@@ -460,7 +468,7 @@ fn prepare(
         "this version is not finished: it opens no partition, and serves the host's CLI alone"
     ));
     if let Some(sockets) = &sockets {
-        let admin = AdminService::new(execution.core_db_opening());
+        let admin = AdminService::new(execution.core_db_opening(), execution.trail().clone());
         listen_on(sockets, admin, listen).map_err(StartError::Sockets)?;
     }
     Ok(sockets)

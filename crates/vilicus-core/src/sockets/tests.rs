@@ -169,6 +169,13 @@ pub(crate) fn scratch() -> PathBuf {
     path
 }
 
+/// The administration service of a Core without `core.db`, whose entries are recorded.
+pub(crate) fn admin_service() -> admin::AdminService {
+    static RUNTIME: std::sync::LazyLock<Runtime> = std::sync::LazyLock::new(runtime);
+    let trail = crate::audit::tests::recording(RUNTIME.handle());
+    admin::AdminService::new(Arc::default(), trail)
+}
+
 pub(crate) fn runtime() -> Runtime {
     runtime_of(4)
 }
@@ -1217,7 +1224,7 @@ fn admin_core_with(user: u32, limits: Limits) -> (Core, PathBuf) {
             listener,
             SocketName::Admin,
             Entry::User(user),
-            Arc::new(admin::AdminService::new(Arc::default())),
+            Arc::new(admin_service()),
         )
         .expect("served");
     let path = core.directory.join("admin/admin.sock");
@@ -1536,7 +1543,7 @@ fn mode(path: &Path) -> u32 {
 fn the_sockets_are_where_the_inventory_says_with_their_modes() {
     let core = Core::with_this_process(LIMITS);
     core.sockets
-        .listen_admin(Arc::new(admin::AdminService::new(Arc::default())))
+        .listen_admin(Arc::new(admin_service()))
         .expect("listening");
     let expected = [
         ("peer", 0o700),

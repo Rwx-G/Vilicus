@@ -79,8 +79,13 @@ pub(crate) fn request(entry: AuditEntry) -> Request<AuditRequest> {
 }
 
 fn append(store: &mut Store, last: u8) -> Result<AuditPosition, AuditError> {
-    let AuditReply::Recorded(position) = store.append(request(entry(last)))?;
-    Ok(position)
+    let reply = store.serve(request(entry(last)))?;
+    let AuditReply::Recorded(receipt) = reply else {
+        panic!("{reply:?}")
+    };
+    let (opening, _) = status(store)?;
+    assert_eq!(receipt.log, opening.log);
+    Ok(receipt.position)
 }
 
 fn status(store: &mut Store) -> Result<(AuditOpening, AuditPosition), AuditError> {
@@ -169,14 +174,56 @@ fn an_entry_sent_again_is_recorded_once_and_another_under_its_id_never() {
         ..entry(1)
     };
     assert_eq!(
-        store.append(request(other)),
+        store.serve(request(other)),
         Err(AuditError::Conflict),
         "one id is one entry"
     );
     let mut mistaken = request(entry(3));
     mistaken.call_id = Some(id(4));
-    assert_eq!(store.append(mistaken), Err(AuditError::CallIdMismatch));
+    assert_eq!(store.serve(mistaken), Err(AuditError::CallIdMismatch));
     assert_eq!(status(&mut store).expect("open").1.sequence, 2);
+}
+
+fn check(store: &mut Store) -> Result<Id, AuditError> {
+    let Message::Request(request) = AuditRequest::check(id(9)) else {
+        panic!("no request")
+    };
+    let reply = store.serve(request)?;
+    let AuditReply::Ready(log) = reply else {
+        panic!("{reply:?}")
+    };
+    Ok(log)
+}
+
+/// What the Core asks before a write is answered by the log, not by the process: with its id, or with why
+/// no entry would be taken.
+#[test]
+fn a_check_says_whether_the_log_takes_entries() {
+    let (directory, mut store) = begun("check");
+    let (opening, start) = status(&mut store).expect("open");
+    assert_eq!(check(&mut store), Ok(opening.log));
+    assert_eq!(
+        status(&mut store).expect("open").1,
+        start,
+        "nothing is added"
+    );
+
+    let mut keyless = Store::new(directory.clone(), None);
+    assert_eq!(check(&mut keyless), Err(AuditError::NoKey));
+    let empty = self::directory("check-no-log");
+    let mut without = Store::new(empty.clone(), Some(keys(7)));
+    assert_eq!(check(&mut without), Err(AuditError::NoLog));
+    // It opens the log as an entry does: no restart is needed.
+    permit(&empty);
+    assert!(check(&mut without).is_ok());
+
+    // The file is replaced under the writer.
+    let log = directory.join(AUDIT_FILE_NAME);
+    let copy = directory.join("copy");
+    fs::copy(&log, &copy).expect("copied");
+    fs::rename(&copy, &log).expect("replaced");
+    assert_eq!(check(&mut store), Err(AuditError::Damaged));
+    assert_eq!(append(&mut store, 1), Err(AuditError::Damaged), "for good");
 }
 
 #[test]

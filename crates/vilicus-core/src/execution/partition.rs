@@ -28,17 +28,20 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
-use tokio::sync::{oneshot, watch};
-use tokio::time::{Instant, timeout_at};
+use tokio::runtime::Handle;
+use tokio::sync::{Notify, oneshot, watch};
+use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_module_api::{Consumer, Event, ModuleDeclaration, Records, WriteError};
+use vilicus_proto::audit::AuditError;
 use vilicus_storage::Partition;
 use vilicus_types::{HANDLER_TIME_BUDGET, ModuleName};
 
 use super::progress::{InProgress, Progress};
 use super::writer::Readers;
-use super::{Execution, FileWriter, PoolError, ScopeFile, THREAD_STACK};
+use super::{Execution, FileWriter, PoolError, ScopeFile, THREAD_STACK, WriterError};
 use crate::alert::{Alerts, DeclaredName, InstanceAdminAlert};
 use crate::api::Apis;
+use crate::audit::{OwedEntry, Trail, Unrecorded};
 use crate::availability::{Fault, Generation, ModuleStates};
 use crate::boundary::Boundary;
 use crate::bus::{ConsumerCode, LinkTable};
@@ -46,6 +49,7 @@ use crate::handlers::Handlers;
 use crate::log;
 use crate::record::Stamper;
 use crate::registry::{FileToMigrate, Registry};
+use crate::sockets::race::first;
 use crate::startup::{
     BringUpError, BringUpReport, Delivery, PartitionFiles, Rekey, deliver_outboxes, open_files,
 };
@@ -119,6 +123,8 @@ impl std::error::Error for OpenPartitionError {}
 pub struct PartitionWriters {
     partition: Partition,
     writers: Vec<FileWriter>,
+    /// Told when a file holds an audit entry that could not be sent, and when the writers stop.
+    owed: Notify,
 }
 
 impl PartitionWriters {
@@ -137,6 +143,80 @@ impl PartitionWriters {
     fn stop(&self) {
         for writer in &self.writers {
             writer.stop();
+        }
+        self.owed.notify_one();
+    }
+
+    /// A file holds an audit entry that could not be sent.
+    pub(super) fn owe_entries(&self) {
+        self.owed.notify_one();
+    }
+
+    /// Sends the audit entries the files hold: those of the event consumers of the opening, and of the
+    /// writes an earlier process committed and did not live to have recorded (Story 6.2, AC6). It then waits
+    /// for those of an action that could not be sent, until the partition closes. Nothing waits for it.
+    async fn send_owed_entries(self: Arc<Self>, trail: Trail, alerts: Arc<Alerts>) {
+        loop {
+            let mut is_done = true;
+            for writer in &self.writers {
+                match send_entries_of(writer, &trail, &alerts).await {
+                    Sent::All => {}
+                    Sent::Some => is_done = false,
+                    Sent::Closed => return,
+                }
+            }
+            if is_done {
+                self.owed.notified().await;
+            } else {
+                first(self.owed.notified(), sleep(trail.owed_pause())).await;
+            }
+        }
+    }
+}
+
+/// How far the entries of a file were sent.
+enum Sent {
+    All,
+    /// The audit writer takes none now.
+    Some,
+    /// The file closed.
+    Closed,
+}
+
+async fn send_entries_of(writer: &FileWriter, trail: &Trail, alerts: &Alerts) -> Sent {
+    let mut after = 0;
+    loop {
+        let page = match writer.owed_entries(after).await {
+            Err(WriterError::Closed) => return Sent::Closed,
+            // Later: what was not read is not known to be sent.
+            Err(WriterError::Busy | WriterError::Panicked) => return Sent::Some,
+            Ok(Ok(page)) => page,
+            Ok(Err(error)) => {
+                log::line(format_args!(
+                    "{}: its audit entries cannot be read: {error}",
+                    writer.file().file_name()
+                ));
+                return Sent::Some;
+            }
+        };
+        let Some(last) = page.last() else {
+            return Sent::All;
+        };
+        after = last.seq;
+        for row in &page {
+            let Some(owed) = OwedEntry::from_stored(&row.entry) else {
+                alerts.raise(InstanceAdminAlert::malformed_outbox_row(
+                    writer.file(),
+                    row.seq,
+                ));
+                continue;
+            };
+            match trail.append(&owed).await {
+                Ok(()) => writer.recorded(row.id),
+                // It stays, and does not hold the next ones back.
+                Err(Unrecorded::Refused(AuditError::Conflict)) => {}
+                Err(_) => return Sent::Some,
+            }
         }
     }
 }
@@ -200,18 +280,17 @@ pub(super) struct Partitions {
     ended: watch::Sender<()>,
     states: Arc<ModuleStates>,
     alerts: Arc<Alerts>,
-    /// The actions in progress.
-    actions: Progress,
+    trail: Trail,
 }
 
 impl Partitions {
-    pub(super) fn new(states: Arc<ModuleStates>, alerts: Arc<Alerts>) -> Self {
+    pub(super) fn new(states: Arc<ModuleStates>, alerts: Arc<Alerts>, trail: Trail) -> Self {
         Self {
             table: Mutex::new(Table::default()),
             ended: watch::Sender::new(()),
             states,
             alerts,
-            actions: Progress::new(),
+            trail,
         }
     }
 
@@ -349,10 +428,11 @@ impl Partitions {
         [members, others]
     }
 
-    /// An action starts; `None` once the Core stops.
-    pub(super) fn begin_action(&self) -> Option<InProgress> {
+    /// An action starts, which the end of the process waits for; true when the Core stops, and it is to be
+    /// refused.
+    pub(super) fn begin_action(&self) -> (InProgress, bool) {
         let table = self.table();
-        (!table.stopping).then(|| self.actions.begin())
+        (self.trail.begin(), table.stopping)
     }
 
     /// `module` ran past its budget in `partition`: when that was a consumer of an opening, the
@@ -502,10 +582,11 @@ impl Execution {
             .partitions
             .begin(&handlers.registry(), opening.partition, reply)?;
         let (pool, threads) = (self.pool.clone(), self.threads.clone());
+        let runtime = self.runtime.clone();
         self.runtime.spawn(async move {
             // The job answers for itself. One that does not run drops `life`, which answers.
             let _ = pool
-                .run(move || open(life, opening, handlers, &threads))
+                .run(move || open(life, opening, handlers, &threads, runtime))
                 .await;
         });
         Ok(PartitionBringUp(opened))
@@ -578,10 +659,11 @@ impl Execution {
                 close.finished().await;
             }
         }
-        if !self.partitions.actions.none(deadline).await {
+        let actions = self.trail.actions();
+        if !actions.none(deadline).await {
             log::line(format_args!(
                 "{} actions did not end: their audit entries may be missing",
-                self.partitions.actions.count()
+                actions.count()
             ));
         }
         self.core_db.stop();
@@ -629,7 +711,13 @@ struct Delivering {
 
 /// The first step of an opening, on a thread of the pool: no module code runs in it. The thread of
 /// the second step is started first, so that one the host refuses leaves no file open.
-fn open(life: Opening, opening: PartitionOpening, handlers: Handlers, threads: &Progress) {
+fn open(
+    life: Opening,
+    opening: PartitionOpening,
+    handlers: Handlers,
+    threads: &Progress,
+    runtime: Handle,
+) {
     let PartitionOpening {
         partition: _,
         files,
@@ -646,7 +734,7 @@ fn open(life: Opening, opening: PartitionOpening, handlers: Handlers, threads: &
         .spawn(move || {
             let _running = running;
             if let Ok(delivering) = given.recv() {
-                deliver(delivering, handlers, &writers_running);
+                deliver(delivering, handlers, &writers_running, &runtime);
             }
         });
     if let Err(error) = started {
@@ -686,7 +774,7 @@ fn open(life: Opening, opening: PartitionOpening, handlers: Handlers, threads: &
 
 /// The second step of an opening, on its own thread: delivers the outboxes, starts the writers and
 /// has the partition serve, or closes everything when it was locked meanwhile.
-fn deliver(delivering: Delivering, handlers: Handlers, threads: &Progress) {
+fn deliver(delivering: Delivering, handlers: Handlers, threads: &Progress, runtime: &Handle) {
     let Delivering {
         mut life,
         open,
@@ -734,6 +822,7 @@ fn deliver(delivering: Delivering, handlers: Handlers, threads: &Progress) {
     let mut writers = PartitionWriters {
         partition: life.generation.partition(),
         writers: Vec::new(),
+        owed: Notify::new(),
     };
     let mut handles = open.into_write_handles().into_iter();
     let mut failure = None;
@@ -764,6 +853,9 @@ fn deliver(delivering: Delivering, handlers: Handlers, threads: &Progress) {
     let writers = Arc::new(writers);
     if failure.is_none() && life.owner.serve(life.generation, &writers, report) {
         life.serves = true;
+        let sending =
+            writers.send_owed_entries(life.owner.trail.clone(), Arc::clone(&life.owner.alerts));
+        runtime.spawn(sending);
         return;
     }
     writers.stop();

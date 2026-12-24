@@ -233,6 +233,9 @@ stored! {
         IntruderRefused = "intruder_refused" { socket, intruder },
         SocketStuck = "socket_stuck" { socket },
         EgressProxyAway = "egress_proxy_away" {},
+        AuditWriterAway = "audit_writer_away" {},
+        AuditEntryRefused = "audit_entry_refused" {},
+        AuditLogReplaced = "audit_log_replaced" {},
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -285,7 +288,7 @@ impl Alert {
     }
 
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
-    /// is, and so are the alerts about the sockets of the Core and the loss of other alerts.
+    /// is, and so are the alerts about the sockets of the Core, the audit log and the loss of other alerts.
     pub fn is_security(&self) -> bool {
         match self {
             Self::EveryAdult(_) => true,
@@ -294,6 +297,9 @@ impl Alert {
                 InstanceAdminAlert::AlertsDropped
                     | InstanceAdminAlert::IntruderRefused { .. }
                     | InstanceAdminAlert::SocketStuck { .. }
+                    | InstanceAdminAlert::AuditWriterAway
+                    | InstanceAdminAlert::AuditEntryRefused
+                    | InstanceAdminAlert::AuditLogReplaced
             ),
         }
     }

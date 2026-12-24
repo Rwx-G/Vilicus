@@ -109,6 +109,10 @@ for unit in $core vilicus-gateway.service $audit vilicus-plugin@a.service vilicu
   done
 done
 is "the Core still runs" "$(systemctl is-active $core)" active
+# Story 6.2: it is the shipped Core, which sent the entry of the new instance.
+one_entry="${begun_log% 0} 2"
+recorded() { test "$(status)" = "$one_entry"; }
+wait_for "the shipped Core adds its entry" recorded
 for user in vilicus-core vilicus-egress vilicus-gate-user; do
   is "$user" "$(ask_audit $user "cgroup $core")" "Permission denied"
 done
@@ -153,14 +157,14 @@ is "the first log is back" "$(status)" "$one_entry"
 
 # --- The files are those of the writer for as long as it runs
 sudo cp -p "$kept/audit.db" "$kept/older"
-is "an entry" "$(unit_asks $core --append $append)" "audit: recorded at 2"
-two_entries="${begun_log% 0} 2"
+is "an entry" "$(unit_asks $core --append $append)" "audit: recorded at 3"
+three_entries="${begun_log% 0} 3"
 sudo mv $logs/audit.db-wal "$kept/wal"
 is "a write-ahead log that is gone is said" "$(status)" "audit: audit.damaged"
 wait_for "its entries are saved" said $audit 'audit.db-wal was removed or replaced, and what it held is now in audit.db'
 is "the Core is not told that an entry is kept" "$(unit_asks $core --append $append)" "audit: audit.damaged"
 sudo systemctl restart $audit
-is "no entry was lost" "$(status)" "$two_entries"
+is "no entry was lost" "$(status)" "$three_entries"
 sudo cp "$kept/older" $logs/audit.db
 is "an older log written over it is said" "$(unit_asks $core --append $append)" "audit: audit.damaged"
 sudo systemctl stop $audit
@@ -172,7 +176,7 @@ sudo find $logs -mindepth 1 -delete
 sudo cp -p "$kept/older" $logs/audit.db
 override $audit Restart=no
 sudo systemctl start $audit
-is "an entry after the copy" "$(unit_asks $core --append $append)" "audit: recorded at 2"
+is "an entry after the copy" "$(unit_asks $core --append $append)" "audit: recorded at 3"
 sudo systemctl kill --signal=KILL $audit
 ended() { ! systemctl is-active --quiet $audit; }
 wait_for "the writer is dead" ended

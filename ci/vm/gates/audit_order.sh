@@ -1,6 +1,7 @@
 # Story 5.4, AC8 (AD-17): the operator or the host stops the Core and the audit writer, during an action. The Core
 # ends first, so the writer still takes the entry of that action. Story 6.1, AC6: also when the writer alone is told
-# to stop first. The writer is the shipped one; the Core is the testbed's, which sends it one entry.
+# to stop first. Story 6.2, AC5: the entry is the one the Core makes of the action. The writer
+# is the shipped one; the Core is the testbed's, but for the end, where the shipped one is.
 . "$(dirname "$0")/common.sh"
 . "$here/instance.sh"
 
@@ -9,7 +10,8 @@ socket=/run/vilicus/audit/append.sock
 sudo install -m 0755 -t $opt "$testbed/vilicus-testbed"
 # shellcheck disable=SC2086
 at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
-entries=0
+# How many entries the log had when the writer last opened it.
+opened() { journal_of $audit | sed -n 's/^vilicus audit: the log .* is open, entries=\([0-9]*\)$/\1/p' | tail -n 1; }
 override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --stop-during-a-call /var/lib/vilicus/work $socket"
 
 # Starts all of Vilicus, and waits for the action.
@@ -19,7 +21,8 @@ begin() {
   sudo install -d -o vilicus-core -m 0700 /var/lib/vilicus/work
   begun=$(date '+%Y-%m-%d %H:%M:%S.%6N')
   sudo systemctl start vilicus.target
-  wait_for "the audit writer came with the Core" said $audit "^vilicus audit: the log .* is open, entries=$entries\$"
+  wait_for "the audit writer came with the Core" said $audit '^vilicus audit: the log .* is open, entries='
+  entries=$(opened)
   wait_for "the action" said $core '^the call runs$'
   # Not before it runs: systemd shows no watchdog for a unit it never started.
   unit_holds $core ExecStart
@@ -32,7 +35,7 @@ recorded() {
   wait_for "$name: the audit writer ended" said $audit '^Stopped vilicus-audit'
   sudo journalctl --no-pager -o short-precise --since "$begun" -u $core -u $audit
   said $core '^committed: true, keys wiped: true$' || failed "$name: the action was not committed"
-  said $core "^entry: recorded at $entries\$" || failed "$name: the entry was not acknowledged"
+  if said $core 'is not known to be recorded'; then failed "$name: the entry was not acknowledged"; fi
   said $audit "^vilicus audit: the log is closed, entries=$entries\$" || failed "$name: the log does not end with it"
   if said $audit 'is served no more'; then failed "$name: the writer did not wait for the Core"; fi
   local order=${2:-Stopping vilicus-core Stopped vilicus-core Stopping vilicus-audit Stopped vilicus-audit}
@@ -79,6 +82,10 @@ sudo systemctl start vilicus.target
 sudo systemctl start $audit $core
 main=$(main_pid $core)
 writer=$(main_pid $audit)
+# Story 6.2: the shipped Core tells the shipped writer that the instance was made, once.
+counted() { sudo $opt/vilicus-testbed audit --status /run/vilicus/audit/admin/admin.sock | sed -n 's/^audit: log .* at //p'; }
+made() { test "$(counted)" = $((entries + 1)); }
+wait_for "the entry of the new instance" made
 replaced() { local now; now=$(main_pid $audit); test "$now" != 0 && test "$now" != "$writer"; }
 sudo systemctl kill --signal=KILL $audit
 wait_for "the audit writer is started again" replaced
@@ -89,3 +96,11 @@ sudo systemctl restart $audit
 wait_for "the audit writer restarted" replaced
 sleep 1
 is "a restart of the audit writer leaves the Core" "$(systemctl is-active $core) $(main_pid $core)" "active $main"
+is "the entry is recorded once" "$(counted)" $((entries + 1))
+# The Core connects again by itself, and records on.
+at_a_terminal "a command after the restart" 1 expect "the security delays are not suspended" -- /usr/bin/vilicus clock acknowledge
+is "the command has its entry" "$(counted)" $((entries + 2))
+# While the writer is down no command runs, and the operator is told where to look.
+override $audit Type=exec WatchdogSec=0 ExecStart= "ExecStart=$opt/python3 $opt/unit_probe.py listen @vilicus-gate-audit"
+sudo systemctl restart $audit
+at_a_terminal "a command without the audit writer" 1 expect "The audit writer records nothing now" -- /usr/bin/vilicus clock acknowledge

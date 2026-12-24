@@ -4,15 +4,17 @@
 use std::cell::Cell;
 use std::time::Duration;
 
+use vilicus_storage::CommitError;
+
 use super::Commits;
 
 thread_local! {
     static COMMITS: Cell<Commits> = const { Cell::new(Commits::NONE) };
 }
 
-/// Counts one `COMMIT` of this thread that took `duration`.
-pub(crate) fn record(duration: Duration) {
-    COMMITS.with(|commits| commits.set(commits.get().and(duration)));
+/// Counts one `COMMIT` of this thread that took `duration` and ended as `committed`.
+pub(crate) fn record(duration: Duration, committed: &Result<(), CommitError>) {
+    COMMITS.with(|commits| commits.set(commits.get().and(duration, committed)));
 }
 
 /// The commits of this thread since the last call.

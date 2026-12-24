@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{TimedWrite, WriteTiming};
+use super::WriteTiming;
 use crate::log;
 
 /// The latency one action through the whole pipeline stays under at the 99th percentile on the
@@ -104,41 +104,21 @@ impl ActionTimer {
         }
     }
 
-    /// The action's call ran on its file's writer.
-    pub(super) fn written<T>(self, write: TimedWrite<T>) -> Unacknowledged<T> {
-        Unacknowledged {
-            received: self.received,
-            value: write.value,
-            write: write.timing,
-        }
-    }
-}
-
-/// The outcome of an action whose audit entry is not acknowledged yet.
-pub(super) struct Unacknowledged<T> {
-    received: Instant,
-    value: T,
-    write: WriteTiming,
-}
-
-impl<T> Unacknowledged<T> {
-    /// Awaits `append`, which appends the audit entry of the outcome and gives the outcome back once
-    /// the audit writer acknowledged it, and records the action's latency in `latencies`. An append
-    /// that fails gives its error, and the outcome is not answered.
-    pub(super) async fn acknowledged<E, F: Future<Output = Result<T, E>>>(
+    /// The action's audit entry is acknowledged, `audit` after it was asked for, for a call that ran as
+    /// `write` says: records its latency in `latencies`.
+    pub(super) fn acknowledged(
         self,
-        append: impl FnOnce(T) -> F,
+        write: WriteTiming,
+        audit: Duration,
         latencies: &ActionLatencies,
-    ) -> Result<(T, ActionLatency), E> {
-        let asked = Instant::now();
-        let value = append(self.value).await?;
+    ) -> ActionLatency {
         let latency = ActionLatency {
-            write: self.write,
-            audit: asked.elapsed(),
+            write,
+            audit,
             total: self.received.elapsed(),
         };
         latencies.record(&latency);
-        Ok((value, latency))
+        latency
     }
 }
 

@@ -16,6 +16,7 @@ use super::journal::encode_row;
 use super::tests::{KEY, KEY_BYTES, module, noon, raw_connection, registry_of, scratch_dir};
 use super::tests_call::{ella, own_action};
 use super::{CallResult, Invocation, Stamper, journal_retention, purge_expired_journal, run_call};
+use crate::audit::tests::audited;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -134,6 +135,7 @@ fn commit<T>(
     body: impl FnOnce(&mut dyn vilicus_module_api::Records) -> Result<T, vilicus_module_api::WriteError>,
 ) -> T {
     let invocation = Invocation {
+        audited: audited(),
         call_id: call_id.into(),
         request_hash: None,
         delivery: None,
@@ -146,7 +148,12 @@ fn commit<T>(
         clock,
         body,
     ) {
-        Ok(CallResult::Committed(outcome)) => outcome.value,
+        Ok(CallResult::Committed(outcome)) => {
+            // As the Core does once the audit log has the entry, which goes by the call id until then.
+            let recorded = [outcome.entry.entry().id];
+            handle.remove_audit_intents(&recorded).expect("removed");
+            outcome.value
+        }
         _ => panic!("the call commits"),
     }
 }
@@ -313,11 +320,14 @@ fn the_purge_checkpoint_waits_for_a_reader_and_completes_once_it_ends() {
     for completes in [true, false] {
         let (file, mut handle) = open_in(module, Partition::Household, "retention-reader");
         let (end, ended) = mpsc::channel::<()>();
+        let (left, has_left) = mpsc::channel::<()>();
         if completes {
             let busy = end.clone();
             handle.observe_checkpoint_retries(Box::new(move |_| {
-                // The reader waits for the first; later sends find no receiver.
+                // The reader waits for the first, and is gone before the next attempt, however slow the host:
+                // the attempts are few. Later sends find nobody.
                 let _ = busy.send(());
+                let _ = has_left.recv();
             }));
         }
         let start = noon();
@@ -337,6 +347,7 @@ fn the_purge_checkpoint_waits_for_a_reader_and_completes_once_it_ends() {
             ended.recv().expect("released");
             reader.execute_batch("COMMIT").expect("end the snapshot");
             reader.close().expect("close the reader");
+            drop(left);
         });
         started.recv().expect("the reader holds its snapshot");
         let now = UtcMillis::from_millis(start.as_millis() + 31 * DAY).expect("in range");

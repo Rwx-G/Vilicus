@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vilicus_core::api::{ApiFiles, Apis, Layered, NoApiFiles};
+use vilicus_core::audit::Audited;
 use vilicus_core::availability::{Generation, ModuleStates, MonotonicClock};
 use vilicus_core::boundary::Boundary;
 use vilicus_core::bus::{DeliveryReport, Link, LinkTable, deliver_outbox};
@@ -20,7 +21,8 @@ use vilicus_core::testing::{
 };
 use vilicus_module_api::Value;
 use vilicus_types::{
-    CallId, HANDLER_TIME_BUDGET, Id, ModuleName, Principal, Source, Taint, UtcMillis,
+    ActionName, CallId, HANDLER_TIME_BUDGET, Id, ModuleName, Principal, Source, Taint, Tier,
+    UtcMillis,
 };
 
 /// Test key only; the Core derives one key per file.
@@ -271,6 +273,12 @@ impl House {
         let now = stamper.now();
         let id = Id::new_v7(now, stamper.id_random()).expect("after the epoch");
         Invocation {
+            audited: Audited::new(
+                ActionName::from_static("testbed.act"),
+                Tier::ReversibleWrite,
+                &true,
+            )
+            .expect("hashed"),
             call_id: CallId::from(id),
             request_hash: None,
             delivery: None,

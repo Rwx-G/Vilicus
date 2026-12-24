@@ -162,11 +162,17 @@ group() {
 }
 is "a client of OpenSSL gets the hybrid group" "$(group)" X25519MLKEM768
 for one in X25519 secp256r1; do is "one that has $one alone connects" "$(group -groups $one)" $one; done
-is "one that has secp384r1 alone does not" "$(group -groups secp384r1)" ""
 is "one that has it beside others gets the group of its share" "$(group -groups X25519:secp256r1:secp384r1)" X25519
-if openssl s_client -connect 10.77.0.1:443 -tls1_2 </dev/null >"$work/old" 2>&1; then failed "TLS 1.2 is accepted"; fi
-grep -q "alert protocol version" "$work/old" || failed "TLS 1.2 is refused otherwise: $(cat "$work/old")"
-echo "ok: TLS 1.2 is refused"
+# What a client with these options of OpenSSL is refused with: an alert of the Gateway, not a connection that broke.
+is_refused() {
+  local what=$1 alert=$2
+  shift 2
+  if openssl s_client -connect 10.77.0.1:443 "$@" </dev/null >"$work/refused" 2>&1; then failed "$what is accepted"; fi
+  grep -q "alert $alert" "$work/refused" || failed "$what is refused otherwise: $(cat "$work/refused")"
+  echo "ok: $what is refused"
+}
+is_refused "a client that has secp384r1 alone" "handshake failure" -groups secp384r1
+is_refused "TLS 1.2" "protocol version" -tls1_2
 
 # --- AC4: a public peer, refused by the kernel, and by the Gateway where the kernel would let it in
 is "the kernel refuses a public peer" "$(ask_from public https://10.77.0.1 -k)" 000

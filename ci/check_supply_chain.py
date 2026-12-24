@@ -18,6 +18,10 @@
   it forbids or whose crates miss a feature it requires, on a source without an exception other than aws-lc-rs and aws-lc-sys, and on
   exceptions that are not those D28's row of doc/decisions.md lists or their recorded
   amendments.
+- Locked, never compiled (D177): Cargo.lock also holds packages that only a feature nobody enables
+  would build, and `cargo metadata` shows them as part of the tree. Those `[never_compiled]` of
+  ci/primitive_sources.toml names are absent from `cargo tree`, which resolves features as a build
+  does, over all features of the workspace, all platforms and all kinds of dependency.
 - Vendored sources (`--vendor`): vendor/ holds exactly what `cargo vendor --locked
   --versioned-dirs` writes from Cargo.lock, byte for byte.
 
@@ -225,6 +229,8 @@ def check_primitive_sources(
     violations: list[str] = []
     sources: dict = config.get("source", {})
     not_primitive: dict = config.get("not_primitive", {})
+    # That these are compiled by nothing is for check_never_compiled.
+    never_compiled: dict = config.get("never_compiled", {})
     packages = _packages(metadata)
     nodes = {node["id"]: node for node in (metadata.get("resolve") or {}).get("nodes", [])}
     resolved = {package_id: [dep["pkg"] for dep in node["deps"]] for package_id, node in nodes.items()}
@@ -305,7 +311,8 @@ def check_primitive_sources(
                 covered.setdefault(package_id, set()).add(name)
     for package_id, package in sorted(packages.items(), key=lambda item: (item[1]["name"], item[1]["version"])):
         name = package["name"]
-        if is_cryptographic(package) and name not in sources and name not in not_primitive and package_id not in covered:
+        known = name in sources or name in not_primitive or name in never_compiled
+        if is_cryptographic(package) and not known and package_id not in covered:
             violations.append(
                 f"primitive sources: {name} {package['version']} is classified as cryptographic and is neither a "
                 f"primitive source of ci/{PRIMITIVE_SOURCES_FILE.name} nor reached only through those that bring "
@@ -331,6 +338,25 @@ def check_primitive_sources(
         for crate, features in source.get("brought_features", {}).items():
             details.append(f"{crate} with {', '.join(f'`{feature}`' for feature in features)}")
         listing.append(f"primitive source: {name}{pinned} ({'; '.join(details)}): {source.get('record', '')}")
+    return violations, listing
+
+
+def check_never_compiled(metadata: dict, config: dict, compiled: set[tuple[str, str]]) -> tuple[list[str], list[str]]:
+    """Checks that no package `[never_compiled]` names is one of `compiled`, the name and version of each
+    package some build of the workspace compiles, and returns the violations and one line per entry."""
+    violations, listing = [], []
+    if not compiled & {(package["name"], package["version"]) for package in metadata["packages"]}:
+        violations.append("never compiled: the packages the builds compile are not those of the tree")
+    for name, entry in sorted(config.get("never_compiled", {}).items()):
+        if not isinstance(entry, dict) or not str(entry.get("reason", "")).strip():
+            violations.append(f"never compiled: {name} gives no reason")
+            continue
+        locked = sorted({package["version"] for package in metadata["packages"] if package["name"] == name})
+        if not locked:
+            violations.append(f"never compiled: {name} is not in Cargo.lock; remove its entry")
+        for version in sorted(version for found, version in compiled if found == name):
+            violations.append(f"never compiled: {name} {version} is compiled by a build of the workspace")
+        listing.append(f"never compiled: {name} {', '.join(locked)}: {entry['reason']}")
     return violations, listing
 
 
@@ -383,6 +409,20 @@ def cargo_metadata(root: Path) -> dict:
     return json.loads(output)
 
 
+def compiled_packages(root: Path) -> set[tuple[str, str]]:
+    """The name and version of each package that a build of the workspace compiles for some platform, with
+    any of its features: what cargo's feature resolver keeps, where the lockfile keeps more."""
+    output = subprocess.run(
+        ["cargo", "tree", "--workspace", "--all-features", "--target", "all", "--edges", "normal,build,dev", "--prefix", "none"]
+        + ["--format", "{p}", "--locked", "--config", VENDORED_CONFIG_FILE],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return {(name, version) for name, version in re.findall(r"^(\S+) v(\S+)", output, re.MULTILINE)}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--metadata", type=Path, help="read cargo metadata JSON from this file instead of running cargo")
@@ -396,14 +436,14 @@ def main(argv: list[str] | None = None) -> int:
         metadata = json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata else cargo_metadata(REPO_ROOT)
         allowlist = tomllib.loads(ALLOWLIST_FILE.read_text(encoding="utf-8"))["allowed"]
         deny_config = tomllib.loads(DENY_FILE.read_text(encoding="utf-8"))
+        sources = tomllib.loads(PRIMITIVE_SOURCES_FILE.read_text(encoding="utf-8"))
         primitive_violations, listing = check_primitive_sources(
-            metadata,
-            tomllib.loads(PRIMITIVE_SOURCES_FILE.read_text(encoding="utf-8")),
-            recorded_exceptions(DECISIONS_FILE.read_text(encoding="utf-8")),
+            metadata, sources, recorded_exceptions(DECISIONS_FILE.read_text(encoding="utf-8"))
         )
-        for line in listing:
+        compiled_violations, never_compiled = check_never_compiled(metadata, sources, compiled_packages(REPO_ROOT))
+        for line in [*listing, *never_compiled]:
             print(line)
-        violations = [*run_checks(metadata, allowlist, deny_config), *primitive_violations]
+        violations = [*run_checks(metadata, allowlist, deny_config), *primitive_violations, *compiled_violations]
         passed = f"supply-chain checks passed: {len(metadata['packages'])} packages"
     for violation in violations:
         print(violation)

@@ -75,6 +75,26 @@ impl Files {
         fs::read(self.path(AUDIT_SPOOL_FILE_NAME)).expect("read")
     }
 
+    fn core_db(&self) -> Vec<u8> {
+        fs::read(self.path(CORE_FILE_NAME)).expect("read")
+    }
+
+    fn core_db_once_closed(&self, core: Opened<'_>) -> Vec<u8> {
+        core.close();
+        self.core_db()
+    }
+
+    fn put_core_db(&self, bytes: &[u8]) {
+        fs::write(self.path(CORE_FILE_NAME), bytes).expect("written");
+    }
+
+    /// Puts a new `core.db` in the place of this one, under the same instance key.
+    fn renew_core_db(&self) {
+        fs::remove_file(self.path(CORE_FILE_NAME)).expect("removed");
+        let beside = BesideNewCoreDb::ExistingWrappers;
+        create(&self.paths, &utc(), beside, &*self.clocks).expect("created");
+    }
+
     fn put(&self, bytes: &[u8]) {
         fs::write(self.path(AUDIT_SPOOL_FILE_NAME), bytes).expect("written");
     }
@@ -295,10 +315,162 @@ fn an_older_file_or_none_is_found() {
     core.spool(8).expect("spooled");
     assert_eq!(core.waiting(), some([8]));
     core.close();
-    // The file of another spool has none of this one's.
+    // The file of another spool has none of this one's: its own wait, and what waited is missed.
     files.put(&older);
+    for _ in 0..2 {
+        let core = files.open(SMALL);
+        assert_eq!(core.waiting(), some([1, 2]));
+        assert_eq!(core.told(), 6);
+        core.close();
+    }
+}
+
+/// The review of Story 6.3, M1: an older `core.db`, as from a backup, knows neither the entries that came
+/// since nor that the ring went round. All that the file still has waits again.
+#[test]
+fn an_older_core_db_loses_no_entry_of_the_file() {
+    let files = Files::new("spool-older-core-db");
     let core = files.open(SMALL);
-    assert_eq!(core.waiting(), [None]);
+    core.spool(1).expect("spooled");
+    core.pass(1, 0);
+    core.close();
+    let older = files.core_db();
+    let core = files.open(SMALL);
+    for number in 2..=5 {
+        core.spool(number).expect("spooled");
+    }
+    core.pass(5, 0);
+    for number in 6..=11 {
+        core.spool(number).expect("spooled");
+    }
+    assert_eq!(core.waiting(), some(6..=11));
+    core.close();
+    files.put_core_db(&older);
+    for _ in 0..2 {
+        let core = files.open(SMALL);
+        // The fourth and fifth were sent already, and their slots not used again.
+        assert_eq!(core.waiting(), some(4..=11));
+        assert_eq!(core.told(), 0);
+        core.close();
+    }
+    let core = files.open(SMALL);
+    core.pass(11, 0);
+    core.spool(12).expect("spooled");
+    assert_eq!(core.waiting(), some([12]));
+}
+
+/// The same where the file was made anew since, for another size: it is of a spool that `core.db` does not know.
+#[test]
+fn an_older_core_db_takes_the_spool_that_was_made_since() {
+    let files = Files::new("spool-older-resized");
+    let core = files.open(SMALL);
+    core.spool(1).expect("spooled");
+    core.pass(1, 0);
+    let nothing_waits = files.core_db_once_closed(core);
+    let core = files.open(SMALL);
+    core.spool(2).expect("spooled");
+    let one_waits = files.core_db_once_closed(core);
+    let core = files.open(SMALL);
+    core.pass(2, 0);
+    core.close();
+    let other = SpoolSize {
+        entries: 5,
+        ..SMALL
+    };
+    let core = files.open(other);
+    for number in 3..=5 {
+        core.spool(number).expect("spooled");
+    }
+    core.close();
+    for (older, missed) in [(nothing_waits, 0), (one_waits, 1)] {
+        files.put_core_db(&older);
+        for _ in 0..2 {
+            let core = files.open(other);
+            assert_eq!(core.waiting(), some(3..=5));
+            assert_eq!(core.told(), missed, "what that core.db had waiting");
+            core.close();
+        }
+    }
+}
+
+/// A full spool that `core.db` knows nothing of, reserve included.
+#[test]
+fn a_full_spool_unknown_to_core_db_is_found() {
+    let files = Files::new("spool-older-full");
+    let core = files.open(SMALL);
+    core.state().expect("open");
+    let older = files.core_db_once_closed(core);
+    let core = files.open(SMALL);
+    for number in 1..=8 {
+        core.spool_as(number, Standing::Emergency).expect("room");
+    }
+    core.close();
+    files.put_core_db(&older);
+    let core = files.open(SMALL);
+    assert_eq!(core.waiting(), some(1..=8));
+}
+
+/// An altered entry among those `core.db` does not know hides none of the others.
+#[test]
+fn an_altered_entry_hides_none_that_core_db_does_not_know() {
+    let files = Files::new("spool-older-altered");
+    let core = files.open(SMALL);
+    core.spool(1).expect("spooled");
+    let older = files.core_db_once_closed(core);
+    let core = files.open(SMALL);
+    for number in 2..=5 {
+        core.spool(number).expect("spooled");
+    }
+    core.close();
+    files.put_core_db(&older);
+    let mut bytes = files.bytes();
+    bytes[2 * SLOT + 60] ^= 1;
+    files.put(&bytes);
+    let core = files.open(SMALL);
+    assert_eq!(core.waiting(), [Some(1), None, Some(3), Some(4), Some(5)]);
+}
+
+/// A file that is no spool any more is never replaced without a word: with a new `core.db`, which knows of no
+/// entry, and with one that has none waiting.
+#[test]
+fn a_file_that_is_no_spool_any_more_is_told() {
+    for is_new in [true, false] {
+        for how in ["cut", "marked"] {
+            let files = Files::new(&format!("spool-none-{is_new}-{how}"));
+            let core = files.open(SMALL);
+            core.state().expect("open");
+            let older = files.core_db_once_closed(core);
+            let core = files.open(SMALL);
+            for number in 1..=4 {
+                core.spool(number).expect("spooled");
+            }
+            core.close();
+            let mut bytes = files.bytes();
+            if how == "cut" {
+                bytes.truncate(SLOT / 2);
+            } else {
+                bytes[0] ^= 1;
+            }
+            files.put(&bytes);
+            if is_new {
+                files.renew_core_db();
+            } else {
+                files.put_core_db(&older);
+            }
+            for _ in 0..2 {
+                let core = files.open(SMALL);
+                if how == "marked" && !is_new {
+                    // Its entries say what it is.
+                    assert_eq!(core.waiting(), some(1..=4));
+                    assert_eq!(core.told(), 0);
+                } else {
+                    assert_eq!(core.waiting(), []);
+                    assert_eq!(core.told(), 1, "{is_new} {how}");
+                }
+                core.close();
+            }
+        }
+    }
 }
 
 /// A crash after the entry was written and before `core.db` knew: the file is one entry ahead.
@@ -349,11 +521,6 @@ fn an_entry_written_in_part_is_none() {
 #[test]
 fn the_file_outlives_its_core_db() {
     let files = Files::new("spool-new-core-db");
-    let renew = || {
-        fs::remove_file(files.path(CORE_FILE_NAME)).expect("removed");
-        let beside = BesideNewCoreDb::ExistingWrappers;
-        create(&files.paths, &utc(), beside, &*files.clocks).expect("created");
-    };
     let core = files.open(SMALL);
     for number in 1..=7 {
         core.spool_as(number, Standing::Emergency).expect("spooled");
@@ -363,13 +530,13 @@ fn the_file_outlives_its_core_db() {
         core.spool_as(number, Standing::Emergency).expect("spooled");
     }
     core.close();
-    renew();
+    files.renew_core_db();
     let core = files.open(SMALL);
     // The first two were written over.
     assert_eq!(core.waiting(), some(3..=10));
     core.close();
     fs::write(&files.paths.instance_key, [0x43; 32]).expect("written");
-    renew();
+    files.renew_core_db();
     let core = files.open(SMALL);
     assert_eq!(core.state().expect("a new one").waiting, 0);
     assert_eq!(core.told(), 8);
@@ -393,9 +560,7 @@ fn an_adopted_file_has_no_more_entries_than_slots() {
     let mut bytes = files.bytes();
     bytes[SLOT..2 * SLOT].copy_from_slice(&old);
     files.put(&bytes);
-    fs::remove_file(files.path(CORE_FILE_NAME)).expect("removed");
-    let beside = BesideNewCoreDb::ExistingWrappers;
-    create(&files.paths, &utc(), beside, &*files.clocks).expect("created");
+    files.renew_core_db();
     let core = files.open(SMALL);
     // The number 16, of the entry 17, is the one that was written over.
     let expected = (13..=20).map(|number| (number != 17).then_some(number));

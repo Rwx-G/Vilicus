@@ -12,16 +12,22 @@
 //! - One that was removed, first, last or between, is missing under a number `core.db` says waits.
 //! - An older copy of the file, or another file, has other entries under these numbers, or none.
 //! - A row of an older `core.db` put beside today's others is refused with the file ([`super`]).
+//! - An older `core.db`, or a new one, does not know what came since: the file says it. It is read whole as it
+//!   is opened, and every entry that opens at or past the first one known to wait waits, those that were sent
+//!   as well. A number without its entry before the last of them is one of the above.
+//! - A file that is of another spool than `core.db` says is taken for what it holds, and what `core.db` had
+//!   waiting is missing. One that is no spool any more is replaced.
 //!
-//! Each such entry is passed over with an alert, and the ones after it are sent. What is not found: an older
-//! copy of `core.db` and of the spool together, as nothing of either tells its age. The entries that waited
-//! then are sent again, and recorded once; those that came later are missing without a word.
+//! Each such entry is passed over with an alert, and the ones after it are sent. What is not found is a loss
+//! that both are changed for: an older `core.db`, beside an older spool, none, or one whose last entries, which
+//! that `core.db` does not know, were cut or altered. Nothing of either tells its age. The entries that are
+//! left are sent, and recorded once.
 //!
 //! # A crash between two steps
 //!
-//! An entry that was written while `core.db` could not be is found as the spool is opened: it is sealed for the
-//! number that comes next. One that was sent and not yet passed over is sent again, and the audit writer knows
-//! it by its id.
+//! An entry that was written while `core.db` could not be is found as the spool is opened, as above. One that
+//! was written in part was promised to nobody: it is the last, and the next one takes its place. One that was
+//! sent and not yet passed over is sent again, and the audit writer knows it by its id.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -136,9 +142,14 @@ fn identity_of(row: &AuditSpoolRow) -> AuditSpoolIdentity {
     }
 }
 
-fn slot_of(row: &AuditSpoolRow, number: u64) -> u32 {
-    // Below `slots`, a `u32`. A row has one slot at least.
-    (number % u64::from(row.slots.max(1))) as u32
+/// How many entries wait by `row`.
+fn waiting_of(row: &AuditSpoolRow) -> u64 {
+    row.next - row.first
+}
+
+fn slot_of(slots: u32, number: u64) -> u32 {
+    // Below `slots`, a `u32`. A spool has one slot at least.
+    (number % u64::from(slots.max(1))) as u32
 }
 
 impl Spool {
@@ -153,27 +164,14 @@ impl Spool {
         }
     }
 
-    /// What the file has as the entry `number`; `None` when that is no entry of this spool and number.
-    fn sealed_at(
-        &self,
-        file: &AuditSpoolFile,
-        row: &AuditSpoolRow,
-        number: u64,
-    ) -> Result<Option<Vec<u8>>, Failed> {
-        match file.read(slot_of(row, number))? {
-            Some((written, sealed)) if written == number => self.unsealed(row, number, &sealed),
-            _ => Ok(None),
-        }
-    }
-
     fn unsealed(
         &self,
-        row: &AuditSpoolRow,
+        spool: [u8; 16],
         number: u64,
         sealed: &[u8],
     ) -> Result<Option<Vec<u8>>, Failed> {
         let place = AuditSpoolPlace {
-            spool: row.spool,
+            spool,
             sequence: number,
         };
         match self.key.open(place, sealed) {
@@ -183,59 +181,96 @@ impl Spool {
         }
     }
 
-    /// Opens the spool where the last process left it, or makes one.
+    /// Opens the spool as the disk has it, or makes one.
     fn open(&mut self, keeper: &mut KeeperParts<'_>) -> Result<Ring, Failed> {
-        let store = &mut *keeper.store;
-        let known = store.transaction(|tables| tables.audit_spool())?;
-        let file = AuditSpoolFile::open(&self.directory)?;
-        // How many entries are lost with a file that is gone.
-        let mut lost = 0;
-        let found = match (known, file) {
-            (Some(row), Some(file)) => Some((row, file)),
-            (Some(row), None) => {
-                lost = row.next - row.first;
-                None
-            }
-            (None, Some(file)) => {
-                let adopted = self.adopted(&file)?;
-                lost = adopted.unread;
-                adopted.row.map(|row| (row, file))
-            }
-            (None, None) => None,
+        let known = keeper.store.transaction(|tables| tables.audit_spool())?;
+        let missing = known.as_ref().map_or(0, waiting_of);
+        let Some(file) = AuditSpoolFile::open(&self.directory)? else {
+            return self.made(keeper.store, missing, keeper.wall);
         };
-        if let Some((mut row, file)) = found {
-            let kept = row;
-            while row.next - row.first < u64::from(row.slots)
-                && self.sealed_at(&file, &row, row.next)?.is_some()
-            {
-                row.next += 1;
-            }
-            if row.first < row.next || self.is_as_wanted(&file, &row)? {
-                if row.first < row.next {
-                    log::line(format_args!(
-                        "audit: {} entries wait in the spool, {} of them unknown to core.db",
-                        row.next - row.first,
-                        row.next - kept.next
-                    ));
+        // A first slot that the disk cannot read says nothing, as one that was altered.
+        let said = file.identity().unwrap_or_else(|error| {
+            log::line(format_args!("audit: the spool: {error}"));
+            None
+        });
+        let known_as = known.as_ref().map(identity_of);
+        let holds = |identity: Option<AuditSpoolIdentity>| match identity {
+            Some(identity) => self.held(&file, identity),
+            None => Ok(Held::default()),
+        };
+        let own = holds(known_as)?;
+        let other = holds(said.filter(|said| known_as != Some(*said)))?;
+        // What waits, and how many entries are missing that nobody would look for any more.
+        let (row, lost) = match (known, said) {
+            // Entries prove which spool the file is, whatever its first slot says.
+            (Some(row), _) if own.numbers.is_some() => (Some(own.behind(row)), other.filled),
+            (_, Some(said)) if other.numbers.is_some() => (other.row(said), missing),
+            // Each of its entries is found missing in its turn.
+            (Some(row), None) if missing > 0 => (Some(row), 0),
+            (Some(row), Some(_)) if said == known_as => (Some(row), 0),
+            (_, Some(_)) => (None, missing + other.filled),
+            // What it held cannot be told: once.
+            (_, None) => (None, 1),
+        };
+        let Some(row) = row else {
+            return self.made(keeper.store, lost, keeper.wall);
+        };
+        if waiting_of(&row) == 0 && !self.is_as_wanted(&file, &row) {
+            return self.made(keeper.store, lost, keeper.wall);
+        }
+        if waiting_of(&row) > 0 {
+            let unknown = row.next - known.map_or(row.first, |known| known.next.min(row.next));
+            log::line(format_args!(
+                "audit: {} entries wait in the spool, {} of them unknown to core.db",
+                waiting_of(&row),
+                unknown.min(waiting_of(&row))
+            ));
+        }
+        let kept_first = row.first;
+        let mut ring = Ring {
+            file,
+            row,
+            kept_first,
+        };
+        if known != Some(row) || lost > 0 {
+            self.keep(&mut ring, lost, keeper);
+        }
+        Ok(ring)
+    }
+
+    /// What `file` holds for the spool `identity`: read whole, once, as the spool is opened.
+    fn held(
+        &self,
+        file: &AuditSpoolFile,
+        AuditSpoolIdentity { spool, slots }: AuditSpoolIdentity,
+    ) -> Result<Held, Failed> {
+        let mut held = Held::default();
+        for slot in 0..slots {
+            let (number, sealed) = match file.read(slot) {
+                Ok(Some(written)) => written,
+                Ok(None) => continue,
+                Err(error) => {
+                    // It would keep the spool from being opened for as long as the disk is so.
+                    log::line(format_args!("audit: the spool, slot {slot}: {error}"));
+                    held.filled += 1;
+                    continue;
                 }
-                let kept_first = row.first;
-                let mut ring = Ring {
-                    file,
-                    row,
-                    kept_first,
-                };
-                if known != Some(row) {
-                    self.keep(&mut ring, 0, keeper);
-                }
-                return Ok(ring);
+            };
+            held.filled += 1;
+            if slot_of(slots, number) == slot && self.unsealed(spool, number, &sealed)?.is_some() {
+                let (first, last) = held.numbers.unwrap_or((number, number));
+                held.numbers = Some((first.min(number), last.max(number)));
             }
         }
-        self.made(store, lost, keeper.wall)
+        Ok(held)
     }
 
     /// Whether an empty spool can be kept as it is.
-    fn is_as_wanted(&self, file: &AuditSpoolFile, row: &AuditSpoolRow) -> Result<bool, Failed> {
-        Ok(row.slots == self.size.slots() && file.identity()? == Some(identity_of(row)))
+    fn is_as_wanted(&self, file: &AuditSpoolFile, row: &AuditSpoolRow) -> bool {
+        row.slots == self.size.slots()
+            && file
+                .identity()
+                .is_ok_and(|said| said == Some(identity_of(row)))
     }
 
     /// Makes a new, empty spool in the place of the one there, and tells the instance admin of the `lost`
@@ -264,45 +299,6 @@ impl Spool {
             row,
             kept_first: 0,
         })
-    }
-
-    /// What the entries of `file` say of the spool, for a `core.db` that was made after it: every one that
-    /// opens waits, those that were sent as well, which the audit writer knows.
-    fn adopted(&self, file: &AuditSpoolFile) -> Result<Adopted, Failed> {
-        let mut adopted = Adopted {
-            row: None,
-            unread: 0,
-        };
-        let Some(AuditSpoolIdentity { spool, slots }) = file.identity()? else {
-            return Ok(adopted);
-        };
-        for slot in 0..slots {
-            let Some((number, sealed)) = file.read(slot)? else {
-                continue;
-            };
-            let row = adopted.row.unwrap_or(AuditSpoolRow {
-                spool,
-                slots,
-                first: number,
-                next: number,
-            });
-            let is_there = slot_of(&row, number) == slot;
-            if is_there && self.unsealed(&row, number, &sealed)?.is_some() {
-                adopted.row = Some(AuditSpoolRow {
-                    first: row.first.min(number),
-                    next: row.next.max(number + 1),
-                    ..row
-                });
-            } else {
-                adopted.unread += 1;
-            }
-        }
-        if let Some(row) = &mut adopted.row {
-            // Each is found missing in its turn. One from before the ring went round was put there again.
-            adopted.unread = 0;
-            row.first = row.first.max(row.next.saturating_sub(u64::from(slots)));
-        }
-        Ok(adopted)
     }
 
     /// The most entries that may wait when one of `standing` comes.
@@ -400,7 +396,10 @@ impl Spool {
             .key
             .seal(place, stored.as_bytes())
             .map_err(|_| SpoolRefused::Unavailable)?;
-        if let Err(error) = ring.file.write(slot_of(&ring.row, number), number, &sealed) {
+        if let Err(error) = ring
+            .file
+            .write(slot_of(ring.row.slots, number), number, &sealed)
+        {
             self.failed("the spool cannot be written", &error);
             return Err(SpoolRefused::Unavailable);
         }
@@ -413,9 +412,9 @@ impl Spool {
         let row = &ring.row;
         let mut page = Vec::new();
         for number in row.first..row.next.min(row.first + PAGE) {
-            let entry = match ring.file.read(slot_of(row, number)) {
+            let entry = match ring.file.read(slot_of(row.slots, number)) {
                 Ok(Some((written, sealed))) if written == number => self
-                    .unsealed(row, number, &sealed)
+                    .unsealed(row.spool, number, &sealed)
                     .map_err(|_| SpoolRefused::Unavailable)?,
                 Ok(_) => None,
                 Err(error) => {
@@ -438,7 +437,7 @@ impl Spool {
         self.keep(ring, altered, keeper);
         if ring.row.first == ring.row.next
             && ring.kept_first == ring.row.first
-            && !self.is_as_wanted(&ring.file, &ring.row).unwrap_or(false)
+            && !self.is_as_wanted(&ring.file, &ring.row)
         {
             match self.made(keeper.store, 0, keeper.wall) {
                 Ok(made) => *ring = made,
@@ -448,11 +447,37 @@ impl Spool {
     }
 }
 
-/// What an adopted file holds.
-struct Adopted {
-    row: Option<AuditSpoolRow>,
-    /// Slots with something that is no entry under this instance key.
-    unread: u64,
+/// What a file holds for one spool.
+#[derive(Default)]
+struct Held {
+    /// The lowest and the highest number of the entries that open.
+    numbers: Option<(u64, u64)>,
+    /// Slots with something in them, or that the disk cannot read.
+    filled: u64,
+}
+
+impl Held {
+    /// What waits by `row`, and what came after the `core.db` that has it. A slot was written again only once
+    /// its entry was passed over, so none is missed that is more than a ring behind the last.
+    fn behind(&self, row: AuditSpoolRow) -> AuditSpoolRow {
+        let next = self.numbers.map_or(0, |(_, last)| last + 1).max(row.next);
+        AuditSpoolRow {
+            first: row.first.max(next.saturating_sub(row.slots.into())),
+            next,
+            ..row
+        }
+    }
+
+    /// What waits in the spool `identity`, of which `core.db` knows nothing: all it holds.
+    fn row(&self, identity: AuditSpoolIdentity) -> Option<AuditSpoolRow> {
+        let (first, _) = self.numbers?;
+        Some(self.behind(AuditSpoolRow {
+            spool: identity.spool,
+            slots: identity.slots,
+            first,
+            next: first,
+        }))
+    }
 }
 
 fn tell_altered(

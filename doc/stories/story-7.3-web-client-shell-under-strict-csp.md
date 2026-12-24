@@ -139,14 +139,18 @@ They are drafted as D180, Proposed.
 | AC6 | **Pass** | The probes in the module of the page; the control page, where all of them succeed; "Lit makes its policy before a line of the client runs"; the probe `second_lit_policy` |
 | AC7 | **Pass** for the policy | `frames_come_from_the_content_origin_alone`; in browsers, a frame from elsewhere and one that sends itself elsewhere reach nothing, by the log of that origin |
 
-**Gates,** on `51e8e6ea`, the last commit of code, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1835 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`. Also `web/check.sh` (no advisory, registry signatures verified), the argon2id and HPKE oracles, `ci/key_memory.py`, and the build of the release artefacts with the package. No Cargo manifest or lockfile changed, so `cargo deny`, `vet` and `audit` were not run.
+**Merged** with the epic at `31b218ef`, as `5b0ed1e7`, without a conflict.
 
-**Browsers,** by `web/browser/run.sh` on the same commit: Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1, each as a desktop and as an Android phone: 96 tests, all pass.
+**Gates,** on that merge, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1842 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`. Also `web/check.sh` (no advisory, registry signatures verified), the argon2id and HPKE oracles, and `ci/key_memory.py` (182 checks passed; the one of `coredumpctl` skipped, for want of it on this host). This story changes no Cargo manifest or lockfile, so `cargo deny`, `vet` and `audit` were not run.
 
-**Each commit** was linted and checked alone, with the tests of `vilicus-gateway` and `vilicus` on the first two. The third and the fourth change no Rust code, and the workspace was tested on the fourth.
+**Browsers,** by `web/browser/run.sh` on the same merge: Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1, each as a desktop and as an Android phone: 96 tests, all pass.
+
+**Each commit** was linted and checked alone, with the tests of `vilicus-gateway` and `vilicus` on the first two. The third and the fourth change no Rust code, and the workspace was tested on the fourth, `51e8e6ea` (1835 passed).
 
 **Mutations,** all refused. In the executable, against the browsers: remote images, styles and requests with inline styles; frames and forms to anywhere; no Trusted Types; a second policy; no styles; no `frame-ancestors`; a client that writes to `localStorage`; one that sets an inline style. In `web/`: a line more in the bundle, a source changed without it, a logo with other line ends, `innerHTML`, a colour too pale, a module before Lit.
 
 **Found by the checks on the way:** the first bundle came from logos with the line ends of Windows, so CI would have built another; the build refuses that now. The first place of the bundle, `web/dist/`, is one that no shipped crate may include from (D102), so it moved into the crate.
 
-**Not run:** the release gates in the VM, whose turn is after others; `ci/vm/gates/gateway.sh` checks the client there and its new lines have not run yet. Nor the jobs on GitHub's runners, since nothing was pushed, nor a real Android phone.
+**In the Debian 13 VM,** with the package built from `51e8e6ea`, before the merge, all pass: `package-executables-start`, `package-installs-upgrades-and-goes`, `package-purge-erases-once-confirmed`, `package-units-hold-their-profile`, `package-core-ready-and-stopped`, `package-units-are-confined`, and `package-gateway`, which now asks the setup listener for the client, its policy, two nonces and each file it names.
+
+**Not run:** the other release gates; those above on the merge, which changes the Core and nothing of the Gateway; the jobs on GitHub's runners, since nothing was pushed; a real Android phone.

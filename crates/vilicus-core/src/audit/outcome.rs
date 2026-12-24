@@ -19,6 +19,9 @@ const fn failed(code: &'static str) -> AuditOutcome {
     AuditOutcome::Failed(ErrorCode::from_static(code))
 }
 
+/// Of a delivery whose event does not decode.
+pub(crate) const MALFORMED_EVENT: AuditOutcome = failed("event.malformed");
+
 /// Of a call that did not commit.
 pub(crate) fn of_call(error: &HandlerError) -> AuditOutcome {
     match error {

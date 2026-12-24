@@ -9,6 +9,7 @@ use crate::boundary::HandlerError;
 use crate::keys::KeyError;
 use crate::record::RecordError;
 use crate::recovery::RecoveryRefused;
+use crate::sockets::admin::AdminRefused;
 use crate::unlock::UnlockRefused;
 
 pub(crate) const fn refused(code: &'static str) -> AuditOutcome {
@@ -21,6 +22,20 @@ const fn failed(code: &'static str) -> AuditOutcome {
 
 /// Of a delivery whose event does not decode.
 pub(crate) const MALFORMED_EVENT: AuditOutcome = failed("event.malformed");
+
+/// Of a command of the CLI that gave no result.
+pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
+    match error {
+        AdminRefused::CoreDbFailed => AuditOutcome::Failed(error.code()),
+        AdminRefused::CoreDbNotOpen
+        | AdminRefused::Busy
+        | AdminRefused::NotSuspended
+        | AdminRefused::DoubtedAgain
+        | AdminRefused::NotRecorded
+        | AdminRefused::DoneUnrecorded
+        | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
+    }
+}
 
 /// Of a call that did not commit.
 pub(crate) fn of_call(error: &HandlerError) -> AuditOutcome {

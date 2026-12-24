@@ -858,21 +858,24 @@ impl CoreDb {
         .await
     }
 
-    /// The audit entries of the changes made here that the audit log is not known to have, the oldest first.
-    pub(crate) async fn owed_entries(&self) -> Result<Vec<OwedEntry>, CoreDbError> {
+    /// The audit entries of the changes made here that the audit log is not known to have, the oldest first,
+    /// and how many others are there that cannot be read.
+    pub(crate) async fn owed_entries(&self) -> Result<(Vec<OwedEntry>, usize), CoreDbError> {
         let stored = self.read(|tables| tables.audit_entries()).await?;
         let count = stored.len();
         let owed: Vec<OwedEntry> = stored
             .iter()
             .filter_map(|(_, entry)| OwedEntry::from_stored(entry))
             .collect();
-        if owed.len() < count {
-            log::line(format_args!(
-                "core.db: {} audit entries are of no form this version knows, and are not sent",
-                count - owed.len()
-            ));
-        }
-        Ok(owed)
+        let unreadable = count - owed.len();
+        Ok((owed, unreadable))
+    }
+
+    /// Keeps `entry`, whatever it is, as one that is owed.
+    #[cfg(test)]
+    pub(crate) async fn plant_audit_entry(&self, id: Id, entry: Vec<u8>) {
+        let planted = self.read(move |tables| tables.append_audit_entry(id, &entry));
+        planted.await.expect("planted");
     }
 
     /// Forgets the audit entry `id`: the audit log has it.

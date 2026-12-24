@@ -44,6 +44,7 @@ fn owed_by_core(runtime: &Runtime, core_db: &Opening) -> usize {
     runtime
         .block_on(core_db.owed_entries())
         .expect("read")
+        .0
         .len()
 }
 
@@ -245,6 +246,27 @@ fn the_entries_of_core_db_are_sent_once() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action.as_str(), "instance.create");
     assert_eq!(entries[0].outcome, AuditOutcome::Done);
+}
+
+/// An entry of `core.db` that cannot be read stays, is told to the instance admin once, and holds no other back.
+#[test]
+fn an_unreadable_entry_of_core_db_is_told_once() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-unreadable");
+    let planting = core_db.get().expect("open");
+    runtime.block_on(planting.plant_audit_entry(id(9), b"no entry".to_vec()));
+    let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
+    let sending = runtime.spawn(trail.clone().send_core_entries());
+    until(|| owed_by_core(&runtime, &core_db) == 0);
+    for _ in 0..3 {
+        trail.owes_core_entry();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    sending.abort();
+    let (_, unreadable) = runtime.block_on(planting.owed_entries()).expect("read");
+    assert_eq!(unreadable, 1, "it is kept");
+    let told = Alert::from(InstanceAdminAlert::AuditEntryRefused);
+    assert_eq!((alerts.raised(), alerts.times_raised()), (vec![told], 1));
 }
 
 /// Review L1: an unlock whose caller leaves has its entry, and the end of the process waits for it.

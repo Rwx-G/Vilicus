@@ -36,6 +36,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
@@ -45,7 +46,7 @@ use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{AuditEntry, AuditError, AuditOutcome};
 use vilicus_types::{ClientFacingError, ErrorCode, Id, MessageKey, RetryClass};
 
-use crate::alert::Alerts;
+use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::clock::{Clocks, HostClocks};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::execution::{InProgress, Progress};
@@ -170,6 +171,9 @@ pub struct Trail(Arc<Shared>);
 struct Shared {
     link: mpsc::Sender<Asked>,
     core_db: Arc<Opening>,
+    alerts: Arc<Alerts>,
+    /// The instance admin knows of entries of `core.db` that cannot be read.
+    is_unreadable_told: AtomicBool,
     /// What the end of the process waits for, within [`CLOSE_BOUND`].
     actions: Progress,
     /// Told when an entry `core.db` holds could not be sent.
@@ -194,11 +198,19 @@ impl Trail {
     ) -> io::Result<Self> {
         let (link, asked) = mpsc::channel(QUEUED);
         let thread = SocketThread::start()?;
-        let serving = Link::new(socket, thread, alerts, Arc::clone(&core_db), bounds);
+        let serving = Link::new(
+            socket,
+            thread,
+            Arc::clone(&alerts),
+            Arc::clone(&core_db),
+            bounds,
+        );
         runtime.spawn(serving.serve(asked));
         Ok(Self(Arc::new(Shared {
             link,
             core_db,
+            alerts,
+            is_unreadable_told: AtomicBool::new(false),
             actions: Progress::new(),
             owed: Notify::new(),
             bounds,
@@ -326,7 +338,15 @@ impl Trail {
     }
 
     async fn send_entries_of(&self, core_db: &CoreDb) -> Result<(), CoreDbError> {
-        for owed in core_db.owed_entries().await? {
+        let (owed, unreadable) = core_db.owed_entries().await?;
+        if unreadable > 0 && !self.0.is_unreadable_told.swap(true, Ordering::Relaxed) {
+            log::line(format_args!(
+                "core.db: {unreadable} audit entries are of no form this version knows: they stay there, and \
+                 are not sent"
+            ));
+            self.0.alerts.raise(InstanceAdminAlert::AuditEntryRefused);
+        }
+        for owed in owed {
             match self.append(&owed).await {
                 Ok(()) => core_db.entry_recorded(owed.entry().id).await?,
                 // The writer keeps the one it has, whatever is asked: the next ones are not held back.

@@ -48,8 +48,9 @@ fn text(response: Response<Content>) -> String {
     String::from_utf8(response.into_body().into_bytes().to_vec()).expect("text")
 }
 
-/// The one nonce of the policy, and that of the script of the document.
-fn nonces(response: Response<Content>) -> (String, String) {
+/// The one nonce of the policy, which the document does not have: with it, its script could import a module of any
+/// origin.
+fn nonce_of(response: Response<Content>) -> String {
     let scripts = directives(&response)["script-src"].clone();
     let of_policy = scripts
         .iter()
@@ -57,10 +58,9 @@ fn nonces(response: Response<Content>) -> (String, String) {
         .expect("a nonce")
         .to_owned();
     let document = text(response);
-    let (_, rest) = document.split_once("nonce=\"").expect("a nonce");
-    let (of_script, rest) = rest.split_once('"').expect("its end");
-    assert!(!rest.contains("nonce"), "{document}");
-    (of_policy, of_script.to_owned())
+    assert!(!document.contains("nonce"), "{document}");
+    assert!(!document.contains(&of_policy), "{document}");
+    of_policy
 }
 
 /// AC2 and AC7: the whole policy, written out by hand here, on each kind of listener.
@@ -97,15 +97,14 @@ fn a_page_has_the_policy_of_the_client() {
     }
 }
 
-/// AC2: each answer has a nonce of its own, that of its script, and no browser may keep it for another load.
+/// AC2: each answer has a nonce of its own, and no browser may keep it for another load.
 #[test]
 fn a_nonce_is_used_once() {
     let mut seen = HashSet::new();
     for _ in 0..100 {
         let response = page(Kind::Https, NAMED, "/");
         assert_eq!(header(&response, "cache-control"), "no-store");
-        let (of_policy, of_script) = nonces(response);
-        assert_eq!(of_policy, of_script);
+        let of_policy = nonce_of(response);
         assert_eq!(of_policy.len(), 32);
         assert!(of_policy.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert!(seen.insert(of_policy));
@@ -200,8 +199,7 @@ fn an_unknown_address_is_a_page_for_a_browser_alone() {
     let missing = page(Kind::Https, NAMED, "/nothing");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert_eq!(header(&missing, "cache-control"), "no-store");
-    let (of_policy, of_script) = nonces(missing);
-    assert_eq!(of_policy, of_script);
+    assert_eq!(nonce_of(missing).len(), 32);
     for accept in [
         None,
         Some("*/*"),

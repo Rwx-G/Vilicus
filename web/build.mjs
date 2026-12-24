@@ -82,8 +82,6 @@ export async function client(entries = ENTRIES) {
     icon: only(/icon-.*\.svg$/),
     styles: only(/\.css$/),
     script: only(/\.js$/),
-    // For the Gateway, which makes one for each answer.
-    nonce: "{{nonce}}",
   };
   const template = readFileSync(join(WEB, "src/index.html"), "utf8");
   const page = template.replaceAll(/\{\{(\w+)\}\}/g, (_, name) => {

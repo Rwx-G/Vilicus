@@ -31,6 +31,10 @@ const attempts: Record<string, Attempt> = {
     document.createElement("script").src = `${ELSEWHERE}/script-address`;
   },
   handler: () => document.createElement("p").setAttribute("onclick", "run()"),
+  // A module that is imported as the program runs has the nonce of the script that imports it.
+  module_elsewhere: () => import(`${ELSEWHERE}/module`),
+  module_of_blob: () => import(URL.createObjectURL(new Blob(["export {}"], { type: "text/javascript" }))),
+  module_of_data: () => import(["data:text/javascript", "export {}"].join(",")),
   worker: () => new Worker("/assets/none.js").terminate(),
   other_policy: () => policies().createPolicy("other", asIs),
   // Lit made it as it loaded, before anything else could.
@@ -63,6 +67,7 @@ const attempts: Record<string, Attempt> = {
   },
   // The answers have no CORS header, so whether these left is read where they arrive.
   fetch: () => fetch(`${ELSEWHERE}/fetch`, { mode: "no-cors" }),
+  socket: () => void new WebSocket("wss://vilicus.test:9444/socket"),
   beacon: () => navigator.sendBeacon(`${ELSEWHERE}/beacon`, "x"),
   image: () => loaded(new Image(), { src: `${ELSEWHERE}/image` }),
   style_sheet: () =>

@@ -50,8 +50,13 @@ export async function witness(port, files = {}) {
   const seen = [];
   const server = await listen(port, (request, response) => {
     seen.push(request.url);
-    const { type, body } = files[request.url] ?? EMPTY;
-    response.writeHead(200, { "content-type": type }).end(body);
+    const { type, body, headers } = files[request.url] ?? EMPTY;
+    response.writeHead(200, { "content-type": type, ...headers }).end(body);
+  });
+  // A WebSocket: noted, and never opened.
+  server.on("upgrade", (request, socket) => {
+    seen.push(request.url);
+    socket.destroy();
   });
   return { seen, server };
 }

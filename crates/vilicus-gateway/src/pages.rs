@@ -44,9 +44,6 @@ impl Content {
 /// What the paths of the API and of the embedded files begin with. No page is there, whoever asks.
 const NOT_PAGES: [&str; 2] = ["/api/", "/assets/"];
 
-/// Where [`DOCUMENT`] has the nonce of its answer.
-const NONCE: &str = "{{nonce}}";
-
 /// Port of the origin of external content, on the name of the instance (D139). Story 7.5 opens it.
 const CONTENT_PORT: u16 = 8443;
 
@@ -118,7 +115,7 @@ fn document(status: StatusCode, kind: Kind, host: &Authority) -> Response<Conten
     let content = content_origin(kind, host);
     let made = nonce().and_then(|nonce| {
         let policy = HeaderValue::from_str(&policy(&nonce, content.as_deref())).ok()?;
-        Some((policy, DOCUMENT.replace(NONCE, &nonce).into()))
+        Some((policy, Bytes::from_static(DOCUMENT.as_bytes())))
     });
     // Never the document without its policy.
     let (status, (policy, body)) = match made {
@@ -133,6 +130,10 @@ fn document(status: StatusCode, kind: Kind, host: &Authority) -> Response<Conten
 
 /// The policy of a document (AD-19): scripts, styles, images and requests of its own origin alone, one Trusted
 /// Types policy, that of Lit, and frames of `content` alone.
+///
+/// The document does not have the nonce, so that it allows nothing: its one script is allowed by its origin. A
+/// script that has the nonce hands it to what it imports as it runs, and a module of any origin is allowed then,
+/// which Trusted Types do not see (`web/browser/probes.ts`).
 fn policy(nonce: &str, content: Option<&str>) -> String {
     let frames = content.unwrap_or("'none'");
     format!(

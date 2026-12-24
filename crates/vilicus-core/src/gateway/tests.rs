@@ -53,6 +53,10 @@ fn a_pending_instance_has_one_certificate_for_its_addresses() {
         assert!(has(&first.certificate, named), "{named:?}");
     }
     assert!(!has(&first.certificate, &[192, 0, 2, 18]));
+    // Each once, a loopback address the listener has too included.
+    let on_loopback = [listeners[0], listeners[2], at("127.0.0.1")];
+    let expected = ["127.0.0.1", "192.0.2.17", "::1"].map(|address| at(address).address);
+    assert_eq!(names(&on_loopback), expected);
     // The Gateway asks again, or was restarted: the fingerprint the operator noted stays.
     let mut reordered = listeners;
     reordered.reverse();

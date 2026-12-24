@@ -3,9 +3,12 @@
 //! taken from the environment or the command line (AC4).
 
 use std::ffi::OsStr;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixDatagram;
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -156,6 +159,62 @@ fn the_gateway_does_not_run_without_its_sockets() {
     let (status, more) = role.ended();
     assert_eq!(status.code(), Some(1));
     assert!(more.is_empty(), "{more}");
+}
+
+/// The Gateway with `socket`, passed as systemd passes a socket whose unit names it `name`: descriptor 3, and
+/// variables with the id of the process itself.
+fn gateway_with(socket: TcpListener, name: &str) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .args([
+            "-c",
+            "exec 3<&0 0</dev/null; LISTEN_PID=$$ LISTEN_FDS=1 LISTEN_FDNAMES=$1 exec \"$0\" gateway",
+            env!("CARGO_BIN_EXE_vilicus"),
+            name,
+        ])
+        .stdin(OwnedFd::from(socket));
+    command
+}
+
+/// Story 7.1, AC2 and AC5: the process takes the socket it is given, says that it is ready and answers there.
+#[test]
+fn the_gateway_serves_the_socket_it_is_given() {
+    let systemd = Systemd::new("gateway");
+    let socket = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let address = socket.local_addr().expect("its address");
+    let mut gateway =
+        Role::start(gateway_with(socket, "proxy").env("NOTIFY_SOCKET", &systemd.path));
+    assert_eq!(systemd.told(), "READY=1\n");
+    // It may have told first that the Core is away.
+    let messages = [gateway.first_message(), gateway.first_message()].concat();
+    let ready =
+        format!("vilicus gateway: ready, with no instance certificate, on proxy {address}\n");
+    assert!(messages.contains(&ready), "{messages}");
+    assert!(messages.contains("the Core is away"), "{messages}");
+    let mut client = TcpStream::connect(address).expect("connected");
+    client.set_read_timeout(Some(LONG)).expect("a timeout");
+    let request = "GET /api/v1/instance HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
+    client.write_all(request.as_bytes()).expect("written");
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).expect("read");
+    // No Core runs here.
+    assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+    assert!(answer.contains("gateway.core_unavailable"), "{answer}");
+    gateway.terminate();
+    let (status, _) = gateway.ended();
+    assert_eq!(status.signal(), Some(15));
+}
+
+#[test]
+fn the_gateway_does_not_run_with_a_socket_of_another_name() {
+    let socket = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let mut gateway = Role::start(&mut gateway_with(socket, "vilicus-gateway.socket"));
+    let message = gateway.first_message();
+    assert!(
+        message.contains("not started: a socket unit has"),
+        "{message}"
+    );
+    assert_eq!(gateway.ended().0.code(), Some(1));
 }
 
 /// Outside its unit the audit writer has neither a key nor a directory to listen in: it says both, and records

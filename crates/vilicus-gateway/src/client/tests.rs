@@ -89,24 +89,29 @@ fn a_refusal_is_given_as_it_is() {
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
 }
 
-/// An answer that comes too late is never read as that of the next request.
+/// An answer that comes too late is never read as that of the next request, whichever request the connection
+/// was at.
 #[test]
 fn a_late_answer_closes_the_connection() {
     let late = Duration::from_millis(200);
-    let first = AtomicUsize::new(0);
+    let count = AtomicUsize::new(0);
     let fake = FakeCore::answering(move |_| {
-        if first.fetch_add(1, Ordering::SeqCst) == 0 {
+        if [0, 2].contains(&count.fetch_add(1, Ordering::SeqCst)) {
             std::thread::sleep(late * 3);
         }
         Some(Ok(INSTANCE))
     });
     let core = Core::at(fake.socket.clone(), late);
     runtime().block_on(async {
-        let error = core.ask(GatewayRequest::Instance).await.expect_err("late");
-        assert!(matches!(error, AskError::Late), "{error}");
-        assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+        for _ in 0..2 {
+            let error = core.ask(GatewayRequest::Instance).await.expect_err("late");
+            assert!(matches!(error, AskError::Late), "{error}");
+            assert!(core.ask(GatewayRequest::Instance).await.is_ok());
+        }
     });
-    assert_eq!(fake.hellos.lock().expect("the hellos").len(), 2);
+    assert_eq!(fake.hellos.lock().expect("the hellos").len(), 3);
+    // None was asked again on the connection of the late answer.
+    assert_eq!(fake.asked().len(), 4);
 }
 
 /// The Gateway's unit and the socket it is given are those the Core has for it.

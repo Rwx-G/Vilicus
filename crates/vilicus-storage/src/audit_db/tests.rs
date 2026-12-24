@@ -579,3 +579,389 @@ fn a_full_disk_leaves_the_log_as_it_was() {
     authorizer::install_direct(log.raw(), Policy::Append).expect("installed");
     assert_eq!(log.append(id(2), &large).expect("added").sequence, 2);
 }
+
+// Story 6.4: the check of the whole chain
+
+/// Whole steps: no test but one of the time looks at it.
+const LONG: Duration = Duration::from_secs(60);
+
+fn checked_after(
+    dir: &Path,
+    after: Option<&AuditHead>,
+    seen: &[AuditHead],
+    time: Duration,
+) -> Result<AuditChecked> {
+    let check = AuditCheck {
+        chain: &PlainChain,
+        // The id of a record of these tests is that of its number, or any for one that says so.
+        is_record: &|_, _, entry| entry != b"no record",
+        after,
+        seen,
+        time,
+    };
+    check_audit(dir, &KEY, &check)
+}
+
+fn checked(dir: &Path, seen: &[AuditHead]) -> AuditChecked {
+    checked_after(dir, None, seen, LONG).expect("checked")
+}
+
+fn broken(sequence: u64, flaw: AuditFlaw) -> AuditChecked {
+    AuditChecked::Broken { sequence, flaw }
+}
+
+/// A closed log of `count` entries after its opening, and the place of each.
+fn closed_log(label: &str, count: u32) -> (PathBuf, Vec<AuditHead>) {
+    let (dir, mut log) = created(label);
+    let mut places = vec![log.head().clone()];
+    for number in 1..=count {
+        let mut random = [0; 10];
+        random[..4].copy_from_slice(&number.to_be_bytes());
+        let id = Id::new_v7(UtcMillis::UNIX_EPOCH, random).expect("an id");
+        let entry = format!("entry {number}");
+        places.push(log.append(id, entry.as_bytes()).expect("added"));
+    }
+    log.close().expect("closed");
+    (dir, places)
+}
+
+/// AC1, and the files are as they were.
+#[test]
+fn a_whole_chain_is_said_to_be_with_its_last_record() {
+    let (dir, places) = closed_log("check-whole", 5);
+    let whole = AuditChecked::Whole {
+        opening: b"opening".to_vec(),
+        head: places[5].clone(),
+    };
+    let before = contents(&dir);
+    assert_eq!(checked(&dir, &places), whole);
+    assert!(before == contents(&dir), "the check changed the log");
+
+    assert!(reopened(&dir).is_ok());
+}
+
+fn after_edit(label: &str, sql: &str) -> AuditChecked {
+    let (dir, _) = closed_log(label, 5);
+    edited(&dir, sql);
+    let before = contents(&dir);
+    let found = checked(&dir, &[]);
+    assert!(before == contents(&dir), "the check changed the log");
+    found
+}
+
+/// AC2, the content of an entry was modified.
+#[test]
+fn a_modified_entry_is_the_one_reported() {
+    let edit = "UPDATE entries SET entry = CAST('entry 9' AS BLOB) WHERE sequence = 3";
+    let found = after_edit("check-content", edit);
+    assert_eq!(found, broken(3, AuditFlaw::Hash));
+}
+
+/// AC2, the hash of an entry was replaced. The entry after it does not hold either.
+#[test]
+fn a_replaced_hash_is_reported_where_it_is() {
+    let edit = "UPDATE entries SET hash = (SELECT hash FROM entries WHERE sequence = 2) WHERE sequence = 3";
+    let found = after_edit("check-hash", edit);
+    assert_eq!(found, broken(3, AuditFlaw::Hash));
+}
+
+/// AC2, an entry was deleted.
+#[test]
+fn a_deleted_entry_is_reported_as_missing() {
+    let found = after_edit("check-deleted", "DELETE FROM entries WHERE sequence = 3");
+    assert_eq!(found, broken(3, AuditFlaw::Missing));
+}
+
+/// The earliest of two, at each end, and what a table can be made to hold beside.
+#[test]
+fn every_other_change_is_reported_at_the_earliest_record() {
+    const RENUMBER: &str = "UPDATE entries SET sequence = -sequence WHERE sequence > 3;
+         UPDATE entries SET sequence = 1 - sequence WHERE sequence < 0;";
+    let inserted = format!(
+        "PRAGMA ignore_check_constraints = ON; {RENUMBER}
+         INSERT INTO entries VALUES (4, zeroblob(16), x'00', x'00');"
+    );
+    let long = "UPDATE entries SET entry = zeroblob(1048577) WHERE sequence = 2";
+    for (label, edit, sequence, flaw) in [
+        (
+            "check-two",
+            "UPDATE entries SET entry = x'00' WHERE sequence IN (2, 4)",
+            2,
+            AuditFlaw::Hash,
+        ),
+        (
+            "check-first",
+            "UPDATE entries SET entry = x'00' WHERE sequence = 0",
+            0,
+            AuditFlaw::Hash,
+        ),
+        (
+            "check-first-gone",
+            "DELETE FROM entries WHERE sequence = 0",
+            0,
+            AuditFlaw::Missing,
+        ),
+        (
+            "check-last",
+            "UPDATE entries SET entry = x'00' WHERE sequence = 5",
+            5,
+            AuditFlaw::Hash,
+        ),
+        (
+            "check-emptied",
+            "DELETE FROM entries",
+            0,
+            AuditFlaw::Missing,
+        ),
+        (
+            "check-reordered",
+            "PRAGMA ignore_check_constraints = ON;
+             UPDATE entries SET sequence = -1 WHERE sequence = 2;
+             UPDATE entries SET sequence = 2 WHERE sequence = 3;
+             UPDATE entries SET sequence = 3 WHERE sequence = -1;",
+            2,
+            AuditFlaw::Hash,
+        ),
+        ("check-inserted", &inserted, 4, AuditFlaw::Hash),
+        (
+            "check-below",
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO entries VALUES (-7, zeroblob(16), x'00', x'00');",
+            0,
+            AuditFlaw::Content,
+        ),
+        ("check-long", long, 2, AuditFlaw::Content),
+        (
+            "check-far",
+            "UPDATE entries SET sequence = 9223372036854775807 WHERE sequence = 5",
+            5,
+            AuditFlaw::Missing,
+        ),
+        (
+            "check-trigger",
+            "CREATE TRIGGER t AFTER INSERT ON entries BEGIN DELETE FROM entries; END",
+            0,
+            AuditFlaw::Unreadable,
+        ),
+        (
+            "check-newer",
+            "UPDATE _meta SET value = 2",
+            0,
+            AuditFlaw::Unreadable,
+        ),
+    ] {
+        assert_eq!(after_edit(label, edit), broken(sequence, flaw), "{label}");
+    }
+}
+
+/// A record whose hash holds and that is none: only who has the key can make one.
+#[test]
+fn a_record_that_is_none_is_reported() {
+    let (dir, mut log) = created("check-no-record");
+    log.append(id(1), b"one").expect("added");
+    log.append(id(2), b"no record").expect("added");
+    log.append(id(3), b"three").expect("added");
+    log.close().expect("closed");
+    assert_eq!(checked(&dir, &[]), broken(2, AuditFlaw::Content));
+}
+
+/// The file alone cannot tell; a place seen before does.
+#[test]
+fn an_end_that_was_cut_shows_against_a_place_seen_before_only() {
+    let (dir, places) = closed_log("check-cut", 5);
+    edited(&dir, "DELETE FROM entries WHERE sequence > 3");
+    assert!(matches!(
+        checked(&dir, &places[..=3]),
+        AuditChecked::Whole { head, .. } if head == places[3]
+    ));
+    assert_eq!(checked(&dir, &places[5..]), broken(4, AuditFlaw::Cut));
+    let far = AuditHead {
+        sequence: u64::MAX,
+        ..places[5].clone()
+    };
+    assert_eq!(checked(&dir, &[far]), broken(4, AuditFlaw::Cut));
+}
+
+/// Another chain, whole, in the place of the one that was seen.
+#[test]
+fn a_chain_written_again_shows_against_a_place_seen_before() {
+    let (dir, places) = closed_log("check-rewritten", 5);
+    let seen = AuditHead {
+        sequence: 3,
+        hash: places[2].hash.clone(),
+    };
+    assert_eq!(
+        checked(&dir, std::slice::from_ref(&seen)),
+        broken(3, AuditFlaw::Rewritten)
+    );
+    // Also where the step before ended.
+    let found = checked_after(&dir, Some(&places[3]), &[seen], LONG);
+    assert_eq!(found.expect("checked"), broken(3, AuditFlaw::Rewritten));
+}
+
+/// Pages SQLCipher refuses, each in turn: the first record that cannot be read, or none where the page holds
+/// no record. The key of another log finds nothing.
+#[test]
+fn a_damaged_page_is_reported_at_the_first_record_on_it() {
+    let (dir, _) = closed_log("check-page", 400);
+    let path = dir.join(AUDIT_FILE_NAME);
+    let whole = fs::read(&path).expect("read");
+    let mut found = std::collections::BTreeSet::new();
+    for page in 0..whole.len() / 4096 {
+        let mut damaged = whole.clone();
+        damaged[page * 4096 + 2000] ^= 1;
+        fs::write(&path, &damaged).expect("damaged");
+        match checked(&dir, &[]) {
+            AuditChecked::Broken { sequence, flaw } => {
+                assert_eq!(flaw, AuditFlaw::Unreadable, "page {page}");
+                found.insert(sequence);
+            }
+            // A page of the index of the ids.
+            AuditChecked::Whole { head, .. } => assert_eq!(head.sequence, 400, "page {page}"),
+            other @ AuditChecked::To(_) => panic!("{other:?}"),
+        }
+        assert!(fs::read(&path).expect("read") == damaged);
+    }
+    assert!(found.contains(&0) && found.len() > 3, "{found:?}");
+    assert!(found.last().is_some_and(|last| *last > 200), "{found:?}");
+
+    fs::write(&path, b"").expect("emptied");
+    assert_eq!(checked(&dir, &[]), broken(0, AuditFlaw::Unreadable));
+    fs::write(&path, &whole).expect("put back");
+    let check = AuditCheck {
+        chain: &PlainChain,
+        is_record: &|_, _, _| true,
+        after: None,
+        seen: &[],
+        time: LONG,
+    };
+    let found = check_audit(&dir, &OTHER_KEY, &check).expect("checked");
+    assert_eq!(found, broken(0, AuditFlaw::Unreadable));
+}
+
+/// Steps that end at once give the places the next one goes on from, whatever happens between two.
+#[test]
+fn a_long_log_is_checked_in_steps() {
+    let (dir, places) = closed_log("check-steps", 1100);
+    let step = |after: Option<&AuditHead>, seen: &[AuditHead]| {
+        checked_after(&dir, after, seen, Duration::ZERO).expect("checked")
+    };
+    let first = AuditChecked::To(places[511].clone());
+    assert_eq!(step(None, &places[1100..]), first);
+    let second = AuditChecked::To(places[1023].clone());
+    assert_eq!(step(Some(&places[511]), &[]), second);
+    assert!(matches!(
+        step(Some(&places[1023]), &places[1100..]),
+        AuditChecked::Whole { head, .. } if head == places[1100]
+    ));
+    assert!(matches!(
+        step(Some(&places[1100]), &[]),
+        AuditChecked::Whole { head, .. } if head == places[1100]
+    ));
+
+    // Where the last step ended is looked at again.
+    edited(&dir, "UPDATE entries SET hash = x'00' WHERE sequence = 511");
+    let changed = broken(511, AuditFlaw::Hash);
+    assert_eq!(step(Some(&places[511]), &[]), changed);
+    edited(&dir, "DELETE FROM entries WHERE sequence >= 511");
+    let gone = broken(511, AuditFlaw::Missing);
+    assert_eq!(step(Some(&places[511]), &[]), gone);
+}
+
+/// Nothing is said of a chain that could not be looked at.
+#[test]
+fn a_log_that_is_not_there_is_no_broken_chain() {
+    let dir = scratch_dir("check-missing");
+    let missing = checked_after(&dir, None, &[], LONG);
+    assert!(matches!(missing, Err(Error::AuditDbMissing(_))));
+    fs::write(dir.join(AUDIT_FILES[1]), b"left").expect("written");
+    let lost = checked_after(&dir, None, &[], LONG);
+    assert!(matches!(lost, Err(Error::AuditDbLost(_))));
+
+    struct Withheld;
+    impl FileKeying for Withheld {
+        fn lend_key_text(&self, _: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+            Err(Error::KeyUnavailable)
+        }
+    }
+    let (dir, _) = closed_log("check-no-key", 1);
+    let check = AuditCheck {
+        chain: &PlainChain,
+        is_record: &|_, _, _| true,
+        after: None,
+        seen: &[],
+        time: LONG,
+    };
+    let unkeyed = check_audit(&dir, &Withheld, &check);
+    assert!(matches!(unkeyed, Err(Error::KeyUnavailable)));
+}
+
+/// A chain that grows between two steps is whole up to its new end.
+#[test]
+fn an_open_log_is_checked_while_it_grows() {
+    let (dir, places) = closed_log("check-grows", 600);
+    let mut log = reopened(&dir).expect("opened");
+    let step = |log: &mut AuditLog, after: Option<&AuditHead>| {
+        let head = log.head().clone();
+        let check = AuditCheck {
+            chain: &PlainChain,
+            is_record: &|_, _, _| true,
+            after,
+            seen: std::slice::from_ref(&head),
+            time: Duration::ZERO,
+        };
+        log.check_chain(&KEY, &check).expect("checked")
+    };
+    let first = AuditChecked::To(places[511].clone());
+    assert_eq!(step(&mut log, None), first);
+    let added = log.append(id(200), b"meanwhile").expect("added");
+    let whole = AuditChecked::Whole {
+        opening: b"opening".to_vec(),
+        head: added,
+    };
+    assert_eq!(step(&mut log, Some(&places[511])), whole);
+    log.append(id(201), b"after it").expect("added");
+}
+
+/// A page in the middle was damaged before the log was opened, whose ends hold: a check finds it, and the
+/// log goes on.
+#[test]
+fn a_break_in_the_middle_does_not_stop_the_log() {
+    let (dir, _) = closed_log("check-goes-on", 400);
+    let path = dir.join(AUDIT_FILE_NAME);
+    let whole = fs::read(&path).expect("read");
+    let is_broken_within = |log: &mut AuditLog| {
+        let check = AuditCheck {
+            chain: &PlainChain,
+            is_record: &|_, _, _| true,
+            after: None,
+            seen: &[],
+            time: LONG,
+        };
+        match log.check_chain(&KEY, &check).expect("checked") {
+            AuditChecked::Broken { sequence, flaw } => {
+                assert_eq!(flaw, AuditFlaw::Unreadable);
+                sequence > 1
+            }
+            _ => false,
+        }
+    };
+    let mut met = 0_u8;
+    for page in 1..whole.len() / 4096 {
+        let mut damaged = whole.clone();
+        damaged[page * 4096 + 2000] ^= 1;
+        fs::write(&path, &damaged).expect("damaged");
+        let Ok(mut log) = reopened(&dir) else {
+            continue;
+        };
+        if !is_broken_within(&mut log) {
+            continue;
+        }
+        met += 1;
+        log.append(id(200), b"after it").expect("added");
+        assert!(is_broken_within(&mut log), "page {page}");
+        log.append(id(201), b"after it").expect("added");
+        log.close().expect("closed");
+    }
+    assert!(met > 2, "{met}");
+}

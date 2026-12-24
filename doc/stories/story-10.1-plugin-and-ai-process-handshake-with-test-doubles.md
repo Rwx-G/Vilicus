@@ -2,7 +2,7 @@
 title: 'Plugin and AI process handshake with test doubles'
 epic: 10
 story: 1
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-25, FR-109, AD-12, AD-24, D19, D102, I24, D125, D175]
@@ -31,8 +31,9 @@ So that the internal app interfaces of V0.1 are proven by executables that run l
 **AC3 (FR-25, AD-12)**
 **Given** the AI process double started by `vilicus-testbed`
 **When** it connects to its Core peer socket
-**Then** it speaks MCP (JSON-RPC 2.0) through `rmcp`, behind a framing layer that rejects a message above its maximum size before any parsing
-**And** tool arguments are validated as closed types, unknown fields rejected
+**Then** it speaks MCP (JSON-RPC 2.0) to the Core's own server (D175), behind a framing layer that rejects a message above its maximum size before any parsing
+**And** the envelope, the parameters and the tool arguments are validated as closed types, unknown and repeated fields rejected
+**And** `rmcp` is a test oracle alone, outside the workspace
 
 **AC4 (AD-24, D125)**
 **Given** a process running under a unit other than the one a peer socket expects

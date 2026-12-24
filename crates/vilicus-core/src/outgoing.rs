@@ -84,6 +84,8 @@ impl Outgoing {
         let mut framed = Vec::new();
         frame::write_message(&mut framed, KIND, message).map_err(io::Error::other)?;
         let exchange = async {
+            // The wait of `over` was given up for this, and would take the first byte of the answer.
+            self.stream.settled().await?;
             self.write(&framed).await?;
             self.read().await
         };
@@ -134,4 +136,53 @@ pub(crate) fn owner_of(socket: &Path) -> io::Result<u32> {
         return Err(io::Error::other("no socket that its owner alone can make"));
     }
     Ok(directory.uid())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::task::{Context, Waker};
+
+    use vilicus_peer::thread::ClosedThere;
+    use vilicus_proto::audit::{AUDIT_PROTOCOL, AuditMessage};
+
+    use super::*;
+    use crate::audit::tests::{LONG, Writer};
+    use crate::sockets::tests::runtime;
+
+    /// Keeps the thread that drops it until the test lets it go.
+    struct Holds(mpsc::Receiver<()>);
+
+    impl Drop for Holds {
+        fn drop(&mut self) {
+            let _ = self.0.recv_timeout(LONG);
+        }
+    }
+
+    /// The wait for the end of an idle connection is given up when something is asked. It then takes nothing
+    /// of the answer, however late its thread comes to it.
+    #[test]
+    fn a_wait_that_was_given_up_takes_nothing_of_the_answer() {
+        let (runtime, writer) = (runtime(), Writer::new());
+        let thread = SocketThread::start().expect("started");
+        runtime.block_on(async {
+            let short = Duration::from_secs(5);
+            let connecting = Outgoing::connect(&writer.socket, AUDIT_PROTOCOL, &thread, short);
+            let connection = connecting.await.expect("connected");
+            let (go_on, held) = mpsc::channel();
+            drop(ClosedThere::new(Holds(held), Arc::clone(&thread)));
+            {
+                let mut over = std::pin::pin!(connection.over());
+                let polled = over.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                assert!(polled.is_pending());
+            }
+            std::thread::spawn(move || {
+                // Time for an answer that was asked for too early.
+                std::thread::sleep(Duration::from_millis(200));
+                go_on.send(()).expect("held");
+            });
+            let answer: io::Result<AuditMessage> = connection.exchange(&AuditMessage::Ping).await;
+            assert!(matches!(answer, Ok(AuditMessage::Pong)), "{answer:?}");
+        });
+    }
 }

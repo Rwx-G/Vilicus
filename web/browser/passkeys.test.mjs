@@ -208,6 +208,17 @@ for (const browser of BROWSERS) {
         opening.result.close();
       }, String(counter));
 
+    /** What the browser keeps of its session. */
+    const kept = () =>
+      page.evaluate(async () => {
+        const opening = indexedDB.open("vilicus");
+        await new Promise((resolve) => opening.addEventListener("success", resolve));
+        const asked = opening.result.transaction("kept").objectStore("kept").get("session");
+        await new Promise((resolve) => asked.addEventListener("success", resolve));
+        opening.result.close();
+        return { id: asked.result.id, counter: String(asked.result.counter) };
+      });
+
     const title = (key) => page.getByRole("heading", { level: 1, name: text(key), exact: true });
     const button = (key) => page.getByRole("button", { name: text(key), exact: true });
     const says = (key) => page.getByRole("status").getByText(text(key), { exact: true }).waitFor();
@@ -773,6 +784,79 @@ for (const browser of BROWSERS) {
       assert.deepEqual(await stillSpoiled(), []);
       await page.reload();
       await title("session.signed_in").waitFor();
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 7.7: nothing is said of a confirmation that the Core does not know", async () => {
+      await page.route(/\/assets\/client-.*\.js$/, (route) =>
+        route.fulfill({ contentType: "text/javascript", body: confirming }),
+      );
+      await open();
+      await enrol();
+      const asked = await answered({ begin_step_up: { session: await signIn(), text: "unknown" } });
+      // Whatever became of the first, the second answer is about a request that nobody remembers.
+      const request_id = Buffer.from(randomBytes(16)).toString("base64url");
+      await page.evaluate((asked) => globalThis.showPrompt(asked), { ...asked, request_id });
+      await spoil({ [routes.stepUp.path]: "lost" });
+      await button("action.confirm").click();
+      await title("confirm.in_doubt").waitFor();
+      assert.deepEqual(await stillSpoiled(), []);
+    });
+
+    test("Story 7.7: right after each passkey the browser uses the new id of its session, and a copy gets none", async () => {
+      await page.route(/\/assets\/client-.*\.js$/, (route) =>
+        route.fulfill({ contentType: "text/javascript", body: confirming }),
+      );
+      await open();
+      await enrol();
+      const secret = await signIn();
+      const prove = async () => {
+        await answered({ end_proofs: {} });
+        await page.reload();
+        await addPairing();
+        await title("session.unproven").waitFor();
+        return async () => {
+          await button("action.prove").click();
+          await title("session.signed_in").waitFor();
+        };
+      };
+      const stepUp = async () => {
+        const asked = await answered({ begin_step_up: { session: secret, text: "new id" } });
+        await page.evaluate((asked) => globalThis.showPrompt(asked), asked);
+        return async () => {
+          await button("action.confirm").click();
+          await title("confirm.done").waitFor();
+        };
+      };
+      for (const begin of [prove, stepUp]) {
+        const confirm = await begin();
+        await keepCounter(1000);
+        const before = await kept();
+        await confirm();
+        const after = await kept();
+        assert.notEqual(after.id, before.id);
+        assert.equal(after.counter, "1", "the counter begins again, and the new id is used");
+        // The copy has what the browser kept before.
+        await page.evaluate((id) => globalThis.pairing.open(id), before.id);
+        await keepCounter(2000);
+        assert.deepEqual(codeOf(await read(page, routes.sessionId.path)), [403, "request.refused"]);
+        await page.evaluate((id) => globalThis.pairing.open(id), after.id);
+        await keepCounter(after.counter);
+        assert.equal((await read()).status, 200, "the browser goes on");
+      }
+
+      // That use is lost, or the id it asks for first: the member is told what they did, and the next request goes on.
+      for (const path of [routes.session.path, routes.sessionId.path]) {
+        for (const begin of [prove, stepUp]) {
+          const confirm = await begin();
+          await spoil({ [path]: "lost" });
+          await confirm();
+          assert.deepEqual(await stillSpoiled(), []);
+          await page.reload();
+          await addPairing();
+          await title("session.signed_in").waitFor();
+        }
+      }
       assert.deepEqual(faults, []);
     });
 

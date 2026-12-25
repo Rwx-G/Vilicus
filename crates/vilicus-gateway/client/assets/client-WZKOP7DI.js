@@ -810,6 +810,7 @@ function openSession(login, idOf) {
 
 // src/api/request.ts
 var ANSWER_MS = 5e4;
+var NEW_ID_MS = 1e4;
 var never = new AbortController().signal;
 function read(route, isAnswer, ...id) {
   return readUntil(never, route, isAnswer, ...id);
@@ -822,7 +823,8 @@ async function change(route, body, isAnswer, callId = newCallId()) {
   const outcome = await ask(route, route.path, JSON.stringify(call), isAnswer, never);
   return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
 }
-async function sendInTurn(turn, method, path, json, send) {
+async function sendInTurn(turn, method, path, json, signal) {
+  const send = sender(method, path, json, signal);
   let mayRepeat = json === null;
   let mayRenew = path !== routes.sessionId.path;
   for (; ; ) {
@@ -837,7 +839,7 @@ async function sendInTurn(turn, method, path, json, send) {
     } else if (code === "session.renewed" && mayRenew) {
       mayRenew = false;
       const { sessionId } = routes;
-      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, sender(sessionId.method, sessionId.path));
+      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, signal);
       if (told.kind === "unsigned" || !told.response.ok) {
         return told;
       }
@@ -847,6 +849,14 @@ async function sendInTurn(turn, method, path, json, send) {
     }
   }
 }
+async function useNewId(turn) {
+  const { method, path } = routes.session;
+  try {
+    await sendInTurn(turn, method, path, null, AbortSignal.timeout(NEW_ID_MS));
+  } catch {
+  }
+}
+var bringsPasskey = (path) => path === routes.prove.path || path === routes.stepUp.path;
 async function codeOf(response) {
   const body = await response.clone().json();
   return isApiError(body) ? body.code : null;
@@ -857,7 +867,7 @@ function sessionIdIn(value) {
   }
   return value.session;
 }
-function sender(method, path, json = null, signal = never) {
+function sender(method, path, json, signal) {
   return (signature) => fetch(path, {
     headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
     body: json,
@@ -869,8 +879,13 @@ function sender(method, path, json = null, signal = never) {
 }
 async function ask({ method, inSession }, path, json, isAnswer, signal) {
   try {
-    const send = sender(method, path, json, signal);
-    const sent = inSession ? await inTurn((turn) => sendInTurn(turn, method, path, json, send)) : { kind: "sent", response: await send([]) };
+    const sent = inSession ? await inTurn(async (turn) => {
+      const answered = await sendInTurn(turn, method, path, json, signal);
+      if (answered.kind === "sent" && bringsPasskey(path)) {
+        await useNewId(turn);
+      }
+      return answered;
+    }) : { kind: "sent", response: await sender(method, path, json, signal)([]) };
     if (sent.kind === "unsigned") {
       return sent;
     }
@@ -1118,7 +1133,7 @@ var en = {
   "error.session.ended": "Your session is over. Sign in again.",
   "error.session.unproven": "Vilicus asks for your passkey again. Open Vilicus in another tab to show it, then come back and try again. What is on this page stays.",
   "error.request.unsigned": "This browser did not sign what it sent. Sign in again.",
-  "error.request.refused": "Vilicus did not recognise this browser. Sign in again.",
+  "error.request.refused": "Vilicus did not recognise this browser. Sign in again: that also ends the session it had, if somebody copied it.",
   "error.request.replayed": "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
@@ -1276,7 +1291,7 @@ var fr = {
   "error.session.ended": "Ta session est terminée. Connecte-toi à nouveau.",
   "error.session.unproven": "Vilicus te redemande ta clé d’accès. Ouvre Vilicus dans un autre onglet pour la donner, puis reviens et réessaie. Ce qui est sur cette page y reste.",
   "error.request.unsigned": "Ce navigateur n’a pas signé ce qu’il a envoyé. Reconnecte-toi.",
-  "error.request.refused": "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi.",
+  "error.request.refused": "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi : cela met aussi fin à la session qu’il avait, si quelqu’un l’a copiée.",
   "error.request.replayed": "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",

@@ -46,7 +46,9 @@ export interface ChangingRoute {
  * How long an answer may take. `[ASSUMPTION]`: longer than the Gateway waits, first for a place and then for the Core,
  * so that no request is under way any more when the next is sent.
  */
-const ANSWER_MS = 50_000;
+export const ANSWER_MS = 50_000;
+/** How long the member waits at most for {@link useNewId}, after what they did. `[ASSUMPTION]` */
+const NEW_ID_MS = 10_000;
 /** For a request that nobody takes back. */
 const never = new AbortController().signal;
 
@@ -95,8 +97,9 @@ async function sendInTurn(
   method: string,
   path: string,
   json: string | null,
-  send: (signature: ReadonlyArray<Header>) => Promise<Response>,
+  signal: AbortSignal,
 ): Promise<Unsigned | { readonly kind: "sent"; readonly response: Response }> {
+  const send = sender(method, path, json, signal);
   let mayRepeat = json === null;
   let mayRenew = path !== routes.sessionId.path;
   for (;;) {
@@ -111,7 +114,7 @@ async function sendInTurn(
     } else if (code === "session.renewed" && mayRenew) {
       mayRenew = false;
       const { sessionId } = routes;
-      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, sender(sessionId.method, sessionId.path));
+      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, signal);
       if (told.kind === "unsigned" || !told.response.ok) {
         return told;
       }
@@ -121,6 +124,23 @@ async function sendInTurn(
     }
   }
 }
+
+/**
+ * Uses the id that the session has after a passkey, which a request of the member may do much later: until one does, a
+ * copy of what this browser keeps could ask for that id, and shut the browser out by using it first. What comes of it
+ * is nothing to anybody: without an answer, the next request does the same.
+ */
+async function useNewId(turn: Turn): Promise<void> {
+  const { method, path } = routes.session;
+  try {
+    await sendInTurn(turn, method, path, null, AbortSignal.timeout(NEW_ID_MS));
+  } catch {
+    // No answer.
+  }
+}
+
+/** Whether a request with this path brings a passkey. */
+const bringsPasskey = (path: string): boolean => path === routes.prove.path || path === routes.stepUp.path;
 
 async function codeOf(response: Response): Promise<string | null> {
   const body: unknown = await response.clone().json();
@@ -135,7 +155,7 @@ function sessionIdIn(value: unknown): SessionId["session"] {
 }
 
 /** What sends a request with these parts once it is signed. */
-function sender(method: string, path: string, json: string | null = null, signal = never) {
+function sender(method: string, path: string, json: string | null, signal: AbortSignal) {
   return (signature: ReadonlyArray<Header>): Promise<Response> =>
     fetch(path, {
       headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
@@ -155,10 +175,15 @@ async function ask<Answer>(
   signal: AbortSignal,
 ): Promise<Outcome<Answer>> {
   try {
-    const send = sender(method, path, json, signal);
     const sent = inSession
-      ? await inTurn((turn) => sendInTurn(turn, method, path, json, send))
-      : ({ kind: "sent", response: await send([]) } as const);
+      ? await inTurn(async (turn) => {
+          const answered = await sendInTurn(turn, method, path, json, signal);
+          if (answered.kind === "sent" && bringsPasskey(path)) {
+            await useNewId(turn);
+          }
+          return answered;
+        })
+      : ({ kind: "sent", response: await sender(method, path, json, signal)([]) } as const);
     if (sent.kind === "unsigned") {
       return sent;
     }

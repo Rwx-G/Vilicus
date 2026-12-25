@@ -109,7 +109,7 @@ development_status:
   epic-7: in-progress
   7-1-gateway-https-certificate-and-private-addresses: done
   7-2-client-api-typed-once-with-generated-typescript: done
-  7-3-web-client-shell-under-strict-csp: ready-for-dev
+  7-3-web-client-shell-under-strict-csp: review
   7-4-french-and-english-catalogs: ready-for-dev
   7-5-external-content-on-a-separate-origin: ready-for-dev
   7-6-passkey-authentication-and-action-bound-step-up: ready-for-dev

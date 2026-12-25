@@ -17,14 +17,14 @@ So that injected markup or script cannot run in the primary channel.
 **Acceptance Criteria:**
 
 **AC1 (AD-19, FR-52)**
-**Given** the web client built with Lit and Vite
+**Given** the web client built with Lit and bundled with esbuild (D180)
 **When** the binary is built
 **Then** the client is embedded and served by the Gateway as static files, with no server-side rendering
 
 **AC2 (FR-17, AD-19, UX-DR2)**
 **Given** any page of the web client
 **When** it is served
-**Then** the CSP is `default-src 'none'`, `script-src 'self'` with a nonce generated per response, `frame-ancestors 'none'`, `base-uri 'none'`, Trusted Types enforced with the `lit-html` policy only, and `connect-src` limited to the client's own API and change stream
+**Then** the CSP is `default-src 'none'`, `script-src 'self'` alone, without a nonce (D180), `frame-ancestors 'none'`, `base-uri 'none'`, Trusted Types enforced with the `lit-html` policy only, and `connect-src` limited to the client's own API and change stream
 **And** `img-src`, `style-src` and `connect-src` allow no remote origin
 
 **AC3 (AD-19, UX-DR2)**
@@ -101,7 +101,7 @@ So that injected markup or script cannot run in the primary channel.
 
 ## Choices made without the owner
 
-They are drafted as D180, Proposed.
+They are recorded as D180, Proposed.
 
 | Choice | Alternatives | What each costs |
 |---|---|---|
@@ -167,7 +167,7 @@ On `674b02c7`: two findings to fix before the merge, and four lesser ones. All a
 
 ## Decision
 
-**D180**, Proposed, is drafted with its row and its edits, for whoever merges this branch. The risks R102 and R103 are in `doc/architecture.md` and the threat T112 in `doc/threat-model.md`.
+**D180**, Proposed, is recorded in `doc/decisions.md`, with the edits it asked of D26, of the spine and of the PRD. The risks R102 and R103 are in `doc/architecture.md` and the threat T112 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
 
 ## Result
 

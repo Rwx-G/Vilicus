@@ -844,7 +844,7 @@ The web client is installable as a PWA and usable on a phone; the shopping list 
 
 #### FR-52: Framework constraints [V0.1]
 
-The framework (D26) supports strict CSP with nonces and Trusted Types, and the sandboxed separate-origin rendering of external content.
+The framework (D26) supports a strict CSP with Trusted Types, and the sandboxed separate-origin rendering of external content.
 
 #### FR-110: Languages [V0.1]
 
@@ -1210,7 +1210,7 @@ V0.1 experiments run in this order, because the first groups can invalidate the 
 ## 11. Open questions
 
 1. License (D29): resolved, Apache-2.0 (owner, 2026-10-16).
-2. Front-end framework (D26): resolved in the architecture spine (Lit with Vite).
+2. Front-end framework (D26): resolved in the architecture spine (Lit, bundled with esbuild).
 3. Which store has an official API (E18), and which store the first connector targets.
 4. Which local model runtime and model families are supported (FR-33, E25), and the reference host's hardware for them.
 5. Whether children get managed accounts before V1.

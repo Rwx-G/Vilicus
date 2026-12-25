@@ -597,6 +597,16 @@ fn a_lost_answer_shuts_nobody_out() {
     let mut asks = page.get(ID);
     asks.signature = RequestSignature::from_bytes([1; REQUEST_SIGNATURE_LEN]);
     assert_eq!(told(&asks), Err(ApiError::RequestRefused));
+    // A client that did not know the new id is no alarm. The last refusal has the last entry.
+    let entries = core.entries(6);
+    let of_requests = entries
+        .iter()
+        .filter(|entry| entry.action.as_str() == "member.use_session")
+        .map(|entry| entry.outcome.clone());
+    assert_eq!(
+        of_requests.collect::<Vec<_>>(),
+        ["request.replayed", "request.replayed", "request.signature"].map(refused)
+    );
 }
 
 /// AC3: whatever its member does and proves, a session ends in the end.

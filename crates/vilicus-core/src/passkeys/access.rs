@@ -797,7 +797,7 @@ impl Access {
             Err(NotTaken::Refused(error)) => return refused(Failed::new(error)),
         };
         let challenge = taken.challenge;
-        let ended = match self
+        let stored = self
             .of_member(
                 member,
                 &step_up.assertion,
@@ -806,16 +806,15 @@ impl Access {
                     party.verify_step_up(&challenge, own, passkeys, assertion)
                 },
             )
-            .await
-        {
+            .await;
+        // The session may have ended while the assertion was looked at; if not, the passkey proves it too.
+        let proven = stored.and_then(|stored| {
+            let proven = self.proven_by(&stored, handle);
+            proven.map(|()| stored).map_err(Failed::new)
+        });
+        let ended = match proven {
             Err(failed) => refused(failed),
-            // It may have ended while the assertion was looked at; if not, the passkey proves it too.
             Ok(stored) => {
-                if let Err(error) = self.proven_by(&stored, handle) {
-                    let ended = refused(Failed::new(error));
-                    self.state().requests.ended(id, ended);
-                    return ended;
-                }
                 let audited = taken.audited();
                 let (outcome, ended) = match taken.run(stored).await {
                     Ok(()) => (AuditOutcome::Done, Ok(())),

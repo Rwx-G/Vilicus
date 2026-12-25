@@ -67,6 +67,11 @@ So that every passkey is bound to the name members will keep using.
 **And** at each of its starts the Core gives `Setup` what it stored, the end of the bootstrap (Story 8.2) too, and makes the file again if it is missing
 **And** the VM gate shows port 8444 closed after a restart of the target and after the Gateway was killed. Until that file exists, a Gateway that starts again after the end ends the listener again.
 
+**AC10 (D180, R118)**
+**Given** the wizard before the operator confirms the instance name
+**When** it asks for the name
+**Then** it says that browsers will go to that name over HTTPS alone, on every port, for a year after each visit: the name has to be Vilicus's own, another service on it over plain HTTP is no longer reached, and an expired or lost certificate keeps the household out of the web client until a valid one is installed
+
 **Dependencies:**
 - Story 8.2 (bootstrap token)
 - Story 8.1 (notification stage for expiry alerts)

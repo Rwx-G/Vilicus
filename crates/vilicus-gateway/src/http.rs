@@ -13,7 +13,7 @@ use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
-use hyper::header::{HOST, HeaderMap};
+use hyper::header::{HOST, HeaderMap, HeaderValue, STRICT_TRANSPORT_SECURITY};
 use hyper::http::uri::Authority;
 use hyper::rt::{Read, ReadBufCursor, Sleep, Timer, Write};
 use hyper::server::conn::http1;
@@ -72,16 +72,19 @@ pub(crate) async fn serve(
             let (method, uri) = (request.method(), request.uri());
             let headers = request.headers();
             let Some(host) = one_host(headers) else {
-                return whole(api::refusal(ApiError::BadHost).map(Answer::Json));
+                return whole(kind, api::refusal(ApiError::BadHost).map(Answer::Json));
             };
             if let Some(page) = pages::answer(kind, &host, method, uri, headers, has_body) {
-                return whole(page.map(Answer::Client));
+                return whole(kind, page.map(Answer::Client));
             }
             if let Some(error) = pages::refusal(method, uri, has_body) {
-                return whole(api::refusal_of(error, pages::ALLOWED).map(Answer::Json));
+                return whole(
+                    kind,
+                    api::refusal_of(error, pages::ALLOWED).map(Answer::Json),
+                );
             }
             let answer = api::answer(&core, from, method, uri, has_body).await;
-            whole(answer.map(Answer::Json))
+            whole(kind, answer.map(Answer::Json))
         }
     });
     let connection = http1::Builder::new()
@@ -228,8 +231,21 @@ impl Answer {
 /// A body that is there as a whole.
 struct Whole(Option<Answer>);
 
-fn whole(answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
-    Ok(answer.map(|body| Whole(Some(body))))
+/// For a year after its last visit, a browser goes to this name over HTTPS alone, on every port, and lets nobody
+/// pass a certificate it refuses (RFC 6797; D180, point 7). `[ASSUMPTION]`: no document fixes the time. Other names
+/// below this one are not ours to speak for.
+const HTTPS_ALONE: &str = "max-age=31536000";
+
+/// Every answer of this crate, on its way out through a listener of `kind`.
+fn whole(kind: Kind, answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
+    let mut answer = answer.map(|body| Whole(Some(body)));
+    if kind.has_instance_certificate() {
+        let https_alone = HeaderValue::from_static(HTTPS_ALONE);
+        answer
+            .headers_mut()
+            .insert(STRICT_TRANSPORT_SECURITY, https_alone);
+    }
+    Ok(answer)
 }
 
 impl Body for Whole {

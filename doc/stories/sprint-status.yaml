@@ -117,9 +117,9 @@ development_status:
   7-8-server-sent-change-stream: ready-for-dev
   epic-7-retrospective: optional
 
-  epic-8: backlog
+  epic-8: in-progress
   8-1-out-of-browser-notification-stage: ready-for-dev
-  8-2-bootstrap-token-and-pre-bootstrap-mode: ready-for-dev
+  8-2-bootstrap-token-and-pre-bootstrap-mode: done
   8-3-instance-name-and-certificate-setup: ready-for-dev
   8-4-instance-admin-passkey-destination-and-backup-secret: ready-for-dev
   8-5-admin-recovery-code-redemption: ready-for-dev

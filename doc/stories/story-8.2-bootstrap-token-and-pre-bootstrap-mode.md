@@ -2,7 +2,7 @@
 title: 'Bootstrap token and pre-bootstrap mode'
 epic: 8
 story: 2
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-4, FR-3, AD-52, D32, D76]

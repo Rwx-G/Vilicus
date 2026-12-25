@@ -407,7 +407,11 @@ fn many_refused_requests_hide_no_failure_of_the_member() {
     let most = 1 + ENTRIES_AT_ONCE as usize + 1;
     let entries = core.entries(most);
     assert_eq!(entries.len(), most);
-    assert_eq!(entries[most - 1].action.as_str(), "member.prove_session");
+    // Each is written by a task of its own, in no order.
+    let of_proof = entries
+        .iter()
+        .filter(|entry| entry.action.as_str() == "member.prove_session");
+    assert_eq!(of_proof.count(), 1);
 }
 
 /// AC3: an idle session ends, and what the page asks by itself does not keep it.

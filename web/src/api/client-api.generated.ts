@@ -70,6 +70,7 @@ export type ErrorCode =
   | "core.unsupported"
   | "core.storage_unavailable"
   | "core.not_recorded"
+  | "setup.from_outside"
   | "instance.no_name"
   | "setup.code_mistyped"
   | "setup.code_refused"
@@ -80,6 +81,8 @@ export type ErrorCode =
   | "setup.name_refused"
   | "setup.name_is_address"
   | "setup.name_not_reached"
+  | "setup.secret_not_copied"
+  | "setup.secret_over"
   | "login.refused"
   | "passkey.changed"
   | "login.expired"
@@ -125,6 +128,7 @@ export type ErrorMessageKey =
   | "error.core.unsupported"
   | "error.core.storage_unavailable"
   | "error.core.not_recorded"
+  | "error.setup.from_outside"
   | "error.instance.no_name"
   | "error.setup.code_mistyped"
   | "error.setup.code_refused"
@@ -135,6 +139,8 @@ export type ErrorMessageKey =
   | "error.setup.name_refused"
   | "error.setup.name_is_address"
   | "error.setup.name_not_reached"
+  | "error.setup.secret_not_copied"
+  | "error.setup.secret_over"
   | "error.login.refused"
   | "error.passkey.changed"
   | "error.login.expired"
@@ -188,6 +194,11 @@ export interface Call<Body> {
 export interface InstanceState {
   /** Whether it has its first administrator: a client shows the setup page until then. */
   readonly bootstrap_complete: boolean;
+  /**
+   * Until then: that the reverse proxy in front of the Gateway does not say who comes, so that nobody from the
+   * internet is turned away here. The Gateway says it, and the Core never does.
+   */
+  readonly is_proxy_silent?: boolean;
 }
 
 /** What a member is asked to confirm with a passkey. */
@@ -301,6 +312,50 @@ export interface ReachedName {
   readonly mark: Base64Url;
 }
 
+/** An algorithm of the key of a passkey. */
+export type PasskeyAlgorithm =
+  /** ECDSA with P-256 and SHA-256: -7 in the COSE registry. */
+  | { readonly kind: "es256" }
+  /** RSASSA-PKCS1-v1_5 with SHA-256: -257 there. */
+  | { readonly kind: "rs256" };
+
+/** What a browser gives `navigator.credentials.create` to make the first passkey of the instance. */
+export interface NewPasskey {
+  /** Comes back with the passkey. The key of the browser is signed for it. */
+  readonly registration: Base64Url;
+  /** What the passkey is made for. */
+  readonly challenge: Base64Url;
+  /** The relying party: the name of the instance. */
+  readonly rp_id: string;
+  /** What the passkey keeps, to say whose it is. */
+  readonly user_handle: Base64Url;
+  /** The algorithms its key may have, the preferred one first. */
+  readonly algorithms: ReadonlyArray<PasskeyAlgorithm>;
+  /** The id this browser has as a device of the administrator, once the passkey is stored. */
+  readonly device: Id;
+  /** How long the browser may ask the person, in seconds. */
+  readonly timeout_seconds: Uint16;
+}
+
+/** What became of the setup. */
+export type SetupEnd =
+  /** The instance has its administrator. There is no setup any more, and the administrator signs in. */
+  | { readonly kind: "ended" };
+
+/** The first passkey of the instance and the key of the browser that made it. Both are stored, or neither is. */
+export interface NewAdministrator {
+  /** The id of the registration. */
+  readonly registration: Base64Url;
+  /** `clientDataJSON`. */
+  readonly client_data: Base64Url;
+  /** `attestationObject`. */
+  readonly attestation_object: Base64Url;
+  /** The public key of this browser, an uncompressed point of P-256. */
+  readonly device_key: Base64Url;
+  /** That this browser holds its private half: its signature for this registration. */
+  readonly device_proof: Base64Url;
+}
+
 /** What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them. */
 export interface LoginChallenge {
   /** Comes back with the assertion. */
@@ -321,12 +376,31 @@ export interface DeviceNonce {
   readonly nonce: Base64Url;
 }
 
+/** What the administrator does at the server. */
+export interface ServerStep {
+  /** The number of this session, which the server asks for. Absent until the server waits for it. */
+  readonly number?: string;
+}
+
+/** What the setup waits for once the instance has its administrator. The order is fixed, and none is left out. */
+export type SetupStep =
+  /** The administrator goes on at the server, which makes the admin recovery code. */
+  | { readonly kind: "server"; readonly value: ServerStep }
+  /** Where Vilicus alerts the administrator when no page is open. */
+  | { readonly kind: "destination" }
+  /** The secret that opens the backups. */
+  | { readonly kind: "backup_secret" }
+  /** The first member of the household. */
+  | { readonly kind: "first_member" };
+
 /** Who is logged in. */
 export interface SessionState {
   /** The member. */
   readonly member: Id;
   /** How often the member is asked to show, with a passkey, that it is still them, in minutes. */
   readonly proof_minutes: Uint16;
+  /** What the setup of the instance waits for, told to its administrator alone. Absent once it is finished. */
+  readonly setup?: SetupStep;
 }
 
 /** A session that was just opened. */
@@ -407,6 +481,20 @@ export interface SessionProof {
   readonly assertion: PasskeyAssertion;
 }
 
+/** A secret that the server made, to be written down. It is told once. */
+export interface ShownSecret {
+  /** It, in groups with a hyphen between two. */
+  readonly secret: string;
+  /** The numbers of the groups to type back, from 1. */
+  readonly groups: ReadonlyArray<Uint16>;
+}
+
+/** What shows that a secret was written down. */
+export interface RetypedGroups {
+  /** The groups that were asked for, in that order. */
+  readonly groups: ReadonlyArray<string>;
+}
+
 /** What a logout ends. */
 export type LogoutScope =
   /** The session of this browser. What the member unlocked stays unlocked until its own end. */
@@ -479,6 +567,13 @@ export const routes = {
   setupMark: { method: "GET", path: "/api/v1/setup/mark", takesId: false, changesState: false, inSession: false },
   /** Gives the instance its name, and its certificate for good. The setup page at the address ends with it. */
   confirmName: { method: "POST", path: "/api/v1/setup/name/confirm", takesId: false, changesState: true, inSession: false },
+  /** Begins the registration of the first passkey, for this browser alone. */
+  beginAdministrator: { method: "POST", path: "/api/v1/setup/administrator/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Stores that passkey with the key of this browser, and ends the setup. Both are stored, or neither is, and then
+   * the setup goes on.
+   */
+  makeAdministrator: { method: "POST", path: "/api/v1/setup/administrator", takesId: false, changesState: true, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -501,6 +596,13 @@ export const routes = {
   proofChallenge: { method: "POST", path: "/api/v1/session/proof/challenge", takesId: false, changesState: false, inSession: true },
   /** Proves it, and the session goes on. */
   prove: { method: "POST", path: "/api/v1/session/proof", takesId: false, changesState: true, inSession: true },
+  /**
+   * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
+   * before and not confirmed is over.
+   */
+  beginBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret", takesId: false, changesState: false, inSession: true },
+  /** Shows that it was written down. Only then backups are made for it. */
+  confirmBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret/confirm", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -523,10 +625,17 @@ export interface Calls {
   readonly chooseName: Call<NewName>;
   /** Gives the instance its name, and its certificate for good. The setup page at the address ends with it. */
   readonly confirmName: Call<ReachedName>;
+  /**
+   * Stores that passkey with the key of this browser, and ends the setup. Both are stored, or neither is, and then
+   * the setup goes on.
+   */
+  readonly makeAdministrator: Call<NewAdministrator>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
   /** Proves it, and the session goes on. */
   readonly prove: Call<SessionProof>;
+  /** Shows that it was written down. Only then backups are made for it. */
+  readonly confirmBackupSecret: Call<RetypedGroups>;
   /** Logs out. */
   readonly logout: Call<LogoutScope>;
   /** Confirms a request that waits for it, which the server then executes. */
@@ -553,6 +662,13 @@ export interface Answers {
   readonly setupMark: SetupMark;
   /** Gives the instance its name, and its certificate for good. The setup page at the address ends with it. */
   readonly confirmName: SetupState;
+  /** Begins the registration of the first passkey, for this browser alone. */
+  readonly beginAdministrator: NewPasskey;
+  /**
+   * Stores that passkey with the key of this browser, and ends the setup. Both are stored, or neither is, and then
+   * the setup goes on.
+   */
+  readonly makeAdministrator: SetupEnd;
   /** Begins a login. The server keeps nothing of it. */
   readonly loginChallenge: LoginChallenge;
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -575,6 +691,13 @@ export interface Answers {
   readonly proofChallenge: LoginChallenge;
   /** Proves it, and the session goes on. */
   readonly prove: SessionState;
+  /**
+   * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
+   * before and not confirmed is over.
+   */
+  readonly beginBackupSecret: ShownSecret;
+  /** Shows that it was written down. Only then backups are made for it. */
+  readonly confirmBackupSecret: SessionState;
   /** Logs out. */
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */

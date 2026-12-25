@@ -1,0 +1,204 @@
+// Story 8.4 in a real browser, with a virtual authenticator (web/browser/run.sh): the whole way from the setup code to an
+// instance that is set up, through the shipped Gateway, before a Core of the testbed that plays root at the host. An
+// instance is set up once, so each browser has a Gateway and a Core of its own.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import net from "node:net";
+import { after, before, test } from "node:test";
+
+import { routes } from "../src/api/client-api.generated.ts";
+import { AGAIN_MS } from "../src/instance.ts";
+import { textIn } from "../src/text.ts";
+import { authenticators } from "./authenticator.mjs";
+import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
+
+const ORIGIN = `https://${process.env.NAME}`;
+const place = BROWSERS.findIndex(({ name }) => name === process.env.BROWSER);
+const browser = BROWSERS[place];
+/** Both languages have their turn with each engine. */
+const language = place % 2 === 0 ? "fr" : "en";
+const text = (key, ...given) => textIn(language, key, ...given);
+/** The page looks again by itself in this time. */
+const BY_ITSELF = { timeout: 2 * AGAIN_MS };
+
+/** Has the Core of the testbed do something (testing/vilicus-testbed/src/access.rs). */
+async function host(asked) {
+  const socket = net.connect(7600, "127.0.0.1");
+  socket.write(`${JSON.stringify(asked)}\n`);
+  const { answer, refused } = JSON.parse(Buffer.concat(await socket.toArray()).toString());
+  assert.equal(refused, undefined, JSON.stringify(asked));
+  return answer;
+}
+
+let launched;
+let context;
+let page;
+let held;
+const faults = [];
+/** Before a screenshot of Firefox, Playwright writes this style into the page, whose policy refuses it. */
+const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
+/** What the browser was answered, whole. */
+const answers = [];
+
+before(async () => {
+  launched = await launchForPasskeys(browser);
+  assert.equal(launched.version(), browser.version);
+  context = await launched.newContext({ locale: language });
+  page = await context.newPage();
+  page.on("pageerror", (error) => faults.push(String(error)));
+  page.on("console", (message) => {
+    if (/content.security|trusted/i.test(message.text()) && !message.text().includes(OF_PLAYWRIGHT)) {
+      faults.push(message.text());
+    }
+  });
+  page.on("response", async (response) => {
+    if (new URL(response.url()).pathname.startsWith("/api/")) {
+      answers.push(await response.text().catch(() => ""));
+    }
+  });
+  held = await authenticators(browser.engine, page);
+  await held.plug();
+});
+after(async () => {
+  await launched.close();
+  // The server would keep the process.
+  setTimeout(() => process.exit(), 1000).unref();
+});
+
+const title = (key, where = page) => where.getByRole("heading", { level: 1, name: text(key), exact: true });
+const button = (key) => page.getByRole("button", { name: text(key), exact: true });
+const says = (key) => page.getByRole("status").getByText(text(key), { exact: true }).waitFor();
+let shots = 0;
+const shoot = (name) => {
+  shots += 1;
+  const step = String(shots).padStart(2, "0");
+  return page.screenshot({ path: `/tmp/shots/way-${browser.name}-${language}-${step}-${name}.png`, fullPage: true });
+};
+
+/** The next answer of `path` is lost on its way, after the Core did what was asked. */
+const lose = (path) =>
+  page.evaluate((lost) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = async (path, options) => {
+      const answer = await real(path, options);
+      if (path !== lost) {
+        return answer;
+      }
+      globalThis.fetch = real;
+      throw new TypeError("lost");
+    };
+  }, path);
+
+/** What the page of another browser shows first. */
+async function elsewhere(key) {
+  const other = await launched.newContext({ locale: language });
+  try {
+    const where = await other.newPage();
+    await where.goto(`${ORIGIN}/`);
+    await title(key, where).waitFor();
+  } finally {
+    await other.close();
+  }
+}
+
+test(`the whole setup in ${browser?.name}: from the code to an instance that is set up`, async () => {
+  const code = await host({ setup_code: {} });
+  await page.goto(`${ORIGIN}/`);
+  await title("setup.code_needed").waitFor();
+  await shoot("code");
+  await page.getByRole("textbox").fill(code);
+  await button("setup.open_it").click();
+  await title("setup.admin_needed").waitFor();
+  await shoot("passkey");
+  await elsewhere("setup.code_needed");
+
+  // The operator does not show who they are, and tries again.
+  await held.verifies(false);
+  await button("setup.admin.make").click();
+  await says("setup.admin.not_given");
+  await held.verifies(true);
+  // AC10, AC12: the answer is lost. The browser learns that there is an administrator, and the sign-in says whose.
+  await lose(routes.makeAdministrator.path);
+  await button("setup.admin.make").click();
+  await title("setup.admin_made").waitFor();
+  await page.getByText(text("setup.command.finish"), { exact: true }).waitFor();
+  await shoot("made");
+  // AC2: there is no setup any more.
+  const gone = await page.evaluate(async (path) => (await fetch(path)).status, routes.setup.path);
+  assert.equal(gone, 404);
+  await elsewhere("device.not_paired");
+
+  // Before root began there is no number, and the page says what to do at the server.
+  await button("action.sign_in").click();
+  await title("setup.server").waitFor();
+  await page.getByText(text("setup.command.finish"), { exact: true }).waitFor();
+  await shoot("server");
+  assert.deepEqual(await host({ finish_number: { number: "000000" } }), { refused: "admin.finish_not_begun" });
+  assert.equal(await host({ finish_begin: {} }), "done");
+  await title("session.signed_out").waitFor(BY_ITSELF);
+  await button("action.sign_in").click();
+  await title("setup.number").waitFor();
+  const number = await page.locator(".number").textContent();
+  assert.match(number, /^\d{6}$/);
+  await shoot("number");
+  const other = number === "000000" ? "000001" : "000000";
+  assert.deepEqual(await host({ finish_number: { number: other } }), { refused: "admin.other_number" });
+  const admin = await host({ finish_number: { number } });
+  const groupsOf = ({ secret, groups }) => groups.map((group) => secret.split("-")[group - 1]);
+  const wrong = groupsOf(admin).map(() => "00000");
+  assert.deepEqual(await host({ finish_copied: { groups: wrong } }), { refused: "admin.code_not_copied" });
+  assert.equal(await host({ finish_copied: { groups: groupsOf(admin) } }), "done");
+  await title("setup.destination").waitFor(BY_ITSELF);
+  await shoot("destination");
+
+  // This version has no page for the destination (Story 8.1).
+  const { member } = JSON.parse(answers.findLast((answer) => answer.includes("proof_minutes") && !answer.includes("session\"")));
+  await host({ destination_confirmed: { member } });
+  await page.reload();
+  await title("setup.secret").waitFor();
+  await shoot("secret-before");
+  await button("setup.secret.show").click();
+  await page.getByRole("heading", { level: 2, name: text("setup.secret.write"), exact: true }).waitFor();
+  const secret = await page.locator(".secret").textContent();
+  await shoot("secret");
+  await button("setup.secret.written").click();
+  const fields = page.getByRole("textbox");
+  await fields.first().waitFor();
+  assert.equal(await page.getByText(secret).count(), 0, "what is typed comes from the paper");
+  const asked = (await page.getByRole("textbox").all()).length;
+  const shown = JSON.parse(answers.findLast((answer) => answer.includes(secret)));
+  assert.equal(asked, shown.groups.length);
+  const right = groupsOf(shown);
+  await fields.first().fill("00000");
+  for (let each = 1; each < asked; each += 1) {
+    await fields.nth(each).fill(right[each]);
+  }
+  await button("setup.secret.confirm").click();
+  await says("error.setup.secret_not_copied");
+  await shoot("groups");
+  // They look at it again, and go on.
+  await button("setup.secret.see_again").click();
+  await page.getByText(secret).waitFor();
+  await button("setup.secret.written").click();
+  for (const [each, group] of right.entries()) {
+    await fields.nth(each).fill(group.toLowerCase());
+  }
+  await button("setup.secret.confirm").click();
+  await title("setup.finished").waitFor();
+  await says("setup.second_passkey");
+  await shoot("finished");
+
+  // AC5: the admin recovery code went to root alone, and nothing of either is in the log.
+  const log = String(await host({ audited: {} }));
+  for (const [each, where] of [[admin.secret, answers.join()], [admin.secret, log], [secret, log], [secret, await page.content()]]) {
+    assert.ok(!where.includes(each));
+  }
+  for (const action of ["administrator.create", "administrator.code_kept", "administrator.destination", "backup.secret"]) {
+    assert.ok(log.includes(`${action} Done`), `${action} in ${log}`);
+  }
+  await button("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await button("action.sign_in").click();
+  await title("setup.finished").waitFor();
+  assert.deepEqual(faults, []);
+});

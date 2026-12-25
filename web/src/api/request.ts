@@ -8,10 +8,14 @@ import type {
   LoggedIn,
   LoginChallenge,
   LogoutScope,
+  NewPasskey,
   SessionId,
   SessionState,
+  SetupEnd,
   SetupMark,
   SetupState,
+  SetupStep,
+  ShownSecret,
   StepUpResult,
 } from "./client-api.generated.ts";
 import { byItself, routes } from "./client-api.generated.ts";
@@ -312,7 +316,11 @@ async function ask<Answer>(
 }
 
 export function isInstanceState(value: unknown): value is InstanceState {
-  return hasFields(value) && typeof value["bootstrap_complete"] === "boolean";
+  return (
+    hasFields(value) &&
+    typeof value["bootstrap_complete"] === "boolean" &&
+    (value["is_proxy_silent"] === undefined || typeof value["is_proxy_silent"] === "boolean")
+  );
 }
 
 export function isLoginChallenge(value: unknown): value is LoginChallenge {
@@ -326,7 +334,38 @@ export function isLoginChallenge(value: unknown): value is LoginChallenge {
 }
 
 export function isSessionState(value: unknown): value is SessionState {
-  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number";
+  return (
+    hasFields(value) &&
+    typeof value["member"] === "string" &&
+    typeof value["proof_minutes"] === "number" &&
+    (value["setup"] === undefined || isSetupStep(value["setup"]))
+  );
+}
+
+/** Each kind of a `SetupStep`, or this does not compile. */
+const STEP_KINDS = {
+  server: null,
+  destination: null,
+  backup_secret: null,
+  first_member: null,
+} satisfies Record<SetupStep["kind"], null>;
+
+function isSetupStep(value: unknown): value is SetupStep {
+  if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(STEP_KINDS, value["kind"])) {
+    return false;
+  }
+  return value["kind"] !== "server" || (hasFields(value["value"]) && isOptionalText(value["value"]["number"]));
+}
+
+const isOptionalText = (value: unknown): value is string | undefined => value === undefined || typeof value === "string";
+
+export function isShownSecret(value: unknown): value is ShownSecret {
+  return (
+    hasFields(value) &&
+    typeof value["secret"] === "string" &&
+    Array.isArray(value["groups"]) &&
+    value["groups"].every((group: unknown) => typeof group === "number")
+  );
 }
 
 export function isDeviceNonce(value: unknown): value is DeviceNonce {
@@ -348,6 +387,26 @@ const SETUP_KINDS = {
   name_chosen: null,
   named: null,
 } satisfies Record<SetupState["kind"], null>;
+
+export function isSetupEnd(value: unknown): value is SetupEnd {
+  return hasFields(value) && value["kind"] === "ended";
+}
+
+export function isNewPasskey(value: unknown): value is NewPasskey {
+  return (
+    hasFields(value) &&
+    typeof value["registration"] === "string" &&
+    typeof value["challenge"] === "string" &&
+    typeof value["rp_id"] === "string" &&
+    typeof value["user_handle"] === "string" &&
+    typeof value["device"] === "string" &&
+    typeof value["timeout_seconds"] === "number" &&
+    Array.isArray(value["algorithms"]) &&
+    value["algorithms"].every(
+      (one: unknown) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256"),
+    )
+  );
+}
 
 export function isSetupMark(value: unknown): value is SetupMark {
   return hasFields(value) && typeof value["mark"] === "string";

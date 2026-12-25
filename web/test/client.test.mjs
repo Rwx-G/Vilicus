@@ -13,6 +13,7 @@ import {
   isSessionState,
   isSetupMark,
   isSetupState,
+  isShownSecret,
   isStepUpResult,
   read,
   readAtName,
@@ -21,7 +22,7 @@ import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
-import { codeErrorKey, mayHaveOpened, setupView, understood } from "../src/setup.ts";
+import { administratorErrorKey, codeErrorKey, firstSignInView, mayHaveOpened, setupView, understood } from "../src/setup.ts";
 import { isAskingAllowed } from "../src/setup-policy.ts";
 import { en } from "../src/text/en.ts";
 import { fr } from "../src/text/fr.ts";
@@ -220,9 +221,62 @@ test("Story 8.3: at the address the named instance sends the operator to its nam
     const moved = setupView(outcome);
     assert.deepEqual([moved.title, moved.offer, moved.host, moved.again], ["setup.named", "setup_moved", "home.example.org", "never"]);
     globalThis.location = { port: "" };
-    assert.equal(setupView(outcome).title, "setup.open");
+    assert.equal(setupView(outcome).title, "setup.admin_needed");
   } finally {
     delete globalThis.location;
+  }
+});
+
+test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and nothing else before it", () => {
+  const cases = [
+    [{ kind: "server", value: {} }, "setup.server", "setup_server", "by_itself"],
+    [{ kind: "server", value: { number: "004217" } }, "setup.number", "setup_server", "by_itself"],
+    [{ kind: "destination" }, "setup.destination", "sign_out", "when_seen"],
+    [{ kind: "backup_secret" }, "setup.secret", "setup_secret", "never"],
+    [{ kind: "first_member" }, "setup.finished", "sign_out", "when_seen"],
+    [undefined, "session.signed_in", "sign_out", "when_seen"],
+  ];
+  for (const [setup, title, offer, again] of cases) {
+    const answer = { member: "AAAA", proof_minutes: 240, ...(setup && { setup }) };
+    assert.ok(isSessionState(answer), title);
+    for (const view of [sessionView({ kind: "answered", answer }), signInView({ kind: "answered", answer })]) {
+      assert.deepEqual([view.title, view.offer, view.again], [title, offer, again]);
+      assert.equal(view.number, setup?.value?.number);
+      assert.equal(view.advice, title === "setup.finished" ? "setup.second_passkey" : undefined);
+    }
+  }
+  assert.ok(isInstanceState({ bootstrap_complete: false, is_proxy_silent: true }));
+  assert.ok(!isInstanceState({ bootstrap_complete: false, is_proxy_silent: "yes" }));
+  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217 } }]) {
+    assert.ok(!isSessionState({ member: "AAAA", proof_minutes: 240, setup }), JSON.stringify(setup));
+  }
+  assert.ok(isShownSecret({ secret: "K0000-11111", groups: [2] }));
+  for (const other of [null, {}, { secret: "K0000" }, { secret: "K0000", groups: ["2"] }, { secret: 1, groups: [] }]) {
+    assert.ok(!isShownSecret(other), JSON.stringify(other));
+  }
+});
+
+test("Story 8.4, AC11: a passkey that was just made and is not accepted may be somebody else's", () => {
+  const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
+  for (const code of ["login.refused", "device.not_paired", "device.refused"]) {
+    assert.equal(firstSignInView(refusedWith(code)).title, "setup.made.refused");
+  }
+  assert.equal(firstSignInView(refusedWith("login.expired")).title, "sign_in.failed");
+  assert.equal(firstSignInView({ kind: "not_given" }).offer, "sign_in");
+});
+
+test("Story 8.4, AC10: each way in which no administrator is made is told apart", () => {
+  const cases = [
+    [{ kind: "not_given" }, "setup.admin.not_given"],
+    [{ kind: "no_passkeys" }, "passkey.none"],
+    [{ kind: "other_address" }, "passkey.other_address"],
+    [{ kind: "unsigned", why: "no_storage" }, "setup.admin.no_storage"],
+    [{ kind: "no_answer" }, "setup.admin.in_doubt"],
+    [refused("error.gateway.outcome_unknown", "unknown_outcome"), "setup.admin.in_doubt"],
+    [refused("error.registration.refused", "not_retryable"), "error.registration.refused"],
+  ];
+  for (const [failure, key] of cases) {
+    assert.equal(administratorErrorKey(failure), key);
   }
 });
 

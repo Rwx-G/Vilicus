@@ -43,9 +43,79 @@ export const fr = {
   "setup.trying": "Vérification du code.",
   "setup.code_in_doubt":
     "Vilicus n’a pas répondu. Réessaie. S’il dit alors que le code a déjà servi, demandes-en un nouveau au serveur\u202f: sudo vilicus bootstrap token",
-  "setup.open": "La configuration est ouverte",
-  "setup.open.explanation":
-    "Seul ce navigateur peut continuer la configuration. L’étape suivante est de créer le premier administrateur, et cette version ne le permet pas encore.",
+  "setup.hand": "Prépare d’abord",
+  "setup.hand.name":
+    "Un nom pour Vilicus, comme home.example.org, et un certificat pour ce nom. La page suivante dit où les obtenir.",
+  "setup.hand.device":
+    "L’appareil avec lequel tu administreras Vilicus, avec un verrouillage d’écran ou une clé de sécurité.",
+  "setup.hand.phone":
+    "Un téléphone avec une application qui montre des notifications, ou ton propre serveur de notifications. Vilicus doit pouvoir t’alerter quand aucune page n’est ouverte.",
+  "setup.hand.paper": "De quoi noter sur papier deux codes, montrés une seule fois.",
+  "setup.proxy_silent":
+    "Ton proxy inverse ne dit pas d’où viennent les visiteurs, donc Vilicus ne peut pas refuser ceux d’internet. Garde le proxy fermé à internet tant que Vilicus n’a pas d’administrateur.",
+  "setup.admin_needed": "Crée ta clé d’accès",
+  "setup.admin_needed.explanation":
+    "Avec elle, tu deviens l’administrateur. Seul ce navigateur peut continuer la configuration. Ton appareil crée maintenant une clé d’accès, avec laquelle tu te connecteras désormais. Il n’y a pas de mot de passe.",
+  "setup.admin.before": "Avant de continuer",
+  "setup.admin.browser":
+    "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée. Vilicus connaîtra ce navigateur, et aucun autre pour l’instant.",
+  "setup.admin.device": "Ton appareil te demande ton empreinte, ton visage ou son code.",
+  "setup.admin.server":
+    "Reste près du serveur, ou connecté à lui. L’étape suivante s’y passe, et avant elle rien ne remplace une clé d’accès perdue.",
+  "setup.admin.make": "Créer ma clé d’accès",
+  "setup.admin.not_given":
+    "Ton appareil n’a pas créé de clé d’accès. Tu as annulé, cela a pris trop de temps, ou cet appareil ne peut pas en garder. Réessaie, ou prends une clé de sécurité.",
+  "setup.admin.no_storage":
+    "Ce navigateur ne garde rien pour Vilicus, et tu ne pourrais pas te connecter avec lui. Quitte la fenêtre privée, ou autorise ce site à garder des données, puis recharge cette page.",
+  "setup.admin.in_doubt":
+    "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Recharge cette page. Si elle propose de nouveau de créer la clé d’accès, fais-le, et supprime la première de ton appareil.",
+  "setup.admin_made": "Passe sur le serveur",
+  "setup.admin_made.explanation":
+    "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
+  "setup.made.sign_in":
+    "Quand elle demande un nombre, reviens ici et connecte-toi. Cette page montre alors le nombre.",
+  "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
+  "setup.made.refused.explanation":
+    "Tu viens de créer cette clé d’accès\u202f: quelqu’un d’autre a peut-être mis la sienne à sa place. Ne continue pas cette configuration. Sur le serveur, «\u202fsudo vilicus status\u202f» dit quoi faire.",
+  "setup.server": "Continue sur le serveur",
+  "setup.server.explanation":
+    "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que l’administrateur, c’est bien toi, et te donne le code de secours de l’administrateur\u202f: sans lui, rien ne remplace une clé d’accès perdue.",
+  "setup.number": "Tape ce nombre sur le serveur",
+  "setup.number.explanation":
+    "La commande lancée sur le serveur demande le nombre affiché sur cette page. Elle montre ensuite le code de secours de l’administrateur.",
+  "setup.number.words": "{number:text}",
+  "setup.number.not_asked":
+    "Si le serveur ne demande aucun nombre, ou refuse celui-ci, ne va pas plus loin\u202f: relance la commande sur le serveur. Ne donne ce nombre à personne.",
+  "setup.destination": "Choisis où Vilicus t’alerte",
+  "setup.destination.explanation":
+    "Le code de secours de l’administrateur est valable. Vilicus a maintenant besoin d’un moyen de t’alerter quand aucune page n’est ouverte. Cette version ne sait pas encore le mettre en place\u202f: la configuration s’arrête ici, et n’est pas terminée. Tu reprendras à cette étape avec une version suivante.",
+  "setup.secret": "Note le secret de sauvegarde",
+  "setup.secret.explanation":
+    "Les sauvegardes de Vilicus sont chiffrées. Si le serveur est perdu, seul ce secret les ouvre\u202f: garde-le ailleurs que sur le serveur.",
+  "setup.secret.paper":
+    "Prépare de quoi écrire sur papier. Vilicus montre le secret une seule fois, puis t’en demande des morceaux.",
+  "setup.secret.what_for": "Personne ne peut te le redonner. Sans lui, aucune sauvegarde ne peut être restaurée.",
+  "setup.secret.not_admin_code":
+    "Ce n’est pas le code que le serveur t’a montré. Écris sur le papier à quoi sert chacun des deux.",
+  "setup.secret.show": "Montrer le secret de sauvegarde",
+  "setup.secret.write": "Secret de sauvegarde",
+  "setup.secret.words": "{secret:text}",
+  "setup.secret.once":
+    "Note-le en entier. Ne le prends pas en photo et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, Vilicus fait un autre secret, et celui-ci ne sert plus à rien.",
+  "setup.secret.written": "Je l’ai noté",
+  "setup.secret.type": "Tape ces groupes depuis ton papier",
+  "setup.secret.group": "Groupe {group:number}",
+  "setup.secret.confirm": "Vérifier",
+  "setup.secret.see_again": "Revoir le secret",
+  "setup.secret.trying": "Un instant. Cela peut prendre quelques secondes.",
+  "setup.secret.in_doubt":
+    "Vilicus n’a pas répondu. Recharge cette page. Si elle propose encore de montrer un secret, celui de ton papier ne sert plus à rien\u202f: recommence avec un nouveau.",
+  "setup.finished": "Vilicus est prêt",
+  "setup.finished.explanation":
+    "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter les membres du foyer. Cette version ne sait pas encore le faire.",
+  "setup.second_passkey":
+    "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir, et cette version ne l’accepte pas encore. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Elle ne sait pas non plus encore l’ajouter.",
+  "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Donner un nom à Vilicus",
   "setup.name_needed.explanation":
     "Seul ce navigateur peut maintenant configurer Vilicus. Le foyer ouvrira Vilicus à un nom, avec un certificat que les navigateurs acceptent. Une adresse en chiffres ne suffit pas\u202f: il faut un nom pour les clés d’accès.",
@@ -295,6 +365,12 @@ export const fr = {
     "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Si ce n’était pas toi, ouvre cette page sur un appareil du même réseau que le serveur, ou sur le serveur lui-même, à l’adresse https://127.0.0.1:8444",
   "error.setup.session_ended":
     "Ce navigateur n’a plus la configuration\u202f: il a attendu trop longtemps, ou un nouveau code a été créé. Sur le serveur, «\u202fsudo vilicus bootstrap token\u202f» t’en donne un nouveau. Recharge ensuite cette page.",
+  "error.setup.secret_not_copied":
+    "Un de ces groupes ne correspond pas au secret. Compare ton papier avec le secret, et corrige le papier.",
+  "error.setup.secret_over":
+    "Le secret de ton papier ne sert plus à rien\u202f: Vilicus a redémarré, ou n’a pas pu le garder. Raye-le, et recommence avec un nouveau.",
+  "error.setup.from_outside":
+    "Tant que Vilicus n’a pas d’administrateur, il ne répond qu’au réseau du foyer, et ton proxy inverse dit que cet appareil vient d’internet. Si l’appareil est chez toi, c’est que ta box le fait sortir puis rentrer. Sur le serveur, le README du paquet, dans /usr/share/doc/vilicus, dit quoi faire.",
   "error.setup.name_refused":
     "Ce n’est pas un nom entier. Il lui faut un point, comme dans home.example.org, et ni port ni chemin.",
   "error.setup.name_is_address": "C’est une adresse en chiffres, et il faut un nom pour les clés d’accès.",
@@ -312,7 +388,7 @@ export const fr = {
     "Vilicus te redemande ta clé d’accès. Ouvre Vilicus dans un autre onglet pour la donner, puis reviens et réessaie. Ce qui est sur cette page y reste.",
   "error.request.unsigned": "Ce navigateur n’a pas signé ce qu’il a envoyé. Reconnecte-toi.",
   "error.request.refused": 
-    "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi : cela met aussi fin à la session qu’il avait, si quelqu’un l’a copiée.",
+    "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi\u202f: cela met aussi fin à la session qu’il avait, si quelqu’un l’a copiée.",
   "error.request.replayed":
     "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",

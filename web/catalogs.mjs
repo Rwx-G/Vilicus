@@ -27,8 +27,9 @@ const SLIPS = [
 ];
 /** The only texts that are the same in every language. Another that is was not translated. */
 const SAME = [
-  "name", "page.title", "content.link.words", "setup.address", "setup.command.certificate", "setup.command.gateway",
-  "setup.command.key", "setup.command.restart", "setup.command.status", "setup.command.token", "text.foreign",
+  "name", "page.title", "content.link.words", "setup.address", "setup.command.certificate", "setup.command.finish",
+  "setup.command.gateway", "setup.command.key", "setup.command.restart", "setup.command.status", "setup.command.token",
+  "setup.number.words", "setup.secret.words", "text.foreign",
 ];
 /** Between a number and its noun a line may not break. These words are no noun: "de 10 à 20". */
 const PLAIN_AFTER_NUMBER = "à|a|au|de|du|en|est|et|ou|par|pour|sur";

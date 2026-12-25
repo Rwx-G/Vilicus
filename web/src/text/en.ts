@@ -50,6 +50,9 @@ export const en = {
   "action.sign_in": "Sign in with a passkey",
   "action.sign_out": "Sign out",
   "action.confirm": "Confirm with a passkey",
+  "action.next": "Show the next action",
+  "text.foreign": "{words:text}",
+  "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
   "content.frame": "Content from outside the household",
   "content.stranger":

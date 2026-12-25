@@ -222,7 +222,8 @@ for (const browser of BROWSERS) {
       const begin = (text) => answered({ begin_step_up: { session, text } });
       const show = (asked, isOther) =>
         page.evaluate(([asked, isOther]) => globalThis.showPrompt(asked, isOther), [asked, isOther]);
-      const shows = (text) => page.getByText(`It says: ${text}`, { exact: true }).waitFor();
+      const shows = (text) => page.locator("vilicus-foreign-text bdi").getByText(text, { exact: true }).waitFor();
+      const give = (asked) => page.evaluate((asked) => globalThis.givePrompt(asked), asked);
       const confirm = () => button("action.confirm").click();
       const executed = () => answered({ executed: {} });
       const before = (await executed()).length;
@@ -238,36 +239,121 @@ for (const browser of BROWSERS) {
       assert.equal(await page.evaluate(() => globalThis.confirmed), 1);
       assert.equal(await page.getByRole("button").count(), 0);
 
-      // What is on the screen comes from the bytes that are signed, and so it is what is done: also when the page gives
-      // another prompt as the member confirms, and when it was another action that it wanted to show.
-      const [seen, next] = [await begin("seen"), await begin("next")];
-      await show(seen);
-      await shows("seen");
-      await page.evaluate((asked) => {
-        const element = document.body.firstElementChild;
-        globalThis.givePrompt(asked);
-        element.shadowRoot.querySelector("button").click();
-      }, next);
-      await shows("next");
-      while ((await executed()).length === before + 1) {
-        await pause(20);
+      // The dialog names no action, so the one it is for stays on the screen until it has ended. Another prompt ends
+      // it, and then nothing is sent: not when the member approves all the same, which the second way stands for.
+      const sent = [];
+      page.on("request", (request) => sent.push(new URL(request.url()).pathname));
+      await page.evaluate(() => {
+        const real = navigator.credentials.get.bind(navigator.credentials);
+        navigator.credentials.get = async (options) => {
+          const { signal, ...others } = options;
+          const given = globalThis.approves ? real(others) : null;
+          globalThis.dialogs += 1;
+          await new Promise((resolve) => {
+            globalThis.endDialog = resolve;
+          });
+          return given ?? real(options);
+        };
+      });
+      const dialog = async (approves) => {
+        await page.evaluate((approves) => Object.assign(globalThis, { approves, dialogs: 0 }), approves);
+        await confirm();
+        await page.waitForFunction(() => globalThis.dialogs === 1);
+      };
+      for (const approves of [false, true]) {
+        const [seen, next] = [await begin("seen"), await begin("next")];
+        await show(seen);
+        await shows("seen");
+        await dialog(approves);
+        await give(next);
+        await page.evaluate(() => document.body.firstElementChild.updateComplete);
+        await shows("seen");
+        assert.equal(await page.getByText("next", { exact: true }).count(), 0);
+        await confirm();
+        assert.equal(await page.evaluate(() => globalThis.dialogs), 1, "no second dialog over the first");
+        await page.evaluate(() => globalThis.endDialog());
+        await shows("next");
+        await title("confirm.waiting").waitFor();
+        await says("confirm.waiting.explanation");
       }
+      // Nor for an element that the page took away.
+      await show(await begin("gone"));
+      await dialog(true);
+      const gone = await page.evaluateHandle(() => document.body.firstElementChild);
+      await page.evaluate(() => {
+        document.body.replaceChildren();
+        globalThis.endDialog();
+      });
+      await page.waitForFunction((gone) => gone.trying === null, gone);
+      assert.ok(!sent.includes(routes.stepUp.path), String(sent));
+      assert.deepEqual((await executed()).slice(before), ["first"]);
+
+      // One that was sent is done, and the member learns of it before the next is shown.
+      let answer;
+      const isSent = new Promise((resolve) => {
+        void page.route(`**${routes.stepUp.path}`, async (route) => {
+          await new Promise((go) => {
+            answer = go;
+            resolve();
+          });
+          await route.continue();
+        });
+      });
+      const done = await begin("seen");
+      await show(done);
+      await dialog(true);
+      await page.evaluate(() => globalThis.endDialog());
+      await isSent;
+      const next = await begin("next");
+      await give(next);
+      await page.evaluate(() => document.body.firstElementChild.updateComplete);
+      await shows("seen");
+      answer();
+      await title("confirm.done").waitFor();
+      await shows("seen");
       assert.deepEqual((await executed()).slice(before), ["first", "seen"]);
-      assert.equal(await page.evaluate(() => globalThis.confirmed), 1, "it says nothing of the one that is shown");
+      assert.equal(await page.evaluate(() => globalThis.confirmed), 2);
+      await button("action.next").click();
+      await shows("next");
       await title("confirm.waiting").waitFor();
+      assert.equal(await button("action.next").count(), 0);
+      await page.unroute(`**${routes.stepUp.path}`);
+      await page.reload();
+      await title("session.signed_in").waitFor();
+
+      // What others wrote turns nothing around, hides nothing and stays in its block.
+      const odd = `pay \u202eeno${"\u200b"} \u2764\ufe0f ${"long ".repeat(300)}end`;
+      await show(await begin(odd));
+      const block = page.locator("vilicus-foreign-text bdi");
+      await block.waitFor();
+      const drawn = await block.textContent();
+      assert.equal(drawn, odd.replace("\u202e", "U+202E").replace("\u200b", "U+200B"));
+      const isWhole = await page.locator("vilicus-foreign-text").evaluate(
+        (one) => one.scrollHeight <= one.clientHeight && one.scrollWidth <= one.clientWidth,
+      );
+      assert.ok(isWhole, "a part of it is cut");
+
+      // When it was another action that the page wanted to show, there is nothing to confirm.
       await show(next, true);
       await title("confirm.unreadable").waitFor();
       assert.equal(await page.getByRole("button").count(), 0);
       assert.equal(await page.getByText("next").count(), 0);
 
       const cases = [
-        [first, "error.step_up.used"],
-        [{ ...(await begin("altered")), request: (await begin("other")).request }, "error.step_up.altered"],
-        [{ ...(await begin("signed for another")), challenge: (await begin("other")).challenge }, "error.step_up.refused"],
-        [await begin("fails"), "error.step_up.failed"],
+        [async () => done, "error.step_up.used"],
+        [
+          async () => ({ ...(await begin("altered")), request: (await begin("other")).request }),
+          "error.step_up.altered",
+        ],
+        [
+          async () => ({ ...(await begin("signed for another")), challenge: (await begin("other")).challenge }),
+          "error.step_up.refused",
+        ],
+        [() => begin("fails"), "error.step_up.failed"],
       ];
+      // The Core remembers so many of a session, so each is asked for when its turn comes.
       for (const [asked, explanation] of cases) {
-        await show(asked);
+        await show(await asked());
         await confirm();
         await title("confirm.not_done").waitFor();
         await says(explanation);

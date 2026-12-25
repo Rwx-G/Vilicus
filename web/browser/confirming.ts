@@ -19,7 +19,8 @@ class ConfirmSay extends Confirm<string> {
   }
 
   protected override describe(what: string): TemplateResult {
-    return html`<p>It says: ${what}</p>`;
+    return html`<p>It says:</p>
+      <vilicus-foreign-text .foreign=${what}></vilicus-foreign-text>`;
   }
 }
 customElements.define("testbed-confirm-say", ConfirmSay);

@@ -13,6 +13,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/instance.ts` | What a member is told of the state of the instance |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it. No page uses one yet, so the bundle does not have it: the first story with such an action does |
+| `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |
 | `src/component.ts` | What each component is made from: it follows the language of the page |
 | `src/language.ts` | The languages there are, and the one the page is in |
@@ -77,9 +78,9 @@ How they are written:
 
 ## An action to confirm
 
-An action that needs a passkey has an element made from `Confirm`: the name the Core has for it, what reads its parameters, and what says them. The page gives the element the prompt that the route answered, and nothing else. What a member reads comes from the bytes they sign, which are those the Core executes, so a page cannot show one thing and have another confirmed. Bytes that the element does not know to the last field offer nothing to confirm. `browser/confirming.ts` has an example.
+An action that needs a passkey has an element made from `Confirm`: the name the Core has for it, what reads its parameters, and what says them. The page gives the element the prompt that the route answered, and nothing else. What a member reads comes from the bytes they sign, which are those the Core executes, and it stays on the screen until the dialog of the browser has ended: a page that gives another prompt meanwhile, or takes the element away, ends the dialog, and nothing is sent. If it was sent already, the element says what became of it before it shows the other. So a mistake of a page does not show one thing and have another confirmed. Bytes that the element does not know to the last field offer nothing to confirm. `browser/confirming.ts` has an example.
 
-`describe` says all that the action decides, in texts of the catalogs. What somebody else wrote, such as the name of a file, goes to a place of its own in a text and is not relied on alone: it can be made to look like something else.
+`describe` says all that the action decides, in texts of the catalogs. What somebody else wrote, such as the name of a file, goes to a `<vilicus-foreign-text>` (`src/foreign.ts`): it is in a block of its own, all of it, with a mark in the place of each character that nobody sees or that turns the text around. It is still not relied on alone, since letters of two alphabets can look the same.
 
 ## Tests in browsers, types and packages
 

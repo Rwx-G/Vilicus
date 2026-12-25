@@ -778,6 +778,9 @@ var en = {
   "action.sign_in": "Sign in with a passkey",
   "action.sign_out": "Sign out",
   "action.confirm": "Confirm with a passkey",
+  "action.next": "Show the next action",
+  "text.foreign": "{words:text}",
+  "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
   "content.frame": "Content from outside the household",
   "content.stranger": "Somebody outside the household wrote what is in this box. Nothing in it comes from Vilicus.",
@@ -895,6 +898,9 @@ var fr = {
   "action.sign_in": "Se connecter avec une clé d’accès",
   "action.sign_out": "Se déconnecter",
   "action.confirm": "Confirmer avec une clé d’accès",
+  "action.next": "Afficher l’action suivante",
+  "text.foreign": "{words:text}",
+  "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",
   "content.frame": "Contenu venu de l’extérieur du foyer",
   "content.stranger": "Une personne extérieure au foyer a écrit ce qui est dans ce cadre. Rien n’y vient de Vilicus.",
@@ -1066,12 +1072,13 @@ function isPath(path) {
 }
 
 // src/passkey.ts
-async function assertionFor(asked) {
+async function assertionFor(asked, options = {}) {
   if (typeof PublicKeyCredential === "undefined") {
     return { kind: "no_passkeys" };
   }
   try {
     const credential = await navigator.credentials.get({
+      ...options,
       publicKey: {
         challenge: bytesFromBase64Url(asked.challenge),
         rpId: asked.rp_id,

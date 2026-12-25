@@ -26,12 +26,15 @@ type Asked = Pick<LoginChallenge, "challenge" | "rp_id" | "timeout_seconds">;
 
 async function assertionFor(
   asked: Asked,
+  /** What stops the dialog of the browser. */
+  options: Pick<CredentialRequestOptions, "signal"> = {},
 ): Promise<NoAssertion | { readonly kind: "given"; readonly assertion: PasskeyAssertion }> {
   if (typeof PublicKeyCredential === "undefined") {
     return { kind: "no_passkeys" };
   }
   try {
     const credential = await navigator.credentials.get({
+      ...options,
       publicKey: {
         challenge: bytesFromBase64Url(asked.challenge),
         rpId: asked.rp_id,
@@ -80,11 +83,18 @@ export async function signIn(): Promise<Outcome<SessionState> | NoAssertion> {
 
 /**
  * Has the member confirm what `asked` holds, which the Core then does. The hash is made here, of the bytes that came
- * with the prompt, from which `Confirm` also takes what it shows: the Core executes nothing else.
+ * with the prompt, from which `Confirm` also takes what it shows: the Core executes nothing else. `null` when `signal`
+ * came before anything was sent; afterwards it stops nothing.
  */
-export async function confirmWithPasskey(asked: StepUpPrompt): Promise<Outcome<StepUpResult> | NoAssertion> {
+export async function confirmWithPasskey(
+  asked: StepUpPrompt,
+  signal: AbortSignal,
+): Promise<Outcome<StepUpResult> | NoAssertion | null> {
   const hash = await crypto.subtle.digest("SHA-256", bytesFromBase64Url(asked.request));
-  const given = await assertionFor(asked);
+  const given = await assertionFor(asked, { signal });
+  if (signal.aborted) {
+    return null;
+  }
   if (given.kind !== "given") {
     return given;
   }

@@ -193,6 +193,11 @@ version = "0.15.3"
 criteria = "safe-to-deploy"
 notes = "Not reviewed in this project (Story 4.6), exempted at this exact version only. The primitive source of D61 and D120 itself: a normal dependency of vilicus-crypto since Story 4.6, so safe-to-deploy; the HPKE of the household key wraps, reviewed in doc/qa/hpke-review-0.15.3.md, an internal review that no audit backs; required by vilicus-crypto."
 
+[[exemptions.html5gum]]
+version = "0.9.2"
+criteria = "safe-to-deploy"
+notes = "Not reviewed in this project (Story 7.5), exempted at this exact version only. The tokenizer of external HTML in the Gateway (owner approval 2026-12-24, D182), a normal dependency of the Gateway's tree, so safe-to-deploy; it forbids unsafe code and has no dependency; required by vilicus-gateway."
+
 [[exemptions.http]]
 version = "1.6.0"
 criteria = "safe-to-deploy"

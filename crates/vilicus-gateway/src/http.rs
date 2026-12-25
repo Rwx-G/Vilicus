@@ -22,10 +22,11 @@ use hyper::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::timeout;
 
-use vilicus_proto::client::{ApiError, ClientJson};
+use vilicus_proto::client::{ApiError, CONTENT_PORT, ClientJson};
 
 use crate::api;
-use crate::client::Core;
+use crate::client::{Core, LargePlace};
+use crate::content;
 use crate::listener::Kind;
 use crate::pages;
 
@@ -55,13 +56,15 @@ impl HttpLimits {
     };
 }
 
-/// Serves the client and the API over `stream`, taken by a listener of `kind` from a client at the address `from`
-/// ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes.
+/// Serves the client and the API, or external content, over `stream`, taken by a listener of `kind` from a client at
+/// the address `from` ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes. The client is told
+/// whether it `has_frame`: whether external content is served to who comes this way.
 pub(crate) async fn serve(
     kind: Kind,
     stream: impl AsyncRead + AsyncWrite + Unpin,
     from: Option<IpAddr>,
     core: Arc<Core>,
+    has_frame: bool,
     limits: HttpLimits,
     closed: impl Future<Output = ()>,
 ) {
@@ -71,7 +74,15 @@ pub(crate) async fn serve(
             let has_body = !request.body().is_end_stream();
             let (method, uri) = (request.method(), request.uri());
             let headers = request.headers();
-            let Some(host) = one_host(headers) else {
+            if kind.is_of_content() {
+                let host = one_host(headers);
+                let answer =
+                    content::answer(&core, from, host.as_ref(), method, uri, headers, has_body);
+                return whole(kind, answer.await.map(Answer::External));
+            }
+            // The port of external content is no way to the client: a proxy that has it so mixes the two origins.
+            let host = one_host(headers).filter(|host| host.port_u16() != Some(CONTENT_PORT));
+            let Some(host) = host else {
                 return whole(kind, api::refusal(ApiError::BadHost).map(Answer::Json));
             };
             if let Some(page) = pages::answer(kind, &host, method, uri, headers, has_body) {
@@ -83,7 +94,7 @@ pub(crate) async fn serve(
                     api::refusal_of(error, pages::ALLOWED).map(Answer::Json),
                 );
             }
-            let answer = api::answer(&core, from, method, uri, has_body).await;
+            let answer = api::answer(&core, from, method, uri, headers, has_body, has_frame).await;
             whole(kind, answer.map(Answer::Json))
         }
     });
@@ -205,31 +216,34 @@ impl Timer for Timers {
     }
 }
 
-/// The body of every answer of this crate. Each of the two types is made in one place alone, `vilicus-proto` and
-/// [`pages`], so nothing else can be one.
+/// The body of every answer of this crate. Each of these types is made in one place alone, `vilicus-proto`,
+/// [`pages`] and [`content`], so nothing else can be one.
 enum Answer {
     Json(ClientJson),
     Client(pages::Content),
+    External(content::Document),
 }
 
 impl Answer {
-    fn len(&self) -> usize {
-        match self {
-            Self::Json(json) => json.as_str().len(),
-            Self::Client(content) => content.len(),
-        }
-    }
-
     fn into_bytes(self) -> Bytes {
         match self {
             Self::Json(json) => json.into_bytes().into(),
             Self::Client(content) => content.into_bytes(),
+            Self::External(document) => document.into_bytes(),
         }
     }
 }
 
-/// A body that is there as a whole.
-struct Whole(Option<Answer>);
+/// A body that is there as a whole, and leaves in pieces: hyper copies what it is given, and asks for more once that
+/// is on its way.
+struct Whole {
+    rest: Bytes,
+    /// Given back with the last piece.
+    place: Option<LargePlace>,
+}
+
+/// The most bytes of a piece.
+const PIECE_LEN: usize = 16 * 1024;
 
 /// For a year after its last visit, a browser goes to this name over HTTPS alone, on every port, and lets nobody
 /// pass a certificate it refuses (RFC 6797; D180, point 7). `[ASSUMPTION]`: no document fixes the time. Other names
@@ -238,7 +252,11 @@ const HTTPS_ALONE: &str = "max-age=31536000";
 
 /// Every answer of this crate, on its way out through a listener of `kind`.
 fn whole(kind: Kind, answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
-    let mut answer = answer.map(|body| Whole(Some(body)));
+    let mut answer = answer.map(|body| Whole {
+        rest: body.into_bytes(),
+        place: None,
+    });
+    answer.body_mut().place = answer.extensions_mut().remove();
     if kind.has_instance_certificate() {
         let https_alone = HeaderValue::from_static(HTTPS_ALONE);
         answer
@@ -256,19 +274,22 @@ impl Body for Whole {
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        Poll::Ready(
-            self.0
-                .take()
-                .map(|answer| Ok(Frame::data(answer.into_bytes()))),
-        )
+        if self.rest.is_empty() {
+            return Poll::Ready(None);
+        }
+        let len = self.rest.len().min(PIECE_LEN);
+        let piece = self.rest.split_to(len);
+        if self.rest.is_empty() {
+            self.place = None;
+        }
+        Poll::Ready(Some(Ok(Frame::data(piece))))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.0.is_none()
+        self.rest.is_empty()
     }
 
     fn size_hint(&self) -> SizeHint {
-        let len = self.0.as_ref().map_or(0, Answer::len);
-        SizeHint::with_exact(u64::try_from(len).unwrap_or(u64::MAX))
+        SizeHint::with_exact(u64::try_from(self.rest.len()).unwrap_or(u64::MAX))
     }
 }

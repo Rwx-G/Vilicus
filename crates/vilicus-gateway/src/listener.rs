@@ -22,10 +22,24 @@ pub(crate) enum Kind {
     Overlay,
     /// A reverse proxy of this host, which ends TLS itself: plain HTTP.
     Proxy,
+    /// As `Https`, for external content alone, which has an origin of its own (D139).
+    Content,
+    /// As `Overlay`, for external content alone.
+    OverlayContent,
+    /// As `Proxy`, for external content alone.
+    ProxyContent,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Https, Self::Setup, Self::Overlay, Self::Proxy];
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Https,
+        Self::Setup,
+        Self::Overlay,
+        Self::Proxy,
+        Self::Content,
+        Self::OverlayContent,
+        Self::ProxyContent,
+    ];
 
     /// The `FileDescriptorName=` of its unit.
     pub(crate) const fn name(self) -> &'static str {
@@ -34,17 +48,45 @@ impl Kind {
             Self::Setup => "setup",
             Self::Overlay => "overlay",
             Self::Proxy => "proxy",
+            Self::Content => "content",
+            Self::OverlayContent => "overlay-content",
+            Self::ProxyContent => "proxy-content",
         }
+    }
+
+    /// Whether external content is served there, and nothing else: elsewhere there is none of it.
+    pub(crate) const fn is_of_content(self) -> bool {
+        matches!(
+            self,
+            Self::Content | Self::OverlayContent | Self::ProxyContent
+        )
+    }
+
+    /// The kind that serves external content to who comes by this one; the setup of an instance has none.
+    pub(crate) const fn of_content(self) -> Option<Self> {
+        match self {
+            Self::Https => Some(Self::Content),
+            Self::Overlay => Some(Self::OverlayContent),
+            Self::Proxy => Some(Self::ProxyContent),
+            Self::Setup | Self::Content | Self::OverlayContent | Self::ProxyContent => None,
+        }
+    }
+
+    /// Whether what connects is a reverse proxy of this host, which speaks for many.
+    pub(crate) const fn is_of_proxy(self) -> bool {
+        matches!(self, Self::Proxy | Self::ProxyContent)
     }
 
     /// Whether a listener of this kind may have `address`. An `Https` one may be public: the operator says so
     /// in its unit (Story 11.2). An overlay network has private addresses too, IPv6 ones for example.
     fn may_listen_on(self, address: IpAddr) -> bool {
         match self {
-            Self::Https => !is_shared_address(address),
+            Self::Https | Self::Content => !is_shared_address(address),
             Self::Setup => is_private_address(address),
-            Self::Overlay => is_private_address(address) || is_shared_address(address),
-            Self::Proxy => address.to_canonical().is_loopback(),
+            Self::Overlay | Self::OverlayContent => {
+                is_private_address(address) || is_shared_address(address)
+            }
+            Self::Proxy | Self::ProxyContent => address.to_canonical().is_loopback(),
         }
     }
 
@@ -52,7 +94,12 @@ impl Kind {
     /// The temporary one of the setup is none to hold a browser to.
     pub(crate) const fn has_instance_certificate(self) -> bool {
         match self {
-            Self::Https | Self::Overlay | Self::Proxy => true,
+            Self::Https
+            | Self::Overlay
+            | Self::Proxy
+            | Self::Content
+            | Self::OverlayContent
+            | Self::ProxyContent => true,
             Self::Setup => false,
         }
     }
@@ -61,12 +108,14 @@ impl Kind {
     /// are served, whatever the operator exposed.
     pub(crate) fn takes(self, peer: IpAddr, bootstrap_complete: bool) -> bool {
         match self {
-            Self::Https => {
+            Self::Https | Self::Content => {
                 is_private_address(peer) || (bootstrap_complete && !is_shared_address(peer))
             }
             Self::Setup => is_private_address(peer),
-            Self::Overlay => is_private_address(peer) || is_shared_address(peer),
-            Self::Proxy => peer.to_canonical().is_loopback(),
+            Self::Overlay | Self::OverlayContent => {
+                is_private_address(peer) || is_shared_address(peer)
+            }
+            Self::Proxy | Self::ProxyContent => peer.to_canonical().is_loopback(),
         }
     }
 }

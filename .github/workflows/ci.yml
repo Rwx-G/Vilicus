@@ -25,8 +25,8 @@ env:
 # the fuzz job alone sets its length. Job names read `<group> - <what it proves>`; the decisions
 # behind a job are in the comment above it. Jobs that build on the runner install the toolchain
 # rust-toolchain.toml names; key-memory, argon2id, hpke-oracle, mcp-oracle and sqlcipher-regenerate run in a
-# container of the pinned image instead, web in one of the Node image web/check.sh pins, and web-browsers in both
-# and in that of web/browser/Dockerfile. Cargo tools come from .github/actions/cargo-tool at the versions of
+# container of the pinned image instead, web in one of the Node image web/check.sh pins, and web-browsers and
+# web-external-content in both and in that of web/browser/Dockerfile. Cargo tools come from .github/actions/cargo-tool at the versions of
 # the spine's Stack table, which ci/test_check_supply_chain.py compares with the `with:` blocks
 # below.
 jobs:
@@ -209,7 +209,7 @@ jobs:
   fuzz:
     name: Fuzz - vilicus-proto decoders
     runs-on: ubuntu-24.04
-    timeout-minutes: 275
+    timeout-minutes: 290
     env:
       FUZZ_TOOLCHAIN: nightly-2026-10-01
       FUZZ_OUT: ${{ github.workspace }}/fuzz-results
@@ -299,6 +299,24 @@ jobs:
         run: docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus --frozen --config ci/cargo-vendored.toml
       - name: Test the client in browsers
         run: bash web/browser/run.sh target/debug/vilicus
+
+  # Story 7.5 (AD-19, D139, D182): hostile content of the testbed's records in the same browsers, from the shipped
+  # executable, directly and behind Caddy and nginx, with what a browser does to content that is not sanitized.
+  web-external-content:
+    name: Web - external content in browsers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      # The images of the browsers and of Rust take more than 8 GB, and a runner promises 14.
+      - name: Make room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build vilicus and the testbed
+        run: docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml
+      - name: Show external content in browsers
+        run: bash web/browser/external.sh target/debug/vilicus target/debug/vilicus-testbed
 
   # Story 10.1 (D175): the Core's messages of MCP against the client of rmcp.
   mcp-oracle:

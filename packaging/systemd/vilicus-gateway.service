@@ -2,11 +2,12 @@
 [Unit]
 Description=Vilicus Gateway
 # It has no other way to the network than the sockets it is given, so it neither runs without them nor outlives
-# them. That of the setup may be gone: it ends once the instance has its certificate.
+# them. That of the setup may be gone: it ends once the instance has its certificate. That of external content may
+# find its port taken by another program: the client is served all the same.
 Requires=vilicus-gateway.socket
 # Without the directory of the Core's socket it runs all the same, and answers that the Core is unavailable.
-Wants=vilicus-gateway-setup.socket vilicus-gateway-directory.service
-After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
+Wants=vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
+After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 
@@ -31,7 +32,7 @@ TemporaryFileSystem=/run:ro
 BindPaths=-/run/vilicus/peer/%n:/run/vilicus/peer
 BindReadOnlyPaths=/run/systemd/notify
 ExecPaths=/usr/bin/vilicus /usr/lib
-# Its two sockets on each of 256 addresses, a client that waits for its place on each, and the connections it
+# Its three sockets on each of 256 addresses, a client that waits for its place on each, and the connections it
 # serves.
 LimitNOFILE=2048
 # It makes no socket: systemd passes it those of the socket units, whose own address rules hold for them, and

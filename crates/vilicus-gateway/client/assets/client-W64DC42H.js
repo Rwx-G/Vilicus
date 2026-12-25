@@ -584,14 +584,16 @@ var logo_default = "/assets/logo-ZCW4GVCT.svg";
 // src/api/client-api.generated.ts
 var routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
-  instance: { method: "GET", path: "/api/v1/instance", changesState: false }
+  instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false },
+  /** Where the links of external content lead, which a client shows beside the frame of the content. */
+  external_links: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false }
 };
 
 // src/api/request.ts
 var ANSWER_MS = 3e4;
-async function read(route, isAnswer) {
+async function read(route, isAnswer, ...id) {
   try {
-    const response = await fetch(route.path, {
+    const response = await fetch([route.path, ...id].join("/"), {
       method: route.method,
       cache: "no-store",
       redirect: "error",
@@ -667,6 +669,31 @@ var en = {
       other: "This page tries again by itself after {seconds:number} seconds."
     }
   },
+  "content.asking": "Waiting for the content.",
+  "content.frame": "Content from outside the household",
+  "content.stranger": "Somebody outside the household wrote what is in this box. Nothing in it comes from Vilicus.",
+  "content.no_frame": "Vilicus cannot show this content: a part of the server is not running. The person who installed Vilicus can start it.",
+  "content.cut": "Part of this content cannot be shown.",
+  "content.links": "Where the links in this content lead",
+  "content.links.explanation": "Vilicus made this list. The links cannot be opened here. To open one, read its address, then copy it.",
+  "content.links.missing": "This content has more links than this list shows.",
+  "content.link.says": "The content says:",
+  "content.link.words": "{words:text}",
+  "content.link.no_text": "A link without text",
+  "content.link.web": "Website",
+  "content.link.mail": "Email address",
+  "content.link.phone": "Phone number",
+  "content.link.script": "Not a website",
+  "content.link.app": "For another app, not a website",
+  "content.link.incomplete": "Not a complete address",
+  "content.link.too_long": "An address too long to show",
+  "content.link.runs": "Do not use this address: it can run something in your browser.",
+  "content.link.user": "What is before the @ does not say where this leads.",
+  "content.link.long_name": "Read this name from its end: the end says who it belongs to.",
+  "content.link.lookalike": "This name has letters with accents, or letters of another alphabet. Some of them look like other letters.",
+  "content.link.copy": "Copy the address",
+  "content.link.copied": "Address copied",
+  "content.link.not_copied": "The address was not copied. Select it, then copy it yourself.",
   "action.again": "Try again",
   "action.again.busy": "Trying again",
   "error.retryable": "Vilicus could not answer your request. Try again in a moment.",
@@ -720,6 +747,31 @@ var fr = {
       other: "Nouvel essai automatique après {seconds:number} secondes."
     }
   },
+  "content.asking": "En attente du contenu.",
+  "content.frame": "Contenu venu de l’extérieur du foyer",
+  "content.stranger": "Une personne extérieure au foyer a écrit ce qui est dans ce cadre. Rien n’y vient de Vilicus.",
+  "content.no_frame": "Vilicus ne peut pas montrer ce contenu : une partie du serveur ne fonctionne pas. La personne qui a installé Vilicus peut la démarrer.",
+  "content.cut": "Une partie de ce contenu ne peut pas être montrée.",
+  "content.links": "Où mènent les liens de ce contenu",
+  "content.links.explanation": "Vilicus a fait cette liste. Les liens ne s’ouvrent pas ici. Pour en ouvrir un, lis son adresse, puis copie-la.",
+  "content.links.missing": "Ce contenu a plus de liens que cette liste n’en montre.",
+  "content.link.says": "Le contenu dit :",
+  "content.link.words": "{words:text}",
+  "content.link.no_text": "Un lien sans texte",
+  "content.link.web": "Site web",
+  "content.link.mail": "Adresse e-mail",
+  "content.link.phone": "Numéro de téléphone",
+  "content.link.script": "Pas un site web",
+  "content.link.app": "Pour une autre application, pas un site web",
+  "content.link.incomplete": "Adresse incomplète",
+  "content.link.too_long": "Adresse trop longue pour être montrée",
+  "content.link.runs": "N’utilise pas cette adresse : elle peut lancer quelque chose dans ton navigateur.",
+  "content.link.user": "Ce qui est avant le @ ne dit pas où mène ce lien.",
+  "content.link.long_name": "Lis ce nom en commençant par la fin : c’est elle qui dit à qui il appartient.",
+  "content.link.lookalike": "Ce nom contient des lettres accentuées, ou d’un autre alphabet. Certaines ressemblent à d’autres lettres.",
+  "content.link.copy": "Copier l’adresse",
+  "content.link.copied": "Adresse copiée",
+  "content.link.not_copied": "L’adresse n’a pas été copiée. Sélectionne-la, puis copie-la toi-même.",
   "action.again": "Réessayer",
   "action.again.busy": "Nouvel essai en cours",
   "error.retryable": "Vilicus n’a pas pu te répondre. Réessaie dans un instant.",

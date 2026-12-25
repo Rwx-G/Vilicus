@@ -3,6 +3,7 @@
 
 use vilicus_proto::client::{ApiError, Method, ROUTES};
 use vilicus_proto::message::{Message, Response};
+use vilicus_proto::session::SessionSecret;
 use vilicus_types::{Id, UtcMillis, sha256_hex};
 
 use super::*;
@@ -268,19 +269,31 @@ fn no_get_of_the_client_api_changes_anything() {
     let before = kept(&service);
     assert!(before.2.is_some(), "there is something to change");
     let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [8; 10]).expect("an id");
+    let session = SessionSecret::from_bytes([1; 16]);
     let gets = ROUTES.iter().filter(|route| route.method == Method::Get);
     let mut called = 0;
     for route in gets {
-        let ask = (route.ask)(None).expect("it takes no body");
-        let request = Request::read(id, ask.request).expect("a request that reads");
+        let ask = (route.ask)(route.takes_id.then_some(id), None, Some(session.clone()))
+            .expect("it takes no body");
+        let request = Request::read(id, ask.request.clone()).expect("a request that reads");
         client.send(&Message::<_, GatewayReply>::Request(request));
         let Message::Response(Response { result, .. }) =
             client.receive::<Message<GatewayRequest, GatewayReply>>()
         else {
             panic!("no response to {}", route.path);
         };
-        let reply = result.expect("answered");
-        assert!((route.answer)(&reply).is_some(), "{}", route.path);
+        let is_of_a_record = matches!(ask.request, GatewayRequest::ExternalContent { .. });
+        match result {
+            // Nobody may read a record yet.
+            Err(refused) if is_of_a_record => {
+                assert_eq!(refused, ApiError::NotFound.to_client_error());
+            }
+            result => {
+                let reply = result.expect("answered");
+                let answer = (route.answer)(&reply, &|_| panic!("the Core reads no HTML"));
+                assert!(answer.is_some(), "{}", route.path);
+            }
+        }
         assert_eq!(kept(&service), before, "{} changed something", route.path);
         called += 1;
     }

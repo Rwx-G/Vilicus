@@ -18,6 +18,7 @@
 //! - [`client`]: the client API, its JSON and its routes.
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
 //! - [`mcp`]: what an AI process asks the Core, in JSON.
+//! - [`session`]: the secret of a web session.
 //! - [`canonical`]: the bytes that are hashed or signed.
 //!
 //! ```
@@ -48,6 +49,7 @@ pub mod mcp;
 pub mod message;
 pub mod profile;
 pub mod secret;
+pub mod session;
 pub mod value;
 mod vocabulary;
 pub mod wire;

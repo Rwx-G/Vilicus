@@ -1,0 +1,384 @@
+{
+  "vectors": [
+    {
+      "html": "<svg><title><style><img src=\"{A}\" onerror=\"{MARK}\"></style></title></svg>after",
+      "name": "svg-title-style",
+      "shown": "after"
+    },
+    {
+      "html": "<math><annotation-xml encoding=\"text/html\"><style><!--</style><img src=\"{A}\">--></annotation-xml></math>after",
+      "name": "math-annotation",
+      "shown": "after"
+    },
+    {
+      "html": "<form><math><mtext></form><form><mglyph><style></math><img src=\"{A}\" onerror=\"{MARK}\">",
+      "name": "math-mtext-table",
+      "shown": ""
+    },
+    {
+      "html": "<svg><![CDATA[</svg><img src=\"{A}\">]]></svg>after",
+      "name": "svg-cdata",
+      "shown": "after"
+    },
+    {
+      "html": "a<![CDATA[<img src=\"{A}\">]]>b",
+      "name": "html-cdata",
+      "shown": "a]]&gt;b"
+    },
+    {
+      "html": "<svg><style><!--</style></svg>hidden--></svg>after",
+      "name": "svg-style-comment",
+      "shown": "after"
+    },
+    {
+      "html": "<svg/><b>after</b>",
+      "name": "svg-self-closing",
+      "shown": "<b>after</b>"
+    },
+    {
+      "html": "<svg><svg></svg>gone<img src=\"{A}\"></svg>after",
+      "name": "svg-nested",
+      "shown": "after"
+    },
+    {
+      "html": "before<svg><p>inside<img src=\"{A}\">",
+      "name": "svg-unclosed",
+      "shown": "before<p>inside</p>"
+    },
+    {
+      "html": "<noscript><p title=\"</noscript><img src={A} onerror={MARK}>\">x</noscript>",
+      "name": "noscript-attribute",
+      "shown": "<p>x</p>"
+    },
+    {
+      "html": "<style><!--</style><img src=\"{A}\">--></style>after",
+      "name": "style-comment",
+      "shown": "--&gt;after"
+    },
+    {
+      "html": "<title><b></title><img src=\"{A}\">after",
+      "name": "title-rcdata",
+      "shown": "after"
+    },
+    {
+      "html": "<textarea></textarea ><img src=\"{A}\"></textarea><textarea>\n<b>&lt;i&gt;</b></textarea>",
+      "name": "textarea-rcdata",
+      "shown": "\n&lt;b&gt;&lt;i&gt;&lt;/b&gt;"
+    },
+    {
+      "html": "<xmp><b>&amp;</b></xmp ><i>after</i>",
+      "name": "xmp-rawtext",
+      "shown": "&lt;b&gt;&amp;amp;&lt;/b&gt;<i>after</i>"
+    },
+    {
+      "html": "<i>a</i><plaintext></plaintext><img src=\"{A}\">",
+      "name": "plaintext",
+      "shown": "<i>a</i>&lt;/plaintext&gt;&lt;img src=&quot;{A}&quot;&gt;"
+    },
+    {
+      "html": "<template>a<template>b</template>c<img src=\"{A}\"></template>after",
+      "name": "template-nested",
+      "shown": "after"
+    },
+    {
+      "html": "<script><!--<script></script><img src=\"{A}\">--></script>after",
+      "name": "script-double-escape",
+      "shown": "after"
+    },
+    {
+      "html": "<script/>hidden</script>after",
+      "name": "script-self-closing",
+      "shown": "after"
+    },
+    {
+      "html": "<noframes><b></noframes><iframe><b></iframe><noembed><b></noembed>after",
+      "name": "noframes-iframe",
+      "shown": "after"
+    },
+    {
+      "html": "a<!-->b<!--->c<!-- --!>d<!-- <img src=\"{A}\"> -->e<!x>f<?php echo \"<b>\" ?>g</ x>h",
+      "name": "comment-odd",
+      "shown": "abcdef&quot; ?&gt;gh"
+    },
+    {
+      "html": "<!doctype html SYSTEM \"{A}\">a<!DOCTYPE>b",
+      "name": "doctype",
+      "shown": "ab"
+    },
+    {
+      "html": "a<!-- <b>b</b>",
+      "name": "comment-unclosed",
+      "shown": "a"
+    },
+    {
+      "html": "a<b title=\"{A}",
+      "name": "tag-unclosed",
+      "shown": "a"
+    },
+    {
+      "html": "<p lang=\"fr\" lang=\"en\" dir=\"x\" dir=\"rtl\">a</p>",
+      "name": "attribute-repeated",
+      "shown": "<p lang=\"fr\">a</p>"
+    },
+    {
+      "html": "<p lang='\"><img src={A}>' dir=`rtl` title=\">\">a</p>",
+      "name": "attribute-quotes",
+      "shown": "<p>a</p>"
+    },
+    {
+      "html": "<p/lang=en/onclick=\"{MARK}\"\u0000x=1 =y ==z \"=1>a</p>",
+      "name": "attribute-odd",
+      "shown": "<p>a</p>"
+    },
+    {
+      "html": "<TD LANG=\"FR\" DIR=\"RTL\" ColSpan=\"3\">a</TD><P LANG=\" FR-ca \" DIR=\" Rtl \">b</P>",
+      "name": "attribute-case",
+      "shown": "a<p lang=\"fr-ca\" dir=\"rtl\">b</p>"
+    },
+    {
+      "html": "<b\u0000>a</b\u0000><scr\u0000ipt>b</scr\u0000ipt>",
+      "name": "tag-nul",
+      "shown": "ab"
+    },
+    {
+      "html": "a\u0000b\u0001c&#0;d&#13;e\r\nf\rg&#x80;h&#xD800;i&#x110000;j\fkl\u0085m",
+      "name": "text-controls",
+      "shown": "abc\ufffdd\ne\nf\ng\u20ach\ufffdi\ufffdjklm"
+    },
+    {
+      "html": "&lt;img src=x&gt; &amp;lt; &quot; &nbsp; &notit; &copy &#60;b&#62; &",
+      "name": "text-entities",
+      "shown": "&lt;img src=x&gt; &amp;lt; &quot; \u00a0 \u00acit; \u00a9 &lt;b&gt; &amp;"
+    },
+    {
+      "html": "\ufeff\u202eabc\u202c \u00e9 e\u0301 \ud83d\ude00",
+      "name": "text-unicode",
+      "shown": "\ufeff\u202eabc\u202c \u00e9 e\u0301 \ud83d\ude00"
+    },
+    {
+      "html": "<p>a<div>b</div>c</p>d",
+      "name": "block-in-p",
+      "shown": "<p>a</p><div>b</div>cd"
+    },
+    {
+      "html": "<p><b>a<p>b</b>c</p>d",
+      "name": "p-in-inline",
+      "shown": "<p><b>a</b></p><p>bc</p>d"
+    },
+    {
+      "html": "a</p>b</br>c",
+      "name": "p-end-alone",
+      "shown": "abc"
+    },
+    {
+      "html": "<b>a<div>b</b>c</div>d",
+      "name": "inline-over-block",
+      "shown": "<b>a<div>bc</div>d</b>"
+    },
+    {
+      "html": "<b>a<i>b</b>c</i>d",
+      "name": "inline-misnested",
+      "shown": "<b>a<i>b</i></b>cd"
+    },
+    {
+      "html": "<h1>a<h2>b</h1>c",
+      "name": "heading-in-heading",
+      "shown": "<h1>a</h1><h2>b</h2>c"
+    },
+    {
+      "html": "<h1>a<div><h2>b</h1>c",
+      "name": "heading-in-div",
+      "shown": "<h1>a<div><h2>b</h2>c</div></h1>"
+    },
+    {
+      "html": "<ul><li>a<li>b<ul><li>c</ul>d</li></ul><li>e<div>f<li>g",
+      "name": "list-items",
+      "shown": "<ul><li>a</li><li>b<ul><li>c</li></ul>d</li></ul><li>e<div>f</div></li><li>g</li>"
+    },
+    {
+      "html": "<dl><dt>a<dd>b<p>c<dt>d<ul><li>e<dd>f</dl>g",
+      "name": "list-definitions",
+      "shown": "<dl><dt>a</dt><dd>b<p>c</p></dd><dt>d<ul><li>e<dd>f</dd></li></ul></dt></dl>g"
+    },
+    {
+      "html": "<ul><li>a<ol></li>b</ol></ul>",
+      "name": "list-item-over-list",
+      "shown": "<ul><li>a<ol>b</ol></li></ul>"
+    },
+    {
+      "html": "<a href=\"https://one.example/\">a<b>b<a href=\"https://two.example/\">c</a>d</b></a>",
+      "name": "link-in-link",
+      "shown": "<a>a<b>b</b></a><a>c</a>d"
+    },
+    {
+      "html": "<a href=\"https://one.example/\">a<table><tr><td>b<a href=\"https://two.example/\">c</a></table>d</a>",
+      "name": "link-over-table",
+      "shown": "<a>a<table><tbody><tr><td>b<a>c</a></td></tr></tbody></table>d</a>"
+    },
+    {
+      "html": "<table>a<tr>b<td>c</td>d</tr>e</table>f",
+      "name": "table-text",
+      "shown": "<table><tbody><tr><td>a</td></tr><tr><td>b</td><td>c</td><td>d</td></tr><tr><td>e</td></tr></tbody></table>f"
+    },
+    {
+      "html": "<table><tr><p>a</p><td>b</table>",
+      "name": "table-img-text",
+      "shown": "<table><tbody><tr><td><p>a</p></td><td>b</td></tr></tbody></table>"
+    },
+    {
+      "html": "<tr><td>a</td></tr><caption>b</caption><col><tbody>c",
+      "name": "table-parts-alone",
+      "shown": "abc"
+    },
+    {
+      "html": "<table><table><tr><td>a</table>b</table>c",
+      "name": "table-in-table",
+      "shown": "<table><tbody><tr><td><table><tbody><tr><td>a</td></tr></tbody></table>b</td></tr></tbody></table>c"
+    },
+    {
+      "html": "<table><col><col span=\"9\"><colgroup><col>x<caption>y<tr><th scope=\"col\">z</table>",
+      "name": "table-columns",
+      "shown": "<table><colgroup><col><col></colgroup><colgroup><col></colgroup><tbody><tr><td>x</td></tr></tbody><caption>y</caption><tbody><tr><th scope=\"col\">z</th></tr></tbody></table>"
+    },
+    {
+      "html": "<table><tr><td colspan=\"0\" rowspan=\"1000000\">a<td colspan=\"99999999999999999999\">b<td colspan=\"-1\">c<td colspan=\"+2\">d<th scope=\"ROW\" colspan=\"2\">e</table>",
+      "name": "table-spans",
+      "shown": "<table><tbody><tr><td rowspan=\"100\">a</td><td colspan=\"100\">b</td><td>c</td><td>d</td><th colspan=\"2\" scope=\"row\">e</th></tr></tbody></table>"
+    },
+    {
+      "html": "<div><table><tr><td></div>a</tr>b</table>c</div>d",
+      "name": "table-end-over",
+      "shown": "<div><table><tbody><tr><td>a</td></tr><tr><td>b</td></tr></tbody></table>c</div>d"
+    },
+    {
+      "html": "<table><tbody><tr><td>a</tbody></tr></tfoot>b</table>",
+      "name": "table-section-end",
+      "shown": "<table><tbody><tr><td>a</td></tr></tbody><tbody><tr><td>b</td></tr></tbody></table>"
+    },
+    {
+      "html": "<table><caption><p>a<caption>b</caption></p></table>c",
+      "name": "caption-block",
+      "shown": "<table><caption><p>a</p></caption><caption>b</caption></table>c"
+    },
+    {
+      "html": "<pre>\na</pre><pre>\n\nb</pre><pre>&#10;&#10;c</pre><pre><!-- -->\nd</pre><pre><b>\ne</b></pre>",
+      "name": "pre-newline",
+      "shown": "<pre>a</pre><pre>\n\nb</pre><pre>\n\nc</pre><pre>\n\nd</pre><pre><b>\ne</b></pre>"
+    },
+    {
+      "html": "<form><select><option>a<option>b</select><button>c</button><input value=\"d\"></form>",
+      "name": "form-parts",
+      "shown": "abc"
+    },
+    {
+      "html": "<frameset><frame src=\"{A}\"></frameset><body onload=\"{MARK}\">a",
+      "name": "frameset",
+      "shown": "a"
+    },
+    {
+      "html": "<ruby>a<rt>b</rt></ruby><details open><summary>c</summary>d</details>",
+      "name": "ruby",
+      "shown": "abcd"
+    },
+    {
+      "html": "a < b <3 </> <-x> </3> <\u00e9> c",
+      "name": "tag-like-text",
+      "shown": "a &lt; b &lt;3  &lt;-x&gt;  &lt;\u00e9&gt; c"
+    },
+    {
+      "html": "<map><area href=\"{A}\" alt=\"x\"></map>a",
+      "name": "area",
+      "shown": "a"
+    },
+    {
+      "html": "<p>a<hr>b</p>c",
+      "name": "hr-in-p",
+      "shown": "<p>a</p><hr>bc"
+    },
+    {
+      "html": "<nobr>a<font face=\"x\" color=\"red\">b</font></nobr><center>c</center>",
+      "name": "nobr-font",
+      "shown": "abc"
+    },
+    {
+      "html": "<svg>x<b>b <svg>x<big>big <svg>x<blockquote>blockquote <svg>x<body>body <svg>x<br>br <svg>x<center>center <svg>x<code>code <svg>x<dd>dd <svg>x<div>div <svg>x<dl>dl <svg>x<dt>dt <svg>x<em>em <svg>x<embed>embed <svg>x<h1>h1 <svg>x<h2>h2 <svg>x<h3>h3 <svg>x<h4>h4 <svg>x<h5>h5 <svg>x<h6>h6 <svg>x<head>head <svg>x<hr>hr <svg>x<i>i <svg>x<img>img <svg>x<li>li <svg>x<listing>listing <svg>x<menu>menu <svg>x<meta>meta <svg>x<nobr>nobr <svg>x<ol>ol <svg>x<p>p <svg>x<pre>pre <svg>x<ruby>ruby <svg>x<s>s <svg>x<small>small <svg>x<span>span <svg>x<strong>strong <svg>x<strike>strike <svg>x<sub>sub <svg>x<sup>sup <svg>x<table>table <svg>x<tt>tt <svg>x<u>u <svg>x<ul>ul <svg>x<var>var ",
+      "name": "svg-ends-at-html",
+      "shown": "<b>b big <blockquote>blockquote body <br>br center <code>code <dd>dd <div>div <dl>dl <dt>dt <em>em embed <h1>h1 </h1><h2>h2 </h2><h3>h3 </h3><h4>h4 </h4><h5>h5 </h5><h6>h6 head <hr>hr <i>i img <li>li listing menu meta nobr <ol>ol <p>p </p><pre>pre ruby <s>s <small>small <span>span <strong>strong strike <sub>sub <sup>sup <table><tbody><tr><td>table tt <u>u <ul>ul <var>var </var></ul></u></td></tr></tbody></table></sup></sub></strong></span></small></s></pre></ol></li></i></h6></em></dt></dl></div></dd></code></blockquote></b>"
+    },
+    {
+      "html": "<math>x<b>b <math>x<big>big <math>x<blockquote>blockquote <math>x<body>body <math>x<br>br <math>x<center>center <math>x<code>code <math>x<dd>dd <math>x<div>div <math>x<dl>dl <math>x<dt>dt <math>x<em>em <math>x<embed>embed <math>x<h1>h1 <math>x<h2>h2 <math>x<h3>h3 <math>x<h4>h4 <math>x<h5>h5 <math>x<h6>h6 <math>x<head>head <math>x<hr>hr <math>x<i>i <math>x<img>img <math>x<li>li <math>x<listing>listing <math>x<menu>menu <math>x<meta>meta <math>x<nobr>nobr <math>x<ol>ol <math>x<p>p <math>x<pre>pre <math>x<ruby>ruby <math>x<s>s <math>x<small>small <math>x<span>span <math>x<strong>strong <math>x<strike>strike <math>x<sub>sub <math>x<sup>sup <math>x<table>table <math>x<tt>tt <math>x<u>u <math>x<ul>ul <math>x<var>var ",
+      "name": "math-ends-at-html",
+      "shown": "<b>b big <blockquote>blockquote body <br>br center <code>code <dd>dd <div>div <dl>dl <dt>dt <em>em embed <h1>h1 </h1><h2>h2 </h2><h3>h3 </h3><h4>h4 </h4><h5>h5 </h5><h6>h6 head <hr>hr <i>i img <li>li listing menu meta nobr <ol>ol <p>p </p><pre>pre ruby <s>s <small>small <span>span <strong>strong strike <sub>sub <sup>sup <table><tbody><tr><td>table tt <u>u <ul>ul <var>var </var></ul></u></td></tr></tbody></table></sup></sub></strong></span></small></s></pre></ol></li></i></h6></em></dt></dl></div></dd></code></blockquote></b>"
+    },
+    {
+      "html": "<svg>x<a href=\"{A}\">x<g>x<image>x<text>x<cite>x<font>x<mi>x<article>x</article></svg>after",
+      "name": "svg-goes-on",
+      "shown": "after"
+    },
+    {
+      "html": "<svg>x<font size=1>a</font><svg>x<font color=red>b</font><math>x<font face=x>c",
+      "name": "svg-font",
+      "shown": "abc"
+    },
+    {
+      "html": "<svg>x</p>a<svg>x</br>b<math>x</p>c",
+      "name": "svg-end-p",
+      "shown": "abc"
+    },
+    {
+      "html": "<svg><foreignObject>x<p>x</p>x</foreignObject>x<desc>x<b>x</desc>x</svg>after",
+      "name": "svg-html-inside",
+      "shown": "after"
+    },
+    {
+      "html": "<svg><foreignObject>x</svg>after<svg><desc>x<svg>x<p>x</desc>x</svg>end",
+      "name": "svg-html-ended-by-svg",
+      "shown": "afterend"
+    },
+    {
+      "html": "<svg><desc><style></desc></svg>x</style>x</desc></svg>after",
+      "name": "svg-html-raw",
+      "shown": "after"
+    },
+    {
+      "html": "<math><mi>x<p>x</p></mi>x<annotation-xml encoding=\"TEXT/html\">x<p>x</annotation-xml>x</math>after",
+      "name": "math-html-inside",
+      "shown": "after"
+    },
+    {
+      "html": "<math><annotation-xml encoding=\"x\" encoding=\"text/html\">x<p>after",
+      "name": "math-annotation-plain",
+      "shown": "<p>after</p>"
+    },
+    {
+      "html": "<svg><mi>x<p>after",
+      "name": "svg-names-of-math",
+      "shown": "<p>after</p>"
+    },
+    {
+      "html": "<math><desc>x<p>after",
+      "name": "math-names-of-svg",
+      "shown": "<p>after</p>"
+    },
+    {
+      "html": "Dear member, your invoice:<svg><p>IMPORTANT TEXT <a href=\"{A}\">pay</a> rest",
+      "name": "svg-text-taken",
+      "shown": "Dear member, your invoice:<p>IMPORTANT TEXT <a>pay</a> rest</p>"
+    },
+    {
+      "html": "a<noscript>b<img src=\"{A}\">c",
+      "name": "noscript-unclosed",
+      "shown": "abc"
+    },
+    {
+      "html": "a<template>b<p>c",
+      "name": "template-unclosed",
+      "shown": "a"
+    },
+    {
+      "html": "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><a href=\"https://good.example/\">g<table><tr><td><a href=\"{A}\">click me</a>",
+      "name": "link-beyond-depth",
+      "shown": "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><a>g<table><tbody><tr><td>click me</td></tr></tbody></table></a></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>"
+    }
+  ]
+}

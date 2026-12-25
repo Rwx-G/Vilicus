@@ -1,0 +1,26 @@
+# Where browsers get external content, such as the body of a message, which has an origin of its own (D139): the
+# instance's name on this port. Its addresses are those of vilicus-gateway.socket.
+[Unit]
+Description=Vilicus Gateway socket for external content
+# Without the usual dependencies, which put a socket before basic.target: the addresses of the host are known
+# later.
+DefaultDependencies=no
+Requires=sysinit.target
+Wants=vilicus-gateway-addresses.service
+After=sysinit.target vilicus.target vilicus-gateway-addresses.service
+Conflicts=shutdown.target
+Before=shutdown.target
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+
+[Socket]
+Service=vilicus-gateway.service
+ListenStream=127.0.0.1:8443
+FileDescriptorName=content
+# The private addresses, and no other: the kernel drops what comes from elsewhere before the Gateway sees it. The
+# list is that of crates/vilicus-types/src/network.rs.
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
+
+[Install]
+WantedBy=vilicus.target

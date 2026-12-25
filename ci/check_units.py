@@ -75,7 +75,10 @@ PROBE = "vilicus-filter-probe.service"
 EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
 GATEWAY_SOCKET = "vilicus-gateway.socket"
+CONTENT_SOCKET = "vilicus-gateway-content.socket"
 SETUP_SOCKET = "vilicus-gateway-setup.socket"
+# Those that listen on the private addresses of the host.
+PRIVATE_SOCKETS = (GATEWAY_SOCKET, CONTENT_SOCKET, SETUP_SOCKET)
 PEER_DIRECTORY = "vilicus-peer-directory@.service"
 PEERS_MOUNT = "run-vilicus-peer.mount"
 INSTANCES = "vilicus-instances.slice"
@@ -319,8 +322,8 @@ LimitMEMLOCK=*
     "vilicus-gateway.service": (SERVICE, MEMBER, RESTARTED, """
 [Unit]
 Requires=vilicus-gateway.socket
-Wants=vilicus-gateway-setup.socket vilicus-gateway-directory.service
-After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
+Wants=vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
+After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
 [Service]
 Type=notify
 User=vilicus-gateway
@@ -338,6 +341,12 @@ LimitNOFILE=*
 [Socket]
 ListenStream=127.0.0.1:443
 FileDescriptorName=https
+"""),
+    CONTENT_SOCKET: (MEMBER, PRIVATE, """
+[Socket]
+Service=vilicus-gateway.service
+ListenStream=127.0.0.1:8443
+FileDescriptorName=content
 """),
     SETUP_SOCKET: (MEMBER, PRIVATE, """
 [Unit]
@@ -852,7 +861,7 @@ def loaded_violations(unit: str, declared: Lines, show: dict[str, str], ignored:
         if name not in show:
             violations.append(f"units: {unit}: systemd shows no {name}")
             continue
-        if key == "ListenStream" and unit in (GATEWAY_SOCKET, SETUP_SOCKET):
+        if key == "ListenStream" and unit in PRIVATE_SOCKETS:
             violations.extend(private_listen_violations(unit, show[name], *values))
             continue
         actual = loaded(name, show[name])
@@ -864,7 +873,7 @@ def loaded_violations(unit: str, declared: Lines, show: dict[str, str], ignored:
         violations.append(f"units: {unit}: not loaded, or changed on the disk since")
     if show.get("Delegate", "no") != "no":
         violations.append(f"units: {unit}: Delegate= is set")
-    generated = generated_drop_in(unit) if unit in (GATEWAY_SOCKET, SETUP_SOCKET) else ""
+    generated = generated_drop_in(unit) if unit in PRIVATE_SOCKETS else ""
     if show.get("DropInPaths") not in (None, "", generated) and not ignored:
         violations.append(f"units: {unit}: changed by {show['DropInPaths']}")
     return violations

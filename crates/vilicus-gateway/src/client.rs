@@ -49,6 +49,13 @@ pub const REQUESTS_AT_ONCE: usize = 8;
 /// The most of them for clients of one address. `[ASSUMPTION]`.
 pub(crate) const REQUESTS_OF_ONE_PEER: usize = 3;
 
+/// The answers that are made of external content and are on their way at once. One may be some megabytes, and goes as
+/// slowly as its client takes it: together they fit in what the unit gives the process. `[ASSUMPTION]`.
+pub(crate) const LARGE_ANSWERS: usize = 32;
+
+/// The most of them for clients of one address. `[ASSUMPTION]`.
+pub(crate) const LARGE_ANSWERS_OF_ONE_PEER: usize = 8;
+
 /// How long a request waits for a place, how long the Core has to take a connection or a message, and how long
 /// to answer: longer than it gives itself. `[ASSUMPTION]`.
 const PLACE: Duration = Duration::from_secs(10);
@@ -188,25 +195,56 @@ fn ended() -> io::Error {
 }
 
 /// The places each address may have at once. One that has no request in progress or waiting is forgotten.
-#[derive(Default)]
-struct Shares(std::sync::Mutex<HashMap<IpAddr, Weak<Semaphore>>>);
+struct Shares {
+    places: usize,
+    of_peers: std::sync::Mutex<HashMap<IpAddr, Weak<Semaphore>>>,
+}
 
 impl Shares {
+    fn new(places: usize) -> Self {
+        Self {
+            places,
+            of_peers: std::sync::Mutex::default(),
+        }
+    }
+
     fn of(&self, peer: IpAddr) -> Arc<Semaphore> {
-        let mut shares = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shares = self.of_peers.lock().unwrap_or_else(PoisonError::into_inner);
         shares.retain(|_, share| share.strong_count() > 0);
         if let Some(share) = shares.get(&peer).and_then(Weak::upgrade) {
             return share;
         }
-        let share = Arc::new(Semaphore::new(REQUESTS_OF_ONE_PEER));
+        let share = Arc::new(Semaphore::new(self.places));
         shares.insert(peer, Arc::downgrade(&share));
         share
     }
 }
 
+/// A place in the share of an address, if there is one, and one of all.
+type Places = (Option<OwnedSemaphorePermit>, OwnedSemaphorePermit);
+
+/// Takes a place in `share`, and only then one of `all`: who waits for the first holds none of the second.
+async fn places(share: Option<Arc<Semaphore>>, all: &Arc<Semaphore>) -> io::Result<Places> {
+    let of_share = match share {
+        Some(share) => Some(share.acquire_owned().await.map_err(io::Error::other)?),
+        None => None,
+    };
+    let of_all = Arc::clone(all).acquire_owned().await;
+    Ok((of_share, of_all.map_err(io::Error::other)?))
+}
+
+/// The place of a large answer, given back once its client has all of it.
+#[derive(Clone)]
+pub(crate) struct LargePlace {
+    _places: Arc<Places>,
+}
+
 /// The Core, as the Gateway reaches it.
 pub(crate) struct Core {
     peer: Arc<Peer>,
+    /// The places of large answers, which are made of what the Core says.
+    large: Arc<Semaphore>,
+    large_of_peers: Shares,
     /// What the operator is told of answers to another request, and of refusals the client API does not
     /// declare: a client can have either happen as often as it likes.
     pub(crate) other_answers: Seldom,
@@ -240,11 +278,13 @@ impl Core {
                 socket,
                 current: Mutex::default(),
                 of_clients: Arc::new(Semaphore::new(REQUESTS_AT_ONCE - 1)),
-                of_peers: Shares::default(),
+                of_peers: Shares::new(REQUESTS_OF_ONE_PEER),
                 of_the_gateway: Arc::new(Semaphore::new(1)),
                 place: PLACE,
                 answer,
             }),
+            large: Arc::new(Semaphore::new(LARGE_ANSWERS)),
+            large_of_peers: Shares::new(LARGE_ANSWERS_OF_ONE_PEER),
             other_answers: Seldom::default(),
             undeclared_refusals: Seldom::default(),
             lasting_faults: Seldom::default(),
@@ -260,7 +300,14 @@ impl Core {
         ask: Ask,
     ) -> Result<GatewayReply, AskError> {
         // Without a place nothing left.
-        let places = timeout(self.peer.place, self.places(from, &ask.request))
+        let all = match ask.request {
+            GatewayRequest::Listeners { .. } => &self.peer.of_the_gateway,
+            GatewayRequest::Instance | GatewayRequest::ExternalContent { .. } => {
+                &self.peer.of_clients
+            }
+        };
+        let share = from.map(|peer| self.peer.of_peers.of(peer));
+        let places = timeout(self.peer.place, places(share, all))
             .await
             .map_err(|_| AskError::no_time())?
             .map_err(AskError::NotSent)?;
@@ -274,26 +321,19 @@ impl Core {
             .map_err(|failed| AskError::Away(io::Error::other(failed)))?
     }
 
-    /// A place in the share of the address, and only then one of all: who waits for the first holds none of the
-    /// second.
-    async fn places(
-        &self,
-        from: Option<IpAddr>,
-        request: &GatewayRequest,
-    ) -> io::Result<(Option<OwnedSemaphorePermit>, OwnedSemaphorePermit)> {
-        let all = match request {
-            GatewayRequest::Listeners { .. } => &self.peer.of_the_gateway,
-            GatewayRequest::Instance => &self.peer.of_clients,
-        };
-        let take = async |places: Arc<Semaphore>| {
-            let place = places.acquire_owned().await;
-            place.map_err(io::Error::other)
-        };
-        let of_share = match from {
-            Some(peer) => Some(take(self.peer.of_peers.of(peer)).await?),
-            None => None,
-        };
-        Ok((of_share, take(Arc::clone(all)).await?))
+    /// Has requests wait for their place for `place` and no longer.
+    #[cfg(test)]
+    pub(crate) fn wait_less(&mut self, place: Duration) {
+        Arc::get_mut(&mut self.peer).expect("not in use").place = place;
+    }
+
+    /// The place of an answer that may be large, for a client at the address `from`; `None` when no other ends in time.
+    /// It is taken before the answer is made, so that who waits for one holds nothing.
+    pub(crate) async fn place_of_large(&self, from: Option<IpAddr>) -> Option<LargePlace> {
+        let share = from.map(|peer| self.large_of_peers.of(peer));
+        let places = timeout(self.peer.place, places(share, &self.large)).await;
+        let places = Arc::new(places.ok()?.ok()?);
+        Some(LargePlace { _places: places })
     }
 }
 

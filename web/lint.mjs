@@ -30,29 +30,32 @@ import { languages } from "./src/language.ts";
 export const ALLOWED = {
   /** Names of `lit`, the one package it imports from. */
   lit: [
-    "css", "html", "LitElement", "nothing", "TemplateResult",
+    "css", "html", "LitElement", "nothing", "PropertyValues", "TemplateResult",
   ],
   /** Names that no module of the client declares. */
   globals: [
-    "AbortSignal", "addEventListener", "BigInt", "clearTimeout", "crypto", "customElements", "Date", "document",
-    "fetch", "history", "HTMLAnchorElement", "Intl", "location", "Map", "MutationObserver", "Object", "performance",
-    "RangeError", "removeEventListener", "setTimeout", "Uint8Array",
+    "AbortSignal", "addEventListener", "Array", "BigInt", "clearTimeout", "crypto", "customElements", "Date",
+    "document", "fetch", "history", "HTMLAnchorElement", "Intl", "location", "Map", "MutationObserver", "navigator",
+    "Object", "performance", "RangeError", "removeEventListener", "setTimeout", "Uint8Array", "URL",
   ],
   /** Members that the platform has on any of its objects: whose member one is, is not known here. */
   members: [
-    "activeElement", "altKey", "button", "code", "composedPath", "ctrlKey", "define", "disconnect",
-    "documentElement", "entries", "error", "find", "focus", "format", "fromBase64", "get", "hasOwn", "hidden",
-    "href", "instance", "isConnected", "json", "kind", "lang", "metaKey", "method", "next", "now", "observe", "ok",
-    "origin", "page", "path", "pathname", "preventDefault", "pushState", "querySelector", "randomUUID",
-    "replaceAll", "select", "shadowRoot", "shiftKey", "some", "startsWith", "target", "test", "timeout", "title",
-    "toBase64", "toISOString", "toString",
+    "activeElement", "address", "altKey", "button", "canParse", "clipboard", "code", "composedPath", "ctrlKey",
+    "define", "disconnect", "documentElement", "entries", "error", "every", "exec", "find", "focus", "format",
+    "fromBase64", "get", "has", "hasOwn", "hidden", "host", "hostname", "href", "instance", "isArray", "isConnected",
+    "join", "json", "kind", "lang", "length", "links", "map", "metaKey", "method", "next", "now", "observe", "ok", "origin",
+    "page", "password", "path", "pathname", "port", "preventDefault", "push", "pushState", "querySelector",
+    "randomUUID", "replaceAll", "select", "shadowRoot", "shiftKey", "some", "startsWith", "target", "test", "timeout",
+    "title", "toBase64", "toISOString", "toString", "username", "writeText",
   ],
   /** In a template of Lit. */
   elements: [
-    "a", "button", "div", "h1", "header", "img", "main", "p", "picture", "source",
+    "a", "bdi", "button", "code", "div", "h1", "h2", "header", "iframe", "img", "li", "main", "ol", "p", "picture",
+    "source", "span", "strong",
   ],
   attributes: [
-    "@click", "alt", "class", "height", "href", "media", "role", "src", "srcset", "tabindex", "type", "width",
+    "@click", "alt", "aria-describedby", "class", "dir", "height", "href", "id", "media", "role", "sandbox", "src",
+    "srcset", "tabindex", "title", "type", "width",
   ],
 };
 
@@ -244,10 +247,21 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     } else if (kind === SyntaxKind.ConditionalExpression) {
       shown(node.whenTrue);
       shown(node.whenFalse);
+    } else if (eachOf(node)) {
+      shown(eachOf(node));
     } else if (!(isWholeText(node) && node.text === "") && !isText(node) && !isTemplate(node) && !isLits(node, "nothing")) {
       refuse(node, "what is shown here is no text of the catalogs: use text() of web/src/text.ts, or a template");
     }
   };
+  /** What stands for each member of a list, where `node` is `list.map((member) => ...)`. */
+  const eachOf = ({ kind, expression, arguments: [each] = [] }) =>
+    kind === SyntaxKind.CallExpression &&
+    expression.kind === SyntaxKind.PropertyAccessExpression &&
+    expression.name.text === "map" &&
+    each?.kind === SyntaxKind.ArrowFunction &&
+    each.body.kind !== SyntaxKind.Block
+      ? each.body
+      : undefined;
   /** A template, or a call of a method that gives one. */
   const isTemplate = ({ kind, tag, expression }) =>
     (kind === SyntaxKind.TaggedTemplateExpression && isLits(tag, "html")) ||
@@ -529,8 +543,12 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
         refuse(template, `"${words.trim()}" is written in a template, and in no catalog`);
       }
     };
-    const rest = whole.replaceAll(/<\/?([^\s/>]+)((?:"[^"]*"|'[^']*'|[^"'>])*)>/g, (_, element, attributes) => {
+    const rest = whole.replaceAll(/<\/?([^\s/>]+)((?:"[^"]*"|'[^']*'|[^"'>])*)>/g, (tag, element, attributes) => {
       take(template, "elements", element, "element");
+      // What a frame shows is not the client's: nothing in it may run, open or go anywhere.
+      if (/^<iframe/i.test(tag) && !/\ssandbox=""(?=\s|$)/.test(attributes)) {
+        refuse(template, "an iframe has no empty sandbox attribute");
+      }
       const names = attributes.replaceAll(/([^\s/=]*)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/g, (_, name, value) => {
         if (isShown(name)) {
           shownAt(value.replace(/^(["'])(.*)\1$/s, "$2"));

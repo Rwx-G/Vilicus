@@ -3,19 +3,26 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener as StdListener;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::Instant;
 
 use tokio::runtime::{Builder, Runtime};
+use vilicus_proto::client::{ApiError, CONTENT_PATH, ROUTES};
+use vilicus_proto::gateway::ExternalContent;
+use vilicus_types::ClientFacingError;
 
 use super::*;
 use crate::address::tests::ip;
-use crate::client::{REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER};
+use crate::client::{
+    LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_PEER, REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER,
+};
+use crate::pages;
 use crate::test_support::{
     Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, loopback, scratch,
-    wait_until,
+    session_cookie, wait_until,
 };
 
 const INSTANCE: &str = "/api/v1/instance";
@@ -164,6 +171,277 @@ fn every_listener_serves_the_client() {
         assert!(page.head.contains(&len), "{}", page.head);
     }
     assert!(!core.asked().contains(&GatewayRequest::Instance));
+}
+
+/// The record that has external content in these tests.
+const RECORD: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+
+/// What the Core of these tests says it left something out of.
+const LEFT_OUT: &str = "and more";
+
+/// A Core that has external content, and an answer to nothing else but whom to serve.
+fn core_with_content(html: &str) -> FakeCore {
+    let html = html.to_owned();
+    FakeCore::answering(move |request| {
+        Some(match request {
+            GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(NOT_SET_UP)),
+            GatewayRequest::ExternalContent { id, .. } if id.to_string() == RECORD => {
+                Ok(GatewayReply::ExternalContent(ExternalContent {
+                    html: html.clone(),
+                    is_cut: html.contains(LEFT_OUT),
+                }))
+            }
+            _ => Err(ApiError::NotFound.to_client_error()),
+        })
+    })
+}
+
+/// Story 7.5: external content is there on each of its listeners, with the same bytes, and on no other; and nothing
+/// of the client and of the API is there. The setup listener has none of it.
+#[test]
+fn external_content_and_the_client_share_no_listener() {
+    let certificate = Certificate::of_loopback();
+    let core = core_with_content("<p>hello<script>alert(1)</script></p>");
+    let content = format!("{CONTENT_PATH}/{RECORD}");
+    let mut paths: Vec<String> = ROUTES
+        .iter()
+        .map(|route| match route.takes_id {
+            true => format!("{}/{RECORD}", route.path),
+            false => route.path.to_owned(),
+        })
+        .collect();
+    paths.extend(["/", "/index.html", "/favicon.ico"].map(str::to_owned));
+    let served = pages::ASSETS.iter().map(|asset| asset.path.to_owned());
+    paths.extend(served);
+    let mut heads = Vec::new();
+    let cookie = session_cookie();
+    for kind in Kind::ALL {
+        if kind == Kind::Setup {
+            continue;
+        }
+        let instance = (!kind.is_of_proxy()).then_some(&certificate);
+        let gateway = Gateway::new(&[kind], instance, core.socket.clone(), LIMITS);
+        let ask = |host: &str, path: &str| {
+            let request = format!(
+                "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html\r\nCookie: a=b; {cookie}\r\nConnection: close\r\n\r\n"
+            );
+            if kind.is_of_proxy() {
+                exchange(&mut gateway.tcp(), &request).expect("answered")
+            } else {
+                let mut stream = connect(gateway.addresses[0], &certificate, Offer::default())
+                    .expect("connected");
+                exchange(&mut stream, &request).expect("answered")
+            }
+        };
+        if kind.is_of_content() {
+            let got = ask("example.com:8443", &content);
+            assert_eq!(got.status(), "200", "{kind:?}");
+            assert!(
+                got.body.contains("<body><p>hello</p></body>"),
+                "{}",
+                got.body
+            );
+            let head = got.head.lines().filter(|line| !line.starts_with("date"));
+            heads.push(head.map(str::to_owned).collect::<Vec<_>>());
+            for path in &paths {
+                let got = ask("example.com:8443", path);
+                assert_eq!(got.status(), "404", "{kind:?} {path}");
+                assert!(got.body.ends_with("<body></body></html>\n"), "{path}");
+            }
+            // The name without the port is the client's.
+            assert_eq!(ask("example.com", &content).status(), "400", "{kind:?}");
+        } else {
+            let got = ask("example.com", &content);
+            assert_eq!(got.status(), "404", "{kind:?}");
+            assert!(!got.body.contains("hello"), "{}", got.body);
+            // Nor by the name of the other origin.
+            for path in paths.iter().chain([&content]) {
+                let got = ask("example.com:8443", path);
+                assert_eq!(got.status(), "400", "{kind:?} {path}");
+            }
+        }
+    }
+    assert_eq!(heads.len(), 3);
+    // D180, point 7: the rule is of the name, and this port has the same certificate.
+    let https_alone = "strict-transport-security: max-age=31536000";
+    let is_held = heads[0].iter().filter(|line| *line == https_alone);
+    assert_eq!(is_held.count(), 1, "{heads:?}");
+    assert!(heads.iter().all(|head| *head == heads[0]), "{heads:?}");
+}
+
+/// AC3: the client is told where the links lead, which the content itself does not say.
+#[test]
+fn the_links_of_external_content_are_told_to_the_client() {
+    let core = core_with_content(r#"<a href="https://example.org/a">here</a>"#);
+    let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
+    let route = ROUTES.iter().find(|route| route.name == "external_links");
+    let path = route.expect("a route").path;
+    let got = get(&mut gateway.tcp(), &format!("{path}/{RECORD}")).expect("answered");
+    assert_eq!(got.status(), "200");
+    assert_eq!(
+        got.body,
+        concat!(
+            r#"{"links":[{"shown":"here","address":"https://example.org/a"}],"#,
+            r#""is_whole":true,"has_all_links":true,"has_frame":false}"#
+        )
+    );
+    let without =
+        format!("GET {path}/{RECORD} HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n");
+    let without = exchange(&mut gateway.tcp(), &without).expect("answered");
+    assert_eq!(without.status(), "404", "{}", without.body);
+    let other = RECORD.replace('0', "1");
+    for (id, status) in [(other.as_str(), "404"), ("x", "404"), ("", "404")] {
+        let got = get(&mut gateway.tcp(), &format!("{path}/{id}")).expect("answered");
+        assert_eq!(got.status(), status, "{id}");
+        assert!(got.body.contains("gateway.not_found"), "{}", got.body);
+    }
+}
+
+/// What the Core left out is told as what the reader leaves out.
+#[test]
+fn what_the_core_left_out_is_told() {
+    let links = "<a href=\"/a\">b</a>".repeat(501);
+    for (html, is_whole, has_all_links) in [
+        ("a", true, true),
+        (LEFT_OUT, false, true),
+        (links.as_str(), true, false),
+    ] {
+        let core = core_with_content(html);
+        let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
+        let got = get(&mut gateway.tcp(), &links_path()).expect("answered");
+        let told = format!("\"is_whole\":{is_whole},\"has_all_links\":{has_all_links}");
+        assert!(got.body.contains(&told), "{told}: {}", got.body);
+    }
+}
+
+/// A client shows no frame where nothing of ours would fill it, and learns of it from its own origin: the listener
+/// that counts is the one beside that it came by.
+#[test]
+fn a_client_is_told_whether_the_content_is_served_beside_it() {
+    let certificate = Certificate::of_loopback();
+    let core = core_with_content("a");
+    for (kinds, has_frame) in [
+        (&[Kind::Https][..], false),
+        (&[Kind::Https, Kind::Content], true),
+        (
+            &[Kind::Https, Kind::OverlayContent, Kind::ProxyContent],
+            false,
+        ),
+        (&[Kind::Overlay, Kind::Content], false),
+        (&[Kind::Overlay, Kind::OverlayContent], true),
+        (&[Kind::Proxy, Kind::Content], false),
+        (&[Kind::Proxy, Kind::ProxyContent], true),
+    ] {
+        let gateway = Gateway::new(kinds, Some(&certificate), core.socket.clone(), LIMITS);
+        let got = if kinds[0].is_of_proxy() {
+            get(&mut gateway.tcp(), &links_path())
+        } else {
+            let stream = connect(gateway.addresses[0], &certificate, Offer::default());
+            get(&mut stream.expect("connected"), &links_path())
+        };
+        let got = got.expect("answered");
+        let told = format!("\"has_frame\":{has_frame}");
+        assert!(got.body.contains(&told), "{kinds:?}: {}", got.body);
+    }
+    for kind in Kind::ALL {
+        let of_content = kind.of_content();
+        assert!(of_content.is_none_or(Kind::is_of_content), "{kind:?}");
+        let has_client = !kind.is_of_content() && kind != Kind::Setup;
+        assert_eq!(of_content.is_some(), has_client, "{kind:?}");
+    }
+}
+
+/// The path of the links of that record.
+fn links_path() -> String {
+    let route = ROUTES.iter().find(|route| route.name == "external_links");
+    format!("{}/{RECORD}", route.expect("a route").path)
+}
+
+/// The answers made of external content that wait for their clients have so many places and no more, whoever has them;
+/// and other answers need none.
+#[test]
+fn large_answers_have_so_many_places() {
+    // In either form more than the kernel holds for a client that does not read.
+    let link = format!("<a href=\"https://example.com/{}\">x</a>", "a".repeat(4000));
+    let html = "\"".repeat(80_000) + &link.repeat(100);
+    let fake = core_with_content(Box::leak(html.into_boxed_str()));
+    let content = format!("{CONTENT_PATH}/{RECORD}");
+    let cookie = session_cookie();
+    let runtime = runtime();
+    // Each way to external content, for one address and, behind a proxy, for all.
+    for (kind, host, path) in [
+        (Kind::ProxyContent, "example.com:8443", content),
+        (Kind::Proxy, "example.com", links_path()),
+    ] {
+        for (from, places) in [
+            (Some(ip("10.0.0.1")), LARGE_ANSWERS_OF_ONE_PEER),
+            (None, LARGE_ANSWERS),
+        ] {
+            let mut core = Core::at(fake.socket.clone(), SOON);
+            core.wait_less(SHORT);
+            let core = Arc::new(core);
+            let ask = |path: &str| {
+                let (mut ours, theirs) = UnixStream::pair().expect("a pair");
+                theirs.set_nonblocking(true).expect("set");
+                let core = Arc::clone(&core);
+                runtime.spawn(async move {
+                    let theirs = tokio::net::UnixStream::from_std(theirs).expect("a stream");
+                    let never = std::future::pending();
+                    http::serve(kind, theirs, from, core, true, LIMITS.http, never).await;
+                });
+                let request =
+                    format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n");
+                ours.write_all(request.as_bytes()).expect("sent");
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    ours.read_exact(&mut byte).expect("answered");
+                    head.push(byte[0]);
+                }
+                (ours, String::from_utf8(head).expect("text"))
+            };
+            let status = |path: &str| ask(path).1[9..12].to_owned();
+            let mut open: Vec<_> = (0..places).map(|_| ask(&path)).collect();
+            assert!(
+                open.iter()
+                    .all(|(_, head)| head.starts_with("HTTP/1.1 200 "))
+            );
+            assert_eq!(status(&path), "503", "{kind:?} {from:?}");
+            assert_ne!(status("/"), "503", "{kind:?} {from:?}");
+            // One that is read whole gives its place back, though its connection stays.
+            let (mut read, head) = open.pop().expect("one");
+            let len = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "));
+            let len: usize = len.and_then(|len| len.parse().ok()).expect("a length");
+            read.read_exact(&mut vec![0; len]).expect("read");
+            assert_eq!(status(&path), "200", "{kind:?} {from:?}");
+        }
+    }
+}
+
+/// The setup of an instance has no external content, and no name to have it under.
+#[test]
+fn a_setup_listener_has_no_external_content() {
+    let temporary = Certificate::of_loopback();
+    let state = with_temporary(&temporary);
+    let core = FakeCore::answering(move |request| {
+        Some(Ok(match request {
+            GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state.clone()),
+            _ => GatewayReply::ExternalContent(ExternalContent {
+                html: "hello".to_owned(),
+                is_cut: false,
+            }),
+        }))
+    });
+    let gateway = Gateway::new(&[Kind::Setup], None, core.socket.clone(), LIMITS);
+    let address = gateway.addresses[0];
+    wait_until("the certificate is served", || {
+        connect(address, &temporary, Offer::default()).is_ok()
+    });
+    let mut stream = connect(address, &temporary, Offer::default()).expect("connected");
+    let got = get(&mut stream, &format!("{CONTENT_PATH}/{RECORD}")).expect("answered");
+    assert_eq!(got.status(), "404");
 }
 
 /// D180, point 7: each kind of answer holds the browser to HTTPS, once, where the certificate is that of the
@@ -495,6 +773,7 @@ fn shared(bootstrap_complete: bool, limits: Limits) -> Arc<Shared> {
         ..Known::default()
     };
     Arc::new(Shared {
+        kinds: Vec::new(),
         core: Arc::new(Core::at(scratch().join("none.sock"), SOON)),
         instance: Some(Certificate::of_loopback().config()),
         known: watch::channel(known).1,
@@ -682,6 +961,7 @@ fn slow_core(wait: Duration) -> FakeCore {
     FakeCore::answering(move |request| {
         Some(Ok(match request {
             GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
+            GatewayRequest::ExternalContent { .. } => panic!("nobody asks for it here"),
             GatewayRequest::Instance => {
                 std::thread::sleep(wait);
                 GatewayReply::Instance(vilicus_proto::client::InstanceState {
@@ -777,6 +1057,7 @@ fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
         let core = FakeCore::answering(move |request| {
             Some(Ok(match request {
                 GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
+                GatewayRequest::ExternalContent { .. } => panic!("nobody asks for it here"),
                 GatewayRequest::Instance => {
                     highest.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
                     std::thread::sleep(SHORT);

@@ -12,7 +12,7 @@ use hyper::header::{
 };
 use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
-use vilicus_proto::client::ApiError;
+use vilicus_proto::client::{ApiError, CONTENT_PORT};
 
 use crate::listener::Kind;
 
@@ -33,17 +33,10 @@ impl Content {
     pub(crate) fn into_bytes(self) -> Bytes {
         self.0
     }
-
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
 }
 
 /// What the paths of the API and of the embedded files begin with. No page is there, whoever asks.
 const NOT_PAGES: [&str; 2] = ["/api/", "/assets/"];
-
-/// Port of the origin of external content, on the name of the instance (D139). Story 7.5 opens it.
-const CONTENT_PORT: u16 = 8443;
 
 const DOCUMENT_TYPE: &str = "text/html; charset=utf-8";
 
@@ -105,7 +98,7 @@ pub(crate) fn refusal(method: &Method, uri: &Uri, has_body: bool) -> Option<ApiE
 /// The methods of [`is_read`], for who used another.
 pub(crate) const ALLOWED: &str = "GET, HEAD";
 
-fn is_read(method: &Method) -> bool {
+pub(crate) fn is_read(method: &Method) -> bool {
     ALLOWED
         .split(", ")
         .any(|allowed| allowed == method.as_str())
@@ -217,9 +210,15 @@ fn policy(content: Option<&str>) -> String {
 
 /// The origin of external content, for a browser that reached the client as `host`: that name on another port. A
 /// new instance, at an address, has no name and no such content (D138, D139), and a policy can hold no IPv6 address.
+fn content_origin(kind: Kind, host: &Authority) -> Option<String> {
+    let name = name_of(host).filter(|_| kind != Kind::Setup)?;
+    Some(format!("https://{name}:{CONTENT_PORT}"))
+}
+
+/// The name in `host`, if it is one and no address, in a form that a policy can hold.
 /// The lengths are those of the DNS (RFC 1035, 2.3.4). A last label of digits, or of `0x` and more, is an address
 /// in one of the forms browsers know (WHATWG URL, "ends in a number").
-fn content_origin(kind: Kind, host: &Authority) -> Option<String> {
+pub(crate) fn name_of(host: &Authority) -> Option<&str> {
     let name = host.host();
     let is_label = |label: &str| {
         (1..=63).contains(&label.len())
@@ -235,7 +234,7 @@ fn content_origin(kind: Kind, host: &Authority) -> Option<String> {
             .get(..2)
             .is_some_and(|start| start.eq_ignore_ascii_case("0x"));
     let is_name = name.len() <= 253 && name.split('.').all(is_label) && !is_number;
-    (kind != Kind::Setup && is_name).then(|| format!("https://{name}:{CONTENT_PORT}"))
+    is_name.then_some(name)
 }
 
 fn written(

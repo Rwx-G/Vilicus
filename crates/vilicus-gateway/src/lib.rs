@@ -13,6 +13,9 @@ mod activation;
 mod address;
 mod api;
 mod client;
+mod content;
+mod cookie;
+mod external;
 mod http;
 mod listener;
 mod log;
@@ -26,4 +29,6 @@ mod tls;
 mod test_support;
 
 pub use client::REQUESTS_AT_ONCE;
+#[cfg(feature = "testing")]
+pub use external::check as check_external_html;
 pub use process::run;

@@ -13,9 +13,12 @@
 //! and its certificate for [`crate::bootstrap::name`]. The Gateway says what it has for that name as it asks about its
 //! listeners. The Core keeps what it said last, and tells it to the operator during the setup.
 //!
-//! Once the instance has its name, the Gateway goes on to say until when its certificate is good, and the Core looks with
-//! its own clock whether that is within the lead time of the operator's settings ([`Setup::end_is_near`]). A proxy's
-//! certificate is the operator's own to watch, and the Gateway says no end of it.
+//! Once the instance has its first administrator, the Gateway goes on to say until when its certificate is good, and the
+//! Core looks with its own clock whether that is within the lead time of the operator's settings ([`Setup::watch`]). If
+//! it is, the instance admin and every adult have one alert of that certificate, which says when it ends and not that it
+//! did, so a clock that is wrong makes it early or late and never false. The queue in `core.db` says whether they have
+//! it, so that a start brings no other. The next certificate ends it. A proxy's certificate is the operator's own to
+//! watch, and the Gateway says no end of it.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -35,6 +38,8 @@ use vilicus_types::{
     MessageKey, Partition, RetryClass, UtcMillis, is_private_address,
 };
 
+use crate::alert::queue::QueuedAlert;
+use crate::alert::{Alerts, Over, of_certificate};
 use crate::audit::Trail;
 use crate::bootstrap::name::NameSetup;
 use crate::clock::{ClockReading, Clocks};
@@ -105,8 +110,28 @@ struct State {
     temporary: Option<Temporary>,
     /// What the Gateway said last that it has for the name it was told.
     report: Option<CertificateReport>,
-    /// The end of the certificate that was told to be near.
-    told: Option<UtcMillis>,
+    /// The end of the instance certificate, as it was looked at last.
+    watched: Option<Watched>,
+}
+
+/// The certificate of the instance that this Core knows of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Watched {
+    ends: UtcMillis,
+    /// It took the place of another since the Core started, so what `core.db` has of it may be of an earlier time.
+    is_another: bool,
+    /// It was found near its end.
+    is_told: bool,
+}
+
+/// What is new of the end of the instance certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EndSeen {
+    ends: UtcMillis,
+    /// This Core did not have it before.
+    is_new: bool,
+    /// It is near, and nobody was told.
+    is_to_tell: bool,
 }
 
 struct Temporary {
@@ -150,15 +175,38 @@ impl Setup {
         report.map(|report| report.finding.clone())
     }
 
-    /// The end of the certificate the Gateway has for `name`, when it is near at `now` or was before. Each end is told
-    /// once.
-    fn end_is_near(&self, name: &InstanceName, now: UtcMillis) -> Option<UtcMillis> {
+    /// Looks at the end of the certificate the Gateway has for `name`: whether it is near at `now`, or was before, and
+    /// neither this Core nor `stored`, the alerts of `core.db`, has told it.
+    fn watch(
+        &self,
+        name: &InstanceName,
+        now: UtcMillis,
+        stored: &[QueuedAlert],
+    ) -> Option<EndSeen> {
         let mut state = self.state();
         let report = state.report.as_ref().filter(|report| report.name == *name);
         let ends = report.and_then(|report| report.ends)?;
+        let same = state.watched.filter(|watched| watched.ends == ends);
+        let watched = same.unwrap_or(Watched {
+            ends,
+            is_another: state.watched.is_some(),
+            is_told: false,
+        });
         let lead_time = i64::try_from(self.lead_time.as_millis()).unwrap_or(i64::MAX);
         let is_near = ends.as_millis().saturating_sub(now.as_millis()) <= lead_time;
-        (is_near && state.told.replace(ends) != Some(ends)).then_some(ends)
+        let is_stored = of_certificate(ends).iter().all(|alert| {
+            let is_open = |one: &QueuedAlert| one.alert == *alert && one.over_at.is_none();
+            stored.iter().any(is_open)
+        });
+        state.watched = Some(Watched {
+            is_told: watched.is_told || is_near,
+            ..watched
+        });
+        Some(EndSeen {
+            ends,
+            is_new: same.is_none(),
+            is_to_tell: is_near && !watched.is_told && (watched.is_another || !is_stored),
+        })
     }
 
     /// Whether the Gateway has what it takes for a browser to reach the instance under `name`, whose certificate comes
@@ -300,14 +348,21 @@ fn tell(places: &[ListenerAddress], all: usize, certificate: &SetupCertificate) 
 /// The service of the Gateway's socket.
 pub(crate) struct GatewayService {
     names: NameSetup,
+    alerts: Arc<Alerts>,
     trail: Trail,
     clocks: Arc<dyn Clocks>,
 }
 
 impl GatewayService {
-    pub(crate) fn new(names: NameSetup, trail: Trail, clocks: Arc<dyn Clocks>) -> Self {
+    pub(crate) fn new(
+        names: NameSetup,
+        alerts: Arc<Alerts>,
+        trail: Trail,
+        clocks: Arc<dyn Clocks>,
+    ) -> Self {
         Self {
             names,
+            alerts,
             trail,
             clocks,
         }
@@ -330,17 +385,36 @@ impl GatewayService {
             Err(_) => Naming::Unread,
         };
         page.state().report = certificate;
+        // Before that nobody has a way to be told, and whoever sets the instance up reads it in the page.
         if let Naming::Named(name) = &naming
-            && let Some(ends) = page.end_is_near(name, self.clocks.read().wall)
+            && bootstrap.is_complete()
         {
-            log::line(format_args!(
-                "the certificate of {name} ends at {ends}, and no device reaches this instance after that. Renew it, \
-                 then run systemctl reload-or-restart vilicus-gateway"
-            ));
+            self.watch_the_end(name).await;
         }
         let chosen = self.names.chosen().await;
         let state = page.listeners(setup, naming, bootstrap.is_complete(), self.clocks.read())?;
         Ok(ListenerState { chosen, ..state })
+    }
+
+    /// Tells the instance admin and every adult once that the certificate for `name` ends soon, and ends that alert once
+    /// there is one that ends later.
+    async fn watch_the_end(&self, name: &InstanceName) {
+        let stored = match self.names.bootstrap.core_db() {
+            // What cannot be read counts as not told: an alert too many is better than none.
+            Some(core_db) => core_db.alerts().await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        // Nothing waits from here on, so what is taken for told is told.
+        let now = self.clocks.read().wall;
+        let Some(seen) = self.names.setup.watch(name, now, &stored) else {
+            return;
+        };
+        if seen.is_new {
+            self.alerts.end(Over::Certificates { before: seen.ends });
+        }
+        if seen.is_to_tell {
+            self.alerts.certificate_expiring(seen.ends);
+        }
     }
 
     /// Runs what a client asked to its end, and to its audit entry, also when the Gateway leaves.

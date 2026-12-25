@@ -70,6 +70,14 @@ impl fmt::Debug for Alerts {
     }
 }
 
+/// The alerts of [`Alerts::certificate_expiring`].
+pub(crate) fn of_certificate(not_after: UtcMillis) -> [Alert; 2] {
+    [
+        InstanceAdminAlert::CertificateExpiring { not_after }.into(),
+        AdultsAlert::CertificateExpiring { not_after }.into(),
+    ]
+}
+
 impl Alerts {
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
@@ -113,8 +121,9 @@ impl Alerts {
     /// to the instance admin and to every adult (FR-65). Each certificate is one cause, however often this is
     /// called for it. [`Over::Certificates`] ends them.
     pub fn certificate_expiring(&self, not_after: UtcMillis) {
-        self.raise(InstanceAdminAlert::CertificateExpiring { not_after });
-        self.raise(AdultsAlert::CertificateExpiring { not_after });
+        for alert in of_certificate(not_after) {
+            self.raise(alert);
+        }
     }
 
     /// What `over` names is over: its alerts say so once `core.db` has it, but for one that is raised after this.

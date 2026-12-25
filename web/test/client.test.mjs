@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { routes } from "../src/api/client-api.generated.ts";
 import {
   change,
   isDeviceNonce,
@@ -10,15 +11,18 @@ import {
   isLoginChallenge,
   isLogoutScope,
   isSessionState,
+  isSetupMark,
   isSetupState,
   isStepUpResult,
   read,
+  readAtName,
 } from "../src/api/request.ts";
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import { codeErrorKey, mayHaveOpened, setupView, understood } from "../src/setup.ts";
+import { isAskingAllowed } from "../src/setup-policy.ts";
 import { en } from "../src/text/en.ts";
 import { fr } from "../src/text/fr.ts";
 import { errorTextKey, unsignedTextKey } from "../src/text.ts";
@@ -235,6 +239,43 @@ test("Story 8.3: after too many tries the page says what works where it is, and 
   } finally {
     delete globalThis.location;
   }
+});
+
+/** Does `work` with a network that gives `answer`, and returns what was asked of it. */
+async function withNetwork(answer, work) {
+  const { fetch } = globalThis;
+  const asked = [];
+  globalThis.fetch = async (url, options) => {
+    asked.push({ url, ...options });
+    return answer(asked.length);
+  };
+  try {
+    await work();
+  } finally {
+    globalThis.fetch = fetch;
+  }
+  return asked;
+}
+
+test("Story 8.3, AC2: the mark is asked at the name without a cookie, and goes nowhere else", async () => {
+  const mark = () => new Response(JSON.stringify({ mark: "AAAA" }));
+  const [asked, ...more] = await withNetwork(mark, async () => {
+    const outcome = await readAtName("home.example.org", routes.setupMark, isSetupMark);
+    assert.deepEqual(outcome, { kind: "answered", answer: { mark: "AAAA" } });
+  });
+  assert.equal(more.length, 0);
+  assert.equal(asked.url, "https://home.example.org/api/v1/setup/mark");
+  assert.deepEqual([asked.credentials, asked.redirect], ["omit", "error"]);
+});
+
+test("Story 8.3: the page may ask the name once the policy has it whole", async () => {
+  const policies = ["https://home.example.org.attacker.example", "https://www.home.example.org", "https://home.example.org"];
+  const page = (time) =>
+    new Response("", { headers: { "content-security-policy": `connect-src 'self' ${policies[time - 1]}; frame-src 'none'` } });
+  const asked = await withNetwork(page, async () => {
+    assert.equal(await isAskingAllowed("home.example.org"), true);
+  });
+  assert.equal(asked.length, policies.length);
 });
 
 test("Story 8.3, AC7: a name is taken as a browser has it, and an address or a part of one is refused", () => {

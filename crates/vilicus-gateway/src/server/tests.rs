@@ -919,6 +919,17 @@ fn the_chosen_name_has_the_mark_alone() {
         ] {
             assert_eq!(send(line, host, &of_page).status(), "421", "{line} {host}");
         }
+        // It takes no body, and the listener of the setup, whose page asks it, does not have it.
+        let with_body = format!("{of_page}Content-Length: 2\r\n");
+        let got = send(mark, "home.example.org", &with_body);
+        assert_ne!(got.status(), "200", "{kind:?}");
+        let mut stream =
+            connect(gateway.addresses[1], &temporary, Offer::default()).expect("connected");
+        let request = format!(
+            "{mark} HTTP/1.1\r\nHost: home.example.org\r\n{of_page}Connection: close\r\n\r\n"
+        );
+        let got = exchange(&mut stream, &request).expect("answered");
+        assert_ne!(got.status(), "200", "{kind:?}");
         // At the address it is no route.
         assert_eq!(send(mark, "127.0.0.1", "").status(), "404", "{kind:?}");
         assert_eq!(count(&core.asked()), 2);

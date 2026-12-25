@@ -133,7 +133,15 @@ impl Host {
         self.names().setup.is_served_at(at)
     }
 
-    /// Has root begin the setup again.
+    /// How many entries of a name `core.db` has that the audit log is not known to have.
+    fn owed_names(&self) -> usize {
+        let core_db = self.names().bootstrap.0.core_db.get().expect("open");
+        let (owed, _) = self.wait(core_db.owed_entries()).expect("read");
+        let is_name = |owed: &&OwedEntry| owed.entry().action == NAME;
+        owed.iter().filter(is_name).count()
+    }
+
+    /// Has root begin the setup again, with an entry of a name.
     fn begin_again(&self) -> Result<(), NoToken> {
         let owed = self
             .wait(self.names().entry(NAME, &name(OTHER)))
@@ -302,11 +310,68 @@ fn a_named_instance_keeps_its_name() {
     assert_eq!(host.confirm(&secret, NAMED, &[]), Ok(named(NAMED)));
     let not_reached = Err(ApiError::SetupNameNotReached);
     assert_eq!(host.confirm(&secret, OTHER, &[]), not_reached);
+    let owed = host.owed();
+    let entries = host.writer.wait_for(3).len();
     assert_eq!(host.choose(&secret, OTHER), Ok(named(NAMED)));
+    let choice = host.wait(host.names().choice()).expect("read");
+    assert_eq!(choice.map(|choice| choice.name), Some(name(NAMED)));
+    assert_eq!(
+        (host.owed(), host.writer.wait_for(3).len()),
+        (owed, entries)
+    );
     // A browser at the name, with a code of its own.
     let code = SetupCode { code: host.renew() };
     let opened = host.wait(host.names().open(&code)).expect("opened");
     assert_eq!(opened.state, named(NAMED));
+}
+
+/// AC2: what the Gateway has for one name shows nothing of another, and neither does a mark: the name that is confirmed
+/// is the one that was chosen, for which the Gateway has a certificate.
+#[test]
+fn a_name_is_confirmed_by_what_there_is_for_it_alone() {
+    let not_reached = Err(ApiError::SetupNameNotReached);
+    let host = Host::new("name-crossed");
+    let secret = host.opened();
+    for (chosen, confirmed) in [(OTHER, OTHER), (OTHER, NAMED), (NAMED, OTHER)] {
+        host.choose(&secret, chosen).expect("chosen");
+        host.report(NAMED, ready());
+        let mark = host.mark().expect("told");
+        let answer = host.confirm(&secret, confirmed, &mark);
+        assert_eq!(
+            answer, not_reached,
+            "{chosen} chosen, {confirmed} confirmed"
+        );
+    }
+    assert_eq!(host.wait(host.names().access.instance_name()), Ok(None));
+}
+
+/// D186, point 8: the entry of a step is stored with it, so `core.db` has it while the audit writer did not take it yet.
+#[test]
+fn a_step_is_stored_with_its_entry() {
+    let host = Host::new("name-entry");
+    let secret = host.opened();
+    host.choose(&secret, NAMED).expect("chosen");
+    host.report(NAMED, ready());
+    let mark = host.mark().expect("told");
+    assert_eq!(host.owed_names(), 0);
+    // It answers that there is room, and is slow to take an entry.
+    host.writer.set(Mode::Slow(Duration::from_secs(60)));
+    let names = host.names().clone();
+    let step = host.runtime.spawn(async move {
+        let (name, mark) = (NAMED.to_owned(), ByteString(mark));
+        names.confirm(&secret, &ReachedName { name, mark }).await
+    });
+    until(|| host.owed_names() == 1);
+    let of_instance = host.wait(host.names().access.instance_name());
+    assert_eq!(of_instance, Ok(Some(name(NAMED))));
+    step.abort();
+
+    // That of a new beginning is recorded by who asked for it, afterwards.
+    let host = Host::new("name-entry-of-root");
+    host.name_it();
+    assert_eq!(host.owed_names(), 0);
+    host.begin_again().expect("begun again");
+    assert_eq!(host.owed_names(), 1);
 }
 
 /// AC12: a step gives the session its time again, to look gives none, and no step goes past its whole time.

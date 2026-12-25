@@ -1463,6 +1463,41 @@ fn a_new_log_after_a_cut_is_told_at_once() {
     assert_eq!(told, [(end_lost(9, 4), 1), (replaced(Some(4), 1), 1)]);
 }
 
+/// A log may be replaced and cut before `core.db` can be told of either. Both are noted then, and each is acknowledged
+/// for itself.
+#[test]
+fn a_new_log_and_its_cut_that_are_learned_at_once_are_both_told() {
+    let core = Core::new("core-loss-kinds-at-once", BesideNewCoreDb::NewWrappers);
+    core.wait(core.db.note_audit_end(end_of_a_log(9), None))
+        .expect("kept");
+    let replace_and_cut = |log, before, now| {
+        core.wait(core.db.note_audit_end(end_of(log, now), Some(before)))
+            .expect("kept");
+    };
+    replace_and_cut(noe(), 7, 3);
+    let told = [(replaced(Some(9), 1), 1), (end_lost(7, 3), 1)];
+    assert_eq!(core.all_told(), told);
+    let shown = core.losses();
+    let kinds: Vec<_> = shown
+        .iter()
+        .map(|row| (row.is_replaced, row.entries_before, row.times))
+        .collect();
+    assert_eq!(kinds, [(false, Some(7), 1), (true, Some(9), 1)]);
+
+    replace_and_cut(ella(), 6, 2);
+    let marks: Vec<_> = shown.iter().map(|row| row.mark).collect();
+    assert!(core.acknowledge_losses(&marks).expect("as shown"));
+    let since = core.losses();
+    let kinds: Vec<_> = since
+        .iter()
+        .map(|row| (row.is_replaced, row.entries_before, row.times))
+        .collect();
+    assert_eq!(kinds, [(false, Some(6), 1), (true, Some(3), 1)]);
+    assert!(core.acknowledge_loss(since[0].mark).expect("one waits"));
+    assert!(!core.acknowledge_loss(since[1].mark).expect("the last one"));
+    assert_eq!(core.losses(), []);
+}
+
 /// Root acknowledges the kinds it was shown, each up to what it was shown: a kind that came since waits, with a
 /// restart in between too, and so does one more of a kind that was shown. A mark that is not known refuses all.
 #[test]

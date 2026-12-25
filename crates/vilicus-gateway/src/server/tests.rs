@@ -1000,6 +1000,31 @@ fn a_request_for_another_name_is_refused_on_every_listener() {
     }
 }
 
+/// The name is asked for until there is one, also once the setup ended: an instance that was named after that would
+/// go on answering for its address until the next start.
+#[test]
+fn the_name_is_asked_for_until_there_is_one() {
+    let certificate = Certificate::of_loopback();
+    let state = |naming| ListenerState {
+        bootstrap_complete: true,
+        temporary: None,
+        naming,
+    };
+    let core = FakeCore::new(state(Naming::Unnamed));
+    let instance = Some(&certificate);
+    let gateway = Gateway::new(&[Kind::Https], instance, core.socket.clone(), LIMITS);
+    let status = |host: &str| {
+        let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        let mut stream = connect(gateway.addresses[0], &certificate, Offer::default());
+        let got = exchange(stream.as_mut().expect("connected"), &request);
+        got.expect("answered").status().to_owned()
+    };
+    assert_eq!(status("127.0.0.1"), "200");
+    core.set(state(named("home.example.org")));
+    wait_until("the name is known", || status("home.example.org") == "200");
+    assert_eq!(status("127.0.0.1"), "421");
+}
+
 /// Without a Core nobody knows the name: the client is there to say so, and the API answers nothing.
 #[test]
 fn without_a_core_the_client_is_served_and_no_route() {

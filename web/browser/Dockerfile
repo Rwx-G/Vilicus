@@ -7,12 +7,14 @@
 # web/browser/client.test.mjs has the same versions, and fails when a browser says another.
 FROM rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a AS fetch
 WORKDIR /fetch
-RUN chrome=https://storage.googleapis.com/chrome-for-testing-public \
+# Four downloads from two sites: one connection that drops is no reason to fail, and the hashes hold what comes.
+RUN get='curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20' \
+ && chrome=https://storage.googleapis.com/chrome-for-testing-public \
  && firefox=https://archive.mozilla.org/pub/firefox/releases \
- && curl -fsSL -o chrome-current.zip "$chrome/159.0.8154.112/linux64/chrome-linux64.zip" \
- && curl -fsSL -o chrome-previous.zip "$chrome/158.0.8127.107/linux64/chrome-linux64.zip" \
- && curl -fsSL -o firefox-current.tar.xz "$firefox/162.0.2/linux-x86_64/en-US/firefox-162.0.2.tar.xz" \
- && curl -fsSL -o firefox-previous.tar.xz "$firefox/161.0.1/linux-x86_64/en-US/firefox-161.0.1.tar.xz" \
+ && $get -o chrome-current.zip "$chrome/159.0.8154.112/linux64/chrome-linux64.zip" \
+ && $get -o chrome-previous.zip "$chrome/158.0.8127.107/linux64/chrome-linux64.zip" \
+ && $get -o firefox-current.tar.xz "$firefox/162.0.2/linux-x86_64/en-US/firefox-162.0.2.tar.xz" \
+ && $get -o firefox-previous.tar.xz "$firefox/161.0.1/linux-x86_64/en-US/firefox-161.0.1.tar.xz" \
  && printf '%s\n' \
     '6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb  chrome-current.zip' \
     '6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7  chrome-previous.zip' \

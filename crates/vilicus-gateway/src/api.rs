@@ -104,17 +104,16 @@ async fn answer_of(
     has_frame: bool,
 ) -> Result<(ClientJson, Option<LargePlace>), ApiError> {
     // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
-    let ask = (route.ask)(id, has_body.then_some(&[]), cookie::session(headers))?;
-    let place = if route.reads_content {
-        Some(core.place_of_large(from).await.ok_or(ApiError::Busy)?)
-    } else {
-        None
-    };
+    let session = cookie::session(headers);
+    let ask = (route.ask)(id, has_body.then_some(&[]), session.clone())?;
     let links_of = |content: &ExternalContent| external::links_of(content, has_frame);
     match core.ask(from, ask).await {
-        Ok(reply) => (route.answer)(&reply, &links_of)
-            .map(|json| (json, place))
-            .ok_or_else(|| {
+        Ok(reply) => {
+            let place = match session.filter(|_| route.reads_content) {
+                Some(session) => Some(core.place_of_large(from, &session).ok_or(ApiError::Busy)?),
+                None => None,
+            };
+            let json = (route.answer)(&reply, &links_of).ok_or_else(|| {
                 core.other_answers.line(format_args!(
                     "the Core gave another answer than that to {}",
                     route.path
@@ -124,7 +123,9 @@ async fn answer_of(
                 } else {
                     ApiError::UnexpectedReply
                 }
-            }),
+            })?;
+            Ok((json, place))
+        }
         Err(error) => Err(told(core, &error, route.path, route.changes_state)),
     }
 }

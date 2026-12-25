@@ -12,12 +12,14 @@ use std::time::Instant;
 use tokio::runtime::{Builder, Runtime};
 use vilicus_proto::client::{ApiError, CONTENT_PATH, ROUTES};
 use vilicus_proto::gateway::ExternalContent;
+use vilicus_proto::session::SessionSecret;
 use vilicus_types::ClientFacingError;
 
 use super::*;
 use crate::address::tests::ip;
 use crate::client::{
-    LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_PEER, REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER,
+    LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_PEER, LARGE_ANSWERS_OF_ONE_SESSION, REQUESTS_AT_ONCE,
+    REQUESTS_OF_ONE_PEER,
 };
 use crate::pages;
 use crate::test_support::{
@@ -357,8 +359,8 @@ fn links_path() -> String {
     format!("{}/{RECORD}", route.expect("a route").path)
 }
 
-/// The answers made of external content that wait for their clients have so many places and no more, whoever has them;
-/// and other answers need none.
+/// The answers made of external content that wait for their clients have so many places and no more, whoever has them:
+/// one session, one address or all. Other answers need none, and neither does a refusal of the Core.
 #[test]
 fn large_answers_have_so_many_places() {
     // In either form more than the kernel holds for a client that does not read.
@@ -366,21 +368,30 @@ fn large_answers_have_so_many_places() {
     let html = "\"".repeat(80_000) + &link.repeat(100);
     let fake = core_with_content(Box::leak(html.into_boxed_str()));
     let content = format!("{CONTENT_PATH}/{RECORD}");
-    let cookie = session_cookie();
     let runtime = runtime();
-    // Each way to external content, for one address and, behind a proxy, for all.
+    let cookie_of = |session: usize| {
+        let secret = SessionSecret::from_bytes([u8::try_from(session).expect("few"); 16]);
+        format!("__Host-vilicus-session={}", secret.to_text())
+    };
+    // Each way to external content, for one session, for one address and, behind a proxy, for all.
     for (kind, host, path) in [
         (Kind::ProxyContent, "example.com:8443", content),
         (Kind::Proxy, "example.com", links_path()),
     ] {
-        for (from, places) in [
-            (Some(ip("10.0.0.1")), LARGE_ANSWERS_OF_ONE_PEER),
-            (None, LARGE_ANSWERS),
+        let peer = Some(ip("10.0.0.1"));
+        for (from, places, of_session) in [
+            (None, LARGE_ANSWERS_OF_ONE_SESSION, usize::MAX),
+            (peer, LARGE_ANSWERS_OF_ONE_SESSION, usize::MAX),
+            (
+                peer,
+                LARGE_ANSWERS_OF_ONE_PEER,
+                LARGE_ANSWERS_OF_ONE_SESSION,
+            ),
+            (None, LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_SESSION),
         ] {
-            let mut core = Core::at(fake.socket.clone(), SOON);
-            core.wait_less(SHORT);
-            let core = Arc::new(core);
-            let ask = |path: &str| {
+            let core = Arc::new(Core::at(fake.socket.clone(), SOON));
+            let ask = |path: &str, session: usize| {
+                let cookie = cookie_of(session);
                 let (mut ours, theirs) = UnixStream::pair().expect("a pair");
                 theirs.set_nonblocking(true).expect("set");
                 let core = Arc::clone(&core);
@@ -400,14 +411,25 @@ fn large_answers_have_so_many_places() {
                 }
                 (ours, String::from_utf8(head).expect("text"))
             };
-            let status = |path: &str| ask(path).1[9..12].to_owned();
-            let mut open: Vec<_> = (0..places).map(|_| ask(&path)).collect();
+            let mut open: Vec<_> = (0..places)
+                .map(|asked| ask(&path, asked / of_session))
+                .collect();
+            // The first session has all of its places where it is alone, and one with none is refused otherwise.
+            let next = if of_session == usize::MAX { 0 } else { places };
+            let status = |path: &str| ask(path, next).1[9..12].to_owned();
             assert!(
                 open.iter()
                     .all(|(_, head)| head.starts_with("HTTP/1.1 200 "))
             );
             assert_eq!(status(&path), "503", "{kind:?} {from:?}");
             assert_ne!(status("/"), "503", "{kind:?} {from:?}");
+            // The Core judges first: what it refuses, as for a session that is none, needs no place.
+            let unknown = path.replace(RECORD, "017f22e2-79b0-7cc3-98c4-dc0c0c073990");
+            assert_eq!(status(&unknown), "404", "{kind:?} {from:?}");
+            if next == 0 {
+                let (_, of_another) = ask(&path, 1);
+                assert_eq!(&of_another[9..12], "200", "{kind:?} {from:?}");
+            }
             // One that is read whole gives its place back, though its connection stays.
             let (mut read, head) = open.pop().expect("one");
             let len = head

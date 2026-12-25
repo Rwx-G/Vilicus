@@ -124,10 +124,15 @@ async fn html_of(
         return Err(ApiError::BodyRefused);
     }
     let session = cookie::session(headers).ok_or(ApiError::NotFound)?;
-    let place = core.place_of_large(from).await.ok_or(ApiError::Busy)?;
-    let ask = Ask::read(GatewayRequest::ExternalContent { session, id });
+    let ask = Ask::read(GatewayRequest::ExternalContent {
+        session: session.clone(),
+        id,
+    });
     match core.ask(from, ask).await {
-        Ok(GatewayReply::ExternalContent(content)) => Ok((content.html, place)),
+        Ok(GatewayReply::ExternalContent(content)) => {
+            let place = core.place_of_large(from, &session).ok_or(ApiError::Busy)?;
+            Ok((content.html, place))
+        }
         Ok(_) => {
             core.other_answers.line(format_args!(
                 "the Core gave another answer than that to {CONTENT_PATH}"

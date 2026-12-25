@@ -193,6 +193,7 @@ fn installed(label: &str) -> (PathBuf, CorePaths) {
     (scratch(), paths)
 }
 
+/// The files of the data directory.
 fn files_of(paths: &CorePaths) -> Vec<(PathBuf, Vec<u8>)> {
     let mut files: Vec<_> = std::fs::read_dir(&paths.data)
         .expect("read")
@@ -208,9 +209,10 @@ fn files_of(paths: &CorePaths) -> Vec<(PathBuf, Vec<u8>)> {
 #[test]
 fn a_second_core_opens_no_file_of_the_first() {
     let (directory, paths) = installed("second-core");
-    // The first changes its own files once an entry of theirs is recorded: none is.
+    // The first one has no reason of its own to read or change a file: it is never greeted, so it has no log to
+    // compare and no entry recorded.
     let writer = Writer::new();
-    writer.set(Mode::Silent);
+    writer.set(Mode::NeverGreets);
     let (first_runtime, first) = started_with(&writer);
     let prepare = |runtime: &Runtime, execution: &Execution, directory: &Path| {
         let stop = Stop::default();

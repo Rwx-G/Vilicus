@@ -5,8 +5,8 @@
 //! shows nothing of what an entry says.
 
 use vilicus_core::host_cli::{
-    AUDIT_HASH_LEN, AdminReply, AdminRequest, AskError, AuditAdminReply, AuditAdminRequest,
-    AuditCheckStep, AuditFinding, AuditHash, AuditPosition, Id, Server,
+    AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AdminReply, AdminRequest, AskError, AuditAdminReply,
+    AuditAdminRequest, AuditCheckStep, AuditFinding, AuditHash, AuditPosition, Id, Server,
 };
 
 use super::HostCommand;
@@ -40,7 +40,9 @@ fn compare(host: &mut dyn Host) -> Result<(), Failure> {
     }
     let sequence = host.answer("The entry count that was noted: ")?;
     let hash = host.answer("The head hash that was noted with it: ")?;
-    let (Ok(sequence), Some(hash)) = (sequence.parse(), hash_of(&hash)) else {
+    let sequence = sequence.parse().ok();
+    let sequence = sequence.filter(|sequence| *sequence <= AUDIT_SEQUENCE_MAX);
+    let (Some(sequence), Some(hash)) = (sequence, hash_of(&hash)) else {
         return Err(Failure::Nothing(
             "that is no entry count and head hash, as `vilicus audit verify` shows them. Nothing was checked.",
         ));
@@ -512,6 +514,8 @@ mod tests {
             ("", hash.as_str()),
             ("-1", &hash),
             ("12 entries", &hash),
+            // One more than a log can have.
+            ("9223372036854775808", &hash),
             ("12", ""),
             ("12", &hash[1..]),
             ("12", &hash.replace('7', "g")),

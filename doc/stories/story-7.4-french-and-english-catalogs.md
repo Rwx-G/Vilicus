@@ -2,7 +2,7 @@
 title: 'French and English catalogs'
 epic: 7
 story: 4
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-110, UX-DR6, NFR-8, D181]

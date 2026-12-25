@@ -123,6 +123,10 @@ for file in $(grep -o '"/assets/[^"]*"' "$work/page" | tr -d '"'); do
   is "it has $file" "$(curl -s -o "$work/file" -w '%{http_code}' --cacert "$work/temporary.pem" "https://10.77.0.1:8444$file")" 200
 done
 is "a request that names no host is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H Host:)" 400
+# Story 7.6, AC10: as a page of another site asks, whose name was made to lead here.
+is "a request for a name is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H 'Host: rebound.example')" 421
+is "and one for another address" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H 'Host: 10.77.0.1:8444')" 421
+is "nobody is logged in" "$(curl -s --max-time 4 -o "$work/body" -w '%{http_code}' --cacert "$work/temporary.pem" https://127.0.0.1:8444/api/v1/session)" 403
 hidden_key() { sudo journalctl --no-pager -o cat --since "$begun" -u 'vilicus-*' | grep -c 'PRIVATE KEY' || true; }
 is "no key in the journal" "$(hidden_key)" 0
 
@@ -294,6 +298,7 @@ sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 is "the proxy is served in plain HTTP" "$(here http://127.0.0.1:8080)" 200
 is "with no certificate" "$(here https://127.0.0.1:8080 -k) $(listens 443)" "000 "
+is "but not for a name the instance has not" "$(here http://127.0.0.1:8080 -H 'Host: rebound.example')" 421
 is "and nobody else is" "$(ask_from home http://10.77.0.1:8080)" 000
 no_setup() {
   is "$1" "$(listens 8444) $(here https://127.0.0.1:8444 -k) $(ask_from home https://10.77.0.1:8444 -k)" " 000 000"

@@ -356,7 +356,8 @@ systemctl reload-or-restart vilicus-gateway
   the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside
   meanwhile. It serves no certificate in this mode, that of the setup included: the setup goes through the proxy too.
   The proxy has to pass on the `Host` header of the browser, port included: the pages name the origin of external
-  content after it. nginx does it with `proxy_set_header Host $http_host;`, Caddy by itself.
+  content after it, and the Gateway answers for no other host than the instance (below). nginx does it with
+  `proxy_set_header Host $http_host;`, Caddy by itself.
   In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
 
 ```
@@ -375,6 +376,13 @@ systemctl mask --now vilicus-gateway-setup.socket
 systemctl daemon-reload
 systemctl restart vilicus.target
 ```
+
+- **By its name.** Once the instance has a name, it answers for `https://<name>` alone, on port 443: the passkeys are
+  bound to that name, and a page of another site cannot have its own name lead here. By an address the browser then
+  gets "misdirected request" (421), except on port 8444 until the setup ended. Until the instance has a name it is the
+  other way round: it is reached by its address, and through a proxy by a private one. The Gateway learns the name from
+  the Core, so while the Core was never there it answers 503. A new name holds from the next
+  `systemctl restart vilicus-gateway`.
 
 ## The address filter is required
 

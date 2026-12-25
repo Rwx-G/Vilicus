@@ -30,6 +30,7 @@ use vilicus_storage::{
 };
 use vilicus_types::{AlertAudience, AlertDeliveryState, Id, UtcMillis};
 
+use super::waiting::WaitingAlert;
 use super::{Alert, InstanceAdminAlert, Over};
 
 /// The alerts the queue holds, delivered ones included. `[ASSUMPTION]`.
@@ -162,6 +163,30 @@ pub(crate) fn raise(
         return raise(tables, &InstanceAdminAlert::AlertsDropped.into(), times, at);
     }
     tables.insert_alert(&new, times, at).map(drop)
+}
+
+/// Stores what waited ([`Alerts::drain`](super::Alerts::drain)): what is over is so for the alerts stored before, and
+/// of those that are raised here for the ones that say it.
+pub(crate) fn take(
+    tables: &CoreTables<'_>,
+    waiting: &[WaitingAlert],
+    over: &[Over],
+    at: UtcMillis,
+) -> Result<()> {
+    for one in over {
+        end(tables, *one, at)?;
+    }
+    for one in waiting {
+        raise(tables, &one.alert, one.times, at)?;
+        if one.is_over {
+            for stored in all(tables)? {
+                if stored.alert.is_like(&one.alert) {
+                    tables.end_alert(stored.id, at)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Notes on the alerts that `over` ends that what they are about is over. Each stays, and is still told to whoever does

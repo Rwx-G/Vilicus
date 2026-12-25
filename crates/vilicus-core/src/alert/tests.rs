@@ -525,11 +525,7 @@ fn one_faulty_source_leaves_room_for_the_others() {
     assert_eq!(alerts.raised().len(), kinds.len() + 1);
     for _ in 0..2 {
         within(&mut store, |tables| {
-            alerts.drain(|waiting| {
-                waiting
-                    .iter()
-                    .try_for_each(|one| queue::raise(tables, &one.alert, one.times, noon()))
-            })
+            alerts.drain(|waiting, over| queue::take(tables, waiting, over, noon()))
         });
         alerts.raise(kinds[0](7));
     }
@@ -774,15 +770,68 @@ fn an_alert_whose_cause_is_over_says_so() {
 #[test]
 fn what_is_over_waits_until_it_is_stored() {
     let alerts = Alerts::default();
-    alerts.end(Over::GatewaySocketMissing);
-    alerts.end(Over::GatewaySocketMissing);
+    let (missing, renewed) = (
+        Over::GatewaySocketMissing,
+        Over::Certificates { before: noon() },
+    );
+    alerts.end(missing);
+    alerts.end(missing);
     assert!(alerts.is_waiting());
-    let taken = alerts.over();
-    assert_eq!(taken, [Over::GatewaySocketMissing]);
-    let before = noon();
-    alerts.end(Over::Certificates { before });
-    alerts.over_is_stored(&taken);
-    assert_eq!(alerts.over(), [Over::Certificates { before }]);
+    let given = |ended_meanwhile: &[Over], result: Result<(), ()>| {
+        let mut given = Vec::new();
+        let stored = alerts.drain(|_, over| {
+            given = over.to_vec();
+            ended_meanwhile.iter().for_each(|one| alerts.end(*one));
+            result
+        });
+        assert_eq!(stored, result);
+        given
+    };
+    assert_eq!(given(&[missing, renewed], Err(())), [missing]);
+    // One that ends again while the last end of it is stored may be of an alert raised in between.
+    assert_eq!(given(&[missing], Ok(())), [missing, renewed]);
+    assert_eq!(given(&[], Ok(())), [missing]);
+    assert!(!alerts.is_waiting());
+}
+
+/// Review of Story 8.1, L-11: whether an alert is over is what was said last of it, whatever `core.db` had by then.
+#[test]
+fn what_was_said_last_of_an_alert_holds() {
+    let (_, mut store) = new_store("alerts-said-last");
+    let alerts = Alerts::default();
+    let at = |number| UtcMillis::from_millis(noon().as_millis() + number).expect("a time");
+    let missing: Alert = InstanceAdminAlert::GatewaySocketMissing.into();
+    let write = |store: &mut CoreStore| -> Vec<(Alert, bool)> {
+        within(store, |tables| {
+            alerts.drain(|waiting, over| queue::take(tables, waiting, over, noon()))
+        });
+        let all = all(store).into_iter();
+        all.map(|one| (one.alert, one.over_at.is_some())).collect()
+    };
+    // Neither is stored yet, then both are.
+    for _ in 0..2 {
+        alerts.end(Over::GatewaySocketMissing);
+        alerts.raise(missing.clone());
+        assert_eq!(write(&mut store), [(missing.clone(), false)]);
+        alerts.raise(missing.clone());
+        alerts.end(Over::GatewaySocketMissing);
+        assert_eq!(write(&mut store), [(missing.clone(), true)]);
+    }
+    // The end of the old certificates holds beside a new one raised after it, and one raised again.
+    let certificate = |number| -> Alert {
+        let not_after = at(number);
+        InstanceAdminAlert::CertificateExpiring { not_after }.into()
+    };
+    alerts.raise(certificate(1));
+    alerts.raise(certificate(2));
+    alerts.end(Over::Certificates { before: at(3) });
+    alerts.raise(certificate(2));
+    let expected = [
+        (missing, true),
+        (certificate(1), true),
+        (certificate(2), false),
+    ];
+    assert_eq!(write(&mut store), expected);
 }
 
 /// AC5: what cannot be written waits, in order, and is in the log from the start.
@@ -791,14 +840,14 @@ fn an_alert_that_cannot_be_written_waits() {
     let alerts = Alerts::default();
     alerts.raise(faulted("tasks"));
     alerts.raise(refused(ella()));
-    let failed: Result<(), &str> = alerts.drain(|_| Err("the disk is full"));
+    let failed: Result<(), &str> = alerts.drain(|_, _| Err("the disk is full"));
     failed.expect_err("not stored");
     let expected = [faulted("tasks"), refused(ella())];
     let lines = crate::log::captured::lines();
     for alert in &expected {
         assert!(lines.iter().any(|line| line.contains(&alert.to_string())));
     }
-    let stored: Result<Vec<Alert>, ()> = alerts.drain(|waiting| {
+    let stored: Result<Vec<Alert>, ()> = alerts.drain(|waiting, _| {
         alerts.raise(faulted("notes"));
         alerts.raise(refused(ella()));
         Ok(waiting.iter().map(|one| one.alert.clone()).collect())
@@ -814,7 +863,7 @@ fn an_alert_that_cannot_be_written_waits() {
 /// What `alerts` would hand to the queue next.
 fn counted(alerts: &Alerts) -> Vec<(Alert, u32)> {
     let mut counted = Vec::new();
-    let kept: Result<(), ()> = alerts.drain(|waiting| {
+    let kept: Result<(), ()> = alerts.drain(|waiting, _| {
         counted = waiting
             .iter()
             .map(|one| (one.alert.clone(), one.times))
@@ -854,7 +903,7 @@ fn what_waits_is_counted_bounded_and_written_in_batches() {
     while alerts.is_waiting() {
         let batch = counted(&alerts);
         assert!(batch.len() < max / 5, "{}", batch.len());
-        let stored: Result<(), ()> = alerts.drain(|_| Ok(()));
+        let stored: Result<(), ()> = alerts.drain(|_, _| Ok(()));
         stored.expect("stored");
         told.extend(batch);
         commits += 1;

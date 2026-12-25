@@ -373,6 +373,7 @@ for (const name of BROWSERS) {
               [link("https://a@evil.example/"), 200, ["stranger", "list"], [text("content.link.user")]],
               [link("https://www.bank.example.evil.example/"), 200, ["stranger", "list"], [text("content.link.long_name")]],
               [link("https://caf%C3%A9.example/"), 200, ["stranger", "list"], [text("content.link.lookalike")]],
+              [link("search-ms:query=x"), 200, ["stranger", "list"], [text("content.link.app"), text("content.link.runs")]],
               [link("mailto:user@example.com"), 200, ["stranger", "list"], [text("content.link.mail")]],
               [link("/a"), 200, ["stranger", "list"], [text("content.link.incomplete")]],
               [link(undefined), 200, ["stranger", "list"], [text("content.link.too_long")]],
@@ -389,7 +390,7 @@ for (const name of BROWSERS) {
           });
 
           test("AC3: a member copies the whole address, by keyboard, by mouse and by touch", async () => {
-            const addresses = ["https://example.com/a?b=1#c", "https://a@www.bank.example.login.evil.example/", "javascript:alert(1)", "/a"];
+            const addresses = ["https://example.com/a?b=1#c", "https://a@www.bank.example.login.evil.example/", "javascript:alert(1)", "/a", "foo:a   b"];
             const toCopy = addresses.slice(0, 2);
             // The touch that Playwright gives a desktop Firefox makes no click, in any page.
             for (const hasTouch of isChrome ? [false, true] : [false]) {
@@ -427,6 +428,7 @@ for (const name of BROWSERS) {
                 await items.nth(index).locator("code").click();
                 await page.keyboard.press("Control+C");
                 assert.equal(await pasted(), address);
+                assert.ok((await items.nth(index).innerText()).includes(address), address);
               }
               await page.evaluate(() => {
                 navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));

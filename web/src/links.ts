@@ -13,7 +13,7 @@ export interface LinkView {
   /** What follows it. */
   readonly what: TextKey;
   readonly warnings: ReadonlyArray<TextKey>;
-  /** Whether a member is helped to copy the address: not one that could run something, nor one that leads nowhere. */
+  /** Whether a member is helped to copy the address: only a website, a mail address or a phone number. */
   readonly isToCopy: boolean;
 }
 
@@ -35,7 +35,10 @@ function hostOf(host: string): Host {
   return parts === null || isAddress ? { beginning: "", ending: host } : { beginning, ending };
 }
 
-/** What a browser does with an address by its scheme. The rest is for whatever program of the device takes it. */
+/**
+ * What a browser does with an address by its scheme. The rest is for whatever program of the device takes it, and may
+ * start one.
+ */
 const KINDS: ReadonlyArray<readonly [RegExp, TextKey]> = [
   [/^https?:/, "content.link.web"],
   [/^mailto:/, "content.link.mail"],
@@ -54,24 +57,23 @@ export function linkViewOf({ shown, address }: ExternalLink): LinkView {
   // As the browser takes it: a host in letters of another alphabet reads `xn--` here, and a backslash is a slash.
   const url = new URL(address);
   const what = KINDS.find(([scheme]) => scheme.test(url.href))?.[1] ?? "content.link.app";
-  if (what === "content.link.script") {
-    return { ...plain, address: url.href, what, warnings: ["content.link.runs"] };
-  }
+  const isToCopy = what !== "content.link.script" && what !== "content.link.app";
+  const warnings: TextKey[] = isToCopy ? [] : ["content.link.runs"];
   if (url.host === "") {
-    return { ...plain, address: url.href, what, isToCopy: true };
+    return { ...plain, address: url.href, what, warnings, isToCopy };
   }
   const host = hostOf(url.host);
-  const warnings: TextKey[] = [];
   if (url.username !== "" || url.password !== "") {
     warnings.push("content.link.user");
   }
-  if (host.beginning !== "") {
+  // Nobody takes `www` alone for the name of another.
+  if (host.beginning !== "" && host.beginning !== "www.") {
     warnings.push("content.link.long_name");
   }
   if (/(?:^|\.)xn--/.test(url.host)) {
     warnings.push("content.link.lookalike");
   }
-  return { shown, address: url.href, host, what, warnings, isToCopy: true };
+  return { shown, address: url.href, host, what, warnings, isToCopy };
 }
 
 export function isExternalLinks(value: unknown): value is ExternalLinks {

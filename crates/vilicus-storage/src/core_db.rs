@@ -1490,7 +1490,7 @@ impl CoreTables<'_> {
             "SELECT id, times FROM alerts \
              WHERE id IN (SELECT alert FROM alert_deliveries) \
              AND id NOT IN (SELECT alert FROM alert_deliveries WHERE state <> ?1) \
-             ORDER BY last_raised_at, id LIMIT 1",
+             ORDER BY is_security, last_raised_at, id LIMIT 1",
             [AlertDeliveryState::Delivered.as_str()],
         )
         .map(|oldest| oldest.map(|(id, _)| id))
@@ -1501,7 +1501,7 @@ impl CoreTables<'_> {
     pub fn oldest_ordinary_alert(&self) -> Result<Option<(AlertId, u32)>> {
         self.oldest_alert(
             "SELECT id, times FROM alerts WHERE is_security = 0 \
-             ORDER BY is_security, last_raised_at, id LIMIT 1",
+             ORDER BY last_raised_at, id LIMIT 1",
             [],
         )
     }

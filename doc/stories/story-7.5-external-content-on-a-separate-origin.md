@@ -41,7 +41,7 @@ So that hostile markup in an external record can neither run script nor reach my
 **AC5 (D139, DC-77)**
 **Given** external HTML (head and body together, as a mail body arrives)
 **When** the Gateway serves it
-**Then** it first sanitizes it with `ammonia` pinned exactly (4.2.4 when E26 ran, MIT OR Apache-2.0, reviewed under D28 like any dependency) with the allowlist of D139: inert presentational elements only (text structure, lists, tables, inline emphasis, `a`), the attributes `lang`, `dir`, `colspan`, `rowspan` and `scope` only, no URL scheme, so no `href`, `xlink:href`, `src`, `srcset`, `poster`, `background`, `style` or event-handler attribute; `script`, `style`, `template` and `noscript` dropped with their content; `link`, `meta`, `base`, forms, frames, `object`, `embed`, media, images and SVG dropped; comments stripped
+**Then** it first writes it anew over `html5gum`, pinned exactly (D182, in the place of `ammonia`), with the allowlist of D139: inert presentational elements only (text structure, lists, tables, inline emphasis, `a`), the attributes `lang`, `dir`, `colspan`, `rowspan` and `scope` only, no URL scheme, so no `href`, `xlink:href`, `src`, `srcset`, `poster`, `background`, `style` or event-handler attribute; `script`, `style`, `template` and `noscript` dropped with their content; `link`, `meta`, `base`, forms, frames, `object`, `embed`, media, images and SVG dropped; comments stripped
 **And** it places the sanitized fragment in its own document shell; a unit test runs every fixture and vector of `spikes/separate-origin/src/fixtures.rs` through the sanitizer and finds no URL, resource element, style or handler in the output.
 
 **AC6 (D139, E26)**
@@ -70,7 +70,7 @@ So that hostile markup in an external record can neither run script nor reach my
 
 **References:**
 - `doc/prd.md` FR-17, FR-52, FR-65, DC-77
-- `doc/architecture-spine.md` AD-19, Stack (ammonia)
+- `doc/architecture-spine.md` AD-19, Stack (html5gum)
 - `doc/decisions.md` D26, D139
 - `doc/research-notes.md` E26
 - `doc/architecture.md` section 6
@@ -127,7 +127,7 @@ An id in an address stays what it is: no right to read.
 
 ## Choices made without the owner
 
-They are drafted as D182, Proposed. That no click opens a link, and that a member copies the address, is no longer among them: the owner decided it on 2026-12-25.
+They are recorded as D182, Proposed. That no click opens a link, and that a member copies the address, is no longer among them: the owner decided it on 2026-12-25.
 
 | Choice | Alternatives | What each costs |
 |---|---|---|
@@ -203,7 +203,7 @@ An independent review of `61eb3b46` found no way for content to run, load, navig
 
 ## Decision
 
-**D182** is drafted with its row and its edits, for whoever merges this branch. The risks R106 to R109 are in `doc/architecture.md`, the threats T115 to T118 in `doc/threat-model.md`, and the new findings on Chrome in E26 of `doc/research-notes.md`. The story stays in `review` until the owner has read it.
+**D182** is recorded in `doc/decisions.md`, with the edits it asked of D139, of the spine and of the PRD. The risks R106 to R109 are in `doc/architecture.md`, the threats T115 to T118 in `doc/threat-model.md`, and the new findings on Chrome in E26 of `doc/research-notes.md`. The story stays in `review` until the owner has read it.
 
 ## Result
 

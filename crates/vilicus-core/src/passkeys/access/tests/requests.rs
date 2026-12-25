@@ -557,6 +557,17 @@ fn a_proof_is_of_the_member_for_this_session_and_good_once() {
     assert_eq!(core.prove(&mut page, &late), expired);
 }
 
+/// A member who was thrown out while they showed their passkey is told so, and not that they go on.
+#[test]
+fn a_session_that_ends_while_it_is_proven_is_over() {
+    let (core, soft, mut page) = signed_in("requests-proof-ended");
+    let proof = core.proof_by(&mut page, &soft);
+    let by = core.admit(&page.post("/api/v1/session/proof", &proof));
+    assert_eq!(core.access.end_sessions_of(ella()), 1);
+    let answer = core.wait(core.access.prove(&by.expect("let in"), &proof));
+    assert_eq!(answer.map(drop), Err(ApiError::SessionEnded));
+}
+
 /// The passkey of a step-up shows as well that the member is there, and one that is refused does not.
 #[test]
 fn a_step_up_proves_the_session() {

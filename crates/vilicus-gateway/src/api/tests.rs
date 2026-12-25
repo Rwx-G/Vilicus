@@ -4,6 +4,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use hyper::header::COOKIE;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::client::{Ask, InstanceState, Method as RouteMethod};
@@ -12,7 +13,7 @@ use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
 
 use super::*;
 use crate::log;
-use crate::test_support::{Answer, FakeCore, NOT_SET_UP, scratch};
+use crate::test_support::{Answer, FakeCore, NOT_SET_UP, scratch, session_cookie};
 
 /// What the paths of version 1 of the API begin with.
 const PREFIX: &str = "/api/v1/";
@@ -20,11 +21,12 @@ const PREFIX: &str = "/api/v1/";
 /// The answer to `method` on `path`, which may have a query.
 fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Response<ClientJson> {
     let uri: Uri = path.parse().expect("a target");
+    let headers = HeaderMap::from_iter([(COOKIE, session_cookie().parse().expect("a value"))]);
     let response = Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, None, method, &uri, has_body, true));
+        .block_on(answer(core, None, method, &uri, &headers, has_body, true));
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -317,7 +319,7 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         path,
         takes_id: false,
         changes_state,
-        ask: |_, _| Ok(Ask::read(GatewayRequest::Instance)),
+        ask: |_, _, _| Ok(Ask::read(GatewayRequest::Instance)),
         answer: |_, _| None,
     }
 }
@@ -335,7 +337,8 @@ fn another_answer_leaves_a_change_in_doubt_and_is_told_seldom() {
             (unanswered("/a/reading", false), ApiError::UnexpectedReply),
         ] {
             for _ in 0..3 {
-                let answer = answer_of(&core, None, (&route, None), false, true).await;
+                let headers = HeaderMap::new();
+                let answer = answer_of(&core, None, (&route, None), &headers, false, true).await;
                 assert_eq!(answer, Err(expected));
             }
         }

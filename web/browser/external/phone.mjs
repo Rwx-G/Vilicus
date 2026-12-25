@@ -6,7 +6,7 @@ import http from "node:http";
 import { networkInterfaces } from "node:os";
 
 import { bundle } from "../../build.mjs";
-import { ATTACKER, contents, NAME, nameOf, PASSIVE, passive, RUNS, singles } from "./contents.mjs";
+import { ATTACKER, contents, COOKIE, NAME, nameOf, PASSIVE, passive, RUNS, singles } from "./contents.mjs";
 import { changes, dns, reached, seen, sink, tls } from "./network.mjs";
 
 const { PHONE_ADDRESS } = process.env;
@@ -33,7 +33,7 @@ function judged() {
   for (const { mode, run, vector, record } of steps) {
     const prefix = `${mode} ${vector}`;
     const asked = seen.content.find(({ path }) => path.endsWith(`/${record}`));
-    if (asked?.cookie !== "session=phone" || asked.site !== "same-site") {
+    if (asked?.cookie !== COOKIE || asked.site !== "same-site") {
       wrong.push(`${prefix}: the frame was asked for as ${asked?.site} with ${asked?.cookie}`);
     }
     const each = vector === PASSIVE ? passive.map(({ name }) => name) : [vector];
@@ -75,7 +75,7 @@ function client(request, response) {
     return;
   }
   // The session of the client, as Story 7.6 gives it: it is what must not follow the content.
-  response.setHeader("set-cookie", "session=phone; Path=/; Secure; HttpOnly; SameSite=Strict");
+  response.setHeader("set-cookie", `${COOKIE}; Path=/; Secure; HttpOnly; SameSite=Strict`);
   app(request, response);
 }
 

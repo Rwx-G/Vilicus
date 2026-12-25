@@ -14,6 +14,7 @@ mod address;
 mod api;
 mod client;
 mod content;
+mod cookie;
 mod external;
 mod http;
 mod listener;

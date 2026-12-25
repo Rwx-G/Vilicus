@@ -47,6 +47,7 @@ use vilicus_proto::message::{
 };
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
+use vilicus_proto::session::SessionSecret;
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
@@ -334,6 +335,10 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "canonical::matches_hash",
         "hashes the stored bytes as they are",
+    ),
+    (
+        "session::from_bytes",
+        "wraps the bytes of a session, all of which are one",
     ),
 ];
 
@@ -943,8 +948,14 @@ fn json_inputs() -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The JSON of the client API: its types, and the sample, which has every form of a value.
+/// The JSON of the client API: its types, and the sample, which has every form of a value. A session is no JSON,
+/// but as short a text of a client.
 fn client_json(data: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Some(session) = SessionSecret::from_text(text)
+    {
+        assert_eq!(session.to_text(), text);
+    }
     json_as::<InstanceState>(data);
     json_as::<ExternalLinks>(data);
     json_as::<Sample>(data);
@@ -1026,6 +1037,7 @@ closed_types!(
     ListenerState,
     TemporaryCertificate,
     InstanceState,
+    SessionSecret,
     ExternalContent,
     ExternalLinks,
     ExternalLink,

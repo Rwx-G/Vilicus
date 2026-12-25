@@ -13,12 +13,19 @@ use vilicus_proto::gateway::{ExternalContent, GatewayMessage, GatewayReply, Gate
 use vilicus_proto::message::{
     FIRST_VERSION, Hello, HelloReply, Message, PEER_PROTOCOL, Request, Response,
 };
+use vilicus_proto::session::SessionSecret;
 use vilicus_types::{ClientError, ClientFacingError, Id, UtcMillis};
+
+/// The session of the browsers of the tests.
+const OWN: [u8; 16] = [0x75; 16];
 
 const KIND: SocketKind = SocketKind::Control;
 
-fn ask(stream: &mut UnixStream, id: Id) -> Result<GatewayReply, ClientError> {
-    let request = GatewayRequest::ExternalContent { id };
+fn ask(stream: &mut UnixStream, session: [u8; 16], id: Id) -> Result<GatewayReply, ClientError> {
+    let request = GatewayRequest::ExternalContent {
+        session: SessionSecret::from_bytes(session),
+        id,
+    };
     let request = Request::read(id, request).expect("it reads");
     write_message(stream, KIND, &GatewayMessage::Request(request)).expect("asked");
     let Message::Response(Response { result, .. }) =
@@ -69,11 +76,13 @@ fn external_text_is_stored_as_such_and_served_by_its_id() {
             html,
             is_cut: false,
         });
-        assert_eq!(ask(&mut stream, id), Ok(expected), "{name}");
+        assert_eq!(ask(&mut stream, OWN, id), Ok(expected), "{name}");
+        let refused = ApiError::NotFound.to_client_error();
+        assert_eq!(ask(&mut stream, [1; 16], id), Err(refused), "{name}");
     }
     let other = Id::new_v7(UtcMillis::UNIX_EPOCH, [1; 10]).expect("an id");
     let refused = ApiError::NotFound.to_client_error();
-    assert_eq!(ask(&mut stream, other), Err(refused));
+    assert_eq!(ask(&mut stream, OWN, other), Err(refused));
     core.kill().expect("killed");
     core.wait().expect("ended");
     let _ = fs::remove_dir_all(&directory);

@@ -11,6 +11,7 @@ use vilicus_types::Id;
 
 use crate::client::InstanceState;
 use crate::message::{Message, RequestBody};
+use crate::session::SessionSecret;
 use crate::value::Cbor;
 use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
 
@@ -33,8 +34,10 @@ pub enum GatewayRequest {
     /// What a client may know of the instance before anybody signed in.
     Instance,
     /// The external content of the record `id`, for a client that asks to see it. The id says which record, and
-    /// never that the client may read it: that is for the Core to find out (Story 7.6).
+    /// never that the client may read it: that is for the Core to find out, by the session.
     ExternalContent {
+        /// The session of the client.
+        session: SessionSecret,
         /// The record.
         id: Id,
     },
@@ -55,9 +58,10 @@ impl Wire for GatewayRequest {
                 wire::tagged("listeners", wire::record([("setup", setup.to_cbor())]))
             }
             Self::Instance => Cbor::from("instance"),
-            Self::ExternalContent { id } => {
-                wire::tagged("external_content", wire::record([("id", id.to_cbor())]))
-            }
+            Self::ExternalContent { session, id } => wire::tagged(
+                "external_content",
+                wire::record([("id", id.to_cbor()), ("session", session.to_cbor())]),
+            ),
         }
     }
 
@@ -81,6 +85,7 @@ impl Wire for GatewayRequest {
             "external_content" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let request = Self::ExternalContent {
+                    session: fields.required("session")?,
                     id: fields.required("id")?,
                 };
                 fields.finish()?;
@@ -307,6 +312,7 @@ mod tests {
         let others = [
             GatewayRequest::Instance,
             GatewayRequest::ExternalContent {
+                session: crate::client::sample::session(),
                 id: crate::client::sample::id(),
             },
         ];
@@ -315,6 +321,18 @@ mod tests {
             assert!(!request.writes());
             assert_eq!(decode::<GatewayRequest>(&bytes), Ok(request));
         }
+    }
+
+    /// Story 7.6 gives the session: a request that shows none is no request.
+    #[test]
+    fn external_content_is_asked_for_in_a_session_alone() {
+        let id = crate::client::sample::id();
+        let request = wire::tagged("external_content", wire::record([("id", id.to_cbor())]));
+        let refused = GatewayRequest::from_cbor(&request);
+        assert!(
+            matches!(refused, Err(DecodeError::MissingField { .. })),
+            "{refused:?}"
+        );
     }
 
     #[test]

@@ -23,6 +23,7 @@ use vilicus_proto::gateway::{
     GatewayMessage, GatewayReply, GatewayRequest, ListenerState, TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
+use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_types::{ClientError, ClientFacingError};
 
 /// How long a test waits for what must come.
@@ -390,10 +391,21 @@ impl Got {
 
 /// Asks for `path` and reads until the server closes.
 pub(crate) fn get(stream: &mut (impl Read + Write), path: &str) -> io::Result<Got> {
+    let cookie = session_cookie();
     exchange(
         stream,
-        &format!("GET {path} HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"),
+        &format!(
+            "GET {path} HTTP/1.1\r\nHost: example.com\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
     )
+}
+
+/// The session of the browsers of the tests.
+pub(crate) const SESSION: SessionSecret = SessionSecret::from_bytes([0xfb; SESSION_SECRET_LEN]);
+
+/// The cookie that shows it.
+pub(crate) fn session_cookie() -> String {
+    format!("__Host-vilicus-session={}", SESSION.to_text())
 }
 
 /// Writes `request` and reads until the server closes.

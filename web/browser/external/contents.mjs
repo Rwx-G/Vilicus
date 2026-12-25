@@ -13,6 +13,9 @@ const { mark, passive, singles } = vectors("fixtures");
 export const NAME = "vilicus.test";
 export const ATTACKER = "attacker.example";
 export const APP = `https://${NAME}`;
+/** The session that the Core of the tests knows (`vilicus-testbed core --external-content`), in its cookie. */
+export const SESSION = { name: "__Host-vilicus-session", value: Buffer.alloc(16, 0x75).toString("base64url") };
+export const COOKIE = `${SESSION.name}=${SESSION.value}`;
 export { passive, singles };
 export const markup = vectors("markup").vectors;
 

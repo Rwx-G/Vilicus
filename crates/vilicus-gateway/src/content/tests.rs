@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 
 use hyper::StatusCode;
+use hyper::header::COOKIE;
 use tokio::runtime::Builder;
 use vilicus_proto::gateway::ExternalContent;
 use vilicus_types::ClientFacingError;
 
 use super::*;
-use crate::test_support::{Answer, FakeCore, NOT_SET_UP, SOON, scratch};
+use crate::test_support::{Answer, FakeCore, NOT_SET_UP, SESSION, SOON, scratch, session_cookie};
 
 const HOST: &str = "vilicus.example.org:8443";
 const RECORD: &str = "/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
@@ -21,12 +22,23 @@ fn of(html: &str) -> Answer {
 }
 
 fn asked(core: &FakeCore, host: Option<&str>, method: &Method, target: &str) -> Response<Document> {
+    asked_with(core, host, method, target, &session_cookie())
+}
+
+fn asked_with(
+    core: &FakeCore,
+    host: Option<&str>,
+    method: &Method,
+    target: &str,
+    cookie: &str,
+) -> Response<Document> {
+    let headers = HeaderMap::from_iter([(COOKIE, cookie.parse().expect("a value"))]);
     let host = host.map(|host| host.parse().expect("a host"));
     let uri = target.parse().expect("a target");
     let runtime = Builder::new_current_thread().enable_all().build();
     runtime.expect("runtime").block_on(async {
         let core = Core::at(core.socket.clone(), SOON);
-        answer(&core, None, host.as_ref(), method, &uri, false).await
+        answer(&core, None, host.as_ref(), method, &uri, &headers, false).await
     })
 }
 
@@ -118,8 +130,10 @@ fn no_content_and_no_refusal_adds_a_header() {
     let hostile = "<meta http-equiv=\"set-cookie\" content=\"a=b\">\r\nSet-Cookie: a=b\r\n\r\n";
     let core = FakeCore::answering(move |request| {
         Some(match request {
-            GatewayRequest::ExternalContent { id } if id.to_string().ends_with('f') => of(hostile),
-            GatewayRequest::ExternalContent { id } if id.to_string().ends_with('0') => {
+            GatewayRequest::ExternalContent { id, .. } if id.to_string().ends_with('f') => {
+                of(hostile)
+            }
+            GatewayRequest::ExternalContent { id, .. } if id.to_string().ends_with('0') => {
                 Ok(GatewayReply::Listeners(NOT_SET_UP))
             }
             _ => Err(ApiError::NotFound.to_client_error()),
@@ -164,6 +178,28 @@ fn no_content_and_no_refusal_adds_a_header() {
             assert!(text(response).ends_with("<body></body></html>\n"));
         }
     }
+}
+
+/// D182: an id is no proof of a right. Who shows no session is answered as if there were no such record, and the Core
+/// hears of it only with the session, which it decides by.
+#[test]
+fn content_is_asked_for_in_a_session_alone() {
+    let core = FakeCore::answering(|_| Some(of("a")));
+    let own = session_cookie();
+    for cookie in ["", "a=b", &own[..own.len() - 1], &format!("{own}; {own}")] {
+        let response = asked_with(&core, Some(HOST), &Method::GET, RECORD, cookie);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{cookie}");
+    }
+    assert!(core.asked().is_empty());
+    let response = asked(&core, Some(HOST), &Method::GET, RECORD);
+    assert_eq!(response.status(), StatusCode::OK);
+    let id = RECORD.rsplit('/').next().and_then(|id| Id::parse(id).ok());
+    let id = id.expect("an id");
+    let session = SESSION;
+    assert_eq!(
+        core.asked(),
+        [GatewayRequest::ExternalContent { session, id }]
+    );
 }
 
 /// AC8: the origin is one name on one port. What reaches it by another is refused before the Core hears of it, and

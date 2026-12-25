@@ -5,15 +5,16 @@
 //! policy says so too, so that content opened in any other way has no more rights.
 //!
 //! What is served is made of constants, of the name of the instance and of what [`external`] wrote. No header of the
-//! request or of the Core is in the answer, so none can set a cookie or loosen the policy. Whoever asks is not known
-//! yet: the Core refuses every record until there are sessions (Story 7.6), and an id is no proof of a right.
+//! request or of the Core is in the answer, so none can set a cookie or loosen the policy. An id is no proof of a
+//! right: who shows no session is refused here, and whether the session may read the record is for the Core to find
+//! out, which refuses every record until there are sessions (Story 7.6).
 
 use std::net::IpAddr;
 
 use hyper::body::Bytes;
 use hyper::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, HeaderValue,
-    REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_DNS_PREFETCH_CONTROL,
+    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
+    HeaderValue, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_DNS_PREFETCH_CONTROL,
 };
 use hyper::http::uri::Authority;
 use hyper::{Method, Response, Uri};
@@ -23,6 +24,7 @@ use vilicus_types::Id;
 
 use crate::api::{status, told};
 use crate::client::Core;
+use crate::cookie;
 use crate::external::{self, Shown};
 use crate::pages::{ALLOWED, is_read, name_of};
 
@@ -83,6 +85,7 @@ pub(crate) async fn answer(
     host: Option<&Authority>,
     method: &Method,
     uri: &Uri,
+    headers: &HeaderMap,
     has_body: bool,
 ) -> Response<Document> {
     // The port as well: a proxy that leaves it out, or has the client's here, is told at the first request and not
@@ -92,7 +95,7 @@ pub(crate) async fn answer(
         return refusal(ApiError::BadHost, NO_ANCESTOR);
     };
     let ancestor = format!("https://{name}");
-    match html_of(core, from, method, uri, has_body).await {
+    match html_of(core, from, method, uri, headers, has_body).await {
         Ok(html) => written(Document::of(&external::read(&html)), &ancestor),
         Err(error) => refusal(error, &ancestor),
     }
@@ -104,6 +107,7 @@ async fn html_of(
     from: Option<IpAddr>,
     method: &Method,
     uri: &Uri,
+    headers: &HeaderMap,
     has_body: bool,
 ) -> Result<String, ApiError> {
     let id = uri.path().strip_prefix(CONTENT_PATH);
@@ -119,7 +123,8 @@ async fn html_of(
     if has_body {
         return Err(ApiError::BodyRefused);
     }
-    let ask = Ask::read(GatewayRequest::ExternalContent { id });
+    let session = cookie::session(headers).ok_or(ApiError::NotFound)?;
+    let ask = Ask::read(GatewayRequest::ExternalContent { session, id });
     match core.ask(from, ask).await {
         Ok(GatewayReply::ExternalContent(content)) => Ok(content.html),
         Ok(_) => {

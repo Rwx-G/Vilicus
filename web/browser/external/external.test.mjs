@@ -8,7 +8,7 @@ import { chromium, firefox } from "playwright";
 import { bundle } from "../../build.mjs";
 import { routes } from "../../src/api/client-api.generated.ts";
 import { externalContent } from "../../src/api/external-content.generated.ts";
-import { APP, BROWSERS, contents, LINKS, LINKS_NAME, nameOf, PASSIVE, passive, READS, READS_NAME, RUNS, singles, WAYS } from "./contents.mjs";
+import { APP, BROWSERS, contents, COOKIE, LINKS, LINKS_NAME, nameOf, PASSIVE, passive, READS, READS_NAME, RUNS, SESSION, singles, WAYS } from "./contents.mjs";
 import { ask, lead, network, reached as reachedBy, seen } from "./network.mjs";
 
 const ORIGIN = `${APP}:${externalContent.port}`;
@@ -84,7 +84,7 @@ describe("without a browser", () => {
     let first;
     for (const { through, address } of product) {
       for (const name of Object.keys(ids)) {
-        const given = await ask(address, externalContent.port, pathOf(name), { cookie: "session=secret" });
+        const given = await ask(address, externalContent.port, pathOf(name), { cookie: COOKIE });
         assert.equal(given.status, 200, name);
         assert.ok(!("set-cookie" in given.headers), name);
         first ??= given;
@@ -103,11 +103,14 @@ describe("without a browser", () => {
     const [script] = /\/assets\/client-[^"]+/.exec(page.body);
     for (const { address } of product) {
       for (const path of ["/", script, routes.instance.path, `${routes.external_links.path}/${ids[LINKS_NAME]}`]) {
-        assert.equal((await ask(address, 443, path)).status === 404, false, path);
-        assert.equal((await ask(address, externalContent.port, path)).status, 404, path);
+        assert.equal((await ask(address, 443, path, { cookie: COOKIE })).status, 200, path);
+        assert.equal((await ask(address, externalContent.port, path, { cookie: COOKIE })).status, 404, path);
       }
-      assert.equal((await ask(address, 443, pathOf(LINKS_NAME))).status, 404);
-      assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME))).status, 200);
+      assert.equal((await ask(address, 443, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 404);
+      assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 200);
+      // An id is no right to read.
+      assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME))).status, 404);
+      assert.equal((await ask(address, 443, `${routes.external_links.path}/${ids[LINKS_NAME]}`)).status, 404);
     }
   });
 });
@@ -137,8 +140,8 @@ for (const name of BROWSERS) {
     async function show(of, rights) {
       await context?.close();
       context = await launched.newContext({ ignoreHTTPSErrors: false });
-      const session = { name: "session", value: "secret", domain: new URL(APP).hostname, path: "/" };
-      await context.addCookies([{ ...session, httpOnly: true, secure: true, sameSite: "Strict" }]);
+      const own = { domain: new URL(APP).hostname, path: "/", httpOnly: true, secure: true, sameSite: "Strict" };
+      await context.addCookies([{ ...SESSION, ...own }]);
       popups = [];
       page = await context.newPage();
       context.on("page", (popup) => popups.push(popup));
@@ -185,7 +188,7 @@ for (const name of BROWSERS) {
               check("opens_nothing", popups.length === 0);
               check("page_stays", page.url().startsWith(`${APP}/#`), page.url());
               const cookies = (await context.cookies()).map((cookie) => cookie.name);
-              check("sets_no_cookie", cookies.join() === "session", cookies.join());
+              check("sets_no_cookie", cookies.join() === SESSION.name, cookies.join());
               end();
             });
           }
@@ -202,9 +205,9 @@ for (const name of BROWSERS) {
               const reached = reachedBy(run, vector.name);
               check(`blocked.${vector.name}`, reached.length === 0, reached.join(", "));
             }
-            // AC7: the document of the frame is asked for with the session, and no answer needs it.
+            // AC7: the document of the frame is asked for with the session, which the Gateway hands to the Core.
             const [asked] = seen.content;
-            check("asked_with_session", asked?.cookie === "session=secret", asked?.cookie);
+            check("asked_with_session", asked?.cookie === COOKIE, asked?.cookie);
             check("asked_same_site", asked?.site === "same-site" && asked?.dest === "iframe", `${asked?.site} ${asked?.dest}`);
             end();
           });
@@ -322,7 +325,7 @@ for (const name of BROWSERS) {
           test("AC5: the browser reads what was written, and nothing else", async () => {
             const page = await launched.newPage();
             for (const of of Object.keys(ids)) {
-              const { body } = await ask(address, externalContent.port, pathOf(of));
+              const { body } = await ask(address, externalContent.port, pathOf(of), { cookie: COOKIE });
               const written = /<body>(.*)<\/body><\/html>\n$/s.exec(body)[1];
               assert.equal(await page.evaluate(readAndWrite, body), written, of);
             }

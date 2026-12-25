@@ -19,7 +19,7 @@ use crate::client::{REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER};
 use crate::pages;
 use crate::test_support::{
     Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, loopback, scratch,
-    wait_until,
+    session_cookie, wait_until,
 };
 
 const INSTANCE: &str = "/api/v1/instance";
@@ -181,7 +181,7 @@ fn core_with_content(html: &'static str) -> FakeCore {
     FakeCore::answering(move |request| {
         Some(match request {
             GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(NOT_SET_UP)),
-            GatewayRequest::ExternalContent { id } if id.to_string() == RECORD => {
+            GatewayRequest::ExternalContent { id, .. } if id.to_string() == RECORD => {
                 Ok(GatewayReply::ExternalContent(ExternalContent {
                     html: html.to_owned(),
                     is_cut: html.contains(LEFT_OUT),
@@ -210,6 +210,7 @@ fn external_content_and_the_client_share_no_listener() {
     let served = pages::ASSETS.iter().map(|asset| asset.path.to_owned());
     paths.extend(served);
     let mut heads = Vec::new();
+    let cookie = session_cookie();
     for kind in Kind::ALL {
         if kind == Kind::Setup {
             continue;
@@ -218,7 +219,7 @@ fn external_content_and_the_client_share_no_listener() {
         let gateway = Gateway::new(&[kind], instance, core.socket.clone(), LIMITS);
         let ask = |host: &str, path: &str| {
             let request = format!(
-                "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html\r\nCookie: a=b\r\nConnection: close\r\n\r\n"
+                "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html\r\nCookie: a=b; {cookie}\r\nConnection: close\r\n\r\n"
             );
             if kind.is_of_proxy() {
                 exchange(&mut gateway.tcp(), &request).expect("answered")
@@ -280,6 +281,10 @@ fn the_links_of_external_content_are_told_to_the_client() {
             r#""is_whole":true,"has_all_links":true,"has_frame":false}"#
         )
     );
+    let without =
+        format!("GET {path}/{RECORD} HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n");
+    let without = exchange(&mut gateway.tcp(), &without).expect("answered");
+    assert_eq!(without.status(), "404", "{}", without.body);
     let other = RECORD.replace('0', "1");
     for (id, status) in [(other.as_str(), "404"), ("x", "404"), ("", "404")] {
         let got = get(&mut gateway.tcp(), &format!("{path}/{id}")).expect("answered");

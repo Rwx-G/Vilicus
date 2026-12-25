@@ -5,6 +5,7 @@ use vilicus_types::{CallId, Id, RetryClass, UtcMillis};
 
 use crate::client::Call;
 use crate::client::json::MAX_SAFE_INTEGER;
+use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::wire::ByteString;
 
 client_type! {
@@ -61,6 +62,11 @@ client_type! {
 /// The id of a sample.
 pub fn id() -> Id {
     Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").expect("an id")
+}
+
+/// The session of a sample.
+pub fn session() -> SessionSecret {
+    SessionSecret::from_bytes([0xfb; SESSION_SECRET_LEN])
 }
 
 /// The id of a call that is no UUIDv7: one a client got at random.

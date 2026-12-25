@@ -423,7 +423,7 @@ fn write_text(text: &str, json: &mut String) {
 /// RFC 4648, section 5.
 const BASE64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-pub(super) fn base64url(bytes: &[u8]) -> String {
+pub(crate) fn base64url(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for group in bytes.chunks(3) {
         let mut octets = [0; 4];
@@ -438,7 +438,7 @@ pub(super) fn base64url(bytes: &[u8]) -> String {
 }
 
 /// The bytes of `text`, `None` unless it is the one text they have.
-pub(super) fn bytes(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn bytes(text: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(text.len() / 4 * 3 + 2);
     let (mut bits, mut held) = (0_u32, 0);
     for digit in text.bytes() {

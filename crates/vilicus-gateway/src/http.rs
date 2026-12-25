@@ -76,7 +76,8 @@ pub(crate) async fn serve(
             let headers = request.headers();
             if kind.is_of_content() {
                 let host = one_host(headers);
-                let answer = content::answer(&core, from, host.as_ref(), method, uri, has_body);
+                let answer =
+                    content::answer(&core, from, host.as_ref(), method, uri, headers, has_body);
                 return whole(kind, answer.await.map(Answer::External));
             }
             // The port of external content is no way to the client: a proxy that has it so mixes the two origins.
@@ -93,7 +94,7 @@ pub(crate) async fn serve(
                     api::refusal_of(error, pages::ALLOWED).map(Answer::Json),
                 );
             }
-            let answer = api::answer(&core, from, method, uri, has_body, has_frame).await;
+            let answer = api::answer(&core, from, method, uri, headers, has_body, has_frame).await;
             whole(kind, answer.map(Answer::Json))
         }
     });

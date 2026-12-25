@@ -24,6 +24,7 @@ use vilicus_proto::gateway::{
     ExternalContent, GatewayMessage, GatewayReply, GatewayRequest, ListenerState,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
+use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_proto::{SocketKind, frame};
 use vilicus_types::{
     ClientError, ClientFacingError, EffectiveTaint, Id, Principal, Source, Taint, Tier,
@@ -33,6 +34,9 @@ use crate::registry::HANDLERS;
 use crate::stop::{Stamps, act_as, modules, opened};
 
 type Contents = HashMap<Id, String>;
+
+/// The one session that may read them, which the browsers of the tests show.
+const SESSION: SessionSecret = SessionSecret::from_bytes([0x75; SESSION_SECRET_LEN]);
 
 /// Runs the Core over new files in `directory`, beside the `core.db` that `--create-core-db` made there, with one
 /// record for each member of the JSON object in the file
@@ -141,7 +145,7 @@ fn stored(file: &OpenFile<'_>) -> Vec<(Id, String)> {
     rows.into_iter().map(record).collect()
 }
 
-/// Answers the Gateway as the Core does, and gives it the content of any record it names.
+/// Answers the Gateway as the Core does, and gives it the content of any record it names in the session.
 fn serve(mut stream: UnixStream, contents: &Contents) -> Result<(), frame::FrameError> {
     let kind = SocketKind::Control;
     let _: Hello = read_message(&mut stream, kind)?;
@@ -167,8 +171,8 @@ fn answer(request: GatewayRequest, contents: &Contents) -> Result<GatewayReply, 
         GatewayRequest::Instance => Ok(GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
         })),
-        GatewayRequest::ExternalContent { id } => {
-            let html = contents.get(&id);
+        GatewayRequest::ExternalContent { session, id } => {
+            let html = contents.get(&id).filter(|_| session == SESSION);
             let html = html.map(|html| normalized(html));
             let html = html.ok_or(ApiError::NotFound.to_client_error())?;
             Ok(GatewayReply::ExternalContent(ExternalContent {

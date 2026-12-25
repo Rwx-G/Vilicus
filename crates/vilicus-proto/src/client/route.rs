@@ -7,6 +7,7 @@ use vilicus_types::{CallId, Id};
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{ApiError, ClientJson, ExternalLinks, InstanceState, to_json};
 use crate::gateway::{ExternalContent, GatewayReply, GatewayRequest};
+use crate::session::SessionSecret;
 
 /// The method of a route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,8 +61,8 @@ pub struct Route {
     /// Whether it may change anything, which is whether it takes a [`Call`](super::Call). A route of
     /// [`Method::Get`] that does, does not compile.
     pub changes_state: bool,
-    /// What the Core is asked for a request with the id of its path, for a route that takes one, and this body, or
-    /// none.
+    /// What the Core is asked for a request with the id of its path, for a route that takes one, this body, or none,
+    /// and this session, or none.
     pub ask: AskOf,
     /// What the client gets of the reply; `None` for the reply to another request.
     pub answer: fn(&GatewayReply, LinksOf<'_>) -> Option<ClientJson>,
@@ -78,8 +79,8 @@ pub struct Route {
     pub(super) shape: &'static Shape,
 }
 
-/// Makes what the Core is asked, of the id of a path and a body.
-pub type AskOf = fn(Option<Id>, Option<&[u8]>) -> Result<Ask, ApiError>;
+/// Makes what the Core is asked, of the id of a path, a body and a session.
+pub type AskOf = fn(Option<Id>, Option<&[u8]>, Option<SessionSecret>) -> Result<Ask, ApiError>;
 
 /// The links of external HTML, which the Gateway reads: it alone has a reader of HTML (D182).
 pub type LinksOf<'a> = &'a dyn Fn(&ExternalContent) -> ExternalLinks;
@@ -113,20 +114,21 @@ macro_rules! of_route {
         false
     };
     (ask reads $request:expr) => {
-        |_, body| match body {
+        |_, body, _| match body {
             None => Ok(Ask::read($request)),
             Some(_) => Err(ApiError::BodyRefused),
         }
     };
     (ask reads_by_id $request:expr) => {
-        |id, body| match (id, body) {
-            (_, Some(_)) => Err(ApiError::BodyRefused),
-            (Some(id), None) => Ok(Ask::read(($request)(id))),
-            (None, None) => Err(ApiError::NotFound),
+        |id, body, session| match (id, body, session) {
+            (_, Some(_), _) => Err(ApiError::BodyRefused),
+            (Some(id), None, Some(session)) => Ok(Ask::read(($request)(session, id))),
+            // Who shows no session is told nothing of the record, not even that it is there.
+            (_, None, _) => Err(ApiError::NotFound),
         }
     };
     (ask changes $body:ty => $request:expr) => {
-        |_, body| {
+        |_, body, _| {
             let call = body.and_then(|body| $crate::client::from_json::<Call<$body>>(body).ok());
             let Call { call_id, body } = call.ok_or(ApiError::BodyInvalid)?;
             Ok(Ask {
@@ -178,7 +180,7 @@ macro_rules! of_reply {
 }
 
 /// Declares a table. Each path is given without the prefix, which is added to all. A route `reads:` a request of
-/// the Core, `reads_by_id:` one made of the id its path ends with, or `changes:` something with a body, given as its type and what makes the request of it: it is then
+/// the Core, `reads_by_id:` one made of the session of the client and of the id its path ends with, or `changes:` something with a body, given as its type and what makes the request of it: it is then
 /// sent as a [`Call`](super::Call). Such a route also has a `sample:` of its body, which the tests alone compile:
 /// they make its request, and look whether it writes.
 macro_rules! client_routes {
@@ -236,7 +238,7 @@ client_routes! {
     external_links {
         method: Get,
         path: "external-content",
-        reads_by_id: |id| GatewayRequest::ExternalContent { id },
+        reads_by_id: |session, id| GatewayRequest::ExternalContent { session, id },
         answer: ExternalContent(ExternalLinks) by links,
     }
 }
@@ -313,22 +315,42 @@ pub(super) mod tests {
             panic!("two routes");
         };
         assert_eq!(
-            (look.ask)(None, None),
+            (look.ask)(None, None, None),
             Ok(Ask::read(GatewayRequest::Instance))
         );
         for body in ["", CALL] {
             assert_eq!(
-                (look.ask)(None, Some(body.as_bytes())),
+                (look.ask)(None, Some(body.as_bytes()), None),
                 Err(ApiError::BodyRefused)
             );
         }
-        let ask = (change.ask)(None, Some(CALL.as_bytes())).expect("a call");
+        let ask = (change.ask)(None, Some(CALL.as_bytes()), None).expect("a call");
         let id = CallId::parse("5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a").expect("a call id");
         assert_eq!(ask.call_id, Some(id));
-        assert_eq!((change.ask)(None, None), Err(ApiError::BodyInvalid));
+        assert_eq!((change.ask)(None, None, None), Err(ApiError::BodyInvalid));
         for body in ["", r#"{"flag":true}"#, r#"{"body":{"flag":true}}"#] {
-            let refused = (change.ask)(None, Some(body.as_bytes()));
+            let refused = (change.ask)(None, Some(body.as_bytes()), None);
             assert_eq!(refused, Err(ApiError::BodyInvalid), "{body}");
+        }
+    }
+
+    /// D182: an id says which record, and nothing of who may read it.
+    #[test]
+    fn a_record_is_asked_for_in_a_session_alone() {
+        let id = Some(crate::client::sample::id());
+        let session = crate::client::sample::session();
+        for route in ROUTES.iter().filter(|route| route.takes_id) {
+            assert!(
+                (route.ask)(id, None, Some(session.clone())).is_ok(),
+                "{}",
+                route.path
+            );
+            assert_eq!(
+                (route.ask)(id, None, None),
+                Err(ApiError::NotFound),
+                "{}",
+                route.path
+            );
         }
     }
 
@@ -337,7 +359,7 @@ pub(super) mod tests {
         let sample = route.sample.map(|sample| sample());
         let id = route.takes_id.then(crate::client::sample::id);
         let body = sample.as_ref().map(|call| call.as_str().as_bytes());
-        let ask = (route.ask)(id, body);
+        let ask = (route.ask)(id, body, Some(crate::client::sample::session()));
         ask.expect("its own sample").request.writes() == route.changes_state
     }
 

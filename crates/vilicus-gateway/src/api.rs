@@ -9,8 +9,8 @@
 use std::net::IpAddr;
 
 use hyper::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, HeaderValue,
-    X_CONTENT_TYPE_OPTIONS,
+    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
+    HeaderValue, X_CONTENT_TYPE_OPTIONS,
 };
 use hyper::{Method, Response, StatusCode, Uri};
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
@@ -18,6 +18,7 @@ use vilicus_proto::gateway::ExternalContent;
 use vilicus_types::{ClientFacingError, Id};
 
 use crate::client::{AskError, Core};
+use crate::cookie;
 use crate::external;
 
 /// The status that goes with an error. A client reads the error.
@@ -74,11 +75,12 @@ pub(crate) async fn answer(
     from: Option<IpAddr>,
     method: &Method,
     uri: &Uri,
+    headers: &HeaderMap,
     has_body: bool,
     has_frame: bool,
 ) -> Response<ClientJson> {
     match route(method, uri) {
-        Ok(found) => match answer_of(core, from, found, has_body, has_frame).await {
+        Ok(found) => match answer_of(core, from, found, headers, has_body, has_frame).await {
             Ok(answer) => written(StatusCode::OK, answer),
             Err(error) => refusal(error),
         },
@@ -90,11 +92,12 @@ async fn answer_of(
     core: &Core,
     from: Option<IpAddr>,
     (route, id): (&Route, Option<Id>),
+    headers: &HeaderMap,
     has_body: bool,
     has_frame: bool,
 ) -> Result<ClientJson, ApiError> {
     // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
-    let ask = (route.ask)(id, has_body.then_some(&[]))?;
+    let ask = (route.ask)(id, has_body.then_some(&[]), cookie::session(headers))?;
     let links_of = |content: &ExternalContent| external::links_of(content, has_frame);
     match core.ask(from, ask).await {
         Ok(reply) => (route.answer)(&reply, &links_of).ok_or_else(|| {

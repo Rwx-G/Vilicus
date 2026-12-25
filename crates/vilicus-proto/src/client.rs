@@ -47,6 +47,7 @@ mod typescript;
 pub use call::Call;
 pub use error::ApiError;
 pub use json::{ClientJson, ClientType, JsonRefused};
+pub(crate) use json::{base64url, bytes as from_base64url};
 pub use route::{Ask, AskOf, LinksOf, Method, ROUTES, Route};
 
 /// Port of the origin of external content, on the name of the instance (D139, D182).

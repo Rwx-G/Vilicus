@@ -1,0 +1,155 @@
+//! AC2 of Story 8.3 and D186: what the operator is told of the files they gave.
+
+use super::*;
+use crate::test_support::{Certificate, Says};
+
+const NAME: &str = "home.example.org";
+
+/// The first of January 2030, in seconds.
+const NOW: u64 = 1_893_456_000;
+
+fn authority() -> Certificate {
+    Certificate::that(&Says {
+        subject: "an authority",
+        is_authority: true,
+        ..Says::default()
+    })
+}
+
+/// One for the name by `by`.
+fn leaf(by: &Certificate) -> Certificate {
+    Certificate::that(&Says {
+        names: &[NAME],
+        by: Some(by),
+        ..Says::default()
+    })
+}
+
+fn finding(chain: &[&Certificate]) -> CertificateFinding {
+    let given = Given::Pair(Instance {
+        chain: chain.iter().map(|one| one.der.clone().into()).collect(),
+        tls: chain[0].config(),
+    });
+    let name = InstanceName::new(NAME).expect("a name");
+    let now = UnixTime::since_unix_epoch(Duration::from_secs(NOW));
+    let (finding, problem) = given.finding(&name, now);
+    let is_ready = matches!(finding, CertificateFinding::Ready(_));
+    assert_eq!(problem.is_none(), is_ready, "{problem:?}");
+    finding
+}
+
+fn ready(has_own_authority: bool) -> CertificateFinding {
+    CertificateFinding::Ready(ReadyCertificate {
+        // The last of December 2049.
+        valid_until: UtcMillis::from_millis(2_524_607_999_000).expect("in range"),
+        has_own_authority,
+    })
+}
+
+/// A file has the certificate of the name and what leads to its authority. The last one may be one that others vouch
+/// for, as public authorities have it, or the authority of a household.
+#[test]
+fn a_whole_chain_is_ready() {
+    let root = authority();
+    let between = Certificate::that(&Says {
+        subject: "between",
+        is_authority: true,
+        by: Some(&root),
+        ..Says::default()
+    });
+    let leaf = leaf(&between);
+    assert_eq!(finding(&[&leaf, &between]), ready(false));
+    assert_eq!(finding(&[&leaf, &between, &root]), ready(true));
+    // One that vouches for itself: a device takes it once it was told to.
+    let alone = Certificate::that(&Says {
+        names: &[NAME],
+        ..Says::default()
+    });
+    assert_eq!(finding(&[&alone]), ready(true));
+    let wide = Certificate::that(&Says {
+        names: &["*.example.org"],
+        by: Some(&root),
+        ..Says::default()
+    });
+    assert_eq!(finding(&[&wide, &root]), ready(true));
+}
+
+#[test]
+fn what_is_wrong_with_a_certificate_is_told() {
+    let root = authority();
+    let own = leaf(&root);
+    assert_eq!(finding(&[&own]), CertificateFinding::ChainIncomplete);
+    let other = Certificate::that(&Says {
+        subject: "another authority",
+        is_authority: true,
+        ..Says::default()
+    });
+    assert_eq!(
+        finding(&[&own, &other]),
+        CertificateFinding::ChainIncomplete
+    );
+    let elsewhere = Certificate::that(&Says {
+        names: &["other.example.org", "example.org", "*.home.example.org"],
+        by: Some(&root),
+        ..Says::default()
+    });
+    assert_eq!(finding(&[&elsewhere, &root]), CertificateFinding::OtherName);
+    for (valid, expected) in [
+        (
+            [b"200101000000Z", b"291231235959Z"],
+            CertificateFinding::Expired,
+        ),
+        (
+            [b"300101000001Z", b"491231235959Z"],
+            CertificateFinding::NotYetValid,
+        ),
+    ] {
+        let one = Certificate::that(&Says {
+            names: &[NAME],
+            valid,
+            by: Some(&root),
+            ..Says::default()
+        });
+        assert_eq!(finding(&[&one, &root]), expected);
+    }
+    // An authority that signs with the name of the right one and another key.
+    let forged = authority();
+    assert_eq!(finding(&[&own, &forged]), CertificateFinding::Refused);
+}
+
+/// What cannot be served has no TLS, and is told by what is wrong with the files.
+#[test]
+fn files_that_make_no_pair_are_told_apart() {
+    use crate::tls::{CERTIFICATE, PRIVATE_KEY, of_instance};
+    let name = InstanceName::new(NAME).expect("a name");
+    let of = |change: &dyn Fn(&std::path::Path)| {
+        let directory = crate::test_support::scratch();
+        Certificate::of_loopback().install(&directory);
+        change(&directory);
+        let given = match of_instance(&directory) {
+            Ok(instance) => instance.map_or(Given::Nothing, Given::Pair),
+            Err(error) => Given::Refused(error),
+        };
+        assert!(given.tls().is_none());
+        given.finding(&name, UnixTime::now()).0
+    };
+    let remove = |directory: &std::path::Path, name| {
+        std::fs::remove_file(directory.join(name)).expect("removed");
+    };
+    for one in [CERTIFICATE, PRIVATE_KEY] {
+        assert_eq!(of(&|at| remove(at, one)), CertificateFinding::Incomplete);
+        let garbled = of(&|at| std::fs::write(at.join(one), "none").expect("written"));
+        assert_eq!(garbled, CertificateFinding::Unreadable);
+    }
+    let nothing = of(&|at| {
+        remove(at, CERTIFICATE);
+        remove(at, PRIVATE_KEY);
+    });
+    assert_eq!(nothing, CertificateFinding::Missing);
+    let other_key = of(&|at| {
+        let other = crate::test_support::scratch();
+        Certificate::of_loopback().install(&other);
+        std::fs::copy(other.join(PRIVATE_KEY), at.join(PRIVATE_KEY)).expect("copied");
+    });
+    assert_eq!(other_key, CertificateFinding::OtherKey);
+}

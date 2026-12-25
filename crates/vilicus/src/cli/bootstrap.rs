@@ -1,8 +1,9 @@
-//! `vilicus status` and `vilicus bootstrap token` (PRD FR-4; D32, D185): what root needs to open the setup page of an
-//! instance that is not set up. The setup code is on the terminal of root alone, never in an argument.
+//! `vilicus status`, `vilicus bootstrap token` and `vilicus bootstrap restart` (PRD FR-4; D32, D185, D186): what root
+//! needs to open the setup page of an instance that is not set up, and to begin again when its name was wrong. The setup code is on the terminal of root alone, never in an argument.
 
 use vilicus_core::host_cli::{
-    AdminReply, AdminRequest, PendingSetup, Server, SetupStatus, TOKEN_COMMAND, TokenStatus,
+    AdminReply, AdminRequest, PendingSetup, RESTART_COMMAND, Server, SetupStatus, TOKEN_COMMAND,
+    TokenStatus,
 };
 
 use super::HostCommand;
@@ -20,6 +21,13 @@ pub(crate) const TOKEN: HostCommand = HostCommand {
     verb: Some("token"),
     summary: "make another setup code; the one before, and a setup that was opened with it, end",
     run: token,
+};
+
+pub(crate) const RESTART: HostCommand = HostCommand {
+    noun: "bootstrap",
+    verb: Some("restart"),
+    summary: "forget the name of an instance that has no administrator, and set it up from the beginning",
+    run: restart,
 };
 
 fn status(host: &mut dyn Host) -> Result<(), Failure> {
@@ -49,6 +57,21 @@ fn token(host: &mut dyn Host) -> Result<(), Failure> {
     })
 }
 
+fn restart(host: &mut dyn Host) -> Result<(), Failure> {
+    let AdminReply::BootstrapRestarted = host.ask(AdminRequest::BootstrapRestart)? else {
+        return Err(Failure::OtherAnswer(Server::Core));
+    };
+    host.say(
+        "This instance has no name any more, and nobody has its setup. Start its units again:\n  \
+         sudo systemctl restart vilicus.target\nThen `sudo vilicus status` has the address of the setup page and a \
+         new setup code.\n",
+    )
+    .map_err(|failure| match failure {
+        Failure::Output(error) => Failure::OutputAfter("the name was forgotten", error),
+        other => other,
+    })
+}
+
 /// The browsers do not agree on a form: Chrome shows small letters without colons and a second value, of the public
 /// key; Firefox shows what is printed here, cut short until it is clicked. A machine in between leaves such advice out
 /// of its page, so it is here.
@@ -57,6 +80,14 @@ const HOW_TO_COMPARE: &str = "Compare all of it. Colons and capitals do not matt
 
 /// What to do to set the instance up, from where its token stands.
 fn steps(setup: &PendingSetup) -> String {
+    let at_name = setup.name.as_ref().map_or(String::new(), |name| {
+        format!(
+            "It has its name, and its setup goes on there:\n\n  {}/\n\nIf no browser opens that page any more, see to \
+             its certificate and to where the name leads. Or begin again, with another name:\n  \
+             sudo {RESTART_COMMAND}\n\n",
+            name.origin()
+        )
+    });
     let code = match &setup.token {
         TokenStatus::Waiting {
             token,
@@ -68,17 +99,20 @@ fn steps(setup: &PendingSetup) -> String {
         ),
         TokenStatus::InUse { since } => {
             return format!(
-                "A browser has the setup open, since {since}. If it is not yours, or you closed it:\n  \
+                "{at_name}A browser has the setup open, since {since}. If it is not yours, or you closed it:\n  \
                  sudo {TOKEN_COMMAND}\nends that setup and gives you a new setup code.\n"
             );
         }
         TokenStatus::None => {
             return format!(
-                "No setup code works now: the last one was used, or its time is over. For a new one:\n  \
+                "{at_name}No setup code works now: the last one was used, or its time is over. For a new one:\n  \
                  sudo {TOKEN_COMMAND}\n"
             );
         }
     };
+    if setup.name.is_some() {
+        return format!("{at_name}{code}");
+    }
     let Some(page) = &setup.page else {
         return format!(
             "The setup page is not there yet. If it is not in a minute, `systemctl status vilicus-gateway` says \
@@ -111,8 +145,8 @@ mod tests {
     use std::io::ErrorKind;
 
     use vilicus_core::host_cli::{
-        AuditAdminReply, AuditAdminRequest, Fingerprint, ListenerAddress, OneTimeToken, SecretText,
-        SetupPage, UtcMillis,
+        AuditAdminReply, AuditAdminRequest, Fingerprint, InstanceName, ListenerAddress,
+        OneTimeToken, SecretText, SetupPage, UtcMillis,
     };
 
     use super::*;
@@ -196,7 +230,11 @@ mod tests {
     }
 
     fn pending(token: TokenStatus, page: Option<SetupPage>) -> PendingSetup {
-        PendingSetup { token, page }
+        PendingSetup {
+            token,
+            page,
+            name: None,
+        }
     }
 
     fn said_of(setup: PendingSetup) -> String {
@@ -254,6 +292,36 @@ mod tests {
         assert_eq!(host.said, "This instance is set up.\n");
     }
 
+    /// AC11 of Story 8.3: once the instance has its name, that is where root is sent, and nowhere else.
+    #[test]
+    fn a_named_instance_is_set_up_under_its_name() {
+        let named = |token| PendingSetup {
+            name: InstanceName::new("home.example.org"),
+            ..pending(token, None)
+        };
+        let said = said_of(named(waiting(840)));
+        assert!(said.contains("  https://home.example.org/\n"), "{said}");
+        assert!(said.contains(&setup_token().to_text()), "{said}");
+        assert!(!said.contains("not there yet"), "{said}");
+        assert!(said.contains(&format!("sudo {RESTART_COMMAND}")), "{said}");
+        // Nor without a code is the name left out.
+        assert!(said_of(named(TokenStatus::None)).contains("  https://home.example.org/\n"));
+        assert_eq!(RESTART_COMMAND, format!("vilicus {RESTART}"));
+    }
+
+    #[test]
+    fn root_is_told_how_to_begin_again() {
+        let mut host = scripted(AdminReply::BootstrapRestarted);
+        restart(&mut host).expect("said");
+        assert_eq!(host.asked, Some(AdminRequest::BootstrapRestart));
+        let units = "sudo systemctl restart vilicus.target";
+        assert!(host.said.contains(units), "{}", host.said);
+        let mut host = scripted(AdminReply::BootstrapRestarted);
+        host.is_full = true;
+        let said = restart(&mut host).expect_err("it is full").to_string();
+        assert!(said.starts_with("the name was forgotten, but"), "{said}");
+    }
+
     /// AC2: root is shown the new code, and that the others are over, even if it cannot be written.
     #[test]
     fn a_new_code_is_shown_and_its_making_not_hidden() {
@@ -274,7 +342,11 @@ mod tests {
     fn an_answer_to_another_question_is_not_taken() {
         let done = || AdminReply::Status(SetupStatus::Done);
         let made = AdminReply::BootstrapToken(pending(TokenStatus::None, None));
-        for refused in [status(&mut scripted(made)), token(&mut scripted(done()))] {
+        for refused in [
+            status(&mut scripted(made)),
+            token(&mut scripted(done())),
+            restart(&mut scripted(done())),
+        ] {
             assert!(matches!(refused, Err(Failure::OtherAnswer(Server::Core))));
         }
     }

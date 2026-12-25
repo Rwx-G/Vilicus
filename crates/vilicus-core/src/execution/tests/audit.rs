@@ -57,6 +57,8 @@ kinds!(
     Setup,
     Status,
     BootstrapToken,
+    BootstrapRestart,
+    SetupStep,
     RequestRefusal,
     SessionProof,
     DeviceAdded,
@@ -77,6 +79,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::Command { .. } => match request {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
+            Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -99,6 +102,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::DeviceRemoved => Kind::DeviceRemoved,
         },
         Recorded::Confirmed { .. } => Kind::Confirmed,
+        Recorded::SetupStep { .. } => Kind::SetupStep,
         Recorded::Intrusion { .. } => Kind::Intrusion,
     }
 }
@@ -131,7 +135,8 @@ impl Core {
         let trail = instance.execution.trail().clone();
         let on = Arc::<SetClocks>::clone(&clocks);
         let bootstrap = Bootstrap::new(Arc::clone(&core_db), trail.clone(), paths.data, on);
-        let admin = AdminService::new(core_db, trail, bootstrap, Arc::default());
+        let names = crate::bootstrap::name::tests::over(bootstrap, &trail);
+        let admin = AdminService::new(core_db, trail, names);
         Self {
             instance,
             writers,
@@ -266,6 +271,20 @@ impl Core {
                 self.wait(asked).expect("made");
                 "bootstrap.token"
             }
+            Kind::BootstrapRestart => {
+                let asked = self.admin.answer(AdminRequest::BootstrapRestart);
+                self.wait(asked).expect("forgotten");
+                "bootstrap.restart"
+            }
+            Kind::SetupStep => {
+                let audited = audited();
+                let recorded = trail.record(Recorded::SetupStep {
+                    audited: &audited,
+                    outcome: AuditOutcome::Done,
+                });
+                self.wait(recorded).expect("recorded");
+                "test.act"
+            }
             Kind::RequestRefusal => {
                 self.authenticate(Authentication::Request, "member.use_session")
             }
@@ -321,6 +340,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::StepUpRefusal
             | Kind::PasskeyAdded
             | Kind::Setup
+            | Kind::SetupStep
             | Kind::RequestRefusal
             | Kind::SessionProof
             | Kind::DeviceAdded
@@ -329,6 +349,7 @@ fn each_kind_of_event_has_one_entry() {
             Kind::Reaction => Principal::Event,
             Kind::Status
             | Kind::BootstrapToken
+            | Kind::BootstrapRestart
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck

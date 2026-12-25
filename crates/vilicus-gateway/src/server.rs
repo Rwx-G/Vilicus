@@ -2,9 +2,9 @@
 //! Story 7.1).
 //!
 //! The Gateway asks the Core whom it may serve ([`follow`]) until nothing can change any more: the bootstrap
-//! completed, the instance named, and the setup listener, if there is one, ended. An instance that is renamed has
-//! another certificate, which is read as the Gateway starts. Behind a reverse proxy there is none: the Gateway
-//! ends it as it starts, for it serves no certificate there. What it does not know yet it takes for the
+//! completed, the instance named, and the setup listener, if there is one, ended. It says with each question what it
+//! has for the name of the instance, that chosen for it included ([`Given`]). An instance that is renamed has another
+//! certificate, which is read as the Gateway starts. What it does not know yet it takes for the
 //! stricter answer: with the Core away since the start, only private peers are served, and the setup listener
 //! has no certificate, so it closes every connection.
 
@@ -18,16 +18,20 @@ use std::task::Poll;
 use std::time::Duration;
 
 use rustls::ServerConfig;
+use rustls::pki_types::UnixTime;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use vilicus_proto::client::Ask;
+use vilicus_proto::client::CertificateFinding;
 use vilicus_proto::gateway::{
-    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
+    CertificateReport, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
 };
+use vilicus_types::InstanceName;
 
+use crate::certificate::Given;
 use crate::client::Core;
 use crate::host::Entrance;
 use crate::http::{self, HttpLimits};
@@ -68,10 +72,24 @@ impl Limits {
 pub(crate) struct Known {
     /// `None` until the Core was asked once, whatever became of that.
     pub(crate) naming: Option<Naming>,
-    bootstrap_complete: bool,
+    /// The name that was chosen for the instance, which it does not have yet.
+    pub(crate) chosen: Option<InstanceName>,
+    /// The origins of the setup page, until the setup listener ends.
+    pub(crate) setup_pages: Arc<[String]>,
+    pub(crate) bootstrap_complete: bool,
     /// TLS of the setup listener, with the certificate it is made of.
     setup: Option<(Vec<u8>, Arc<ServerConfig>)>,
     setup_has_ended: bool,
+}
+
+impl Known {
+    /// The name the instance has, or is to have.
+    fn name(&self) -> Option<&InstanceName> {
+        match &self.naming {
+            Some(Naming::Named(name)) => Some(name),
+            _ => self.chosen.as_ref(),
+        }
+    }
 }
 
 /// The connections open, by peer.
@@ -148,7 +166,7 @@ struct Shared {
 pub(crate) fn start(
     runtime: &Handle,
     listeners: Vec<Listener>,
-    instance: Option<Arc<ServerConfig>>,
+    given: Given,
     core: Core,
     limits: Limits,
 ) -> io::Result<()> {
@@ -157,20 +175,21 @@ pub(crate) fn start(
     let has_proxy = listeners.iter().any(|listener| listener.kind.is_of_proxy());
     let setup: Vec<ListenerAddress> = listeners
         .iter()
-        .filter(|listener| listener.kind == Kind::Setup && !has_proxy)
+        .filter(|listener| listener.kind == Kind::Setup)
         .map(|listener| ListenerAddress {
             address: listener.address.ip().to_canonical(),
             port: listener.address.port(),
         })
         .collect();
+    let origin = |page: &ListenerAddress| page.to_url().trim_end_matches('/').to_owned();
     let (tell, known) = watch::channel(Known {
-        setup_has_ended: has_proxy,
+        setup_pages: setup.iter().map(origin).collect(),
         ..Known::default()
     });
     let shared = Arc::new(Shared {
         core: Arc::clone(&core),
         kinds: listeners.iter().map(|listener| listener.kind).collect(),
-        instance,
+        instance: given.tls(),
         known,
         places: Arc::new(Places {
             all: Arc::new(Semaphore::new(limits.connections)),
@@ -190,7 +209,8 @@ pub(crate) fn start(
         let socket = TcpListener::from_std(socket)?;
         runtime.spawn(listen(kind, address, socket, Arc::clone(&shared)));
     }
-    runtime.spawn(follow(core, setup, tell, limits.ask_again));
+    let has = Has { given, has_proxy };
+    runtime.spawn(follow(core, has, setup, tell, limits.ask_again));
     Ok(())
 }
 
@@ -309,6 +329,7 @@ fn let_in(
         address,
         peer,
         has_frame,
+        has_setup: kind == Kind::Setup,
     };
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
@@ -329,17 +350,67 @@ fn let_in(
     Ok(())
 }
 
+/// What the Gateway has for a browser that comes to the name of the instance.
+struct Has {
+    given: Given,
+    has_proxy: bool,
+}
+
+impl Has {
+    /// What this is for `name`, which is told in `told` when it changed and there is something wrong with it.
+    fn report(
+        &self,
+        name: InstanceName,
+        told: &mut Option<CertificateFinding>,
+    ) -> CertificateReport {
+        let (finding, problem) = if self.has_proxy {
+            (CertificateFinding::BehindProxy, None)
+        } else {
+            self.given.finding(&name, UnixTime::now())
+        };
+        if let Some(problem) = problem.filter(|_| told.as_ref() != Some(&finding)) {
+            log::line(format_args!(
+                "what it was given for {name} is not a certificate a browser takes: {problem}"
+            ));
+        }
+        *told = Some(finding.clone());
+        CertificateReport { name, finding }
+    }
+}
+
+/// Whether the Core says that the instance has neither a name nor an administrator yet. One that does not say so is
+/// taken for the other.
+pub(crate) async fn is_setup_pending(core: &Core) -> bool {
+    let request = GatewayRequest::Listeners {
+        setup: Vec::new(),
+        certificate: None,
+    };
+    let answer = core.ask(None, Ask::read(request)).await;
+    matches!(
+        answer,
+        Ok(GatewayReply::Listeners(ListenerState {
+            bootstrap_complete: false,
+            naming: Naming::Unnamed,
+            ..
+        }))
+    )
+}
+
 /// Asks the Core whom to serve, and `tell`s it, until nothing changes any more.
 async fn follow(
     core: Arc<Core>,
+    has: Has,
     mut setup: Vec<ListenerAddress>,
     tell: watch::Sender<Known>,
     again: Duration,
 ) {
     let mut last_told = String::new();
+    let mut last_finding = None;
     loop {
+        let name = tell.borrow().name().cloned();
         let request = GatewayRequest::Listeners {
             setup: setup.clone(),
+            certificate: name.clone().map(|name| has.report(name, &mut last_finding)),
         };
         let problem = match core.ask(None, Ask::read(request)).await {
             Ok(GatewayReply::Listeners(state)) => learn(state, &mut setup, &tell).err(),
@@ -360,16 +431,24 @@ async fn follow(
             ));
         }
         last_told = problem;
-        let is_settled = {
+        let (is_settled, is_new) = {
             let known = tell.borrow();
-            known.bootstrap_complete && matches!(known.naming, Some(Naming::Named(_)))
+            let is_named = matches!(known.naming, Some(Naming::Named(_)));
+            (
+                known.bootstrap_complete && is_named,
+                known.name() != name.as_ref(),
+            )
         };
+        // The Core waits to be told what there is for it.
+        if is_new && last_told.is_empty() {
+            continue;
+        }
         if last_told.is_empty() && setup.is_empty() && is_settled {
             // Those who wait for a change that comes no more keep the last value.
             tell.closed().await;
             return;
         }
-        sleep(again).await;
+        first(sleep(again), core.setup_changed.notified()).await;
     }
 }
 
@@ -382,6 +461,7 @@ fn learn(
 ) -> Result<(), String> {
     let mut known = tell.borrow().clone();
     known.bootstrap_complete = state.bootstrap_complete;
+    known.chosen = state.chosen;
     // An instance keeps its name for as long as this runs: one that the Core cannot read now is still it.
     if !(state.naming == Naming::Unread && known.naming.is_some()) {
         known.naming = Some(state.naming);
@@ -391,6 +471,7 @@ fn learn(
         None => {
             if !setup.is_empty() {
                 known.setup_has_ended = true;
+                known.setup_pages = Arc::default();
                 setup.clear();
             }
             known.setup = None;

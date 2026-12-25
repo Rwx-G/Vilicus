@@ -20,8 +20,21 @@ export const fr = {
     "Vilicus est installé, et personne ne l’administre encore. Un code que seul le serveur montre prouve que c’est le tien. Si tu n’as pas installé Vilicus, ferme cette page.",
   "setup.step.command": "Dans un terminal sur le serveur, lance cette commande\u202f:",
   "setup.command.status": "sudo vilicus status",
+  "setup.command.token": "sudo vilicus bootstrap token",
+  "setup.command.restart": "sudo vilicus bootstrap restart",
+  "setup.command.certificate":
+    "sudo install -D -m u=rw,go= fullchain.pem /etc/credstore/vilicus.tls-certificate",
+  "setup.command.key": "sudo install -D -m u=rw,go= privkey.pem /etc/credstore/vilicus.tls-key",
+  "setup.command.gateway": "sudo systemctl reload-or-restart vilicus-gateway",
   "setup.step.fingerprint":
-    "Elle montre une empreinte SHA-256. L’avertissement à côté de l’adresse de cette page mène à son certificat, qui en a une aussi. Compare-les en entier\u202f: les deux-points et les majuscules ne comptent pas. Si le navigateur en montre deux, prends celle du certificat, pas celle de la clé publique. Si elle est coupée, clique dessus. Si elles sont différentes, arrête-toi là\u202f: cette page n’est pas celle de ton serveur.",
+    "Elle montre une empreinte SHA-256. Le certificat de cette page doit avoir la même. Si elles sont différentes, arrête-toi là\u202f: cette page n’est pas celle de ton serveur.",
+  "setup.fingerprint.how": "Comment la trouver\u202f?",
+  "setup.fingerprint.where":
+    "L’avertissement à côté de l’adresse de cette page mène à son certificat, et les empreintes sont parmi ses détails.",
+  "setup.fingerprint.compare": "Compare-les en entier. Les deux-points et les majuscules ne comptent pas.",
+  "setup.fingerprint.chrome":
+    "Chrome en montre deux, en minuscules et sans deux-points. Prends celle du certificat, pas celle de la clé publique.",
+  "setup.fingerprint.firefox": "Firefox la coupe\u202f: clique dessus pour la voir en entier.",
   "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
   "setup.code": "Code de configuration",
   "setup.code.hint":
@@ -32,7 +45,103 @@ export const fr = {
     "Vilicus n’a pas répondu. Réessaie. S’il dit alors que le code a déjà servi, demandes-en un nouveau au serveur\u202f: sudo vilicus bootstrap token",
   "setup.open": "La configuration est ouverte",
   "setup.open.explanation":
-    "À partir de maintenant, seul ce navigateur peut configurer Vilicus. L’étape suivante est de donner son nom à Vilicus, et cette version ne le permet pas encore.",
+    "Seul ce navigateur peut continuer la configuration. L’étape suivante est de créer le premier administrateur, et cette version ne le permet pas encore.",
+  "setup.name_needed": "Donner un nom à Vilicus",
+  "setup.name_needed.explanation":
+    "Seul ce navigateur peut maintenant configurer Vilicus. Le foyer ouvrira Vilicus à un nom, avec un certificat que les navigateurs acceptent. Une adresse en chiffres ne suffit pas\u202f: il faut un nom pour les clés d’accès.",
+  "setup.name": "Nom de ce Vilicus",
+  "setup.name.hint": "Un nom entier, comme home.example.org, sans port.",
+  "setup.name.understood": "Vilicus sera à l’adresse https://{host:text}",
+  "setup.names.which": "Quel nom utiliser\u202f?",
+  "setup.names.dns": "Un nom gratuit d’un service de DNS dynamique",
+  "setup.names.dns.explanation":
+    "Le service te donne un nom sous le sien. Un programme du serveur obtient le certificat et le renouvelle par le DNS (DNS-01), donc rien n’a besoin d’être ouvert sur internet.",
+  "setup.names.private": "Un nom de ton réseau privé",
+  "setup.names.private.explanation":
+    "Un réseau superposé, comme Tailscale, peut donner au serveur un nom et son certificat. Chaque appareil du foyer doit alors rejoindre ce réseau.",
+  "setup.names.private.android":
+    "Android n’a de place que pour un VPN à la fois. L’application de ce réseau et le tunnel de Vilicus ne peuvent pas fonctionner ensemble.",
+  "setup.names.private.listen":
+    "Cette version de Vilicus ne répond pas encore sur les adresses de ces réseaux qui commencent par 100.64 à 100.127. Une prochaine le fera, une fois l’interface nommée avec «\u202fvilicus instance listen\u202f».",
+  "setup.names.authority": "Un nom à toi, avec ta propre autorité",
+  "setup.names.authority.explanation":
+    "Tu fabriques toi-même le certificat, pour un nom que le DNS de la maison connaît. Il faut alors installer ton autorité sur chaque téléphone et chaque ordinateur du foyer.",
+  "setup.source": "D’où vient le certificat\u202f?",
+  "setup.source.files": "De fichiers sur le serveur",
+  "setup.source.files.explanation":
+    "Tu mets le certificat et sa clé sur le serveur. Aucune clé ne passe par cette page.",
+  "setup.source.proxy": "D’un proxy inverse",
+  "setup.source.proxy.explanation":
+    "C’est ton proxy qui a le certificat. À toi de veiller à ce qu’il n’expire pas\u202f: Vilicus ne le voit pas. Le chiffrement qui résiste aussi à un futur ordinateur quantique s’arrête au proxy, si le proxy le propose.",
+  "setup.name.before": "Avant de prendre ce nom",
+  "setup.name.keep":
+    "Choisis un nom que tu garderas. Les clés d’accès sont liées à un nom\u202f: avec un autre, chacun devrait enregistrer les siennes à nouveau.",
+  "setup.name.https":
+    "Une fois ce nom pris, les navigateurs ne l’ouvrent plus qu’en HTTPS, sur tous les ports, pendant un an après chaque visite.",
+  "setup.name.others":
+    "Il doit donc servir à Vilicus seul. Un autre service à ce nom ne s’ouvrirait plus en HTTP simple. Un service en HTTPS, sur un autre port, recevrait les sessions de Vilicus.",
+  "setup.name.expiry":
+    "Si le certificat expire ou est perdu, les navigateurs bloquent l’accès du foyer jusqu’à ce qu’il y en ait un nouveau, sans moyen de passer outre.",
+  "setup.name.use": "Utiliser ce nom",
+  "setup.name.another": "Choisir un autre nom",
+  "setup.name_in_doubt":
+    "Vilicus n’a pas répondu, et l’a peut-être fait quand même. Recharge cette page. Si elle n’existe plus, ouvre Vilicus à son nom.",
+  "setup.name_chosen": "Vérifier le nom",
+  "setup.name_chosen.explanation":
+    "Vilicus prend ce nom dès que ce navigateur l’a joint à cette adresse. Jusque-là, tu peux en choisir un autre.",
+  "setup.certificate": "Le certificat",
+  "setup.files.explanation": "Sur le serveur, dans le dossier qui contient les deux fichiers\u202f:",
+  "setup.files.certificate":
+    "Copie le certificat. Son fichier doit aussi contenir ceux qui mènent à son autorité.",
+  "setup.files.key": "Copie sa clé.",
+  "setup.files.restart": "Fais-les lire à Vilicus.",
+  "setup.files.renewal": "Le programme qui renouvelle le certificat doit refaire ces trois étapes à chaque fois.",
+  "setup.proxy.ports":
+    "Le proxy sert ce nom sur les ports 443 et 8443, et transmet chacun à son propre port de Vilicus.",
+  "setup.proxy.host": "Il laisse l’en-tête Host tel que le navigateur l’a envoyé, avec son port.",
+  "setup.proxy.closed": "Il reste fermé à internet jusqu’à la fin de la configuration.",
+  "setup.proxy.guide":
+    "Le README du paquet, dans /usr/share/doc/vilicus, donne les réglages de Vilicus et du proxy.",
+  "setup.finding.behind_proxy": "Vilicus attend ton proxy, et ne voit pas son certificat.",
+  "setup.finding.ready": "Vilicus a un certificat pour ce nom, valable jusqu’au {until:instant}.",
+  "setup.finding.own_authority":
+    "Personne d’autre ne se porte garant de son autorité. C’est normal si c’est la tienne\u202f: un appareil accepte le certificat une fois ton autorité installée dessus.",
+  "setup.finding.missing": "Vilicus n’a pas encore de certificat.",
+  "setup.finding.incomplete": "Il manque un des deux fichiers\u202f: il faut à Vilicus le certificat et sa clé.",
+  "setup.finding.unreadable": "Vilicus ne peut pas lire ces fichiers comme un certificat et sa clé, au format PEM.",
+  "setup.finding.other_key": "La clé n’est pas celle de ce certificat.",
+  "setup.finding.other_name": "Le certificat est pour un autre nom.",
+  "setup.finding.expired": "Le certificat a expiré.",
+  "setup.finding.not_yet_valid": "Le certificat n’est pas encore valable. Vérifie aussi l’horloge du serveur.",
+  "setup.finding.chain_incomplete":
+    "Le fichier ne contient que le certificat. Il lui faut aussi celui de l’autorité qui l’a donné, souvent dans un fichier nommé fullchain.pem.",
+  "setup.finding.refused":
+    "Vilicus ne peut pas utiliser ce certificat. Sur le serveur, «\u202fjournalctl -u vilicus-gateway\u202f» dit pourquoi.",
+  "setup.check": "La vérification",
+  "setup.check.explanation":
+    "Ce navigateur va maintenant joindre Vilicus à son nom. Il n’y arrive que si le nom mène au serveur et s’il accepte le certificat.",
+  "setup.check.proxy":
+    "Derrière un proxy, cela vérifie le certificat du proxy, et pas le chemin entre le proxy et Vilicus.",
+  "setup.check.browser":
+    "Prends un navigateur où tu n’as jamais accepté d’avertissement pour ce nom\u202f: il accepterait aussi un mauvais certificat.",
+  "setup.check.device":
+    "Ouvre aussi https://{host:text} sur un deuxième appareil. Pour l’instant il montre une erreur de Vilicus, et c’est normal. Un avertissement sur le certificat ne l’est pas.",
+  "setup.check.run": "Vérifier et prendre ce nom",
+  "setup.checking": "Connexion à Vilicus à son nom.",
+  "setup.check.not_yet":
+    "Vilicus n’est pas encore prêt pour ce nom. Regarde ce qu’il dit du certificat, puis réessaie.",
+  "setup.not_reached":
+    "Ce navigateur n’a pas joint Vilicus à son nom. Ouvre l’adresse dans un nouvel onglet pour voir pourquoi. S’il t’avertit, il n’accepte pas le certificat. S’il ne trouve rien, le nom ne mène pas au serveur.",
+  "setup.address": "https://{host:text}",
+  "setup.named": "Vilicus a son nom",
+  "setup.named.explanation":
+    "La configuration continue à ce nom, et cette page ne sert plus. Son certificat temporaire n’existe plus.",
+  "setup.moved.code": "Sur le serveur, demande un nouveau code de configuration\u202f:",
+  "setup.moved.open": "Ouvre ensuite Vilicus à son nom, et tape le code là-bas\u202f:",
+  "setup.moved.devices":
+    "Si un appareil du foyer t’avertit d’un problème de certificat à cette adresse, ne passe pas outre.",
+  "setup.moved.lost":
+    "Si plus aucun navigateur n’ouvre cette page, cette commande permet de recommencer avec un autre nom\u202f:",
   "instance.unreachable": "Vilicus ne répond pas",
   "instance.unreachable.explanation":
     "Vérifie que cet appareil est connecté au réseau de la maison et que le serveur est allumé.",
@@ -181,7 +290,14 @@ export const fr = {
   "error.setup.code_used":
     "Ce code a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus bootstrap token\u202f» t’en donne un nouveau. Si quelqu’un d’autre s’est servi de celui-ci, cela ferme aussi la configuration ouverte avec.",
   "error.setup.too_many_tries":
-    "Trop de codes sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Si ce n’était pas toi, ouvre cette page sur un appareil du même réseau que le serveur, ou sur le serveur lui-même, à l’adresse https://127.0.0.1:8444",
+    "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Si ce n’était pas toi, ouvre cette page sur un appareil du même réseau que le serveur, ou sur le serveur lui-même, à l’adresse https://127.0.0.1:8444",
+  "error.setup.session_ended":
+    "Ce navigateur n’a plus la configuration\u202f: il a attendu trop longtemps, ou un nouveau code a été créé. Sur le serveur, «\u202fsudo vilicus bootstrap token\u202f» t’en donne un nouveau. Recharge ensuite cette page.",
+  "error.setup.name_refused":
+    "Ce n’est pas un nom entier. Il lui faut un point, comme dans home.example.org, et ni port ni chemin.",
+  "error.setup.name_is_address": "C’est une adresse en chiffres, et il faut un nom pour les clés d’accès.",
+  "error.setup.name_not_reached":
+    "Vilicus n’a pas pu établir que ce navigateur l’a joint à ce nom. Recharge cette page et vérifie à nouveau.",
   "error.login.refused":
     "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed":

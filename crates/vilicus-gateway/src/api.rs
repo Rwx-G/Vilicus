@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use hyper::body::{Body, Bytes};
 use hyper::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
-    HeaderValue, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+    HeaderMap, HeaderName, HeaderValue, ORIGIN, SET_COOKIE, VARY, X_CONTENT_TYPE_OPTIONS,
 };
 use hyper::http::request::Parts;
 use hyper::http::uri::Authority;
@@ -26,7 +26,6 @@ use vilicus_types::{ClientFacingError, Id};
 
 use crate::client::{AskError, Core, LargePlace};
 use crate::host::Entrance;
-use crate::listener::Kind;
 use crate::{cookie, external, host, signature};
 
 const JSON: &str = "application/json";
@@ -37,11 +36,14 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         ApiError::BadHost
         | ApiError::QueryRefused
         | ApiError::BodyInvalid
-        | ApiError::SetupCodeMistyped => StatusCode::BAD_REQUEST,
+        | ApiError::SetupCodeMistyped
+        | ApiError::SetupNameRefused
+        | ApiError::SetupNameIsAddress => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
         | ApiError::SessionEnded
         | ApiError::SetupCodeRefused
+        | ApiError::SetupSessionEnded
         | ApiError::SessionUnproven
         | ApiError::RequestUnsigned
         | ApiError::RequestRefused
@@ -56,6 +58,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         ApiError::NoInstanceName
         | ApiError::SetupCodeExpired
         | ApiError::SetupCodeUsed
+        | ApiError::SetupNameNotReached
         | ApiError::LoginExpired
         | ApiError::RequestReplayed
         | ApiError::SessionRenewed
@@ -88,10 +91,10 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
 type Found = (&'static Route, Option<Id>);
 
 /// The route of `uri` for `method` on a listener of `kind`, or the answer that there is none. No route has a query
-/// yet. The setup is on its own listener alone, where nothing but its temporary certificate is.
-fn route(kind: Kind, method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
+/// yet. The setup is where the entrance `has_setup` alone.
+fn route(has_setup: bool, method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
     let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
-    let is_here = |route: &&Route| kind == Kind::Setup || !route.of_setup;
+    let is_here = |route: &&Route| !route.at_chosen_name && (has_setup || !route.of_setup);
     let here = ROUTES.iter().filter(is_here);
     let on_path: Vec<Found> = here.filter_map(of_path).collect();
     if on_path.is_empty() {
@@ -125,7 +128,7 @@ pub(crate) async fn answer(
     body: impl Body<Data = Bytes> + Unpin,
     time: Duration,
 ) -> Response<ClientJson> {
-    let (route, id) = match route(entrance.kind, &head.method, &head.uri) {
+    let (route, id) = match route(entrance.has_setup, &head.method, &head.uri) {
         Ok(found) => found,
         Err(refusal) => return *refusal,
     };
@@ -146,6 +149,52 @@ pub(crate) async fn answer(
         }
         Err(error) => refusal(error),
     }
+}
+
+/// Answers a request for the mark, which the page of the setup at one of `pages`, its origins, asks the instance under
+/// the name that was chosen for it. Any other request there gets `None`: until it is shown that a browser reaches it,
+/// that name is no host of this instance.
+///
+/// That page is of another origin, so it reads the answer because it is named in it. It shows no session here, and no
+/// other origin is answered.
+pub(crate) async fn mark(
+    core: &Core,
+    from: Option<IpAddr>,
+    pages: &[String],
+    head: &Parts,
+) -> Option<Response<ClientJson>> {
+    let is_asked = |route: &&Route| {
+        route.at_chosen_name
+            && route.path == head.uri.path()
+            && head.uri.query().is_none()
+            && route.method.as_str() == head.method.as_str()
+    };
+    let route = ROUTES.iter().find(is_asked)?;
+    let mut origins = head.headers.get_all(ORIGIN).iter();
+    let (Some(origin), None) = (origins.next(), origins.next()) else {
+        return Some(refusal(ApiError::CrossSite));
+    };
+    if !pages
+        .iter()
+        .any(|page| page.as_bytes() == origin.as_bytes())
+    {
+        return Some(refusal(ApiError::CrossSite));
+    }
+    let answer = async {
+        let ask = route.ask(None, None, None)?;
+        let reply = core.ask(from, ask).await;
+        let reply = reply.map_err(|error| told(core, &error, route.path, route.changes_state))?;
+        let json = (route.answer)(&reply, &|given| external::links_of(given, false));
+        json.ok_or(ApiError::UnexpectedReply)
+    };
+    let mut response = match answer.await {
+        Ok(json) => written(StatusCode::OK, json),
+        Err(error) => refusal(error),
+    };
+    let headers = response.headers_mut();
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+    headers.insert(VARY, HeaderValue::from_name(ORIGIN));
+    Some(response)
 }
 
 /// The most bytes of a body. `[ASSUMPTION]`: the longest of the API is a confirmation, of a few thousand.
@@ -236,7 +285,11 @@ async fn answer_of(
         route.ask(id, body.as_deref(), signed)?
     };
     let links_of = |given: &TicketedContent| external::links_of(given, entrance.has_frame);
-    match core.ask(from, ask).await {
+    let answered = core.ask(from, ask).await;
+    if route.of_setup && route.changes_state {
+        core.setup_changed.notify_one();
+    }
+    match answered {
         Ok(reply) => {
             let place = match &reply {
                 GatewayReply::TicketedContent(given) => {

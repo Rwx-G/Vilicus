@@ -19,7 +19,7 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::client::{
     ApiError, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, SessionId, SessionState,
-    SetupState, StepUpResult,
+    SetupMark, SetupState, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -34,6 +34,9 @@ use vilicus_proto::signed::{
 };
 use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ClientFacingError, Id, UtcMillis};
+
+use crate::certificate::Given;
+use crate::tls::Instance;
 
 /// How long a test waits for what must come.
 pub(crate) const SOON: Duration = Duration::from_secs(10);
@@ -83,16 +86,50 @@ fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
 
 const SEQUENCE: u8 = 0x30;
 
-/// A self-signed certificate of P-256, and its key as RFC 5915 has it: the shape of the Core's temporary one.
+/// A certificate of P-256, and its key as RFC 5915 has it: by default one that vouches for itself, the shape of the
+/// Core's temporary one.
 #[derive(Clone)]
 pub(crate) struct Certificate {
     pub(crate) der: Vec<u8>,
     pub(crate) key: Vec<u8>,
+    subject: String,
+}
+
+/// What a certificate says.
+pub(crate) struct Says<'a> {
+    pub(crate) subject: &'a str,
+    pub(crate) names: &'a [&'a str],
+    pub(crate) addresses: &'a [IpAddr],
+    /// Its first and its last moment, as `UTCTime` has them.
+    pub(crate) valid: [&'a [u8; 13]; 2],
+    pub(crate) is_authority: bool,
+    /// Who gives it, or itself.
+    pub(crate) by: Option<&'a Certificate>,
+}
+
+impl Default for Says<'_> {
+    fn default() -> Self {
+        Self {
+            subject: "a test",
+            names: &[],
+            addresses: &[],
+            valid: [b"200101000000Z", b"491231235959Z"],
+            is_authority: false,
+            by: None,
+        }
+    }
 }
 
 impl Certificate {
     /// One for `addresses`.
     pub(crate) fn for_addresses(addresses: &[IpAddr]) -> Self {
+        Self::that(&Says {
+            addresses,
+            ..Says::default()
+        })
+    }
+
+    pub(crate) fn that(says: &Says<'_>) -> Self {
         let provider = aws_lc_rs::default_provider();
         let mut scalar = [0; 32];
         provider.secure_random.fill(&mut scalar).expect("random");
@@ -107,24 +144,35 @@ impl Certificate {
                 &der(0xa0, &[&p256]),
             ],
         );
-        let signing = provider
-            .key_provider
-            .load_private_key(PrivateSec1KeyDer::from(key.clone()).into())
-            .expect("a key");
+        let signing_with = |key: &[u8]| {
+            let key = PrivateSec1KeyDer::from(key.to_vec()).into();
+            provider.key_provider.load_private_key(key).expect("a key")
+        };
+        let signing = signing_with(&key);
         let public_key = signing.public_key().expect("its public key");
         let ecdsa_sha256 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
         let algorithm = der(SEQUENCE, &[&der(0x06, &[&ecdsa_sha256])]);
-        let common_name = der(
-            SEQUENCE,
-            &[&der(0x06, &[&[0x55, 0x04, 0x03]]), &der(0x0c, &[b"a test"])],
-        );
-        let name = der(SEQUENCE, &[&der(0x31, &[&common_name])]);
-        let names: Vec<Vec<u8>> = addresses
+        let named = |name: &str| {
+            let common_name = der(
+                SEQUENCE,
+                &[
+                    &der(0x06, &[&[0x55, 0x04, 0x03]]),
+                    &der(0x0c, &[name.as_bytes()]),
+                ],
+            );
+            der(SEQUENCE, &[&der(0x31, &[&common_name])])
+        };
+        let subject = named(says.subject);
+        let issuer = says.by.map_or(subject.clone(), |by| named(&by.subject));
+        let dns = says.names.iter().map(|name| der(0x82, &[name.as_bytes()]));
+        let names: Vec<Vec<u8>> = says
+            .addresses
             .iter()
             .map(|address| match address {
                 IpAddr::V4(address) => der(0x87, &[&address.octets()]),
                 IpAddr::V6(address) => der(0x87, &[&address.octets()]),
             })
+            .chain(dns)
             .collect();
         let alternative = der(
             SEQUENCE,
@@ -133,26 +181,39 @@ impl Certificate {
                 &der(0x04, &[&der(SEQUENCE, &[&names.concat()])]),
             ],
         );
+        // Critical, and an authority.
+        let constraints = der(
+            SEQUENCE,
+            &[
+                &der(0x06, &[&[0x55, 0x1d, 0x13]]),
+                &der(0x01, &[&[0xff]]),
+                &der(0x04, &[&der(SEQUENCE, &[&der(0x01, &[&[0xff]])])]),
+            ],
+        );
+        let extensions = if says.is_authority {
+            constraints
+        } else {
+            alternative
+        };
         let body = der(
             SEQUENCE,
             &[
                 &der(0xa0, &[&der(0x02, &[&[2]])]),
                 &der(0x02, &[&[1]]),
                 &algorithm,
-                &name,
+                &issuer,
                 &der(
                     SEQUENCE,
-                    &[
-                        &der(0x17, &[b"200101000000Z"]),
-                        &der(0x17, &[b"491231235959Z"]),
-                    ],
+                    &[&der(0x17, &[says.valid[0]]), &der(0x17, &[says.valid[1]])],
                 ),
-                &name,
+                &subject,
                 &public_key,
-                &der(0xa3, &[&der(SEQUENCE, &[&alternative])]),
+                &der(0xa3, &[&der(SEQUENCE, &[&extensions])]),
             ],
         );
-        let signer = signing
+        let signer = says
+            .by
+            .map_or(signing, |by| signing_with(&by.key))
             .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
             .expect("a signer");
         let signature = signer.sign(&body).expect("signed");
@@ -160,7 +221,11 @@ impl Certificate {
             SEQUENCE,
             &[&body, &algorithm, &der(0x03, &[&[0], &signature])],
         );
-        Self { der, key }
+        Self {
+            der,
+            key,
+            subject: says.subject.to_owned(),
+        }
     }
 
     /// One for the loopback addresses the tests listen on.
@@ -187,6 +252,14 @@ impl Certificate {
             certificate: self.der.clone(),
             private_key: self.key.clone(),
         }
+    }
+
+    /// It as the unit is given it.
+    pub(crate) fn given(&self) -> Given {
+        Given::Pair(Instance {
+            chain: vec![self.der.clone().into()],
+            tls: self.config(),
+        })
     }
 
     /// TLS of a server that has it, as the Gateway makes it.
@@ -315,9 +388,15 @@ impl FakeCore {
                     bootstrap_complete: state.bootstrap_complete,
                 }),
                 GatewayRequest::Setup(_) => GatewayReply::Setup(SetupState::CodeNeeded),
+                GatewayRequest::ChooseName { .. } | GatewayRequest::ConfirmName { .. } => {
+                    GatewayReply::Setup(SetupState::NameNeeded)
+                }
+                GatewayRequest::SetupMark => GatewayReply::SetupMark(SetupMark {
+                    mark: ByteString(vec![7; 32]),
+                }),
                 GatewayRequest::OpenSetup(_) => GatewayReply::SetupOpened(NewSetupSession {
                     secret: secret(),
-                    state: SetupState::Open,
+                    state: SetupState::NameNeeded,
                 }),
                 GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(login_challenge()),
                 GatewayRequest::Login(_) => GatewayReply::LoggedIn(NewSession {
@@ -396,6 +475,7 @@ pub(crate) const NOT_SET_UP: ListenerState = ListenerState {
     bootstrap_complete: false,
     temporary: None,
     naming: Naming::Unnamed,
+    chosen: None,
 };
 
 fn serve(

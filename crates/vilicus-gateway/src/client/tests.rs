@@ -242,7 +242,10 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
             })
             .collect();
         asked(&fake, REQUESTS_AT_ONCE - 1).await;
-        let question = GatewayRequest::Listeners { setup: Vec::new() };
+        let question = GatewayRequest::Listeners {
+            setup: Vec::new(),
+            certificate: None,
+        };
         assert!(core.ask(None, Ask::read(question)).await.is_ok());
         assert!(clients.iter().filter(|client| client.is_finished()).count() < REQUESTS_AT_ONCE);
         for client in clients {
@@ -420,6 +423,7 @@ fn about(addresses: u16) -> Ask {
     });
     Ask::read(GatewayRequest::Listeners {
         setup: setup.collect(),
+        certificate: None,
     })
 }
 

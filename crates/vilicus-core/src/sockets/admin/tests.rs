@@ -9,7 +9,7 @@ use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
 };
-use vilicus_proto::client::{ApiError, SetupCode, SetupState};
+use vilicus_proto::client::{ApiError, SetupCode};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
 use vilicus_types::{
@@ -21,6 +21,7 @@ use super::*;
 use crate::alert::{AdultsAlert, Alert};
 use crate::audit::Bounds;
 use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, hash_of, trail_to};
+use crate::bootstrap::Bootstrap;
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, end_of_a_log, new_paths, utc};
@@ -68,10 +69,11 @@ impl Core {
             paths.data,
             of_bootstrap,
         );
+        let names = crate::bootstrap::name::tests::over(bootstrap, &trail);
         Self {
             runtime,
             clocks,
-            service: AdminService::new(core_db, trail, bootstrap, Arc::default()),
+            service: AdminService::new(core_db, trail, names),
             writer,
             _threads: threads,
         }
@@ -81,7 +83,8 @@ impl Core {
     fn wait_no_longer_than(&mut self, bounds: Bounds) {
         let core_db = Arc::clone(&self.service.core_db);
         let (trail, _) = trail_to(self.runtime.handle(), &self.writer, core_db, bounds);
-        self.service.bootstrap = self.service.bootstrap.over(trail.clone());
+        let bootstrap = self.service.names.bootstrap.over(trail.clone());
+        self.service.names = crate::bootstrap::name::tests::over(bootstrap, &trail);
         self.service.trail = trail;
     }
 
@@ -241,13 +244,15 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
     let writer = Writer::new();
     let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SPOOLING);
     let bootstrap = crate::bootstrap::tests::nowhere(&trail);
-    let service = AdminService::new(Arc::default(), trail, bootstrap, Arc::default());
+    let names = crate::bootstrap::name::tests::over(bootstrap, &trail);
+    let service = AdminService::new(Arc::default(), trail, names);
     // The operator is sent to core.db, also while the audit writer is away.
     for mode in [Mode::Records, Mode::Leaves] {
         writer.set(mode);
         for request in [
             AdminRequest::Status,
             AdminRequest::BootstrapToken,
+            AdminRequest::BootstrapRestart,
             AdminRequest::ClockState,
             AdminRequest::ClockAcknowledge {
                 suspension: 1,
@@ -739,6 +744,7 @@ impl Core {
                         seconds_left,
                     },
                 page: None,
+                name: None,
             }) => {
                 assert_eq!(seconds_left, ONE_TIME_TOKEN_LIFETIME.as_secs());
                 Ok(token)
@@ -752,8 +758,8 @@ impl Core {
         let code = SetupCode {
             code: token.to_text(),
         };
-        let opened = self.service.bootstrap.open(&code);
-        self.runtime.block_on(opened).map(|opened| opened.secret)
+        let opened = self.service.names.bootstrap.open(&code);
+        self.runtime.block_on(opened)
     }
 }
 
@@ -774,12 +780,13 @@ fn root_reads_the_token_and_has_another_one_made() {
     let in_use = SetupStatus::Pending(PendingSetup {
         token: TokenStatus::InUse { since },
         page: None,
+        name: None,
     });
     assert_eq!(core.setup(), in_use);
-    let bootstrap = &core.service.bootstrap;
-    assert_eq!(bootstrap.setup(Some(&session)), Ok(SetupState::Open));
+    let bootstrap = &core.service.names.bootstrap;
+    assert_eq!(bootstrap.has_the_setup(Some(&session)), Ok(true));
     core.new_token().expect("made");
-    assert_eq!(bootstrap.setup(Some(&session)), Ok(SetupState::CodeNeeded));
+    assert_eq!(bootstrap.has_the_setup(Some(&session)), Ok(false));
 
     core.writer.forget("instance.status");
     core.writer.forget("bootstrap.open");

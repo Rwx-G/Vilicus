@@ -24,6 +24,7 @@ use tokio::time::timeout;
 
 use vilicus_proto::client::{ApiError, CONTENT_PORT, ClientJson};
 use vilicus_proto::gateway::Naming;
+use vilicus_types::InstanceName;
 
 use crate::api;
 use crate::client::{Core, LargePlace};
@@ -62,12 +63,13 @@ impl HttpLimits {
     };
 }
 
-/// What the instance is called, as far as it is known. The first request waits until the Core was asked once.
-async fn naming(known: &mut watch::Receiver<Known>) -> Naming {
+/// What is known of the instance, and what it is called. The first request waits until the Core was asked once.
+async fn known_now(known: &mut watch::Receiver<Known>) -> (Known, Naming) {
     let known = known.wait_for(|known| known.naming.is_some()).await;
     // The sender goes only with the runtime.
-    let naming = known.ok().and_then(|known| known.naming.clone());
-    naming.unwrap_or(Naming::Unread)
+    let known = known.map_or_else(|_| Known::default(), |known| known.clone());
+    let naming = known.naming.clone().unwrap_or(Naming::Unread);
+    (known, naming)
 }
 
 /// Serves the client and the API, or external content, over `stream`, which came in at `entrance` from a client at
@@ -82,51 +84,59 @@ pub(crate) async fn serve(
     closed: impl Future<Output = ()>,
 ) {
     let service = service_fn(move |request: Request<Incoming>| {
-        let (core, mut known) = (Arc::clone(&core), known.clone());
+        let (core, mut told) = (Arc::clone(&core), known.clone());
         async move {
             let (head, body) = request.into_parts();
             let has_body = !body.is_end_stream();
             let (method, uri, headers) = (&head.method, &head.uri, &head.headers);
             let host = host::one_host(uri, headers);
+            let (known, naming) = known_now(&mut told).await;
+            let is_named = matches!(naming, Naming::Named(_));
+            // Before the instance has its name for good, no browser is held to it.
+            let holds = is_named && entrance.kind.has_instance_certificate();
+            let whole = |answer| whole(holds, answer);
+            let entrance = Entrance {
+                has_setup: entrance.kind == Kind::Setup || (is_named && !known.bootstrap_complete),
+                ..entrance
+            };
             if entrance.kind.is_of_content() {
-                let naming = naming(&mut known).await;
                 let host = host.as_ref();
                 let answer =
                     content::answer(&core, from, &naming, entrance, host, &head, has_body).await;
-                return whole(entrance.kind, answer.map(Answer::External));
+                return whole(answer.map(Answer::External));
             }
             // The port of external content is no way to the client: a proxy that has it so mixes the two origins.
             let host = host.filter(|host| host.port_u16() != Some(CONTENT_PORT));
             let Some(host) = host else {
-                return whole(
-                    entrance.kind,
-                    api::refusal(ApiError::BadHost).map(Answer::Json),
-                );
+                return whole(api::refusal(ApiError::BadHost).map(Answer::Json));
             };
-            let admitted = host::admit(&naming(&mut known).await, entrance, &host);
+            let is_chosen = |name: &&InstanceName| host::is_named(name, &host);
+            let chosen = known.chosen.as_ref();
+            if entrance.kind != Kind::Setup
+                && !has_body
+                && chosen.filter(is_chosen).is_some()
+                && let Some(mark) = api::mark(&core, from, &known.setup_pages, &head).await
+            {
+                return whole(mark.map(Answer::Json));
+            }
+            let admitted = host::admit(&naming, entrance, &host);
             if admitted == Err(ApiError::OtherHost) {
-                return whole(
-                    entrance.kind,
-                    api::refusal(ApiError::OtherHost).map(Answer::Json),
-                );
+                return whole(api::refusal(ApiError::OtherHost).map(Answer::Json));
             }
             // The client is the same for everybody and says nothing of the instance: it is there to say that the
             // Core is not.
-            if let Some(page) = pages::answer(entrance.kind, &host, method, uri, headers, has_body)
-            {
-                return whole(entrance.kind, page.map(Answer::Client));
+            let page = pages::answer(entrance.kind, &host, method, uri, headers, has_body, chosen);
+            if let Some(page) = page {
+                return whole(page.map(Answer::Client));
             }
             if let Some(error) = pages::refusal(method, uri, has_body) {
-                return whole(
-                    entrance.kind,
-                    api::refusal_of(error, pages::ALLOWED).map(Answer::Json),
-                );
+                return whole(api::refusal_of(error, pages::ALLOWED).map(Answer::Json));
             }
             if let Err(error) = admitted {
-                return whole(entrance.kind, api::refusal(error).map(Answer::Json));
+                return whole(api::refusal(error).map(Answer::Json));
             }
             let answer = api::answer(&core, from, entrance, &host, &head, body, limits.body).await;
-            whole(entrance.kind, answer.map(Answer::Json))
+            whole(answer.map(Answer::Json))
         }
     });
     let connection = http1::Builder::new()
@@ -250,14 +260,14 @@ const PIECE_LEN: usize = 16 * 1024;
 /// below this one are not ours to speak for.
 const HTTPS_ALONE: &str = "max-age=31536000";
 
-/// Every answer of this crate, on its way out through a listener of `kind`.
-fn whole(kind: Kind, answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
+/// Every answer of this crate, on its way out to a browser that it `holds` to HTTPS under this name.
+fn whole(holds: bool, answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
     let mut answer = answer.map(|body| Whole {
         rest: body.into_bytes(),
         place: None,
     });
     answer.body_mut().place = answer.extensions_mut().remove();
-    if kind.has_instance_certificate() {
+    if holds {
         let https_alone = HeaderValue::from_static(HTTPS_ALONE);
         answer
             .headers_mut()

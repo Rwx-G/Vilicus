@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::client::{
     Asked, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made,
-    Method as RouteMethod, SessionId, SetupCode, SetupState, StepUpResult,
+    Method as RouteMethod, SessionId, SetupCode, SetupMark, SetupState, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -22,6 +22,7 @@ use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
 
 use super::*;
+use crate::listener::Kind;
 use crate::log;
 use crate::test_support::{
     Answer, FakeCore, NOT_SET_UP, SIGNED, in_session, member, scratch, secret, session_cookie,
@@ -104,6 +105,7 @@ fn at(kind: Kind, client: u8) -> Entrance {
         address: [10, 0, 0, 10].into(),
         peer: [10, 0, 0, client].into(),
         has_frame: true,
+        has_setup: kind == Kind::Setup,
     }
 }
 
@@ -259,6 +261,11 @@ fn no_route_takes_a_message_of_mcp() {
     assert!(fake.asked().is_empty(), "the Core was asked");
 }
 
+/// The routes but the one at the chosen name, which a server tests with its host.
+fn at_the_address() -> impl Iterator<Item = &'static Route> {
+    ROUTES.iter().filter(|route| !route.at_chosen_name)
+}
+
 /// AC4: whoever calls a GET route has the Core asked for nothing that writes. That the Core then changes
 /// nothing is a test of `vilicus-core`.
 #[test]
@@ -267,10 +274,7 @@ fn a_get_asks_the_core_for_nothing_that_writes() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     let mut called = 0;
-    for route in ROUTES
-        .iter()
-        .filter(|route| route.method == RouteMethod::Get)
-    {
+    for route in at_the_address().filter(|route| route.method == RouteMethod::Get) {
         let (status, _) = ask(&core, &method_of(route), &target(route));
         // The Core of this test has no record.
         let expected = match route.takes_id && route.needs_session {
@@ -295,6 +299,7 @@ fn a_request_becomes_one_of_the_core_and_its_answer_json() {
             bootstrap_complete,
             temporary: None,
             naming: Naming::Unnamed,
+            chosen: None,
         });
         let (status, body) = ask(&core, &Method::GET, "/api/v1/instance");
         assert_eq!(status, StatusCode::OK);
@@ -321,7 +326,7 @@ fn a_method_no_route_has_is_refused_and_the_others_named() {
 fn a_query_that_no_route_declares_is_refused() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
-    for route in ROUTES {
+    for route in at_the_address() {
         for query in ["?", "?a=1", "?a=1&a=2"] {
             let target = target(route) + query;
             let (status, body) = ask(&core, &method_of(route), &target);
@@ -469,6 +474,7 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         changes_state,
         needs_session: false,
         of_setup: false,
+        at_chosen_name: false,
         make: |_, _| Ok(Made::read(Asked::OfAnybody(GatewayRequest::Instance))),
         answer: |_, _| None,
     }
@@ -567,10 +573,10 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
         }),
-        GatewayReply::Setup(SetupState::Open),
+        GatewayReply::Setup(SetupState::NameNeeded),
         GatewayReply::SetupOpened(NewSetupSession {
             secret: secret(),
-            state: SetupState::Open,
+            state: SetupState::NameNeeded,
         }),
         GatewayReply::LoginChallenge(LoginChallenge {
             token: ByteString(Vec::new()),
@@ -609,6 +615,9 @@ fn a_reply_to_another_request_is_none() {
                 is_cut: false,
             },
             ticket: ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]),
+        }),
+        GatewayReply::SetupMark(SetupMark {
+            mark: ByteString(Vec::new()),
         }),
         // What goes to the origin of external content alone.
         GatewayReply::ExternalContent(ExternalContent {
@@ -739,7 +748,7 @@ fn a_request_of_another_site_reaches_no_route() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     let cookie = session_cookie();
-    for route in ROUTES {
+    for route in at_the_address() {
         let headers = [
             (ORIGIN, "https://attacker.example"),
             (COOKIE, cookie.as_str()),
@@ -906,7 +915,10 @@ fn the_setup_has_a_cookie_of_its_own() {
     let entrance = at(Kind::Setup, 1);
     let code = Sent::whole(&setup_code());
     let opened = from_page(entrance, &core, &Method::POST, OPEN_SETUP, "", code);
-    assert_eq!(read(&opened), (StatusCode::OK, json!({ "kind": "open" })));
+    assert_eq!(
+        read(&opened),
+        (StatusCode::OK, json!({ "kind": "name_needed" }))
+    );
     let told = opened.headers()[SET_COOKIE].to_str().expect("text");
     let own = told.split(';').next().expect("a pair").to_owned();
     assert!(own.starts_with("__Host-vilicus-setup="), "{own}");

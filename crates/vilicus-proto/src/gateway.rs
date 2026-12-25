@@ -10,9 +10,9 @@ use std::net::{IpAddr, SocketAddr};
 use vilicus_types::{Id, InstanceName};
 
 use crate::client::{
-    DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, SessionId,
-    SessionProof, SessionState, SetupCode, SetupState, StepUp, StepUpResult, base64url,
-    from_base64url,
+    CertificateFinding, DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
+    NewName, ReachedName, SessionId, SessionProof, SessionState, SetupCode, SetupMark, SetupState,
+    StepUp, StepUpResult, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -35,6 +35,9 @@ pub enum GatewayRequest {
         /// Where the setup listener is, at most [`MAX_SETUP_ADDRESSES`]: the temporary certificate names
         /// these addresses. None when it is closed.
         setup: Vec<ListenerAddress>,
+        /// What the Gateway has for the name it was told last, chosen or given (Story 8.3); `None` before it was told
+        /// one.
+        certificate: Option<CertificateReport>,
     },
     /// What a client may know of the instance before anybody signed in.
     Instance,
@@ -43,6 +46,23 @@ pub enum GatewayRequest {
     Setup(Option<SessionSecret>),
     /// A setup code, which opens a session of the setup (Story 8.2).
     OpenSetup(SetupCode),
+    /// What the instance is to be called (Story 8.3).
+    ChooseName {
+        /// The session of the setup.
+        session: SessionSecret,
+        /// What was said.
+        name: NewName,
+    },
+    /// What shows that a browser reached the chosen name. The Gateway asks it for a client that is there, and for no
+    /// other.
+    SetupMark,
+    /// What a browser was told there, which gives the instance its name.
+    ConfirmName {
+        /// The session of the setup.
+        session: SessionSecret,
+        /// What it brings.
+        reached: ReachedName,
+    },
     /// A challenge for a login. The Core keeps nothing of it.
     LoginChallenge,
     /// What the device of this id signs to have a session bound to it. The Core keeps nothing of it, and does not say
@@ -184,10 +204,14 @@ impl RequestBody for GatewayRequest {
             Self::Listeners { .. }
             | Self::Instance
             | Self::Setup(_)
+            | Self::SetupMark
             | Self::LoginChallenge
             | Self::DeviceNonce(_)
             | Self::FramedContent { .. } => false,
-            Self::OpenSetup(_) | Self::Login(_) => true,
+            Self::OpenSetup(_)
+            | Self::ChooseName { .. }
+            | Self::ConfirmName { .. }
+            | Self::Login(_) => true,
             Self::InSession { request, .. } => request.writes(),
         }
     }
@@ -196,8 +220,11 @@ impl RequestBody for GatewayRequest {
 impl Wire for GatewayRequest {
     fn to_cbor(&self) -> Cbor {
         match self {
-            Self::Listeners { setup } => {
-                wire::tagged("listeners", wire::record([("setup", setup.to_cbor())]))
+            Self::Listeners { setup, certificate } => {
+                let certificate = certificate.as_ref();
+                let certificate = certificate.map(|report| ("certificate", report.to_cbor()));
+                let fields = [("setup", setup.to_cbor())].into_iter().chain(certificate);
+                wire::tagged("listeners", wire::record(fields))
             }
             Self::Instance => Cbor::from("instance"),
             Self::Setup(session) => {
@@ -205,6 +232,18 @@ impl Wire for GatewayRequest {
                 wire::tagged("setup", wire::record(session))
             }
             Self::OpenSetup(code) => wire::tagged("open_setup", code.to_cbor()),
+            Self::ChooseName { session, name } => wire::tagged(
+                "choose_name",
+                wire::record([("session", session.to_cbor()), ("name", name.to_cbor())]),
+            ),
+            Self::SetupMark => Cbor::from("setup_mark"),
+            Self::ConfirmName { session, reached } => wire::tagged(
+                "confirm_name",
+                wire::record([
+                    ("session", session.to_cbor()),
+                    ("reached", reached.to_cbor()),
+                ]),
+            ),
             Self::LoginChallenge => Cbor::from("login_challenge"),
             Self::Login(login) => wire::tagged("login", login.to_cbor()),
             Self::DeviceNonce(device) => wire::tagged("device_nonce", device.to_cbor()),
@@ -234,6 +273,7 @@ impl Wire for GatewayRequest {
             "listeners" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let setup: Vec<ListenerAddress> = fields.required("setup")?;
+                let certificate = fields.optional("certificate")?;
                 fields.finish()?;
                 if setup.len() > MAX_SETUP_ADDRESSES {
                     return Err(DecodeError::Invalid {
@@ -241,7 +281,7 @@ impl Wire for GatewayRequest {
                         reason: "too many addresses",
                     });
                 }
-                Ok(Self::Listeners { setup })
+                Ok(Self::Listeners { setup, certificate })
             }
             "instance" => read.no_payload(TYPE).map(|()| Self::Instance),
             "setup" => {
@@ -250,6 +290,23 @@ impl Wire for GatewayRequest {
                 fields.finish().map(|()| Self::Setup(session))
             }
             "open_setup" => SetupCode::from_cbor(read.payload(TYPE)?).map(Self::OpenSetup),
+            "choose_name" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::ChooseName {
+                    session: fields.required("session")?,
+                    name: fields.required("name")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "setup_mark" => read.no_payload(TYPE).map(|()| Self::SetupMark),
+            "confirm_name" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::ConfirmName {
+                    session: fields.required("session")?,
+                    reached: fields.required("reached")?,
+                };
+                fields.finish().map(|()| request)
+            }
             "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
             "login" => Login::from_cbor(read.payload(TYPE)?).map(Self::Login),
             "device_nonce" => Id::from_cbor(read.payload(TYPE)?).map(Self::DeviceNonce),
@@ -272,6 +329,34 @@ impl Wire for GatewayRequest {
             }
             _ => Err(read.unknown(TYPE)),
         }
+    }
+}
+
+/// What the Gateway has for a name of the instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CertificateReport {
+    /// The name.
+    pub name: InstanceName,
+    /// What it has.
+    pub finding: CertificateFinding,
+}
+
+impl Wire for CertificateReport {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("name", self.name.to_cbor()),
+            ("finding", self.finding.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "CertificateReport")?;
+        let report = Self {
+            name: fields.required("name")?,
+            finding: fields.required("finding")?,
+        };
+        fields.finish()?;
+        Ok(report)
     }
 }
 
@@ -338,8 +423,10 @@ pub enum GatewayReply {
     Listeners(ListenerState),
     /// To [`GatewayRequest::Instance`].
     Instance(InstanceState),
-    /// To [`GatewayRequest::Setup`].
+    /// To [`GatewayRequest::Setup`], [`GatewayRequest::ChooseName`] and [`GatewayRequest::ConfirmName`].
     Setup(SetupState),
+    /// To [`GatewayRequest::SetupMark`].
+    SetupMark(SetupMark),
     /// To [`GatewayRequest::OpenSetup`]: the setup is open for this browser.
     SetupOpened(NewSetupSession),
     /// To [`GatewayRequest::LoginChallenge`].
@@ -446,6 +533,7 @@ impl GatewayReply {
             Self::Listeners(_)
             | Self::Instance(_)
             | Self::Setup(_)
+            | Self::SetupMark(_)
             | Self::LoginChallenge(_)
             | Self::DeviceNonce(_)
             | Self::Session(_)
@@ -465,6 +553,7 @@ impl Wire for GatewayReply {
             Self::Listeners(state) => wire::tagged("listeners", state.to_cbor()),
             Self::Instance(state) => wire::tagged("instance", state.to_cbor()),
             Self::Setup(state) => wire::tagged("setup", state.to_cbor()),
+            Self::SetupMark(mark) => wire::tagged("setup_mark", mark.to_cbor()),
             Self::SetupOpened(session) => wire::tagged("setup_opened", session.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
             Self::DeviceNonce(given) => wire::tagged("device_nonce", given.to_cbor()),
@@ -488,6 +577,7 @@ impl Wire for GatewayReply {
             "listeners" => ListenerState::from_cbor(payload).map(Self::Listeners),
             "instance" => InstanceState::from_cbor(payload).map(Self::Instance),
             "setup" => SetupState::from_cbor(payload).map(Self::Setup),
+            "setup_mark" => SetupMark::from_cbor(payload).map(Self::SetupMark),
             "setup_opened" => NewSetupSession::from_cbor(payload).map(Self::SetupOpened),
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
             "device_nonce" => DeviceNonce::from_cbor(payload).map(Self::DeviceNonce),
@@ -585,6 +675,9 @@ pub struct ListenerState {
     pub temporary: Option<TemporaryCertificate>,
     /// What the instance is called, which decides for what host a request may be (Story 7.6, AC10).
     pub naming: Naming,
+    /// The name chosen for the instance, until a browser reached it so (Story 8.3): a request for it is one for the
+    /// mark alone.
+    pub chosen: Option<InstanceName>,
 }
 
 /// What an instance is called.
@@ -603,7 +696,7 @@ impl Wire for Naming {
         match self {
             Self::Unread => Cbor::from("unread"),
             Self::Unnamed => Cbor::from("unnamed"),
-            Self::Named(name) => wire::tagged("named", Cbor::from(name.as_str())),
+            Self::Named(name) => wire::tagged("named", name.to_cbor()),
         }
     }
 
@@ -613,12 +706,7 @@ impl Wire for Naming {
         match read.name {
             "unread" => read.no_payload(TYPE).map(|()| Self::Unread),
             "unnamed" => read.no_payload(TYPE).map(|()| Self::Unnamed),
-            "named" => InstanceName::new(&String::from_cbor(read.payload(TYPE)?)?)
-                .map(Self::Named)
-                .ok_or(DecodeError::Invalid {
-                    type_name: TYPE,
-                    reason: "it is no name of an instance",
-                }),
+            "named" => InstanceName::from_cbor(read.payload(TYPE)?).map(Self::Named),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -633,7 +721,8 @@ impl Wire for ListenerState {
                 ("naming", self.naming.to_cbor()),
             ]
             .into_iter()
-            .chain(temporary.map(|made| ("temporary", made.to_cbor()))),
+            .chain(temporary.map(|made| ("temporary", made.to_cbor())))
+            .chain(self.chosen.as_ref().map(|name| ("chosen", name.to_cbor()))),
         )
     }
 
@@ -643,6 +732,7 @@ impl Wire for ListenerState {
             naming: fields.required("naming")?,
             bootstrap_complete: fields.required("bootstrap_complete")?,
             temporary: fields.optional("temporary")?,
+            chosen: fields.optional("chosen")?,
         };
         fields.finish()?;
         Ok(state)
@@ -691,7 +781,7 @@ impl Wire for TemporaryCertificate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::sample;
+    use crate::client::{SetupName, sample};
     use crate::wire::{ByteString, decode, encode};
 
     fn addresses(count: usize) -> Vec<ListenerAddress> {
@@ -711,16 +801,38 @@ mod tests {
         SessionSecret::from_bytes([0xc9; crate::session::SESSION_SECRET_LEN])
     }
 
+    fn findings() -> [CertificateFinding; 2] {
+        let chosen = sample::chosen_name().certificate;
+        [chosen.expect("a finding"), CertificateFinding::BehindProxy]
+    }
+
+    fn report(finding: CertificateFinding) -> CertificateReport {
+        CertificateReport {
+            name: InstanceName::new("home.example.org").expect("a name"),
+            finding,
+        }
+    }
+
     #[test]
     fn every_request_round_trips_and_says_whether_it_writes() {
         let listeners = [0, 1, 2, MAX_SETUP_ADDRESSES].map(|count| GatewayRequest::Listeners {
             setup: addresses(count),
+            certificate: findings().into_iter().nth(count).map(report),
         });
         let others = [
             GatewayRequest::Instance,
             GatewayRequest::Setup(None),
             GatewayRequest::Setup(Some(secret())),
             GatewayRequest::OpenSetup(sample::setup_code()),
+            GatewayRequest::ChooseName {
+                session: secret(),
+                name: sample::new_name(),
+            },
+            GatewayRequest::SetupMark,
+            GatewayRequest::ConfirmName {
+                session: secret(),
+                reached: sample::reached_name(),
+            },
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
             GatewayRequest::DeviceNonce(sample::id()),
@@ -752,10 +864,14 @@ mod tests {
                 GatewayRequest::Listeners { .. }
                 | GatewayRequest::Instance
                 | GatewayRequest::Setup(_)
+                | GatewayRequest::SetupMark
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::DeviceNonce(_)
                 | GatewayRequest::FramedContent { .. } => false,
-                GatewayRequest::OpenSetup(_) | GatewayRequest::Login(_) => true,
+                GatewayRequest::OpenSetup(_)
+                | GatewayRequest::ChooseName { .. }
+                | GatewayRequest::ConfirmName { .. }
+                | GatewayRequest::Login(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
                     SessionRequest::State
                     | SessionRequest::SessionId
@@ -815,6 +931,7 @@ mod tests {
     fn more_addresses_than_the_bound_are_refused() {
         let request = GatewayRequest::Listeners {
             setup: addresses(MAX_SETUP_ADDRESSES + 1),
+            certificate: None,
         };
         let bytes = encode(&request).expect("in the profile");
         assert!(matches!(
@@ -844,6 +961,7 @@ mod tests {
 
     fn replies() -> Vec<GatewayReply> {
         let name = InstanceName::new("home.example.org").expect("a name");
+        let chosen = Some(name.clone());
         let namings = [Naming::Unread, Naming::Unnamed, Naming::Named(name)];
         let mut replies: Vec<GatewayReply> = [None, Some(temporary())]
             .into_iter()
@@ -851,6 +969,7 @@ mod tests {
                 namings.clone().map(|naming| ListenerState {
                     bootstrap_complete: naming == Naming::Unnamed,
                     temporary: temporary.clone(),
+                    chosen: chosen.clone().filter(|_| naming == Naming::Unnamed),
                     naming,
                 })
             })
@@ -878,7 +997,14 @@ mod tests {
             GatewayReply::Setup(SetupState::CodeNeeded),
             GatewayReply::SetupOpened(NewSetupSession {
                 secret: secret(),
-                state: SetupState::Open,
+                state: SetupState::NameNeeded,
+            }),
+            GatewayReply::Setup(SetupState::NameChosen(sample::chosen_name())),
+            GatewayReply::Setup(SetupState::Named(SetupName {
+                name: sample::new_name().name,
+            })),
+            GatewayReply::SetupMark(SetupMark {
+                mark: sample::reached_name().mark,
             }),
             GatewayReply::LoginChallenge(challenge.clone()),
             GatewayReply::DeviceNonce(DeviceNonce {

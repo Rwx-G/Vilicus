@@ -10,6 +10,7 @@ import { routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS, SILENCE_MS } from "../src/instance.ts";
 import { languages } from "../src/language.ts";
 import { pages } from "../src/pages.ts";
+import { en } from "../src/text/en.ts";
 import { textIn } from "../src/text.ts";
 import { BROWSERS, launch } from "./browsers.mjs";
 import { proxy, witness } from "./server.mjs";
@@ -48,6 +49,11 @@ const json = (status, body) => ({
 });
 /** The texts of a browser that prefers no language of the client but English, as each page here unless it says so. */
 const text = (key, ...given) => textIn("en", key, ...given);
+/** What can be wrong with a certificate, by the texts there are for it. */
+const FINDING = "setup.finding.";
+const FAULTS_OF_CERTIFICATE = Object.keys(en)
+  .filter((key) => key.startsWith(FINDING) && !["ready", "behind_proxy", "own_authority"].includes(key.slice(FINDING.length)))
+  .map((key) => key.slice(FINDING.length));
 const WAITS = { seconds: AGAIN_MS / 1000 };
 /** Browsers by the languages they prefer, the first first, and the one the client then has. */
 const PREFERRED = [
@@ -75,6 +81,13 @@ let setup;
 let opened;
 /** The code that came last. */
 let codeGiven;
+/** What it answers to a name that is chosen, and to one that is confirmed, and what came with each. */
+let nameAnswered;
+let nameGiven;
+let confirmAnswered;
+let markGiven;
+/** The name that the Gateway lets its page ask, as it learnt it from the Core. */
+let nameAllowed;
 /** Whether the script of the client does not come. */
 let isScriptGone = false;
 /** What the answer of the Core waits for. */
@@ -114,6 +127,18 @@ before(async () => {
       codeGiven = JSON.parse(Buffer.concat(await request.toArray())).body.code;
       return opened;
     }
+    if (path === routes.chooseName.path) {
+      nameGiven = JSON.parse(Buffer.concat(await request.toArray())).body;
+      return nameAnswered;
+    }
+    if (path === routes.confirmName.path) {
+      markGiven = JSON.parse(Buffer.concat(await request.toArray())).body;
+      return confirmAnswered;
+    }
+    if (path === "/" && nameAllowed !== undefined) {
+      const policy = own.headers["content-security-policy"].replace("connect-src 'self'", `connect-src 'self' https://${nameAllowed}`);
+      return { ...own, headers: { ...own.headers, "content-security-policy": policy } };
+    }
     if (path !== routes.instance.path) {
       return isModule(path) ? script(own) : own;
     }
@@ -152,6 +177,7 @@ for (const browser of BROWSERS) {
       async function open(more = {}) {
         session = refusal("session.ended", "not_retryable");
         setup = refusal("gateway.not_found", "not_retryable");
+        nameAllowed = undefined;
         await context?.close();
         context = await launched.newContext({ ...options, ...more });
         // It listens and tries nothing, so it may come from outside the page.
@@ -174,7 +200,7 @@ for (const browser of BROWSERS) {
         });
         page.on("request", (request) => {
           const { origin } = new URL(request.url());
-          if (![GATEWAY, ANSWERED, SET, PROBED, CONTROL].includes(origin)) {
+          if (![GATEWAY, ANSWERED, SET, PROBED, CONTROL, `https://${nameAllowed}`].includes(origin)) {
             faults.push(`asked ${request.url()}`);
           }
         });
@@ -376,16 +402,16 @@ for (const browser of BROWSERS) {
       test("Story 8.2: a code that is right opens the setup, from its title", async () => {
         answer = json(200, { bootstrap_complete: false });
         setup = json(200, { kind: "code_needed" });
-        opened = json(200, { kind: "open" });
+        opened = json(200, { kind: "name_needed" });
         await page.goto(`${ANSWERED}/`);
         await field().fill("abcd-1234");
         setup = opened;
         await page.getByRole("button", { name: text("setup.open_it") }).click();
-        await title("setup.open").waitFor();
+        await title("setup.name_needed").waitFor();
         await page.waitForFunction(() => document.activeElement.shadowRoot?.activeElement?.localName === "h1");
         assert.equal(await field().count(), 0);
         await page.reload();
-        await title("setup.open").waitFor();
+        await title("setup.name_needed").waitFor();
         // Root had another code made: the setup is this browser's no more.
         setup = json(200, { kind: "code_needed" });
         await page.reload();
@@ -404,10 +430,154 @@ for (const browser of BROWSERS) {
           await page.goto(`${ANSWERED}/`);
           await field().fill("abcd-1234");
           opened = given;
-          setup = json(200, { kind: "open" });
+          setup = json(200, { kind: "name_needed" });
           await field().press("Enter");
-          await title("setup.open").waitFor();
+          await title("setup.name_needed").waitFor();
         }
+        await assertClean();
+      });
+
+      const CHOSEN = "home.example.org";
+      const nameChosen = (more = {}) =>
+        json(200, {
+          kind: "name_chosen",
+          value: { name: CHOSEN, certificate_source: "files", certificate: { kind: "missing" }, can_be_checked: false, ...more },
+        });
+      const ready = (has_own_authority = false) => ({
+        certificate: { kind: "ready", value: { valid_until: "2026-12-25T12:00:00.000Z", has_own_authority } },
+        can_be_checked: true,
+      });
+      const nameField = () => page.getByLabel(text("setup.name"), { exact: true });
+      const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
+      const says = (key, ...given) => page.getByText(text(key, ...given), { exact: true });
+
+      test("Story 8.3: the help to find the fingerprint opens in place, and all of it is there", async () => {
+        answer = json(200, { bootstrap_complete: false });
+        setup = json(200, { kind: "code_needed" });
+        await page.goto(`${ANSWERED}/`);
+        await says("setup.step.fingerprint").waitFor();
+        const help = ["where", "compare", "chrome", "firefox"].map((part) => says(`setup.fingerprint.${part}`));
+        for (const each of help) {
+          assert.equal(await each.isVisible(), false);
+        }
+        await says("setup.fingerprint.how").click();
+        for (const each of help) {
+          await each.waitFor();
+        }
+        await assertClean();
+      });
+
+      test("Story 8.3, AC1, AC7 and AC10: a name is shown as it is understood, beside what it holds the household to", async () => {
+        answer = json(200, { bootstrap_complete: false });
+        setup = json(200, { kind: "name_needed" });
+        await page.goto(`${ANSWERED}/`);
+        await title("setup.name_needed").waitFor();
+        for (const warning of ["keep", "https", "others", "expiry"]) {
+          assert.ok(await says(`setup.name.${warning}`).isVisible());
+        }
+        nameGiven = undefined;
+        for (const [typed, why] of [["10.0.0.10", "error.setup.name_is_address"], ["home", "error.setup.name_refused"]]) {
+          await nameField().fill(typed);
+          await press("setup.name.use");
+          await says(why).waitFor();
+          assert.equal(await nameField().inputValue(), typed);
+        }
+        assert.equal(nameGiven, undefined, "what is no name was sent");
+        await nameField().fill("M\u00fcller.Example.");
+        await says("setup.name.understood", { host: "xn--mller-kva.example" }).waitFor();
+        nameAnswered = refusal("setup.session_ended", "not_retryable");
+        await press("setup.name.use");
+        await says("error.setup.session_ended").waitFor();
+        assert.deepEqual(nameGiven, { name: "xn--mller-kva.example", certificate_source: "files" });
+        // Whoever went to look at their DNS comes back to what they typed.
+        const again = page.waitForResponse((response) => response.url().endsWith(routes.setup.path));
+        await page.evaluate(() => dispatchEvent(new Event("online")));
+        await again;
+        await page.waitForTimeout(200);
+        await nameField().fill(CHOSEN);
+        await page.getByLabel(text("setup.source.proxy"), { exact: true }).check();
+        await says("setup.source.proxy.explanation").waitFor();
+        nameAnswered = nameChosen({ certificate_source: "proxy" });
+        setup = nameAnswered;
+        nameAllowed = CHOSEN;
+        // The page comes again, with the policy that lets it ask the name.
+        const reloaded = page.waitForEvent("load");
+        await press("setup.name.use");
+        await reloaded;
+        await title("setup.name_chosen").waitFor();
+        assert.deepEqual(nameGiven, { name: CHOSEN, certificate_source: "proxy" });
+        await says("setup.check.proxy").waitFor();
+        await assertClean();
+        await assertNothingKept();
+      });
+
+      test("Story 8.3, AC2 and AC3: the name is taken once this browser reached it, and not before", async () => {
+        answer = json(200, { bootstrap_complete: false });
+        nameAllowed = CHOSEN;
+        setup = nameChosen();
+        markGiven = undefined;
+        /** What the browser gets at the name, or nothing where it does not take the certificate. */
+        let atName;
+        let marks = 0;
+        await context.route(`https://${CHOSEN}/**`, (route) => {
+          marks += 1;
+          const headers = { "access-control-allow-origin": ANSWERED, "content-type": "application/json" };
+          return atName === undefined ? route.abort("connectionfailed") : route.fulfill({ ...atName, headers });
+        });
+        await page.goto(`${ANSWERED}/`);
+        await says("setup.finding.missing").waitFor();
+        await press("setup.check.run");
+        await says("setup.check.not_yet").waitFor();
+        assert.equal(marks, 0);
+        setup = nameChosen(ready(true));
+        await press("setup.check.run");
+        await says("setup.not_reached").waitFor();
+        await says("setup.finding.own_authority").waitFor();
+        assert.equal(marks, 1);
+        assert.equal(markGiven, undefined, "a name was confirmed that this browser does not reach");
+        atName = json(200, { mark: "AAAA" });
+        confirmAnswered = refusal("setup.name_not_reached", "not_retryable");
+        await press("setup.check.run");
+        await says("error.setup.name_not_reached").waitFor();
+        assert.deepEqual(markGiven, { name: CHOSEN, mark: "AAAA" });
+        confirmAnswered = json(200, { kind: "named", value: { name: CHOSEN } });
+        await press("setup.check.run");
+        await title("setup.named").waitFor();
+        await page.waitForFunction(() => document.activeElement.shadowRoot?.activeElement?.localName === "h1");
+        await says("setup.command.token").waitFor();
+        const link = page.getByRole("link", { name: text("setup.address", { host: CHOSEN }), exact: true });
+        assert.equal(await link.getAttribute("href"), `https://${CHOSEN}/`);
+        assert.equal(page.url(), `${ANSWERED}/`, "the page says what is needed before it goes anywhere");
+        await assertClean();
+      });
+
+      test("Story 8.3: a page older than the name comes again before it asks it, and another name can be chosen", async () => {
+        answer = json(200, { bootstrap_complete: false });
+        setup = nameChosen(ready());
+        await page.goto(`${ANSWERED}/`);
+        await title("setup.name_chosen").waitFor();
+        let marks = 0;
+        await context.route(`https://${CHOSEN}/**`, (route) => {
+          marks += 1;
+          return route.abort("connectionfailed");
+        });
+        nameAllowed = CHOSEN;
+        const reloaded = page.waitForEvent("load");
+        await press("setup.check.run");
+        await reloaded;
+        await title("setup.name_chosen").waitFor();
+        assert.equal(marks, 0, "the policy let the older page ask");
+        // The browser says in its console that it stopped the older page.
+        faults = [];
+        await press("setup.check.run");
+        await says("setup.not_reached").waitFor();
+        assert.equal(marks, 1);
+        await press("setup.name.another");
+        await title("setup.name_needed").waitFor();
+        await nameField().fill("other.example.org");
+        await page.evaluate(() => dispatchEvent(new Event("online")));
+        await page.waitForTimeout(300);
+        assert.equal(await nameField().inputValue(), "other.example.org");
         await assertClean();
       });
 
@@ -687,14 +857,23 @@ for (const browser of BROWSERS) {
 
       test("Story 7.4: every state fits a small phone with letters twice as large, in each language", async () => {
         const notSetUp = json(200, { bootstrap_complete: false });
-        const isInSetup = json(200, { bootstrap_complete: false });
+        /** The steps of the setup, by the pictures of them. */
+        const steps = new Map([
+          ["setup", json(200, { kind: "code_needed" })],
+          ["setup-name", json(200, { kind: "name_needed" })],
+          ...FAULTS_OF_CERTIFICATE.map((kind) => [`setup-check-${kind}`, nameChosen({ certificate: { kind } })]),
+          ["setup-check-ready", nameChosen(ready(true))],
+          ["setup-check-proxy", nameChosen({ certificate_source: "proxy", certificate: { kind: "behind_proxy" } })],
+          ["setup-named", json(200, { kind: "named", value: { name: CHOSEN } })],
+        ]);
+        const inSetup = new Map([...steps.keys()].map((step) => [json(200, { bootstrap_complete: false }), step]));
         const isSignedIn = json(200, { bootstrap_complete: true });
         const nobody = session;
         const states = [
           ...errorsOfApi().map((key) => refusal(key.replace("error.", ""), "retryable")),
           ...["retryable", "not_retryable", "newer_class"].map((retry_class) => refusal("newer.code", retry_class)),
           notSetUp,
-          isInSetup,
+          ...inSetup.keys(),
           json(200, { bootstrap_complete: true }),
           isSignedIn,
           null,
@@ -704,7 +883,7 @@ for (const browser of BROWSERS) {
           for (const path of ["/", "/nothing"]) {
             for (const state of path === "/" ? states : [states[0]]) {
               answer = state;
-              setup = state === isInSetup ? json(200, { kind: "code_needed" }) : refusal("gateway.not_found", "not_retryable");
+              setup = steps.get(inSetup.get(state)) ?? refusal("gateway.not_found", "not_retryable");
               session = state === isSignedIn ? json(200, { member: "a", proof_minutes: 240 }) : nobody;
               await page.goto(`${ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");
@@ -720,9 +899,12 @@ for (const browser of BROWSERS) {
                 }
                 const range = document.createRange();
                 const isOutside = (box) => box.left < 0 || box.right > innerWidth + 0.5;
-                const form = shadowRoot.querySelector("vilicus-setup-code")?.shadowRoot;
+                const form = shadowRoot.querySelector("vilicus-setup-code, vilicus-setup-name, vilicus-setup-check")?.shadowRoot;
+                for (const help of form?.querySelectorAll("details") ?? []) {
+                  help.open = true;
+                }
                 const all = (names) => [shadowRoot, form].flatMap((root) => [...(root?.querySelectorAll(names) ?? [])]);
-                const parts = all("h1, p, a, button, li, code, label, input").filter((element) => {
+                const parts = all("h1, h2, p, a, button, li, code, label, legend, summary, input").filter((element) => {
                   range.selectNodeContents(element);
                   const isCut = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0;
                   return isCut || [element.getBoundingClientRect(), ...range.getClientRects()].some(isOutside);
@@ -740,13 +922,13 @@ for (const browser of BROWSERS) {
                   }
                   return false;
                 };
-                parts.push(...all("h1, button, label").filter(isSplit));
+                parts.push(...all("h1, button, label, summary").filter(isSplit));
                 const isWider = document.documentElement.scrollWidth > innerWidth;
                 return [...(isWider ? ["the page"] : []), ...parts.map((element) => element.textContent.trim())];
               });
               assert.deepEqual(outside, [], `${language} ${path} ${JSON.stringify(state)}`);
-              if (state === notSetUp || state === isInSetup) {
-                const shot = state === isInSetup ? "setup-large-letters" : "large-letters";
+              if (state === notSetUp || inSetup.has(state)) {
+                const shot = inSetup.has(state) ? `${inSetup.get(state)}-large-letters` : "large-letters";
                 await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-${shot}.png`, fullPage: true });
               }
             }
@@ -797,18 +979,22 @@ for (const browser of BROWSERS) {
       test("screenshots", async () => {
         const states = [
           ["signed-out", json(200, { bootstrap_complete: true }), "session.signed_out"],
-          ["setup", json(200, { bootstrap_complete: false }), "setup.code_needed"],
+          ["setup", json(200, { bootstrap_complete: false }), "setup.code_needed", json(200, { kind: "code_needed" })],
+          ["setup-name", json(200, { bootstrap_complete: false }), "setup.name_needed", json(200, { kind: "name_needed" })],
+          ["setup-check", json(200, { bootstrap_complete: false }), "setup.name_chosen", nameChosen(ready(true))],
+          ["setup-proxy", json(200, { bootstrap_complete: false }), "setup.name_chosen", nameChosen({ certificate_source: "proxy", certificate: { kind: "behind_proxy" }, can_be_checked: true })],
+          ["setup-named", json(200, { bootstrap_complete: false }), "setup.named", json(200, { kind: "named", value: { name: CHOSEN } })],
           ["not-available", refusal("gateway.core_unavailable", "retryable"), "instance.unavailable"],
         ];
         for (const language of languages) {
           for (const colorScheme of ["light", "dark"]) {
-            for (const [state, given, heading] of states) {
+            for (const [state, given, heading, step] of states) {
               answer = given;
               await open({ colorScheme, locale: language });
-              setup = json(200, { kind: "code_needed" });
+              setup = step ?? setup;
               await page.goto(`${ANSWERED}/`);
               await title(heading, language).waitFor();
-              await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-${colorScheme}-${state}.png` });
+              await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-${colorScheme}-${state}.png`, fullPage: true });
             }
           }
         }

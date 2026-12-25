@@ -468,15 +468,21 @@ impl Access {
     /// name are refused by their relying party: a renaming has each member enrol again (Story 8.x, `vilicus
     /// instance rename`).
     pub async fn name_instance(&self, name: InstanceName) -> Result<(), ApiError> {
+        self.renamed(move |tables| tables.set_instance_name(&name))
+            .await
+    }
+
+    /// Runs `work`, which may change the name of the instance, in one transaction of `core.db`.
+    pub(crate) async fn renamed<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
+    ) -> Result<T, ApiError> {
         let core_db = self.core_db()?;
         let mut known = self.known().await?;
-        let stored = name.clone();
-        core_db
-            .passkeys(move |tables| tables.set_instance_name(&stored))
-            .await
-            .map_err(|_| ApiError::StorageUnavailable)?;
-        known.name = Some(name);
-        Ok(())
+        let done = core_db.passkeys(move |tables| Ok((work(tables)?, tables.instance_name()?)));
+        let (done, name) = done.await.map_err(|_| ApiError::StorageUnavailable)?;
+        known.name = name;
+        Ok(done)
     }
 
     /// The relying party the instance is. There is none before it has its name, and no ceremony without one.

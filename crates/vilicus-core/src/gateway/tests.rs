@@ -35,7 +35,21 @@ fn service_of(setup: Setup, core: &AccessCore) -> GatewayService {
     let clocks = Arc::new(crate::clock::HostClocks::default());
     let (access, trail) = (core.access.clone(), core.trail.clone());
     let bootstrap = crate::bootstrap::tests::pending(&trail);
-    GatewayService::new(Arc::new(setup), bootstrap, access, trail, clocks)
+    let names = NameSetup::new(bootstrap, access, Arc::new(setup));
+    GatewayService::new(names, trail, clocks)
+}
+
+impl Setup {
+    /// Has the Gateway say `report`.
+    pub(crate) fn say(&self, report: CertificateReport) {
+        self.state().report = Some(report);
+    }
+
+    /// Whether the setup listener `at` has a certificate.
+    pub(crate) fn is_served_at(&self, at: ListenerAddress) -> bool {
+        let state = self.listeners(&[at], Naming::Unnamed, false, reading(0));
+        state.expect("answered").temporary.is_some()
+    }
 }
 
 fn made(state: Result<ListenerState, GatewayRefused>) -> TemporaryCertificate {
@@ -202,6 +216,7 @@ fn the_temporary_certificate_ends_with_the_instance_certificate() {
                 bootstrap_complete,
                 temporary: None,
                 naming: Naming::Unnamed,
+                chosen: None,
             }
         );
         assert!(setup.state().temporary.is_none());
@@ -245,6 +260,7 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     assert_eq!(ask(GatewayRequest::Instance), Ok(instance));
     let listeners = GatewayRequest::Listeners {
         setup: vec![at("10.0.2.17")],
+        certificate: None,
     };
     let Ok(GatewayReply::Listeners(state)) = ask(listeners.clone()) else {
         panic!("not answered");
@@ -253,6 +269,7 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     assert_eq!(state.naming, Naming::Unnamed);
     let moved = GatewayRequest::Listeners {
         setup: vec![at("10.0.2.20")],
+        certificate: None,
     };
     let refused = ask(moved).expect_err("too soon");
     assert_eq!(refused.code.as_str(), "gateway.too_soon");
@@ -268,7 +285,7 @@ fn the_gateway_is_told_of_the_end_of_the_bootstrap_and_no_earlier() {
     let sockets = Core::new(LIMITS);
     let bootstrap = core.bootstrap("gateway-told");
     let mut service = service_of(setup(), &core);
-    service.bootstrap = bootstrap.clone();
+    service.names.bootstrap = bootstrap.clone();
     let unit = PeerUnit::parse(UNIT).expect("a unit");
     let mut client = sockets.client_of(unit, Arc::new(service));
     client.greet(UNIT);
@@ -276,7 +293,10 @@ fn the_gateway_is_told_of_the_end_of_the_bootstrap_and_no_earlier() {
     let mut is_told = || {
         number += 1;
         let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an id");
-        let listeners = GatewayRequest::Listeners { setup: Vec::new() };
+        let listeners = GatewayRequest::Listeners {
+            setup: Vec::new(),
+            certificate: None,
+        };
         let request = Request::read(id, listeners).expect("a request that reads");
         client.send(&Message::<_, GatewayReply>::Request(request));
         match client.receive::<Message<GatewayRequest, GatewayReply>>() {
@@ -297,7 +317,11 @@ fn the_gateway_is_told_of_the_end_of_the_bootstrap_and_no_earlier() {
 
 /// What [`kept`] reads, the temporary certificate by its addresses, its time and its bytes.
 type Kept = (
-    (bool, Option<(Vec<IpAddr>, Duration, Vec<u8>)>),
+    (
+        bool,
+        Option<(Vec<IpAddr>, Duration, Vec<u8>)>,
+        Option<CertificateReport>,
+    ),
     crate::bootstrap::tests::Kept,
     crate::passkeys::access::tests::Kept,
 );
@@ -306,23 +330,27 @@ type Kept = (
 /// is among what is compared.
 fn kept(service: &GatewayService) -> Kept {
     let GatewayService {
-        setup,
-        bootstrap,
-        access,
+        names,
         trail: _,
         clocks: _,
     } = service;
+    let NameSetup {
+        bootstrap,
+        access,
+        setup,
+    } = names;
     let Setup { state } = &**setup;
     let state = state.lock().unwrap_or_else(PoisonError::into_inner);
     let State {
         certificate_installed,
         temporary,
+        report,
     } = &*state;
     let temporary = temporary.as_ref().map(|temporary| {
         let certificate = temporary.certificate.certificate().to_vec();
         (temporary.addresses.clone(), temporary.issued, certificate)
     });
-    let setup = (*certificate_installed, temporary);
+    let setup = (*certificate_installed, temporary, report.clone());
     (setup, bootstrap.kept(), access.kept())
 }
 
@@ -337,6 +365,7 @@ fn no_get_of_the_client_api_changes_anything() {
     let service = Arc::new(service_of(setup(), &access));
     made(
         service
+            .names
             .setup
             .listeners(&[at("10.0.2.23")], Naming::Unnamed, false, reading(0)),
     );
@@ -352,7 +381,12 @@ fn no_get_of_the_client_api_changes_anything() {
         let id = route.takes_id.then_some(id);
         let path = id.map_or(route.path.to_owned(), |id| format!("{}/{id}", route.path));
         let signed = route.needs_session.then(|| page.get(&path));
-        let ask = route.ask(id, None, signed).expect("it takes no body");
+        let ask = if route.of_setup {
+            route.ask_in_setup(id, None, None)
+        } else {
+            route.ask(id, None, signed)
+        };
+        let ask = ask.expect("it takes no body");
         let request = Request::read(request_id, ask.request).expect("a request that reads");
         client.send(&Message::<_, GatewayReply>::Request(request));
         let Message::Response(Response { result, .. }) =
@@ -360,10 +394,10 @@ fn no_get_of_the_client_api_changes_anything() {
         else {
             panic!("no response to {}", route.path);
         };
-        let is_of_a_record = route.takes_id && route.needs_session;
+        // There is no record with external content yet, and no name was chosen.
+        let is_not_there = (route.takes_id && route.needs_session) || route.at_chosen_name;
         match result {
-            // There is no record with external content yet.
-            Err(refused) if is_of_a_record => {
+            Err(refused) if is_not_there => {
                 assert_eq!(refused, ApiError::NotFound.to_client_error());
             }
             result => {
@@ -418,12 +452,15 @@ fn a_name_that_cannot_be_read_is_not_told_as_none() {
     let access = AccessCore::unnamed("gateway-unread");
     let core = Core::new(LIMITS);
     let mut service = service_of(setup(), &access);
-    service.access = access.without_core_db();
+    service.names.access = access.without_core_db();
     let unit = PeerUnit::parse(UNIT).expect("a unit");
     let mut client = core.client_of(unit, Arc::new(service));
     client.greet(UNIT);
     let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [7; 10]).expect("an id");
-    let listeners = GatewayRequest::Listeners { setup: Vec::new() };
+    let listeners = GatewayRequest::Listeners {
+        setup: Vec::new(),
+        certificate: None,
+    };
     let request = Request::read(id, listeners).expect("a request that reads");
     client.send(&Message::<_, GatewayReply>::Request(request));
     let Message::Response(Response { result, .. }) =

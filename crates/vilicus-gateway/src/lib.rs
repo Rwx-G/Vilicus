@@ -12,6 +12,7 @@
 mod activation;
 mod address;
 mod api;
+mod certificate;
 mod client;
 mod content;
 mod cookie;

@@ -33,6 +33,11 @@ fn serve_one(
     (address, server)
 }
 
+/// Why the pair in `directory` is refused.
+fn refusal(directory: &Path) -> CertificateError {
+    of_instance(directory).err().expect("refused")
+}
+
 /// The group the Gateway's configuration and a client that offers `groups` agree on.
 fn agreed(groups: Vec<&'static dyn SupportedKxGroup>) -> Option<NamedGroup> {
     let certificate = Certificate::of_loopback();
@@ -197,7 +202,7 @@ fn the_instance_certificate_is_read_from_the_credentials() {
     let directory = scratch();
     let first = Certificate::of_loopback();
     first.install(&directory);
-    let config = of_instance(&directory).expect("read").expect("there");
+    let config = of_instance(&directory).expect("read").expect("there").tls;
     let (address, server) = serve_one(config);
     connect(address, &first, Offer::default()).expect("the certificate of the credentials");
     assert!(server.join().expect("served").is_ok());
@@ -205,7 +210,7 @@ fn the_instance_certificate_is_read_from_the_credentials() {
     // Renewed, and read by the process that starts next: the old one is served no more.
     let renewed = Certificate::of_loopback();
     renewed.install(&directory);
-    let config = of_instance(&directory).expect("read").expect("there");
+    let config = of_instance(&directory).expect("read").expect("there").tls;
     let (address, _server) = serve_one(Arc::clone(&config));
     connect(address, &renewed, Offer::default()).expect("the renewed certificate");
     let (address, _server) = serve_one(config);
@@ -221,7 +226,8 @@ fn a_certificate_with_its_chain_is_read() {
     let path = directory.join(CERTIFICATE);
     let chain = fs::read_to_string(&path).expect("read") + &issuer;
     fs::write(path, chain).expect("written");
-    assert!(of_instance(&directory).expect("read").is_some());
+    let read = of_instance(&directory).expect("read").expect("there");
+    assert_eq!(read.chain.len(), 2);
 }
 
 #[test]
@@ -236,7 +242,7 @@ fn half_a_pair_or_a_wrong_one_is_refused() {
         let directory = scratch();
         Certificate::of_loopback().install(&directory);
         change(&directory);
-        of_instance(&directory).expect_err("refused").to_string()
+        refusal(&directory).to_string()
     };
     for name in [CERTIFICATE, PRIVATE_KEY] {
         let missing = refused(&|directory| {
@@ -264,7 +270,7 @@ fn an_error_says_nothing_of_the_key() {
     let directory = scratch();
     Certificate::of_loopback().install(&directory);
     fs::write(directory.join(PRIVATE_KEY), "a-secret-in-a-wrong-file").expect("written");
-    let error = of_instance(&directory).expect_err("refused");
+    let error = refusal(&directory);
     assert!(!format!("{error} {error:?}").contains("a-secret"));
 }
 

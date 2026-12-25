@@ -10,8 +10,10 @@ import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } fro
 import { type Page, pageAt } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
 import { proofView, sessionView, signedOut, signInView } from "./session.ts";
-import { setupOpen, setupView } from "./setup.ts";
+import { named, otherName, setupView } from "./setup.ts";
+import "./setup-check.ts";
 import "./setup-code.ts";
+import "./setup-name.ts";
 import { text } from "./text.ts";
 
 /** What the button says for each thing a member can do. */
@@ -207,13 +209,24 @@ class Shell extends Component {
       return ended.kind === "answered" ? signedOut : sessionView(ended);
     });
 
-  /** Vilicus took the setup code. */
-  private readonly setupOpened = async (): Promise<void> => {
+  /** A step of the setup is done: the setup says which one is next. */
+  private readonly setupWentOn = (): Promise<void> =>
+    this.showSetup(async () => setupView(await read(routes.setup, isSetupState)));
+
+  private readonly renameSetup = (): Promise<void> => this.showSetup(async () => otherName);
+
+  /** The instance has its name, and the page at the address may be gone already: nothing is asked of it. */
+  private readonly setupMoved = (): Promise<void> => {
+    const { chosen } = this.instance;
+    return this.showSetup(async () => (chosen ? named(chosen.name) : this.instance));
+  };
+
+  private async showSetup(next: () => Promise<InstanceView>): Promise<void> {
     this.signings += 1;
-    this.instance = setupOpen;
+    this.instance = await next();
     await this.updateComplete;
     this.focusTitle();
-  };
+  }
 
   private readonly runOffer = (): Promise<void> => {
     switch (this.instance.offer) {
@@ -301,10 +314,35 @@ class Shell extends Component {
   }
 
   private offered(offer: NonNullable<InstanceView["offer"]>): TemplateResult {
-    if (offer === "setup_code") {
-      return html`<vilicus-setup-code @opened=${this.setupOpened}></vilicus-setup-code>`;
+    const { chosen, host } = this.instance;
+    switch (offer) {
+      case "setup_code":
+        return html`<vilicus-setup-code @opened=${this.setupWentOn}></vilicus-setup-code>`;
+      case "setup_name":
+        return html`<vilicus-setup-name @chosen=${this.setupWentOn}></vilicus-setup-name>`;
+      case "setup_check":
+        return html`<vilicus-setup-check
+          .chosen=${chosen}
+          @renaming=${this.renameSetup}
+          @named=${this.setupMoved}
+        ></vilicus-setup-check>`;
+      case "setup_moved":
+        return this.moved(host ?? "");
+      default:
+        return html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
     }
-    return html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
+  }
+
+  /** Where the setup goes on, and what is needed there. */
+  private moved(host: string): TemplateResult {
+    return html`
+      <ol>
+        <li>${text("setup.moved.code")} <code>${text("setup.command.token")}</code></li>
+        <li>${text("setup.moved.open")} <a href=${`https://${host}/`}>${text("setup.address", { host })}</a></li>
+      </ol>
+      <p>${text("setup.moved.devices")}</p>
+      <p class="quiet">${text("setup.moved.lost")} <code>${text("setup.command.restart")}</code></p>
+    `;
   }
 
   /** What the page waits for, or does next without the member. */

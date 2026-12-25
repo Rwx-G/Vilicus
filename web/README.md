@@ -11,7 +11,9 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/main.ts`, `src/shell.ts` | What the page loads, and the frame around each page |
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
-| `src/setup.ts`, `src/setup-code.ts` | How far the setup is, and the element that asks for the setup code |
+| `src/setup.ts` | How far the setup is, and what a name is understood as |
+| `src/setup-code.ts`, `src/setup-name.ts`, `src/setup-check.ts` | The elements of its steps: the setup code, the name of the instance, and the check that this browser reaches it there |
+| `src/setup-policy.ts`, `src/setup-style.ts` | Whether the page may ask the name yet, and what the steps look like |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
 | `src/device.ts` | The key of this browser, the id and the counter of its session, in IndexedDB, and the turn of a tab: it signs the requests of a session one at a time across all tabs. Nothing else touches them, which the lint holds |
 | `src/signed.ts` | The bytes that a device signs |

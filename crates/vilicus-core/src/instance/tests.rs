@@ -231,7 +231,7 @@ fn nothing_that_is_there_is_replaced() {
         fs::write(&path, b"").expect("written");
         path
     }
-    let cases: [(&str, Plant); 14] = [
+    let cases: [(&str, Plant); 15] = [
         ("audit-log", |host| vec![put(host.data("audit/audit.db"))]),
         ("log-of-the-audit-log", |host| {
             vec![put(host.data("audit/audit.db-wal"))]
@@ -269,6 +269,9 @@ fn nothing_that_is_there_is_replaced() {
         ("wrappers", |host| vec![put(host.data("wrappers.db"))]),
         // An instance was set up here, and its files were removed (D185).
         ("set-up-before", |host| vec![put(host.data(ENDED_FILE))]),
+        ("named-before", |host| {
+            vec![put(host.data(SETUP_ENDED_FILE))]
+        }),
         ("two-keys", |host| {
             let sealed = put(host.sealed(INSTANCE_KEY));
             let clear = put(host.places.clear[0].join(INSTANCE_KEY));

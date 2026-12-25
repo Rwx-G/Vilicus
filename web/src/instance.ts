@@ -1,4 +1,4 @@
-import type { InstanceState } from "./api/client-api.generated.ts";
+import type { ChosenName, InstanceState } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import { errorTextKey, type TextKey } from "./text.ts";
 
@@ -12,9 +12,13 @@ export interface InstanceView {
    */
   readonly again: "by_itself" | "when_seen" | "on_demand" | "never";
   /** What the member can do here, beside asking again. */
-  readonly offer?: "sign_in" | "sign_out" | "prove" | "setup_code";
+  readonly offer?: "sign_in" | "sign_out" | "prove" | "setup_code" | "setup_name" | "setup_check" | "setup_moved";
   /** How often a member who is signed in is asked for their passkey again. */
   readonly proofMinutes?: number;
+  /** The name that was chosen for the instance, to be checked. */
+  readonly chosen?: ChosenName;
+  /** The name the instance has, for whoever set it up at its address. */
+  readonly host?: string;
 }
 
 export const asking: InstanceView = {

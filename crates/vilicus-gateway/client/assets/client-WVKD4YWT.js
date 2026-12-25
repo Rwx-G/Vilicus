@@ -589,6 +589,18 @@ var routes = {
   setup: { method: "GET", path: "/api/v1/setup", takesId: false, changesState: false, inSession: false },
   /** Gives the setup code, and opens the setup for this browser alone. The session is in a cookie no script reads. */
   openSetup: { method: "POST", path: "/api/v1/setup/open", takesId: false, changesState: true, inSession: false },
+  /**
+   * Says what the instance is to be called. It is called so only once a browser reached it under that name, and
+   * another one can be said until then.
+   */
+  chooseName: { method: "POST", path: "/api/v1/setup/name", takesId: false, changesState: true, inSession: false },
+  /**
+   * What shows that a browser reached the instance under the name chosen for it. It is asked there, by the setup
+   * page at the address, whose browser has to take the certificate of the name for that.
+   */
+  setupMark: { method: "GET", path: "/api/v1/setup/mark", takesId: false, changesState: false, inSession: false },
+  /** Gives the instance its name, and its certificate for good. The setup page at the address ends with it. */
+  confirmName: { method: "POST", path: "/api/v1/setup/name/confirm", takesId: false, changesState: true, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -629,6 +641,20 @@ var UINT64_END = 2n ** 64n;
 var ALPHABET = { alphabet: "base64url" };
 function newCallId() {
   return crypto.randomUUID();
+}
+function timestampFromDate(date) {
+  const text2 = date.toISOString();
+  if (!/^[0-9]{4}-/.test(text2)) {
+    throw new RangeError("not an instant from year 0 to 9999");
+  }
+  return text2;
+}
+function dateFromTimestamp(text2) {
+  const date = new Date(text2);
+  if (timestampFromDate(date) !== text2) {
+    throw new RangeError("not an instant in UTC with its milliseconds");
+  }
+  return date;
 }
 function base64UrlFromBytes(bytes) {
   return bytes.toBase64({ ...ALPHABET, omitPadding: true });
@@ -821,6 +847,28 @@ function read(route, isAnswer, ...id) {
 function readUntil(signal, route, isAnswer, ...id) {
   return ask(route, [route.path, ...id].join("/"), null, isAnswer, signal);
 }
+var REACHING_MS = 15e3;
+async function readAtName(host, { method, path }, isAnswer) {
+  try {
+    const response = await fetch(`https://${host}${path}`, {
+      method,
+      mode: "cors",
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(REACHING_MS)
+    });
+    return outcomeOf(response.ok, await response.json(), isAnswer);
+  } catch {
+    return { kind: "no_answer" };
+  }
+}
+function outcomeOf(isOk, body, isAnswer) {
+  if (isOk) {
+    return isAnswer(body) ? { kind: "answered", answer: body } : { kind: "no_answer" };
+  }
+  return isApiError(body) ? { kind: "refused", error: body } : { kind: "no_answer" };
+}
 async function change(route, body, isAnswer, callId = newCallId()) {
   const call = { call_id: callId, body };
   const outcome = await ask(route, route.path, JSON.stringify(call), isAnswer, never);
@@ -879,11 +927,7 @@ async function ask({ method, inSession }, path, json, isAnswer, signal) {
       return sent;
     }
     const { response } = sent;
-    const body = await response.json();
-    if (response.ok) {
-      return isAnswer(body) ? { kind: "answered", answer: body } : { kind: "no_answer" };
-    }
-    return isApiError(body) ? { kind: "refused", error: body } : { kind: "no_answer" };
+    return outcomeOf(response.ok, await response.json(), isAnswer);
   } catch {
     return { kind: "no_answer" };
   }
@@ -906,8 +950,17 @@ function isLoggedIn(value) {
 function isSessionId(value) {
   return hasFields(value) && typeof value["session"] === "string";
 }
+var SETUP_KINDS = {
+  code_needed: null,
+  name_needed: null,
+  name_chosen: null,
+  named: null
+};
+function isSetupMark(value) {
+  return hasFields(value) && typeof value["mark"] === "string";
+}
 function isSetupState(value) {
-  return hasFields(value) && (value["kind"] === "code_needed" || value["kind"] === "open");
+  return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(SETUP_KINDS, value["kind"]);
 }
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
@@ -1007,7 +1060,17 @@ var en = {
   "setup.code_needed.explanation": "Vilicus is installed and nobody administers it yet. A code that only the server shows proves that it is yours. If you did not install Vilicus, close this page.",
   "setup.step.command": "In a terminal on the server, run this command:",
   "setup.command.status": "sudo vilicus status",
-  "setup.step.fingerprint": "It shows a SHA-256 fingerprint. The warning beside the address of this page leads to its certificate, which has one too. Compare all of it: colons and capitals do not matter. If the browser shows two, take the one of the certificate, not of the public key. If it is cut short, click it. If they differ, stop here: this page is not your server’s.",
+  "setup.command.token": "sudo vilicus bootstrap token",
+  "setup.command.restart": "sudo vilicus bootstrap restart",
+  "setup.command.certificate": "sudo install -D -m u=rw,go= fullchain.pem /etc/credstore/vilicus.tls-certificate",
+  "setup.command.key": "sudo install -D -m u=rw,go= privkey.pem /etc/credstore/vilicus.tls-key",
+  "setup.command.gateway": "sudo systemctl reload-or-restart vilicus-gateway",
+  "setup.step.fingerprint": "It shows a SHA-256 fingerprint. The certificate of this page has to have the same one. If they differ, stop here: this page is not your server’s.",
+  "setup.fingerprint.how": "How do I find it?",
+  "setup.fingerprint.where": "The warning beside the address of this page leads to its certificate, and the fingerprints are among its details.",
+  "setup.fingerprint.compare": "Compare all of it. Colons and capitals do not matter.",
+  "setup.fingerprint.chrome": "Chrome shows two, in small letters and without colons. Take the one of the certificate, not of the public key.",
+  "setup.fingerprint.firefox": "Firefox cuts it short: click it to see all of it.",
   "setup.step.code": "It also shows a setup code. Type it below.",
   "setup.code": "Setup code",
   "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
@@ -1015,7 +1078,74 @@ var en = {
   "setup.trying": "Checking the code.",
   "setup.code_in_doubt": "Vilicus did not answer. Try again. If it then says that the code was already used, ask the server for a new one: sudo vilicus bootstrap token",
   "setup.open": "The setup is open",
-  "setup.open.explanation": "From now on, this browser alone can set up Vilicus. The next step is to give Vilicus its name, and this version cannot do that yet.",
+  "setup.open.explanation": "This browser alone can go on with the setup. The next step is to create the first administrator, and this version cannot do that yet.",
+  "setup.name_needed": "Name Vilicus",
+  "setup.name_needed.explanation": "This browser alone can now set up Vilicus. The household will open Vilicus at a name, with a certificate that browsers accept. An address in numbers is not enough: passkeys need a name.",
+  "setup.name": "Name of this Vilicus",
+  "setup.name.hint": "A whole name, such as home.example.org, without a port.",
+  "setup.name.understood": "Vilicus will be at https://{host:text}",
+  "setup.names.which": "Which name can I use?",
+  "setup.names.dns": "A free name from a dynamic DNS service",
+  "setup.names.dns.explanation": "The service gives you a name below its own. A program on the server gets the certificate and renews it through the DNS (DNS-01), so nothing has to be open to the internet.",
+  "setup.names.private": "A name of your private network",
+  "setup.names.private.explanation": "An overlay network, such as Tailscale, can give the server a name and its certificate. Each device of the household then has to join that network.",
+  "setup.names.private.android": "Android has room for one VPN at a time. The app of that network and the tunnel of Vilicus cannot run together.",
+  "setup.names.private.listen": "This version of Vilicus does not answer yet on the addresses of such a network that begin with 100.64 to 100.127. A later one will, once you name the interface with “vilicus instance listen”.",
+  "setup.names.authority": "A name of your own, with your own authority",
+  "setup.names.authority.explanation": "You make the certificate yourself, for a name that the DNS of your home knows. You then have to install your authority on every phone and every computer of the household.",
+  "setup.source": "Where does the certificate come from?",
+  "setup.source.files": "From files on the server",
+  "setup.source.files.explanation": "You put the certificate and its key on the server. No key goes through this page.",
+  "setup.source.proxy": "From a reverse proxy",
+  "setup.source.proxy.explanation": "Your proxy has the certificate. You watch yourself that it does not expire: Vilicus does not see it. The encryption that also resists a future quantum computer ends at the proxy, if the proxy offers it at all.",
+  "setup.name.before": "Before you take this name",
+  "setup.name.keep": "Choose one you will keep. Passkeys belong to a name: with another one, everybody would have to register theirs again.",
+  "setup.name.https": "Once Vilicus has it, browsers open this name over HTTPS alone, on every port, for a year after each visit.",
+  "setup.name.others": "So it has to be the name of Vilicus alone. Another service there could no longer be opened over plain HTTP. One over HTTPS, on another port, would be sent the sessions of Vilicus.",
+  "setup.name.expiry": "If the certificate expires or is lost, browsers keep the household out until there is a new one, and offer no way around it.",
+  "setup.name.use": "Use this name",
+  "setup.name.another": "Choose another name",
+  "setup.name_in_doubt": "Vilicus did not answer, and may have done it all the same. Reload this page. If it is gone, open Vilicus at its name.",
+  "setup.name_chosen": "Check the name",
+  "setup.name_chosen.explanation": "Vilicus takes this name once this browser has reached it there. Until then you can choose another.",
+  "setup.certificate": "The certificate",
+  "setup.files.explanation": "On the server, in the folder that has the two files:",
+  "setup.files.certificate": "Copy the certificate. Its file also needs those that lead to its authority.",
+  "setup.files.key": "Copy its key.",
+  "setup.files.restart": "Have Vilicus read them.",
+  "setup.files.renewal": "Have the program that renews the certificate do these three steps each time.",
+  "setup.proxy.ports": "The proxy serves the name on ports 443 and 8443, and passes each on to its own port of Vilicus.",
+  "setup.proxy.host": "It leaves the Host header as the browser sent it, with its port.",
+  "setup.proxy.closed": "It stays closed to the internet until the setup is finished.",
+  "setup.proxy.guide": "The README of the package, in /usr/share/doc/vilicus, has the settings of Vilicus and of the proxy.",
+  "setup.finding.behind_proxy": "Vilicus waits for your proxy, and does not see its certificate.",
+  "setup.finding.ready": "Vilicus has a certificate for this name, valid until {until:instant}.",
+  "setup.finding.own_authority": "Its authority is not vouched for by anybody else. That is fine for one of your own: a device accepts it once you have installed the authority there.",
+  "setup.finding.missing": "Vilicus has no certificate yet.",
+  "setup.finding.incomplete": "One of the two files is missing: Vilicus needs the certificate and its key.",
+  "setup.finding.unreadable": "Vilicus cannot read these files as a certificate and its key, in the PEM format.",
+  "setup.finding.other_key": "The key does not belong to this certificate.",
+  "setup.finding.other_name": "The certificate is for another name.",
+  "setup.finding.expired": "The certificate has expired.",
+  "setup.finding.not_yet_valid": "The certificate is not valid yet. Check the clock of the server too.",
+  "setup.finding.chain_incomplete": "The file has the certificate alone. It also needs the one of the authority that gave it, often in a file called fullchain.pem.",
+  "setup.finding.refused": "Vilicus cannot use this certificate. On the server, “journalctl -u vilicus-gateway” says why.",
+  "setup.check": "The check",
+  "setup.check.explanation": "This browser now goes to Vilicus at its name. It gets there only if the name leads to the server and it accepts the certificate.",
+  "setup.check.proxy": "Behind a proxy, this checks the certificate of the proxy, and not the way between the proxy and Vilicus.",
+  "setup.check.browser": "Use a browser in which you never accepted a warning for this name: it would accept a wrong certificate too.",
+  "setup.check.device": "Open https://{host:text} on a second device as well. For now it shows an error of Vilicus, and that is right. A warning about the certificate is not.",
+  "setup.check.run": "Check and take this name",
+  "setup.checking": "Going to Vilicus at its name.",
+  "setup.check.not_yet": "Vilicus is not ready for this name yet. Look at what it says about the certificate, then try again.",
+  "setup.not_reached": "This browser did not reach Vilicus at its name. Open the address in a new tab to see why. If it warns you, the certificate is not one it accepts. If it finds nothing, the name does not lead to the server.",
+  "setup.address": "https://{host:text}",
+  "setup.named": "Vilicus has its name",
+  "setup.named.explanation": "The setup goes on there, and this page is no longer needed. Its temporary certificate is gone.",
+  "setup.moved.code": "On the server, make a new setup code:",
+  "setup.moved.open": "Then open Vilicus at its name and type the code there:",
+  "setup.moved.devices": "If a device of the household warns you about the certificate there, do not go on past the warning.",
+  "setup.moved.lost": "If no browser opens that page any more, this command lets you begin again with another name:",
   "instance.unreachable": "Vilicus is not answering",
   "instance.unreachable.explanation": "Check that this device is on the household network and that the server is on.",
   "instance.unavailable": "Vilicus is not available",
@@ -1134,7 +1264,11 @@ var en = {
   "error.setup.code_refused": "This is not the code Vilicus is waiting for. On the server, “sudo vilicus status” shows the right one.",
   "error.setup.code_expired": "This code no longer works. On the server, “sudo vilicus bootstrap token” gives you a new one.",
   "error.setup.code_used": "This code was already used, and each works only once. On the server, “sudo vilicus bootstrap token” gives you a new one. If somebody else used this one, that also ends the setup they opened.",
-  "error.setup.too_many_tries": "Too many codes came from the address of this device. Wait half a minute, then try again. If you did not type them, open this page on a device that is on the same network as the server, or on the server itself, at https://127.0.0.1:8444",
+  "error.setup.too_many_tries": "Too many tries came from the address of this device. Wait half a minute, then try again. If they were not yours, open this page on a device that is on the same network as the server, or on the server itself, at https://127.0.0.1:8444",
+  "error.setup.session_ended": "This browser no longer has the setup: it waited too long, or a new code was made. On the server, “sudo vilicus bootstrap token” gives you a new code. Then reload this page.",
+  "error.setup.name_refused": "This is not a whole name. It needs a dot, as in home.example.org, and has no port and no path.",
+  "error.setup.name_is_address": "This is an address in numbers, and passkeys need a name.",
+  "error.setup.name_not_reached": "Vilicus could not tell that this browser reached it at this name. Reload this page and check again.",
   "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
@@ -1180,7 +1314,17 @@ var fr = {
   "setup.code_needed.explanation": "Vilicus est installé, et personne ne l’administre encore. Un code que seul le serveur montre prouve que c’est le tien. Si tu n’as pas installé Vilicus, ferme cette page.",
   "setup.step.command": "Dans un terminal sur le serveur, lance cette commande :",
   "setup.command.status": "sudo vilicus status",
-  "setup.step.fingerprint": "Elle montre une empreinte SHA-256. L’avertissement à côté de l’adresse de cette page mène à son certificat, qui en a une aussi. Compare-les en entier : les deux-points et les majuscules ne comptent pas. Si le navigateur en montre deux, prends celle du certificat, pas celle de la clé publique. Si elle est coupée, clique dessus. Si elles sont différentes, arrête-toi là : cette page n’est pas celle de ton serveur.",
+  "setup.command.token": "sudo vilicus bootstrap token",
+  "setup.command.restart": "sudo vilicus bootstrap restart",
+  "setup.command.certificate": "sudo install -D -m u=rw,go= fullchain.pem /etc/credstore/vilicus.tls-certificate",
+  "setup.command.key": "sudo install -D -m u=rw,go= privkey.pem /etc/credstore/vilicus.tls-key",
+  "setup.command.gateway": "sudo systemctl reload-or-restart vilicus-gateway",
+  "setup.step.fingerprint": "Elle montre une empreinte SHA-256. Le certificat de cette page doit avoir la même. Si elles sont différentes, arrête-toi là : cette page n’est pas celle de ton serveur.",
+  "setup.fingerprint.how": "Comment la trouver ?",
+  "setup.fingerprint.where": "L’avertissement à côté de l’adresse de cette page mène à son certificat, et les empreintes sont parmi ses détails.",
+  "setup.fingerprint.compare": "Compare-les en entier. Les deux-points et les majuscules ne comptent pas.",
+  "setup.fingerprint.chrome": "Chrome en montre deux, en minuscules et sans deux-points. Prends celle du certificat, pas celle de la clé publique.",
+  "setup.fingerprint.firefox": "Firefox la coupe : clique dessus pour la voir en entier.",
   "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
   "setup.code": "Code de configuration",
   "setup.code.hint": "Les majuscules, les espaces et les tirets ne comptent pas. Le code sert une seule fois, et le serveur dit combien de temps il reste valable.",
@@ -1188,7 +1332,74 @@ var fr = {
   "setup.trying": "Vérification du code.",
   "setup.code_in_doubt": "Vilicus n’a pas répondu. Réessaie. S’il dit alors que le code a déjà servi, demandes-en un nouveau au serveur : sudo vilicus bootstrap token",
   "setup.open": "La configuration est ouverte",
-  "setup.open.explanation": "À partir de maintenant, seul ce navigateur peut configurer Vilicus. L’étape suivante est de donner son nom à Vilicus, et cette version ne le permet pas encore.",
+  "setup.open.explanation": "Seul ce navigateur peut continuer la configuration. L’étape suivante est de créer le premier administrateur, et cette version ne le permet pas encore.",
+  "setup.name_needed": "Donner un nom à Vilicus",
+  "setup.name_needed.explanation": "Seul ce navigateur peut maintenant configurer Vilicus. Le foyer ouvrira Vilicus à un nom, avec un certificat que les navigateurs acceptent. Une adresse en chiffres ne suffit pas : il faut un nom pour les clés d’accès.",
+  "setup.name": "Nom de ce Vilicus",
+  "setup.name.hint": "Un nom entier, comme home.example.org, sans port.",
+  "setup.name.understood": "Vilicus sera à l’adresse https://{host:text}",
+  "setup.names.which": "Quel nom utiliser ?",
+  "setup.names.dns": "Un nom gratuit d’un service de DNS dynamique",
+  "setup.names.dns.explanation": "Le service te donne un nom sous le sien. Un programme du serveur obtient le certificat et le renouvelle par le DNS (DNS-01), donc rien n’a besoin d’être ouvert sur internet.",
+  "setup.names.private": "Un nom de ton réseau privé",
+  "setup.names.private.explanation": "Un réseau superposé, comme Tailscale, peut donner au serveur un nom et son certificat. Chaque appareil du foyer doit alors rejoindre ce réseau.",
+  "setup.names.private.android": "Android n’a de place que pour un VPN à la fois. L’application de ce réseau et le tunnel de Vilicus ne peuvent pas fonctionner ensemble.",
+  "setup.names.private.listen": "Cette version de Vilicus ne répond pas encore sur les adresses de ces réseaux qui commencent par 100.64 à 100.127. Une prochaine le fera, une fois l’interface nommée avec « vilicus instance listen ».",
+  "setup.names.authority": "Un nom à toi, avec ta propre autorité",
+  "setup.names.authority.explanation": "Tu fabriques toi-même le certificat, pour un nom que le DNS de la maison connaît. Il faut alors installer ton autorité sur chaque téléphone et chaque ordinateur du foyer.",
+  "setup.source": "D’où vient le certificat ?",
+  "setup.source.files": "De fichiers sur le serveur",
+  "setup.source.files.explanation": "Tu mets le certificat et sa clé sur le serveur. Aucune clé ne passe par cette page.",
+  "setup.source.proxy": "D’un proxy inverse",
+  "setup.source.proxy.explanation": "C’est ton proxy qui a le certificat. À toi de veiller à ce qu’il n’expire pas : Vilicus ne le voit pas. Le chiffrement qui résiste aussi à un futur ordinateur quantique s’arrête au proxy, si le proxy le propose.",
+  "setup.name.before": "Avant de prendre ce nom",
+  "setup.name.keep": "Choisis un nom que tu garderas. Les clés d’accès sont liées à un nom : avec un autre, chacun devrait enregistrer les siennes à nouveau.",
+  "setup.name.https": "Une fois ce nom pris, les navigateurs ne l’ouvrent plus qu’en HTTPS, sur tous les ports, pendant un an après chaque visite.",
+  "setup.name.others": "Il doit donc servir à Vilicus seul. Un autre service à ce nom ne s’ouvrirait plus en HTTP simple. Un service en HTTPS, sur un autre port, recevrait les sessions de Vilicus.",
+  "setup.name.expiry": "Si le certificat expire ou est perdu, les navigateurs bloquent l’accès du foyer jusqu’à ce qu’il y en ait un nouveau, sans moyen de passer outre.",
+  "setup.name.use": "Utiliser ce nom",
+  "setup.name.another": "Choisir un autre nom",
+  "setup.name_in_doubt": "Vilicus n’a pas répondu, et l’a peut-être fait quand même. Recharge cette page. Si elle n’existe plus, ouvre Vilicus à son nom.",
+  "setup.name_chosen": "Vérifier le nom",
+  "setup.name_chosen.explanation": "Vilicus prend ce nom dès que ce navigateur l’a joint à cette adresse. Jusque-là, tu peux en choisir un autre.",
+  "setup.certificate": "Le certificat",
+  "setup.files.explanation": "Sur le serveur, dans le dossier qui contient les deux fichiers :",
+  "setup.files.certificate": "Copie le certificat. Son fichier doit aussi contenir ceux qui mènent à son autorité.",
+  "setup.files.key": "Copie sa clé.",
+  "setup.files.restart": "Fais-les lire à Vilicus.",
+  "setup.files.renewal": "Le programme qui renouvelle le certificat doit refaire ces trois étapes à chaque fois.",
+  "setup.proxy.ports": "Le proxy sert ce nom sur les ports 443 et 8443, et transmet chacun à son propre port de Vilicus.",
+  "setup.proxy.host": "Il laisse l’en-tête Host tel que le navigateur l’a envoyé, avec son port.",
+  "setup.proxy.closed": "Il reste fermé à internet jusqu’à la fin de la configuration.",
+  "setup.proxy.guide": "Le README du paquet, dans /usr/share/doc/vilicus, donne les réglages de Vilicus et du proxy.",
+  "setup.finding.behind_proxy": "Vilicus attend ton proxy, et ne voit pas son certificat.",
+  "setup.finding.ready": "Vilicus a un certificat pour ce nom, valable jusqu’au {until:instant}.",
+  "setup.finding.own_authority": "Personne d’autre ne se porte garant de son autorité. C’est normal si c’est la tienne : un appareil accepte le certificat une fois ton autorité installée dessus.",
+  "setup.finding.missing": "Vilicus n’a pas encore de certificat.",
+  "setup.finding.incomplete": "Il manque un des deux fichiers : il faut à Vilicus le certificat et sa clé.",
+  "setup.finding.unreadable": "Vilicus ne peut pas lire ces fichiers comme un certificat et sa clé, au format PEM.",
+  "setup.finding.other_key": "La clé n’est pas celle de ce certificat.",
+  "setup.finding.other_name": "Le certificat est pour un autre nom.",
+  "setup.finding.expired": "Le certificat a expiré.",
+  "setup.finding.not_yet_valid": "Le certificat n’est pas encore valable. Vérifie aussi l’horloge du serveur.",
+  "setup.finding.chain_incomplete": "Le fichier ne contient que le certificat. Il lui faut aussi celui de l’autorité qui l’a donné, souvent dans un fichier nommé fullchain.pem.",
+  "setup.finding.refused": "Vilicus ne peut pas utiliser ce certificat. Sur le serveur, « journalctl -u vilicus-gateway » dit pourquoi.",
+  "setup.check": "La vérification",
+  "setup.check.explanation": "Ce navigateur va maintenant joindre Vilicus à son nom. Il n’y arrive que si le nom mène au serveur et s’il accepte le certificat.",
+  "setup.check.proxy": "Derrière un proxy, cela vérifie le certificat du proxy, et pas le chemin entre le proxy et Vilicus.",
+  "setup.check.browser": "Prends un navigateur où tu n’as jamais accepté d’avertissement pour ce nom : il accepterait aussi un mauvais certificat.",
+  "setup.check.device": "Ouvre aussi https://{host:text} sur un deuxième appareil. Pour l’instant il montre une erreur de Vilicus, et c’est normal. Un avertissement sur le certificat ne l’est pas.",
+  "setup.check.run": "Vérifier et prendre ce nom",
+  "setup.checking": "Connexion à Vilicus à son nom.",
+  "setup.check.not_yet": "Vilicus n’est pas encore prêt pour ce nom. Regarde ce qu’il dit du certificat, puis réessaie.",
+  "setup.not_reached": "Ce navigateur n’a pas joint Vilicus à son nom. Ouvre l’adresse dans un nouvel onglet pour voir pourquoi. S’il t’avertit, il n’accepte pas le certificat. S’il ne trouve rien, le nom ne mène pas au serveur.",
+  "setup.address": "https://{host:text}",
+  "setup.named": "Vilicus a son nom",
+  "setup.named.explanation": "La configuration continue à ce nom, et cette page ne sert plus. Son certificat temporaire n’existe plus.",
+  "setup.moved.code": "Sur le serveur, demande un nouveau code de configuration :",
+  "setup.moved.open": "Ouvre ensuite Vilicus à son nom, et tape le code là-bas :",
+  "setup.moved.devices": "Si un appareil du foyer t’avertit d’un problème de certificat à cette adresse, ne passe pas outre.",
+  "setup.moved.lost": "Si plus aucun navigateur n’ouvre cette page, cette commande permet de recommencer avec un autre nom :",
   "instance.unreachable": "Vilicus ne répond pas",
   "instance.unreachable.explanation": "Vérifie que cet appareil est connecté au réseau de la maison et que le serveur est allumé.",
   "instance.unavailable": "Vilicus n’est pas disponible",
@@ -1310,7 +1521,11 @@ var fr = {
   "error.setup.code_refused": "Ce n’est pas le code que Vilicus attend. Sur le serveur, « sudo vilicus status » montre le bon.",
   "error.setup.code_expired": "Ce code n’est plus valable. Sur le serveur, « sudo vilicus bootstrap token » t’en donne un nouveau.",
   "error.setup.code_used": "Ce code a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, « sudo vilicus bootstrap token » t’en donne un nouveau. Si quelqu’un d’autre s’est servi de celui-ci, cela ferme aussi la configuration ouverte avec.",
-  "error.setup.too_many_tries": "Trop de codes sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Si ce n’était pas toi, ouvre cette page sur un appareil du même réseau que le serveur, ou sur le serveur lui-même, à l’adresse https://127.0.0.1:8444",
+  "error.setup.too_many_tries": "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Si ce n’était pas toi, ouvre cette page sur un appareil du même réseau que le serveur, ou sur le serveur lui-même, à l’adresse https://127.0.0.1:8444",
+  "error.setup.session_ended": "Ce navigateur n’a plus la configuration : il a attendu trop longtemps, ou un nouveau code a été créé. Sur le serveur, « sudo vilicus bootstrap token » t’en donne un nouveau. Recharge ensuite cette page.",
+  "error.setup.name_refused": "Ce n’est pas un nom entier. Il lui faut un point, comme dans home.example.org, et ni port ni chemin.",
+  "error.setup.name_is_address": "C’est une adresse en chiffres, et il faut un nom pour les clés d’accès.",
+  "error.setup.name_not_reached": "Vilicus n’a pas pu établir que ce navigateur l’a joint à ce nom. Recharge cette page et vérifie à nouveau.",
   "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
   "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
@@ -1634,29 +1849,366 @@ var codeNeeded = {
   again: "when_seen",
   offer: "setup_code"
 };
+var nameNeeded = {
+  title: "setup.name_needed",
+  explanation: "setup.name_needed.explanation",
+  again: "when_seen",
+  offer: "setup_name"
+};
+var otherName = { ...nameNeeded, again: "never" };
 var setupOpen = {
   title: "setup.open",
   explanation: "setup.open.explanation",
   again: "when_seen"
 };
+function isAtName() {
+  return location.port === "";
+}
 function setupView(outcome) {
-  if (outcome.kind === "answered") {
-    return outcome.answer.kind === "open" ? setupOpen : codeNeeded;
+  if (outcome.kind !== "answered") {
+    const isElsewhere = outcome.kind === "refused" && outcome.error.code === "gateway.not_found";
+    return isElsewhere ? notSetUp : unavailable(outcome);
   }
-  const isElsewhere = outcome.kind === "refused" && outcome.error.code === "gateway.not_found";
-  return isElsewhere ? notSetUp : unavailable(outcome);
+  const { answer } = outcome;
+  switch (answer.kind) {
+    case "code_needed":
+      return codeNeeded;
+    case "name_needed":
+      return nameNeeded;
+    case "name_chosen":
+      return {
+        title: "setup.name_chosen",
+        explanation: "setup.name_chosen.explanation",
+        again: "when_seen",
+        offer: "setup_check",
+        chosen: answer.value
+      };
+    case "named":
+      return isAtName() ? setupOpen : named(answer.value.name);
+  }
+}
+function named(host) {
+  return {
+    title: "setup.named",
+    explanation: "setup.named.explanation",
+    again: "never",
+    offer: "setup_moved",
+    host
+  };
+}
+function understood(typed) {
+  const refused = { kind: "refused", why: "error.setup.name_refused" };
+  const trimmed = typed.trim();
+  const address = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+  if (!URL.canParse(address)) {
+    return refused;
+  }
+  const url = new URL(address);
+  if (url.href !== `https://${url.hostname}/`) {
+    return refused;
+  }
+  const host = url.hostname.replaceAll(/\.$/g, "");
+  if (/^\[|^[\d.]+$/.test(host)) {
+    return { kind: "refused", why: "error.setup.name_is_address" };
+  }
+  return host.includes(".") ? { kind: "name", host } : refused;
+}
+function markErrorKey(outcome) {
+  return outcome.kind === "refused" ? errorTextKey(outcome.error) : "setup.not_reached";
+}
+function nameErrorKey(outcome) {
+  return isInDoubt(outcome) ? "setup.name_in_doubt" : refusedKey(outcome);
 }
 function mayHaveOpened(outcome) {
   const isUsed = outcome.kind === "refused" && outcome.error.code === "setup.code_used";
-  return isUsed || codeErrorKey(outcome) === "setup.code_in_doubt";
+  return isUsed || isInDoubt(outcome);
 }
 function codeErrorKey(outcome) {
-  if (outcome.kind === "unsigned") {
-    return unsignedTextKey(outcome);
-  }
-  const isInDoubt = outcome.kind === "no_answer" || outcome.error.retry_class === "unknown_outcome";
-  return isInDoubt ? "setup.code_in_doubt" : errorTextKey(outcome.error);
+  return isInDoubt(outcome) ? "setup.code_in_doubt" : refusedKey(outcome);
 }
+function isInDoubt(outcome) {
+  return outcome.kind === "no_answer" || outcome.kind === "refused" && outcome.error.retry_class === "unknown_outcome";
+}
+function refusedKey(outcome) {
+  switch (outcome.kind) {
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "refused":
+      return errorTextKey(outcome.error);
+    default:
+      return "error.unknown_outcome";
+  }
+}
+
+// src/setup-policy.ts
+var LOOKS = 10;
+var LOOK_MS = 500;
+async function isAskingAllowed(host) {
+  for (let look = 0; look < LOOKS; look += 1) {
+    if (await isInPolicy(` https://${host};`)) {
+      return true;
+    }
+    await new Promise((resolve) => {
+      setTimeout(() => {
+        resolve();
+      }, LOOK_MS);
+    });
+  }
+  return false;
+}
+async function isInPolicy(source) {
+  try {
+    const page = await fetch("/", { cache: "no-store" });
+    return page.headers.get("content-security-policy")?.includes(source) ?? false;
+  } catch {
+    return false;
+  }
+}
+
+// src/setup-style.ts
+var steps = i`
+  :host {
+    display: block;
+  }
+  h2 {
+    margin: 1.5rem 0 0.5rem;
+    font-size: 1.1875rem;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  ol,
+  ul {
+    margin: 1.25rem 0;
+    padding-inline-start: 1.5rem;
+  }
+  li {
+    margin-bottom: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  code {
+    display: block;
+    margin-top: 0.25rem;
+    font-size: 1rem;
+    overflow-wrap: anywhere;
+  }
+  label {
+    display: block;
+    font-weight: 600;
+  }
+  input[type=text] {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 2.75rem;
+    margin-top: 0.375rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--quiet);
+    border-radius: 0.375rem;
+    background: var(--surface);
+    color: var(--ink);
+    font: 1.0625rem / 1.5 ui-monospace, monospace;
+  }
+  fieldset {
+    min-width: 0;
+    margin: 1.25rem 0;
+    padding: 0;
+    border: 0;
+  }
+  legend {
+    padding: 0;
+    font-weight: 600;
+  }
+  .choice {
+    display: flex;
+    align-items: baseline;
+    gap: 0.625rem;
+    padding: 0.625rem 0;
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+  input[type=radio] {
+    flex: none;
+    width: 1.125rem;
+    height: 1.125rem;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  summary {
+    padding: 0.625rem 0;
+    color: var(--accent-text);
+    cursor: pointer;
+  }
+  a {
+    color: var(--accent-text);
+    overflow-wrap: anywhere;
+  }
+  input:focus-visible,
+  summary:focus-visible,
+  a:focus-visible {
+    outline: 0.1875rem solid var(--focus);
+    outline-offset: 0.1875rem;
+  }
+  .said p {
+    margin: 0.5rem 0 0;
+  }
+  .wrong {
+    color: var(--accent-text);
+  }
+  button.other {
+    border-color: var(--quiet);
+    background: transparent;
+    color: var(--ink);
+  }
+`;
+
+// src/setup-check.ts
+var TOLD_MS = 200;
+var FINDINGS = {
+  behind_proxy: "setup.finding.behind_proxy",
+  ready: "setup.finding.ready",
+  missing: "setup.finding.missing",
+  incomplete: "setup.finding.incomplete",
+  unreadable: "setup.finding.unreadable",
+  other_key: "setup.finding.other_key",
+  other_name: "setup.finding.other_name",
+  expired: "setup.finding.expired",
+  not_yet_valid: "setup.finding.not_yet_valid",
+  chain_incomplete: "setup.finding.chain_incomplete",
+  refused: "setup.finding.refused"
+};
+var SetupCheck = class extends Component {
+  static properties = {
+    chosen: { attribute: false },
+    error: { state: true },
+    isChecking: { state: true }
+  };
+  static styles = [controls, steps];
+  /** The policy of this page kept it from asking. */
+  isStopped = false;
+  constructor() {
+    super();
+    this.error = null;
+    this.isChecking = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    document.addEventListener("securitypolicyviolation", this.stopped);
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    document.removeEventListener("securitypolicyviolation", this.stopped);
+  }
+  stopped = () => {
+    this.isStopped = true;
+  };
+  /** The browser says that it stopped a request after it failed it, and in no order that is declared. */
+  stopIsTold() {
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        resolve();
+      }, TOLD_MS);
+    });
+  }
+  rename = () => {
+    this.dispatchEvent(new Event("renaming"));
+  };
+  runCheck = async () => {
+    if (this.isChecking) {
+      return;
+    }
+    this.isChecking = true;
+    this.error = null;
+    this.error = await this.takeName();
+    this.isChecking = false;
+    if (this.error === null) {
+      this.dispatchEvent(new Event("named"));
+    }
+  };
+  /** Checks the name, and gives it to the instance if this browser reaches it so. What went wrong, or `null`. */
+  async takeName() {
+    const setup = await read(routes.setup, isSetupState);
+    if (setup.kind !== "answered") {
+      return nameErrorKey(setup);
+    }
+    const { answer } = setup;
+    if (answer.kind !== "name_chosen") {
+      return answer.kind === "named" ? null : "error.setup.session_ended";
+    }
+    this.chosen = answer.value;
+    const { name: host, can_be_checked: canBeChecked } = this.chosen;
+    if (!canBeChecked || !await isAskingAllowed(host)) {
+      return "setup.check.not_yet";
+    }
+    const reached = await readAtName(host, routes.setupMark, isSetupMark);
+    if (reached.kind !== "answered") {
+      await this.stopIsTold();
+      if (this.isStopped) {
+        location.reload();
+      }
+      return markErrorKey(reached);
+    }
+    const { mark } = reached.answer;
+    const confirmed = await change(routes.confirmName, { name: host, mark }, isSetupState);
+    return confirmed.kind === "answered" ? null : nameErrorKey(confirmed);
+  }
+  render() {
+    const { name: host, certificate_source: source, certificate } = this.chosen;
+    return b2`
+      <p><strong>${text("setup.address", { host })}</strong></p>
+      <button type="button" class="other" ?disabled=${this.isChecking} @click=${this.rename}>
+        ${text("setup.name.another")}
+      </button>
+      <h2>${text("setup.certificate")}</h2>
+      ${source === "proxy" ? this.proxySteps() : this.fileSteps()}
+      <div class="said" role="status">${certificate ? this.finding(certificate) : A}</div>
+      <h2>${text("setup.check")}</h2>
+      <p>${text("setup.check.explanation")}</p>
+      ${source === "proxy" ? b2`<p>${text("setup.check.proxy")}</p>` : A}
+      <p>${text("setup.check.browser")}</p>
+      <p>${text("setup.check.device", { host })}</p>
+      <div class="said" role="status">${this.said()}</div>
+      <button type="button" ?disabled=${this.isChecking} @click=${this.runCheck}>${text("setup.check.run")}</button>
+    `;
+  }
+  fileSteps() {
+    return b2`
+      <p>${text("setup.files.explanation")}</p>
+      <ol>
+        <li>${text("setup.files.certificate")} <code>${text("setup.command.certificate")}</code></li>
+        <li>${text("setup.files.key")} <code>${text("setup.command.key")}</code></li>
+        <li>${text("setup.files.restart")} <code>${text("setup.command.gateway")}</code></li>
+      </ol>
+      <p>${text("setup.files.renewal")}</p>
+    `;
+  }
+  proxySteps() {
+    return b2`
+      <ul>
+        <li>${text("setup.proxy.ports")}</li>
+        <li>${text("setup.proxy.host")}</li>
+        <li>${text("setup.proxy.closed")}</li>
+      </ul>
+      <p>${text("setup.proxy.guide")}</p>
+    `;
+  }
+  finding(finding) {
+    if (finding.kind !== "ready") {
+      const mood = finding.kind === "behind_proxy" ? "quiet" : "wrong";
+      return b2`<p class=${mood}>${text(FINDINGS[finding.kind])}</p>`;
+    }
+    const { valid_until: until, has_own_authority: isOwn } = finding.value;
+    return b2`
+      <p>${text("setup.finding.ready", { until: dateFromTimestamp(until) })}</p>
+      ${isOwn ? b2`<p>${text("setup.finding.own_authority")}</p>` : A}
+    `;
+  }
+  said() {
+    if (this.isChecking) {
+      return b2`<p class="quiet">${text("setup.checking")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-setup-check", SetupCheck);
 
 // src/setup-code.ts
 var SetupCode = class extends Component {
@@ -1664,53 +2216,7 @@ var SetupCode = class extends Component {
     error: { state: true },
     isTrying: { state: true }
   };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-      }
-      ol {
-        margin: 1.25rem 0;
-        padding-inline-start: 1.5rem;
-      }
-      li {
-        margin-bottom: 0.75rem;
-      }
-      code {
-        display: block;
-        margin-top: 0.25rem;
-        font-size: 1rem;
-        overflow-wrap: anywhere;
-      }
-      label {
-        display: block;
-        font-weight: 600;
-      }
-      input {
-        box-sizing: border-box;
-        width: 100%;
-        min-height: 2.75rem;
-        margin-top: 0.375rem;
-        padding: 0.5rem 0.75rem;
-        border: 1px solid var(--quiet);
-        border-radius: 0.375rem;
-        background: var(--surface);
-        color: var(--ink);
-        font: 1.0625rem / 1.5 ui-monospace, monospace;
-      }
-      input:focus-visible {
-        outline: 0.1875rem solid var(--focus);
-        outline-offset: 0.1875rem;
-      }
-      #said p {
-        margin: 0.5rem 0 0;
-      }
-      .wrong {
-        color: var(--accent-text);
-      }
-    `
-  ];
+  static styles = [controls, steps];
   constructor() {
     super();
     this.error = null;
@@ -1736,15 +2242,11 @@ var SetupCode = class extends Component {
   };
   async hasTheSetup() {
     const setup = await read(routes.setup, isSetupState);
-    return setup.kind === "answered" && setup.answer.kind === "open";
+    return setup.kind === "answered" && setup.answer.kind !== "code_needed";
   }
   render() {
     return b2`
-      <ol>
-        <li>${text("setup.step.command")} <code>${text("setup.command.status")}</code></li>
-        <li>${text("setup.step.fingerprint")}</li>
-        <li>${text("setup.step.code")}</li>
-      </ol>
+      ${isAtName() ? this.stepsAtName() : this.stepsAtAddress()}
       <form @submit=${this.giveCode}>
         <label for="code">${text("setup.code")}</label>
         <input
@@ -1756,9 +2258,36 @@ var SetupCode = class extends Component {
           aria-describedby="said"
           aria-invalid=${this.error === null ? "false" : "true"}
         />
-        <div id="said" role="status">${this.said()}</div>
+        <div id="said" class="said" role="status">${this.said()}</div>
         <button type="submit" ?disabled=${this.isTrying}>${text("setup.open_it")}</button>
       </form>
+    `;
+  }
+  /** The browser took the certificate of the name, so there is nothing to compare. */
+  stepsAtName() {
+    return b2`
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("setup.command.token")}</code></li>
+        <li>${text("setup.step.code")}</li>
+      </ol>
+    `;
+  }
+  stepsAtAddress() {
+    return b2`
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("setup.command.status")}</code></li>
+        <li>
+          <span>${text("setup.step.fingerprint")}</span>
+          <details>
+            <summary>${text("setup.fingerprint.how")}</summary>
+            <p>${text("setup.fingerprint.where")}</p>
+            <p>${text("setup.fingerprint.compare")}</p>
+            <p>${text("setup.fingerprint.chrome")}</p>
+            <p>${text("setup.fingerprint.firefox")}</p>
+          </details>
+        </li>
+        <li>${text("setup.step.code")}</li>
+      </ol>
     `;
   }
   said() {
@@ -1769,6 +2298,119 @@ var SetupCode = class extends Component {
   }
 };
 customElements.define("vilicus-setup-code", SetupCode);
+
+// src/setup-name.ts
+var SetupName = class extends Component {
+  static properties = {
+    typed: { state: true },
+    from: { state: true },
+    error: { state: true },
+    isSending: { state: true }
+  };
+  static styles = [controls, steps];
+  constructor() {
+    super();
+    this.typed = null;
+    this.from = "files";
+    this.error = null;
+    this.isSending = false;
+  }
+  takeTyped = () => {
+    const field = this.renderRoot.querySelector("input");
+    this.typed = field === null || field.value.trim() === "" ? null : understood(field.value);
+    this.error = null;
+  };
+  takeFiles = () => {
+    this.from = "files";
+  };
+  takeProxy = () => {
+    this.from = "proxy";
+  };
+  choose = async (submit) => {
+    submit.preventDefault();
+    if (this.isSending) {
+      return;
+    }
+    const { typed, from } = this;
+    if (typed?.kind === "name") {
+      this.isSending = true;
+      const body = { name: typed.host, certificate_source: from };
+      const outcome = await change(routes.chooseName, body, isSetupState);
+      if (outcome.kind === "answered") {
+        if (await isAskingAllowed(typed.host)) {
+          location.reload();
+        } else {
+          this.dispatchEvent(new Event("chosen"));
+        }
+        return;
+      }
+      this.isSending = false;
+      this.error = nameErrorKey(outcome);
+    } else {
+      this.error = typed?.why ?? "error.setup.name_refused";
+    }
+    await this.updateComplete;
+    this.renderRoot.querySelector("input")?.focus();
+  };
+  render() {
+    return b2`
+      <form @submit=${this.choose}>
+        <label for="name">${text("setup.name")}</label>
+        <input
+          id="name"
+          type="text"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-describedby="said"
+          aria-invalid=${this.error === null ? "false" : "true"}
+          @input=${this.takeTyped}
+        />
+        <div id="said" class="said" role="status">${this.said()}</div>
+        <details>
+          <summary>${text("setup.names.which")}</summary>
+          <h2>${text("setup.names.dns")}</h2>
+          <p>${text("setup.names.dns.explanation")}</p>
+          <h2>${text("setup.names.private")}</h2>
+          <p>${text("setup.names.private.explanation")}</p>
+          <p>${text("setup.names.private.android")}</p>
+          <p>${text("setup.names.private.listen")}</p>
+          <h2>${text("setup.names.authority")}</h2>
+          <p>${text("setup.names.authority.explanation")}</p>
+        </details>
+        <fieldset>
+          <legend>${text("setup.source")}</legend>
+          <label class="choice" for="files">
+            <input id="files" type="radio" name="source" ?checked=${this.from === "files"} @change=${this.takeFiles} />
+            <span>${text("setup.source.files")}</span>
+          </label>
+          <label class="choice" for="proxy">
+            <input id="proxy" type="radio" name="source" ?checked=${this.from === "proxy"} @change=${this.takeProxy} />
+            <span>${text("setup.source.proxy")}</span>
+          </label>
+          <p class="quiet">
+            ${this.from === "proxy" ? text("setup.source.proxy.explanation") : text("setup.source.files.explanation")}
+          </p>
+        </fieldset>
+        <h2>${text("setup.name.before")}</h2>
+        <ul>
+          <li>${text("setup.name.keep")}</li>
+          <li>${text("setup.name.https")}</li>
+          <li>${text("setup.name.others")}</li>
+          <li>${text("setup.name.expiry")}</li>
+        </ul>
+        <button type="submit" ?disabled=${this.isSending}>${text("setup.name.use")}</button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.error !== null) {
+      return b2`<p class="wrong">${text(this.error)}</p>`;
+    }
+    return this.typed?.kind === "name" ? b2`<p>${text("setup.name.understood", { host: this.typed.host })}</p>` : b2`<p class="quiet">${text("setup.name.hint")}</p>`;
+  }
+};
+customElements.define("vilicus-setup-name", SetupName);
 
 // src/shell.ts
 var OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" };
@@ -1931,13 +2573,20 @@ var Shell = class extends Component {
     const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
     return ended.kind === "answered" ? signedOut : sessionView(ended);
   });
-  /** Vilicus took the setup code. */
-  setupOpened = async () => {
+  /** A step of the setup is done: the setup says which one is next. */
+  setupWentOn = () => this.showSetup(async () => setupView(await read(routes.setup, isSetupState)));
+  renameSetup = () => this.showSetup(async () => otherName);
+  /** The instance has its name, and the page at the address may be gone already: nothing is asked of it. */
+  setupMoved = () => {
+    const { chosen } = this.instance;
+    return this.showSetup(async () => chosen ? named(chosen.name) : this.instance);
+  };
+  async showSetup(next) {
     this.signings += 1;
-    this.instance = setupOpen;
+    this.instance = await next();
     await this.updateComplete;
     this.focusTitle();
-  };
+  }
   runOffer = () => {
     switch (this.instance.offer) {
       case "sign_out":
@@ -2009,10 +2658,34 @@ var Shell = class extends Component {
     `;
   }
   offered(offer) {
-    if (offer === "setup_code") {
-      return b2`<vilicus-setup-code @opened=${this.setupOpened}></vilicus-setup-code>`;
+    const { chosen, host } = this.instance;
+    switch (offer) {
+      case "setup_code":
+        return b2`<vilicus-setup-code @opened=${this.setupWentOn}></vilicus-setup-code>`;
+      case "setup_name":
+        return b2`<vilicus-setup-name @chosen=${this.setupWentOn}></vilicus-setup-name>`;
+      case "setup_check":
+        return b2`<vilicus-setup-check
+          .chosen=${chosen}
+          @renaming=${this.renameSetup}
+          @named=${this.setupMoved}
+        ></vilicus-setup-check>`;
+      case "setup_moved":
+        return this.moved(host ?? "");
+      default:
+        return b2`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
     }
-    return b2`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
+  }
+  /** Where the setup goes on, and what is needed there. */
+  moved(host) {
+    return b2`
+      <ol>
+        <li>${text("setup.moved.code")} <code>${text("setup.command.token")}</code></li>
+        <li>${text("setup.moved.open")} <a href=${`https://${host}/`}>${text("setup.address", { host })}</a></li>
+      </ol>
+      <p>${text("setup.moved.devices")}</p>
+      <p class="quiet">${text("setup.moved.lost")} <code>${text("setup.command.restart")}</code></p>
+    `;
   }
   /** What the page waits for, or does next without the member. */
   following() {

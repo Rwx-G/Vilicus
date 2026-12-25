@@ -1,4 +1,4 @@
-import type { SetupState } from "./api/client-api.generated.ts";
+import type { SetupMark, SetupState } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import { type InstanceView, notSetUp, unavailable } from "./instance.ts";
 import { errorTextKey, type TextKey, unsignedTextKey } from "./text.ts";
@@ -10,36 +10,132 @@ const codeNeeded: InstanceView = {
   offer: "setup_code",
 };
 
-/** The next step, the name of the instance, is Story 8.3's. */
-export const setupOpen: InstanceView = {
+const nameNeeded: InstanceView = {
+  title: "setup.name_needed",
+  explanation: "setup.name_needed.explanation",
+  again: "when_seen",
+  offer: "setup_name",
+};
+
+/** The operator wants another name than the one they chose. What they type does not go when the page is seen again. */
+export const otherName: InstanceView = { ...nameNeeded, again: "never" };
+
+/** The first administrator is Story 8.4's. */
+const setupOpen: InstanceView = {
   title: "setup.open",
   explanation: "setup.open.explanation",
   again: "when_seen",
 };
 
-/** How far the setup is for this browser. The Gateway has it at the address of the setup alone. */
+/**
+ * Whether this page is at the name of the instance. The setup has a port of its own at the address, and browsers write
+ * no port of a page on that of HTTPS.
+ */
+export function isAtName(): boolean {
+  return location.port === "";
+}
+
+/** How far the setup is for this browser. The Gateway has it where the instance is set up alone. */
 export function setupView(outcome: Outcome<SetupState>): InstanceView {
-  if (outcome.kind === "answered") {
-    return outcome.answer.kind === "open" ? setupOpen : codeNeeded;
+  if (outcome.kind !== "answered") {
+    const isElsewhere = outcome.kind === "refused" && outcome.error.code === "gateway.not_found";
+    return isElsewhere ? notSetUp : unavailable(outcome);
   }
-  const isElsewhere = outcome.kind === "refused" && outcome.error.code === "gateway.not_found";
-  return isElsewhere ? notSetUp : unavailable(outcome);
+  const { answer } = outcome;
+  switch (answer.kind) {
+    case "code_needed":
+      return codeNeeded;
+    case "name_needed":
+      return nameNeeded;
+    case "name_chosen":
+      return {
+        title: "setup.name_chosen",
+        explanation: "setup.name_chosen.explanation",
+        again: "when_seen",
+        offer: "setup_check",
+        chosen: answer.value,
+      };
+    case "named":
+      return isAtName() ? setupOpen : named(answer.value.name);
+  }
+}
+
+/** The instance has its name. The page at the address ends, so nothing is asked there any more. */
+export function named(host: string): InstanceView {
+  return {
+    title: "setup.named",
+    explanation: "setup.named.explanation",
+    again: "never",
+    offer: "setup_moved",
+    host,
+  };
+}
+
+/** What a name was understood as, or what is wrong with it. */
+export type Understood =
+  | { readonly kind: "name"; readonly host: string }
+  | { readonly kind: "refused"; readonly why: TextKey };
+
+/**
+ * The name in `typed`, as a browser has it in an address: lower case, `xn--` for another script, no final dot. Somebody
+ * may paste the whole address, but no port and no path, which the instance would not have. The Core looks at it again.
+ */
+export function understood(typed: string): Understood {
+  const refused = { kind: "refused", why: "error.setup.name_refused" } as const;
+  const trimmed = typed.trim();
+  const address = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+  if (!URL.canParse(address)) {
+    return refused;
+  }
+  const url = new URL(address);
+  if (url.href !== `https://${url.hostname}/`) {
+    return refused;
+  }
+  const host = url.hostname.replaceAll(/\.$/g, "");
+  if (/^\[|^[\d.]+$/.test(host)) {
+    return { kind: "refused", why: "error.setup.name_is_address" };
+  }
+  return host.includes(".") ? { kind: "name", host } : refused;
+}
+
+/** What the operator is told when no mark came from the name. Whatever kept it away, the browser does not say it. */
+export function markErrorKey(outcome: Exclude<Outcome<SetupMark>, { kind: "answered" }>): TextKey {
+  return outcome.kind === "refused" ? errorTextKey(outcome.error) : "setup.not_reached";
+}
+
+/** What the operator is told of a name that was not taken. */
+export function nameErrorKey(outcome: Failure): TextKey {
+  return isInDoubt(outcome) ? "setup.name_in_doubt" : refusedKey(outcome);
 }
 
 /**
  * Whether a code that did not open the setup may have done so all the same: its answer was lost, or it was sent twice.
  * The setup itself then says whether this browser has it, before anybody is told that somebody else might.
  */
-export function mayHaveOpened(outcome: Exclude<Outcome<never>, { kind: "answered" }>): boolean {
+export function mayHaveOpened(outcome: Failure): boolean {
   const isUsed = outcome.kind === "refused" && outcome.error.code === "setup.code_used";
-  return isUsed || codeErrorKey(outcome) === "setup.code_in_doubt";
+  return isUsed || isInDoubt(outcome);
 }
 
 /** What the person is told of a code that did not open the setup. */
-export function codeErrorKey(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextKey {
-  if (outcome.kind === "unsigned") {
-    return unsignedTextKey(outcome);
+export function codeErrorKey(outcome: Failure): TextKey {
+  return isInDoubt(outcome) ? "setup.code_in_doubt" : refusedKey(outcome);
+}
+
+type Failure = Exclude<Outcome<never>, { kind: "answered" }>;
+
+/** Whether what was asked may have been done. */
+export function isInDoubt(outcome: Failure): boolean {
+  return outcome.kind === "no_answer" || (outcome.kind === "refused" && outcome.error.retry_class === "unknown_outcome");
+}
+
+function refusedKey(outcome: Failure): TextKey {
+  switch (outcome.kind) {
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "refused":
+      return errorTextKey(outcome.error);
+    default:
+      return "error.unknown_outcome";
   }
-  const isInDoubt = outcome.kind === "no_answer" || outcome.error.retry_class === "unknown_outcome";
-  return isInDoubt ? "setup.code_in_doubt" : errorTextKey(outcome.error);
 }

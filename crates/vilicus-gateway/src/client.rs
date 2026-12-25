@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rustls::crypto::aws_lc_rs;
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_proto::client::Ask;
 use vilicus_proto::frame::{self, FrameError, IncomingFrame};
@@ -257,6 +257,8 @@ pub(crate) struct Core {
     large_of_members: Shares<Id>,
     /// The setup codes that each address may still try.
     pub(crate) setup_tries: Tries,
+    /// Told when a step of the setup may have changed whom to serve.
+    pub(crate) setup_changed: Notify,
     /// What the operator is told of answers to another request, and of refusals the client API does not
     /// declare: a client can have either happen as often as it likes.
     pub(crate) other_answers: Seldom,
@@ -299,6 +301,7 @@ impl Core {
             large_of_peers: Shares::new(LARGE_ANSWERS_OF_ONE_PEER),
             large_of_members: Shares::new(LARGE_ANSWERS_OF_ONE_MEMBER),
             setup_tries: Tries::default(),
+            setup_changed: Notify::new(),
             other_answers: Seldom::default(),
             undeclared_refusals: Seldom::default(),
             lasting_faults: Seldom::default(),
@@ -319,6 +322,9 @@ impl Core {
             GatewayRequest::Instance
             | GatewayRequest::Setup(_)
             | GatewayRequest::OpenSetup(_)
+            | GatewayRequest::ChooseName { .. }
+            | GatewayRequest::SetupMark
+            | GatewayRequest::ConfirmName { .. }
             | GatewayRequest::LoginChallenge
             | GatewayRequest::DeviceNonce(_)
             | GatewayRequest::Login(_)

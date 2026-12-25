@@ -11,7 +11,7 @@ mod requests;
 use tokio::runtime::Runtime;
 use vilicus_crypto::sha256;
 use vilicus_proto::audit::{AuditEntry, AuditError};
-use vilicus_proto::client::{SetupCode, SetupState};
+use vilicus_proto::client::SetupCode;
 use vilicus_proto::signed::{possession_bytes, session_bytes};
 use vilicus_proto::{CanonicalBytes, wire};
 use vilicus_types::{ActionName, Principal, SESSION_IDLE};
@@ -1603,10 +1603,7 @@ impl First {
         self.core
             .wait(self.bootstrap.wait_for(token))
             .expect("pending");
-        self.core
-            .wait(self.bootstrap.open(&code))
-            .expect("opened")
-            .secret
+        self.core.wait(self.bootstrap.open(&code)).expect("opened")
     }
 
     fn begin(&self, secret: &SessionSecret, member: Id) -> Result<RegistrationPrompt, ApiError> {
@@ -1638,7 +1635,7 @@ impl First {
     }
 
     fn has_the_setup(&self, secret: &SessionSecret) -> bool {
-        self.bootstrap.setup(Some(secret)) == Ok(SetupState::Open)
+        self.bootstrap.has_the_setup(Some(secret)) == Ok(true)
     }
 }
 
@@ -1665,7 +1662,7 @@ fn the_first_passkey_ends_the_bootstrap() {
     let soft = soft_for(&prompt, 2);
     first.finish(&secret, &prompt, &soft).expect("stored");
     assert!(first.bootstrap.is_complete());
-    let setup = first.bootstrap.setup(Some(&secret));
+    let setup = first.bootstrap.has_the_setup(Some(&secret));
     assert_eq!(setup, Err(ApiError::NotFound));
     let again = first.core.bootstrap("ends-bootstrap-again");
     first.core.wait(again.look()).expect("read");

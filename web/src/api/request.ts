@@ -9,6 +9,7 @@ import type {
   LogoutScope,
   SessionId,
   SessionState,
+  SetupMark,
   SetupState,
   StepUpResult,
 } from "./client-api.generated.ts";
@@ -69,6 +70,44 @@ export function readUntil<Route extends ReadingRoute, Answer>(
   ...id: Route["takesId"] extends true ? [Id] : []
 ): Promise<Outcome<Answer>> {
   return ask(route, [route.path, ...id].join("/"), null, isAnswer, signal);
+}
+
+/** How long a browser may take to reach a name that leads nowhere. `[ASSUMPTION]`. */
+const REACHING_MS = 15_000;
+
+/**
+ * Asks `route` of the instance under the name `host`, from another origin: the page of the setup at the address does, to learn
+ * whether this browser reaches the instance so. It shows no cookie there, and no answer says more than that.
+ */
+export async function readAtName<Answer>(
+  host: string,
+  { method, path }: ReadingRoute,
+  isAnswer: (value: unknown) => value is Answer,
+): Promise<Outcome<Answer>> {
+  try {
+    const response = await fetch(`https://${host}${path}`, {
+      method,
+      mode: "cors",
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(REACHING_MS),
+    });
+    return outcomeOf(response.ok, await response.json(), isAnswer);
+  } catch {
+    return { kind: "no_answer" };
+  }
+}
+
+function outcomeOf<Answer>(
+  isOk: boolean,
+  body: unknown,
+  isAnswer: (value: unknown) => value is Answer,
+): Outcome<Answer> {
+  if (isOk) {
+    return isAnswer(body) ? { kind: "answered", answer: body } : { kind: "no_answer" };
+  }
+  return isApiError(body) ? { kind: "refused", error: body } : { kind: "no_answer" };
 }
 
 /**
@@ -164,11 +203,7 @@ async function ask<Answer>(
       return sent;
     }
     const { response } = sent;
-    const body: unknown = await response.json();
-    if (response.ok) {
-      return isAnswer(body) ? { kind: "answered", answer: body } : { kind: "no_answer" };
-    }
-    return isApiError(body) ? { kind: "refused", error: body } : { kind: "no_answer" };
+    return outcomeOf(response.ok, await response.json(), isAnswer);
   } catch {
     return { kind: "no_answer" };
   }
@@ -204,8 +239,20 @@ export function isSessionId(value: unknown): value is SessionId {
   return hasFields(value) && typeof value["session"] === "string";
 }
 
+/** Each kind of a `SetupState`, or this does not compile. */
+const SETUP_KINDS = {
+  code_needed: null,
+  name_needed: null,
+  name_chosen: null,
+  named: null,
+} satisfies Record<SetupState["kind"], null>;
+
+export function isSetupMark(value: unknown): value is SetupMark {
+  return hasFields(value) && typeof value["mark"] === "string";
+}
+
 export function isSetupState(value: unknown): value is SetupState {
-  return hasFields(value) && (value["kind"] === "code_needed" || value["kind"] === "open");
+  return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(SETUP_KINDS, value["kind"]);
 }
 
 export function isLogoutScope(value: unknown): value is LogoutScope {

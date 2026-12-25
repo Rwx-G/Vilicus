@@ -17,7 +17,8 @@ pub use vilicus_proto::audit::{
 };
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::one_time_token::OneTimeToken;
-pub use vilicus_types::{AuditFlaw, DeadlineKind, Id, SuspensionCause, UtcMillis};
+pub use vilicus_types::{AuditFlaw, DeadlineKind, Id, InstanceName, SuspensionCause, UtcMillis};
 
 pub use crate::bootstrap::TOKEN_COMMAND;
+pub use crate::bootstrap::name::RESTART_COMMAND;
 pub use crate::sockets::{AdminClient, AskError, ControlGroup, PeerUnit, Server, UnitCgroups};

@@ -7,8 +7,8 @@ use vilicus_types::{CallId, Id};
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
     ApiError, Call, ClientJson, DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login,
-    LoginChallenge, LogoutScope, SessionId, SessionProof, SessionState, SetupCode, SetupState,
-    StepUp, StepUpResult, to_json,
+    LoginChallenge, LogoutScope, NewName, ReachedName, SessionId, SessionProof, SessionState,
+    SetupCode, SetupMark, SetupState, StepUp, StepUpResult, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -72,15 +72,28 @@ pub enum SetupRequest {
     State,
     /// A setup code.
     Open(SetupCode),
+    /// What the instance is to be called.
+    ChooseName(NewName),
+    /// That a browser reached it under that name.
+    ConfirmName(ReachedName),
 }
 
 impl SetupRequest {
-    /// What the Core is asked for a browser that shows `session`, or none.
-    fn of(self, session: Option<SessionSecret>) -> GatewayRequest {
-        match self {
+    /// What the Core is asked for a browser that shows `session`, or none, which then does not have the setup.
+    fn of(self, session: Option<SessionSecret>) -> Result<GatewayRequest, ApiError> {
+        let of_step = |session: Option<SessionSecret>| session.ok_or(ApiError::SetupSessionEnded);
+        Ok(match self {
             Self::State => GatewayRequest::Setup(session),
             Self::Open(code) => GatewayRequest::OpenSetup(code),
-        }
+            Self::ChooseName(name) => GatewayRequest::ChooseName {
+                session: of_step(session)?,
+                name,
+            },
+            Self::ConfirmName(reached) => GatewayRequest::ConfirmName {
+                session: of_step(session)?,
+                reached,
+            },
+        })
     }
 }
 
@@ -120,8 +133,12 @@ pub struct Route {
     /// Whether it is for who is logged in alone, and so signed by their device. The others cannot use a session.
     pub needs_session: bool,
     /// Whether it is of the setup of the instance: the Gateway has it on the setup listener alone, and the session it
-    /// is given is that of the setup, never that of a member. No device signs it.
+    /// is given is that of the setup, never that of a member. Once the instance has its name, it has it there instead.
+    /// No device signs it.
     pub of_setup: bool,
+    /// Whether it is served under the name that was chosen for the instance and not checked yet, and there alone: the
+    /// setup page asks it from its own address, which is another origin.
+    pub at_chosen_name: bool,
     /// What a request with the id of its path, for a route that takes one, and this body, or none, is made into.
     pub make: MadeOf,
     /// What the client gets of the reply; `None` for the reply to another request.
@@ -196,7 +213,7 @@ impl Route {
                 signed: signed.ok_or(ApiError::SessionEnded)?,
                 request,
             },
-            Asked::InSetup(request) => request.of(None),
+            Asked::InSetup(request) => request.of(None)?,
         };
         Ok(Ask { request, call_id })
     }
@@ -212,7 +229,7 @@ impl Route {
         let Made { asked, call_id } = (self.make)(id, body)?;
         match asked {
             Asked::InSetup(request) => Ok(Ask {
-                request: request.of(session),
+                request: request.of(session)?,
                 call_id,
             }),
             Asked::OfAnybody(_) | Asked::InSession(_) => Err(ApiError::NotFound),
@@ -227,6 +244,15 @@ macro_rules! of_route {
     };
     (of_setup $($rest:tt)*) => {
         false
+    };
+    (at_chosen_name at_chosen_name $($rest:tt)*) => {
+        true
+    };
+    (at_chosen_name $($rest:tt)*) => {
+        false
+    };
+    ($what:ident at_chosen_name $($rest:tt)*) => {
+        of_route!($what $($rest)*)
     };
     (make in_setup $($rest:tt)*) => {
         of_route!(made InSetup $($rest)*)
@@ -343,7 +369,8 @@ macro_rules! of_reply {
 /// the Core, `reads_by_id:` one made of the id its path ends with too, or `changes:` something with a body, given as
 /// its type and what makes the request of it: it is then sent as a [`Call`](super::Call). With the scope `in_session`,
 /// who is not logged in is refused, and what is made is a [`SessionRequest`]; a record is read in a session alone.
-/// With `in_setup` it is of the setup of the instance, and what is made is a [`SetupRequest`].
+/// With `in_setup` it is of the setup of the instance, and what is made is a [`SetupRequest`]. With `at_chosen_name` it
+/// reads, for anybody.
 /// A route that changes something also has a `sample:` of its body, which the tests alone compile:
 /// they make its request, and look whether it writes.
 macro_rules! client_routes {
@@ -373,6 +400,7 @@ macro_rules! client_routes {
                 ),
                 needs_session: of_route!(needs_session $($scope)?),
                 of_setup: of_route!(of_setup $($scope)?),
+                at_chosen_name: of_route!(at_chosen_name $($scope)?),
                 make: of_route!(
                     make $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
                 ),
@@ -427,6 +455,37 @@ client_routes! {
         changes: SetupCode => SetupRequest::Open,
         sample: crate::client::sample::setup_code(),
         answer: SetupOpened(SetupState) of |session: &NewSetupSession| &session.state,
+    }
+
+    /// Says what the instance is to be called. It is called so only once a browser reached it under that name, and
+    /// another one can be said until then.
+    chooseName {
+        method: Post,
+        path: "setup/name",
+        scope: in_setup,
+        changes: NewName => SetupRequest::ChooseName,
+        sample: crate::client::sample::new_name(),
+        answer: Setup(SetupState),
+    }
+
+    /// What shows that a browser reached the instance under the name chosen for it. It is asked there, by the setup
+    /// page at the address, whose browser has to take the certificate of the name for that.
+    setupMark {
+        method: Get,
+        path: "setup/mark",
+        scope: at_chosen_name,
+        reads: GatewayRequest::SetupMark,
+        answer: SetupMark(SetupMark),
+    }
+
+    /// Gives the instance its name, and its certificate for good. The setup page at the address ends with it.
+    confirmName {
+        method: Post,
+        path: "setup/name/confirm",
+        scope: in_setup,
+        changes: ReachedName => SetupRequest::ConfirmName,
+        sample: crate::client::sample::reached_name(),
+        answer: Setup(SetupState),
     }
 
     /// Begins a login. The server keeps nothing of it.
@@ -630,7 +689,11 @@ pub(super) mod tests {
                 of_session += 1;
                 assert_eq!(asked, Err(ApiError::SessionEnded), "{}", route.path);
             } else {
-                assert!(asked.is_ok(), "{}", route.path);
+                let without = match asked {
+                    Err(ApiError::SetupSessionEnded) => route.of_setup,
+                    asked => asked.is_ok(),
+                };
+                assert!(without, "{}", route.path);
             }
         }
         assert!(of_session > 0);
@@ -698,10 +761,14 @@ pub(super) mod tests {
             assert!(!route.needs_session, "{}", route.path);
             let sample = route.sample.map(|sample| sample());
             let body = sample.as_ref().map(|call| call.as_str().as_bytes());
-            let ask = route.ask_in_setup(None, body, None).expect("a request");
+            let session = Some(crate::client::sample::session());
+            let ask = route.ask_in_setup(None, body, session).expect("a request");
             let is_known = matches!(
                 ask.request,
-                GatewayRequest::Setup(_) | GatewayRequest::OpenSetup(_)
+                GatewayRequest::Setup(_)
+                    | GatewayRequest::OpenSetup(_)
+                    | GatewayRequest::ChooseName { .. }
+                    | GatewayRequest::ConfirmName { .. }
             );
             assert!(is_known, "{}", route.path);
         }
@@ -713,8 +780,14 @@ pub(super) mod tests {
     #[test]
     fn a_route_that_no_device_signs_is_named_here() {
         // Nobody is logged in yet, or there is no member at all.
-        const OF_ANYBODY: [&str; 4] = ["instance", "loginChallenge", "deviceNonce", "login"];
-        const IN_SETUP: [&str; 2] = ["setup", "openSetup"];
+        const OF_ANYBODY: [&str; 5] = [
+            "instance",
+            "setupMark",
+            "loginChallenge",
+            "deviceNonce",
+            "login",
+        ];
+        const IN_SETUP: [&str; 4] = ["setup", "openSetup", "chooseName", "confirmName"];
         let (mut of_anybody, mut in_setup) = (Vec::new(), Vec::new());
         for route in ROUTES {
             let (path, body) = sent(route);
@@ -723,8 +796,8 @@ pub(super) mod tests {
             let made = (route.make)(id, body).expect("its own sample").asked;
             let (name, scope) = (route.name, (route.needs_session, route.of_setup));
             let signed = crate::client::sample::signed(route.path);
-            let asked = route.ask(id, body, Some(signed)).expect("a request");
-            let is_signed = matches!(asked.request, GatewayRequest::InSession { .. });
+            let asked = route.ask(id, body, Some(signed)).map(|asked| asked.request);
+            let is_signed = matches!(asked, Ok(GatewayRequest::InSession { .. }));
             match made {
                 Asked::OfAnybody(_) => {
                     assert_eq!(scope, (false, false), "{name}");
@@ -744,6 +817,26 @@ pub(super) mod tests {
         }
         assert_eq!(of_anybody, OF_ANYBODY);
         assert_eq!(in_setup, IN_SETUP);
+    }
+
+    /// Story 8.3: a step of the setup is asked in its session, and what is asked at the chosen name in none, since a
+    /// page of another origin asks it. That one reads.
+    #[test]
+    fn a_step_of_the_setup_takes_its_session_and_the_mark_none() {
+        let called = |name| ROUTES.iter().find(|route| route.name == name).expect(name);
+        for name in ["chooseName", "confirmName"] {
+            let route = called(name);
+            let sample = route.sample.expect("a sample")();
+            let refused = route.ask_in_setup(None, Some(sample.as_str().as_bytes()), None);
+            assert_eq!(refused, Err(ApiError::SetupSessionEnded), "{name}");
+        }
+        let at_chosen_name: Vec<&Route> =
+            ROUTES.iter().filter(|route| route.at_chosen_name).collect();
+        let [mark] = at_chosen_name[..] else {
+            panic!("one route");
+        };
+        assert_eq!(mark.name, "setupMark");
+        assert!(!mark.of_setup && !mark.needs_session && !mark.changes_state);
     }
 
     /// AC5 of Story 7.6 (FR-50, D117): nothing in the table is of a TOTP factor, in its names or in what it takes.
@@ -767,7 +860,11 @@ pub(super) mod tests {
         let sample = route.sample.map(|sample| sample());
         let id = route.takes_id.then(crate::client::sample::id);
         let body = sample.as_ref().map(|call| call.as_str().as_bytes());
-        let ask = route.ask(id, body, Some(crate::client::sample::signed(route.path)));
+        let ask = if route.of_setup {
+            route.ask_in_setup(id, body, Some(crate::client::sample::session()))
+        } else {
+            route.ask(id, body, Some(crate::client::sample::signed(route.path)))
+        };
         ask.expect("its own sample").request.writes() == route.changes_state
     }
 

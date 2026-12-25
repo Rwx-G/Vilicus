@@ -96,9 +96,15 @@ fn config(
     Ok(Arc::new(config))
 }
 
-/// TLS with the instance certificate among the credentials in `directory`; `None` when there is none, as
+/// The certificate of the instance with its chain, and TLS with it.
+pub(crate) struct Instance {
+    pub(crate) chain: Vec<CertificateDer<'static>>,
+    pub(crate) tls: Arc<ServerConfig>,
+}
+
+/// The instance certificate among the credentials in `directory`; `None` when there is none, as
 /// before the setup of the instance, or behind a reverse proxy.
-pub(crate) fn of_instance(directory: &Path) -> Result<Option<Arc<ServerConfig>>, CertificateError> {
+pub(crate) fn of_instance(directory: &Path) -> Result<Option<Instance>, CertificateError> {
     let certificate = read(directory, CERTIFICATE)?;
     let private_key = read(directory, PRIVATE_KEY)?;
     let (certificate, private_key) = match (certificate, private_key) {
@@ -115,9 +121,8 @@ pub(crate) fn of_instance(directory: &Path) -> Result<Option<Arc<ServerConfig>>,
     }
     let key = PrivateKeyDer::from_pem_slice(&private_key)
         .map_err(|_| CertificateError::NotPem(PRIVATE_KEY))?;
-    config(chain, key)
-        .map(Some)
-        .map_err(CertificateError::Refused)
+    let tls = config(chain.clone(), key).map_err(CertificateError::Refused)?;
+    Ok(Some(Instance { chain, tls }))
 }
 
 /// The bytes of the credential `name`, or nothing when the unit was given none.

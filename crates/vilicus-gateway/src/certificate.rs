@@ -1,0 +1,135 @@
+//! What the unit was given for the name of the instance, and whether a browser may take it (PRD FR-65; D186; Story 8.3).
+//!
+//! The browser that sets the instance up is the one that decides: nothing here can tell which authorities a device
+//! trusts. What can be told from the files alone is told, so that the operator reads what is wrong with them and not
+//! what a browser says of a page that does not open.
+//!
+//! The last certificate of the file is taken for the authority, whether or not it vouches for itself: the ones before
+//! must lead to it. So a file that has the certificate of the name alone is incomplete, which is what most of the
+//! renewal programs write beside the whole one.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls::client::{verify_server_cert_signed_by_trust_anchor, verify_server_name};
+use rustls::crypto::aws_lc_rs;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::server::ParsedCertificate;
+use rustls::{CertificateError as Refusal, Error, RootCertStore, ServerConfig};
+use vilicus_proto::client::{CertificateFinding, ReadyCertificate};
+use vilicus_types::{InstanceName, UtcMillis};
+
+use crate::tls::{CertificateError, Instance};
+
+/// What the unit was given.
+pub(crate) enum Given {
+    /// Neither a certificate nor a key.
+    Nothing,
+    /// A certificate and its key.
+    Pair(Instance),
+    /// Something that cannot be served.
+    Refused(CertificateError),
+}
+
+/// A moment after the end of any certificate, whose last year is 9999.
+const AFTER_ALL: Duration = Duration::from_secs(1 << 40);
+
+impl Given {
+    /// TLS with the certificate of the instance, if there is one to serve.
+    pub(crate) fn tls(&self) -> Option<Arc<ServerConfig>> {
+        match self {
+            Self::Pair(instance) => Some(Arc::clone(&instance.tls)),
+            Self::Nothing | Self::Refused(_) => None,
+        }
+    }
+
+    /// What this is for the instance `name` at `now`, and for the operator what is wrong with it.
+    pub(crate) fn finding(
+        &self,
+        name: &InstanceName,
+        now: UnixTime,
+    ) -> (CertificateFinding, Option<String>) {
+        let finding = match self {
+            Self::Nothing => CertificateFinding::Missing,
+            Self::Refused(CertificateError::Missing(_)) => CertificateFinding::Incomplete,
+            Self::Refused(CertificateError::Refused(Error::InconsistentKeys(_))) => {
+                CertificateFinding::OtherKey
+            }
+            Self::Refused(_) => CertificateFinding::Unreadable,
+            Self::Pair(instance) => match examine(&instance.chain, name, now) {
+                Ok(ready) => CertificateFinding::Ready(ready),
+                Err(error) => return (refused(&error), Some(error.to_string())),
+            },
+        };
+        let problem = match self {
+            Self::Refused(error) => Some(error.to_string()),
+            Self::Nothing | Self::Pair(_) => None,
+        };
+        (finding, problem)
+    }
+}
+
+/// Whether the certificates of `chain` are one for `name` at `now` with those that lead to its authority.
+fn examine(
+    chain: &[CertificateDer<'static>],
+    name: &InstanceName,
+    now: UnixTime,
+) -> Result<ReadyCertificate, Error> {
+    let none = Error::InvalidCertificate(Refusal::BadEncoding);
+    let (Some((leaf, rest)), Some(authority)) = (chain.split_first(), chain.last()) else {
+        return Err(none);
+    };
+    let leaf = ParsedCertificate::try_from(leaf)?;
+    let name = ServerName::try_from(name.as_str()).map_err(|_| none.clone())?;
+    verify_server_name(&leaf, &name)?;
+    let mut authorities = RootCertStore::empty();
+    authorities.add(authority.clone())?;
+    let algorithms = aws_lc_rs::default_provider()
+        .signature_verification_algorithms
+        .all;
+    let verify =
+        |at| verify_server_cert_signed_by_trust_anchor(&leaf, &authorities, rest, at, algorithms);
+    verify(now)?;
+    let valid_until = match verify(UnixTime::since_unix_epoch(AFTER_ALL)) {
+        Err(Error::InvalidCertificate(Refusal::ExpiredContext { not_after, .. })) => not_after,
+        Err(error) => return Err(error),
+        Ok(()) => return Err(none),
+    };
+    let millis = i64::try_from(valid_until.as_secs().saturating_mul(1000));
+    let valid_until = millis
+        .ok()
+        .and_then(|millis| UtcMillis::from_millis(millis).ok());
+    Ok(ReadyCertificate {
+        valid_until: valid_until.ok_or(none)?,
+        has_own_authority: authorities
+            .roots
+            .first()
+            .is_some_and(|anchor| is_named_twice(authority, &anchor.subject)),
+    })
+}
+
+/// Whether `subject` is in `certificate` twice: as its subject, and as who gave it.
+fn is_named_twice(certificate: &[u8], subject: &[u8]) -> bool {
+    let is_there = |window: &&[u8]| *window == subject;
+    !subject.is_empty() && certificate.windows(subject.len()).filter(is_there).count() > 1
+}
+
+fn refused(error: &Error) -> CertificateFinding {
+    let Error::InvalidCertificate(why) = error else {
+        return CertificateFinding::Refused;
+    };
+    match why {
+        Refusal::Expired | Refusal::ExpiredContext { .. } => CertificateFinding::Expired,
+        Refusal::NotValidYet | Refusal::NotValidYetContext { .. } => {
+            CertificateFinding::NotYetValid
+        }
+        Refusal::NotValidForName | Refusal::NotValidForNameContext { .. } => {
+            CertificateFinding::OtherName
+        }
+        Refusal::UnknownIssuer => CertificateFinding::ChainIncomplete,
+        _ => CertificateFinding::Refused,
+    }
+}
+
+#[cfg(test)]
+mod tests;

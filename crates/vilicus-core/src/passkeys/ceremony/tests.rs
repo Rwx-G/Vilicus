@@ -673,6 +673,62 @@ fn the_vectors_of_level_3_are_accepted_or_refused_for_a_reason() {
     assert!(accepted.0 > 0 && accepted.1 > 0, "{accepted:?}");
 }
 
+/// What Chrome and Firefox gave in web/browser/passkeys.test.mjs, each with an authenticator it plays itself, is
+/// accepted, and nothing of it for another instance or another challenge.
+#[test]
+fn the_ceremonies_of_the_browsers_are_accepted() {
+    let browsers = vectors("browsers.json");
+    assert!(!browsers.is_empty());
+    let party = relying_party("vilicus.test");
+    let challenge_of = |ceremony: &Ceremony| -> [u8; CHALLENGE_LEN] {
+        ceremony["challenge"]
+            .as_slice()
+            .try_into()
+            .expect("a challenge")
+    };
+    for (title, registration, authentication) in &browsers {
+        let user_handle = authentication["user_handle"].as_slice();
+        let register = |party: &RelyingParty, challenge| {
+            party.verify_registration(
+                &Challenge::of_bytes(challenge),
+                user_handle.try_into().expect("a user handle"),
+                Registration {
+                    client_data: &registration["client_data"],
+                    attestation_object: &registration["attestation_object"],
+                },
+            )
+        };
+        let challenge = challenge_of(registration);
+        let passkey = register(&party, challenge).expect(title);
+        assert_eq!(
+            passkey.credential_id, registration["credential_id"],
+            "{title}"
+        );
+        let assert = |party: &RelyingParty, challenge| {
+            let assertion = Assertion {
+                credential_id: &passkey.credential_id,
+                client_data: &authentication["client_data"],
+                authenticator_data: &authentication["authenticator_data"],
+                signature: &authentication["signature"],
+                user_handle,
+            };
+            assert_at(party, challenge, &passkey, assertion)
+        };
+        let used = challenge_of(authentication);
+        assert!(assert(&party, used).is_ok(), "{title}");
+
+        let other = relying_party(INSTANCE);
+        assert_eq!(register(&other, challenge), Err(Refusal::Origin), "{title}");
+        assert_eq!(assert(&other, used), Err(Refusal::Origin), "{title}");
+        assert_eq!(register(&party, used), Err(Refusal::Challenge), "{title}");
+        assert_eq!(
+            assert(&party, challenge),
+            Err(Refusal::Challenge),
+            "{title}"
+        );
+    }
+}
+
 /// A ceremony of a vector: its members, by their names in the file.
 type Ceremony = std::collections::BTreeMap<String, Vec<u8>>;
 

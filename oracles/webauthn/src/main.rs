@@ -40,6 +40,10 @@ mod soft_authenticator;
 const VECTORS: &str =
     include_str!("../../../crates/vilicus-proto/tests/data/webauthn/level-3-vectors.json");
 
+/// What Chrome and Firefox gave (web/browser/passkeys.test.mjs).
+const BROWSERS: &str =
+    include_str!("../../../crates/vilicus-proto/tests/data/webauthn/browsers.json");
+
 /// Whether the Core refuses for a rule of its own, which webauthn-rs has not.
 fn is_stricter(refusal: Refusal, client_data: &[u8]) -> bool {
     match refusal {
@@ -161,6 +165,7 @@ impl Tally {
 /// How many inputs of each check came out how. The inputs are the same in each run but for the keys and the
 /// signatures, whose lengths are held.
 const EXPECTED: &[(&str, &[(&str, usize)])] = &[
+    ("ceremonies-of-browsers", &[("accepted", 8)]),
     (
         "vectors-of-level-3",
         &[
@@ -471,10 +476,18 @@ fn with_key_of(credential: &Credential, passkey: &Passkey) -> Credential {
     serde_json::from_value(value).expect("the credential again")
 }
 
-/// The vectors of Level 3 that have a challenge of the length the Core gives. The assertion of each is compared
-/// under the key of its registration, whether that is accepted or not, if it is of an algorithm the Core reads.
 fn vectors(tally: &mut Tally) {
-    let vectors: Value = serde_json::from_str(VECTORS).expect("JSON");
+    recorded(VECTORS, tally);
+}
+
+fn browsers(tally: &mut Tally) {
+    recorded(BROWSERS, tally);
+}
+
+/// The ceremonies of a file that have a challenge of the length the Core gives. The assertion of each is compared
+/// under the key of its registration, whether that is accepted or not, if it is of an algorithm the Core reads.
+fn recorded(file: &str, tally: &mut Tally) {
+    let vectors: Value = serde_json::from_str(file).expect("JSON");
     let both = Both::new(vectors["rp_id"].as_str().expect("a name"));
     let known = [
         SoftPasskey::new(INSTANCE, 1),
@@ -849,7 +862,8 @@ fn ceremonies_with_a_stated_outcome(tally: &mut Tally) {
 
 fn main() -> ExitCode {
     type Check = fn(&mut Tally);
-    let checks: [(&str, Check); 5] = [
+    let checks: [(&str, Check); 6] = [
+        ("ceremonies-of-browsers", browsers),
         ("vectors-of-level-3", vectors),
         (
             "registrations-with-a-bit-turned",

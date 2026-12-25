@@ -7,6 +7,7 @@ use tokio::runtime::Runtime;
 use vilicus_storage::{AlertDeliveryRow, CoreStore, DeviceRow, PasskeyRow, WipedText, create_core};
 use vilicus_types::{Id, Language, TimeZoneName};
 
+use super::destinations::{Destinations, NewDestination};
 use super::*;
 use crate::alert::{AdultsAlert, Alert};
 use crate::audit::tests::{LONG, PATIENT, Writer, trail_to};
@@ -1063,6 +1064,43 @@ fn a_destination_that_is_confirmed_stays_allowed() {
         }
     });
     assert_eq!(servers.state().allowed, ["one.example.org"]);
+}
+
+/// Whoever serves the requests of a member has the stage once it runs, and is told so until then.
+#[test]
+fn a_destination_is_given_by_whoever_serves_a_member() {
+    let servers = Servers::default();
+    let core = Core::start(&files(&[]), &servers);
+    let destinations = Destinations::default();
+    let served = destinations.clone();
+    let new = |is_second| NewDestination {
+        recipient: ADMIN,
+        is_second,
+        host: "two.example.org".to_owned(),
+        port: 8443,
+        topic: "a-topic".to_owned(),
+        token: Some(WipedText::new("a-token".to_owned())),
+        language: Language::French,
+    };
+    let test = || core.runtime.block_on(served.test(new(true)));
+    let confirm = |typed: &str| core.runtime.block_on(served.confirm(ADMIN, true, typed));
+    assert_eq!(test(), Err(NotConfirmed::NotSent));
+    assert_eq!(confirm("22222222"), Err(NotConfirmed::NoTest));
+
+    destinations.are_of(&core.stage);
+    assert_eq!(test(), Ok(()));
+    let body = servers.asked("two.example.org").remove(0);
+    let reference = body.split(['(', ')']).nth(1).expect("a reference");
+    assert_eq!(confirm(reference), Ok(()));
+    let core_db = core.core_db.get().expect("open");
+    let (stored, _) = core.runtime.block_on(core_db.reach()).expect("read");
+    let expected = PushDestinationRow {
+        port: 8443,
+        language: Language::French,
+        confirmed_at: noon(),
+        ..destination(ADMIN, true)
+    };
+    assert_eq!(stored, [expected]);
 }
 
 /// A stage that was told to stop begins nothing more.

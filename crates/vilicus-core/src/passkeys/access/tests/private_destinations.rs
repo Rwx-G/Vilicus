@@ -241,4 +241,10 @@ fn the_first_passkey_makes_the_instance_admin() {
     };
     assert_eq!(listed(&soft), Ok(()));
     assert_eq!(listed(&of_noe), Err(ApiError::InstanceAdminOnly));
+    let recipient = |soft: &SoftPasskey| {
+        let by = first.core.admitted(&first.core.login(soft)).expect("in");
+        first.core.wait(first.core.access.recipient(&by))
+    };
+    assert_eq!(recipient(&soft), Ok(AlertRecipient::InstanceAdmin));
+    assert_eq!(recipient(&of_noe), Ok(AlertRecipient::Member(noe())));
 }

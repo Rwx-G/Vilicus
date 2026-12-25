@@ -1,0 +1,111 @@
+//! The way of whoever serves a member's requests to the stage: a destination is tested there, and kept once its
+//! reference was typed (D105, D188). The sockets listen before the stage runs, so this is there before it.
+
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+
+use vilicus_storage::{AlertRecipient, PushDestinationRow, WipedText};
+use vilicus_types::{Language, UtcMillis};
+
+use super::receipt::NotConfirmed;
+use super::{Stage, Transport};
+
+/// A destination as a person gave it, before a test of it was seen.
+pub struct NewDestination {
+    /// Whose it is to be ([`Access::recipient`](crate::passkeys::access::Access::recipient)).
+    pub recipient: AlertRecipient,
+    /// Whether it is their second one, which is tried when the first fails.
+    pub is_second: bool,
+    /// The host name of the server. It is on the network of the household when it is named as a private destination.
+    pub host: String,
+    /// Its port.
+    pub port: u16,
+    /// The topic.
+    pub topic: String,
+    /// The access token, where the server asks for one.
+    pub token: Option<WipedText>,
+    /// The language of what is pushed there.
+    pub language: Language,
+}
+
+type Ended<'a> = Pin<Box<dyn Future<Output = Result<(), NotConfirmed>> + Send + 'a>>;
+
+/// A [`Stage`], whatever its pushes go by.
+trait Tested: Send + Sync {
+    fn test(&self, destination: PushDestinationRow) -> Ended<'_>;
+
+    fn confirm<'a>(
+        &'a self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &'a str,
+    ) -> Ended<'a>;
+}
+
+impl<T: Transport> Tested for Stage<T> {
+    fn test(&self, destination: PushDestinationRow) -> Ended<'_> {
+        Box::pin(self.test(destination))
+    }
+
+    fn confirm<'a>(
+        &'a self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &'a str,
+    ) -> Ended<'a> {
+        Box::pin(self.confirm(recipient, is_second, typed))
+    }
+}
+
+/// The destinations of this Core. Each clone is the same one.
+///
+/// It asks nobody who they are: whoever calls it has let a member in, and has had them confirm a change with a
+/// step-up.
+#[derive(Clone, Default)]
+pub struct Destinations(Arc<OnceLock<Arc<dyn Tested>>>);
+
+impl Destinations {
+    /// They are those of `stage` from now on. The first stage counts.
+    pub(crate) fn are_of<T: Transport>(&self, stage: &Arc<Stage<T>>) {
+        let stage: Arc<dyn Tested> = Arc::<Stage<T>>::clone(stage);
+        // There is one stage per process.
+        let _ = self.0.set(stage);
+    }
+
+    /// Sends a test to `new`, which takes no place yet. A server can take 30 seconds to answer.
+    ///
+    /// # Errors
+    ///
+    /// [`NotConfirmed::NotSent`] also while the Core starts.
+    pub async fn test(&self, new: NewDestination) -> Result<(), NotConfirmed> {
+        let stage = self.0.get().ok_or(NotConfirmed::NotSent)?;
+        let destination = PushDestinationRow {
+            recipient: new.recipient,
+            is_second: new.is_second,
+            host: new.host,
+            port: new.port,
+            topic: new.topic,
+            token: new.token,
+            language: new.language,
+            // `core.db` has the time it is stored at.
+            confirmed_at: UtcMillis::UNIX_EPOCH,
+            failing_since: None,
+        };
+        stage.test(destination).await
+    }
+
+    /// Keeps the destination whose test had the reference that `recipient` typed, in place of the one they had there.
+    ///
+    /// # Errors
+    ///
+    /// [`NotConfirmed::NoTest`] also after a restart of the Core: the test is begun anew.
+    pub async fn confirm(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+    ) -> Result<(), NotConfirmed> {
+        let stage = self.0.get().ok_or(NotConfirmed::NoTest)?;
+        stage.confirm(recipient, is_second, typed).await
+    }
+}

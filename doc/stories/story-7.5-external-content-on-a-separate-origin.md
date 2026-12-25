@@ -103,17 +103,14 @@ So that hostile markup in an external record can neither run script nor reach my
 
 **HSTS** came with the merge of the epic. Its one function adds the header to the answers of the content origin too, since the rule is of the name. This origin needs nothing more, and has to stay on HTTPS with the certificate of the instance.
 
-## What Story 7.6 has to connect
+## With Story 7.6, and what is left to connect
 
-1. The Core decides whether the session of the request may read that record, in the place of the refusal in `crates/vilicus-core/src/gateway.rs`, and answers "not found" for one it may not. It gives the text in NFC (`vilicus_proto::client::normalized`): the protocol refuses another form, and the member would get "unavailable". When it cuts a text that is too long for a message, it says so with `is_cut`.
+The epic at `0b3430d0`, which has Story 7.6, is merged. The Core judges the session and the record (`crates/vilicus-core/src/gateway/external.rs`), and the content origin answers under the name of the instance alone. The place for a large answer is taken after that judgement, and counted for the member whom the Core names with the content.
+
+For the story with the first record that has external content:
+
+1. The Core looks for that record; today it finds none. It gives the text in NFC (`vilicus_proto::client::normalized`): the protocol refuses another form, and the member would get "unavailable". When it cuts a text that is too long for a message, it says so with `is_cut`.
 2. A page of the client mounts `<vilicus-external-content>`, which is in no build today.
-
-The session is a required field of `GatewayRequest::ExternalContent` already, and the Gateway takes it from the cookie. For the merge of `feat/story-7.6-passkeys`:
-
-- `session.rs` is the same file in both branches, and `cookie.rs` a part of that of 7.6.
-- `AskOf` has the id, the body and the session, in that order. A request without a session gets `NotFound`, which 7.6 may turn into its `SessionEnded`.
-- The fuzz targets name `SessionSecret` in the same words as 7.6 does.
-- Of the tests on the Core's client that both branches mended, those of 7.6 or of this one may stay.
 
 An id in an address stays what it is: no right to read.
 
@@ -174,7 +171,7 @@ If it fails in the part named `product`, the fallback of AC4 is to be decided be
 ## Open points
 
 - **For the owner:** what of D182 is Proposed, R106 to R109, and AC4 on a phone.
-- **7.6:** the two things above.
+- **The first record with external content:** the two things above.
 - **A comment or a tag that never ends** hides what follows it, as in a browser, and is not told as a cut.
 - **Touch** was tried in Chrome. Playwright gives a desktop Firefox no touch that clicks.
 - **Safari** was not run, here or in E26.
@@ -222,6 +219,8 @@ On `ad709b53`: nothing breaks the isolation; one finding of the first round rema
 **D182** is recorded in `doc/decisions.md`, with the edits it asked of D139, of the spine and of the PRD. The risks R106 to R109 are in `doc/architecture.md`, the threats T115 to T118 in `doc/threat-model.md`, and the new findings on Chrome in E26 of `doc/research-notes.md`. The story stays in `review` until the owner has read it.
 
 ## Result
+
+**After the merge of Story 7.6,** at `ea673e35`: the gates below, all exit 0, 2127 tests passed and 8 ignored (the workspace at `d9d24fbb`, whose sources differ in one line of a test; `clippy` and the Gateway again after it); `web/check.sh` 242; `web/browser/external.sh` 199 of 199; `web/browser/run.sh` 244 of 244 in its second run. In its first, ten tests of Firefox 161 failed, nine of them on a wait of 30 seconds and one on the clock of Playwright, while the phone mode and other work ran on the host. With the key of the test CA kept for the trial, `openssl verify` refuses a certificate of it for another name or for an address. Whether Android keeps to that constraint was not tried. No fuzzing: the reader did not change.
 
 **After the second round,** at `11613bd3`: the gates below, all exit 0, 2007 tests passed and 8 ignored (the whole workspace at `fe9bc52b`, before a last commit of tests alone; the Gateway again after it); `web/check.sh` 229; `web/browser/external.sh` 199 of 199; `external_html` 600 s, 1,584,559 inputs, no finding, and `check_fuzz_coverage.py`. 38 mutations of what is new: 35 refused at first, the other three after a test for each. The longest of 15 hostile readings took 31 ms in a release build, while the browser tests ran. No VM: nothing of the packaging changed. What follows is of the first round.
 

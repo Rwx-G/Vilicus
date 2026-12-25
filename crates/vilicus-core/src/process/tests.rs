@@ -56,6 +56,17 @@ fn optional(path: &Path) -> RuntimeDirectory<'_> {
     }
 }
 
+fn prepare_it(
+    runtime: &Runtime,
+    execution: &Execution,
+    paths: &CorePaths,
+    directory: &RuntimeDirectory<'_>,
+    stop: &Stop,
+) -> Result<Option<Sockets>, StartError> {
+    let first_start = FirstStart::of(execution, paths);
+    prepare(runtime, execution, paths, directory, stop, &first_start)
+}
+
 /// The signal stops the sockets, also when the loop is over.
 #[test]
 fn sigterm_stops_the_sockets_and_the_loop() {
@@ -143,7 +154,7 @@ fn a_stop_outlasts_the_destructors_of_the_threads_that_use_a_database() {
     let started = until_ended(runtime, &execution, |runtime| {
         let stop = Stop::default();
         let directory = optional(&directory);
-        let sockets = prepare(runtime, &execution, &paths, &directory, &stop)?;
+        let sockets = prepare_it(runtime, &execution, &paths, &directory, &stop)?;
         is_over = Some(destructor_of_core_db(runtime, &execution));
         Ok(sockets)
     });
@@ -159,7 +170,7 @@ fn a_failed_start_outlasts_the_destructors_of_the_threads_that_use_a_database() 
     let refused = until_ended(runtime, &execution, |runtime| {
         let stop = Stop::default();
         let directory = optional(&directory);
-        prepare(runtime, &execution, &paths, &directory, &stop)?;
+        prepare_it(runtime, &execution, &paths, &directory, &stop)?;
         is_over = Some(destructor_of_core_db(runtime, &execution));
         let refused = SocketError::NoDirectory(paths.data.clone());
         Err::<(), _>(StartError::Sockets(refused))
@@ -218,7 +229,7 @@ fn a_second_core_opens_no_file_of_the_first() {
     let prepare = |runtime: &Runtime, execution: &Execution, directory: &Path| {
         let stop = Stop::default();
         let directory = optional(directory);
-        prepare(runtime, execution, &paths, &directory, &stop)
+        prepare_it(runtime, execution, &paths, &directory, &stop)
     };
     let _first = prepare(&first_runtime, &first, &directory).expect("started");
     assert!(first.core_db().is_some());
@@ -257,13 +268,15 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
     let (runtime, execution) = started();
     let started = |runtime: &Runtime| {
         let directory = optional(&directory);
-        let sockets = prepare(runtime, &execution, &paths, &directory, &Stop::default())?;
+        let first_start = FirstStart::of(&execution, &paths);
+        let stop = Stop::default();
+        let sockets = prepare(runtime, &execution, &paths, &directory, &stop, &first_start)?;
         let sockets = sockets.as_ref().expect("open");
         let access = access_of(&execution);
         listen_gateway(
             sockets,
             Arc::new(units_helper()),
-            Setup::default(),
+            &first_start,
             access,
             execution.trail(),
         );
@@ -283,7 +296,7 @@ fn the_data_directory_is_free_once_its_core_ended() {
         let started = |runtime: &Runtime| {
             let stop = Stop::default();
             let directory = optional(&directory);
-            prepare(runtime, &execution, &paths, &directory, &stop)
+            prepare_it(runtime, &execution, &paths, &directory, &stop)
         };
         until_ended(runtime, &execution, started).expect("started");
         assert!(execution.core_db().is_some());
@@ -300,7 +313,7 @@ fn a_start_that_fails_beside_an_open_core_db_waits_for_its_end() {
     let refused = until_ended(runtime, &execution, |runtime| {
         let stop = Stop::default();
         let directory = optional(&directory);
-        prepare(runtime, &execution, &paths, &directory, &stop)
+        prepare_it(runtime, &execution, &paths, &directory, &stop)
     });
     let refused = refused.expect_err("refused");
     assert!(

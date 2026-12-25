@@ -21,7 +21,8 @@ use std::process::ExitCode;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, Suspension,
+    AdminReply, AdminRequest, AuditLoss, ClockState, Fingerprint, PendingDelay, PendingSetup,
+    SetupPage, SetupStatus, Suspension, TokenStatus,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditEntry, AuditFinding,
@@ -31,8 +32,8 @@ use vilicus_proto::audit::{
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
     Call, ClientType, ExternalLink, ExternalLinks, InstanceState, Login, LoginChallenge,
-    LogoutScope, PasskeyAssertion, SessionState, StepUp, StepUpPrompt, StepUpResult, from_json,
-    to_json,
+    LogoutScope, PasskeyAssertion, SessionState, SetupCode, SetupState, StepUp, StepUpPrompt,
+    StepUpResult, from_json, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -41,12 +42,13 @@ use vilicus_proto::egress::{
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
     ExternalContent, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
-    NewSession, TemporaryCertificate,
+    NewSession, NewSetupSession, TemporaryCertificate,
 };
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
+use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
@@ -371,6 +373,10 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "session::from_bytes",
         "wraps the bytes of a session, all of which are one",
+    ),
+    (
+        "one_time_token::from_bytes",
+        "wraps the bytes of a token, all of which are one",
     ),
     (
         "webauthn::has_challenge",
@@ -981,6 +987,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
         .chain(choices)
         .chain([to_json(&sample::call()), state])
         .chain([
+            to_json(&call_of(sample::setup_code())),
             to_json(&call_of(sample::login())),
             to_json(&call_of(sample::step_up())),
             to_json(&call_of(LogoutScope::ThisSession)),
@@ -999,6 +1006,7 @@ fn call_of<T>(body: T) -> Call<T> {
 /// The JSON of the client API: its types, and the sample, which has every form of a value. A session is no JSON,
 /// but as short a text of a client.
 fn client_json(data: &[u8]) {
+    json_as::<Call<SetupCode>>(data);
     json_as::<Call<Login>>(data);
     json_as::<Call<StepUp>>(data);
     json_as::<Call<LogoutScope>>(data);
@@ -1006,6 +1014,12 @@ fn client_json(data: &[u8]) {
         && let Some(session) = SessionSecret::from_text(text)
     {
         assert_eq!(session.to_text(), text);
+    }
+    // However it was typed, it is the token of one text alone.
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Some(token) = OneTimeToken::from_text(text)
+    {
+        assert_eq!(OneTimeToken::from_text(&token.to_text()), Some(token));
     }
     json_as::<InstanceState>(data);
     json_as::<ExternalLinks>(data);
@@ -1176,6 +1190,12 @@ closed_types!(
     Suspension,
     PendingDelay,
     AuditLoss,
+    SetupStatus,
+    PendingSetup,
+    TokenStatus,
+    SetupPage,
+    Fingerprint,
+    OneTimeToken,
     EgressRequest,
     EgressReply,
     EgressRules,
@@ -1207,6 +1227,9 @@ closed_types!(
     ListenerState,
     TemporaryCertificate,
     InstanceState,
+    SetupState,
+    SetupCode,
+    NewSetupSession,
     Naming,
     NewSession,
     SessionSecret,
@@ -1342,6 +1365,7 @@ mod tests {
             read::<Sample>(&seeds),
             read::<Choice>(&seeds),
             read::<Call<Nested>>(&seeds),
+            read::<Call<SetupCode>>(&seeds),
             read::<Call<Login>>(&seeds),
             read::<Call<StepUp>>(&seeds),
             read::<Call<LogoutScope>>(&seeds),

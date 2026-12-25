@@ -93,6 +93,7 @@ use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 use crate::alert::Alerts;
 use crate::audit::Trail;
 use crate::availability::ModuleStates;
+use crate::bootstrap::Bootstrap;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
 use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
@@ -215,19 +216,34 @@ pub fn run(handlers: Handlers) -> Result<(), StartError> {
         paths,
         None,
         initialise,
-        |sockets, execution| {
+        |sockets, execution, first_start| {
             let access = access_of(execution);
-            let setup = Setup::default();
-            listen_gateway(
-                sockets,
-                Arc::new(units_helper()),
-                setup,
-                access,
-                execution.trail(),
-            );
+            let cgroups = Arc::new(units_helper());
+            listen_gateway(sockets, cgroups, first_start, access, execution.trail());
         },
         |_, _, _| {},
     )
+}
+
+/// What an instance has until it is set up, for its Gateway and for root.
+struct FirstStart {
+    bootstrap: Bootstrap,
+    setup: Arc<Setup>,
+}
+
+impl FirstStart {
+    fn of(execution: &Execution, paths: &CorePaths) -> Self {
+        let bootstrap = Bootstrap::new(
+            execution.core_db_opening(),
+            execution.trail().clone(),
+            paths.data.clone(),
+            Arc::new(HostClocks::default()),
+        );
+        Self {
+            bootstrap,
+            setup: Arc::default(),
+        }
+    }
 }
 
 /// The logins, sessions and step-ups of this Core.
@@ -242,18 +258,23 @@ fn access_of(execution: &Execution) -> Access {
 }
 
 /// Makes the Gateway's socket, in the directory `packaging/systemd/vilicus-gateway-directory.service` has systemd
-/// make before the Core starts. Without it the Core serves its CLI all the same, and says so. The `setup` of the
-/// instance lasts as long as this version runs: no story that ends it is built.
+/// make before the Core starts. Without it the Core serves its CLI all the same, and says so.
 fn listen_gateway(
     sockets: &Sockets,
     cgroups: Arc<dyn UnitCgroups>,
-    setup: Setup,
+    first_start: &FirstStart,
     access: Access,
     trail: &Trail,
 ) {
     let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
     let clocks = Arc::new(HostClocks::default());
-    let service = GatewayService::new(Arc::new(setup), access, trail.clone(), clocks);
+    let service = GatewayService::new(
+        Arc::clone(&first_start.setup),
+        first_start.bootstrap.clone(),
+        access,
+        trail.clone(),
+        clocks,
+    );
     if let Err(error) = sockets.listen_peer(unit, cgroups, Arc::new(service)) {
         log::line(format_args!(
             "the Gateway has no socket, and nobody is served over the network: {error}. Once that is settled, \
@@ -267,7 +288,7 @@ fn listen_gateway(
 pub fn run_without_storage(handlers: Handlers) -> Result<(), StartError> {
     let refused = || Err(vilicus_storage::Error::KeyUnavailable);
     let paths = CorePaths::installed();
-    serve(handlers, paths, None, refused, |_, _| {}, |_, _, _| {})
+    serve(handlers, paths, None, refused, |_, _, _| {}, |_, _, _| {})
 }
 
 /// What a release gate makes the Core do wrong, to see systemd restart it (Story 5.1, AC3).
@@ -289,7 +310,7 @@ pub fn run_until_hang(handlers: Handlers, hang: Hang) -> Result<(), StartError> 
         CorePaths::installed(),
         None,
         vilicus_storage::initialise,
-        |_, _| {},
+        |_, _, _| {},
         move |turn, execution, _| {
             if turn != 3 {
                 return;
@@ -324,7 +345,7 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
         paths,
         audit,
         vilicus_storage::initialise,
-        |_, _| {},
+        |_, _, _| {},
         move |_, execution, _| {
             if let Some(work) = work.take() {
                 tokio::spawn(work(Arc::clone(execution)));
@@ -351,13 +372,12 @@ pub fn run_with_access<F: Future<Output = ()>>(
         paths,
         Some(audit),
         vilicus_storage::initialise,
-        move |sockets, execution| {
+        move |sockets, execution, first_start| {
             let access = access_of(execution);
             let _ = given.send(access.clone());
-            let setup = Setup::default();
-            setup.bootstrap_completed();
-            setup.certificate_installed();
-            listen_gateway(sockets, cgroups, setup, access, execution.trail());
+            first_start.bootstrap.skip();
+            first_start.setup.certificate_installed();
+            listen_gateway(sockets, cgroups, first_start, access, execution.trail());
         },
         move |_, _, _| {
             if let (Some(work), Ok(access)) = (work.take(), access.try_recv()) {
@@ -443,7 +463,7 @@ fn run_with_sockets<F: Future<Output = ()> + Send + 'static>(
         CorePaths::installed(),
         None,
         vilicus_storage::initialise,
-        |_, _| {},
+        |_, _, _| {},
         move |_, _, sockets| {
             if let (Some(work), Some(sockets)) = (work.take(), sockets) {
                 tokio::spawn(work(Arc::clone(sockets)));
@@ -460,7 +480,7 @@ fn serve(
     paths: CorePaths,
     audit: Option<PathBuf>,
     initialise_storage: impl FnOnce() -> Result<(), vilicus_storage::Error>,
-    listen: impl FnOnce(&Sockets, &Execution),
+    listen: impl FnOnce(&Sockets, &Execution, &FirstStart),
     mut at_turn: impl FnMut(u64, &Arc<Execution>, Option<&Arc<Sockets>>),
 ) -> Result<(), StartError> {
     let (sigterm, stop) = mpsc::channel();
@@ -479,19 +499,28 @@ fn serve(
     let (runtime, execution) =
         Execution::start_on_host(handlers, states, audit, spool).map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
+    let first_start = FirstStart::of(&execution, &paths);
     let started = |runtime: &Runtime| {
         let directory = RuntimeDirectory {
             path: Path::new(RUNTIME_DIRECTORY),
             is_needed: is_under_its_unit(),
         };
-        let prepared = prepare(runtime, &execution, &paths, &directory, &sockets_stop);
+        let prepared = prepare(
+            runtime,
+            &execution,
+            &paths,
+            &directory,
+            &sockets_stop,
+            &first_start,
+        );
         if prepared.is_err() {
             // Those already made serve nobody while the Core ends.
             sockets_stop.begin();
         }
         let sockets = prepared?.map(Arc::new);
         if let Some(sockets) = &sockets {
-            listen(sockets, &execution);
+            listen(sockets, &execution, &first_start);
+            runtime.spawn(first_start.bootstrap.clone().begin());
         }
         // Without a runtime directory there is no systemd, which makes the proxy's.
         let egress = sockets.as_ref().map(|_| {
@@ -566,6 +595,7 @@ fn prepare(
     paths: &CorePaths,
     directory: &RuntimeDirectory<'_>,
     stop: &Stop,
+    first_start: &FirstStart,
 ) -> Result<Option<Sockets>, StartError> {
     log::line(format_args!(
         "{} runtime workers, {} blocking permits",
@@ -615,7 +645,12 @@ fn prepare(
          Gateway alone"
     ));
     if let Some(sockets) = &sockets {
-        let admin = AdminService::new(execution.core_db_opening(), execution.trail().clone());
+        let admin = AdminService::new(
+            execution.core_db_opening(),
+            execution.trail().clone(),
+            first_start.bootstrap.clone(),
+            Arc::clone(&first_start.setup),
+        );
         sockets
             .listen_admin(Arc::new(admin))
             .map_err(StartError::Sockets)?;

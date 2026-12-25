@@ -241,7 +241,13 @@ pub(crate) fn create_under(
     let mut store = vilicus_storage::create_core(directory, &key, seal, time_zone, counter, now)?;
     // No audit writer runs now. The Core sends the entry once it starts.
     let owed = creation_entry(time_zone, now, &hashes).map_err(CoreDbUnavailable::NoAuditEntry)?;
-    store.transaction(|tables| keep_entry(tables, &owed))?;
+    store.transaction(|tables| {
+        if beside == BesideNewCoreDb::ExistingWrappers {
+            // The household has members, so its instance had its administrator (D185).
+            tables.end_bootstrap(now)?;
+        }
+        keep_entry(tables, &owed)
+    })?;
     Ok(store.close()?)
 }
 
@@ -1198,6 +1204,20 @@ impl CoreDb {
         work: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
     ) -> Result<T, CoreDbError> {
         self.read(work).await
+    }
+
+    /// Runs `work` on where the bootstrap of the instance stands, in one transaction.
+    pub(crate) async fn bootstrap<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
+    ) -> Result<T, CoreDbError> {
+        self.read(work).await
+    }
+
+    /// Keeps `owed`, the audit entry of something that is about to be done and changes nothing here: the caller has
+    /// it recorded, then says so ([`entry_recorded`](Self::entry_recorded)).
+    pub(crate) async fn owe(&self, owed: OwedEntry) -> Result<(), CoreDbError> {
+        self.read(move |tables| keep_entry(tables, &owed)).await
     }
 
     /// Has the writer of `core.db` do nothing else, from the return of this until what it gives is dropped.

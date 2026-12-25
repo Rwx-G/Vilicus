@@ -291,6 +291,12 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "the audit log lost entries again after its loss was shown. Nothing was changed. Run the command \
              again to see."
         }
+        "admin.setup_done" => {
+            "this instance is set up already: it takes no setup code any more, for good. Nothing was changed."
+        }
+        "admin.no_token" => {
+            "the host gave no random number for a setup code. Nothing was changed. Try again."
+        }
         "audit.no_key" => {
             "the audit writer has no audit key, so there is no log that it could check. Its journal says why: \
              `journalctl -u vilicus-audit`."

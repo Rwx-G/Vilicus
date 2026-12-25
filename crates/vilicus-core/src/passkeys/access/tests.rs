@@ -1386,3 +1386,25 @@ fn the_secret_of_a_session_is_in_no_debug_form() {
     );
     assert!(!shown.contains("abab") && !shown.contains(&secret.to_text().to_lowercase()));
 }
+
+/// Story 8.2 (D185): the bootstrap ended with the first passkey, in its transaction, and with none that was refused.
+#[test]
+fn the_first_passkey_ends_the_bootstrap() {
+    let core = Core::new("ends-bootstrap");
+    let has_ended = || {
+        let core_db = core.core_db.get().expect("open");
+        core.wait(core_db.bootstrap(|tables| tables.has_bootstrap_ended()))
+            .expect("read")
+    };
+    let prompt = core
+        .wait(core.access.begin_registration(ella()))
+        .expect("begun");
+    let elsewhere = SoftPasskey::new("elsewhere.example.org", 1);
+    assert_eq!(
+        core.finish(&prompt, &elsewhere),
+        Err(ApiError::RegistrationRefused)
+    );
+    assert!(!has_ended());
+    core.register(ella(), 2);
+    assert!(has_ended());
+}

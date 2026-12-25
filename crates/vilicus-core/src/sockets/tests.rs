@@ -176,7 +176,8 @@ pub(crate) fn scratch() -> PathBuf {
 pub(crate) fn admin_service() -> admin::AdminService {
     static RUNTIME: std::sync::LazyLock<Runtime> = std::sync::LazyLock::new(runtime);
     let trail = crate::audit::tests::recording(RUNTIME.handle());
-    admin::AdminService::new(Arc::default(), trail)
+    let bootstrap = crate::bootstrap::tests::nowhere(&trail);
+    admin::AdminService::new(Arc::default(), trail, bootstrap, Arc::default())
 }
 
 pub(crate) fn runtime() -> Runtime {

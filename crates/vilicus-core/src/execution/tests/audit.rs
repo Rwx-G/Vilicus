@@ -12,6 +12,7 @@ use super::super::writer::RECORDED_AT_ONCE;
 use super::*;
 use crate::alert::{Intruder, SocketName};
 use crate::audit::{Audited, Authentication, Event as Recorded, Standing};
+use crate::bootstrap::Bootstrap;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{end_of_a_log, new_paths};
 use crate::core_db::{BesideNewCoreDb, create};
@@ -53,6 +54,9 @@ kinds!(
     Logout,
     StepUpRefusal,
     PasskeyAdded,
+    Setup,
+    Status,
+    BootstrapToken,
     Confirmed,
     Intrusion,
 );
@@ -67,6 +71,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             _ => Kind::Refusal,
         },
         Recorded::Command { .. } => match request {
+            Some(AdminRequest::Status) => Kind::Status,
+            Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -82,6 +88,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::Logout => Kind::Logout,
             Authentication::StepUp => Kind::StepUpRefusal,
             Authentication::PasskeyAdded => Kind::PasskeyAdded,
+            Authentication::Setup => Kind::Setup,
         },
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::Intrusion { .. } => Kind::Intrusion,
@@ -113,7 +120,10 @@ impl Core {
         core_db
             .open(&paths, on, &alerts, &instance.execution.threads)
             .expect("opened");
-        let admin = AdminService::new(core_db, instance.execution.trail().clone());
+        let trail = instance.execution.trail().clone();
+        let on = Arc::<SetClocks>::clone(&clocks);
+        let bootstrap = Bootstrap::new(Arc::clone(&core_db), trail.clone(), paths.data, on);
+        let admin = AdminService::new(core_db, trail, bootstrap, Arc::default());
         Self {
             instance,
             writers,
@@ -233,6 +243,21 @@ impl Core {
             Kind::PasskeyAdded => {
                 self.authenticate(Authentication::PasskeyAdded, "member.add_passkey")
             }
+            Kind::Setup => {
+                let done = AuditOutcome::Done;
+                self.wait(trail.authenticated(None, Authentication::Setup, done));
+                "bootstrap.open"
+            }
+            Kind::Status => {
+                let asked = self.admin.answer(AdminRequest::Status);
+                self.wait(asked).expect("answered");
+                "instance.status"
+            }
+            Kind::BootstrapToken => {
+                let asked = self.admin.answer(AdminRequest::BootstrapToken);
+                self.wait(asked).expect("made");
+                "bootstrap.token"
+            }
             Kind::Confirmed => {
                 let audited = audited();
                 let recorded = trail.record(Recorded::Confirmed {
@@ -275,9 +300,12 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Logout
             | Kind::StepUpRefusal
             | Kind::PasskeyAdded
+            | Kind::Setup
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction => Principal::Event,
-            Kind::ClockState
+            Kind::Status
+            | Kind::BootstrapToken
+            | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck
             | Kind::AuditLossState

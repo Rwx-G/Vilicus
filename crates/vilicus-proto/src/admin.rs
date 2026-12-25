@@ -1,16 +1,25 @@
 //! What the host's CLI asks of the Core over the administration socket, and what the Core answers
 //! (spine AD-55, PRD FR-3). A story that builds a command adds its messages here.
 
-use vilicus_types::{DeadlineKind, SuspensionCause, UtcMillis};
+use core::fmt;
+
+use vilicus_types::{DeadlineKind, SHA256_LEN, SuspensionCause, UtcMillis};
 
 use crate::audit::AuditFinding;
+use crate::gateway::ListenerAddress;
 use crate::message::RequestBody;
+use crate::one_time_token::OneTimeToken;
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
 /// A command of the CLI, or one step of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdminRequest {
+    /// How the instance is.
+    Status,
+    /// Make another bootstrap token. The one before is good for nothing any more, and whoever sets the instance up
+    /// with it has to begin with the new one.
+    BootstrapToken,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -39,8 +48,9 @@ pub enum AdminRequest {
 impl RequestBody for AdminRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::ClockState | Self::AuditLossState => false,
-            Self::ClockAcknowledge { .. }
+            Self::Status | Self::ClockState | Self::AuditLossState => false,
+            Self::BootstrapToken
+            | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. } => true,
         }
@@ -50,6 +60,8 @@ impl RequestBody for AdminRequest {
 impl Wire for AdminRequest {
     fn to_cbor(&self) -> Cbor {
         match self {
+            Self::Status => Cbor::from("status"),
+            Self::BootstrapToken => Cbor::from("bootstrap_token"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -77,6 +89,8 @@ impl Wire for AdminRequest {
         const TYPE: &str = "AdminRequest";
         let read = wire::variant(value, TYPE)?;
         match read.name {
+            "status" => read.no_payload(TYPE).map(|()| Self::Status),
+            "bootstrap_token" => read.no_payload(TYPE).map(|()| Self::BootstrapToken),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -108,6 +122,10 @@ impl Wire for AdminRequest {
 /// What an [`AdminRequest`] gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdminReply {
+    /// To [`AdminRequest::Status`].
+    Status(SetupStatus),
+    /// To [`AdminRequest::BootstrapToken`]: the token is made.
+    BootstrapToken(PendingSetup),
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -133,6 +151,8 @@ pub enum AdminReply {
 impl Wire for AdminReply {
     fn to_cbor(&self) -> Cbor {
         match self {
+            Self::Status(status) => wire::tagged("status", status.to_cbor()),
+            Self::BootstrapToken(setup) => wire::tagged("bootstrap_token", setup.to_cbor()),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -154,6 +174,10 @@ impl Wire for AdminReply {
         const TYPE: &str = "AdminReply";
         let read = wire::variant(value, TYPE)?;
         match read.name {
+            "status" => SetupStatus::from_cbor(read.payload(TYPE)?).map(Self::Status),
+            "bootstrap_token" => {
+                PendingSetup::from_cbor(read.payload(TYPE)?).map(Self::BootstrapToken)
+            }
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -176,6 +200,180 @@ impl Wire for AdminReply {
             }
             _ => Err(read.unknown(TYPE)),
         }
+    }
+}
+
+/// Whether the instance has its first administrator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupStatus {
+    /// It has: the setup is over, for good.
+    Done,
+    /// It has none yet.
+    Pending(PendingSetup),
+}
+
+impl Wire for SetupStatus {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Done => Cbor::from("done"),
+            Self::Pending(setup) => wire::tagged("pending", setup.to_cbor()),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "SetupStatus";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "done" => read.no_payload(TYPE).map(|()| Self::Done),
+            "pending" => PendingSetup::from_cbor(read.payload(TYPE)?).map(Self::Pending),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// A setup that is not over, for whoever is at the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingSetup {
+    /// Where the bootstrap token stands.
+    pub token: TokenStatus,
+    /// Where the setup page is; `None` when the Gateway serves none now.
+    pub page: Option<SetupPage>,
+}
+
+impl Wire for PendingSetup {
+    fn to_cbor(&self) -> Cbor {
+        let page = self.page.as_ref().map(|page| ("page", page.to_cbor()));
+        wire::record([("token", self.token.to_cbor())].into_iter().chain(page))
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "PendingSetup")?;
+        let setup = Self {
+            token: fields.required("token")?,
+            page: fields.optional("page")?,
+        };
+        fields.finish()?;
+        Ok(setup)
+    }
+}
+
+/// Where the bootstrap token of a setup stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenStatus {
+    /// It waits to be typed into the setup page. It is the one message that carries it, to root on this host.
+    Waiting {
+        /// The token.
+        token: OneTimeToken,
+        /// How long it can still be used, in seconds.
+        seconds_left: u64,
+    },
+    /// It was used, and the browser that did sets the instance up.
+    InUse {
+        /// When it was used, on the clock of the host.
+        since: UtcMillis,
+    },
+    /// There is none: the last one was used and its setup left, or nobody used it in time.
+    None,
+}
+
+impl Wire for TokenStatus {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Waiting {
+                token,
+                seconds_left,
+            } => wire::tagged(
+                "waiting",
+                wire::record([
+                    ("token", token.to_cbor()),
+                    ("seconds_left", seconds_left.to_cbor()),
+                ]),
+            ),
+            Self::InUse { since } => {
+                wire::tagged("in_use", wire::record([("since", since.to_cbor())]))
+            }
+            Self::None => Cbor::from("none"),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "TokenStatus";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "waiting" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let waiting = Self::Waiting {
+                    token: fields.required("token")?,
+                    seconds_left: fields.required("seconds_left")?,
+                };
+                fields.finish().map(|()| waiting)
+            }
+            "in_use" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let since = fields.required("since")?;
+                fields.finish().map(|()| Self::InUse { since })
+            }
+            "none" => read.no_payload(TYPE).map(|()| Self::None),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// Where the setup page is, and how to know that it is this host's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupPage {
+    /// Where the Gateway serves it, the addresses another device can open first.
+    pub places: Vec<ListenerAddress>,
+    /// That of its certificate.
+    pub fingerprint: Fingerprint,
+}
+
+impl Wire for SetupPage {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("places", self.places.to_cbor()),
+            ("fingerprint", self.fingerprint.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "SetupPage")?;
+        let page = Self {
+            places: fields.required("places")?,
+            fingerprint: fields.required("fingerprint")?,
+        };
+        fields.finish()?;
+        Ok(page)
+    }
+}
+
+/// The SHA-256 of a certificate, which is printed as browsers show it.
+///
+/// ```
+/// use vilicus_proto::admin::Fingerprint;
+///
+/// assert!(Fingerprint([0xa7; 32]).to_string().starts_with("A7:A7:A7:"));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fingerprint(pub [u8; SHA256_LEN]);
+
+impl fmt::Display for Fingerprint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, byte) in self.0.iter().enumerate() {
+            let separator = if index == 0 { "" } else { ":" };
+            write!(formatter, "{separator}{byte:02X}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Wire for Fingerprint {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Bytes(self.0.to_vec())
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        wire::fixed_bytes::<SHA256_LEN>(value, "a fingerprint").map(Self)
     }
 }
 
@@ -361,6 +559,8 @@ mod tests {
         let checked =
             [None, Some(broken)].map(|finding| (AdminRequest::AuditChecked { finding }, true));
         for (request, writes) in [
+            (AdminRequest::Status, false),
+            (AdminRequest::BootstrapToken, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -425,7 +625,39 @@ mod tests {
                 is_lost_again: true,
             },
         ];
-        for reply in states.chain(acknowledged).chain(kept) {
+        let page = SetupPage {
+            places: vec![ListenerAddress {
+                address: [10, 0, 0, 1].into(),
+                port: 8444,
+            }],
+            fingerprint: Fingerprint([9; SHA256_LEN]),
+        };
+        let tokens = [
+            TokenStatus::Waiting {
+                token: OneTimeToken::from_bytes([3; 16]),
+                seconds_left: 900,
+            },
+            TokenStatus::InUse {
+                since: UtcMillis::UNIX_EPOCH,
+            },
+            TokenStatus::None,
+        ];
+        let setups = tokens.into_iter().flat_map(|token| {
+            [None, Some(page.clone())].map(|page| PendingSetup {
+                token: token.clone(),
+                page,
+            })
+        });
+        let setups: Vec<AdminReply> = setups
+            .flat_map(|setup| {
+                [
+                    AdminReply::Status(SetupStatus::Pending(setup.clone())),
+                    AdminReply::BootstrapToken(setup),
+                ]
+            })
+            .chain([AdminReply::Status(SetupStatus::Done)])
+            .collect();
+        for reply in states.chain(acknowledged).chain(kept).chain(setups) {
             let bytes = encode(&reply).expect("in the profile");
             assert_eq!(decode::<AdminReply>(&bytes), Ok(reply));
         }

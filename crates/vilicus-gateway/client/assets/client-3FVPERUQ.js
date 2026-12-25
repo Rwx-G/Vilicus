@@ -585,6 +585,10 @@ var logo_default = "/assets/logo-ZCW4GVCT.svg";
 var routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
   instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false },
+  /** How far the setup of the instance is. It is there until the instance has its first administrator. */
+  setup: { method: "GET", path: "/api/v1/setup", takesId: false, changesState: false },
+  /** Gives the setup code, and opens the setup for this browser alone. The session is in a cookie no script reads. */
+  openSetup: { method: "POST", path: "/api/v1/setup/open", takesId: false, changesState: true },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false },
   /** Logs a member in. The session is in a cookie no script reads. */
@@ -830,6 +834,11 @@ var en = {
   "error.core.storage_unavailable": "Vilicus cannot read its data. Tell the person who looks after the server: its journal has the details.",
   "error.core.not_recorded": "Vilicus did not do this, because it cannot write it in its audit log. Tell the person who looks after the server.",
   "error.instance.no_name": "Vilicus has no name yet, and passkeys need one. The person who installed it has to finish the setup.",
+  "error.setup.code_mistyped": "This is not a setup code: a character is wrong, missing or too many. Compare it with the one the server shows.",
+  "error.setup.code_refused": "This is not the code Vilicus is waiting for. On the server, `sudo vilicus status` shows the right one.",
+  "error.setup.code_expired": "This code no longer works. On the server, `sudo vilicus bootstrap token` gives you a new one.",
+  "error.setup.code_used": "This code was already used, and each works only once. If it was not you, somebody else has the setup open: on the server, `sudo vilicus bootstrap token` closes it and gives you a new code.",
+  "error.setup.too_many_tries": "Too many codes came from this device. Wait half a minute, then try again.",
   "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
@@ -947,6 +956,11 @@ var fr = {
   "error.core.storage_unavailable": "Vilicus ne peut pas lire ses données. Préviens la personne qui s’occupe du serveur : le journal en donne les détails.",
   "error.core.not_recorded": "Vilicus ne l’a pas fait, car il ne peut pas l’écrire dans son journal d’audit. Préviens la personne qui s’occupe du serveur.",
   "error.instance.no_name": "Vilicus n’a pas encore de nom, et il en faut un pour les clés d’accès. La personne qui l’a installé doit terminer la configuration.",
+  "error.setup.code_mistyped": "Ce n’est pas un code de configuration : un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
+  "error.setup.code_refused": "Ce n’est pas le code que Vilicus attend. Sur le serveur, `sudo vilicus status` montre le bon.",
+  "error.setup.code_expired": "Ce code n’est plus valable. Sur le serveur, `sudo vilicus bootstrap token` t’en donne un nouveau.",
+  "error.setup.code_used": "Ce code a déjà servi, et chacun ne sert qu’une fois. Si ce n’est pas toi, quelqu’un d’autre a ouvert la configuration : sur le serveur, `sudo vilicus bootstrap token` la lui ferme et te donne un nouveau code.",
+  "error.setup.too_many_tries": "Trop de codes sont venus de cet appareil. Attends une demi-minute, puis réessaie.",
   "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
   "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",

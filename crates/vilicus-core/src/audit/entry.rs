@@ -178,6 +178,8 @@ pub(crate) enum Authentication {
     StepUp,
     /// A passkey was added to theirs.
     PasskeyAdded,
+    /// They gave the bootstrap token, which opens the setup of the instance. Nobody is a member yet.
+    Setup,
 }
 
 impl Authentication {
@@ -191,6 +193,7 @@ impl Authentication {
         Self::Logout,
         Self::StepUp,
         Self::PasskeyAdded,
+        Self::Setup,
     ];
 
     fn action(self) -> ActionName {
@@ -202,6 +205,7 @@ impl Authentication {
             Self::Logout => "member.logout",
             Self::StepUp => "member.step_up",
             Self::PasskeyAdded => "member.add_passkey",
+            Self::Setup => "bootstrap.open",
         })
     }
 
@@ -211,7 +215,7 @@ impl Authentication {
     pub(crate) const fn standing(self) -> Standing {
         match self {
             Self::Unlock | Self::Lock | Self::Login | Self::Logout => Standing::Emergency,
-            Self::Recovery | Self::StepUp | Self::PasskeyAdded => Standing::Ordinary,
+            Self::Recovery | Self::StepUp | Self::PasskeyAdded | Self::Setup => Standing::Ordinary,
         }
     }
 }

@@ -125,8 +125,7 @@ pub(crate) async fn serve(
             if let Err(error) = admitted {
                 return whole(entrance.kind, api::refusal(error).map(Answer::Json));
             }
-            let has_frame = entrance.has_frame;
-            let answer = api::answer(&core, from, &host, &head, body, limits.body, has_frame).await;
+            let answer = api::answer(&core, from, entrance, &host, &head, body, limits.body).await;
             whole(entrance.kind, answer.map(Answer::Json))
         }
     });

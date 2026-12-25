@@ -25,6 +25,7 @@ mod process;
 mod server;
 pub mod socket_units;
 mod tls;
+mod tries;
 
 #[cfg(test)]
 mod test_support;

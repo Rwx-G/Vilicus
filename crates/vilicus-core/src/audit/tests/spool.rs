@@ -674,9 +674,10 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             | Authentication::Lock
             | Authentication::Login
             | Authentication::Logout => true,
-            Authentication::Recovery | Authentication::StepUp | Authentication::PasskeyAdded => {
-                false
-            }
+            Authentication::Recovery
+            | Authentication::StepUp
+            | Authentication::PasskeyAdded
+            | Authentication::Setup => false,
         };
         let expected = if is_emergency {
             Standing::Emergency
@@ -712,7 +713,9 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                         core.trail.authenticated(Some(ella()), how, done).await;
                         true
                     }
-                    Authentication::StepUp | Authentication::PasskeyAdded => core
+                    Authentication::StepUp
+                    | Authentication::PasskeyAdded
+                    | Authentication::Setup => core
                         .trail
                         .ready(Tier::HumanOnly, how.standing())
                         .await

@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, Suspension,
+    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, PendingSetup, SetupStatus,
+    Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
@@ -22,8 +23,10 @@ use vilicus_types::{
 
 use super::connection::{Connection, Service};
 use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
+use crate::bootstrap::{self, Bootstrap, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
+use crate::gateway::Setup;
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,10 @@ pub(crate) enum AdminRefused {
     NothingLost,
     /// The audit log lost entries again since the operator was shown its loss, and the Core does not know them apart.
     LostAgain,
+    /// The instance has its first administrator already, and takes no bootstrap token any more.
+    SetupDone,
+    /// The host gave no random number for a token.
+    NoToken,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -54,6 +61,16 @@ pub(crate) enum AdminRefused {
 impl From<Unrecorded> for AdminRefused {
     fn from(_: Unrecorded) -> Self {
         Self::NotRecorded
+    }
+}
+
+impl From<NoToken> for AdminRefused {
+    fn from(why: NoToken) -> Self {
+        match why {
+            NoToken::Unknown => Self::CoreDbNotOpen,
+            NoToken::Ended => Self::SetupDone,
+            NoToken::NotDrawn => Self::NoToken,
+        }
     }
 }
 
@@ -81,6 +98,8 @@ impl ClientFacingError for AdminRefused {
             Self::DoubtedAgain => "admin.doubted_again",
             Self::NothingLost => "admin.nothing_lost",
             Self::LostAgain => "admin.lost_again",
+            Self::SetupDone => "admin.setup_done",
+            Self::NoToken => "admin.no_token",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -96,6 +115,8 @@ impl ClientFacingError for AdminRefused {
             Self::DoubtedAgain => "error.admin.doubted_again",
             Self::NothingLost => "error.admin.nothing_lost",
             Self::LostAgain => "error.admin.lost_again",
+            Self::SetupDone => "error.admin.setup_done",
+            Self::NoToken => "error.admin.no_token",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -104,13 +125,16 @@ impl ClientFacingError for AdminRefused {
 
     fn retry_class(&self) -> RetryClass {
         match self {
-            Self::CoreDbNotOpen | Self::Busy | Self::CoreDbFailed | Self::NotRecorded => {
-                RetryClass::Retryable
-            }
+            Self::CoreDbNotOpen
+            | Self::Busy
+            | Self::CoreDbFailed
+            | Self::NoToken
+            | Self::NotRecorded => RetryClass::Retryable,
             Self::NotSuspended
             | Self::DoubtedAgain
             | Self::NothingLost
             | Self::LostAgain
+            | Self::SetupDone
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -122,15 +146,43 @@ impl ClientFacingError for AdminRefused {
 pub(crate) struct AdminService {
     core_db: Arc<Opening>,
     trail: Trail,
+    bootstrap: Bootstrap,
+    setup: Arc<Setup>,
 }
 
 /// What a request gave, and its audit entry when the change it made keeps it in `core.db`.
 type Answered = (AdminReply, Option<OwedEntry>);
 
 impl AdminService {
-    /// The service over what `core_db` holds once it is open, whose commands `trail` records.
-    pub(crate) fn new(core_db: Arc<Opening>, trail: Trail) -> Self {
-        Self { core_db, trail }
+    /// The service over what `core_db` holds once it is open, whose commands `trail` records, of an instance with
+    /// this `bootstrap` and this `setup` page.
+    pub(crate) fn new(
+        core_db: Arc<Opening>,
+        trail: Trail,
+        bootstrap: Bootstrap,
+        setup: Arc<Setup>,
+    ) -> Self {
+        Self {
+            core_db,
+            trail,
+            bootstrap,
+            setup,
+        }
+    }
+
+    /// Reads again how the bootstrap stands, which this Core may not have done since `core.db` is open.
+    async fn look_at_the_bootstrap(&self) -> Result<(), AdminRefused> {
+        let looked = self.bootstrap.look().await;
+        looked.map_err(|_| AdminRefused::CoreDbFailed)
+    }
+
+    /// Where the setup stands; `None` once the bootstrap ended.
+    fn pending_setup(&self) -> Result<Option<PendingSetup>, AdminRefused> {
+        let token = self.bootstrap.status()?;
+        Ok(token.map(|token| PendingSetup {
+            token,
+            page: self.setup.page(),
+        }))
     }
 
     /// Answers `request` once its entry is recorded.
@@ -191,6 +243,28 @@ impl AdminService {
             self.trail.ready(audited.tier(), standing).await?;
         }
         match request {
+            AdminRequest::Status => {
+                self.look_at_the_bootstrap().await?;
+                let status = self
+                    .pending_setup()?
+                    .map_or(SetupStatus::Done, SetupStatus::Pending);
+                Ok((AdminReply::Status(status), None))
+            }
+            AdminRequest::BootstrapToken => {
+                self.look_at_the_bootstrap().await?;
+                self.pending_setup()?.ok_or(AdminRefused::SetupDone)?;
+                let token = bootstrap::draw()?;
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                // Its entry first: the token is in memory alone, and a crash after it leaves none.
+                core_db.owe(owed.clone()).await?;
+                self.bootstrap.wait_for(token)?;
+                let setup = self.pending_setup()?.ok_or(AdminRefused::SetupDone)?;
+                Ok((AdminReply::BootstrapToken(setup), Some(owed)))
+            }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
                 let last_doubt = state.last_doubt;
@@ -296,6 +370,8 @@ impl AdminService {
 fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     use Standing::Ordinary;
     let (action, tier, standing) = match request {
+        AdminRequest::Status => ("instance.status", Tier::Read, Ordinary),
+        AdminRequest::BootstrapToken => ("bootstrap.token", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -345,7 +421,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 10] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 12] = [
     AdminRefused::CoreDbNotOpen,
     AdminRefused::Busy,
     AdminRefused::CoreDbFailed,
@@ -353,6 +429,8 @@ pub(super) const ALL_REFUSED: [AdminRefused; 10] = [
     AdminRefused::DoubtedAgain,
     AdminRefused::NothingLost,
     AdminRefused::LostAgain,
+    AdminRefused::SetupDone,
+    AdminRefused::NoToken,
     AdminRefused::NotRecorded,
     AdminRefused::DoneUnrecorded,
     AdminRefused::DoneConflict,

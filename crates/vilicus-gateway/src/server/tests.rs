@@ -413,6 +413,7 @@ fn large_answers_have_so_many_places() {
                 let entrance = Entrance {
                     kind,
                     address: ip("10.0.0.10"),
+                    peer: [10, 0, 0, 1].into(),
                     has_frame: true,
                 };
                 runtime.spawn(async move {

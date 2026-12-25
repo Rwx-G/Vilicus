@@ -100,6 +100,9 @@ pub const SESSION_IDLE: Duration = Duration::from_secs(15 * MINUTE);
 /// How long a session of the web client lasts at most (D90).
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(12 * HOUR);
 
+/// How long a token that is good once and shown at the host can be used (D32, PRD FR-4).
+pub const ONE_TIME_TOKEN_LIFETIME: Duration = Duration::from_secs(15 * MINUTE);
+
 /// How long a browser lets a member answer its passkey prompt: the lower end of what WebAuthn Level 3 (section
 /// 15.1) recommends where the member is verified (D124, `[ASSUMPTION]`).
 pub const PASSKEY_PROMPT_TIMEOUT: Duration = Duration::from_secs(5 * MINUTE);

@@ -117,6 +117,15 @@ export const fr = {
     "Vilicus ne l’a pas fait, car il ne peut pas l’écrire dans son journal d’audit. Préviens la personne qui s’occupe du serveur.",
   "error.instance.no_name":
     "Vilicus n’a pas encore de nom, et il en faut un pour les clés d’accès. La personne qui l’a installé doit terminer la configuration.",
+  "error.setup.code_mistyped":
+    "Ce n’est pas un code de configuration\u202f: un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
+  "error.setup.code_refused":
+    "Ce n’est pas le code que Vilicus attend. Sur le serveur, `sudo vilicus status` montre le bon.",
+  "error.setup.code_expired":
+    "Ce code n’est plus valable. Sur le serveur, `sudo vilicus bootstrap token` t’en donne un nouveau.",
+  "error.setup.code_used":
+    "Ce code a déjà servi, et chacun ne sert qu’une fois. Si ce n’est pas toi, quelqu’un d’autre a ouvert la configuration\u202f: sur le serveur, `sudo vilicus bootstrap token` la lui ferme et te donne un nouveau code.",
+  "error.setup.too_many_tries": "Trop de codes sont venus de cet appareil. Attends une demi-minute, puis réessaie.",
   "error.login.refused":
     "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed":

@@ -7,9 +7,9 @@ use vilicus_types::{CallId, Id};
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
     ApiError, Call, ClientJson, ExternalLinks, InstanceState, Login, LoginChallenge, LogoutScope,
-    SessionState, StepUp, StepUpResult, to_json,
+    SessionState, SetupCode, SetupState, StepUp, StepUpResult, to_json,
 };
-use crate::gateway::{ExternalContent, GatewayReply, GatewayRequest, NewSession};
+use crate::gateway::{ExternalContent, GatewayReply, GatewayRequest, NewSession, NewSetupSession};
 use crate::session::SessionSecret;
 
 /// The method of a route.
@@ -66,6 +66,9 @@ pub struct Route {
     pub changes_state: bool,
     /// Whether it is for who is logged in alone. The others are given no session, and so cannot use one.
     pub needs_session: bool,
+    /// Whether it is of the setup of the instance: the Gateway has it on the setup listener alone, and the session it
+    /// is given is that of the setup, never that of a member.
+    pub of_setup: bool,
     /// Whether its answer is made of external content, and so may be large.
     pub reads_content: bool,
     /// What the Core is asked for a request with the id of its path, for a route that takes one, this body, or none,
@@ -103,9 +106,23 @@ impl Route {
     }
 }
 
-/// What differs between a route that `reads` and one that `changes`, each for anybody or `in_session`: a route is
-/// one of the four.
+/// What differs between a route that `reads` and one that `changes`, each for anybody, `in_session` or `in_setup`.
 macro_rules! of_route {
+    (of_setup in_setup $($rest:tt)*) => {
+        true
+    };
+    (of_setup $($rest:tt)*) => {
+        false
+    };
+    (ask in_setup reads $request:expr) => {
+        |_, body, session| match body {
+            None => Ok(Ask::read(($request)(session))),
+            Some(_) => Err(ApiError::BodyRefused),
+        }
+    };
+    ($what:ident in_setup $($rest:tt)*) => {
+        of_route!($what $($rest)*)
+    };
     (needs_session in_session $($rest:tt)*) => {
         true
     };
@@ -239,6 +256,7 @@ macro_rules! of_reply {
 /// the Core, `reads_by_id:` one made of the id its path ends with too, or `changes:` something with a body, given as
 /// its type and what makes the request of it: it is then sent as a [`Call`](super::Call). With the scope `in_session`,
 /// who is not logged in is refused, and the request is made of the session too; a record is read in a session alone.
+/// With `in_setup` it is of the setup of the instance, and one that reads is made of the setup session, or of none.
 /// A route that changes something also has a `sample:` of its body, which the tests alone compile:
 /// they make its request, and look whether it writes.
 macro_rules! client_routes {
@@ -267,6 +285,7 @@ macro_rules! client_routes {
                     changes_state $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
                 ),
                 needs_session: of_route!(needs_session $($scope)?),
+                of_setup: of_route!(of_setup $($scope)?),
                 reads_content: reads_content!($(by $by)?),
                 ask: of_route!(
                     ask $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
@@ -303,6 +322,25 @@ client_routes! {
         path: "instance",
         reads: GatewayRequest::Instance,
         answer: Instance(InstanceState),
+    }
+
+    /// How far the setup of the instance is. It is there until the instance has its first administrator.
+    setup {
+        method: Get,
+        path: "setup",
+        scope: in_setup,
+        reads: GatewayRequest::Setup,
+        answer: Setup(SetupState),
+    }
+
+    /// Gives the setup code, and opens the setup for this browser alone. The session is in a cookie no script reads.
+    openSetup {
+        method: Post,
+        path: "setup/open",
+        scope: in_setup,
+        changes: SetupCode => GatewayRequest::OpenSetup,
+        sample: crate::client::sample::setup_code(),
+        answer: SetupOpened(SetupState) of |session: &NewSetupSession| &session.state,
     }
 
     /// Begins a login. The server keeps nothing of it.
@@ -475,6 +513,26 @@ pub(super) mod tests {
                 .iter()
                 .all(|route| route.needs_session || !route.takes_id)
         );
+    }
+
+    /// AC4 of Story 8.2: a route of the setup leads to no ceremony of the passkeys, and asks for no member. One added to
+    /// the table is refused here until it is known not to.
+    #[test]
+    fn no_route_of_the_setup_leads_to_a_ceremony() {
+        let mut of_setup = 0;
+        for route in ROUTES.iter().filter(|route| route.of_setup) {
+            of_setup += 1;
+            assert!(!route.needs_session, "{}", route.path);
+            let sample = route.sample.map(|sample| sample());
+            let body = sample.as_ref().map(|call| call.as_str().as_bytes());
+            let ask = (route.ask)(None, body, None).expect("a request");
+            let is_known = matches!(
+                ask.request,
+                GatewayRequest::Setup(_) | GatewayRequest::OpenSetup(_)
+            );
+            assert!(is_known, "{}", route.path);
+        }
+        assert!(of_setup > 0);
     }
 
     /// AC5 of Story 7.6 (FR-50, D117): nothing in the table is of a TOTP factor, in its names or in what it takes.

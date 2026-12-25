@@ -307,6 +307,7 @@ fn let_in(
     let entrance = Entrance {
         kind,
         address,
+        peer,
         has_frame,
     };
     let shared = Arc::clone(shared);

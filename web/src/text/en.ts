@@ -117,6 +117,15 @@ export const en = {
     "Vilicus did not do this, because it cannot write it in its audit log. Tell the person who looks after the server.",
   "error.instance.no_name":
     "Vilicus has no name yet, and passkeys need one. The person who installed it has to finish the setup.",
+  "error.setup.code_mistyped":
+    "This is not a setup code: a character is wrong, missing or too many. Compare it with the one the server shows.",
+  "error.setup.code_refused":
+    "This is not the code Vilicus is waiting for. On the server, `sudo vilicus status` shows the right one.",
+  "error.setup.code_expired":
+    "This code no longer works. On the server, `sudo vilicus bootstrap token` gives you a new one.",
+  "error.setup.code_used":
+    "This code was already used, and each works only once. If it was not you, somebody else has the setup open: on the server, `sudo vilicus bootstrap token` closes it and gives you a new code.",
+  "error.setup.too_many_tries": "Too many codes came from this device. Wait half a minute, then try again.",
   "error.login.refused":
     "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed":

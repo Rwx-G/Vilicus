@@ -71,6 +71,11 @@ export type ErrorCode =
   | "core.storage_unavailable"
   | "core.not_recorded"
   | "instance.no_name"
+  | "setup.code_mistyped"
+  | "setup.code_refused"
+  | "setup.code_expired"
+  | "setup.code_used"
+  | "setup.too_many_tries"
   | "login.refused"
   | "passkey.changed"
   | "login.expired"
@@ -109,6 +114,11 @@ export type ErrorMessageKey =
   | "error.core.storage_unavailable"
   | "error.core.not_recorded"
   | "error.instance.no_name"
+  | "error.setup.code_mistyped"
+  | "error.setup.code_refused"
+  | "error.setup.code_expired"
+  | "error.setup.code_used"
+  | "error.setup.too_many_tries"
   | "error.login.refused"
   | "error.passkey.changed"
   | "error.login.expired"
@@ -171,6 +181,19 @@ export interface StepUpPrompt {
   readonly rp_id: string;
   /** How long the browser may ask the member, in seconds. */
   readonly timeout_seconds: Uint16;
+}
+
+/** How far the setup of the instance is, for the browser that asks. */
+export type SetupState =
+  /** This browser has to give the setup code first, which only who is at the host can read. */
+  | { readonly kind: "code_needed" }
+  /** This browser gave it, and sets the instance up. */
+  | { readonly kind: "open" };
+
+/** The setup code, as a person typed it. */
+export interface SetupCode {
+  /** Its text. Case, spaces and hyphens do not count. */
+  readonly code: string;
 }
 
 /** What a browser gives `navigator.credentials.get` to log a member in. */
@@ -269,6 +292,10 @@ export interface ExternalLinks {
 export const routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
   instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false },
+  /** How far the setup of the instance is. It is there until the instance has its first administrator. */
+  setup: { method: "GET", path: "/api/v1/setup", takesId: false, changesState: false },
+  /** Gives the setup code, and opens the setup for this browser alone. The session is in a cookie no script reads. */
+  openSetup: { method: "POST", path: "/api/v1/setup/open", takesId: false, changesState: true },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false },
   /** Logs a member in. The session is in a cookie no script reads. */
@@ -285,6 +312,8 @@ export const routes = {
 
 /** What is sent to each of those that change something. The others take no body. */
 export interface Calls {
+  /** Gives the setup code, and opens the setup for this browser alone. The session is in a cookie no script reads. */
+  readonly openSetup: Call<SetupCode>;
   /** Logs a member in. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
   /** Logs out. */
@@ -297,6 +326,10 @@ export interface Calls {
 export interface Answers {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
   readonly instance: InstanceState;
+  /** How far the setup of the instance is. It is there until the instance has its first administrator. */
+  readonly setup: SetupState;
+  /** Gives the setup code, and opens the setup for this browser alone. The session is in a cookie no script reads. */
+  readonly openSetup: SetupState;
   /** Begins a login. The server keeps nothing of it. */
   readonly loginChallenge: LoginChallenge;
   /** Logs a member in. The session is in a cookie no script reads. */

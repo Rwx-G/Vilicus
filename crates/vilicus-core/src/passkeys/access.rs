@@ -16,7 +16,8 @@
 //!
 //! [`Access::begin_registration`] and [`Access::finish_registration`] add a passkey to a member. **No route leads
 //! to them.** Whoever calls them has settled that the member may have another passkey: the bootstrap of the first
-//! administrator (Story 8.2, 8.4), an enrolment token (Stories 9.1, 9.9), or a step-up. Nothing here can tell.
+//! administrator (Story 8.4), an enrolment token (Stories 9.1, 9.9), or a step-up. Nothing here can tell.
+//! Whoever has a passkey can log in, so the bootstrap of the instance ended with the first one (D185).
 //!
 //! # What the audit log has
 //!
@@ -57,7 +58,7 @@ use crate::log;
 
 /// Entries of failures in the audit log before they are spaced: of the logins together, whoever makes them, and of
 /// what each member confirms or registers. A stranger then takes no room from a member. `[ASSUMPTION]`.
-const ENTRIES_AT_ONCE: u32 = 30;
+pub(crate) const ENTRIES_AT_ONCE: u32 = 30;
 
 /// The time between two of them from then on. `[ASSUMPTION]`.
 const ENTRY_EVERY: Duration = Duration::from_secs(60);
@@ -108,7 +109,7 @@ struct Begun {
 }
 
 /// Entries of failures that may be sent now.
-struct Entries {
+pub(crate) struct Entries {
     left: u32,
     since: Duration,
     /// Failures that had none.
@@ -117,7 +118,7 @@ struct Entries {
 
 /// Whether a failure has an entry.
 #[derive(Debug, PartialEq, Eq)]
-enum Entry {
+pub(crate) enum Entry {
     /// It has, and so many before it had none.
     Recorded {
         without: u64,
@@ -128,7 +129,7 @@ enum Entry {
 }
 
 impl Entries {
-    fn new(now: Duration) -> Self {
+    pub(crate) fn new(now: Duration) -> Self {
         Self {
             left: ENTRIES_AT_ONCE,
             since: now,
@@ -137,7 +138,7 @@ impl Entries {
     }
 
     /// Whether a failure at `now` has an entry.
-    fn next(&mut self, now: Duration) -> Entry {
+    pub(crate) fn next(&mut self, now: Duration) -> Entry {
         while self.left < ENTRIES_AT_ONCE && now.saturating_sub(self.since) >= ENTRY_EVERY {
             self.left += 1;
             self.since += ENTRY_EVERY;
@@ -859,7 +860,11 @@ impl Access {
                 if tables.passkeys()?.iter().any(is_apart) {
                     return Ok(Some(false));
                 }
-                tables.insert_passkey(&row).map(Some)
+                let is_stored = tables.insert_passkey(&row)?;
+                if is_stored {
+                    tables.end_bootstrap(row.registered_at)?;
+                }
+                Ok(Some(is_stored))
             })
             .await?;
         match is_stored {

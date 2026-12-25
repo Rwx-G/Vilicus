@@ -23,8 +23,9 @@
 //!   hash chain of the audit log ([`AuditChainKey`]) and what stands for parameters in its entries
 //!   ([`AuditParametersKey`]).
 //! - **Hashing**: SHA-256 from aws-lc-rs ([`sha256`]).
-//! - **Signature**: ECDSA with P-256 and SHA-256 from aws-lc-rs, for the temporary certificate of an instance
-//!   that is not set up yet, and for nothing else ([`SetupCertificate`]).
+//! - **Signature**: ECDSA with P-256 and SHA-256 from aws-lc-rs. The Core signs the temporary certificate of an
+//!   instance that is not set up yet, and nothing else ([`SetupCertificate`]); it verifies the signatures of
+//!   passkeys, those of RSA with PKCS #1 v1.5 padding and SHA-256 too ([`PasskeyPublicKey`]).
 //! - **Passphrase stretching**: Argon2id from the `argon2` crate, with the `blake2` crate it
 //!   depends on, under the exception to D28 that D129 records, with its `zeroize` feature alone
 //!   ([`derive_passphrase_kek`]): every derivation admitted by one limiter
@@ -215,6 +216,7 @@ mod hpke_profile;
 mod key;
 mod member_auth;
 mod memory;
+mod passkey_signature;
 mod secret_text;
 mod setup_certificate;
 mod wrapper;
@@ -267,6 +269,7 @@ pub use memory::{
     lock_key_memory, os_random, start_command_key_memory, start_key_memory, take_sigterm,
     wipe_key_memory_before_abort,
 };
+pub use passkey_signature::{InvalidSignature, PasskeyPublicKey};
 pub use secret_text::{IncomingSecret, SecretText};
 pub use setup_certificate::{SETUP_CERTIFICATE_LIFE_MILLIS, SetupCertificate};
 pub use wrapper::{

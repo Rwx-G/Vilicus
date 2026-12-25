@@ -1080,7 +1080,7 @@ var fr = {
     by: "hours",
     cases: {
       one: "Vilicus te redemande ta clé d’accès toutes les {hours:number} heure.",
-      many: "Vilicus te redemande ta clé d’accès tous les {hours:number} d’heures.",
+      many: "Vilicus te redemande ta clé d’accès toutes les {hours:number} d’heures.",
       other: "Vilicus te redemande ta clé d’accès toutes les {hours:number} heures."
     }
   },

@@ -60,6 +60,8 @@ const refusal = (code, retry_class) => json(503, { code, message_key: `error.${c
 
 let elsewhere;
 let content;
+/** What pairs a browser and opens a session, by the client's own module. */
+let pairing;
 /** What the Core of `ANSWERED` says, and how often it was asked. */
 let answer;
 let asked = 0;
@@ -80,6 +82,7 @@ before(async () => {
   };
   const probes = await scriptOf("browser/probes.ts");
   const setting = await scriptOf("browser/setting.ts");
+  pairing = Buffer.from(await scriptOf("browser/pairing.ts")).toString();
   const isModule = (path) => /^\/assets\/client-.*\.js$/.test(path);
   const withProbes = (path, given) => (isModule(path) ? { ...given, body: probes } : given);
 
@@ -146,6 +149,9 @@ for (const browser of BROWSERS) {
           });
         });
         page = await context.newPage();
+        if (more.javaScriptEnabled !== false) {
+          await beSignedIn();
+        }
         faults = [];
         page.on("pageerror", (error) => faults.push(String(error)));
         page.on("console", (message) => {
@@ -160,6 +166,23 @@ for (const browser of BROWSERS) {
           }
         });
       }
+
+      /** Has the browser sign what it sends to the servers that answer here for the Core, and look at no signature. */
+      async function beSignedIn() {
+        const blank = "**/blank";
+        await context.route(blank, (route) => route.fulfill({ contentType: "text/html", body: "" }));
+        for (const origin of [ANSWERED, SET]) {
+          await page.goto(`${origin}/blank`);
+          await page.addScriptTag({ content: pairing, type: "module" });
+          await page.waitForFunction(() => globalThis.pairing !== undefined);
+          await page.evaluate(async () => {
+            await globalThis.pairing.make("00");
+            await globalThis.pairing.keep(crypto.randomUUID());
+            await globalThis.pairing.open("AAAAAAAAAAAAAAAAAAAAAA");
+          });
+        }
+        await context.unroute(blank);
+      }
       beforeEach(() => open());
       after(() => context.close());
 
@@ -171,13 +194,16 @@ for (const browser of BROWSERS) {
         assert.deepEqual(faults, []);
       }
 
-      /** AC5: whatever a script of the page could read later. */
+      /**
+       * AC5: whatever a script of the page could read later. There is the key of the device beside it, which no script
+       * reads (Story 7.7; passkeys.test.mjs).
+       */
       async function assertNothingKept() {
         const kept = await page.evaluate(async () => ({
           local: { ...localStorage },
           session: { ...sessionStorage },
           cookies: document.cookie,
-          databases: await indexedDB.databases(),
+          databases: (await indexedDB.databases()).filter(({ name }) => name !== "vilicus"),
           caches: await caches.keys(),
         }));
         assert.deepEqual(kept, { local: {}, session: {}, cookies: "", databases: [], caches: [] });
@@ -285,7 +311,7 @@ for (const browser of BROWSERS) {
         }
         answer = json(200, { bootstrap_complete: true });
         for (const [given, heading, action] of [
-          [json(200, { member: "a" }), "session.signed_in", "action.sign_out"],
+          [json(200, { member: "a", proof_minutes: 240 }), "session.signed_in", "action.sign_out"],
           [refusal("core.stopping", "retryable"), "instance.unavailable", "action.again"],
         ]) {
           session = given;
@@ -587,7 +613,7 @@ for (const browser of BROWSERS) {
           for (const path of ["/", "/nothing"]) {
             for (const state of path === "/" ? states : [states[0]]) {
               answer = state;
-              session = state === isSignedIn ? json(200, { member: "a" }) : nobody;
+              session = state === isSignedIn ? json(200, { member: "a", proof_minutes: 240 }) : nobody;
               await page.goto(`${ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");
               await page.getByRole("heading", { level: 1 }).filter({ hasNotText: asking }).waitFor();

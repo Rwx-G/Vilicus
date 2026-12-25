@@ -44,7 +44,7 @@ export const fr = {
     by: "hours",
     cases: {
       one: "Vilicus te redemande ta clé d’accès toutes les {hours:number}\u00a0heure.",
-      many: "Vilicus te redemande ta clé d’accès tous les {hours:number}\u00a0d’heures.",
+      many: "Vilicus te redemande ta clé d’accès toutes les {hours:number}\u00a0d’heures.",
       other: "Vilicus te redemande ta clé d’accès toutes les {hours:number}\u00a0heures.",
     },
   },

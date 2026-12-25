@@ -77,13 +77,25 @@ So that the instance has an administrator, a way to be alerted, and backups that
 
 This catches a Gateway that was compromised as the passkey was made and is honest after its restart. It does not catch one that is taken over again after the restart, nor a Gateway whose program itself is false: for those only a way that does not pass through the Gateway helps, which is for after V0.1 (D185). That a compromise does not outlive the process rests on the unit of the Gateway, which has no writable directory and executes nothing outside `/usr`; the story tests it.
 
+**AC12 (D184, D185)**
+**Given** the browser that creates the passkey of AC1
+**When** the passkey is stored
+**Then** the key of this browser is stored with it, as a device of the instance admin, in the transaction that ends the setup: either both are there and the setup is over, or neither is and the setup goes on
+**And** the browser signs the key for this registration (its id is the context of `possession_bytes`), and a key whose proof does not verify refuses the whole registration
+**And** a test loses the connection, and another refuses the device key, at that moment: the operator can sign in, or still has the setup
+
+Without a paired device a passkey opens no session (Story 7.7). `Access::finish_first_registration` stores the passkey alone and ends the setup, and `Access::register_device` is another call with a transaction of its own: called after it, a lost connection leaves an instance that nobody can sign in to and whose setup is over. The first of the two therefore has to take the device key as well.
+
+The key stays in the storage of the page's origin, port included. The passkey is thus created at the address where the admin will sign in, `https://<name>`; on another port, in another browser or after a private window the browser is not paired (R122), and pairing it is Story 9.7.
+
 **Dependencies:**
 - Story 8.3 (instance name and certificate)
 - Story 7.6 (passkey registration)
+- Story 7.7 (the key of a paired browser)
 - Story 4.8 (backup key pair)
 
 **References:**
 - `doc/prd.md` FR-4, FR-5, FR-53, FR-56, UJ-1
 - `doc/architecture-spine.md` AD-31, AD-52
 - `doc/architecture.md` section 7.1
-- `doc/decisions.md` D76, D101, D105, D106, D128, D135, D184 (no session without a paired device: the browser of the instance admin is registered with the passkey, `register_device`)
+- `doc/decisions.md` D76, D101, D105, D106, D128, D135, D184 (no session without a paired device: the browser of the instance admin is registered with the passkey, AC12)

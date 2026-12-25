@@ -49,9 +49,9 @@ So that every adult of the household can use the primary channel in their langua
 
 **The catalogs** are `web/src/text/en.ts` and `fr.ts`, typed by `web/src/text/message.ts`. English says what keys and places there are. The compiler refuses a French text that is missing, a place or a form of a number that was forgotten, and a call without its value; `web/catalogs.mjs` says it in plain words, first in `web/check.sh`. It takes the errors of the API from the types that `vilicus-proto` prints. An error the client does not know still goes by its retry class.
 
-**The language** is the `lang` of the document and nothing else. The Gateway embeds a document for each language and serves the one that `Accept-Language` prefers. The client reads `lang`, and writes itself again when it changes: that is where the setting of a member goes, and wins.
+**The language** is the `lang` of the document and nothing else. The Gateway embeds a document for each language and serves the one that `Accept-Language` prefers. The client reads `lang`, and each component writes itself again when it changes (`web/src/component.ts`). `setLanguage` writes the setting of a member there, and wins; it is alone to do so, and gives the browser's language back at a sign-out. The page says nothing before its first answer, or for 500 ms, so that a member whose setting is another language does not see the browser's flash.
 
-**The lint** takes what is shown only from `text()` or a template: the content of a template, `alt`, `title`, the labels that are read out, `document.title`, and the text of a style sheet. It also refuses a sentence outside the catalogs, but in an error that is thrown. Other literals pass.
+**The lint** takes what is shown only from `text()` or a template: what `render` returns, the content of a template, `alt`, `title`, the labels that are read out, `document.title`. A style sheet has no string and no value. It also refuses a sentence outside the catalogs, but in an error that is thrown. Other literals pass. It finds mistakes and is no proof (`web/README.md` says what it does not follow).
 
 **How French is written** is in `web/README.md`: *vous*, no word that agrees with the reader, the terms of the glossary.
 
@@ -65,16 +65,30 @@ So that every adult of the household can use the primary channel in their langua
 
 ## Choices made without the owner
 
-They are recorded as D181, Proposed: *vous*; the Gateway chooses the language of the page; regions count for nothing, so English writes dates as in the United States; the texts are TypeScript; the English texts of 7.3 were reworded where they read like a machine.
+They are recorded as D181, Proposed: *vous*; the Gateway chooses the language of the page; regions count for nothing, so English writes dates as in the United States; no words before the first answer, rather than a cookie; the texts are TypeScript; the English texts of 7.3 were reworded where they read like a machine.
 
 ## Open points
 
 - **For the owner:** D181 and the French texts.
-- **The setting has no story.** No story of Epic 9 stores a language. Proposed: 9.1 stores the one the first member enrols in, 9.9 lets a member change it, and the first answer that tells a session who the member is carries it. The client then writes it to `document.documentElement.lang`.
+- **The setting has no story.** No story of Epic 9 stores a language. Proposed: 9.1 stores the one the first member enrols in, 9.9 lets a member change it, and the first answer that tells a session who the member is carries it. The client then gives it to `setLanguage` before it shows anything of that answer. Nothing calls `setLanguage` yet, so the bundle is without it, and the browser tests bundle it with the client.
 - **7.6 and later:** a new error of the API needs its two texts. The five of the passphrase (Story 4.4) are there, and a test of `vilicus-core` holds them. The first story that shows data of the household, such as a name, adds to the lint how.
-- **Components:** the shell alone writes itself again when the language changes. A component with texts of its own has to do it too.
+- **7.6:** `instance.signed_out` becomes "Vous devez vous connecter" once one can.
+- **A page that the browser translates** may have its `lang` changed by the browser. Not tried.
 - **8.1:** the notification templates are rendered by the Core and have catalogs of their own.
 - **Instants:** no text has one yet. They are written with the day in letters and the time.
+
+## Review
+
+An independent review found the design sound and asked for changes, all made:
+
+1. *Text of no catalog passed the lint.* It now judges what `render` and the methods of type `TemplateResult` return, every assignment, the variables given to a text, and any string or value of a style sheet; `nothing` and `html` count only as Lit's. Each hole has a case in `lint.test.mjs` that failed before.
+2. *The CLI test missed short French and other languages.* It also refuses a letter outside ASCII in the texts of the shipped crates. The three messages of the review are refused.
+3. *The setting would flash the browser's language.* No words before the first answer or 500 ms, and `setLanguage`.
+4. *French texts, and the English ones with the same fault.* Rewritten. An unknown outcome now says what a second request could do, and the page of the instance, which only reads, does not speak of it.
+5. *A text left in English in the French catalog* is named.
+6. *A time or an address* is no fault of French any more, and a number without its no-break space is one.
+7. *`Accept-Language`:* `Vary` on the document, `Q=`, and `*` for the languages that are not named. A weight with a sign or an exponent is not read.
+8. *Components:* `Component` follows the language, and the lint refuses `LitElement` elsewhere.
 
 ## Result
 
@@ -82,7 +96,7 @@ They are recorded as D181, Proposed: *vous*; the Gateway chooses the language of
 |---|---|---|
 | AC1 | **Pass** | `web/lint.mjs`; `lint.test.mjs`, a case for each way to show words of no catalog |
 | AC2, the browser's language | **Pass** | `a_page_is_in_the_language_the_browser_prefers`; in browsers, "a browser in ... gets the client in ...", with the page as it is served and without its script |
-| AC2, the member's setting | **Partly**: the place where it wins, without a setting to store | In browsers, "another language of the document, as a setting gives it, wins over the browser's" |
+| AC2, the member's setting | **Partly**: the place where it wins, without a setting to store | In browsers, "the setting of a member wins over the browser's language, until the member signs out" and "a member whose setting is another language never sees that of the browser" |
 | AC3 | **Pass** | `web/catalogs.mjs` in `web/check.sh`, with `catalogs.test.mjs`; the compiler, with `catalogs.types.ts` |
 | AC4 | **Pass** | `the_cli_prints_english_alone`, `a_program_gets_no_variable_of_the_session` |
 

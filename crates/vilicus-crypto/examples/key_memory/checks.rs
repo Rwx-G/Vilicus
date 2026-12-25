@@ -375,6 +375,13 @@ const NO_CONTROL_AUDIT_SPOOL: &[(&str, &str)] = &[
     INSTANCE_INTERMEDIATES[2],
     INSTANCE_INTERMEDIATES[3],
 ];
+const NO_CONTROL_AUDIT_SINK: &[(&str, &str)] = &[
+    ("sink-key-gcm-h", RAW_GHASH.1),
+    INSTANCE_INTERMEDIATES[0],
+    INSTANCE_INTERMEDIATES[1],
+    INSTANCE_INTERMEDIATES[2],
+    INSTANCE_INTERMEDIATES[3],
+];
 const NO_CONTROL_FILE_KEY: &[(&str, &str)] = &ROOT_INTERMEDIATES;
 const NO_CONTROL_INSTANCE_KEY: &[(&str, &str)] = &INSTANCE_INTERMEDIATES;
 const NO_CONTROL_SET_MAC: &[(&str, &str)] = &HK_INTERMEDIATES;
@@ -633,6 +640,17 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
             no_control: NO_CONTROL_AUDIT_SPOOL,
             varying: &[],
         },
+        "audit-sink" => PathPatterns {
+            held: vec!["instance", "sink-key"],
+            all: [
+                vec![secret_pattern(m, "instance", INSTANCE)],
+                material::aead_key("sink-key", &m.sink_key(path)?)?,
+                material::hkdf_intermediates("instance", &m.get(INSTANCE)),
+            ]
+            .concat(),
+            no_control: NO_CONTROL_AUDIT_SINK,
+            varying: &[],
+        },
         "audit-chain" => {
             let chain_key = m.chain_key(path)?;
             let (ipad, opad) = material::hmac_states(&chain_key);
@@ -857,6 +875,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "core-rows-mac",
         "audit-parameters",
         "audit-spool",
+        "audit-sink",
         "audit-chain",
         "setup-certificate",
         "login-challenge",
@@ -1269,6 +1288,7 @@ fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Resu
     let kept = [
         pattern("rows-key", m.rows_key(path)?),
         pattern("parameters-key", m.parameters_key(path)?),
+        pattern("sink-key", m.sink_key(path)?),
     ];
     let Some(mut subject) = started(report, name, "sigterm-core-rows", "core", path)? else {
         return Ok(());
@@ -1296,9 +1316,11 @@ fn sigterm_core_rows(m: &Material, path: &Path, report: &mut Report) -> io::Resu
             && left.outside_pool() == 0
             && left.count_in("rows-key", RegionKind::Pool) == 2
             && left.count_in("parameters-key", RegionKind::Pool) == 2
-            && used == "AFTER seals=true hashes=true opens=false"
+            && left.count_in("sink-key", RegionKind::Pool) == 2
+            && used == "AFTER seals=true hashes=true hides=true opens=false"
             && dropped.count("rows-key") == 1
             && dropped.count("parameters-key") == 1
+            && dropped.count("sink-key") == 1
             && aborting.hits.is_empty()
             && status.success(),
         &format!(

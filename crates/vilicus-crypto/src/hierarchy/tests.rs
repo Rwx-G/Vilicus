@@ -70,7 +70,7 @@ fn each_derivation_matches_a_known_answer() {
     };
     let audit = AuditKey { key: key_of(root) };
     let tasks = ModuleName::from_static("tasks");
-    let cases: [(&str, [u8; 32]); 10] = [
+    let cases: [(&str, [u8; 32]); 11] = [
         (
             "b421e6334792c6e038b770df07a85de3f5d84555ea420138d7b525cfdb85b9f8",
             bytes_of(&instance.home_partition_root().expect("home root")),
@@ -90,6 +90,10 @@ fn each_derivation_matches_a_known_answer() {
         (
             "4d6d499070e89d60af2e2d99beec5949e2e648d58946094e165a8a99b94cb60f",
             bytes_of(&instance.audit_spool_key().expect("spool key")),
+        ),
+        (
+            "812f29f7da70cdafc84bd245e58dcedafd66a5801931800df87865fbb3929acf",
+            bytes_of(&instance.audit_sink_key().expect("sink key")),
         ),
         (
             "a3a285aba2422c1fac9dede6dd1e169203868e5af031a3d72920a3e5d3d4cef4",
@@ -236,6 +240,7 @@ fn every_label() -> Vec<(Label, Role)> {
         Role::AuditParametersKey,
     ));
     labels.push((crate::audit_spool::AUDIT_SPOOL_ENTRY, Role::AuditSpoolKey));
+    labels.push((crate::audit_sink::AUDIT_SINK_RECORD, Role::AuditSinkKey));
     for domain in [
         crate::login_challenge::LOGIN_CHALLENGE_DOMAIN,
         crate::login_challenge::DEVICE_NONCE_DOMAIN,
@@ -583,6 +588,10 @@ fn produced_role(derivation: &Derivation) -> Role {
         Role::InstanceKey if label == AUDIT_SPOOL_KEY.label.as_str() => {
             instance.audit_spool_key().expect("spool key");
             <AuditSpoolKey as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::InstanceKey if label == AUDIT_SINK_KEY.label.as_str() => {
+            instance.audit_sink_key().expect("sink key");
+            <AuditSinkKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::InstanceKey if label == INSTANCE_BACKUP_COMMITMENT_KEY.label.as_str() => {
             instance.backup_commitment_key().expect("commitment key");

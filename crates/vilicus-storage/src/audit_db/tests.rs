@@ -320,6 +320,53 @@ fn a_refused_log_keeps_its_write_ahead_log() {
     assert!(before == log_files(), "the close changed the log");
 }
 
+/// A stop of the process takes the key back at any moment of an opening. Whichever it is, the log is as it was, and
+/// opens the next time; one that was being begun is begun then, or is there.
+#[test]
+fn an_opening_whose_key_is_taken_back_leaves_the_log_as_it_was() {
+    struct TakenBack(std::cell::Cell<u32>);
+    impl FileKeying for TakenBack {
+        fn lend_key_text(&self, key_with: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+            let left = self.0.get().checked_sub(1).ok_or(Error::KeyUnavailable)?;
+            self.0.set(left);
+            KEY.lend_key_text(key_with)
+        }
+    }
+    // How often the key is lent before all is well: `tried` is told what each failure left.
+    let lent = |open: &dyn Fn(&dyn FileKeying) -> Result<AuditLog>, tried: &dyn Fn()| {
+        let mut lent = 0;
+        loop {
+            match open(&TakenBack(lent.into())) {
+                Ok(log) => return (lent, log),
+                Err(error) => assert!(matches!(error, Error::KeyUnavailable), "{error:?}"),
+            }
+            tried();
+            lent += 1;
+        }
+    };
+
+    let (dir, mut log) = created("audit-taken-back");
+    log.append(id(1), b"one").expect("added");
+    log.close().expect("closed");
+    let before = contents(&dir);
+    assert_eq!(before.len(), 1);
+    let open = |key: &dyn FileKeying| open_audit(&dir, key, chain());
+    let (times, log) = lent(&open, &|| assert!(before == contents(&dir), "it changed"));
+    assert_eq!((times, log.head().sequence), (2, 1));
+
+    let dir = scratch_dir("audit-taken-back-new");
+    let begin = |key: &dyn FileKeying| {
+        if dir.join(AUDIT_FILE_NAME).exists() {
+            open_audit(&dir, key, chain())
+        } else {
+            create_audit(&dir, key, chain(), id(0), b"opening")
+        }
+    };
+    let tried = || assert!(left_of_a_lost_log(&dir).expect("read").is_none());
+    let (_, log) = lent(&begin, &tried);
+    assert_eq!((log.opening(), log.head().sequence), (&b"opening"[..], 0));
+}
+
 /// A log whose hashes hold at both ends and not between them gives no place for a record that was changed.
 #[test]
 fn a_known_record_is_checked_before_its_place_is_given_again() {

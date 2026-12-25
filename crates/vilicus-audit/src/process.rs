@@ -2,7 +2,8 @@
 //!
 //! The key memory comes first, while there is one thread: the audit key is read into the locked pool, the
 //! keys of the log are derived from it, and it is dropped. SIGTERM wipes every key but that of the chain,
-//! under which the last entries of the Core are still recorded; an open file needs no key text again.
+//! under which the last entries of the Core are still recorded; an open file needs no key text again. One that
+//! is not open yet stays closed, as it was.
 //!
 //! Without a key or a log the process still runs, and says so to the Core and to root: a unit that fails
 //! again and again would say less.
@@ -21,7 +22,7 @@ use vilicus_peer::{UnitsHelper, Waits};
 use crate::log;
 use crate::race::Stop;
 use crate::sockets::{LAST_ENTRIES, Sockets, Writer};
-use crate::store::{Keys, Store};
+use crate::store::{Keys, Store, is_of_a_stop};
 
 /// `RuntimeDirectory=vilicus/audit` of its unit.
 const RUNTIME_DIRECTORY: &str = "/run/vilicus/audit";
@@ -129,6 +130,12 @@ fn serve() -> Result<(), Failed> {
 fn keys() -> Option<Keys> {
     match Keys::read(Path::new(AUDIT_KEY)) {
         Ok(keys) => Some(keys),
+        Err(why) if is_of_a_stop(&why) => {
+            log::line(format_args!(
+                "the log is not opened: this process is told to stop"
+            ));
+            None
+        }
         Err(why) => {
             log::line(format_args!(
                 "nothing is recorded: there is no audit key at {AUDIT_KEY}: {why}. On a new host, vilicus \

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tokio::runtime::Runtime;
-use vilicus_storage::{CoreStore, PasskeyRow, create_core};
+use vilicus_storage::{CoreStore, DeviceRow, PasskeyRow, create_core};
 use vilicus_types::{Language, TimeZoneName};
 
 use super::*;
@@ -124,6 +124,38 @@ fn one_push_tells_of_all_that_waits_for_its_recipient() {
         ended(&mut store, push, &[Sent::Taken], noon());
     }
     assert!(is_quiet(&mut store, minute(600)));
+}
+
+/// AC2, AC8: a member sees the alerts that are theirs, how often each was raised, and how many ways in they have.
+#[test]
+fn a_member_sees_their_alerts_and_their_ways_in() {
+    let mut store = store("push-list");
+    let device = |number: u8, member| DeviceRow {
+        id: Id::new_v7(noon(), [number; 10]).expect("an id"),
+        member,
+        public_key: [number; 65],
+        registered_at: noon(),
+    };
+    within(&mut store, |tables| {
+        tables.insert_passkey(&passkey(ella()))?;
+        tables.insert_passkey(&passkey(noe()))?;
+        tables.insert_device(&device(1, ella()))?;
+        tables.insert_device(&device(2, ella()))?;
+        tables.insert_device(&device(3, noe()))
+    });
+    raise(&mut store, security(1), noon());
+    raise(&mut store, OF_SECURITY, noon());
+    raise(&mut store, security(2), minute(1));
+    raise(&mut store, security(1), minute(2));
+    assert!(is_quiet(&mut store, minute(2)), "they are addressed");
+    let list = within(&mut store, |tables| queue::list(tables, ella()));
+    let seen: Vec<_> = list
+        .alerts
+        .iter()
+        .map(|one| (one.alert.clone(), one.times))
+        .collect();
+    assert_eq!(seen, [(security(1), 2), (security(2), 1)]);
+    assert_eq!((list.passkeys, list.devices), (1, 2));
 }
 
 /// An alert for the adults waits for the first of them, and one without a destination stays to be sent.

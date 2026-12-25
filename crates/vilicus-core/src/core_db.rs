@@ -45,7 +45,7 @@ use vilicus_types::{
     ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
 };
 
-use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
+use crate::alert::queue::{self, AlertList, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
 use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing};
 use crate::clock::{ClockReading, Clocks};
@@ -1563,6 +1563,11 @@ impl CoreDb {
     ) -> Result<bool, CoreDbError> {
         self.read(move |tables| tables.remove_push_destination(recipient, is_second))
             .await
+    }
+
+    /// The alerts for `member`, for a client of theirs.
+    pub async fn alerts_of(&self, member: Id) -> Result<AlertList, CoreDbError> {
+        self.read(move |tables| queue::list(tables, member)).await
     }
 
     /// Whether what is told to the instance admin and to each member arrives.

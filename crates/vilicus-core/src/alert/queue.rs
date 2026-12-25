@@ -27,7 +27,7 @@
 use vilicus_storage::{
     AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, CoreTables, NewAlert, Result,
 };
-use vilicus_types::{AlertAudience, AlertDeliveryState, UtcMillis};
+use vilicus_types::{AlertAudience, AlertDeliveryState, Id, UtcMillis};
 
 use super::{Alert, InstanceAdminAlert};
 
@@ -56,6 +56,32 @@ pub struct QueuedAlert {
 pub struct Attempt {
     /// An earlier attempt was interrupted: the recipient may already have the alert.
     pub may_repeat: bool,
+}
+
+/// What a client shows its member of the queue (FR-56).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertList {
+    /// The alerts that are for them, each with how many times it was raised: a push says neither.
+    pub alerts: Vec<QueuedAlert>,
+    /// How many passkeys they have now: an alert about a new way in is read beside it.
+    pub passkeys: usize,
+    /// How many paired devices they have now.
+    pub devices: usize,
+}
+
+/// The alerts for `member`, the last raised first.
+pub(crate) fn list(tables: &CoreTables<'_>, member: Id) -> Result<AlertList> {
+    let recipient = AlertRecipient::Member(member);
+    let mut alerts = all(tables)?;
+    alerts.retain(|one| one.deliveries.iter().any(|to| to.recipient == recipient));
+    alerts.sort_by_key(|one| std::cmp::Reverse((one.last_raised_at, one.id)));
+    let passkeys = tables.passkeys()?;
+    let devices = tables.devices()?;
+    Ok(AlertList {
+        alerts,
+        passkeys: passkeys.iter().filter(|one| one.member == member).count(),
+        devices: devices.iter().filter(|one| one.member == member).count(),
+    })
 }
 
 /// How a delivery attempt ended.

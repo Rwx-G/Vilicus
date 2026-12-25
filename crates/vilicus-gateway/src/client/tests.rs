@@ -140,11 +140,12 @@ fn code(answer: Result<GatewayReply, AskError>) -> String {
 /// The Core may answer the second request before the first, over the same connection.
 #[test]
 fn each_request_gets_its_own_answer_whatever_the_order() {
-    let count = AtomicUsize::new(0);
+    let count = Arc::new(AtomicUsize::new(0));
+    let numbers = Arc::clone(&count);
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let fake = FakeCore::answering(move |_| {
-        let number = count.fetch_add(1, Ordering::SeqCst);
+        let number = numbers.fetch_add(1, Ordering::SeqCst);
         if number == 0 {
             let _ = wait.lock().expect("the wait").recv();
         }
@@ -154,7 +155,13 @@ fn each_request_gets_its_own_answer_whatever_the_order() {
     runtime().block_on(async {
         let slow = Arc::clone(&core);
         let first = tokio::spawn(async move { slow.ask(None, LOOK).await });
-        asked(&fake, 1).await;
+        // Once it was asked is too soon: the next one could still have the number before its own.
+        let is_numbered = async {
+            while count.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        };
+        timeout(SOON, is_numbered).await.expect("numbered");
         for expected in ["test.second", "test.third"] {
             assert_eq!(code(core.ask(None, LOOK).await), expected);
         }
@@ -306,27 +313,38 @@ fn a_request_without_a_place_was_not_sent() {
     assert_eq!(fake.asked().len(), 2);
 }
 
-/// A request the Core never answers ends alone: those beside it get their answers, and the next ones go over
-/// another connection.
+/// A request the Core never answers in time ends alone: those beside it get their answers, and the next ones go
+/// over another connection.
 #[test]
 fn a_late_answer_leaves_the_others_theirs() {
     let count = AtomicUsize::new(0);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
     let fake = FakeCore::answering(move |_| {
-        let wait = [600, 300][count.fetch_add(1, Ordering::SeqCst).min(1)];
-        std::thread::sleep(Duration::from_millis(wait));
+        if count.fetch_add(1, Ordering::SeqCst) < 2 {
+            let _ = wait.lock().expect("the wait").recv();
+        }
         Some(Ok(INSTANCE))
     });
-    let core = Arc::new(Core::at(fake.socket.clone(), Duration::from_millis(400)));
+    let hasty = Core::at(fake.socket.clone(), Duration::from_millis(20));
+    let patient = Core::at(fake.socket.clone(), ANSWER);
     runtime().block_on(async {
-        let slow = Arc::clone(&core);
-        let late = tokio::spawn(async move { slow.ask(None, LOOK).await });
+        let (connection, _) = hasty.peer.connection().await.expect("a connection");
+        let shared = Arc::clone(&connection);
+        let beside = tokio::spawn(async move { patient.peer.ask_on(&shared, &LOOK).await });
         asked(&fake, 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        // This one is answered after the first was given up.
-        assert!(core.ask(None, LOOK).await.is_ok());
-        assert!(matches!(late.await.expect("ran"), Err(AskError::Late)));
+        let late = hasty.ask(None, LOOK).await;
+        assert!(matches!(late, Err(AskError::Late)), "{late:?}");
+        assert!(!beside.is_finished());
+        for _ in 0..2 {
+            go.send(()).expect("the Core waits");
+        }
+        let answer = beside.await.expect("ran").expect("answered");
+        assert_eq!(answer, INSTANCE);
+        assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
+        let (next, is_new) = hasty.peer.connection().await.expect("a connection");
+        assert!(is_new && !Arc::ptr_eq(&next, &connection));
     });
-    assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
 }
 
 /// The Gateway's unit and the socket it is given are those the Core has for it.

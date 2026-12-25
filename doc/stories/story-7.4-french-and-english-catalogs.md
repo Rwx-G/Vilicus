@@ -53,7 +53,7 @@ So that every adult of the household can use the primary channel in their langua
 
 **The lint** takes what is shown only from `text()` or a template: what `render` returns, the content of a template, `alt`, `title`, the labels that are read out, `document.title`. A style sheet has no string and no value. It also refuses a sentence outside the catalogs, but in an error that is thrown. Other literals pass. It finds mistakes and is no proof (`web/README.md` says what it does not follow).
 
-**How French is written** is in `web/README.md`: *vous*, no word that agrees with the reader, the terms of the glossary.
+**How French is written** is in `web/README.md`: *tu*, no word that agrees with the reader, the terms of the glossary.
 
 **Large letters.** At 320 pixels and 200 %, "Configuration" was cut without a hyphen in Firefox, and "Réessayer" had its last letter alone. The margins, the titles and the button are now bounded by the width of the screen.
 
@@ -65,16 +65,17 @@ So that every adult of the household can use the primary channel in their langua
 
 ## Choices made without the owner
 
-They are recorded as D181, Proposed: *vous*; the Gateway chooses the language of the page; regions count for nothing, so English writes dates as in the United States; no words before the first answer, rather than a cookie; the texts are TypeScript; the English texts of 7.3 were reworded where they read like a machine.
+They are recorded as D181. The owner accepted it on 2026-12-25, chose *tu* where the first version said *vous*, and settled when a member chooses the language. The 500 ms of silence stay Proposed. The rest: the Gateway chooses the language of the page; regions count for nothing, so English writes dates as in the United States; no words before the first answer, rather than a cookie; the texts are TypeScript; the English texts of 7.3 were reworded where they read like a machine.
 
 ## Open points
 
-- **For the owner:** D181 and the French texts.
-- **The setting has no story.** No story of Epic 9 stores a language. Proposed: 9.1 stores the one the first member enrols in, 9.9 lets a member change it, and the first answer that tells a session who the member is carries it. The client then gives it to `setLanguage` before it shows anything of that answer. Nothing calls `setLanguage` yet, so the bundle is without it, and the browser tests bundle it with the client.
+- **For the owner:** the 500 ms of silence.
+- **The setting** is chosen at the enrolment (Story 9.1, AC6) and changed in the profile (Story 9.9, AC6). The answer that carries it checks it with `isLanguage`, gives it to `setLanguage`, then calls `endSilence` of the shell; an answer before that one must not end the silence. Nothing calls `setLanguage` yet, so the bundle is without it, and the browser tests bundle it with the client.
 - **7.6 and later:** a new error of the API needs its two texts. The five of the passphrase (Story 4.4) are there, and a test of `vilicus-core` holds them. The first story that shows data of the household, such as a name, adds to the lint how.
-- **7.6:** `instance.signed_out` becomes "Vous devez vous connecter" once one can.
+- **7.6:** `instance.signed_out` says "Connecte-toi" or the like once one can.
 - **A page that the browser translates** may have its `lang` changed by the browser. Not tried.
-- **8.1:** the notification templates are rendered by the Core and have catalogs of their own.
+- **8.1:** the notification templates are rendered by the Core and have catalogs of their own, in *tu* (AC10).
+- **The first form** says in the lint how a field shows what the member types: `value` counts as a text that is shown.
 - **Instants:** no text has one yet. They are written with the day in letters and the time.
 
 ## Review
@@ -89,6 +90,8 @@ An independent review found the design sound and asked for changes, all made:
 6. *A time or an address* is no fault of French any more, and a number without its no-break space is one.
 7. *`Accept-Language`:* `Vary` on the document, `Q=`, and `*` for the languages that are not named. A weight with a sign or an exponent is not read.
 8. *Components:* `Component` follows the language, and the lint refuses `LitElement` elsewhere.
+
+A second round closed them and left smaller things, also done: the lint judges only what a value given to a text can be, and no longer a comparison, the argument of a call or another variable of the same name; a component that comes back to a page has its language; the silence counts from the moment the page asks, and there is none after a script that came late; a style sheet may name the areas of a grid and its fonts, and take another style sheet; `value` is shown; both refusals of a weak passphrase give the same advice. French now says *tu*, and `catalogs.mjs` refuses *vous*.
 
 ## Result
 

@@ -3,6 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener as StdListener;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::SeqCst;
@@ -15,7 +16,9 @@ use vilicus_types::ClientFacingError;
 
 use super::*;
 use crate::address::tests::ip;
-use crate::client::{REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER};
+use crate::client::{
+    LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_PEER, REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER,
+};
 use crate::pages;
 use crate::test_support::{
     Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, loopback, scratch,
@@ -346,6 +349,69 @@ fn a_client_is_told_whether_the_content_is_served_beside_it() {
 fn links_path() -> String {
     let route = ROUTES.iter().find(|route| route.name == "external_links");
     format!("{}/{RECORD}", route.expect("a route").path)
+}
+
+/// The answers made of external content that wait for their clients have so many places and no more, whoever has them;
+/// and other answers need none.
+#[test]
+fn large_answers_have_so_many_places() {
+    // In either form more than the kernel holds for a client that does not read.
+    let link = format!("<a href=\"https://example.com/{}\">x</a>", "a".repeat(4000));
+    let html = "\"".repeat(80_000) + &link.repeat(100);
+    let fake = core_with_content(Box::leak(html.into_boxed_str()));
+    let content = format!("{CONTENT_PATH}/{RECORD}");
+    let cookie = session_cookie();
+    let runtime = runtime();
+    // Each way to external content, for one address and, behind a proxy, for all.
+    for (kind, host, path) in [
+        (Kind::ProxyContent, "example.com:8443", content),
+        (Kind::Proxy, "example.com", links_path()),
+    ] {
+        for (from, places) in [
+            (Some(ip("10.0.0.1")), LARGE_ANSWERS_OF_ONE_PEER),
+            (None, LARGE_ANSWERS),
+        ] {
+            let mut core = Core::at(fake.socket.clone(), SOON);
+            core.wait_less(SHORT);
+            let core = Arc::new(core);
+            let ask = |path: &str| {
+                let (mut ours, theirs) = UnixStream::pair().expect("a pair");
+                theirs.set_nonblocking(true).expect("set");
+                let core = Arc::clone(&core);
+                runtime.spawn(async move {
+                    let theirs = tokio::net::UnixStream::from_std(theirs).expect("a stream");
+                    let never = std::future::pending();
+                    http::serve(kind, theirs, from, core, true, LIMITS.http, never).await;
+                });
+                let request =
+                    format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n");
+                ours.write_all(request.as_bytes()).expect("sent");
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    ours.read_exact(&mut byte).expect("answered");
+                    head.push(byte[0]);
+                }
+                (ours, String::from_utf8(head).expect("text"))
+            };
+            let status = |path: &str| ask(path).1[9..12].to_owned();
+            let mut open: Vec<_> = (0..places).map(|_| ask(&path)).collect();
+            assert!(
+                open.iter()
+                    .all(|(_, head)| head.starts_with("HTTP/1.1 200 "))
+            );
+            assert_eq!(status(&path), "503", "{kind:?} {from:?}");
+            assert_ne!(status("/"), "503", "{kind:?} {from:?}");
+            // One that is read whole gives its place back, though its connection stays.
+            let (mut read, head) = open.pop().expect("one");
+            let len = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "));
+            let len: usize = len.and_then(|len| len.parse().ok()).expect("a length");
+            read.read_exact(&mut vec![0; len]).expect("read");
+            assert_eq!(status(&path), "200", "{kind:?} {from:?}");
+        }
+    }
 }
 
 /// The setup of an instance has no external content, and no name to have it under.

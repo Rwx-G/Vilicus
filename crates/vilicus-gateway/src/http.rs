@@ -25,7 +25,7 @@ use tokio::time::timeout;
 use vilicus_proto::client::{ApiError, CONTENT_PORT, ClientJson};
 
 use crate::api;
-use crate::client::Core;
+use crate::client::{Core, LargePlace};
 use crate::content;
 use crate::listener::Kind;
 use crate::pages;
@@ -225,14 +225,6 @@ enum Answer {
 }
 
 impl Answer {
-    fn len(&self) -> usize {
-        match self {
-            Self::Json(json) => json.as_str().len(),
-            Self::Client(content) => content.len(),
-            Self::External(document) => document.len(),
-        }
-    }
-
     fn into_bytes(self) -> Bytes {
         match self {
             Self::Json(json) => json.into_bytes().into(),
@@ -242,8 +234,16 @@ impl Answer {
     }
 }
 
-/// A body that is there as a whole.
-struct Whole(Option<Answer>);
+/// A body that is there as a whole, and leaves in pieces: hyper copies what it is given, and asks for more once that
+/// is on its way.
+struct Whole {
+    rest: Bytes,
+    /// Given back with the last piece.
+    place: Option<LargePlace>,
+}
+
+/// The most bytes of a piece.
+const PIECE_LEN: usize = 16 * 1024;
 
 /// For a year after its last visit, a browser goes to this name over HTTPS alone, on every port, and lets nobody
 /// pass a certificate it refuses (RFC 6797; D180, point 7). `[ASSUMPTION]`: no document fixes the time. Other names
@@ -252,7 +252,11 @@ const HTTPS_ALONE: &str = "max-age=31536000";
 
 /// Every answer of this crate, on its way out through a listener of `kind`.
 fn whole(kind: Kind, answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
-    let mut answer = answer.map(|body| Whole(Some(body)));
+    let mut answer = answer.map(|body| Whole {
+        rest: body.into_bytes(),
+        place: None,
+    });
+    answer.body_mut().place = answer.extensions_mut().remove();
     if kind.has_instance_certificate() {
         let https_alone = HeaderValue::from_static(HTTPS_ALONE);
         answer
@@ -270,19 +274,22 @@ impl Body for Whole {
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        Poll::Ready(
-            self.0
-                .take()
-                .map(|answer| Ok(Frame::data(answer.into_bytes()))),
-        )
+        if self.rest.is_empty() {
+            return Poll::Ready(None);
+        }
+        let len = self.rest.len().min(PIECE_LEN);
+        let piece = self.rest.split_to(len);
+        if self.rest.is_empty() {
+            self.place = None;
+        }
+        Poll::Ready(Some(Ok(Frame::data(piece))))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.0.is_none()
+        self.rest.is_empty()
     }
 
     fn size_hint(&self) -> SizeHint {
-        let len = self.0.as_ref().map_or(0, Answer::len);
-        SizeHint::with_exact(u64::try_from(len).unwrap_or(u64::MAX))
+        SizeHint::with_exact(u64::try_from(self.rest.len()).unwrap_or(u64::MAX))
     }
 }

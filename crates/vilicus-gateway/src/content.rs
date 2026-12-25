@@ -23,7 +23,7 @@ use vilicus_proto::gateway::{GatewayReply, GatewayRequest};
 use vilicus_types::Id;
 
 use crate::api::{status, told};
-use crate::client::Core;
+use crate::client::{Core, LargePlace};
 use crate::cookie;
 use crate::external::{self, Shown};
 use crate::pages::{ALLOWED, is_read, name_of};
@@ -56,10 +56,6 @@ impl Document {
     /// The one that goes with a refusal. The client says what happened, beside the frame.
     fn empty() -> Self {
         Self(Bytes::from_static(document!("").as_bytes()))
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
     }
 
     pub(crate) fn into_bytes(self) -> Bytes {
@@ -96,12 +92,16 @@ pub(crate) async fn answer(
     };
     let ancestor = format!("https://{name}");
     match html_of(core, from, method, uri, headers, has_body).await {
-        Ok(html) => written(Document::of(&external::read(&html)), &ancestor),
+        Ok((html, place)) => {
+            let mut response = written(Document::of(&external::read(&html)), &ancestor);
+            response.extensions_mut().insert(place);
+            response
+        }
         Err(error) => refusal(error, &ancestor),
     }
 }
 
-/// The external HTML of the record that `uri` names.
+/// The external HTML of the record that `uri` names, and the place of the answer.
 async fn html_of(
     core: &Core,
     from: Option<IpAddr>,
@@ -109,7 +109,7 @@ async fn html_of(
     uri: &Uri,
     headers: &HeaderMap,
     has_body: bool,
-) -> Result<String, ApiError> {
+) -> Result<(String, LargePlace), ApiError> {
     let id = uri.path().strip_prefix(CONTENT_PATH);
     let id = id.and_then(|rest| rest.strip_prefix('/'));
     let id = id.and_then(|id| Id::parse(id).ok());
@@ -124,9 +124,10 @@ async fn html_of(
         return Err(ApiError::BodyRefused);
     }
     let session = cookie::session(headers).ok_or(ApiError::NotFound)?;
+    let place = core.place_of_large(from).await.ok_or(ApiError::Busy)?;
     let ask = Ask::read(GatewayRequest::ExternalContent { session, id });
     match core.ask(from, ask).await {
-        Ok(GatewayReply::ExternalContent(content)) => Ok(content.html),
+        Ok(GatewayReply::ExternalContent(content)) => Ok((content.html, place)),
         Ok(_) => {
             core.other_answers.line(format_args!(
                 "the Core gave another answer than that to {CONTENT_PATH}"

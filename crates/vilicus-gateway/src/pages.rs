@@ -33,10 +33,6 @@ impl Content {
     pub(crate) fn into_bytes(self) -> Bytes {
         self.0
     }
-
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
 }
 
 /// What the paths of the API and of the embedded files begin with. No page is there, whoever asks.

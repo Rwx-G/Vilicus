@@ -290,7 +290,7 @@ fn one_address_has_its_share_of_the_places() {
         let again = timeout(SOON, core.ask(one, LOOK)).await;
         assert!(again.expect("a place is free again").is_ok());
     });
-    let shares = core.peer.of_peers.0.lock().expect("the shares");
+    let shares = core.peer.of_peers.of_peers.lock().expect("the shares");
     assert_eq!(shares.len(), 1, "who has no request is forgotten");
 }
 

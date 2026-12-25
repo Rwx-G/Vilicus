@@ -61,6 +61,8 @@ pub struct Route {
     /// Whether it may change anything, which is whether it takes a [`Call`](super::Call). A route of
     /// [`Method::Get`] that does, does not compile.
     pub changes_state: bool,
+    /// Whether its answer is made of external content, and so may be large.
+    pub reads_content: bool,
     /// What the Core is asked for a request with the id of its path, for a route that takes one, this body, or none,
     /// and this session, or none.
     pub ask: AskOf,
@@ -163,6 +165,16 @@ macro_rules! of_route {
     };
 }
 
+/// Whether an answer is made of external content.
+macro_rules! reads_content {
+    () => {
+        false
+    };
+    (links) => {
+        true
+    };
+}
+
 /// What the client gets of a reply: what it holds as it is, or the links of the external HTML in it.
 macro_rules! of_reply {
     ($of:ident, $links_of:ident, $variant:ident($answer:ty)) => {
@@ -206,6 +218,7 @@ macro_rules! client_routes {
                     changes_state $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
                 ),
                 ask: of_route!(ask $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?),
+                reads_content: reads_content!($($by)?),
                 answer: |reply, _links_of| of_reply!(reply, _links_of, $reply($answer) $(by $by)?),
                 #[cfg(test)]
                 doc: &[$($doc),*],

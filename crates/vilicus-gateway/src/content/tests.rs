@@ -202,6 +202,38 @@ fn content_is_asked_for_in_a_session_alone() {
     );
 }
 
+/// The largest answers there can be: they fit in half of what the unit gives the process, all at once.
+#[test]
+fn large_answers_fit_in_the_memory_of_the_unit() {
+    // Text that is longer as it is written, and links whose addresses are.
+    let quotes = "\"".repeat(external::MAX_HTML_LEN);
+    let link = format!("<a href=\"/{}\">\u{10ffff}</a>", "\u{e9}".repeat(500));
+    let links = link.repeat(external::MAX_HTML_LEN / link.len());
+    let mut largest = 0;
+    for html in [quotes, links] {
+        let content = ExternalContent {
+            html,
+            is_cut: false,
+        };
+        let document = Document::of(&external::read(&content.html)).into_bytes();
+        let links = vilicus_proto::client::to_json(&external::links_of(&content, true));
+        largest = largest.max(document.len()).max(links.as_str().len());
+    }
+    assert!(largest > external::MAX_HTML_LEN, "{largest}");
+    let unit = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packaging/systemd/vilicus-gateway.service"
+    );
+    let unit = std::fs::read_to_string(unit).expect("readable");
+    let max = unit.lines().find_map(|line| {
+        let of_megabytes = line.strip_prefix("MemoryMax=")?.strip_suffix('M')?;
+        of_megabytes.parse::<usize>().ok()
+    });
+    let max = max.expect("a limit") * 1024 * 1024;
+    let together = largest * crate::client::LARGE_ANSWERS;
+    assert!(together <= max / 2, "{together} bytes of {max}");
+}
+
 /// AC8: the origin is one name on one port. What reaches it by another is refused before the Core hears of it, and
 /// may be framed by nobody.
 #[test]

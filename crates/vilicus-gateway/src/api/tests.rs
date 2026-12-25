@@ -319,6 +319,7 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         path,
         takes_id: false,
         changes_state,
+        reads_content: false,
         ask: |_, _, _| Ok(Ask::read(GatewayRequest::Instance)),
         answer: |_, _| None,
     }
@@ -339,7 +340,7 @@ fn another_answer_leaves_a_change_in_doubt_and_is_told_seldom() {
             for _ in 0..3 {
                 let headers = HeaderMap::new();
                 let answer = answer_of(&core, None, (&route, None), &headers, false, true).await;
-                assert_eq!(answer, Err(expected));
+                assert_eq!(answer.map(|(json, _)| json), Err(expected));
             }
         }
     });

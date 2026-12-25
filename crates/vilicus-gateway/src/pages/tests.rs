@@ -159,7 +159,7 @@ fn what_the_document_asks_for_is_served() {
             header(&response, "content-security-policy"),
             "default-src 'none'; frame-ancestors 'none'; sandbox"
         );
-        let len = response.body().len();
+        let len = response.body().0.len();
         let bytes = response.into_body().into_bytes();
         assert_eq!(bytes, asset.bytes);
         assert_eq!(bytes.len(), len);

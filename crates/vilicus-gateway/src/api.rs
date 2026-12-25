@@ -17,7 +17,7 @@ use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
 use vilicus_proto::gateway::ExternalContent;
 use vilicus_types::{ClientFacingError, Id};
 
-use crate::client::{AskError, Core};
+use crate::client::{AskError, Core, LargePlace};
 use crate::cookie;
 use crate::external;
 
@@ -81,13 +81,20 @@ pub(crate) async fn answer(
 ) -> Response<ClientJson> {
     match route(method, uri) {
         Ok(found) => match answer_of(core, from, found, headers, has_body, has_frame).await {
-            Ok(answer) => written(StatusCode::OK, answer),
+            Ok((answer, place)) => {
+                let mut response = written(StatusCode::OK, answer);
+                if let Some(place) = place {
+                    response.extensions_mut().insert(place);
+                }
+                response
+            }
             Err(error) => refusal(error),
         },
         Err(refusal) => *refusal,
     }
 }
 
+/// The answer to a request for a route, and its place if it may be large.
 async fn answer_of(
     core: &Core,
     from: Option<IpAddr>,
@@ -95,22 +102,29 @@ async fn answer_of(
     headers: &HeaderMap,
     has_body: bool,
     has_frame: bool,
-) -> Result<ClientJson, ApiError> {
+) -> Result<(ClientJson, Option<LargePlace>), ApiError> {
     // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
     let ask = (route.ask)(id, has_body.then_some(&[]), cookie::session(headers))?;
+    let place = if route.reads_content {
+        Some(core.place_of_large(from).await.ok_or(ApiError::Busy)?)
+    } else {
+        None
+    };
     let links_of = |content: &ExternalContent| external::links_of(content, has_frame);
     match core.ask(from, ask).await {
-        Ok(reply) => (route.answer)(&reply, &links_of).ok_or_else(|| {
-            core.other_answers.line(format_args!(
-                "the Core gave another answer than that to {}",
-                route.path
-            ));
-            if route.changes_state {
-                ApiError::OutcomeUnknown
-            } else {
-                ApiError::UnexpectedReply
-            }
-        }),
+        Ok(reply) => (route.answer)(&reply, &links_of)
+            .map(|json| (json, place))
+            .ok_or_else(|| {
+                core.other_answers.line(format_args!(
+                    "the Core gave another answer than that to {}",
+                    route.path
+                ));
+                if route.changes_state {
+                    ApiError::OutcomeUnknown
+                } else {
+                    ApiError::UnexpectedReply
+                }
+            }),
         Err(error) => Err(told(core, &error, route.path, route.changes_state)),
     }
 }

@@ -402,6 +402,11 @@ systemctl reload-or-restart vilicus-gateway
   (below), and refuses external content that is not asked for on port 8443, and anything else that is, so a proxy that
   drops the port or mixes the two shows no content rather than the wrong one. nginx passes it on with
   `proxy_set_header Host $http_host;`, Caddy by itself.
+  It also has to pass on what comes as it comes, for `/api/v1/changes`: that answer stays open for minutes and says
+  now and then that something changed, after 20 seconds of silence at most. A proxy that keeps it back, or ends an
+  answer sooner than that, costs no data: the pages then read every 30 seconds. By their documentation nginx goes by a
+  header the Gateway sends, unless `proxy_ignore_headers` has `X-Accel-Buffering`, and Caddy passes such an answer on at
+  once.
   The answers hold browsers to HTTPS already (HSTS, above), so the proxy adds no such header of its own.
   In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
 

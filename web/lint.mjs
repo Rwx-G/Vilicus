@@ -7,7 +7,7 @@
 // there is a call of `text`, or a template that is held to the same. Other literals are left alone, but for a
 // sentence, which no module but a catalog has a use for. An error that is thrown is for developers, and may have one.
 // This finds mistakes, and proves nothing: what a text is given is followed through the variables of its own module,
-// and not into a parameter, a member or another module.
+// and not into a parameter, a field, what a function returns or another module.
 //
 // Held here alone: a template of Lit is written as a template. One made by hand would have its text passed through
 // Lit's own Trusted Types policy, so the browser would not refuse it. Stores and cookies: no policy covers them.
@@ -63,7 +63,7 @@ const TIMERS = ["setTimeout", "setInterval"];
 /** What a person sees or hears of an element besides its content: attributes and members, without hyphens or capitals. */
 const SHOWN = new Set([
   "alt", "ariabraillelabel", "ariabrailleroledescription", "ariadescription", "arialabel", "ariaplaceholder",
-  "ariaroledescription", "ariavaluetext", "innertext", "label", "outertext", "placeholder", "textcontent", "title",
+  "ariaroledescription", "ariavaluetext", "innertext", "label", "outertext", "placeholder", "textcontent", "title", "value",
 ]);
 const isShown = (name) => SHOWN.has(name?.replaceAll(/[-.?@]/g, "").toLowerCase());
 /** The modules of web/src that hold texts. */
@@ -74,10 +74,19 @@ const SENTENCE = /\p{L}\s+\p{L}/u;
 const LANGUAGE_MODULES = ["language.ts", "set-language.ts"];
 const COMPONENT_MODULE = "component.ts";
 /**
- * Whether the style sheet `source` could show a text. Many properties do, by way of others too, so it has no string
- * but an empty one. A selector or an address needs no quotation marks.
+ * Whether the style sheet `source` could show a text. Many properties do, by way of others too, so a string stands
+ * only where none is shown: in the areas of a grid and the names of fonts. A selector or an address needs no quotation
+ * marks.
  */
-const isStyledText = (source) => /["']|\battr\(/.test(source.replaceAll(/\/\*.*?\*\/|""|''/gs, " "));
+const isStyledText = (source) => {
+  const rules = source.replaceAll(/\/\*.*?\*\//gs, " ").replaceAll(/(?<![\w-])(?:grid-template-areas|font-family)\s*:[^;}]*/g, "");
+  return /["']|\battr\(/.test(rules.replaceAll(/""|''/g, ""));
+};
+/**
+ * Whether each value of the style sheet `source`, where a \0 stands for one, is where a rule or a declaration begins.
+ * What Lit takes there is another style sheet, which was held to the same, and no string.
+ */
+const hasPartsAlone = (source) => !/[^\s{};\0]\s*\0/.test(source.replaceAll(/\/\*.*?\*\//gs, " "));
 
 const DECLARATIONS = new Set([
   SyntaxKind.VariableDeclaration,
@@ -123,6 +132,11 @@ const isAmbient = ({ kind, modifiers }) =>
   kind !== SyntaxKind.PropertyDeclaration &&
   (modifiers?.some((modifier) => modifier.kind === SyntaxKind.DeclareKeyword) ?? false);
 const isName = ({ kind }) => kind === SyntaxKind.Identifier;
+/** `node` without what only says its type. */
+const plain = (node) =>
+  node?.kind === SyntaxKind.AsExpression || node?.kind === SyntaxKind.SatisfiesExpression ? plain(node.expression) : node;
+/** Operators whose result may hold what stands on either side. */
+const EITHER = new Set([SyntaxKind.PlusToken, SyntaxKind.BarBarToken, SyntaxKind.QuestionQuestionToken]);
 const isAssignment = ({ kind }) => kind >= SyntaxKind.FirstAssignment && kind <= SyntaxKind.LastAssignment;
 /** A method that says it gives a template. */
 const isOfTemplate = ({ kind, type }) =>
@@ -190,8 +204,7 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
       shows.lit.add(node.name.text);
     }
     if (node.kind === SyntaxKind.VariableDeclaration && isName(node.name) && node.initializer) {
-      const { text: name } = node.name;
-      beginnings.set(name, [...(beginnings.get(name) ?? []), node.initializer]);
+      beginnings.set(node.name.text, node.initializer);
     }
     if (isOfTemplate(node)) {
       shows.methods.add(node.name.text);
@@ -205,11 +218,7 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     }
     if (node.kind === SyntaxKind.VariableStatement && node.declarationList.flags & NodeFlags.Const) {
       for (const { name, initializer } of node.declarationList.declarations) {
-        let value = initializer;
-        while (value?.kind === SyntaxKind.AsExpression || value?.kind === SyntaxKind.SatisfiesExpression) {
-          value = value.expression;
-        }
-        if (value?.kind === SyntaxKind.ObjectLiteralExpression && isName(name)) {
+        if (plain(initializer)?.kind === SyntaxKind.ObjectLiteralExpression && isName(name)) {
           tables.add(name.text);
         }
       }
@@ -235,7 +244,7 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     } else if (kind === SyntaxKind.ConditionalExpression) {
       shown(node.whenTrue);
       shown(node.whenFalse);
-    } else if (!isText(node) && !isTemplate(node) && !isLits(node, "nothing")) {
+    } else if (!(isWholeText(node) && node.text === "") && !isText(node) && !isTemplate(node) && !isLits(node, "nothing")) {
       refuse(node, "what is shown here is no text of the catalogs: use text() of web/src/text.ts, or a template");
     }
   };
@@ -246,24 +255,73 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
       expression.kind === SyntaxKind.PropertyAccessExpression &&
       expression.expression.kind === SyntaxKind.ThisKeyword &&
       shows.methods.has(expression.name.text));
-  /** What stands at the places of a text is a value or another text, and no word written there or in a variable. */
+  /** What the variable `name` begins with, if the module has one thing of that name alone. */
+  const beginningOf = (name) => (declared.get(name) === 1 ? beginnings.get(name) : undefined);
+  /**
+   * Refuses the words that what stands at a place of a text can be: `node`, or what a variable or a table of the module
+   * gives it. What is only compared, or passed to a function, is not shown.
+   */
   const given = (node, followed = new Set()) => {
+    const go = (...nodes) => {
+      for (const next of nodes) {
+        given(next, followed);
+      }
+    };
     if (TEXTS.has(node.kind) && /\p{L}/u.test(node.text)) {
       refuse(node, "a text is given words that are in no catalog");
-    }
-    if (isText(node)) {
       return;
     }
-    const isMember = node.parent.name === node && node.parent.kind !== SyntaxKind.ShorthandPropertyAssignment;
-    if (isName(node) && !isMember && !followed.has(node.text)) {
-      followed.add(node.text);
-      for (const beginning of beginnings.get(node.text) ?? []) {
-        given(beginning, followed);
+    switch (node.kind) {
+      case SyntaxKind.Identifier: {
+        const beginning = beginningOf(node.text);
+        if (beginning && !followed.has(node.text)) {
+          followed.add(node.text);
+          go(beginning);
+        }
+        break;
       }
+      case SyntaxKind.ParenthesizedExpression:
+      case SyntaxKind.AsExpression:
+      case SyntaxKind.SatisfiesExpression:
+      case SyntaxKind.NonNullExpression:
+      case SyntaxKind.SpreadAssignment:
+      case SyntaxKind.SpreadElement:
+        go(node.expression);
+        break;
+      case SyntaxKind.ConditionalExpression:
+        go(node.whenTrue, node.whenFalse);
+        break;
+      case SyntaxKind.BinaryExpression:
+        if (EITHER.has(node.operatorToken.kind)) {
+          go(node.left, node.right);
+        } else if (node.operatorToken.kind === SyntaxKind.AmpersandAmpersandToken) {
+          go(node.right);
+        }
+        break;
+      case SyntaxKind.TemplateExpression:
+        go(node.head, ...node.templateSpans.flatMap(({ expression, literal }) => [expression, literal]));
+        break;
+      case SyntaxKind.ObjectLiteralExpression:
+        go(...node.properties);
+        break;
+      case SyntaxKind.PropertyAssignment:
+        go(node.initializer);
+        break;
+      case SyntaxKind.ShorthandPropertyAssignment:
+        go(node.name);
+        break;
+      case SyntaxKind.PropertyAccessExpression:
+      case SyntaxKind.ElementAccessExpression: {
+        const table = isName(node.expression) && plain(beginningOf(node.expression.text));
+        if (table?.kind === SyntaxKind.ObjectLiteralExpression) {
+          const { text: name } = node.name ?? node.argumentExpression;
+          const members = table.properties.filter((property) => property.name?.text === name);
+          go(...(members.length > 0 ? members : table.properties));
+        }
+        break;
+      }
+      default:
     }
-    node.forEachChild((child) => {
-      given(child, followed);
-    });
   };
   /** What `render`, or a method that says it gives a template, returns. A function within it is one of its own. */
   const returned = (node) => {
@@ -427,8 +485,12 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
       case SyntaxKind.TaggedTemplateExpression:
         if (["html", "svg", "mathml"].includes(node.tag.text)) {
           markup(node.template);
-        } else if (node.tag.text === "css" && (node.template.templateSpans || isStyledText(node.template.text))) {
-          refuse(node, "a style sheet has a string or a value, which could show a text that is in no catalog");
+        } else if (node.tag.text === "css") {
+          const { head, templateSpans: spans = [] } = node.template;
+          const rules = [head ?? node.template, ...spans.map(({ literal }) => literal)].map(({ text }) => text).join("\0");
+          if (isStyledText(rules) || !hasPartsAlone(rules)) {
+            refuse(node, "a style sheet has a string or a value, which could show a text that is in no catalog");
+          }
         }
         break;
       case SyntaxKind.ImportDeclaration:

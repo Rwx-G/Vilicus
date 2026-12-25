@@ -41,7 +41,7 @@ bash web/browser/run.sh <path of vilicus, built for Debian 13>
 
 ## Texts
 
-Whatever a person reads or hears comes from `text("a.key")`. The lint refuses it otherwise, in what `render` and the methods of type `TemplateResult` return, in templates and in what is shown of an element. It catches mistakes and is no proof: what a text is given is followed through the variables of the module, and not into a parameter, a member or another module. A style sheet has no string but an empty one, and no value of the script.
+Whatever a person reads or hears comes from `text("a.key")`. The lint refuses it otherwise, in what `render` and the methods of type `TemplateResult` return, in templates and in what is shown of an element. It catches mistakes and is no proof: what a text is given is followed through the variables of the module, and not into a parameter, a field, what a function returns or another module. A style sheet has a string only for the areas of a grid and the names of fonts, and a value of the script only where a whole rule stands: another style sheet.
 
 A new text goes into both catalogs, under the same key; English is written first, and says what places the text has:
 

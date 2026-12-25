@@ -201,7 +201,39 @@ const UNTRANSLATED = {
   "quotation marks": style('p { quotes: "New" ""; } p::before { content: open-quote; }'),
   "a value in a style sheet": style("p::before { content: ${shown}; }"),
   "an attribute that a style sheet shows": style("p::before { content: attr(class); }"),
+  "a string of a property with the name of another": style('p { --font-family: "New"; } p::before { content: var(--font-family); }'),
+  "a string beside a font": style('p { font-family: "Inter"; } p::before { content: "New"; }'),
+  "a value within a declaration": style("p { color: red; content: ${shown}; }"),
+  "the value of a field": 'html`<p value="retry"></p>`;',
+  "one case of what is given": 'const page = isIn ? text("name") : "retry"; text("page.title", { page });',
+  "what is given if there is nothing else": 'text("page.title", { page: shown ?? "retry" });',
+  "the other thing that is given": 'text("page.title", { page: shown || "retry" });',
+  "what is given on a condition": 'text("page.title", { page: isIn && "retry" });',
+  "what is given under another type": 'text("page.title", { page: ("retry" as string) });',
+  "a template of strings that is given": "text(\"page.title\", { page: `${shown} days` });",
+  "a member of a table that is given": 'const labels = { open: "retry" }; text("page.title", { page: labels.open });',
+  "some member of a table that is given": 'const labels = { open: "retry" }; text("page.title", { page: labels[link] });',
 };
+/** Ordinary code, which holds no text of its own. */
+const PASSES = {
+  "a comparison on the way to a number": `const open = shown.filter((each) => each.state === "open");
+    text("list.lines", { count: open.length });`,
+  "a comparison that chooses a number": `const seconds = shown.state === "slow" ? 30 : 10;
+    text("instance.asks_again", { seconds });`,
+  "a name that something else has too": `const a = () => { const page = "home"; return page; };
+    const b = (page: string) => text("page.title", { page });`,
+  "a word given to a call": 'const count = shown.countOf("open"); text("list.lines", { count });',
+  "another member of a table": 'const list = { state: "open", count: 3 }; text("list.lines", { count: list.count });',
+  "an empty field": 'html`<p value=""></p>`; element.title = "";',
+  "areas of a grid": style('main { grid-template-areas: "a b" "c d"; }'),
+  "the name of a font": style('p { font-family: "Inter", sans-serif; }'),
+  "a part that style sheets share": style("${shown} p { color: red; ${link} } ${element}"),
+};
+for (const [name, source] of Object.entries(PASSES)) {
+  test(`Story 7.4, AC1: passes, since it shows no text: ${name}`, () => {
+    assert.deepEqual(ofTexts(source), []);
+  });
+}
 for (const [name, source] of Object.entries(UNTRANSLATED)) {
   test(`Story 7.4, AC1: refused outside the catalogs: ${name}`, () => {
     assert.notDeepEqual(ofTexts(source), []);

@@ -14,9 +14,11 @@ function listen(port, answer) {
   });
 }
 
-/** The answer of the Gateway to `request`, through its listener for a reverse proxy. */
+/** The answer of the Gateway to `request` without its body, through its listener for a reverse proxy. */
 function fromGateway(request) {
-  const { method, url: path, headers } = request;
+  // It would wait for a body of that length, and close the connection, which the next request may have begun to use.
+  const { "content-length": _, ...headers } = request.headers;
+  const { method, url: path } = request;
   return new Promise((resolve, reject) => {
     const asked = http.request({ host: "127.0.0.1", port: 8080, method, path, headers }, async (answer) => {
       const body = Buffer.concat(await answer.toArray());

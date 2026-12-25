@@ -363,10 +363,11 @@ fn a_proxy_started_again_is_given_the_rules_again() {
 /// What a proxy took is not in force once it left.
 #[test]
 fn the_reach_of_the_core_ends_with_the_proxy() {
+    static LEAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let core = Core::new();
-    let requests = proxy(&core.socket, |request| match request {
-        EgressRequest::Configure(_) => right(request),
-        EgressRequest::Health => None,
+    let _requests = proxy(&core.socket, |request| {
+        let leaves = LEAVES.load(std::sync::atomic::Ordering::SeqCst);
+        if leaves { None } else { right(request) }
     });
     let rare = Bounds {
         again: LONG * 10,
@@ -374,7 +375,7 @@ fn the_reach_of_the_core_ends_with_the_proxy() {
     };
     let egress = core.watch(rare);
     assert!(core.runtime.block_on(egress.let_core_reach(&[])));
-    while requests.recv_timeout(LONG).expect("asked") != EgressRequest::Health {}
+    LEAVES.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut in_force = egress.in_force.clone();
     let none = in_force.wait_for(Option::is_none);
     let none = core

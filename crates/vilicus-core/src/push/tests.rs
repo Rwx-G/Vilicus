@@ -999,20 +999,24 @@ fn the_end_of_a_push_is_stored_once_it_can_be() {
     let servers = Servers::default();
     servers.state().stuck.push("one.example.org".to_owned());
     let paths = files(&[destination(ADMIN, false)]);
+    let mut other = store_of(&paths);
     let core = Core::start(&paths, &servers);
     core.raise(OF_SECURITY);
     until(|| servers.asked("one.example.org").len() == 1);
-    let mut other = store_of(&paths);
-    within(&mut other, |_| {
-        servers.state().stuck.clear();
-        until(|| servers.state().answers == 1);
-        // Each waits for the lock and gives up, after the end of the push did.
-        for _ in 0..3 {
-            let turn = core.core_db.get().expect("open").clock_state();
-            assert!(core.runtime.block_on(turn).is_err(), "locked");
-        }
-        Ok(())
-    });
+    // The stage writes at each of its looks, so the lock may take some tries.
+    while other
+        .transaction(|_| {
+            servers.state().stuck.clear();
+            until(|| servers.state().answers == 1);
+            // Each waits for the lock and gives up, after the end of the push did.
+            for _ in 0..3 {
+                let turn = core.core_db.get().expect("open").clock_state();
+                assert!(core.runtime.block_on(turn).is_err(), "locked");
+            }
+            Ok::<_, vilicus_storage::Error>(())
+        })
+        .is_err()
+    {}
     drop(other);
     until(|| core.states() == [AlertDeliveryState::Delivered]);
     assert_eq!(servers.asked("one.example.org").len(), 1);

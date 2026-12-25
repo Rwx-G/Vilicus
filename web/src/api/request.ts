@@ -1,4 +1,13 @@
-import type { ApiError, InstanceState } from "./client-api.generated.ts";
+import type {
+  ApiError,
+  Call,
+  InstanceState,
+  LoginChallenge,
+  LogoutScope,
+  SessionState,
+  StepUpResult,
+} from "./client-api.generated.ts";
+import { newCallId } from "./values.ts";
 
 /** What came of a request. */
 export type Outcome<Answer> =
@@ -9,21 +18,48 @@ export type Outcome<Answer> =
 
 /** A route that changes nothing, so that its request may be sent again whatever came of it. */
 export interface ReadingRoute {
-  readonly method: "GET";
+  readonly method: "GET" | "POST";
   readonly path: string;
   readonly changesState: false;
+}
+
+/** A route that changes something, and is sent a call. */
+export interface ChangingRoute {
+  readonly method: "POST" | "PUT" | "PATCH" | "DELETE";
+  readonly path: string;
+  readonly changesState: true;
 }
 
 /** How long an answer may take. `[ASSUMPTION]`: longer than the Gateway waits for the Core. */
 const ANSWER_MS = 30_000;
 
 /** Asks the Gateway. `isAnswer` is what makes the answer one of its type: the compiler has not seen it. */
-export async function read<Answer>(
+export function read<Answer>(
   route: ReadingRoute,
+  isAnswer: (value: unknown) => value is Answer,
+): Promise<Outcome<Answer>> {
+  return ask(route, {}, isAnswer);
+}
+
+/** Has the Gateway change something, once: it is never sent again by itself. */
+export function change<Body, Answer>(
+  route: ChangingRoute,
+  body: Body,
+  isAnswer: (value: unknown) => value is Answer,
+): Promise<Outcome<Answer>> {
+  const call: Call<Body> = { call_id: newCallId(), body };
+  const headers = { "content-type": "application/json" };
+  return ask(route, { headers, body: JSON.stringify(call) }, isAnswer);
+}
+
+async function ask<Answer>(
+  route: ReadingRoute | ChangingRoute,
+  sent: { readonly headers?: Record<string, string>; readonly body?: string },
   isAnswer: (value: unknown) => value is Answer,
 ): Promise<Outcome<Answer>> {
   try {
     const response = await fetch(route.path, {
+      ...sent,
       method: route.method,
       cache: "no-store",
       redirect: "error",
@@ -41,6 +77,28 @@ export async function read<Answer>(
 
 export function isInstanceState(value: unknown): value is InstanceState {
   return hasFields(value) && typeof value["bootstrap_complete"] === "boolean";
+}
+
+export function isLoginChallenge(value: unknown): value is LoginChallenge {
+  return (
+    hasFields(value) &&
+    typeof value["token"] === "string" &&
+    typeof value["challenge"] === "string" &&
+    typeof value["rp_id"] === "string" &&
+    typeof value["timeout_seconds"] === "number"
+  );
+}
+
+export function isSessionState(value: unknown): value is SessionState {
+  return hasFields(value) && typeof value["member"] === "string";
+}
+
+export function isLogoutScope(value: unknown): value is LogoutScope {
+  return hasFields(value) && value["kind"] === "this_session";
+}
+
+export function isStepUpResult(value: unknown): value is StepUpResult {
+  return hasFields(value) && value["kind"] === "done";
 }
 
 function isApiError(value: unknown): value is ApiError {

@@ -14,11 +14,14 @@
 //! that kills it before it knows that an entry is recorded (Story 6.2). `core --peers <unit>...` opens a socket for each unit, for the release gate that has
 //! doubles and intruders connect to them (Story 5.3), `core --instances <file> <plugin>` has systemd start the
 //! plugin and the AI process double and stops them once the file exists (Story 10.1), and `core --pending-delay` starts a security delay, for
-//! the one that has the host's CLI end its suspension (Story 5.6). `audit --append <socket>` and `audit --status <socket>` ask the
+//! the one that has the host's CLI end its suspension (Story 5.6). `core --access <directory> <name>` serves the
+//! Gateway as the instance `name`, enrols members and has them confirm an action, for the browser tests of the web
+//! client (Story 7.6). `audit --append <socket>` and `audit --status <socket>` ask the
 //! audit writer something as whoever runs them (Story 6.1). A later story adds the CI test key of D102. Its tests hold the registry of the modules it links, the reference module and a
 //! second module that reads it, and run the gates that need them against the Core's own paths
 //! (Story 3.10): the module contract end to end, and the fault isolation release gate of AD-9.
 
+mod access;
 mod audit;
 #[cfg(test)]
 mod contract;
@@ -60,6 +63,7 @@ fn main() -> ExitCode {
         }
         ["audit", "--append", socket] => return audit::append(socket),
         ["audit", "--status", socket] => return audit::status(socket),
+        ["core", "--access", directory, name] => return ended(access::run(directory, name)),
         ["core", "--pending-delay"] => return ended(pending::run()),
         ["core", "--create-core-db", directory] => {
             create_core_db(Path::new(directory));
@@ -81,7 +85,7 @@ fn main() -> ExitCode {
                 "Usage: vilicus-testbed [core --hang main-loop|workers | core --stop-during-a-call \
                  <directory> [<audit socket>] | core --stop-during-an-endless-call <directory> | core \
                  --unlock <directory> <audit socket> | core --create-core-db <directory> | core --read-core-db <directory> | core \
-                 --without-storage | core --peers <unit>... | core --instances <file> <plugin> | core --pending-delay | audit \
+                 --without-storage | core --peers <unit>... | core --instances <file> <plugin> | core --pending-delay | core --access <directory> <name> | audit \
                  --append|--status <socket>]"
             );
             return ExitCode::from(2);

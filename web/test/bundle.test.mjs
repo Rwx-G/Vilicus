@@ -5,7 +5,7 @@ import { after, test } from "node:test";
 import { API } from "typescript/sync";
 
 import { client } from "../build.mjs";
-import { filesFrom, moreThan, wordsOf } from "../words.mjs";
+import { filesFrom, moreThan, usedOf, wordsOf } from "../words.mjs";
 
 const api = new API();
 after(() => {
@@ -76,8 +76,8 @@ test("the script has no name and no text more often than its sources", () => {
 
 test("the client's part of the script has each name and text as often as its sources", () => {
   const ofClient = new Map();
-  for (const path of sources.filter((path) => path.startsWith("src/"))) {
-    wordsOf(api, path, readFileSync(path, "utf8"), ofClient);
+  for (const [path, source] of usedOf(api, sources.filter((path) => path.startsWith("src/")))) {
+    wordsOf(api, path, source, ofClient);
   }
   // The bundler gives these the names they have where they are made: Lit's own, and those of the images.
   for (const name of ["css", "html", "LitElement", "nothing", "logo", "logoDark"]) {
@@ -88,7 +88,7 @@ test("the client's part of the script has each name and text as often as its sou
   assert.deepEqual(takenOut(part), []);
   const check = 'typeof value["code"] === "string"';
   assert.ok(part.includes(check));
-  assert.deepEqual(takenOut(part.replace(check, "true")), ["name value", "text code", "text string"]);
+  assert.deepEqual(takenOut(part.replace(check, "true")).sort(), ["name value", "text code", "text string"]);
 });
 
 test("the images are their sources, and the style sheet is but for its comments and spaces", () => {

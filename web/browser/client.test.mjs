@@ -1,13 +1,14 @@
 // Story 7.3, AC2 and AC4 to AC7, in real browsers (web/browser/run.sh).
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { chromium, firefox } from "playwright";
+import { chromium } from "playwright";
 
 import { bundle } from "../build.mjs";
 import { routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS } from "../src/instance.ts";
 import { pages } from "../src/pages.ts";
 import { text } from "../src/text.ts";
+import { BROWSERS, launch } from "./browsers.mjs";
 import { proxy, witness } from "./server.mjs";
 
 const NAME = process.env.NAME;
@@ -18,14 +19,6 @@ const ANSWERED = `https://${NAME}:9443`;
 const PROBED = `https://${NAME}:9445`;
 const CONTROL = `https://${NAME}:9446`;
 const SHOTS = "/tmp/shots";
-
-/** The versions of web/browser/Dockerfile. */
-const BROWSERS = [
-  { name: "chrome-current", engine: chromium, version: "159.0.8154.112" },
-  { name: "chrome-previous", engine: chromium, version: "158.0.8127.107" },
-  { name: "firefox-current", engine: firefox, version: "162.0.2" },
-  { name: "firefox-previous", engine: firefox, version: "161.0.1" },
-];
 
 /** A desktop, and what an Android phone says it is: its screen, its touch and its name. */
 function devices({ engine, version }) {
@@ -55,6 +48,8 @@ let content;
 /** What the Core of `ANSWERED` says, and how often it was asked. */
 let answer;
 let asked = 0;
+/** What it says of the session. */
+let session;
 /** Whether the script of the client does not come. */
 let isScriptGone = false;
 
@@ -75,6 +70,9 @@ before(async () => {
   });
   content = await witness(8443, { "/leaves": html(`<script>location = "https://${NAME}:9444/left";</script>`) });
   await proxy(9443, (path, given) => {
+    if (path === routes.session.path) {
+      return session;
+    }
     if (path !== routes.instance.path) {
       return isScriptGone && isModule(path) ? null : given;
     }
@@ -103,15 +101,12 @@ for (const browser of BROWSERS) {
       let faults;
 
       before(async () => {
-        const isChrome = engine === chromium;
-        launched = await engine.launch({
-          executablePath: isChrome ? `/browsers/${name}/chrome-linux64/chrome` : `/browsers/${name}/firefox/firefox`,
-          ...(isChrome ? { args: [`--ignore-certificate-errors-spki-list=${process.env.SPKI}`] } : { channel: "moz-firefox" }),
-        });
+        launched = await launch(browser);
       });
       after(() => launched.close());
 
       async function open(more = {}) {
+        session = refusal("session.ended", "not_retryable");
         await context?.close();
         context = await launched.newContext({ ...options, ...more });
         // It listens and tries nothing, so it may come from outside the page.
@@ -235,8 +230,8 @@ for (const browser of BROWSERS) {
       test("each state of the instance is told, and none breaks a rule", async () => {
         const cases = [
           [json(200, { bootstrap_complete: false }), "instance.not_set_up", "instance.not_set_up.explanation", true],
-          [json(200, { bootstrap_complete: true }), "instance.signed_out", "instance.signed_out.explanation", false],
-          [json(200, { bootstrap_complete: true, newer: 1 }), "instance.signed_out", "instance.signed_out.explanation", false],
+          [json(200, { bootstrap_complete: true }), "session.signed_out", "session.signed_out.explanation", true],
+          [json(200, { bootstrap_complete: true, newer: 1 }), "session.signed_out", "session.signed_out.explanation", true],
           [json(200, { other: 1 }), "instance.unreachable", "instance.unreachable.explanation", true],
           [{ ...json(200, ""), body: "<b>a proxy</b>" }, "instance.unreachable", "instance.unreachable.explanation", true],
           [null, "instance.unreachable", "instance.unreachable.explanation", true],
@@ -255,6 +250,16 @@ for (const browser of BROWSERS) {
           assert.equal(await page.getByRole("button").count(), hasButton ? 1 : 0, explanation);
           assert.equal(await page.title(), `${text(heading)} - ${text("name")}`);
           await assertNothingKept();
+        }
+        answer = json(200, { bootstrap_complete: true });
+        for (const [given, heading, action] of [
+          [json(200, { member: "a" }), "session.signed_in", "action.sign_out"],
+          [refusal("core.stopping", "retryable"), "instance.unavailable", "action.again"],
+        ]) {
+          session = given;
+          await page.goto(`${ANSWERED}/`);
+          await title(heading).waitFor();
+          assert.equal(await page.getByRole("button").textContent().then((shown) => shown.trim()), text(action));
         }
         await assertClean();
       });
@@ -280,7 +285,7 @@ for (const browser of BROWSERS) {
         assert.equal((await focused())[0], "button");
         answer = json(200, { bootstrap_complete: true });
         await page.keyboard.press("Enter");
-        await title("instance.signed_out").waitFor();
+        await title("session.signed_out").waitFor();
         assert.equal(asked, before + 2);
         // The button is gone: a reader goes on from the title, and not from the top of the page.
         await page.waitForFunction(() => document.activeElement.shadowRoot?.activeElement?.localName === "h1");
@@ -295,7 +300,7 @@ for (const browser of BROWSERS) {
           globalThis.isSame = true;
         });
         await page.getByRole("link", { name: text("not_found.home") }).click();
-        await title("instance.signed_out").waitFor();
+        await title("session.signed_out").waitFor();
         assert.equal(new URL(page.url()).pathname, "/");
         assert.equal(await page.evaluate(() => document.activeElement.shadowRoot.activeElement.localName), "h1");
         await page.getByRole("link", { name: text("name") }).focus();
@@ -311,7 +316,7 @@ for (const browser of BROWSERS) {
         await page.goto(`${ANSWERED}/`);
         await title("instance.unavailable").waitFor();
         answer = json(200, { bootstrap_complete: true });
-        await title("instance.signed_out").waitFor({ timeout: AGAIN_MS + 5000 });
+        await title("session.signed_out").waitFor({ timeout: AGAIN_MS + 5000 });
       });
 
       test("it fits a small screen, in both schemes, and nothing moves", async () => {
@@ -399,7 +404,7 @@ for (const browser of BROWSERS) {
 
       test("screenshots", async () => {
         const states = [
-          ["signed-out", json(200, { bootstrap_complete: true }), "instance.signed_out"],
+          ["signed-out", json(200, { bootstrap_complete: true }), "session.signed_out"],
           ["not-available", refusal("gateway.core_unavailable", "retryable"), "instance.unavailable"],
         ];
         for (const colorScheme of ["light", "dark"]) {

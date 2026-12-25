@@ -11,6 +11,8 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/main.ts`, `src/shell.ts` | What the page loads, and the frame around each page |
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
+| `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
+| `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. No page uses it yet, so the bundle does not have it: the first story with such an action does |
 | `src/text.ts` | Every text |
 | `src/client.css`, `src/index.html` | The colours and the document |
 | `src/api/request.ts` | A request, and the check of its answer |
@@ -23,15 +25,17 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `test/` | The tests that need no browser |
 | `test/samples.generated.ts` | Vectors printed by the tests of `vilicus-proto`, which replay them too |
 | `test/older-client.ts` | How a client handles an error it does not know, and what the compiler refuses when it does not |
-| `browser/` | The tests in Chrome and Firefox, against the executable itself |
+| `browser/` | The tests in Chrome and Firefox, against the executable itself. Those of passkeys have a Core of the testbed, which enrols members as no route of the product does, and an authenticator that each browser plays itself; `browser/firefox.mjs` reaches that of Firefox |
 | `check.sh` | The packages, the types, the lint, the tests and the bundle, in the pinned Node image |
 
 After a change of the client, the bundle is written again and committed with it. No Rust build runs Node.
 
 ```bash
 bash web/check.sh --write
-bash web/browser/run.sh <path of vilicus, built for Debian 13>
+bash web/browser/run.sh <path of vilicus> <path of vilicus-testbed>
 ```
+
+Both are built for Debian 13. What the browsers sign in the tests of passkeys is left in `browsers.json`, beside the screenshots. The Core and its oracle replay a copy of it, `crates/vilicus-proto/tests/data/webauthn/browsers.json`, which is written again when a browser changes what it sends.
 
 The browsers are pinned in `browser/Dockerfile`, by version and hash. The tests name the versions too, and fail when the two differ.
 

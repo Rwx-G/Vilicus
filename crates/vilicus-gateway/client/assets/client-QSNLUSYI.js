@@ -597,11 +597,37 @@ var routes = {
   stepUp: { method: "POST", path: "/api/v1/step-up", changesState: true }
 };
 
+// src/api/values.ts
+var UINT64_END = 2n ** 64n;
+var ALPHABET = { alphabet: "base64url" };
+function newCallId() {
+  return crypto.randomUUID();
+}
+function base64UrlFromBytes(bytes) {
+  return bytes.toBase64({ ...ALPHABET, omitPadding: true });
+}
+function bytesFromBase64Url(text2) {
+  const bytes = Uint8Array.fromBase64(text2, ALPHABET);
+  if (base64UrlFromBytes(bytes) !== text2) {
+    throw new RangeError("not base64url without padding");
+  }
+  return bytes;
+}
+
 // src/api/request.ts
 var ANSWER_MS = 3e4;
-async function read(route, isAnswer) {
+function read(route, isAnswer) {
+  return ask(route, {}, isAnswer);
+}
+function change(route, body, isAnswer) {
+  const call = { call_id: newCallId(), body };
+  const headers = { "content-type": "application/json" };
+  return ask(route, { headers, body: JSON.stringify(call) }, isAnswer);
+}
+async function ask(route, sent, isAnswer) {
   try {
     const response = await fetch(route.path, {
+      ...sent,
       method: route.method,
       cache: "no-store",
       redirect: "error",
@@ -619,12 +645,60 @@ async function read(route, isAnswer) {
 function isInstanceState(value) {
   return hasFields(value) && typeof value["bootstrap_complete"] === "boolean";
 }
+function isLoginChallenge(value) {
+  return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
+}
+function isSessionState(value) {
+  return hasFields(value) && typeof value["member"] === "string";
+}
+function isLogoutScope(value) {
+  return hasFields(value) && value["kind"] === "this_session";
+}
 function isApiError(value) {
   return hasFields(value) && typeof value["code"] === "string" && typeof value["message_key"] === "string" && typeof value["retry_class"] === "string";
 }
 function hasFields(value) {
   return typeof value === "object" && value !== null;
 }
+
+// src/controls.ts
+var controls = i`
+  h1 {
+    margin: 0 0 0.75rem;
+    font-size: clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem);
+    line-height: 1.2;
+    text-wrap: balance;
+  }
+  p {
+    margin: 0 0 0.75rem;
+    overflow-wrap: break-word;
+  }
+  .quiet {
+    color: var(--quiet);
+  }
+  button {
+    min-height: 2.75rem;
+    margin-top: 0.75rem;
+    padding: 0.5rem 1.25rem;
+    border: 1px solid transparent;
+    border-radius: 0.375rem;
+    background: var(--accent);
+    color: var(--on-accent);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover {
+    background: var(--accent-hover);
+  }
+  h1:focus {
+    outline: none;
+  }
+  button:focus-visible {
+    outline: 0.1875rem solid var(--focus);
+    outline-offset: 0.1875rem;
+  }
+`;
 
 // src/text.ts
 var texts = {
@@ -638,8 +712,24 @@ var texts = {
   "instance.asking.explanation": "Waiting for an answer from Vilicus.",
   "instance.not_set_up": "Not set up yet",
   "instance.not_set_up.explanation": "This Vilicus has no administrator yet. The person who installed it finishes the setup.",
-  "instance.signed_out": "You are not signed in",
-  "instance.signed_out.explanation": "Vilicus is running. This version has no sign-in yet.",
+  "session.signed_out": "You are not signed in",
+  "session.signed_out.explanation": "Sign in with the passkey you have for Vilicus.",
+  "session.signed_in": "You are signed in",
+  "session.signed_in.explanation": "This version has nothing more to show yet.",
+  "sign_in.failed": "You are not signed in",
+  "passkey.asking": "Waiting for your device.",
+  "passkey.not_given": "Your device gave no passkey: it was cancelled, it took too long, or this device has none for Vilicus.",
+  "passkey.other_address": "Passkeys work only at the name of this Vilicus. Open it by its name.",
+  "passkey.none": "This browser has no passkeys. Use a current one.",
+  "confirm.waiting": "Confirm with your passkey",
+  "confirm.waiting.explanation": "Nothing is done before you confirm it.",
+  "confirm.done": "Done",
+  "confirm.done.explanation": "You confirmed it, and it is done.",
+  "confirm.not_done": "This was not done",
+  "confirm.in_doubt": "It is not known whether this was done",
+  "action.sign_in": "Sign in with a passkey",
+  "action.sign_out": "Sign out",
+  "action.confirm": "Confirm with a passkey",
   "instance.unreachable": "No answer from Vilicus",
   "instance.unreachable.explanation": "Check that this device is on the household network, and that the server is on.",
   "instance.unavailable": "Vilicus is not available",
@@ -715,33 +805,30 @@ var asking = {
 };
 var AGAIN_MS = 1e4;
 function viewOf(outcome) {
-  switch (outcome.kind) {
-    case "answered":
-      return outcome.answer.bootstrap_complete ? {
-        title: "instance.signed_out",
-        explanation: "instance.signed_out.explanation",
-        again: "never"
-      } : {
-        title: "instance.not_set_up",
-        explanation: "instance.not_set_up.explanation",
-        again: "by_itself"
-      };
-    case "refused": {
-      const { retry_class } = outcome.error;
-      const explanation = errorTextKey(outcome.error);
-      if (retry_class === "retryable") {
-        return { title: "instance.unavailable", explanation, again: "by_itself" };
-      }
-      const again = retry_class === "not_retryable" ? "never" : "on_demand";
-      return { title: "instance.failed", explanation, again };
-    }
-    case "no_answer":
-      return {
-        title: "instance.unreachable",
-        explanation: "instance.unreachable.explanation",
-        again: "by_itself"
-      };
+  if (outcome.kind !== "answered") {
+    return unavailable(outcome);
   }
+  return outcome.answer.bootstrap_complete ? null : {
+    title: "instance.not_set_up",
+    explanation: "instance.not_set_up.explanation",
+    again: "by_itself"
+  };
+}
+function unavailable(outcome) {
+  if (outcome.kind === "no_answer") {
+    return {
+      title: "instance.unreachable",
+      explanation: "instance.unreachable.explanation",
+      again: "by_itself"
+    };
+  }
+  const { retry_class } = outcome.error;
+  const explanation = errorTextKey(outcome.error);
+  if (retry_class === "retryable") {
+    return { title: "instance.unavailable", explanation, again: "by_itself" };
+  }
+  const again = retry_class === "not_retryable" ? "never" : "on_demand";
+  return { title: "instance.failed", explanation, again };
 }
 
 // src/pages.ts
@@ -753,88 +840,147 @@ function isPath(path) {
   return Object.hasOwn(pages, path);
 }
 
+// src/passkey.ts
+async function assertionFor(asked) {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { kind: "no_passkeys" };
+  }
+  try {
+    const credential = await navigator.credentials.get({
+      publicKey: {
+        challenge: bytesFromBase64Url(asked.challenge),
+        rpId: asked.rp_id,
+        timeout: asked.timeout_seconds * 1e3,
+        userVerification: "required"
+      }
+    });
+    if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAssertionResponse) || credential.response.userHandle === null) {
+      return { kind: "not_given" };
+    }
+    const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response;
+    const text2 = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+    return {
+      kind: "given",
+      assertion: {
+        credential_id: text2(credential.rawId),
+        client_data: text2(clientDataJSON),
+        authenticator_data: text2(authenticatorData),
+        signature: text2(signature),
+        user_handle: text2(userHandle)
+      }
+    };
+  } catch (error) {
+    const isOfAddress = error instanceof DOMException && error.name === "SecurityError";
+    return { kind: isOfAddress ? "other_address" : "not_given" };
+  }
+}
+async function signIn() {
+  const begun = await read(routes.loginChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  const { token } = begun.answer;
+  return change(routes.login, { token, assertion: given.assertion }, isSessionState);
+}
+
+// src/session.ts
+var signedOut = {
+  title: "session.signed_out",
+  explanation: "session.signed_out.explanation",
+  again: "when_seen",
+  offer: "sign_in"
+};
+var signedIn = {
+  title: "session.signed_in",
+  explanation: "session.signed_in.explanation",
+  again: "when_seen",
+  offer: "sign_out"
+};
+function sessionView(outcome) {
+  if (outcome.kind === "answered") {
+    return signedIn;
+  }
+  const isOver = outcome.kind === "refused" && outcome.error.code === "session.ended";
+  return isOver ? signedOut : unavailable(outcome);
+}
+function signInView(outcome) {
+  const failed = { title: "sign_in.failed", again: "never" };
+  switch (outcome.kind) {
+    case "answered":
+      return signedIn;
+    case "refused":
+      return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
+    case "not_given":
+      return { ...failed, explanation: "passkey.not_given", offer: "sign_in" };
+    case "other_address":
+      return { ...failed, explanation: "passkey.other_address" };
+    case "no_passkeys":
+      return { ...failed, explanation: "passkey.none" };
+    case "no_answer":
+      return unavailable(outcome);
+  }
+}
+
 // src/shell.ts
 var Shell = class extends i4 {
   static properties = {
     page: { state: true },
     instance: { state: true },
-    isTrying: { state: true }
+    isTrying: { state: true },
+    isSigning: { state: true }
   };
-  static styles = i`
-    :host {
-      display: flex;
-      flex-direction: column;
-      min-height: 100dvh;
-    }
-    header {
-      border-top: 0.25rem solid var(--accent);
-      border-bottom: 1px solid var(--line);
-      background: var(--surface);
-    }
-    header a {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.75rem;
-      min-height: 3.5rem;
-      margin-inline: var(--margin);
-      color: var(--ink);
-      font-size: 1.25rem;
-      font-weight: 600;
-      text-decoration: none;
-    }
-    img {
-      display: block;
-      width: 2rem;
-      height: 2rem;
-    }
-    main {
-      flex: 1;
-      box-sizing: border-box;
-      width: 100%;
-      max-width: 38rem;
-      margin-inline: auto;
-      padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
-    }
-    h1 {
-      margin: 0 0 0.75rem;
-      font-size: clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem);
-      line-height: 1.2;
-      text-wrap: balance;
-    }
-    p {
-      margin: 0 0 0.75rem;
-      overflow-wrap: break-word;
-    }
-    .quiet {
-      color: var(--quiet);
-    }
-    main a {
-      color: var(--accent-text);
-    }
-    button {
-      min-height: 2.75rem;
-      margin-top: 0.75rem;
-      padding: 0.5rem 1.25rem;
-      border: 1px solid transparent;
-      border-radius: 0.375rem;
-      background: var(--accent);
-      color: var(--on-accent);
-      font: inherit;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover {
-      background: var(--accent-hover);
-    }
-    h1:focus {
-      outline: none;
-    }
-    a:focus-visible,
-    button:focus-visible {
-      outline: 0.1875rem solid var(--focus);
-      outline-offset: 0.1875rem;
-    }
-  `;
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: flex;
+        flex-direction: column;
+        min-height: 100dvh;
+      }
+      header {
+        border-top: 0.25rem solid var(--accent);
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+      header a {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.75rem;
+        min-height: 3.5rem;
+        margin-inline: var(--margin);
+        color: var(--ink);
+        font-size: 1.25rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      img {
+        display: block;
+        width: 2rem;
+        height: 2rem;
+      }
+      main {
+        flex: 1;
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 38rem;
+        margin-inline: auto;
+        padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
+      }
+      main a {
+        color: var(--accent-text);
+      }
+      a:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+    `
+  ];
+  /** How often the member began to sign in or out. */
+  signings = 0;
   isAsking = false;
   next;
   constructor() {
@@ -842,6 +988,7 @@ var Shell = class extends i4 {
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
+    this.isSigning = false;
   }
   connectedCallback() {
     super.connectedCallback();
@@ -859,8 +1006,9 @@ var Shell = class extends i4 {
   }
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   wake = () => {
-    const isOpen = this.instance === asking || this.instance.again === "by_itself";
-    if (isOpen && this.page === "home" && !document.hidden) {
+    const { again } = this.instance;
+    const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
+    if (isOpen && !this.isSigning && this.page === "home" && !document.hidden) {
       void this.ask();
     }
   };
@@ -870,7 +1018,11 @@ var Shell = class extends i4 {
     }
     clearTimeout(this.next);
     this.isAsking = true;
-    this.instance = viewOf(await read(routes.instance, isInstanceState));
+    const { signings } = this;
+    const view = viewOf(await read(routes.instance, isInstanceState)) ?? sessionView(await read(routes.session, isSessionState));
+    if (signings === this.signings) {
+      this.instance = view;
+    }
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wake, AGAIN_MS);
@@ -887,6 +1039,27 @@ var Shell = class extends i4 {
     this.isTrying = true;
     void this.ask();
   };
+  /** Signs in or out, and shows what came of it, from its title. */
+  async runSigning(act) {
+    if (this.isSigning) {
+      return;
+    }
+    clearTimeout(this.next);
+    this.signings += 1;
+    this.isSigning = true;
+    this.instance = await act();
+    this.isSigning = false;
+    if (this.instance.again === "by_itself" && this.isConnected) {
+      this.next = setTimeout(this.wake, AGAIN_MS);
+    }
+    await this.updateComplete;
+    this.focusTitle();
+  }
+  signIn = () => this.runSigning(async () => signInView(await signIn()));
+  signOut = () => this.runSigning(async () => {
+    const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
+    return ended.kind === "answered" ? signedOut : sessionView(ended);
+  });
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   arrive = async () => {
     this.page = pageAt(location.pathname);
@@ -928,16 +1101,26 @@ var Shell = class extends i4 {
       <main>${this.page === "home" ? this.home() : this.notFound()}</main>
     `;
   }
+  /** What the page waits for, if the member began it. */
+  busy() {
+    if (this.isSigning) {
+      return "passkey.asking";
+    }
+    return this.isTrying ? "action.again.busy" : null;
+  }
   home() {
-    const { title, explanation, again } = this.instance;
-    const next = this.isTrying ? "action.again.busy" : again === "by_itself" ? "instance.asks_again" : null;
+    const { title, explanation, again, offer } = this.instance;
+    const next = this.busy() ?? (again === "by_itself" ? "instance.asks_again" : null);
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
         ${next === null ? A : b2`<p class="quiet">${text(next)}</p>`}
       </div>
-      ${again === "never" ? A : b2`<button type="button" @click=${this.tryAgain}>
+      ${offer ? b2`<button type="button" @click=${offer === "sign_in" ? this.signIn : this.signOut}>
+            ${text(offer === "sign_in" ? "action.sign_in" : "action.sign_out")}
+          </button>` : A}
+      ${again === "never" || again === "when_seen" ? A : b2`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}
           </button>`}
     `;

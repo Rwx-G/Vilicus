@@ -3,10 +3,13 @@ import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import logoDark from "../../doc/assets/logo-dark.svg";
 import logo from "../../doc/assets/logo.svg";
 import { routes } from "./api/client-api.generated.ts";
-import { isInstanceState, read } from "./api/request.ts";
+import { change, isInstanceState, isLogoutScope, isSessionState, read } from "./api/request.ts";
+import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
-import { text } from "./text.ts";
+import { signIn } from "./passkey.ts";
+import { sessionView, signedOut, signInView } from "./session.ts";
+import { type TextKey, text } from "./text.ts";
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
 class Shell extends LitElement {
@@ -14,88 +17,64 @@ class Shell extends LitElement {
     page: { state: true },
     instance: { state: true },
     isTrying: { state: true },
+    isSigning: { state: true },
   };
 
-  static override styles = css`
-    :host {
-      display: flex;
-      flex-direction: column;
-      min-height: 100dvh;
-    }
-    header {
-      border-top: 0.25rem solid var(--accent);
-      border-bottom: 1px solid var(--line);
-      background: var(--surface);
-    }
-    header a {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.75rem;
-      min-height: 3.5rem;
-      margin-inline: var(--margin);
-      color: var(--ink);
-      font-size: 1.25rem;
-      font-weight: 600;
-      text-decoration: none;
-    }
-    img {
-      display: block;
-      width: 2rem;
-      height: 2rem;
-    }
-    main {
-      flex: 1;
-      box-sizing: border-box;
-      width: 100%;
-      max-width: 38rem;
-      margin-inline: auto;
-      padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
-    }
-    h1 {
-      margin: 0 0 0.75rem;
-      font-size: clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem);
-      line-height: 1.2;
-      text-wrap: balance;
-    }
-    p {
-      margin: 0 0 0.75rem;
-      overflow-wrap: break-word;
-    }
-    .quiet {
-      color: var(--quiet);
-    }
-    main a {
-      color: var(--accent-text);
-    }
-    button {
-      min-height: 2.75rem;
-      margin-top: 0.75rem;
-      padding: 0.5rem 1.25rem;
-      border: 1px solid transparent;
-      border-radius: 0.375rem;
-      background: var(--accent);
-      color: var(--on-accent);
-      font: inherit;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover {
-      background: var(--accent-hover);
-    }
-    h1:focus {
-      outline: none;
-    }
-    a:focus-visible,
-    button:focus-visible {
-      outline: 0.1875rem solid var(--focus);
-      outline-offset: 0.1875rem;
-    }
-  `;
+  static override styles = [
+    controls,
+    css`
+      :host {
+        display: flex;
+        flex-direction: column;
+        min-height: 100dvh;
+      }
+      header {
+        border-top: 0.25rem solid var(--accent);
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+      header a {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.75rem;
+        min-height: 3.5rem;
+        margin-inline: var(--margin);
+        color: var(--ink);
+        font-size: 1.25rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      img {
+        display: block;
+        width: 2rem;
+        height: 2rem;
+      }
+      main {
+        flex: 1;
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 38rem;
+        margin-inline: auto;
+        padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
+      }
+      main a {
+        color: var(--accent-text);
+      }
+      a:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+    `,
+  ];
 
   declare private page: Page;
   declare private instance: InstanceView;
   /** The member asked, and waits for the answer. */
   declare private isTrying: boolean;
+  /** The browser asks the member for their passkey. */
+  declare private isSigning: boolean;
+  /** How often the member began to sign in or out. */
+  private signings = 0;
   private isAsking = false;
   private next: number | undefined;
 
@@ -104,6 +83,7 @@ class Shell extends LitElement {
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
+    this.isSigning = false;
   }
 
   override connectedCallback(): void {
@@ -124,8 +104,9 @@ class Shell extends LitElement {
 
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   private readonly wake = (): void => {
-    const isOpen = this.instance === asking || this.instance.again === "by_itself";
-    if (isOpen && this.page === "home" && !document.hidden) {
+    const { again } = this.instance;
+    const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
+    if (isOpen && !this.isSigning && this.page === "home" && !document.hidden) {
       void this.ask();
     }
   };
@@ -136,7 +117,14 @@ class Shell extends LitElement {
     }
     clearTimeout(this.next);
     this.isAsking = true;
-    this.instance = viewOf(await read(routes.instance, isInstanceState));
+    const { signings } = this;
+    const view =
+      viewOf(await read(routes.instance, isInstanceState)) ??
+      sessionView(await read(routes.session, isSessionState));
+    // What the member did meanwhile says more than an answer from before it.
+    if (signings === this.signings) {
+      this.instance = view;
+    }
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wake, AGAIN_MS);
@@ -155,6 +143,31 @@ class Shell extends LitElement {
     this.isTrying = true;
     void this.ask();
   };
+
+  /** Signs in or out, and shows what came of it, from its title. */
+  private async runSigning(act: () => Promise<InstanceView>): Promise<void> {
+    if (this.isSigning) {
+      return;
+    }
+    clearTimeout(this.next);
+    this.signings += 1;
+    this.isSigning = true;
+    this.instance = await act();
+    this.isSigning = false;
+    if (this.instance.again === "by_itself" && this.isConnected) {
+      this.next = setTimeout(this.wake, AGAIN_MS);
+    }
+    await this.updateComplete;
+    this.focusTitle();
+  }
+
+  private readonly signIn = (): Promise<void> => this.runSigning(async () => signInView(await signIn()));
+
+  private readonly signOut = (): Promise<void> =>
+    this.runSigning(async () => {
+      const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
+      return ended.kind === "answered" ? signedOut : sessionView(ended);
+    });
 
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   private readonly arrive = async (): Promise<void> => {
@@ -203,16 +216,29 @@ class Shell extends LitElement {
     `;
   }
 
+  /** What the page waits for, if the member began it. */
+  private busy(): TextKey | null {
+    if (this.isSigning) {
+      return "passkey.asking";
+    }
+    return this.isTrying ? "action.again.busy" : null;
+  }
+
   private home(): TemplateResult {
-    const { title, explanation, again } = this.instance;
-    const next = this.isTrying ? "action.again.busy" : again === "by_itself" ? "instance.asks_again" : null;
+    const { title, explanation, again, offer } = this.instance;
+    const next = this.busy() ?? (again === "by_itself" ? "instance.asks_again" : null);
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
         ${next === null ? nothing : html`<p class="quiet">${text(next)}</p>`}
       </div>
-      ${again === "never"
+      ${offer
+        ? html`<button type="button" @click=${offer === "sign_in" ? this.signIn : this.signOut}>
+            ${text(offer === "sign_in" ? "action.sign_in" : "action.sign_out")}
+          </button>`
+        : nothing}
+      ${again === "never" || again === "when_seen"
         ? nothing
         : html`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}

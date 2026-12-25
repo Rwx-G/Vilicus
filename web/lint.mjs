@@ -25,21 +25,23 @@ export const ALLOWED = {
   ],
   /** Names that no module of the client declares. */
   globals: [
-    "AbortSignal", "addEventListener", "BigInt", "clearTimeout", "crypto", "customElements", "Date", "document",
-    "fetch", "history", "HTMLAnchorElement", "location", "Object", "RangeError", "removeEventListener",
-    "setTimeout", "Uint8Array",
+    "AbortSignal", "addEventListener", "AuthenticatorAssertionResponse", "BigInt", "clearTimeout", "crypto",
+    "customElements", "Date", "document", "DOMException", "Event", "fetch", "history", "HTMLAnchorElement", "JSON",
+    "location", "navigator", "Object", "PublicKeyCredential", "RangeError", "removeEventListener", "setTimeout",
+    "Uint8Array",
   ],
   /** Members that the platform has on any of its objects: whose member one is, is not known here. */
   members: [
-    "activeElement", "altKey", "button", "code", "composedPath", "ctrlKey", "define", "error", "find", "focus",
-    "fromBase64", "hasOwn", "hidden", "href", "instance", "isConnected", "json", "kind", "metaKey", "method",
-    "next", "ok", "origin", "page", "path", "pathname", "preventDefault", "pushState", "querySelector",
-    "randomUUID", "shadowRoot", "shiftKey", "startsWith", "target", "test", "timeout", "title", "toBase64",
-    "toISOString", "toString",
+    "activeElement", "altKey", "authenticatorData", "button", "challenge", "clientDataJSON", "code", "composedPath",
+    "credentials", "ctrlKey", "define", "digest", "dispatchEvent", "error", "find", "focus", "fromBase64", "get",
+    "hasOwn", "hidden", "href", "instance", "isConnected", "json", "kind", "login", "metaKey", "method", "name",
+    "next", "ok", "origin", "page", "path", "pathname", "preventDefault", "pushState", "querySelector", "randomUUID",
+    "rawId", "request", "response", "shadowRoot", "shiftKey", "signature", "startsWith", "stepUp", "stringify",
+    "subtle", "target", "test", "timeout", "title", "toBase64", "toISOString", "toString", "userHandle",
   ],
   /** In a template of Lit. */
   elements: [
-    "a", "button", "div", "h1", "header", "img", "main", "p", "picture", "source",
+    "a", "button", "div", "h1", "header", "img", "main", "p", "picture", "slot", "source",
   ],
   attributes: [
     "@click", "alt", "class", "height", "href", "media", "role", "src", "srcset", "tabindex", "type", "width",

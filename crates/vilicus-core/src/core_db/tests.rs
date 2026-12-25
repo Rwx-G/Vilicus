@@ -7,7 +7,9 @@ use std::sync::mpsc::channel;
 
 use tokio::runtime::Runtime;
 use vilicus_storage::{ClockRow, Error};
-use vilicus_types::{ADULT_VETO_DELAY, AlertDeliveryState, Partition, SuspensionCause};
+use vilicus_types::{
+    ADULT_VETO_DELAY, AlertDeliveryState, HANDLER_TIME_BUDGET, Partition, SuspensionCause,
+};
 
 pub(crate) use super::spool::tests::SMALL;
 use super::*;
@@ -89,6 +91,7 @@ impl Core {
             on,
             Arc::clone(&alerts),
             SMALL,
+            LONG,
             &threads,
             &ParameterHashes::unkeyed(),
         )
@@ -164,6 +167,7 @@ fn open_at(paths: &CorePaths) -> CoreDbUnavailable {
         clocks,
         Arc::new(Alerts::default()),
         SMALL,
+        LONG,
         &Threads::new(),
         &ParameterHashes::unkeyed(),
     )
@@ -681,7 +685,7 @@ fn a_job_that_panics_stops_no_other() {
 #[test]
 fn a_busy_writer_refuses_an_operation_and_keeps_every_alert() {
     let mut core = Core::new("core-busy", BesideNewCoreDb::NewWrappers);
-    assert_eq!(core.db.begun_within, HANDLER_TIME_BUDGET);
+    assert_eq!(Opening::new(SMALL).begun_within, HANDLER_TIME_BUDGET);
     core.db.begun_within = Duration::ZERO;
     let (release, released) = channel::<()>();
     let (started, has_started) = channel::<()>();
@@ -945,8 +949,7 @@ fn a_refused_end_of_a_write_is_tried_again() {
 /// trace, and an intent whose end nobody knows is settled before the next.
 #[test]
 fn the_steps_of_the_counter_never_overlap() {
-    let mut core = Core::new("core-counter-steps", BesideNewCoreDb::NewWrappers);
-    core.db.begun_within = Duration::from_secs(30);
+    let core = Core::new("core-counter-steps", BesideNewCoreDb::NewWrappers);
     let row = || {
         core.wait(core.db.read(|tables| tables.wrapper_counter()))
             .expect("read")

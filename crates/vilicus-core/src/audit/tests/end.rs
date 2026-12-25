@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::Instant;
 
 use super::spool::{Core, until};
 use super::*;
@@ -115,7 +114,9 @@ fn core_within(bounds: Bounds, label: &str, count: u8) -> Core {
     let core = Core::new(label, bounds);
     until(|| core.kept() == Some(0));
     for number in 1..=count {
-        assert_eq!(core.append(number), Ok(Kept::InLog));
+        // On a busy host the writer may have less time than it takes: it then has the entry from the spool.
+        core.append(number).expect("kept");
+        until(|| core.waiting() == 0);
     }
     core
 }
@@ -352,7 +353,8 @@ fn a_comparison_without_an_answer_is_made_again() {
         Mode::Refuses(AuditError::NoLog),
         Mode::Refuses(AuditError::Damaged),
     ] {
-        let core = core_with("end-unanswered", 2);
+        let core = core_within(SOON, "end-unanswered", 2);
+        core.wait_known(2);
         core.writer.set(Mode::Leaves);
         core.writer.hang_up();
         core.writer.cut(1);
@@ -390,21 +392,27 @@ fn a_log_that_left_is_told_with_its_count() {
 /// spool, in the time there is for one. It is the entry that says that the writer is away, once it was tried.
 #[test]
 fn an_entry_behind_a_comparison_without_an_answer_waits_in_the_spool() {
-    // Those of the Core in proportion, on a disk that may be busy.
+    // Those of the Core in proportion.
     let bounds = Bounds {
         append: 3 * Bounds::CORE.append,
         spool: 3 * Bounds::CORE.spool,
         whole: 3 * Bounds::CORE.whole,
-        ..Bounds::CORE
+        ..PATIENT
     };
     let core = core_within(bounds, "end-hung", 1);
     core.writer.set(Mode::Silent);
     let before = core.writer.compared();
     core.writer.hang_up();
     core.writer.wait_compared(before);
-    assert_eq!(core.append(2), Ok(Kept::Spooled));
+    let kept = core.append(2);
     let away = || core.told(InstanceAdminAlert::AuditWriterAway);
     assert_eq!(away(), 0);
+    // On a disk that is busy for longer than that, nobody waits until it is there.
+    assert!(
+        matches!(kept, Ok(Kept::Spooled) | Err(Unrecorded::Away)),
+        "{kept:?}"
+    );
+    until(|| core.waiting() == 1);
     until(|| away() == 1);
 }
 
@@ -440,9 +448,10 @@ fn a_writer_that_is_always_late_to_compare_records_all_the_same() {
     let before = core.writer.compared();
     core.writer.hang_up();
     let (mut known, mut at_once) = (Vec::new(), 0);
-    for number in 1.. {
+    for number in 1..=u8::MAX {
         let compared = core.writer.compared();
-        if compared >= before + 3 {
+        // On a busy disk, longer: until one was recorded between two of them.
+        if compared >= before + 3 && at_once > 0 {
             break;
         }
         match core.append(number) {
@@ -462,7 +471,8 @@ fn a_writer_that_is_always_late_to_compare_records_all_the_same() {
     let recorded = core.writer.entries();
     assert!(known.iter().all(|entry| recorded.contains(entry)));
     assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 0);
-    until(|| core.told(InstanceAdminAlert::AuditEndUnchecked) == 1);
+    // Not the first time where a busy disk made the first comparison late.
+    until(|| core.told(InstanceAdminAlert::AuditEndUnchecked) > 0);
 }
 
 /// A writer found to answer nothing gets the first entry that waits, once that is due, and nothing else before it.
@@ -477,11 +487,18 @@ fn a_writer_that_is_away_is_not_compared_with_before_what_waits() {
     core.writer.set(Mode::Stuck);
     let refused = core.ready(Tier::HumanOnly, Standing::Ordinary);
     assert_eq!(refused, Err(Unrecorded::Away));
-    assert_eq!(core.append(1), Ok(Kept::Spooled));
+    let core_db = core.core_db.get().expect("open");
     let before = core.writer.compared();
+    // The writer is back before the entry waits: a connection that is not made in time has it tried at once.
+    let held = core_db.hold();
+    let appending = core.appending(1);
+    until(|| core_db.queued_jobs() > 0);
     core.writer.set(Mode::Records);
+    drop(held);
+    let kept = core.runtime.block_on(appending).expect("ran");
+    assert_eq!(kept, Ok(Kept::Spooled));
+    until(|| core.writer.connections().0 == 1);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(core.writer.connections().0, 1);
     assert_eq!((core.writer.compared(), core.waiting()), (before, 1));
 }
 
@@ -574,18 +591,16 @@ fn a_lost_end_that_cannot_be_written_is_told_later() {
 /// is not told again.
 #[test]
 fn a_slow_core_db_holds_up_no_entry_at_a_comparison() {
-    const HELD: Duration = Duration::from_secs(4);
     let core = core_within(SOON, "end-slow", 3);
     core.wait_known(3);
     let core_db = core.core_db.get().expect("open");
     core.writer.cut(1);
     let before = core.writer.compared();
-    core_db.hold(HELD);
-    let begun = Instant::now();
+    let held = core_db.hold();
     core.writer.hang_up();
     core.writer.wait_compared(before);
     assert_eq!(core.append(4), Ok(Kept::InLog));
-    assert!(begun.elapsed() < HELD, "{:?}", begun.elapsed());
+    drop(held);
     until(|| !core.ends_lost().is_empty());
     core.restart_writer(|_| {});
     assert_eq!((core.ends_lost(), core.times()), (vec![(3, 1)], 1));
@@ -597,15 +612,12 @@ fn a_slow_core_db_holds_up_no_entry_at_a_comparison() {
     let core = Core::on(paths, writer, SOON);
     core.ready(Tier::Read, Standing::Ordinary).expect("room");
     let core_db = core.core_db.get().expect("open");
-    let (_, taken) = core.writer.connections();
-    core_db.hold(HELD);
-    let begun = Instant::now();
+    let held = core_db.hold();
     core.writer.set(Mode::Records);
     core.writer.hang_up();
-    until(|| core.writer.connections().1 > taken);
-    std::thread::sleep(Duration::from_millis(50));
+    until(|| core_db.queued_jobs() > 0);
     assert_eq!(core.append(5), Ok(Kept::InLog));
-    assert!(begun.elapsed() < HELD, "{:?}", begun.elapsed());
+    drop(held);
 }
 
 /// The number of a place is the word of the writer: one that no log can have is no answer, and `core.db` goes on

@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
+use vilicus_types::HANDLER_TIME_BUDGET;
 
 use super::{CoreDb, CoreDbUnavailable, CorePaths, SpoolSize, check_wrappers};
 use crate::alert::{Alerts, InstanceAdminAlert};
@@ -60,6 +61,8 @@ enum State {
 pub(crate) struct Opening {
     /// Of the audit spool beside it.
     spool: SpoolSize,
+    /// How long an operation waits for the writer to begin it.
+    pub(super) begun_within: Duration,
     /// The data directory, locked for as long as this lives.
     data: OnceLock<File>,
     open: OnceLock<CoreDb>,
@@ -71,7 +74,7 @@ pub(crate) struct Opening {
 #[cfg(test)]
 impl Default for Opening {
     fn default() -> Self {
-        Self::new(super::spool::tests::SMALL)
+        Self::patient(super::spool::tests::SMALL)
     }
 }
 
@@ -80,10 +83,20 @@ impl Opening {
     pub(crate) fn new(spool: SpoolSize) -> Self {
         Self {
             spool,
+            begun_within: HANDLER_TIME_BUDGET,
             data: OnceLock::new(),
             open: OnceLock::new(),
             hashes: ParameterHashes::unkeyed(),
             state: Mutex::default(),
+        }
+    }
+
+    /// The same, for a test that is not about a writer with too much to do: a stalled disk refuses it nothing.
+    #[cfg(test)]
+    pub(crate) fn patient(spool: SpoolSize) -> Self {
+        Self {
+            begun_within: crate::audit::tests::LONG,
+            ..Self::new(spool)
         }
     }
 
@@ -139,6 +152,7 @@ impl Opening {
                 clocks,
                 alerts,
                 self.spool,
+                self.begun_within,
                 threads,
                 &self.hashes,
             )

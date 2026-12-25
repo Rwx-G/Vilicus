@@ -5,6 +5,7 @@ use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
 use vilicus_storage::AUDIT_SPOOL_FILE_NAME;
 
 use super::*;
@@ -59,7 +60,7 @@ impl Core {
         meanwhile: impl FnOnce(&Writer),
     ) -> Self {
         let runtime = runtime();
-        let core_db = Arc::new(Opening::new(size));
+        let core_db = Arc::new(Opening::patient(size));
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), bounds);
         meanwhile(&writer);
         let threads = Threads::new();
@@ -94,6 +95,13 @@ impl Core {
     pub(super) fn append(&self, number: u8) -> Result<Kept, Unrecorded> {
         self.runtime
             .block_on(self.trail.append(&owed(number), ORDINARY))
+    }
+
+    /// The same, which goes on while the test does something else.
+    pub(super) fn appending(&self, number: u8) -> JoinHandle<Result<Kept, Unrecorded>> {
+        let trail = self.trail.clone();
+        let appending = async move { trail.append(&owed(number), ORDINARY).await };
+        self.runtime.spawn(appending)
     }
 
     pub(super) fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {

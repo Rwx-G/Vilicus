@@ -269,7 +269,9 @@ class Shell extends Component {
         <p>${text(explanation)}</p>
         ${proofMinutes === undefined
           ? nothing
-          : html`<p class="quiet">${text("session.proof_every", { minutes: proofMinutes })}</p>`}
+          : html`<p class="quiet">${proofMinutes % 60 === 0
+              ? text("session.proof_every.hours", { hours: proofMinutes / 60 })
+              : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
       ${offer

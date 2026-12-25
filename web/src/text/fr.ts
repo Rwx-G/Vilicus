@@ -40,6 +40,14 @@ export const fr = {
       other: "Vilicus te redemande ta clé d’accès toutes les {minutes:number}\u00a0minutes.",
     },
   },
+  "session.proof_every.hours": {
+    by: "hours",
+    cases: {
+      one: "Vilicus te redemande ta clé d’accès toutes les {hours:number}\u00a0heure.",
+      many: "Vilicus te redemande ta clé d’accès tous les {hours:number}\u00a0d’heures.",
+      other: "Vilicus te redemande ta clé d’accès toutes les {hours:number}\u00a0heures.",
+    },
+  },
   "session.unproven": "C’est toujours toi\u202f?",
   "session.unproven.explanation":
     "Vilicus te redemande ta clé d’accès de temps en temps, pour que personne ne continue à ta place.",
@@ -70,12 +78,14 @@ export const fr = {
   "action.sign_out": "Se déconnecter",
   "action.prove": "Continuer avec une clé d’accès",
   "action.confirm": "Confirmer avec une clé d’accès",
+  "action.show_again": "Afficher de nouveau",
   "action.next": "Afficher l’action suivante",
   "text.foreign": "{words:text}",
   "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",
   "content.frame": "Contenu venu de l’extérieur du foyer",
   "content.stranger": "Une personne extérieure au foyer a écrit ce qui est dans ce cadre. Rien de ce qu’il contient ne vient de Vilicus.",
+  "content.frame_empty": "Si le cadre reste vide, affiche le contenu de nouveau.",
   "content.no_frame":
     "Vilicus ne peut pas montrer ce contenu\u202f: une partie du serveur ne fonctionne pas. La personne qui a installé Vilicus peut la démarrer.",
   "content.cut": "Une partie de ce contenu ne peut pas être montrée.",

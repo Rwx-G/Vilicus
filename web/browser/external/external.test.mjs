@@ -9,7 +9,7 @@ import { bundle } from "../../build.mjs";
 import { routes } from "../../src/api/client-api.generated.ts";
 import { externalContent } from "../../src/api/external-content.generated.ts";
 import { textIn } from "../../src/text.ts";
-import { APP, BROWSERS, contents, COOKIE, LINKS, LINKS_NAME, nameOf, PASSIVE, passive, READS, READS_NAME, RUNS, SESSION, singles, WAYS } from "./contents.mjs";
+import { APP, BROWSERS, contents, COOKIE, LINKS, LINKS_NAME, nameOf, PASSIVE, passive, READS, READS_NAME, RUNS, SESSION, SIGNED, singles, ticketOf, WAYS } from "./contents.mjs";
 import { ask, lead, network, reached as reachedBy, seen } from "./network.mjs";
 
 const ORIGIN = `${APP}:${externalContent.port}`;
@@ -22,7 +22,7 @@ const text = (key) => textIn("en", key);
 
 const ids = JSON.parse(readFileSync("/run/tls/ids.json", "utf8"));
 const htmlOf = new Map(Object.entries(contents()).map(([name, html]) => [ids[name], html]));
-const pathOf = (name) => `${externalContent.path}/${ids[name]}`;
+const pathOf = (name) => `${externalContent.path}/${ids[name]}/${ticketOf(ids[name])}`;
 
 /**
  * What a browser is known to do, by the name of the check that says so. Each has to be tried and has to fail: a
@@ -107,14 +107,19 @@ describe("without a browser", () => {
     const [script] = /\/assets\/client-[^"]+/.exec(page.body);
     for (const { address } of product) {
       for (const path of ["/", script, routes.instance.path, `${routes.externalLinks.path}/${ids[LINKS_NAME]}`]) {
-        assert.equal((await ask(address, 443, path, { cookie: COOKIE })).status, 200, path);
-        assert.equal((await ask(address, externalContent.port, path, { cookie: COOKIE })).status, 404, path);
+        assert.equal((await ask(address, 443, path, SIGNED)).status, 200, path);
+        assert.equal((await ask(address, externalContent.port, path, SIGNED)).status, 404, path);
       }
       assert.equal((await ask(address, 443, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 404);
       assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 200);
       // An id is no right to read: who shows no session is told that alone.
       assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME))).status, 403);
-      assert.equal((await ask(address, 443, `${routes.externalLinks.path}/${ids[LINKS_NAME]}`)).status, 403);
+      const links = `${routes.externalLinks.path}/${ids[LINKS_NAME]}`;
+      assert.equal((await ask(address, 443, links)).status, 403);
+      // The cookie alone gives neither the links nor, without a ticket, the content.
+      assert.equal((await ask(address, 443, links, { cookie: COOKIE })).status, 403);
+      const bare = pathOf(LINKS_NAME).slice(0, pathOf(LINKS_NAME).lastIndexOf("/"));
+      assert.equal((await ask(address, externalContent.port, bare, { cookie: COOKIE })).status, 404);
     }
   });
 });
@@ -345,7 +350,7 @@ for (const name of BROWSERS) {
 
           test("AC1, AC3: what a member is told of the content and of its links", async () => {
             const asked = `**${routes.externalLinks.path}/*`;
-            const plain = { links: [], is_whole: true, has_all_links: true, has_frame: true };
+            const plain = { links: [], is_whole: true, has_all_links: true, frame_ticket: "AAAAAAAAAAAAAAAAAAAAAA" };
             const link = (address, shown = "x") => ({ ...plain, links: [{ shown, address }] });
             const given = async (answer, status = 200) => {
               await context?.close();
@@ -367,7 +372,7 @@ for (const name of BROWSERS) {
             for (const [answer, status, expected, more = []] of [
               [plain, 200, ["stranger"]],
               [{ ...plain, is_whole: false }, 200, ["stranger", "cut"]],
-              [{ ...plain, has_frame: false }, 200, ["no_frame"]],
+              [{ ...plain, frame_ticket: undefined }, 200, ["no_frame"]],
               [{ ...link("https://example.com/"), has_all_links: false }, 200, ["stranger", "list", "missing"], [`${text("content.link.web")} example.com`]],
               [link("javascript:alert(1)"), 200, ["stranger", "list"], [text("content.link.script"), text("content.link.runs")]],
               [link("https://a@evil.example/"), 200, ["stranger", "list"], [text("content.link.user")]],
@@ -399,9 +404,11 @@ for (const name of BROWSERS) {
               page = await context.newPage();
               const links = addresses.map((address) => ({ shown: "x", address }));
               await page.route(`**${routes.externalLinks.path}/*`, (route) =>
-                route.fulfill({ json: { links, is_whole: true, has_all_links: true, has_frame: false } }),
+                route.fulfill({ json: { links, is_whole: true, has_all_links: true } }),
               );
               await page.goto(`${APP}/#${ids[LINKS_NAME]}`);
+              const buttons = page.getByRole("button", { name: text("content.link.copy"), exact: true });
+              await buttons.first().waitFor();
               // The page of these tests has no field to paste in.
               await page.evaluate(() => document.body.append(document.createElement("textarea")));
               const pasted = async () => {
@@ -412,8 +419,6 @@ for (const name of BROWSERS) {
               };
               const items = page.getByRole("listitem");
               // What could run something, or leads nowhere, can be read and is not offered.
-              const buttons = page.getByRole("button", { name: text("content.link.copy"), exact: true });
-              await buttons.first().waitFor();
               assert.equal(await buttons.count(), toCopy.length);
               for (const [index, address] of toCopy.entries()) {
                 const button = items.nth(index).getByRole("button");
@@ -445,14 +450,18 @@ for (const name of BROWSERS) {
             page = await context.newPage();
             const [first, second] = [ids[LINKS_NAME], ids[READS_NAME]];
             let release;
+            let between;
             const isReleased = new Promise((resolve) => {
               release = resolve;
             });
-            const answer = (shown) => ({ links: [{ shown, address: "https://example.com/" }], is_whole: true, has_all_links: true, has_frame: true });
+            const answer = (shown) => ({ links: [{ shown, address: "https://example.com/" }], is_whole: true, has_all_links: true, frame_ticket: "AAAAAAAAAAAAAAAAAAAAAA" });
             await page.route(`**${routes.externalLinks.path}/*`, async (route) => {
               const isFirst = route.request().url().endsWith(first);
               if (isFirst) {
                 await isReleased;
+              } else {
+                // One request of a session at a time: the first was answered, and nothing of it is told.
+                between = await shownBy(page);
               }
               await route.fulfill({ json: answer(isFirst ? "of the first" : "of the second") });
             });
@@ -460,15 +469,55 @@ for (const name of BROWSERS) {
             const element = page.locator("vilicus-external-content");
             await page.getByText(text("content.asking")).waitFor();
             await element.evaluate((one, record) => Object.assign(one, { record }), second);
-            await page.getByText("of the second").waitFor();
-            const late = page.waitForResponse((response) => response.url().endsWith(first));
             release();
-            await (await late).finished();
-            await sleep(300);
+            await page.getByText("of the second").waitFor();
+            assert.doesNotMatch(between, /of the first/);
             const said = await shownBy(page);
             assert.match(said, /of the second/);
             assert.doesNotMatch(said, /of the first/);
-            assert.ok((await page.locator("iframe").getAttribute("src")).endsWith(second));
+            assert.ok((await page.locator("iframe").getAttribute("src")).includes(`/${second}/`));
+          });
+
+          test("Story 7.7: each frame is asked for with a ticket of its own", async () => {
+            await context?.close();
+            context = await launched.newContext();
+            page = await context.newPage();
+            const [given, used] = [[], []];
+            await page.route(`**${routes.externalLinks.path}/*`, (route) => {
+              given.push(Buffer.alloc(16, given.length + 1).toString("base64url"));
+              return route.fulfill({ json: { links: [], is_whole: true, has_all_links: true, frame_ticket: given.at(-1) } });
+            });
+            page.on("request", (request) => {
+              const { port, pathname } = new URL(request.url());
+              if (port === String(externalContent.port)) {
+                used.push(pathname.split("/").at(-1));
+              }
+            });
+            const shown = async () => {
+              await page.locator("iframe").waitFor({ state: "attached" });
+              await quiet();
+            };
+            await page.goto(`${APP}/#${ids[LINKS_NAME]}`);
+            await shown();
+            await page.getByRole("button", { name: text("action.show_again"), exact: true }).click();
+            await shown();
+            await page.reload();
+            await shown();
+            // Taken out of the page and put back.
+            await page.evaluate(async () => {
+              const element = document.body.firstElementChild;
+              element.remove();
+              await element.updateComplete;
+              document.body.append(element);
+            });
+            await shown();
+            assert.deepEqual(used, given);
+            assert.equal(used.length, 4);
+            // The browser shows the page as it was, or makes it again.
+            await page.goto("about:blank");
+            await page.goBack();
+            await shown();
+            assert.equal(new Set(used).size, used.length, String(used));
           });
 
           test("AC5: the browser reads what was written, and nothing else", async () => {
@@ -481,7 +530,7 @@ for (const name of BROWSERS) {
               assert.equal(await page.evaluate(readAndWrite, body), written, of);
               // What a browser would show of the content as it came is there, or the member is told of a cut.
               const [raw, ours] = [await page.evaluate(visibleIn, htmlOf.get(ids[of])), await page.evaluate(visibleIn, body)];
-              const answer = await ask(address, 443, `${routes.externalLinks.path}/${ids[of]}`, { cookie: COOKIE });
+              const answer = await ask(address, 443, `${routes.externalLinks.path}/${ids[of]}`, SIGNED);
               const { links, is_whole } = JSON.parse(answer.body);
               whole += is_whole ? 1 : 0;
               const told = links.map((link) => canonical(link.address));

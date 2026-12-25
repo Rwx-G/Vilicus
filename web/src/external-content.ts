@@ -104,12 +104,21 @@ class ExternalContent extends Component {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    // A frame that is put back into the page asks again, and its ticket was good once.
-    if (this.links !== undefined) {
-      this.links = undefined;
-      void this.ask(this.record);
+    if (this.hasUpdated) {
+      this.showAgain();
     }
   }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    // The browser asks again for a frame that is put back into the page, and its ticket was good once.
+    this.links = undefined;
+  }
+
+  private readonly showAgain = (): void => {
+    this.links = undefined;
+    void this.ask(this.record);
+  };
 
   protected override willUpdate(changed: PropertyValues<this>): void {
     if (changed.has("record")) {
@@ -173,6 +182,8 @@ class ExternalContent extends Component {
         ? html`
             <p class="stranger">${text("content.stranger")}</p>
             <iframe sandbox="" src=${address} title=${text("content.frame")}></iframe>
+            <p class="quiet">${text("content.frame_empty")}</p>
+            <button type="button" @click=${this.showAgain}>${text("action.show_again")}</button>
           `
         : html`<p role="status">${text("content.no_frame")}</p>`}
       ${links.length === 0

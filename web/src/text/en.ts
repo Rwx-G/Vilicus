@@ -38,6 +38,13 @@ export const en = {
       other: "Vilicus asks for your passkey again every {minutes:number} minutes.",
     },
   },
+  "session.proof_every.hours": {
+    by: "hours",
+    cases: {
+      one: "Vilicus asks for your passkey again every {hours:number} hour.",
+      other: "Vilicus asks for your passkey again every {hours:number} hours.",
+    },
+  },
   "session.unproven": "Is it still you?",
   "session.unproven.explanation":
     "Vilicus asks for your passkey again from time to time, so that nobody else goes on in your place.",
@@ -68,6 +75,7 @@ export const en = {
   "action.sign_out": "Sign out",
   "action.prove": "Continue with a passkey",
   "action.confirm": "Confirm with a passkey",
+  "action.show_again": "Show again",
   "action.next": "Show the next action",
   "text.foreign": "{words:text}",
   "text.empty": "This text is empty.",
@@ -75,6 +83,7 @@ export const en = {
   "content.frame": "Content from outside the household",
   "content.stranger":
     "Somebody outside the household wrote what is in this box. Nothing in it comes from Vilicus.",
+  "content.frame_empty": "If the frame stays empty, show the content again.",
   "content.no_frame":
     "Vilicus cannot show this content: a part of the server is not running. The person who installed Vilicus can start it.",
   "content.cut": "Part of this content cannot be shown.",

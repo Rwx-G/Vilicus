@@ -199,7 +199,7 @@ for (const browser of BROWSERS) {
       assert.deepEqual(seen, { cookies: "", local: {}, session: {}, unsigned: 403 });
       const { body } = await read();
       assert.equal(body.member, member);
-      await page.getByText(textIn("en", "session.proof_every", { minutes: body.proof_minutes })).waitFor();
+      await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
       await page.reload();
       await title("session.signed_in").waitFor();
       await button("action.sign_out").click();

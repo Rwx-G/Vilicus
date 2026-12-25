@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use vilicus_core::passkeys::Readers;
 use vilicus_core::passkeys::access::Access;
 use vilicus_core::passkeys::step_up::{Done, NotDone, StepUpAction};
 use vilicus_core::process::{StartError, run_with_access};
@@ -101,6 +102,11 @@ enum Asked {
     },
     RemoveDevice {
         device: Id,
+    },
+    /// The record `id` changed, which `reader` alone may read. No module of the product announces a change yet.
+    Announce {
+        id: Id,
+        reader: Id,
     },
     /// Each member who is signed in has to show their passkey again.
     EndProofs {},
@@ -206,6 +212,11 @@ impl Test {
                 paired.await?.to_string().into()
             }
             Asked::RemoveDevice { device } => self.access.remove_device(device).await?.into(),
+            Asked::Announce { id, reader } => {
+                let readers: Readers = Arc::new(move |member| member == reader);
+                self.access.announce(id, &readers);
+                Value::Null
+            }
             Asked::EndProofs {} => {
                 self.access.end_proofs_for_tests();
                 Value::Null

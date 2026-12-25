@@ -234,7 +234,7 @@ fn entries_that_waited_through_a_restart_do_not_hide_a_cut_end() {
     let core = Core::on(paths, writer, SPOOLING);
     until(|| !core.ends_lost().is_empty());
     assert_eq!(core.ends_lost()[0].0, 3);
-    assert_eq!(core.ends_lost().len(), 1);
+    assert_eq!(core.losses(), (1, 0));
 }
 
 /// A writer that stops and starts, with what waited meanwhile and what it recorded without a word.
@@ -546,7 +546,7 @@ fn a_lost_end_that_cannot_be_written_is_told_later() {
     until(|| !core.ends_lost().is_empty());
     assert_eq!(core.ends_lost(), [(3, 1)]);
     core.restart_writer(|_| {});
-    assert_eq!(core.times(), 1);
+    assert_eq!((core.times(), core.losses()), (1, (1, 0)));
 }
 
 /// A `core.db` that takes its time holds up the comparison, and no entry that the log takes. What it was told of late
@@ -568,6 +568,7 @@ fn a_slow_core_db_holds_up_no_entry_at_a_comparison() {
     until(|| !core.ends_lost().is_empty());
     core.restart_writer(|_| {});
     assert_eq!((core.ends_lost(), core.times()), (vec![(3, 1)], 1));
+    assert_eq!(core.losses(), (1, 0), "noted once");
 
     // The first comparison of a Core reads the place as well.
     let (paths, writer) = core.end();

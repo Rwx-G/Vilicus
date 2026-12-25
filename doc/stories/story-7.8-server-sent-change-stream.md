@@ -2,10 +2,10 @@
 title: 'Server-sent change stream'
 epic: 7
 story: 8
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
-implements: [AD-56, AD-19, FR-50, UX-DR7]
+implements: [AD-56, AD-19, FR-50, UX-DR7, D187]
 ---
 
 # Story 7.8: Server-sent change stream
@@ -50,3 +50,30 @@ So that I see pending requests and alerts without reloading, while no data trave
 - `doc/architecture-spine.md` AD-56, AD-19
 - `doc/prd.md` FR-50
 - `doc/architecture.md` section 6
+
+## Decision
+
+D187, **Proposed**: one stream for each session, which is no use of it; a mark in the signed path for what a page asks by itself; the ids and versions of AD-56, with rights looked at as a notice is told; one question between the Gateway and the Core; places of its own; one stream for the tabs of a browser. New risks R138 to R143, new threats T142 to T147.
+
+## Deviations
+
+- **Nothing in the product announces a change yet.** No module has a route, so AC2 is proven with the testbed: its Core announces a record, and a page of the tests reads again when it hears of it. The first story that shows such data on the product is 10.6 (the list of pending requests), and it proves AC2 there. Story 9.3 comes before it with the time that a member stays unlocked, which is no record of a module.
+- **Nobody signs in to an installed instance yet** (Stories 7.6 and 7.7), so the browser tests have members of the testbed.
+- **The version is that of the notice, and not of the record.** It counts the changes of one stream, so that it does not tell how much others do (D187, point 3).
+- **The policy did not change.** `connect-src 'self'` covers the client API and the stream, which are of one origin.
+- **What a page does with a change** is written down in `web/README.md` for the stories with pages. The shell alone listens now: it sees that the session ended, in another tab too.
+
+## Result
+
+The tests of the Core are in `crates/vilicus-core/src/passkeys/access/tests/streams.rs`, those of the Gateway in `crates/vilicus-gateway/src/server/tests/streams.rs` and `src/changes/tests.rs`, those in browsers in `web/browser/passkeys.test.mjs`.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 | **Pass** | `a_stream_says_what_the_core_says_until_it_is_over` (the head and the first event come at once), `streams_have_so_many_places`, `a_passkey_leaves_the_stream_as_it_is`; "the tabs of a browser share one stream, and read again what changed" |
+| AC2 | **Pass** in the testbed (Deviations) | `a_change_is_told_to_who_may_read_it`, `a_right_that_is_lost_is_told_nothing_more`, `what_the_gateway_had_is_not_told_again_and_what_it_had_not_is`, `too_many_changes_are_everything`; the same test in browsers |
+| AC3 | **Pass** | Polls: "without a stream a page reads every 30 seconds, until there is one". No activity: `what_a_page_asks_by_itself_is_no_use_of_the_session`, `the_mark_is_signed`, `a_read_that_a_page_makes_by_itself_reaches_the_core_as_one`, `a_signed_request_is_read_as_its_route_makes_it`. Ends: `a_stream_ends_with_its_session`, `a_stream_ends_when_the_time_of_its_session_does`, `the_first_end_of_several_is_told_as_it_comes`; "the end of a session ends its stream, and every tab says so". Hidden and closed tabs: "a page that nobody sees has no stream, and reads everything once it is seen". Limits: `streams_take_no_place_of_a_request`, `the_question_about_the_streams_has_its_places`, `a_client_that_takes_nothing_loses_its_stream_and_no_other_does`, `a_stream_gives_signs_of_life_and_ends_with_its_connection` |
+| AC4 | **Pass** | The policy as served is held by the tests of `crates/vilicus-gateway/src/pages/tests.rs`, and in browsers by `web/browser/client.test.mjs` |
+
+Between the Core and the Gateway: `a_core_that_leaves_ends_every_stream`, `a_stream_is_asked_about_as_it_opens`, `the_next_question_ends_the_one_that_waits`, `a_question_holds_nobody_up`.
+
+The branch begins with what the third round of the review of Story 7.7 asked for: a browser uses the new id of its session right after each passkey, an answer has longer than the Gateway waits for the Core, and R18, R120 and R121.

@@ -21,7 +21,7 @@ export function readingOf<What>(
   const given = { ...asked };
   try {
     const field = fieldsOf(decodeCbor(bytesFromBase64Url(given.request)), ["id", "member", "action", "parameters"]);
-    if (textOf(field("action")) !== actionName) {
+    if (textOf(field("action")).foreign !== actionName) {
       return null;
     }
     return { given, what: understand(decodeCbor(bytesOf(field("parameters")))) };

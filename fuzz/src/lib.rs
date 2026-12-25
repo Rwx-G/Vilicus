@@ -31,9 +31,10 @@ use vilicus_proto::audit::{
 };
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, ClientType, ExternalLink, ExternalLinks, InstanceState, Login, LoginChallenge,
-    LogoutScope, PasskeyAssertion, SessionState, SetupCode, SetupState, StepUp, StepUpPrompt,
-    StepUpResult, from_json, to_json,
+    Call, ClientType, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks, InstanceState,
+    LoggedIn, Login, LoginChallenge, LogoutScope, Method, PasskeyAssertion, ROUTES, SessionId,
+    SessionProof, SessionState, SetupCode, SetupState, StepUp, StepUpPrompt, StepUpResult,
+    from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -41,8 +42,8 @@ use vilicus_proto::egress::{
 };
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
-    ExternalContent, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
-    NewSession, NewSetupSession, TemporaryCertificate,
+    ContentTicket, ExternalContent, GatewayReply, GatewayRequest, ListenerAddress, ListenerState,
+    Naming, NewSession, NewSetupSession, SessionRequest, TemporaryCertificate, TicketedContent,
 };
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -52,6 +53,7 @@ use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
+use vilicus_proto::signed::{RequestSignature, SignedRequest, read_counter};
 use vilicus_proto::step_up::StepUpRequest;
 use vilicus_proto::webauthn::{self, AuthenticatorData, KeyParameters};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
@@ -268,7 +270,13 @@ pub const TARGETS: &[Target] = &[
         name: "client_json",
         input: Input::Json,
         kind: SocketKind::Control,
-        decoders: &["client::from_json"],
+        // A signed request goes through `ask`, as one that comes to the Gateway does.
+        decoders: &[
+            "client::from_json",
+            "client::route::ask",
+            "client::route::ask_in_setup",
+            "client::route::read_signed",
+        ],
         check: client_json,
     },
     Target {
@@ -369,6 +377,26 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "canonical::matches_hash",
         "hashes the stored bytes as they are",
+    ),
+    (
+        "gateway::from_bytes",
+        "wraps the bytes of a ticket, all of which are one",
+    ),
+    (
+        "signed::from_bytes",
+        "wraps the bytes of a signature: whether they are a good one is for its verification",
+    ),
+    (
+        "signed::request_bytes",
+        "writes what a device signs of the parts it is given",
+    ),
+    (
+        "signed::possession_bytes",
+        "writes what a device signs of the parts it is given",
+    ),
+    (
+        "signed::session_bytes",
+        "writes what a device signs of the parts it is given",
     ),
     (
         "session::from_bytes",
@@ -991,6 +1019,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::login())),
             to_json(&call_of(sample::step_up())),
             to_json(&call_of(LogoutScope::ThisSession)),
+            to_json(&call_of(sample::session_proof())),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
@@ -1003,8 +1032,27 @@ fn call_of<T>(body: T) -> Call<T> {
     }
 }
 
-/// The JSON of the client API: its types, and the sample, which has every form of a value. A session is no JSON,
-/// but as short a text of a client.
+/// `data` as the body and as the path of a request that a device signed: the Core reads both again.
+fn signed_request(data: &[u8]) {
+    for route in ROUTES.iter().filter(|route| route.needs_session) {
+        let method = route.method.as_str().as_bytes();
+        let path = match route.takes_id {
+            true => format!("{}/{}", route.path, sample::id()),
+            false => route.path.to_owned(),
+        };
+        if let Ok((_, call_id)) = read_signed(method, path.as_bytes(), data) {
+            assert_eq!(call_id.is_some(), route.changes_state);
+            assert_eq!(data.is_empty(), !route.changes_state);
+        }
+    }
+    if read_signed(Method::Get.as_str().as_bytes(), data, b"").is_ok() {
+        let is_of = |path: &str| data.starts_with(path.as_bytes());
+        assert!(ROUTES.iter().any(|route| is_of(route.path)));
+    }
+}
+
+/// The JSON of the client API: its types, and the sample, which has every form of a value. A session, a counter, a
+/// signature and a ticket are no JSON, but as short a text of a client.
 fn client_json(data: &[u8]) {
     json_as::<Call<SetupCode>>(data);
     json_as::<Call<Login>>(data);
@@ -1015,12 +1063,27 @@ fn client_json(data: &[u8]) {
     {
         assert_eq!(session.to_text(), text);
     }
-    // However it was typed, it is the token of one text alone.
-    if let Ok(text) = std::str::from_utf8(data)
-        && let Some(token) = OneTimeToken::from_text(text)
-    {
-        assert_eq!(OneTimeToken::from_text(&token.to_text()), Some(token));
+    if let Ok(text) = std::str::from_utf8(data) {
+        // However it was typed, it is the token of one text alone.
+        if let Some(token) = OneTimeToken::from_text(text) {
+            assert_eq!(OneTimeToken::from_text(&token.to_text()), Some(token));
+        }
+        if let Some(ticket) = ContentTicket::from_text(text) {
+            assert_eq!(ticket.to_text(), text);
+        }
+        if let Some(counter) = read_counter(text) {
+            assert_eq!(counter.to_string(), text);
+        }
+        if let Some(signature) = RequestSignature::from_text(text) {
+            let written = to_json(&DeviceNonce {
+                token: ByteString(Vec::new()),
+                nonce: ByteString(signature.as_bytes().to_vec()),
+            });
+            assert!(written.as_str().contains(&format!("\"{text}\"")));
+        }
     }
+    signed_request(data);
+    json_as::<Call<SessionProof>>(data);
     json_as::<InstanceState>(data);
     json_as::<ExternalLinks>(data);
     json_as::<Sample>(data);
@@ -1222,6 +1285,11 @@ closed_types!(
     AuditFinding,
     AuditFlaw,
     GatewayRequest,
+    SessionRequest,
+    SignedRequest,
+    RequestSignature,
+    ContentTicket,
+    TicketedContent,
     GatewayReply,
     ListenerAddress,
     ListenerState,
@@ -1233,8 +1301,13 @@ closed_types!(
     Naming,
     NewSession,
     SessionSecret,
+    SessionId,
     SessionState,
     LoginChallenge,
+    LoggedIn,
+    DeviceNonce,
+    DeviceProof,
+    SessionProof,
     PasskeyAssertion,
     Login,
     LogoutScope,
@@ -1369,6 +1442,7 @@ mod tests {
             read::<Call<Login>>(&seeds),
             read::<Call<StepUp>>(&seeds),
             read::<Call<LogoutScope>>(&seeds),
+            read::<Call<SessionProof>>(&seeds),
         ];
         assert!(read.iter().all(|count| *count > 0), "{read:?}");
         assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");

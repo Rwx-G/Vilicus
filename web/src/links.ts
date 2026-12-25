@@ -81,7 +81,7 @@ export function isExternalLinks(value: unknown): value is ExternalLinks {
     hasFields(value) &&
     typeof value["is_whole"] === "boolean" &&
     typeof value["has_all_links"] === "boolean" &&
-    typeof value["has_frame"] === "boolean" &&
+    (value["frame_ticket"] === undefined || typeof value["frame_ticket"] === "string") &&
     Array.isArray(value["links"]) &&
     value["links"].every(isExternalLink)
   );

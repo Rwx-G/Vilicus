@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-import { routes } from "../../src/api/client-api.generated.ts";
+import { routes, signing } from "../../src/api/client-api.generated.ts";
 
 const vectors = (name) => JSON.parse(readFileSync(new URL(`../external-content/${name}.json`, import.meta.url)));
 const { mark, passive, singles } = vectors("fixtures");
@@ -16,6 +16,14 @@ export const APP = `https://${NAME}`;
 /** The session that the Core of the tests knows (`vilicus-testbed core --external-content`), in its cookie. */
 export const SESSION = { name: "__Host-vilicus-session", value: Buffer.alloc(16, 0x75).toString("base64url") };
 export const COOKIE = `${SESSION.name}=${SESSION.value}`;
+/** What a request of the client has, by its form: this Core looks at no signature. */
+export const SIGNED = {
+  cookie: COOKIE,
+  [signing.counterHeader]: "1",
+  [signing.signatureHeader]: Buffer.alloc(64).toString("base64url"),
+};
+/** The ticket that it takes for a record. */
+export const ticketOf = (id) => Buffer.from(id.replaceAll("-", ""), "hex").toString("base64url");
 export { passive, singles };
 export const markup = vectors("markup").vectors;
 

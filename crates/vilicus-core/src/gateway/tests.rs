@@ -223,8 +223,9 @@ fn a_closed_setup_listener_needs_no_certificate() {
 #[test]
 fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     crate::keys::tests::key_memory();
-    let core = Core::new(LIMITS);
+    // Before the sockets, whose tasks keep it at work until they end.
     let access = AccessCore::unnamed("gateway-socket");
+    let core = Core::new(LIMITS);
     let service = Arc::new(service_of(setup(), &access));
     let unit = PeerUnit::parse(UNIT).expect("a unit");
     let mut client = core.client_of(unit, service);
@@ -262,8 +263,9 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
 /// cannot be read, nor while the setup goes on.
 #[test]
 fn the_gateway_is_told_of_the_end_of_the_bootstrap_and_no_earlier() {
-    let sockets = Core::new(LIMITS);
     let core = AccessCore::pending("gateway-told-instance");
+    // Dropped before the other, which waits for the writer of the file the service holds.
+    let sockets = Core::new(LIMITS);
     let bootstrap = core.bootstrap("gateway-told");
     let mut service = service_of(setup(), &core);
     service.bootstrap = bootstrap.clone();
@@ -326,12 +328,12 @@ fn kept(service: &GatewayService) -> Kept {
 
 /// Story 7.2, AC4: every GET of the client API, called on the socket of the Gateway, leaves the service of the
 /// Gateway as it was. It sees nothing else: a request that wrote to `core.db`, to a file or to another part of
-/// the Core would pass. The service holds none of these today, and [`kept`] does not compile once it has a field
+/// the Core would pass. Each request of a session moves its counter, which is what it is for (Story 7.7). The service holds none of these today, and [`kept`] does not compile once it has a field
 /// more; whoever adds one extends what is compared.
 #[test]
 fn no_get_of_the_client_api_changes_anything() {
+    let (access, mut page) = AccessCore::with_a_page("gateway-gets");
     let core = Core::new(LIMITS);
-    let (access, secret) = AccessCore::with_a_session("gateway-gets");
     let service = Arc::new(service_of(setup(), &access));
     made(
         service
@@ -343,20 +345,22 @@ fn no_get_of_the_client_api_changes_anything() {
     client.greet(UNIT);
     let before = kept(&service);
     assert!(before.0.1.is_some(), "there is something to change");
-    let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [8; 10]).expect("an id");
+    let [id, request_id] = [Id::new_v7(UtcMillis::UNIX_EPOCH, [8; 10]).expect("an id"); 2];
     let gets = ROUTES.iter().filter(|route| route.method == Method::Get);
     let mut called = 0;
     for route in gets {
-        let ask = (route.ask)(route.takes_id.then_some(id), None, Some(secret.clone()))
-            .expect("it takes no body");
-        let request = Request::read(id, ask.request.clone()).expect("a request that reads");
+        let id = route.takes_id.then_some(id);
+        let path = id.map_or(route.path.to_owned(), |id| format!("{}/{id}", route.path));
+        let signed = route.needs_session.then(|| page.get(&path));
+        let ask = route.ask(id, None, signed).expect("it takes no body");
+        let request = Request::read(request_id, ask.request).expect("a request that reads");
         client.send(&Message::<_, GatewayReply>::Request(request));
         let Message::Response(Response { result, .. }) =
             client.receive::<Message<GatewayRequest, GatewayReply>>()
         else {
             panic!("no response to {}", route.path);
         };
-        let is_of_a_record = matches!(ask.request, GatewayRequest::ExternalContent { .. });
+        let is_of_a_record = route.takes_id && route.needs_session;
         match result {
             // There is no record with external content yet.
             Err(refused) if is_of_a_record => {
@@ -411,8 +415,8 @@ fn what_was_asked_goes_on_when_the_gateway_leaves() {
 #[test]
 fn a_name_that_cannot_be_read_is_not_told_as_none() {
     crate::keys::tests::key_memory();
-    let core = Core::new(LIMITS);
     let access = AccessCore::unnamed("gateway-unread");
+    let core = Core::new(LIMITS);
     let mut service = service_of(setup(), &access);
     service.access = access.without_core_db();
     let unit = PeerUnit::parse(UNIT).expect("a unit");

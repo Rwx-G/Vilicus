@@ -37,7 +37,8 @@ mod tree;
 
 use html5gum::{Emitter, Error, State, Tokenizer};
 use vilicus_proto::client::{ExternalLink, ExternalLinks};
-use vilicus_proto::gateway::ExternalContent;
+use vilicus_proto::gateway::TicketedContent;
+use vilicus_proto::wire::ByteString;
 
 #[cfg(feature = "testing")]
 pub use self::check::check;
@@ -75,14 +76,15 @@ pub fn read(html: &str) -> Shown {
     tree.finished()
 }
 
-/// The links of `content`, for a client that `has_frame` for it or not.
-pub(crate) fn links_of(content: &ExternalContent, has_frame: bool) -> ExternalLinks {
-    let read = read(&content.html);
+/// The links of the content that was `given`, and the ticket of its frame, for a client that `has_frame` for it. One
+/// that has none leaves it unused.
+pub(crate) fn links_of(given: &TicketedContent, has_frame: bool) -> ExternalLinks {
+    let read = read(&given.content.html);
     ExternalLinks {
         links: read.links,
-        is_whole: read.is_whole && !content.is_cut,
+        is_whole: read.is_whole && !given.content.is_cut,
         has_all_links: read.has_all_links,
-        has_frame,
+        frame_ticket: has_frame.then(|| ByteString(given.ticket.as_bytes().to_vec())),
     }
 }
 

@@ -18,15 +18,20 @@ use rustls::{
 };
 use vilicus_proto::SocketKind;
 use vilicus_proto::client::{
-    ApiError, InstanceState, LoginChallenge, SessionState, SetupState, StepUpResult,
+    ApiError, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, SessionId, SessionState,
+    SetupState, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
     GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession,
-    NewSetupSession, TemporaryCertificate,
+    NewSetupSession, SessionRequest, TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
+use vilicus_proto::signed::{
+    COUNTER_HEADER, REQUEST_SIGNATURE_LEN, RequestSignature, SESSION_ID_LEN, SIGNATURE_HEADER,
+    SignedRequest,
+};
 use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ClientFacingError, Id, UtcMillis};
 
@@ -222,12 +227,71 @@ pub(crate) fn secret() -> SessionSecret {
 
 /// The cookie that shows it.
 pub(crate) fn session_cookie() -> String {
-    format!("__Host-vilicus-session={}", secret().to_text())
+    cookie_of(&secret())
+}
+
+fn cookie_of(secret: &SessionSecret) -> String {
+    format!("__Host-vilicus-session={}", secret.to_text())
+}
+
+/// What a device sends with a request, by its form alone: no Core of these tests looks at it.
+pub(crate) const SIGNED: [(&str, &str); 2] = [
+    (COUNTER_HEADER, "7"),
+    (
+        SIGNATURE_HEADER,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ),
+];
+
+/// The lines of the head that show the session, and that a request is signed.
+pub(crate) fn session_lines() -> String {
+    session_lines_of(&secret())
+}
+
+/// The same for another session.
+pub(crate) fn session_lines_of(secret: &SessionSecret) -> String {
+    let signed = SIGNED.map(|(name, value)| format!("\r\n{name}: {value}"));
+    format!("Cookie: {}{}", cookie_of(secret), signed.concat())
+}
+
+/// `request` of the session, as the Gateway makes it of one with these parts.
+pub(crate) fn in_session(
+    request: SessionRequest,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> GatewayRequest {
+    let signed = SignedRequest {
+        session: secret(),
+        counter: 7,
+        signature: RequestSignature::from_bytes([0; REQUEST_SIGNATURE_LEN]),
+        method: method.into(),
+        path: path.into(),
+        body: body.into(),
+    };
+    GatewayRequest::InSession { signed, request }
+}
+
+/// What is told of the session.
+pub(crate) fn state() -> SessionState {
+    SessionState {
+        member: member(),
+        proof_minutes: 15,
+    }
 }
 
 /// Who that is.
 pub(crate) fn member() -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
+}
+
+fn login_challenge() -> LoginChallenge {
+    LoginChallenge {
+        token: ByteString(vec![1; 24]),
+        challenge: ByteString(vec![2; 32]),
+        rp_id: "home.example.org".to_owned(),
+        timeout_seconds: 300,
+    }
 }
 
 /// A Core on a socket of its own, whose state the test changes.
@@ -255,22 +319,34 @@ impl FakeCore {
                     secret: secret(),
                     state: SetupState::Open,
                 }),
-                GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(LoginChallenge {
-                    token: ByteString(vec![1; 24]),
-                    challenge: ByteString(vec![2; 32]),
-                    rp_id: "home.example.org".to_owned(),
-                    timeout_seconds: 300,
-                }),
+                GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(login_challenge()),
                 GatewayRequest::Login(_) => GatewayReply::LoggedIn(NewSession {
                     secret: secret(),
-                    state: SessionState { member: member() },
+                    told: LoggedIn {
+                        session: ByteString(vec![4; SESSION_ID_LEN]),
+                        state: self::state(),
+                    },
                 }),
-                GatewayRequest::Session(_) => {
-                    GatewayReply::Session(SessionState { member: member() })
-                }
-                GatewayRequest::Logout { scope, .. } => GatewayReply::LoggedOut(scope.clone()),
-                GatewayRequest::StepUp { .. } => GatewayReply::StepUp(StepUpResult::Done),
-                GatewayRequest::ExternalContent { .. } => {
+                GatewayRequest::DeviceNonce(_) => GatewayReply::DeviceNonce(DeviceNonce {
+                    token: ByteString(vec![1; 24]),
+                    nonce: ByteString(vec![2; 32]),
+                }),
+                GatewayRequest::InSession { request, .. } => match request {
+                    SessionRequest::State => GatewayReply::Session(self::state()),
+                    SessionRequest::SessionId => GatewayReply::SessionId(SessionId {
+                        session: ByteString(vec![5; SESSION_ID_LEN]),
+                    }),
+                    SessionRequest::ProofChallenge => {
+                        GatewayReply::ProofChallenge(login_challenge())
+                    }
+                    SessionRequest::Prove(_) => GatewayReply::Proven(self::state()),
+                    SessionRequest::Logout(scope) => GatewayReply::LoggedOut(scope.clone()),
+                    SessionRequest::StepUp(_) => GatewayReply::StepUp(StepUpResult::Done),
+                    SessionRequest::ExternalContent(_) => {
+                        return Some(Err(ApiError::NotFound.to_client_error()));
+                    }
+                },
+                GatewayRequest::FramedContent { .. } => {
                     return Some(Err(ApiError::NotFound.to_client_error()));
                 }
             }))
@@ -436,12 +512,10 @@ pub(crate) fn get(stream: &mut (impl Read + Write), path: &str) -> io::Result<Go
 
 /// The same for this `host`.
 pub(crate) fn get_of(host: &str, stream: &mut (impl Read + Write), path: &str) -> io::Result<Got> {
-    let cookie = session_cookie();
+    let session = session_lines();
     exchange(
         stream,
-        &format!(
-            "GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
-        ),
+        &format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{session}\r\nConnection: close\r\n\r\n"),
     )
 }
 

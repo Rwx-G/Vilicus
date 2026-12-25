@@ -19,6 +19,7 @@
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
 //! - [`mcp`]: what an AI process asks the Core, in JSON.
 //! - [`session`]: the secret of a web session.
+//! - [`signed`]: what a paired device signs.
 //! - [`step_up`]: the request a member confirms.
 //! - [`webauthn`]: what a browser hands back from a passkey ceremony.
 //! - [`canonical`]: the bytes that are hashed or signed.
@@ -53,6 +54,7 @@ pub mod one_time_token;
 pub mod profile;
 pub mod secret;
 pub mod session;
+pub mod signed;
 pub mod step_up;
 pub mod value;
 mod vocabulary;

@@ -21,13 +21,13 @@ use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
 use tokio::time::timeout;
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
-use vilicus_proto::gateway::{ExternalContent, GatewayReply};
+use vilicus_proto::gateway::{GatewayReply, TicketedContent};
 use vilicus_types::{ClientFacingError, Id};
 
 use crate::client::{AskError, Core, LargePlace};
 use crate::host::Entrance;
 use crate::listener::Kind;
-use crate::{cookie, external, host};
+use crate::{cookie, external, host, signature};
 
 const JSON: &str = "application/json";
 
@@ -42,6 +42,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         ApiError::CrossSite
         | ApiError::SessionEnded
         | ApiError::SetupCodeRefused
+        | ApiError::SessionUnproven
+        | ApiError::RequestUnsigned
+        | ApiError::RequestRefused
+        | ApiError::DeviceNotPaired
+        | ApiError::DeviceOtherMember
+        | ApiError::DeviceRefused
         | ApiError::LoginRefused
         | ApiError::PasskeyChanged
         | ApiError::RegistrationRefused
@@ -51,6 +57,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::SetupCodeExpired
         | ApiError::SetupCodeUsed
         | ApiError::LoginExpired
+        | ApiError::RequestReplayed
+        | ApiError::SessionRenewed
         | ApiError::RegistrationExpired
         | ApiError::StepUpAltered
         | ApiError::StepUpUsed
@@ -125,7 +133,7 @@ pub(crate) async fn answer(
         return refusal(ApiError::CrossSite);
     }
     let found = (route, id);
-    match answer_of(core, from, entrance, found, &head.headers, body, time).await {
+    match answer_of(core, from, entrance, found, head, body, time).await {
         Ok(told) => {
             let mut response = written(StatusCode::OK, told.json);
             if let Some(cookie) = told.cookie {
@@ -205,17 +213,14 @@ async fn answer_of(
     from: Option<IpAddr>,
     entrance: Entrance,
     (route, id): (&Route, Option<Id>),
-    headers: &HeaderMap,
+    head: &Parts,
     body: impl Body<Data = Bytes> + Unpin,
     time: Duration,
 ) -> Result<Told, ApiError> {
     // What is for who is logged in reads no body of another.
-    let session = if route.of_setup {
-        cookie::setup(headers)
-    } else if route.needs_session {
-        Some(cookie::session(headers).ok_or(ApiError::SessionEnded)?)
-    } else {
-        None
+    let shown = match route.needs_session {
+        true => Some(signature::shown(&head.headers)?),
+        false => None,
     };
     if route.of_setup
         && route.changes_state
@@ -223,14 +228,19 @@ async fn answer_of(
     {
         return Err(ApiError::SetupTooManyTries);
     }
-    let body = body_of(route, headers, body, time).await?;
-    let ask = (route.ask)(id, body.as_deref(), session)?;
-    let links_of = |content: &ExternalContent| external::links_of(content, entrance.has_frame);
+    let body = body_of(route, &head.headers, body, time).await?;
+    let ask = if route.of_setup {
+        route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?
+    } else {
+        let signed = shown.map(|shown| shown.of(head, body.as_deref()));
+        route.ask(id, body.as_deref(), signed)?
+    };
+    let links_of = |given: &TicketedContent| external::links_of(given, entrance.has_frame);
     match core.ask(from, ask).await {
         Ok(reply) => {
             let place = match &reply {
-                GatewayReply::ExternalContent(content) => {
-                    let place = core.place_of_large(from, content.member);
+                GatewayReply::TicketedContent(given) => {
+                    let place = core.place_of_large(from, given.content.member);
                     Some(place.ok_or(ApiError::Busy)?)
                 }
                 _ => None,

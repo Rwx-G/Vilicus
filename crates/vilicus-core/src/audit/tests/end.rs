@@ -50,7 +50,7 @@ impl Core {
     }
 
     /// The place `core.db` has.
-    fn kept(&self) -> Option<u64> {
+    pub(super) fn kept(&self) -> Option<u64> {
         let core_db = self.core_db.get().expect("open");
         let end = self.runtime.block_on(core_db.audit_end()).expect("read");
         end.map(|end| end.position.sequence)

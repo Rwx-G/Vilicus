@@ -4,19 +4,22 @@ import { test } from "node:test";
 
 import {
   change,
+  isDeviceNonce,
   isInstanceState,
+  isLoggedIn,
   isLoginChallenge,
   isLogoutScope,
   isSessionState,
   isSetupState,
   isStepUpResult,
+  read,
 } from "../src/api/request.ts";
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
-import { sessionView, signedOut, signInView } from "../src/session.ts";
+import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import { codeErrorKey, mayHaveOpened, setupView } from "../src/setup.ts";
-import { errorTextKey } from "../src/text.ts";
+import { errorTextKey, unsignedTextKey } from "../src/text.ts";
 import * as samples from "./samples.generated.ts";
 
 const refused = (message_key, retry_class) => ({
@@ -64,7 +67,9 @@ test("an answer is taken for one only when it is of its type", () => {
 test("the answers of a login are taken for ones only when they are of their types", () => {
   const cases = [
     [isLoginChallenge, { token: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
-    [isSessionState, { member: "a" }],
+    [isSessionState, { member: "a", proof_minutes: 15 }],
+    [isDeviceNonce, { token: "a", nonce: "a" }],
+    [isLoggedIn, { session: "a", state: { member: "a", proof_minutes: 15 } }],
     [isLogoutScope, { kind: "this_session" }],
     [isStepUpResult, { kind: "done" }],
   ];
@@ -84,7 +89,7 @@ test("a change is sent once, as a call in JSON, and its id is another each time"
     sent.push({ path, ...given });
     throw new TypeError("no network");
   });
-  const route = { method: "POST", path: "/api/here", changesState: true };
+  const route = { method: "POST", path: "/api/here", changesState: true, inSession: false };
   for (let time = 0; time < 2; time += 1) {
     assert.deepEqual(await change(route, { a: 1 }, isSessionState), { kind: "no_answer" });
   }
@@ -96,13 +101,13 @@ test("a change is sent once, as a call in JSON, and its id is another each time"
   assert.equal(sent[0].path, route.path);
   assert.equal(sent[0].method, "POST");
   assert.equal(sent[0].redirect, "error");
-  assert.deepEqual(sent[0].headers, { "content-type": "application/json" });
+  assert.deepEqual(sent[0].headers, [["content-type", "application/json"]]);
 });
 
 const ended = { kind: "refused", error: { code: "session.ended", message_key: "error.session.ended", retry_class: "not_retryable" } };
 
 test("who is signed in is told, and what a member can do about it", () => {
-  assert.equal(sessionView({ kind: "answered", answer: { member: "a" } }).offer, "sign_out");
+  assert.equal(sessionView({ kind: "answered", answer: { member: "a", proof_minutes: 15 } }).offer, "sign_out");
   assert.equal(sessionView(ended), signedOut);
   assert.equal(signedOut.offer, "sign_in");
   // What does not say that the session is over is not taken for that.
@@ -111,9 +116,63 @@ test("who is signed in is told, and what a member can do about it", () => {
   }
 });
 
+const coded = (code) => ({
+  kind: "refused",
+  error: { code, message_key: `error.${code}`, retry_class: "not_retryable" },
+});
+
+test("a browser that has nothing to sign with, or whose session is of no use to it, is told what to do", () => {
+  const cases = [
+    [{ kind: "unsigned", why: "not_paired" }, "device.not_paired", undefined],
+    [{ kind: "unsigned", why: "no_storage" }, "device.no_storage", undefined],
+    [{ kind: "unsigned", why: "no_session" }, signedOut.title, "sign_in"],
+    [coded("session.unproven"), "session.unproven", "prove"],
+    [coded("request.replayed"), "session.lost", "sign_in"],
+    [coded("request.refused"), "session.lost", "sign_in"],
+    [coded("request.unsigned"), "session.lost", "sign_in"],
+    [coded("session.renewed"), "session.lost", "sign_in"],
+  ];
+  for (const [outcome, title, offer] of cases) {
+    const view = sessionView(outcome);
+    assert.deepEqual([view.title, view.offer], [title, offer]);
+    // Another tab may change it, so it is asked again when the page is seen.
+    assert.equal(view.again, "when_seen", title);
+  }
+  assert.equal(sessionView(coded("request.replayed")).explanation, "error.request.replayed");
+  // A tab that waited too long can try again, and nothing helps a browser without locks.
+  assert.equal(sessionView({ kind: "unsigned", why: "busy" }).again, "on_demand");
+  assert.equal(sessionView({ kind: "unsigned", why: "too_old" }).again, "never");
+  // The Core removed the device, or never had it.
+  assert.equal(signInView(coded("device.not_paired")).title, "device.not_paired");
+  const refusedDevice = signInView(coded("device.refused"));
+  assert.deepEqual([refusedDevice.explanation, refusedDevice.offer], ["error.device.refused", undefined]);
+  assert.equal(signInView(coded("device.other_member")).explanation, "error.device.other_member");
+});
+
+test("a member who is asked whether it is still them may try again, until the session is over", () => {
+  assert.equal(proofView({ kind: "answered", answer: { member: "a", proof_minutes: 15 } }).proofMinutes, 15);
+  for (const [outcome, explanation] of [
+    [{ kind: "not_given" }, "passkey.not_given"],
+    [coded("login.refused"), "error.login.refused"],
+    [coded("login.expired"), "error.login.expired"],
+    [coded("passkey.changed"), "error.passkey.changed"],
+  ]) {
+    assert.deepEqual(proofView(outcome), { ...unproven, explanation });
+  }
+  assert.equal(proofView(ended), signedOut);
+  assert.equal(proofView(coded("request.replayed")).title, "session.lost");
+});
+
+test("without a store nothing of a session is sent", async (context) => {
+  const fetched = context.mock.method(globalThis, "fetch", async () => assert.fail("sent"));
+  const route = { method: "GET", path: "/api/here", takesId: false, changesState: false, inSession: true };
+  assert.deepEqual(await read(route, isSessionState), { kind: "unsigned", why: "no_storage" });
+  assert.equal(fetched.mock.callCount(), 0);
+});
+
 test("each end of a sign-in has its text, and another try where one can help", () => {
   const cases = [
-    [{ kind: "answered", answer: { member: "a" } }, "session.signed_in.explanation", "sign_out"],
+    [{ kind: "answered", answer: { member: "a", proof_minutes: 15 } }, "session.signed_in.explanation", "sign_out"],
     [refused("error.login.refused", "not_retryable"), "error.login.refused", "sign_in"],
     [refused("error.login.expired", "not_retryable"), "error.login.expired", "sign_in"],
     [{ kind: "not_given" }, "passkey.not_given", "sign_in"],
@@ -156,6 +215,9 @@ test("Story 8.2: a code that may have been taken is not said to be wrong", () =>
   assert.ok(mayHaveOpened({ kind: "refused", error: used }));
   const wrong = { ...used, code: "setup.code_refused" };
   assert.ok(!mayHaveOpened({ kind: "refused", error: wrong }));
+  const unsent = { kind: "unsigned", why: "too_old" };
+  assert.equal(codeErrorKey(unsent), unsignedTextKey(unsent));
+  assert.ok(!mayHaveOpened(unsent));
 });
 
 test("a confirmation is told done only when it was, and is open only while it can be confirmed", () => {
@@ -170,6 +232,8 @@ test("a confirmation is told done only when it was, and is open only while it ca
     [refused("error.core.not_recorded", "retryable"), "confirm.not_done", true],
     [stepUp("in_doubt", "unknown_outcome"), "confirm.in_doubt", false],
     [{ kind: "no_answer" }, "confirm.in_doubt", false],
+    [{ kind: "unsigned", why: "no_session" }, "confirm.not_done", false],
+    [{ kind: "unsigned", why: "busy" }, "confirm.not_done", true],
     [{ kind: "not_given" }, "confirm.not_done", true],
     [{ kind: "other_address" }, "confirm.not_done", false],
     [{ kind: "no_passkeys" }, "confirm.not_done", false],

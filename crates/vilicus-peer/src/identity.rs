@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use tokio::net::UnixStream;
 use tokio::sync::OnceCell;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::pidfd::{self, ProcessEnd};
 
@@ -157,20 +157,30 @@ pub struct Waits {
     pub again: Duration,
 }
 
+/// A question without an answer.
+#[derive(Clone, Copy)]
+struct Unanswered {
+    asked: Instant,
+    refused_at: Instant,
+    refused: Unverified,
+}
+
 /// The unit a socket belongs to, with its cgroup once systemd said it: asked when a first client comes,
 /// since a unit has none before it is active, and kept for the life of this value. A restart of the unit
 /// leaves it as it is.
 ///
-/// Until there is an answer, nobody is let in. After a question without one, the next clients are refused
-/// for the same reason and without a question for a while, so that a process that connects again and
-/// again does not keep the helper, which all units share, busy.
+/// Until there is an answer, nobody is let in. After a question without one, no other is asked for a while, so that
+/// a process that connects again and again does not keep the helper, which all units share, busy. The next clients are
+/// refused for the same reason meanwhile. Those of a unit that was not active wait for the next question instead: it
+/// may have been started since, and the answer was about the process before it. They are checked against the new
+/// answer as any other, and wait no longer than [`Waits::answer`] in all.
 pub struct ExpectedUnit {
     unit: PeerUnit,
     cgroups: std::sync::Arc<dyn UnitCgroups>,
     root: PathBuf,
     procs: OnceCell<PathBuf>,
-    /// The last question without an answer.
-    unanswered: Mutex<Option<(Instant, Unverified)>>,
+    /// The last question without an answer, by the moment it was asked and that of the refusal.
+    unanswered: Mutex<Option<Unanswered>>,
 }
 
 impl ExpectedUnit {
@@ -194,10 +204,15 @@ impl ExpectedUnit {
     /// The unit's list of processes, at the path pinned by the first call that got one.
     async fn procs(&self, waits: &Waits) -> Result<&Path, Unverified> {
         let unknown = Unverified::from(NotVerified::CgroupUnknown);
+        let came = Instant::now();
         let ask = async || {
-            if let Some(refused) = self.recently_unanswered(waits.again) {
-                return Err(refused);
+            if let Some(last) = self.recently_unanswered(waits.again) {
+                if last.asked >= came || last.refused.why != NotVerified::UnitNotActive {
+                    return Err(last.refused);
+                }
+                sleep(waits.again.saturating_sub(last.refused_at.elapsed())).await;
             }
+            let asked = Instant::now();
             let answer = timeout(waits.answer, self.cgroups.control_group(&self.unit)).await;
             let procs = match answer {
                 Ok(Ok(path)) => procs_file(&self.root, &path).map_err(Unverified::from),
@@ -205,7 +220,11 @@ impl ExpectedUnit {
                 Err(_) => Err(unknown),
             };
             if let Err(refused) = procs {
-                *self.unanswered() = Some((Instant::now(), refused));
+                *self.unanswered() = Some(Unanswered {
+                    asked,
+                    refused_at: Instant::now(),
+                    refused,
+                });
             }
             procs
         };
@@ -216,15 +235,14 @@ impl ExpectedUnit {
             .map(PathBuf::as_path)
     }
 
-    fn unanswered(&self) -> std::sync::MutexGuard<'_, Option<(Instant, Unverified)>> {
+    fn unanswered(&self) -> std::sync::MutexGuard<'_, Option<Unanswered>> {
         self.unanswered
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn recently_unanswered(&self, within: Duration) -> Option<Unverified> {
-        let (when, refused) = (*self.unanswered())?;
-        (when.elapsed() < within).then_some(refused)
+    fn recently_unanswered(&self, within: Duration) -> Option<Unanswered> {
+        (*self.unanswered()).filter(|last| last.refused_at.elapsed() < within)
     }
 
     /// Whether `evidence` is of a process of the unit that still runs: the last two steps of the check,

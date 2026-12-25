@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { decodeCbor, fieldsOf, textOf } from "../src/api/cbor.ts";
+import { bytesOf, decodeCbor, fieldsOf, textOf } from "../src/api/cbor.ts";
 import { base64UrlFromBytes, bytesFromBase64Url } from "../src/api/values.ts";
 import { readingOf } from "../src/asked.ts";
 import { stepUp } from "./samples.generated.ts";
@@ -100,12 +100,30 @@ test("a byte order mark is not lost from a text", () => {
   assert.equal(decodeCbor(Uint8Array.of(0x64, 0xef, 0xbb, 0xbf, 0x61)), "\ufeffa");
 });
 
+test("a value of another type is no text and no bytes", () => {
+  const values = [1n, "a", Uint8Array.of(1), ["a"], new Map(), true, false, null];
+  for (const value of values) {
+    const isText = typeof value === "string";
+    const isBytes = value instanceof Uint8Array;
+    if (isText) {
+      assert.deepEqual(textOf(value), { foreign: value });
+    } else {
+      assert.throws(() => textOf(value), String(value));
+    }
+    if (isBytes) {
+      assert.equal(bytesOf(value), value);
+    } else {
+      assert.throws(() => bytesOf(value), String(value));
+    }
+  }
+});
+
 const understand = (parameters) => textOf(fieldsOf(parameters, ["text"])("text"));
 const prompt = { request_id: "a", request: stepUp.request, challenge: "a", rp_id: "a", timeout_seconds: 1 };
 
 test("a confirmation shows what the bytes of its request say", () => {
   const reading = readingOf(prompt, stepUp.action, understand);
-  assert.equal(reading.what, stepUp.text);
+  assert.deepEqual(reading.what, { foreign: stepUp.text });
   assert.deepEqual(reading.given, prompt);
 });
 

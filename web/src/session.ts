@@ -1,5 +1,6 @@
 import type { SessionState } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
+import type { Unsigned } from "./device.ts";
 import { type InstanceView, unavailable } from "./instance.ts";
 import type { NoAssertion } from "./passkey.ts";
 import { errorTextKey } from "./text.ts";
@@ -11,20 +12,63 @@ export const signedOut: InstanceView = {
   offer: "sign_in",
 };
 
-const signedIn: InstanceView = {
+const signedIn = ({ proof_minutes }: SessionState): InstanceView => ({
   title: "session.signed_in",
   explanation: "session.signed_in.explanation",
   again: "when_seen",
   offer: "sign_out",
+  proofMinutes: proof_minutes,
+});
+
+/** The member has to show that it is still them. */
+export const unproven: InstanceView = {
+  title: "session.unproven",
+  explanation: "session.unproven.explanation",
+  again: "when_seen",
+  offer: "prove",
 };
+
+/** What a member can do where this browser has nothing to sign with. Another tab may change that. */
+export function unsignedView({ why }: Unsigned): InstanceView {
+  switch (why) {
+    case "not_paired":
+      return { title: "device.not_paired", explanation: "device.not_paired.explanation", again: "when_seen" };
+    case "no_storage":
+      return { title: "device.no_storage", explanation: "device.no_storage.explanation", again: "when_seen" };
+    case "no_session":
+      return signedOut;
+    case "busy":
+      return { title: "device.busy", explanation: "device.busy.explanation", again: "on_demand" };
+    case "too_old":
+      return { title: "device.too_old", explanation: "device.too_old.explanation", again: "never" };
+  }
+}
+
+/** The session is of no use to this browser, for the reason that the text says: a new one is. */
+const LOST: ReadonlyArray<string> = ["request.unsigned", "request.refused", "request.replayed", "session.renewed"];
 
 /** Whether somebody is signed in, from the answer that says who. */
 export function sessionView(outcome: Outcome<SessionState>): InstanceView {
-  if (outcome.kind === "answered") {
-    return signedIn;
+  switch (outcome.kind) {
+    case "answered":
+      return signedIn(outcome.answer);
+    case "unsigned":
+      return unsignedView(outcome);
+    case "no_answer":
+      return unavailable(outcome);
+    case "refused": {
+      const { code } = outcome.error;
+      if (code === "session.ended") {
+        return signedOut;
+      }
+      if (code === "session.unproven") {
+        return unproven;
+      }
+      return LOST.includes(code)
+        ? { title: "session.lost", explanation: errorTextKey(outcome.error), again: "when_seen", offer: "sign_in" }
+        : unavailable(outcome);
+    }
   }
-  const isOver = outcome.kind === "refused" && outcome.error.code === "session.ended";
-  return isOver ? signedOut : unavailable(outcome);
 }
 
 /** What came of a sign-in. Each that failed can be tried again, but where the browser cannot do it. */
@@ -32,16 +76,44 @@ export function signInView(outcome: Outcome<SessionState> | NoAssertion): Instan
   const failed = { title: "sign_in.failed", again: "never" } as const;
   switch (outcome.kind) {
     case "answered":
-      return signedIn;
+      return signedIn(outcome.answer);
     case "refused":
-      return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
+      switch (outcome.error.code) {
+        // The Core removed this device, or knows another key of it. A second try would change nothing.
+        case "device.not_paired":
+          return unsignedView({ kind: "unsigned", why: "not_paired" });
+        case "device.refused":
+          return { title: "device.not_paired", explanation: "error.device.refused", again: "when_seen" };
+        default:
+          return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
+      }
     case "not_given":
       return { ...failed, explanation: "passkey.not_given", offer: "sign_in" };
     case "other_address":
       return { ...failed, explanation: "passkey.other_address" };
     case "no_passkeys":
       return { ...failed, explanation: "passkey.none" };
+    case "unsigned":
+      return unsignedView(outcome);
     case "no_answer":
       return unavailable(outcome);
+  }
+}
+
+/** What came of a proof that it is still the member. The session waits for one that is good. */
+export function proofView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
+  switch (outcome.kind) {
+    case "not_given":
+      return { ...unproven, explanation: "passkey.not_given" };
+    case "other_address":
+      return { ...unproven, explanation: "passkey.other_address" };
+    case "no_passkeys":
+      return { ...unproven, explanation: "passkey.none" };
+    case "refused":
+      return outcome.error.code.startsWith("login.") || outcome.error.code === "passkey.changed"
+        ? { ...unproven, explanation: errorTextKey(outcome.error) }
+        : sessionView(outcome);
+    default:
+      return sessionView(outcome);
   }
 }

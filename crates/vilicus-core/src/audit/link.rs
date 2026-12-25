@@ -9,6 +9,9 @@
 //! place: while one waits, a new one goes behind it and never past it. Whoever asks does not wait for the others:
 //! all who do are answered before more of the spool is sent.
 //!
+//! What no file has and neither of them takes now waits in memory ([`Held`]), and goes to the spool as soon as it is
+//! known how that stands, or to the log when there is no spool. Nothing newer goes anywhere before.
+//!
 //! On each connection it asks the writer once whether the log still has the last entry known of it (R68), from
 //! before the one or the other started again. A log that has not is told to the instance admin, once, and takes
 //! entries all the same: what it was cannot be brought back by refusing the household everything. So is a writer
@@ -32,6 +35,7 @@ use vilicus_proto::audit::{
 use vilicus_proto::message::Message;
 use vilicus_types::{ClientFacingError, Id};
 
+use super::held::{Held, Losses, Ticket};
 use super::{Bounds, Kept, OwedEntry, Standing, Unrecorded};
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::core_db::{CoreDbError, NoEntry, Opening, SpoolRefused, SpoolState, Spooled};
@@ -41,15 +45,19 @@ use crate::sockets::race::{First, first};
 
 pub(super) enum Ask {
     /// Record this entry, or have it wait in the spool as its room allows.
-    Append(OwedEntry, Room),
+    Append(OwedEntry, Room, Option<Ticket>),
     /// Say whether what would make an entry may begin.
     Presence(Need),
+    /// The Core stops: what waits in memory goes to the log, whatever becomes of the spool.
+    Settle,
 }
 
 /// Where an entry may wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Room {
-    /// In the spool.
+    /// In the spool, or in memory: no file has it.
+    Memory(Standing),
+    /// In the spool, or else in the file that has it.
     Spool(Standing),
     /// Where it is: a file has it, and it is sent again from there.
     File,
@@ -70,7 +78,33 @@ pub(super) struct Asked {
     pub(super) ask: Ask,
     /// When whoever asks stops waiting.
     pub(super) until: Instant,
-    pub(super) reply: oneshot::Sender<Result<Kept, Unrecorded>>,
+    pub(super) reply: oneshot::Sender<Result<Kept, NotKept>>,
+}
+
+/// Why an entry is not known to be on a disk, and what became of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NotKept {
+    pub(super) why: Unrecorded,
+    pub(super) fate: Fate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fate {
+    /// Nothing here is known to have it: an answer that came too late may have been another one.
+    Gone,
+    /// The same, and the instance admin was told if they are to be.
+    GoneAndTold,
+    /// It waits in memory.
+    Held,
+}
+
+impl From<Unrecorded> for NotKept {
+    fn from(why: Unrecorded) -> Self {
+        Self {
+            why,
+            fate: Fate::Gone,
+        }
+    }
 }
 
 /// What the link knows of the spool. It alone puts entries there, so it knows what it was told last.
@@ -152,6 +186,9 @@ pub(super) struct Link {
     backlog: Backlog,
     /// The first entries of the spool, read and not sent.
     page: VecDeque<Spooled>,
+    held: Held,
+    losses: Arc<Losses>,
+    is_stopping: bool,
     /// How many were altered since the spool was last told how far they were sent.
     altered: u64,
     /// When the spool is looked at again, or its first entry tried again, whichever is awaited.
@@ -180,6 +217,7 @@ impl Link {
         thread: Arc<SocketThread>,
         alerts: Arc<Alerts>,
         core_db: Arc<Opening>,
+        (held, losses): (Held, Arc<Losses>),
         bounds: Bounds,
     ) -> Self {
         Self {
@@ -195,6 +233,9 @@ impl Link {
             ailing: None,
             backlog: Backlog::Unknown,
             page: VecDeque::new(),
+            held,
+            losses,
+            is_stopping: false,
             altered: 0,
             due: Instant::now(),
             is_full: false,
@@ -236,16 +277,41 @@ impl Link {
             }
             // Twice what came and one, in no less time, so that the spool empties while entries keep coming.
             let time = begun.elapsed().max(self.bounds.again);
+            self.release(2 * answered + 1, time).await;
             self.send_waiting(2 * answered + 1, time).await;
             self.compare().await;
             self.tell_uncompared();
+            if self.held.is_empty() {
+                self.losses.end(self.bounds.owed);
+            }
         }
     }
 
     async fn answer(&mut self, Asked { ask, until, reply }: Asked) {
         let answer = match ask {
-            Ask::Append(owed, room) => self.append(owed, room, until).await,
-            Ask::Presence(need) => self.present(need, until).await,
+            Ask::Append(owed, room, ticket) => {
+                let appended = self.append(owed, room, until).await;
+                if let Some(ticket) = ticket {
+                    match appended {
+                        Ok(_) => ticket.keep(),
+                        Err(error) if error.fate == Fate::Held => self.held.give_last(ticket),
+                        Err(_) => drop(ticket),
+                    }
+                }
+                if let (Room::Memory(standing), Err(error)) = (room, appended)
+                    && error.fate == Fate::Gone
+                {
+                    self.tell_lost(standing);
+                }
+                appended
+            }
+            Ask::Settle => {
+                self.is_stopping = true;
+                // There is no later time.
+                self.due = self.due.min(Instant::now());
+                Ok(Kept::InLog)
+            }
+            Ask::Presence(need) => self.present(need, until).await.map_err(NotKept::from),
         };
         // Whoever asked may have left.
         let _ = reply.send(answer);
@@ -274,7 +340,15 @@ impl Link {
             _ => Some(self.due),
         };
         let compare = self.is_to_compare().then_some(self.compare_at);
-        let due = [due, compare, self.uncompared_until()];
+        let lost = self.losses.latest().filter(|_| self.held.is_empty());
+        let lost = lost.map(|latest| latest + self.bounds.owed);
+        let due = [
+            due,
+            compare,
+            self.uncompared_until(),
+            self.held_until(),
+            lost,
+        ];
         let due = due.into_iter().flatten().min();
         let spool = async {
             match due {
@@ -330,7 +404,7 @@ impl Link {
     /// wait. One that is made says nothing of the log.
     async fn end_connection(&mut self) {
         if let Err(error) = self.made_connection().await
-            && self.waiting() > 0
+            && (self.waiting() > 0 || !self.held.is_empty())
         {
             let ailing = Ailing {
                 why: Unrecorded::Away,
@@ -361,9 +435,16 @@ impl Link {
         owed: OwedEntry,
         room: Room,
         until: Instant,
-    ) -> Result<Kept, Unrecorded> {
+    ) -> Result<Kept, NotKept> {
+        if !self.held.is_empty() {
+            let why = self.why_held();
+            return Err(match room {
+                Room::Memory(standing) => self.hold(owed, standing, why),
+                Room::Spool(_) | Room::File => why.into(),
+            });
+        }
         self.look(until).await;
-        let has_spool = matches!((self.backlog, room), (Backlog::Known(_), Room::Spool(_)));
+        let has_spool = matches!(self.backlog, Backlog::Known(_)) && room != Room::File;
         // The writer has its whole time for what it is asked, and that may be more than is left here.
         let needed = if has_spool {
             self.bounds.spool
@@ -372,8 +453,7 @@ impl Link {
         };
         let mut was_sent = false;
         let why = if self.backlog == Backlog::Unknown {
-            // Asked again when that is known.
-            return Err(Unrecorded::Away);
+            Unrecorded::Away
         } else if self.waiting() > 0 {
             self.why_or(Unrecorded::CatchingUp)
         } else if Instant::now() + needed >= until {
@@ -385,22 +465,29 @@ impl Link {
             was_sent = true;
             match self.exchange(Sent::Entry(owed.entry())).await {
                 Ok(()) => return Ok(Kept::InLog),
-                Err(error) if error.is_of_the_entry() => return Err(error),
+                Err(error) if error.is_of_the_entry() => return Err(error.into()),
                 Err(error) => error,
             }
         };
-        let (Room::Spool(standing), Backlog::Known(_)) = (room, self.backlog) else {
-            return Err(why);
+        let standing = match (room, self.backlog) {
+            (Room::Spool(standing), Backlog::Known(_)) => standing,
+            (Room::Memory(standing), Backlog::Known(_)) => {
+                let may_be_sent = !was_sent && Instant::now() < until;
+                return self.keep_unfiled(owed, standing, why, may_be_sent).await;
+            }
+            (Room::Memory(standing), _) => return Err(self.hold(owed, standing, why)),
+            _ => return Err(why.into()),
         };
         let sent = Sent::Entry(owed.entry());
         match self.spool(owed.clone(), standing).await {
             Ok(()) => Ok(Kept::Spooled),
-            Err(SpoolRefused::Full) => Err(Unrecorded::SpoolFull),
+            Err(SpoolRefused::Full) => Err(Unrecorded::SpoolFull.into()),
             // The Core stops: what waits is for the next one, and this entry for the log or for nothing.
             Err(SpoolRefused::Over) if !was_sent && Instant::now() < until => {
-                self.exchange(sent).await.map(|()| Kept::InLog)
+                self.exchange(sent).await?;
+                Ok(Kept::InLog)
             }
-            Err(_) => Err(why),
+            Err(_) => Err(why.into()),
         }
     }
 
@@ -418,6 +505,10 @@ impl Link {
             }
             None => Err(SpoolRefused::Unavailable),
         };
+        self.spooled(spooled)
+    }
+
+    fn spooled(&mut self, spooled: Result<SpoolState, SpoolRefused>) -> Result<(), SpoolRefused> {
         if spooled == Err(SpoolRefused::Full) {
             self.say_full();
         } else {
@@ -426,8 +517,200 @@ impl Link {
         spooled.map(drop)
     }
 
+    /// Has `owed`, which no file has, wait in the spool, or in memory when that does not answer. Nothing is held
+    /// before it.
+    async fn keep_unfiled(
+        &mut self,
+        owed: OwedEntry,
+        standing: Standing,
+        why: Unrecorded,
+        may_be_sent: bool,
+    ) -> Result<Kept, NotKept> {
+        let held = self.hold(owed, standing, why);
+        match self.spool_held().await {
+            Ok(()) => Ok(Kept::Spooled),
+            Err(SpoolRefused::Full) => Err(NotKept {
+                why: Unrecorded::SpoolFull,
+                fate: Fate::GoneAndTold,
+            }),
+            // The Core stops: what waits is for the next one, and this entry for the log or for nothing.
+            Err(SpoolRefused::Over) if may_be_sent && self.record_held().await => Ok(Kept::InLog),
+            Err(_) => Err(held),
+        }
+    }
+
+    /// Has `owed`, which nothing took for `why`, wait in memory behind the others, and gives what is said of it.
+    fn hold(&mut self, owed: OwedEntry, standing: Standing, why: Unrecorded) -> NotKept {
+        let fate = if self.held.push(owed, standing) {
+            Fate::Held
+        } else {
+            self.losses.add();
+            Fate::GoneAndTold
+        };
+        NotKept { why, fate }
+    }
+
+    /// Why nothing goes on while entries are held.
+    fn why_held(&self) -> Unrecorded {
+        match self.backlog {
+            Backlog::Unknown => Unrecorded::Away,
+            Backlog::Known(_) | Backlog::None => self.why_or(Unrecorded::CatchingUp),
+        }
+    }
+
+    /// Tells the instance admin of an entry of `standing` that is lost, when it is of the emergency set.
+    fn tell_lost(&self, standing: Standing) {
+        if standing == Standing::Emergency {
+            self.alerts.raise(InstanceAdminAlert::AuditEntryLost);
+        }
+    }
+
+    /// The first entry that is held waits no more, and nothing has it.
+    fn give_up_held(&mut self, error: Unrecorded) {
+        if let Some((owed, standing)) = self.held.first() {
+            let entry = owed.entry();
+            log::line(format_args!(
+                "audit: the entry {} of {}, which waited in memory, is given up: {error}",
+                entry.id, entry.action
+            ));
+            self.tell_lost(standing);
+        }
+        self.held.drop_first();
+    }
+
+    /// Has the first entry that is held wait in the spool. One that `core.db` is late to take stays the first.
+    async fn spool_held(&mut self) -> Result<(), SpoolRefused> {
+        let Some((owed, standing)) = self.held.first() else {
+            return Ok(());
+        };
+        let owed = owed.clone();
+        let core_db = Arc::clone(&self.core_db);
+        let spooling = self.held.spooling.get_or_insert_with(|| {
+            tokio::spawn(async move {
+                match core_db.get() {
+                    Some(core_db) => core_db.spool(owed, standing).await,
+                    None => Err(SpoolRefused::Unavailable),
+                }
+            })
+        });
+        let spooled = match timeout_at(Instant::now() + self.bounds.spool, spooling).await {
+            Ok(ended) => {
+                self.held.spooling = None;
+                // A task ends otherwise only with the runtime, or by a panic, which aborts (D131).
+                ended.unwrap_or(Err(SpoolRefused::Unknown))
+            }
+            Err(_) => Err(SpoolRefused::Unknown),
+        };
+        if spooled.is_ok() {
+            self.held.pass();
+        }
+        let spooled = self.spooled(spooled);
+        if spooled == Err(SpoolRefused::Full) {
+            self.give_up_held(Unrecorded::SpoolFull);
+        }
+        spooled
+    }
+
+    /// One attempt to have the log take the first entry that is held; false when it is still held.
+    async fn record_held(&mut self) -> bool {
+        if self.connection.is_none() {
+            self.advance_connection().await;
+        }
+        let Some((owed, _)) = self.held.first() else {
+            return false;
+        };
+        if self.connection.is_none() {
+            self.due = self.due.max(Instant::now() + self.bounds.again);
+            return false;
+        }
+        let owed = owed.clone();
+        match self.record_waiting(owed.entry()).await {
+            Ok(()) => self.held.pass(),
+            Err(error) if error.is_of_the_entry() => self.give_up_held(error),
+            Err(_) => return false,
+        }
+        true
+    }
+
+    /// Whether what is held goes to the log and not to the spool. That of a Core that stops may be in the spool as
+    /// well, when `core.db` was late: the next one sends it again, and the log has it once.
+    fn is_past_the_spool(&self) -> bool {
+        match self.backlog {
+            Backlog::Known(_) => false,
+            Backlog::Unknown => self.is_stopping,
+            Backlog::None => true,
+        }
+    }
+
+    /// When the first entry that is held is tried again.
+    fn held_until(&self) -> Option<Instant> {
+        if self.held.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        let is_free = matches!(self.backlog, Backlog::Known(_))
+            || self.is_past_the_spool() && self.connection.is_some() && self.ailing.is_none();
+        Some(match &self.held.spooling {
+            Some(spooling) if !self.is_stopping && !spooling.is_finished() => {
+                now + self.bounds.again
+            }
+            Some(_) if !self.is_stopping => now,
+            _ if is_free => now,
+            _ => self.due,
+        })
+    }
+
+    /// Sends the first entries that are held where they go, `most` at most and for `time`.
+    async fn release(&mut self, most: usize, time: Duration) {
+        let begun = Instant::now();
+        for _ in 0..most {
+            if self.held.is_empty() || !self.release_first().await || begun.elapsed() >= time {
+                return;
+            }
+        }
+    }
+
+    /// Sends all that is held, for what may begin only behind it: false when some of it is still held.
+    async fn clear_held(&mut self, until: Instant) -> bool {
+        let until = until.min(Instant::now() + self.bounds.spool);
+        let is_to_ask = !self.held.is_empty() && self.is_past_the_spool() && self.ailing.is_some();
+        // Whoever has the log put right is served at once.
+        if is_to_ask && self.answers(until).await.is_err() {
+            return false;
+        }
+        while !self.held.is_empty() {
+            if Instant::now() >= until || !self.release_first().await {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The first one of them; false when it is still held.
+    async fn release_first(&mut self) -> bool {
+        let is_due = Instant::now() >= self.due;
+        if let Some(spooling) = &self.held.spooling {
+            if spooling.is_finished() {
+                return self.spool_held().await.is_ok();
+            }
+            if !self.is_stopping {
+                return false;
+            }
+        } else if !matches!(self.backlog, Backlog::Known(_)) && is_due && !self.is_stopping {
+            self.look(Instant::now()).await;
+        }
+        if self.is_past_the_spool() {
+            (self.ailing.is_none() || is_due) && self.record_held().await
+        } else {
+            matches!(self.backlog, Backlog::Known(_)) && self.spool_held().await.is_ok()
+        }
+    }
+
     /// Whether what has `need` may begin.
     async fn present(&mut self, need: Need, until: Instant) -> Result<Kept, Unrecorded> {
+        if !self.clear_held(until).await {
+            return Err(self.why_held());
+        }
         self.look(until).await;
         let has_room = match self.backlog {
             Backlog::Unknown => return Err(Unrecorded::Away),
@@ -550,6 +833,10 @@ impl Link {
             return;
         }
         if !is_known {
+            // While one is on its way there, that tells.
+            if self.held.spooling.is_some() {
+                return;
+            }
             self.look(Instant::now()).await;
         }
         let begun = Instant::now();
@@ -942,8 +1229,9 @@ impl Link {
             is_told: true,
         };
         self.ail(ailing, format_args!("{error}"));
-        if had_connection && is_late {
-            // It takes connections and records nothing: each attempt holds up whoever asks meanwhile.
+        if had_connection && is_late && !self.is_stopping {
+            // It takes connections and records nothing: each attempt holds up whoever asks meanwhile. A Core that
+            // stops has no time for that pause, and the writer may be well before it ends.
             self.due = Instant::now() + self.bounds.owed;
         }
         Unrecorded::Away

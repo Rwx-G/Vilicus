@@ -103,13 +103,16 @@ test("what is no website is told as such, with the host it has", () => {
 });
 
 test("an answer of another form is none", () => {
-  const flags = { is_whole: true, has_all_links: true, has_frame: true };
+  const flags = { is_whole: true, has_all_links: true };
   assert.ok(isExternalLinks({ links: [{ shown: "" }, { shown: "x", address: "y", newer: 1 }], ...flags }));
   for (const flag of Object.keys(flags)) {
     assert.equal(isExternalLinks({ links: [], ...flags, [flag]: 1 }), false, flag);
     assert.equal(isExternalLinks({ links: [], ...flags, [flag]: undefined }), false, flag);
   }
+  assert.ok(isExternalLinks({ links: [], ...flags, frame_ticket: "a" }));
   for (const value of [
+    { links: [], ...flags, frame_ticket: 1 },
+    { links: [], ...flags, frame_ticket: null },
     null,
     {},
     { links: {}, ...flags },

@@ -1,7 +1,7 @@
 import type { SetupState } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import { type InstanceView, notSetUp, unavailable } from "./instance.ts";
-import { errorTextKey, type TextKey } from "./text.ts";
+import { errorTextKey, type TextKey, unsignedTextKey } from "./text.ts";
 
 const codeNeeded: InstanceView = {
   title: "setup.code_needed",
@@ -37,6 +37,9 @@ export function mayHaveOpened(outcome: Exclude<Outcome<never>, { kind: "answered
 
 /** What the person is told of a code that did not open the setup. */
 export function codeErrorKey(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextKey {
+  if (outcome.kind === "unsigned") {
+    return unsignedTextKey(outcome);
+  }
   const isInDoubt = outcome.kind === "no_answer" || outcome.error.retry_class === "unknown_outcome";
   return isInDoubt ? "setup.code_in_doubt" : errorTextKey(outcome.error);
 }

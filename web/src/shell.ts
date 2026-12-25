@@ -8,11 +8,14 @@ import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
-import { signIn } from "./passkey.ts";
-import { sessionView, signedOut, signInView } from "./session.ts";
+import { proveSession, signIn } from "./passkey.ts";
+import { proofView, sessionView, signedOut, signInView } from "./session.ts";
 import { setupOpen, setupView } from "./setup.ts";
 import "./setup-code.ts";
 import { text } from "./text.ts";
+
+/** What the button says for each thing a member can do. */
+const OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" } as const;
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
 class Shell extends Component {
@@ -86,7 +89,7 @@ class Shell extends Component {
    * there, and is not silent after it.
    */
   declare private isSilent: boolean;
-  /** How often the member began to sign in or out, or opened the setup. */
+  /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
   private isAsking = false;
   private next: number | undefined;
@@ -177,7 +180,7 @@ class Shell extends Component {
     void this.ask();
   };
 
-  /** Signs in or out, and shows what came of it, from its title. */
+  /** Signs in or out, or proves who is there, and shows what came of it, from its title. */
   private async runSigning(act: () => Promise<InstanceView>): Promise<void> {
     if (this.isSigning) {
       return;
@@ -196,6 +199,8 @@ class Shell extends Component {
 
   private readonly signIn = (): Promise<void> => this.runSigning(async () => signInView(await signIn()));
 
+  private readonly prove = (): Promise<void> => this.runSigning(async () => proofView(await proveSession()));
+
   private readonly signOut = (): Promise<void> =>
     this.runSigning(async () => {
       const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
@@ -208,6 +213,17 @@ class Shell extends Component {
     this.instance = setupOpen;
     await this.updateComplete;
     this.focusTitle();
+  };
+
+  private readonly runOffer = (): Promise<void> => {
+    switch (this.instance.offer) {
+      case "sign_out":
+        return this.signOut();
+      case "prove":
+        return this.prove();
+      default:
+        return this.signIn();
+    }
   };
 
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
@@ -263,11 +279,16 @@ class Shell extends Component {
     if (this.isSilent) {
       return html`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer } = this.instance;
+    const { title, explanation, again, offer, proofMinutes } = this.instance;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
+        ${proofMinutes === undefined
+          ? nothing
+          : html`<p class="quiet">${proofMinutes % 60 === 0
+              ? text("session.proof_every.hours", { hours: proofMinutes / 60 })
+              : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
       ${offer ? this.offered(offer) : nothing}
@@ -283,9 +304,7 @@ class Shell extends Component {
     if (offer === "setup_code") {
       return html`<vilicus-setup-code @opened=${this.setupOpened}></vilicus-setup-code>`;
     }
-    return html`<button type="button" @click=${offer === "sign_in" ? this.signIn : this.signOut}>
-      ${text(offer === "sign_in" ? "action.sign_in" : "action.sign_out")}
-    </button>`;
+    return html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
   }
 
   /** What the page waits for, or does next without the member. */

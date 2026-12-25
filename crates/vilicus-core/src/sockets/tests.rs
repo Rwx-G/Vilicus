@@ -617,8 +617,8 @@ fn the_cgroup_of_a_unit_is_pinned_once_it_is_known() {
     assert_eq!(said.asked.load(Ordering::SeqCst), 2);
 }
 
-/// A unit that is not active yet refuses its clients, with one question for a burst of them, and is asked
-/// about again after a while. Then it is served, and a restart changes nothing.
+/// While systemd says no cgroup, a burst of clients makes one question. It is asked about again after a while. Then the
+/// unit is served, and a restart changes nothing.
 #[test]
 fn a_unit_without_an_answer_is_asked_about_again_and_not_at_once() {
     const AGAIN: Duration = Duration::from_millis(700);
@@ -627,11 +627,11 @@ fn a_unit_without_an_answer_is_asked_about_again_and_not_at_once() {
         ..LIMITS
     });
     core.list(GROUP, &[std::process::id()]);
-    let is_active = Arc::new(AtomicBool::new(false));
-    let active = Arc::clone(&is_active);
-    let said = Said::new(move || {
-        let is_active = active.load(Ordering::SeqCst);
-        Ok(if is_active { GROUP } else { "" }.to_owned())
+    let is_known = Arc::new(AtomicBool::new(false));
+    let known = Arc::clone(&is_known);
+    let said = Said::new(move || match known.load(Ordering::SeqCst) {
+        true => Ok(GROUP.to_owned()),
+        false => Err(io::ErrorKind::Other.into()),
     });
     core.listen(&core.unit, Arc::clone(&said) as Arc<dyn UnitCgroups>);
     let begun = Instant::now();
@@ -639,14 +639,158 @@ fn a_unit_without_an_answer_is_asked_about_again_and_not_at_once() {
     if begun.elapsed() < AGAIN {
         assert_eq!(said.asked.load(Ordering::SeqCst), 1);
     }
-    core.refused(&core.unit, Refusal::UnitNotActive);
-    is_active.store(true, Ordering::SeqCst);
+    core.refused(&core.unit, Refusal::CgroupUnknown);
+    is_known.store(true, Ordering::SeqCst);
     std::thread::sleep(AGAIN);
     core.greeted();
-    is_active.store(false, Ordering::SeqCst);
+    is_known.store(false, Ordering::SeqCst);
     let asked = said.asked.load(Ordering::SeqCst);
     core.greeted();
     assert_eq!(said.asked.load(Ordering::SeqCst), asked, "pinned");
+}
+
+/// A unit that is started again while the Core asks about the process before: that one is refused, and the new one,
+/// which comes at once, is not refused by the answer about the other. It waits for a question of its own, and there
+/// are no more of them for it.
+#[test]
+fn a_unit_that_is_started_again_is_not_refused_for_the_one_before() {
+    const AGAIN: Duration = Duration::from_millis(700);
+    let core = Core::new(Limits {
+        cgroup_again: AGAIN,
+        ..LIMITS
+    });
+    core.list(GROUP, &[std::process::id()]);
+    let asked_at = Arc::new(Mutex::new(Vec::new()));
+    let (is_active, asked) = (Arc::new(AtomicBool::new(false)), Arc::clone(&asked_at));
+    let active = Arc::clone(&is_active);
+    let said = Said::new(move || {
+        asked.lock().expect("the questions").push(Instant::now());
+        let is_active = active.load(Ordering::SeqCst);
+        Ok(if is_active { GROUP } else { "" }.to_owned())
+    });
+    core.listen(&core.unit, said);
+    assert!(core.connect().is_closed());
+    core.refused(&core.unit, Refusal::UnitNotActive);
+    // It is still not active for the next one, which waits too.
+    assert!(core.connect().is_closed());
+    is_active.store(true, Ordering::SeqCst);
+    core.greeted();
+    let asked_at = asked_at.lock().expect("the questions");
+    assert_eq!(asked_at.len(), 3);
+    assert!(asked_at.is_sorted_by(|one, next| *next - *one >= AGAIN));
+}
+
+/// A unit that was not active when a first client came, which was refused. Whoever comes next waits, and `active` says
+/// what its cgroup is, or nothing.
+fn after_an_inactive_unit(
+    limits: Limits,
+    active: impl Fn(&Path) -> String + Send + Sync + 'static,
+) -> (Core, Arc<Said>) {
+    let core = Core::new(limits);
+    let (root, is_first) = (core.cgroups.clone(), AtomicBool::new(true));
+    let said = Said::new(move || {
+        let is_first = is_first.swap(false, Ordering::SeqCst);
+        Ok(if is_first {
+            String::new()
+        } else {
+            active(&root)
+        })
+    });
+    core.listen(&core.unit, Arc::clone(&said) as Arc<dyn UnitCgroups>);
+    assert!(core.connect().is_closed());
+    core.refused(&core.unit, Refusal::UnitNotActive);
+    (core, said)
+}
+
+/// Who waited is checked against the new answer: a process that is not of the unit is refused, and told as one.
+#[test]
+fn who_waited_for_the_next_answer_is_checked_against_it() {
+    let limits = Limits {
+        cgroup_again: Duration::from_millis(300),
+        ..LIMITS
+    };
+    let (core, said) = after_an_inactive_unit(limits, |root| {
+        list(root, GROUP, &[1]);
+        GROUP.to_owned()
+    });
+    let mut client = core.connect();
+    let _ = frame::write_message(
+        &mut client.0,
+        SocketKind::Control,
+        &hello(&core.unit, PEER_PROTOCOL),
+    );
+    assert!(client.is_closed());
+    core.refused(&core.unit, Refusal::OtherUnit);
+    assert_eq!((said.asked.load(Ordering::SeqCst), core.asked()), (2, 0));
+}
+
+/// A process that ended while it waited is refused, though its pid is in the new list, as when a process of the unit
+/// took the number.
+#[test]
+fn who_ended_while_it_waited_is_refused() {
+    let limits = Limits {
+        cgroup_again: Duration::from_millis(300),
+        ..LIMITS
+    };
+    let (told, ended) = mpsc::channel::<u32>();
+    let ended = Mutex::new(ended);
+    let (core, said) = after_an_inactive_unit(limits, move |root| {
+        let pid = ended.lock().expect("one at a time").recv_timeout(LONG);
+        list(root, GROUP, &[pid.expect("ended")]);
+        GROUP.to_owned()
+    });
+    let mut child = peer(&core.path(&core.unit), "exit")
+        .spawn()
+        .expect("started");
+    assert!(child.wait().expect("ended").success());
+    told.send(child.id()).expect("asked");
+    core.refused(&core.unit, Refusal::PeerExited);
+    assert_eq!((said.asked.load(Ordering::SeqCst), core.asked()), (2, 0));
+}
+
+/// Clients that take every place of the socket of a unit that is not active, and wait there: another unit is served
+/// meanwhile, and a Core that stops closes them at once.
+#[test]
+fn who_waits_for_an_answer_holds_up_neither_another_unit_nor_the_stop() {
+    const OTHER: &str = "vilicus-plugin@other-unit.service";
+    let limits = Limits {
+        cgroup_again: LONG * 10,
+        cgroup: LONG * 10,
+        ..LIMITS
+    };
+    let (core, said) = after_an_inactive_unit(limits, |_| String::new());
+    core.list(GROUP, &[std::process::id()]);
+    core.listen(OTHER, Said::new(|| Ok(GROUP.to_owned())));
+    let mut waiting: Vec<Client> = (0..LIMITS.connections).map(|_| core.connect()).collect();
+    assert!(waiting.iter_mut().all(Client::is_kept_waiting));
+    let mut other = Client::connect(&core.path(OTHER));
+    other.greet(OTHER);
+    assert!(waiting.iter_mut().all(Client::is_kept_waiting));
+    core.stop.begin();
+    assert!(waiting.iter_mut().all(Client::is_closed));
+    assert_eq!(said.asked.load(Ordering::SeqCst), 1);
+}
+
+/// A unit that is really not active: who waited is refused by the answer to one question, however many they are, so
+/// the wait of each has an end.
+#[test]
+fn who_waits_is_refused_by_the_next_answer() {
+    const AGAIN: Duration = Duration::from_secs(3);
+    let limits = Limits {
+        cgroup_again: AGAIN,
+        ..LIMITS
+    };
+    let begun = Instant::now();
+    let (core, said) = after_an_inactive_unit(limits, |_| String::new());
+    let mut waiting: Vec<Client> = (0..LIMITS.connections).map(|_| core.connect()).collect();
+    let is_waiting = waiting.iter_mut().all(Client::is_kept_waiting);
+    let all_came = begun.elapsed() < AGAIN;
+    assert!(is_waiting || !all_came);
+    assert!(waiting.iter_mut().all(Client::is_closed));
+    // One that comes after that question began has the next one.
+    if all_came {
+        assert_eq!(said.asked.load(Ordering::SeqCst), 2);
+    }
 }
 
 // The units helper (D166)

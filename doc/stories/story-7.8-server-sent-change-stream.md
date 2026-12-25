@@ -20,6 +20,7 @@ So that I see pending requests and alerts without reloading, while no data trave
 **Given** a paired browser with a web session
 **When** the client opens the change stream with a signed request
 **Then** the Gateway serves one server-sent event stream for that session
+**And** the headers of that answer come at once, since the next request of the session waits for them (D184)
 
 **AC2 (AD-56, UX-DR7)**
 **Given** a change in data the member may read
@@ -31,6 +32,11 @@ So that I see pending requests and alerts without reloading, while no data trave
 **Given** the stream is unavailable
 **When** the client detects it
 **Then** it polls every 30 seconds until the stream comes back
+**And** neither a poll nor the open stream counts as activity, so a session nobody uses ends after 15 minutes (D90, D184)
+**And** a read that the client makes by itself after a notice is told apart from one the member asks for, by a mark in the signed path or by a route of its own (D184, point 6)
+**And** a logout, an end of the session, a passkey that falls due or a removed device ends the open stream
+**And** the tabs of a browser share one stream, since a browser opens about six connections to a host over HTTP/1.1
+**And** the stream has its own limits in the Gateway, whose connections, places and answers are bounded for short requests, and a sign of life with `X-Accel-Buffering: no` for a reverse proxy
 
 **AC4 (AD-19, AD-56)**
 **Given** the production CSP

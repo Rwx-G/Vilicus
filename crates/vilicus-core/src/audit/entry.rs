@@ -161,6 +161,15 @@ pub(crate) enum Share {
     Emergency,
 }
 
+/// Who made the Core record an entry, as far as it knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin<'a> {
+    /// Somebody who showed who they are, or whom a socket tells.
+    Known(Principal, Option<Id>),
+    /// Whoever failed at this: the member they named may be anybody else.
+    Unproven(&'a ActionName),
+}
+
 /// How a member came in or went out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Authentication {
@@ -180,11 +189,18 @@ pub(crate) enum Authentication {
     PasskeyAdded,
     /// They gave the bootstrap token, which opens the setup of the instance. Nobody is a member yet.
     Setup,
+    /// A request came in their session, and not as their device signs them.
+    Request,
+    /// They showed with a passkey that it is still them, or failed to.
+    SessionProof,
+    /// A device was paired with them.
+    DeviceAdded,
+    /// A device of theirs was removed.
+    DeviceRemoved,
 }
 
 impl Authentication {
-    /// Every one, for the tests that go over them.
-    #[cfg(test)]
+    /// Every one.
     pub(crate) const ALL: &'static [Self] = &[
         Self::Unlock,
         Self::Lock,
@@ -194,6 +210,10 @@ impl Authentication {
         Self::StepUp,
         Self::PasskeyAdded,
         Self::Setup,
+        Self::Request,
+        Self::SessionProof,
+        Self::DeviceAdded,
+        Self::DeviceRemoved,
     ];
 
     fn action(self) -> ActionName {
@@ -206,16 +226,31 @@ impl Authentication {
             Self::StepUp => "member.step_up",
             Self::PasskeyAdded => "member.add_passkey",
             Self::Setup => "bootstrap.open",
+            Self::Request => "member.use_session",
+            Self::SessionProof => "member.prove_session",
+            Self::DeviceAdded => "member.add_device",
+            Self::DeviceRemoved => "member.remove_device",
         })
     }
 
     /// Section 17 names the cancellation of a recovery, and not a recovery: it is not urgent, since it waits
     /// for days, and it is what an attacker with a stolen secret would try unseen. A login is of the set because
-    /// what the set names is reached through one, and a logout because it only takes access away.
+    /// what the set names is reached through one, and a logout because it only takes access away. The same goes for
+    /// the proof of a session, without which it does not go on, and for the removal of a device.
     pub(crate) const fn standing(self) -> Standing {
         match self {
-            Self::Unlock | Self::Lock | Self::Login | Self::Logout => Standing::Emergency,
-            Self::Recovery | Self::StepUp | Self::PasskeyAdded | Self::Setup => Standing::Ordinary,
+            Self::Unlock
+            | Self::Lock
+            | Self::Login
+            | Self::Logout
+            | Self::SessionProof
+            | Self::DeviceRemoved => Standing::Emergency,
+            Self::Recovery
+            | Self::StepUp
+            | Self::PasskeyAdded
+            | Self::Setup
+            | Self::Request
+            | Self::DeviceAdded => Standing::Ordinary,
         }
     }
 }
@@ -429,6 +464,25 @@ impl OwedEntry {
             | (_, Standing::Ordinary, Tier::Read) => Share::NoEffect,
             (_, Standing::Emergency, _) => Share::Emergency,
             (_, Standing::Ordinary, _) => Share::Write,
+        }
+    }
+
+    /// Who made the Core record it.
+    pub(crate) fn origin(&self) -> Origin<'_> {
+        let AuditEntry {
+            action,
+            outcome,
+            principal,
+            member,
+            ..
+        } = &*self.0;
+        let is_authentication = Authentication::ALL
+            .iter()
+            .any(|how| how.action() == *action);
+        if is_authentication && *outcome != AuditOutcome::Done {
+            Origin::Unproven(action)
+        } else {
+            Origin::Known(*principal, *member)
         }
     }
 

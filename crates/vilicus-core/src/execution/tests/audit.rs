@@ -57,6 +57,10 @@ kinds!(
     Setup,
     Status,
     BootstrapToken,
+    RequestRefusal,
+    SessionProof,
+    DeviceAdded,
+    DeviceRemoved,
     Confirmed,
     Intrusion,
 );
@@ -89,6 +93,10 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::StepUp => Kind::StepUpRefusal,
             Authentication::PasskeyAdded => Kind::PasskeyAdded,
             Authentication::Setup => Kind::Setup,
+            Authentication::Request => Kind::RequestRefusal,
+            Authentication::SessionProof => Kind::SessionProof,
+            Authentication::DeviceAdded => Kind::DeviceAdded,
+            Authentication::DeviceRemoved => Kind::DeviceRemoved,
         },
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::Intrusion { .. } => Kind::Intrusion,
@@ -258,6 +266,18 @@ impl Core {
                 self.wait(asked).expect("made");
                 "bootstrap.token"
             }
+            Kind::RequestRefusal => {
+                self.authenticate(Authentication::Request, "member.use_session")
+            }
+            Kind::SessionProof => {
+                self.authenticate(Authentication::SessionProof, "member.prove_session")
+            }
+            Kind::DeviceAdded => {
+                self.authenticate(Authentication::DeviceAdded, "member.add_device")
+            }
+            Kind::DeviceRemoved => {
+                self.authenticate(Authentication::DeviceRemoved, "member.remove_device")
+            }
             Kind::Confirmed => {
                 let audited = audited();
                 let recorded = trail.record(Recorded::Confirmed {
@@ -301,6 +321,10 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::StepUpRefusal
             | Kind::PasskeyAdded
             | Kind::Setup
+            | Kind::RequestRefusal
+            | Kind::SessionProof
+            | Kind::DeviceAdded
+            | Kind::DeviceRemoved
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction => Principal::Event,
             Kind::Status

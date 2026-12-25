@@ -324,6 +324,24 @@ fn a_stream_ends_when_the_time_of_its_session_does() {
     }
 }
 
+/// Of several streams, the one whose session ends first has the question answered.
+#[test]
+fn the_first_end_of_several_is_told_as_it_comes() {
+    let soon = Duration::from_millis(300);
+    let (core, soft, mut page) = signed_in("streams-first-end");
+    core.clocks.pass(SESSION_IDLE - soon);
+    let ending = core.stream(&mut page).expect("opened");
+    let lasting = core.stream(&mut core.page_elsewhere(&soft));
+    let lasting = held(lasting.expect("opened"), 0);
+    let asked = [held(ending, 0), lasting];
+    let begun = std::time::Instant::now();
+    let question = core.wait_for_news(&asked);
+    core.clocks.pass(soon);
+    let news = core.wait(question.answer);
+    assert!(is_over(&news) && news.len() == 1 && news[0].stream == ending);
+    assert!(begun.elapsed() < Duration::from_secs(10));
+}
+
 /// The review of Story 7.7: a passkey gives the session another id, and leaves its stream as it is.
 #[test]
 fn a_passkey_leaves_the_stream_as_it_is() {
@@ -400,6 +418,11 @@ fn streams_have_so_many_places() {
     let mut of_noe = core.page(&core.register(noe(), 2));
     assert!(core.stream(&mut of_noe).is_ok());
     assert_eq!(core.told(&opened), []);
+    // One that is asked about stays, however long.
+    for _ in 0..3 {
+        core.clocks.pass(UNASKED - MOMENT);
+        assert_eq!(core.told(&opened), []);
+    }
     // One is not asked about any more.
     let gone = opened.pop().expect("one");
     assert_eq!(core.told(&opened), []);

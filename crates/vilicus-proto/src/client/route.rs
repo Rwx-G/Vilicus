@@ -651,6 +651,8 @@ pub(super) mod tests {
                 } => {
                     assert!(!route.needs_session, "{}", route.path);
                     assert_eq!(read, Err(ApiError::NotFound));
+                    let marked = route.is_by_itself(Some(BY_ITSELF));
+                    assert_eq!(marked, Err(ApiError::QueryRefused), "{}", route.path);
                 }
             }
             for (method, path) in [

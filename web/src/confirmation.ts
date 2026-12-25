@@ -17,6 +17,13 @@ export const waiting: ConfirmationView = {
   isOpen: true,
 };
 
+/** For a request that this client cannot read, or that is not the action it was to show. */
+export const unreadable: ConfirmationView = {
+  title: "confirm.unreadable",
+  explanation: "confirm.unreadable.explanation",
+  isOpen: false,
+};
+
 export function confirmationView(outcome: Outcome<StepUpResult> | NoAssertion): ConfirmationView {
   switch (outcome.kind) {
     case "answered":

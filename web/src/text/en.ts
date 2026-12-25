@@ -40,6 +40,9 @@ export const en = {
   "passkey.none": "This browser does not support passkeys. Use an up-to-date browser.",
   "confirm.waiting": "Confirm with your passkey",
   "confirm.waiting.explanation": "Nothing is done until you confirm.",
+  "confirm.unreadable": "Vilicus cannot show this action",
+  "confirm.unreadable.explanation":
+    "This page cannot tell what there is to confirm, so nothing was done. Reload the page and start again.",
   "confirm.done": "Done",
   "confirm.done.explanation": "You confirmed, and Vilicus did it.",
   "confirm.not_done": "This was not done",

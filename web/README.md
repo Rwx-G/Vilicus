@@ -12,7 +12,8 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
-| `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. No page uses it yet, so the bundle does not have it: the first story with such an action does |
+| `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it. No page uses one yet, so the bundle does not have it: the first story with such an action does |
+| `src/asked.ts` | What a member confirms, read of the bytes that are signed |
 | `src/component.ts` | What each component is made from: it follows the language of the page |
 | `src/language.ts` | The languages there are, and the one the page is in |
 | `src/set-language.ts` | Sets it, for the setting of a member. Nothing calls it before a session tells one |
@@ -20,6 +21,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/text/en.ts`, `src/text/fr.ts` | The catalogs: every text, in English and in French |
 | `src/text/message.ts` | What the compiler asks of a catalog |
 | `src/client.css`, `src/index.html` | The colours and the document |
+| `src/api/cbor.ts` | Reads the canonical encoding of the Core, for these bytes alone |
 | `src/api/request.ts` | A request, and the check of its answer |
 | `src/api/client-api.generated.ts` | The requests, answers and errors, printed by `vilicus-proto`. Never edited or formatted by hand |
 | `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
@@ -67,6 +69,12 @@ How they are written:
 - French terms: household, *foyer*, but *le réseau de la maison*; member, *membre*; instance, *instance*; passphrase, *phrase secrète*; to sign in, *se connecter*; passkey, *clé d’accès*; session, *session*; audit log, *journal d’audit*; setup, *configuration*; server, *serveur*.
 - Titles and buttons have a capital on their first word alone, in both languages, and no full stop. A button is a verb, in French in the infinitive.
 - French has a narrow no-break space (`\u202f`) before `;`, `:`, `!` and `?` and inside « », the apostrophe ’, and a no-break space (`\u00a0`) between a number and its noun. `catalogs.mjs` asks for them, and leaves alone a time (10:30), an address and "de 10 à 20". The two spaces are written as escapes, so that they are seen in a review.
+
+## An action to confirm
+
+An action that needs a passkey has an element made from `Confirm`: the name the Core has for it, what reads its parameters, and what says them. The page gives the element the prompt that the route answered, and nothing else. What a member reads comes from the bytes they sign, which are those the Core executes, so a page cannot show one thing and have another confirmed. Bytes that the element does not know to the last field offer nothing to confirm. `browser/confirming.ts` has an example.
+
+`describe` says all that the action decides, in texts of the catalogs. What somebody else wrote, such as the name of a file, goes to a place of its own in a text and is not relied on alone: it can be made to look like something else.
 
 ## Tests in browsers, types and packages
 

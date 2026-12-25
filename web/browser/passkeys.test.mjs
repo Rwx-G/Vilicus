@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import net from "node:net";
 import { after, before, beforeEach, describe, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 
 import { bundle } from "../build.mjs";
 import { routes } from "../src/api/client-api.generated.ts";
@@ -219,22 +220,45 @@ for (const browser of BROWSERS) {
       const member = await enrol();
       const session = await signIn();
       const begin = (text) => answered({ begin_step_up: { session, text } });
-      const show = (asked, what = "It says something.") =>
-        page.evaluate(([asked, what]) => globalThis.showPrompt(asked, what), [asked, what]);
+      const show = (asked, isOther) =>
+        page.evaluate(([asked, isOther]) => globalThis.showPrompt(asked, isOther), [asked, isOther]);
+      const shows = (text) => page.getByText(`It says: ${text}`, { exact: true }).waitFor();
       const confirm = () => button("action.confirm").click();
       const executed = () => answered({ executed: {} });
       const before = (await executed()).length;
 
       const first = await begin("first");
-      await show(first, "It says the first.");
+      await show(first);
       await title("confirm.waiting").waitFor();
-      await page.getByText("It says the first.").waitFor();
+      await shows("first");
       assert.equal((await executed()).length, before);
       await confirm();
       await title("confirm.done").waitFor();
       assert.deepEqual((await executed()).slice(before), ["first"]);
       assert.equal(await page.evaluate(() => globalThis.confirmed), 1);
       assert.equal(await page.getByRole("button").count(), 0);
+
+      // What is on the screen comes from the bytes that are signed, and so it is what is done: also when the page gives
+      // another prompt as the member confirms, and when it was another action that it wanted to show.
+      const [seen, next] = [await begin("seen"), await begin("next")];
+      await show(seen);
+      await shows("seen");
+      await page.evaluate((asked) => {
+        const element = document.body.firstElementChild;
+        globalThis.givePrompt(asked);
+        element.shadowRoot.querySelector("button").click();
+      }, next);
+      await shows("next");
+      while ((await executed()).length === before + 1) {
+        await pause(20);
+      }
+      assert.deepEqual((await executed()).slice(before), ["first", "seen"]);
+      assert.equal(await page.evaluate(() => globalThis.confirmed), 1, "it says nothing of the one that is shown");
+      await title("confirm.waiting").waitFor();
+      await show(next, true);
+      await title("confirm.unreadable").waitFor();
+      assert.equal(await page.getByRole("button").count(), 0);
+      assert.equal(await page.getByText("next").count(), 0);
 
       const cases = [
         [first, "error.step_up.used"],
@@ -260,7 +284,7 @@ for (const browser of BROWSERS) {
       await enrol(member);
       await confirm();
       await says("error.session.ended");
-      assert.deepEqual((await executed()).slice(before), ["first"]);
+      assert.deepEqual((await executed()).slice(before), ["first", "seen"]);
       assert.deepEqual(faults, []);
     });
 

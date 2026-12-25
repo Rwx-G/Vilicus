@@ -41,6 +41,9 @@ export const fr = {
   "passkey.none": "Ce navigateur ne gère pas les clés d’accès. Utilise un navigateur à jour.",
   "confirm.waiting": "Confirme avec ta clé d’accès",
   "confirm.waiting.explanation": "Rien n’est fait tant que tu n’as pas confirmé.",
+  "confirm.unreadable": "Vilicus ne peut pas montrer cette action",
+  "confirm.unreadable.explanation":
+    "Cette page ne sait pas dire ce qu’il y a à confirmer, donc rien n’a été fait. Recharge la page et recommence.",
   "confirm.done": "C’est fait",
   "confirm.done.explanation": "Tu as confirmé, et Vilicus l’a fait.",
   "confirm.not_done": "Cela n’a pas été fait",

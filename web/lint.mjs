@@ -36,22 +36,23 @@ export const ALLOWED = {
   globals: [
     "AbortSignal", "addEventListener", "AuthenticatorAssertionResponse", "BigInt", "clearTimeout", "crypto",
     "customElements", "Date", "document", "DOMException", "Event", "fetch", "history", "HTMLAnchorElement", "Intl",
-    "JSON", "location", "Map", "MutationObserver", "navigator", "Object", "performance", "PublicKeyCredential",
-    "RangeError", "removeEventListener", "setTimeout", "Uint8Array",
+    "JSON", "location", "Map", "MutationObserver", "navigator", "Number", "Object", "performance",
+    "PublicKeyCredential", "RangeError", "removeEventListener", "setTimeout", "TextDecoder", "Uint8Array",
   ],
   /** Members that the platform has on any of its objects: whose member one is, is not known here. */
   members: [
-    "activeElement", "altKey", "authenticatorData", "button", "challenge", "clientDataJSON", "code", "composedPath",
-    "credentials", "ctrlKey", "define", "digest", "disconnect", "dispatchEvent", "documentElement", "entries", "error",
-    "find", "focus", "format", "fromBase64", "get", "hasOwn", "hidden", "href", "instance", "isConnected", "json",
-    "kind", "lang", "login", "metaKey", "method", "name", "next", "now", "observe", "ok", "origin", "page", "path",
-    "pathname", "preventDefault", "pushState", "querySelector", "randomUUID", "rawId", "replaceAll", "request",
-    "response", "select", "shadowRoot", "shiftKey", "signature", "some", "startsWith", "stepUp", "stringify", "subtle",
-    "target", "test", "timeout", "title", "toBase64", "toISOString", "toString", "userHandle",
+    "activeElement", "altKey", "at", "authenticatorData", "button", "challenge", "clientDataJSON", "code",
+    "composedPath", "credentials", "ctrlKey", "decode", "define", "digest", "disconnect", "dispatchEvent",
+    "documentElement", "entries", "error", "find", "focus", "format", "fromBase64", "get", "has", "hasOwn", "hidden",
+    "href", "instance", "isConnected", "json", "kind", "lang", "length", "login", "metaKey", "method", "name", "next",
+    "now", "observe", "ok", "origin", "page", "path", "pathname", "preventDefault", "push", "pushState",
+    "querySelector", "randomUUID", "rawId", "replaceAll", "request", "response", "select", "shadowRoot", "shiftKey",
+    "signature", "size", "slice", "some", "startsWith", "stepUp", "stringify", "subtle", "target", "test", "timeout",
+    "title", "toBase64", "toISOString", "toString", "userHandle",
   ],
   /** In a template of Lit. */
   elements: [
-    "a", "button", "div", "h1", "header", "img", "main", "p", "picture", "slot", "source",
+    "a", "button", "div", "h1", "header", "img", "main", "p", "picture", "source",
   ],
   attributes: [
     "@click", "alt", "class", "height", "href", "media", "role", "src", "srcset", "tabindex", "type", "width",

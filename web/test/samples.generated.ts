@@ -293,3 +293,6 @@ export const notBase64Url: ReadonlyArray<string> = [
   " AAAA",
   "éé",
 ];
+
+/** What a member confirms, as the Core encodes it, and what it says. */
+export const stepUp = { request: "pGJpZFAHBwcHBwcHBwcHBwcHBwcHZmFjdGlvbmt0ZXN0YmVkLnNheWZtZW1iZXJQAX8i4nmwfMOYxNwMDAc5j2pwYXJhbWV0ZXJzWCChZHRleHR4GEl0IHNheXMgc29tZXRoaW5nIMOpbHNlLg" as Base64Url, action: "testbed.say", text: "It says something élse." };

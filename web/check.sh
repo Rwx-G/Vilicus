@@ -20,6 +20,8 @@ case "${1:-}" in
 esac
 root="$(cd "$(dirname "$0")/.." && (pwd -W 2>/dev/null || pwd))"
 bundle="${root}/crates/vilicus-gateway/client"
+# Of the canonical encoding, which the client reads too.
+vectors="crates/vilicus-proto/tests/data/canonical-cbor"
 # Keeps Git Bash on Windows from rewriting the container paths.
 export MSYS_NO_PATHCONV=1
 work="$(docker volume create)"
@@ -28,6 +30,7 @@ trap 'docker volume rm "${work}" >/dev/null' EXIT
 in_container() {
     docker run --rm --cap-drop ALL --security-opt no-new-privileges \
         -v "${root}/web:/repo/web:ro" -v "${root}/doc/assets:/repo/doc/assets:ro" -v "${bundle}:/repo/bundle:ro" \
+        -v "${root}/${vectors}:/repo/vectors:ro" \
         -v "${work}:/work" -w /work "$@"
 }
 
@@ -37,9 +40,10 @@ in_container "${IMAGE}" sh -euc '
     npm audit --no-update-notifier
     npm audit signatures --no-update-notifier
 '
-in_container --network none "${IMAGE}" sh -euc '
-    mkdir web
+in_container --network none --env "VECTORS=${vectors}" "${IMAGE}" sh -euc '
+    mkdir -p web "${VECTORS}"
     cp -r /repo/doc doc
+    cp /repo/vectors/* "${VECTORS}"
     for each in build.mjs catalogs.mjs lint.mjs words.mjs LICENSE-LIT.txt tsconfig.json package.json src test browser; do cp -r "/repo/web/$each" web; done
     mv node_modules web
     cd web

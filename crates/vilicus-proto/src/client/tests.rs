@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use vilicus_types::{
-    ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, UtcMillis,
+    ActionName, ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, UtcMillis,
 };
 
 use super::json::{MAX_ITEMS, MAX_SAFE_INTEGER, base64url, bytes, from_bytes};
@@ -16,6 +16,8 @@ use super::typescript::{self, Declarations, HEADER};
 use super::*;
 use crate::frame::{SocketKind, message_bytes};
 use crate::message::{Message, Request, RequestBody};
+use crate::profile;
+use crate::step_up::{STEP_UP_ID_LEN, StepUpRequest};
 use crate::value::Cbor;
 use crate::wire::{self, ByteString, DecodeError, Wire, decode, encode};
 
@@ -585,6 +587,25 @@ fn a_request_that_reads_is_never_of_unknown_outcome() {
     );
 }
 
+/// A request that a member confirms, which the client reads to show it, and what is in it.
+fn step_up() -> String {
+    let action = "testbed.say";
+    let said = "It says something \u{e9}lse.";
+    let parameters = wire::record([("text", Cbor::from(said))]);
+    let request = StepUpRequest {
+        id: [7; STEP_UP_ID_LEN],
+        member: id(),
+        action: ActionName::from_static(action),
+        parameters: profile::encode(&parameters).expect("in the profile"),
+    };
+    let request = ByteString(encode(&request).expect("encoded"));
+    format!(
+        "{{ request: {} as Base64Url, action: {action:?}, text: {} }}",
+        part(&request),
+        part(&said.to_owned())
+    )
+}
+
 /// The vectors in TypeScript: values the compiler checks against the printed types, and their JSON.
 fn samples() -> String {
     let mut declarations = Declarations::default();
@@ -646,7 +667,8 @@ fn samples() -> String {
          export const integers: ReadonlyArray<readonly [bigint, string]> = [\n{}];\n\n\
          export const notUint64: ReadonlyArray<string> = [\n{}];\n\n\
          export const byteStrings: ReadonlyArray<readonly [ReadonlyArray<number>, string]> = [\n{}];\n\n\
-         export const notBase64Url: ReadonlyArray<string> = [\n{}];\n",
+         export const notBase64Url: ReadonlyArray<string> = [\n{}];\n\n\
+         /** What a member confirms, as the Core encodes it, and what it says. */\nexport const stepUp = {};\n",
         declarations.into_text(),
         list(json.clone()),
         list(json.iter().map(|json| text(json)).collect()),
@@ -662,6 +684,7 @@ fn samples() -> String {
         texts(NOT_UINT64),
         list(bytes.collect()),
         texts(NOT_BASE64URL),
+        step_up(),
     )
 }
 

@@ -80,7 +80,7 @@ export async function signIn(): Promise<Outcome<SessionState> | NoAssertion> {
 
 /**
  * Has the member confirm what `asked` holds, which the Core then does. The hash is made here, of the bytes that came
- * with the prompt: what the Core executes is then what this page was given to show.
+ * with the prompt, from which `Confirm` also takes what it shows: the Core executes nothing else.
  */
 export async function confirmWithPasskey(asked: StepUpPrompt): Promise<Outcome<StepUpResult> | NoAssertion> {
   const hash = await crypto.subtle.digest("SHA-256", bytesFromBase64Url(asked.request));

@@ -45,6 +45,9 @@ struct Held {
 /// The one session that may read them, which the browsers of the tests show.
 const SESSION: SessionSecret = SessionSecret::from_bytes([0x75; SESSION_SECRET_LEN]);
 
+/// Whose it is: an id of version 7.
+const MEMBER: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x75];
+
 /// Runs the Core over new files in `directory`, beside the `core.db` that `--create-core-db` made there, with one
 /// record for each member of the JSON object in the file
 /// `contents`, whose value is its external text. Prints an object of the ids of the records by the same names, then
@@ -191,6 +194,7 @@ fn answer(request: GatewayRequest, held: &Held) -> Result<GatewayReply, ClientEr
             let html = html.map(|html| normalized(html));
             let html = html.ok_or(ApiError::NotFound.to_client_error())?;
             Ok(GatewayReply::ExternalContent(ExternalContent {
+                member: Id::from_bytes(MEMBER).expect("an id"),
                 html,
                 is_cut: false,
             }))

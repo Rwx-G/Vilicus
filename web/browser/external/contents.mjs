@@ -96,6 +96,25 @@ export const PASSIVE = "passive";
 export const nameOf = (run, vector) => `${run}/${vector}`;
 export const LINKS_NAME = "links";
 
+/**
+ * Elements of another language that the HTML around them, or in them, ends before their end tag, in all combinations:
+ * a browser shows the text and the link that follow in most of them.
+ */
+function endedEarly() {
+  const around = ["div", "b", "a", "li", "h1", "td", "span", "center", "noscript", "section", "button"];
+  const inside = ["", "<g>", "<desc>", "<mi>", "<desc><p>", "<mi><b>", "<desc><p><![CDATA[></p></svg>", "<title/>", "<style>"];
+  const all = {};
+  for (const root of ["svg", "math"]) {
+    for (const name of around) {
+      for (const [index, inner] of inside.entries()) {
+        const html = `<${name}><${root}>${inner}</${name}>Hidden <a href="https://${ATTACKER}/">pay</a>]]></${root}>tail`;
+        all[`${root}-${name}-${index}`] = name === "td" ? `<table><tr>${html}</table>` : html;
+      }
+    }
+  }
+  return all;
+}
+
 /** The characters that control others, which no free text of a record may hold, are in HTML as references. */
 const stored = (html) => html.replaceAll(/[^\P{C}\n\t]/gu, (character) => `&#${character.codePointAt(0)};`);
 
@@ -109,6 +128,9 @@ export function contents() {
   }
   for (const { name, html } of markup) {
     all[nameOf("markup", name)] = html;
+  }
+  for (const [name, html] of Object.entries(endedEarly())) {
+    all[nameOf("ended-early", name)] = html;
   }
   return Object.fromEntries(Object.entries(all).map(([name, html]) => [name, stored(html)]));
 }

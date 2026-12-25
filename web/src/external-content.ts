@@ -68,8 +68,9 @@ class ExternalContent extends Component {
     strong {
       color: var(--ink);
     }
-    /* One click or one touch takes the whole of it, and nothing around it. */
+    /* One click or one touch takes the whole of it, and nothing around it. Its spaces are shown as they are copied. */
     code {
+      white-space: pre-wrap;
       -webkit-user-select: all;
       user-select: all;
     }

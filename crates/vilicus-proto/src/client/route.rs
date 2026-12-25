@@ -66,8 +66,6 @@ pub struct Route {
     pub changes_state: bool,
     /// Whether it is for who is logged in alone. The others are given no session, and so cannot use one.
     pub needs_session: bool,
-    /// Whether its answer is made of external content, and so may be large.
-    pub reads_content: bool,
     /// What the Core is asked for a request with the id of its path, for a route that takes one, this body, or none,
     /// and this session, or none.
     pub ask: AskOf,
@@ -199,16 +197,6 @@ macro_rules! of_route {
     };
 }
 
-/// Whether an answer is made of external content.
-macro_rules! reads_content {
-    (by links) => {
-        true
-    };
-    ($($other:tt)*) => {
-        false
-    };
-}
-
 /// What the client gets of a reply: what it holds as it is, the links of the external HTML in it, or the `$part` of
 /// it that is for a client.
 macro_rules! of_reply {
@@ -267,7 +255,6 @@ macro_rules! client_routes {
                     changes_state $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
                 ),
                 needs_session: of_route!(needs_session $($scope)?),
-                reads_content: reads_content!($(by $by)?),
                 ask: of_route!(
                     ask $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
                 ),

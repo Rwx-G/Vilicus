@@ -1,4 +1,4 @@
-import type { ApiError, InstanceState } from "./client-api.generated.ts";
+import type { ApiError, Id, InstanceState } from "./client-api.generated.ts";
 
 /** What came of a request. */
 export type Outcome<Answer> =
@@ -11,19 +11,22 @@ export type Outcome<Answer> =
 export interface ReadingRoute {
   readonly method: "GET";
   readonly path: string;
+  readonly takesId: boolean;
   readonly changesState: false;
 }
 
 /** How long an answer may take. `[ASSUMPTION]`: longer than the Gateway waits for the Core. */
 const ANSWER_MS = 30_000;
 
-/** Asks the Gateway. `isAnswer` is what makes the answer one of its type: the compiler has not seen it. */
-export async function read<Answer>(
-  route: ReadingRoute,
+/** Asks the Gateway. `isAnswer` is what makes the answer one of its type: the compiler has not seen it. A route
+ * that takes an id is given it. */
+export async function read<Route extends ReadingRoute, Answer>(
+  route: Route,
   isAnswer: (value: unknown) => value is Answer,
+  ...id: Route["takesId"] extends true ? [Id] : []
 ): Promise<Outcome<Answer>> {
   try {
-    const response = await fetch(route.path, {
+    const response = await fetch([route.path, ...id].join("/"), {
       method: route.method,
       cache: "no-store",
       redirect: "error",
@@ -52,6 +55,6 @@ function isApiError(value: unknown): value is ApiError {
   );
 }
 
-function hasFields(value: unknown): value is Record<string, unknown> {
+export function hasFields(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }

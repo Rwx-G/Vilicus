@@ -591,9 +591,9 @@ var routes = {
 
 // src/api/request.ts
 var ANSWER_MS = 3e4;
-async function read(route, isAnswer) {
+async function read(route, isAnswer, ...id) {
   try {
-    const response = await fetch(route.path, {
+    const response = await fetch([route.path, ...id].join("/"), {
       method: route.method,
       cache: "no-store",
       redirect: "error",
@@ -637,6 +637,21 @@ var texts = {
   "instance.unavailable": "Vilicus is not available",
   "instance.failed": "Something went wrong",
   "instance.asks_again": "This page tries again by itself.",
+  "content.asking": "Waiting for the content.",
+  "content.frame": "Content from outside the household",
+  "content.cut": "This content is too long. Its beginning is shown.",
+  "content.links": "Links in this content",
+  "content.links.explanation": "They cannot be opened here. Beneath the text of each is where it really leads.",
+  "content.link.no_text": "A link without text",
+  "content.link.web": "Website",
+  "content.link.mail": "Email address",
+  "content.link.phone": "Phone number",
+  "content.link.script": "Not a website: something that runs or opens in the page itself",
+  "content.link.app": "Not a website: something another app opens",
+  "content.link.incomplete": "Not a complete address",
+  "content.link.too_long": "An address too long to show",
+  "content.link.user": "What is before the @ does not say whose website this is.",
+  "content.link.lookalike": "This name has letters of another alphabet, which can look like others.",
   "action.again": "Try again",
   "action.again.busy": "Trying",
   "error.retryable": "Vilicus could not do this now. Try again in a moment.",

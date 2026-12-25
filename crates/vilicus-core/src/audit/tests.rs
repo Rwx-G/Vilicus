@@ -15,6 +15,7 @@ use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request,
 use vilicus_proto::{CanonicalBytes, SocketKind, Wire, frame};
 use vilicus_types::{ActionName, Tier};
 
+pub(crate) use super::held::HELD_OF_ONE;
 use super::*;
 use crate::sockets::tests::scratch;
 
@@ -47,6 +48,12 @@ pub(crate) const SHORT: Bounds = Bounds {
 pub(crate) const SPOOLING: Bounds = Bounds {
     append: SHORT.append,
     ..PATIENT
+};
+
+/// For neither: what waits in memory is answered at once, once the first one was tried.
+pub(crate) const STALLED: Bounds = Bounds {
+    whole: PATIENT.whole,
+    ..SHORT
 };
 
 /// What the writer does of an entry.
@@ -95,6 +102,8 @@ struct Log {
     compared: usize,
     /// What is added to the sequence number of each place it gives.
     ahead: u64,
+    /// It serves a connection while another one is open.
+    is_parallel: bool,
 }
 
 impl Log {
@@ -150,6 +159,7 @@ impl Writer {
             most: 0,
             compared: 0,
             ahead: 0,
+            is_parallel: false,
         };
         let writer = Self {
             socket,
@@ -180,6 +190,11 @@ impl Writer {
     pub(crate) fn set(&self, mode: Mode) {
         self.log().mode = mode;
         self.log.1.notify_all();
+    }
+
+    /// Has it serve the next connection at once, as the product writer does while an earlier one waits for the disk.
+    fn serve_in_parallel(&self) {
+        self.log().is_parallel = true;
     }
 
     /// Puts another log, an empty one, in the place of this one.
@@ -253,7 +268,9 @@ impl Writer {
         let (mut log, _) = self
             .log
             .1
-            .wait_timeout_while(log, Duration::from_secs(5), |log| !log.open.is_empty())
+            .wait_timeout_while(log, Duration::from_secs(5), |log| {
+                !log.is_parallel && !log.open.is_empty()
+            })
             .unwrap_or_else(PoisonError::into_inner);
         log.open.push((number, client));
         log.most = log.most.max(log.open.len());
@@ -501,6 +518,7 @@ pub(crate) fn audited() -> Audited {
 }
 
 mod end;
+mod held;
 mod parameters;
 mod spool;
 mod trail;

@@ -161,6 +161,15 @@ pub(crate) enum Share {
     Emergency,
 }
 
+/// Who made the Core record an entry, as far as it knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin<'a> {
+    /// Somebody who showed who they are, or whom a socket tells.
+    Known(Principal, Option<Id>),
+    /// Whoever failed at this: the member they named may be anybody else.
+    Unproven(&'a ActionName),
+}
+
 /// How a member came in or went out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Authentication {
@@ -191,8 +200,7 @@ pub(crate) enum Authentication {
 }
 
 impl Authentication {
-    /// Every one, for the tests that go over them.
-    #[cfg(test)]
+    /// Every one.
     pub(crate) const ALL: &'static [Self] = &[
         Self::Unlock,
         Self::Lock,
@@ -456,6 +464,25 @@ impl OwedEntry {
             | (_, Standing::Ordinary, Tier::Read) => Share::NoEffect,
             (_, Standing::Emergency, _) => Share::Emergency,
             (_, Standing::Ordinary, _) => Share::Write,
+        }
+    }
+
+    /// Who made the Core record it.
+    pub(crate) fn origin(&self) -> Origin<'_> {
+        let AuditEntry {
+            action,
+            outcome,
+            principal,
+            member,
+            ..
+        } = &*self.0;
+        let is_authentication = Authentication::ALL
+            .iter()
+            .any(|how| how.action() == *action);
+        if is_authentication && *outcome != AuditOutcome::Done {
+            Origin::Unproven(action)
+        } else {
+            Origin::Known(*principal, *member)
         }
     }
 

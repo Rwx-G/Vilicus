@@ -644,7 +644,8 @@ impl Execution {
     }
 
     /// The Core stops: no job, opening or action starts any more; every partition is locked at once
-    /// and closed, the members' first; then the actions in progress append their audit entries. All
+    /// and closed, the members' first; then the actions in progress append their audit entries, and those that wait in
+    /// memory are sent. All
     /// within `bound`. `core.db` is told to close last, so that it takes the alerts of the rest.
     pub(crate) async fn stop(&self, bound: Duration) {
         let deadline = Instant::now() + bound;
@@ -666,6 +667,7 @@ impl Execution {
                 actions.count()
             ));
         }
+        self.trail.settle(deadline).await;
         self.core_db.stop();
     }
 }

@@ -89,7 +89,7 @@ So that the household can review what happened without the log itself becoming a
 - *AC2, authentication events.* No product path unlocks a partition or uses a recovery secret yet, so the two methods of `Trail` are driven by tests alone. The story that builds each path calls them; until it does, nothing makes it.
 - *AC3 names a wrong passphrase.* No command of this version takes one. The wrong passphrase of an unlock has its entry, and a refused command has one with its code.
 - *AC3 says "any CLI command".* A command that never reaches the Core has no entry: the Core is down, there is no terminal, the question was declined, or `vilicus instance create` failed before it made `core.db`. The CLI has no way to the writer, by AC1. Nor has a request the connection refuses before its service sees it, since entries without a bound would let whoever opens the socket flood the log (R73).
-- *AC5, a refusal.* One whose entry the writer does not take is lost with it (R70, R72). The answer says so, and a line in the log of the Core.
+- *AC5, a refusal.* One whose entry the writer does not take waits in the spool since Story 6.3, or in memory while `core.db` does not answer either (D173, point 8; R70, R119). The answer says so, and a line in the log of the Core.
 - *AC6 says "from its call record".* The entry is found, not made again: it lies beside the call record, in the same transaction.
 - *D171, point 3,* has the id of an entry be the `call_id`. It is the Core's own id, which is also the `call_id` of the message to the writer.
 - *A repeated call* that had already run has no entry of its own: it did nothing, and is answered with the entry of the first.

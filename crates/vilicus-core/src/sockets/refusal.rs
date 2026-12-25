@@ -213,7 +213,7 @@ struct Told {
 /// kind on this socket: the Core alone decides how many sockets there are, so nobody who can connect decides how
 /// often a person is told, or how fast `core.db` and the log, which nothing shortens, grow. An entry the log did not
 /// take counts for nothing: the next refusal is sent, one at a time and no more often than the lines, since each that
-/// fails is a line too.
+/// fails is a line too. One that waits in memory is on its way still.
 pub(super) struct Refusals {
     socket: SocketName,
     label: String,
@@ -355,7 +355,7 @@ impl fmt::Display for Others {
 mod tests {
     use super::*;
     use crate::alert::Alert;
-    use crate::audit::tests::{Mode, PATIENT, Writer, trail_to};
+    use crate::audit::tests::{HELD_OF_ONE, Mode, PATIENT, Writer, trail_to};
     use crate::sockets::PeerUnit;
 
     use vilicus_proto::audit::AuditError;
@@ -452,8 +452,8 @@ mod tests {
         assert_eq!(alerts.times_raised(), 5);
     }
 
-    /// While the audit writer is away, at a boot for one, no entry is taken. The hour of silence must not begin with
-    /// one that was lost, nor may whoever keeps connecting have one sent for each.
+    /// While the audit writer is away, at a boot for one, entries wait in memory, as many as have a place there. The
+    /// hour of silence must not begin with one that was lost, nor may whoever keeps connecting have one sent for each.
     #[test]
     fn an_entry_the_log_did_not_take_silences_nothing() {
         let runtime = crate::sockets::tests::runtime();
@@ -462,6 +462,15 @@ mod tests {
         let alerts: Arc<Alerts> = Arc::default();
         let trail = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT).0;
         let name = peer("unrecorded.service");
+        let (tell, told) = std::sync::mpsc::channel();
+        let held = HELD_OF_ONE;
+        for _ in 0..=held {
+            let tell = tell.clone();
+            // The others have no outcome before the writer is back.
+            let ended = move |is_kept| tell.send(is_kept).expect("heard");
+            trail.intruder_refused(&name, Intruder::OtherUnit, ended);
+        }
+        assert_eq!(told.recv(), Ok(false));
         let refusals = Refusals::new(name, &Limits::CORE, Arc::clone(&alerts), trail);
         let place = Refusal::OtherUnit as usize;
         let is_sending = || refusals.told.lock().expect("told")[place].is_sending;
@@ -479,10 +488,11 @@ mod tests {
         };
         refuse(0);
         settled();
-        let lost = writer.sent();
         assert_eq!(writer.entries().len(), 0);
         // The writer is back.
         writer.set(Mode::Records);
+        writer.wait_for(held);
+        let lost = writer.sent();
         for _ in 0..100 {
             refuse(5);
             assert!(!is_sending(), "no more often than the lines");
@@ -495,7 +505,7 @@ mod tests {
         refuse(40);
         writer.set(Mode::Records);
         settled();
-        assert_eq!(writer.entries().len(), 1);
+        assert_eq!(writer.entries().len(), held + 1);
         // The hour is that of the refusal which has its entry.
         for second in 41..3610 {
             refuse(second);
@@ -503,7 +513,7 @@ mod tests {
         }
         refuse(3610);
         settled();
-        assert_eq!(writer.entries().len(), 2);
+        assert_eq!(writer.entries().len(), held + 2);
         assert_eq!(writer.sent(), lost + 2);
         assert_eq!(alerts.times_raised(), 2, "an alert depends on no entry");
     }

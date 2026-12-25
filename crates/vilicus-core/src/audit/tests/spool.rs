@@ -30,7 +30,7 @@ pub(super) struct Core {
     pub(super) paths: CorePaths,
     pub(super) core_db: Arc<Opening>,
     pub(super) writer: Writer,
-    trail: Trail,
+    pub(super) trail: Trail,
     alerts: Arc<Alerts>,
     threads: Joined,
 }
@@ -113,6 +113,13 @@ impl Core {
         self.writer.set(Mode::Leaves);
         self.writer.hang_up();
         assert_eq!(self.append(0), Ok(Kept::Spooled));
+    }
+
+    /// Returns once the link has nothing to do before the next entry: `core.db` has what the comparison found, which it
+    /// may be slow to write.
+    pub(super) fn settled(&self) {
+        self.writer.wait_compared(0);
+        until(|| self.kept().is_some() && self.ready(Tier::HumanOnly, ORDINARY).is_ok());
     }
 
     /// How many times the instance admin was told of `alert`.
@@ -371,7 +378,7 @@ fn an_entry_in_conflict_is_given_up() {
 }
 
 /// Every tier, with what is asked of the trail before it begins.
-const TIERS: [Tier; 4] = [
+pub(super) const TIERS: [Tier; 4] = [
     Tier::Read,
     Tier::ReversibleWrite,
     Tier::Irreversible,
@@ -998,7 +1005,7 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
         ..PATIENT
     };
     let core = Core::of_size(paths, Writer::new(), bounds, size);
-    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    core.settled();
     let taken = core.writer.connections().1;
     // The first is with the writer until nobody waits for any of them.
     core.writer.set(Mode::Holds);
@@ -1026,8 +1033,8 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
 }
 
 /// A disk that stalls has the writer record nothing and `core.db` begin nothing. What begins is refused, but for the
-/// emergency set, and so is each entry. The one that was with `core.db` reaches the log once the disk is back; the
-/// next ones were taken nowhere, and are for the file that has them to send again.
+/// emergency set, and so is each entry that a file has. The one that was with `core.db` reaches the log once the disk
+/// is back; the next ones were taken nowhere, and are for that file to send again.
 #[test]
 fn an_entry_that_a_stalled_core_db_has_is_recorded_later() {
     let core = Core::new("trail-stalled", SHORT);

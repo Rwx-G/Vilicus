@@ -31,6 +31,7 @@ So that I can use Vilicus on a second device without a QR scan and without the c
 **Given** a valid code typed in the new browser
 **When** pairing runs
 **Then** OPAQUE (`opaque-ke` in the Core, its WASM build in the browser) binds the code to the new browser device key registration, so a party that observes or relays the traffic cannot use it
+**And** the client keeps the new key with `newDevice` of `web/src/device.ts`, and the Core registers it with `register_device` (D184)
 **And** the pairing page is a separate document whose CSP alone adds `'wasm-unsafe-eval'`
 
 **AC4 (FR-56)**

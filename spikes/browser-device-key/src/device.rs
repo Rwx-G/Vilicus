@@ -31,6 +31,9 @@ pub type Id = [u8; ID_LEN];
 /// AD-21 says "concatenated"; method and path have variable lengths, so each is preceded by its
 /// length as a 4-byte big-endian integer, and the counter is an 8-byte big-endian integer. With
 /// fixed-length label, session id and body hash, no two field tuples give the same bytes.
+///
+/// The product does not sign this hash: it signs the byte string itself, which ECDSA with SHA-256 hashes once (D184).
+/// A client is built from `crates/vilicus-proto/tests/data/device/signatures.json`, and not from this spike.
 pub fn request_digest(
     session_id: &Id,
     counter: u64,

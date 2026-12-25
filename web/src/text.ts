@@ -1,4 +1,5 @@
 import type { ApiError } from "./api/client-api.generated.ts";
+import type { Unsigned } from "./device.ts";
 import { type Language, language } from "./language.ts";
 import { en } from "./text/en.ts";
 import { fr } from "./text/fr.ts";
@@ -65,6 +66,22 @@ export function errorTextKey(error: ApiError): TextKey {
       return "error.not_retryable";
     default:
       return "error.unknown_outcome";
+  }
+}
+
+/** The key of what a member is told where this browser had nothing to sign a request with. */
+export function unsignedTextKey({ why }: Unsigned): TextKey {
+  switch (why) {
+    case "not_paired":
+      return "device.not_paired.explanation";
+    case "no_storage":
+      return "device.no_storage.explanation";
+    case "no_session":
+      return "error.session.ended";
+    case "busy":
+      return "device.busy.explanation";
+    case "too_old":
+      return "device.too_old.explanation";
   }
 }
 

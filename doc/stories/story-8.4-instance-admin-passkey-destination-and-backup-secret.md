@@ -86,4 +86,4 @@ This catches a Gateway that was compromised as the passkey was made and is hones
 - `doc/prd.md` FR-4, FR-5, FR-53, FR-56, UJ-1
 - `doc/architecture-spine.md` AD-31, AD-52
 - `doc/architecture.md` section 7.1
-- `doc/decisions.md` D76, D101, D105, D106, D128, D135
+- `doc/decisions.md` D76, D101, D105, D106, D128, D135, D184 (no session without a paired device: the browser of the instance admin is registered with the passkey, `register_device`)

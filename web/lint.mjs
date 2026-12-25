@@ -1,6 +1,7 @@
 // Says what web/src may use of the platform and of Lit, and refuses the rest (Story 7.3, AC3; AD-19, D180), on the
 // syntax tree of the TypeScript compiler. No way from a string to HTML or script is among it, nor a store that a
-// script of the page could read. What a new part of the client needs is added here, once somebody read what it does.
+// script of the page could read a secret from: the one there is keeps a key that no script reads, in one module. What a new part
+// of the client needs is added here, once somebody read what it does.
 //
 // It also refuses a text shown to a person that does not come from the catalogs (Story 7.4, AC1; FR-110, D181): in a
 // template, in an attribute or a member that is shown or read out, in a style sheet or in the document. What stands
@@ -34,22 +35,28 @@ export const ALLOWED = {
   ],
   /** Names that no module of the client declares. */
   globals: [
-    "AbortSignal", "addEventListener", "Array", "AuthenticatorAssertionResponse", "BigInt", "clearTimeout", "crypto",
-    "customElements", "Date", "document", "DOMException", "Event", "fetch", "history", "HTMLAnchorElement", "Intl",
-    "JSON", "location", "Map", "MutationObserver", "navigator", "Number", "Object", "performance",
-    "PublicKeyCredential", "RangeError", "removeEventListener", "setTimeout", "TextDecoder", "Uint8Array", "URL",
+    "AbortController", "AbortSignal", "addEventListener", "Array", "AuthenticatorAssertionResponse", "BigInt",
+    "clearTimeout", "crypto", "customElements", "DataView", "Date", "document", "DOMException", "Event", "fetch",
+    "history", "HTMLAnchorElement", "indexedDB", "Intl", "JSON", "location", "Map", "MutationObserver", "navigator",
+    "Number", "Object", "performance", "Promise", "PublicKeyCredential", "RangeError", "removeEventListener",
+    "setTimeout", "TextDecoder", "TextEncoder", "Uint8Array", "URL",
   ],
   /** Members that the platform has on any of its objects: whose member one is, is not known here. */
   members: [
-    "activeElement", "address", "altKey", "at", "authenticatorData", "button", "canParse", "challenge",
-    "clientDataJSON", "clipboard", "code", "composedPath", "credentials", "ctrlKey", "decode", "define", "digest",
-    "disconnect", "dispatchEvent", "documentElement", "entries", "error", "every", "exec", "find", "focus", "format",
-    "fromBase64", "get", "has", "hasOwn", "hidden", "host", "hostname", "href", "instance", "isArray", "isConnected",
-    "join", "json", "kind", "lang", "length", "links", "login", "map", "metaKey", "method", "name", "next", "now",
-    "observe", "ok", "origin", "page", "password", "path", "pathname", "port", "preventDefault", "push", "pushState",
-    "querySelector", "randomUUID", "rawId", "replaceAll", "request", "response", "select", "shadowRoot", "shiftKey",
-    "signature", "size", "slice", "some", "startsWith", "stepUp", "stringify", "subtle", "target", "test", "timeout",
-    "title", "toBase64", "toISOString", "toString", "userHandle", "username", "value", "writeText",
+    "abort", "aborted", "activeElement", "addEventListener", "address", "altKey", "any", "at", "authenticatorData",
+    "buffer", "button", "canParse", "challenge", "clientDataJSON", "clipboard", "clone", "close", "code",
+    "codePointAt", "composedPath", "counter", "createObjectStore", "credentials", "ctrlKey", "decode", "define",
+    "device", "digest", "disconnect", "dispatchEvent", "documentElement", "encode", "entries", "error", "every",
+    "exec", "exportKey", "find", "focus", "format", "fromBase64", "fromHex", "generateKey", "get", "has", "hasOwn",
+    "hidden", "host", "hostname", "href", "id", "includes", "index", "instance", "isArray", "isConnected", "join",
+    "json", "key", "kind", "lang", "length", "links", "locks", "login", "map", "matchAll", "metaKey", "method",
+    "name", "next", "nonce", "now", "objectStore", "observe", "ok", "open", "origin", "padStart", "page",
+    "password", "path", "pathname", "persist", "port", "preventDefault", "privateKey", "publicKey", "push",
+    "pushState", "put", "querySelector", "randomUUID", "rawId", "reason", "replaceAll", "request", "response",
+    "result", "select", "sessionId", "set", "setBigUint64", "setUint32", "shadowRoot", "shiftKey", "sign", "signal",
+    "signature", "size", "slice", "some", "startsWith", "state", "stepUp", "storage", "stringify", "subtle",
+    "target", "test", "timeout", "title", "toBase64", "toISOString", "toString", "toUpperCase", "transaction",
+    "userHandle", "username", "value", "writeText",
   ],
   /** In a template of Lit. */
   elements: [
@@ -80,6 +87,8 @@ const SENTENCE = /\p{L}\s+\p{L}/u;
 /** The one that reads the language of the page, and the one that sets it. */
 const LANGUAGE_MODULES = ["language.ts", "set-language.ts"];
 const COMPONENT_MODULE = "component.ts";
+/** The one that keeps anything in the browser: a key that no script can read, and what goes with it. */
+const DEVICE_MODULE = "device.ts";
 /**
  * Whether the style sheet `source` could show a text. Many properties do, by way of others too, so a string stands
  * only where none is shown: in the areas of a grid and the names of fonts. A selector or an address needs no quotation
@@ -376,6 +385,9 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     }
     if (TIMERS.includes(name) && !(parent.kind === SyntaxKind.CallExpression && parent.expression === node)) {
       refuse(node, `${name} is used otherwise than by a call`);
+    }
+    if (name === "indexedDB" && place !== DEVICE_MODULE) {
+      refuse(node, `what the browser keeps is read and written in ${DEVICE_MODULE} alone`);
     }
     if (!declared.has(name) && name !== "undefined") {
       take(node, "globals", name, "global name");

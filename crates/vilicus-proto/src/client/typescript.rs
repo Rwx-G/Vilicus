@@ -6,6 +6,9 @@ use std::fmt::Write;
 
 use super::shape::{Shape, Shaped, Variant};
 use super::{ApiError, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route, StepUpPrompt};
+use crate::signed::{
+    COUNTER_HEADER, POSSESSION_DOMAIN, REQUEST_DOMAIN, SESSION_DOMAIN, SIGNATURE_HEADER,
+};
 
 /// What the types of every file rest on: the forms that TypeScript has no type of its own for. Each is a type of
 /// its own, so one is not taken for another, nor any text for one of them.
@@ -170,16 +173,27 @@ pub(super) fn module(routes: &[Route]) -> String {
     let tables = tables(routes, &mut declarations);
     let rule: Vec<&str> = COMPATIBILITY.lines().collect();
     format!(
-        "{HEADER}\n{}\n{FORMS}{}{tables}",
+        "{HEADER}\n{}\n{FORMS}{}{tables}{}",
         comment("", &rule),
-        declarations.into_text()
+        declarations.into_text(),
+        signing()
+    )
+}
+
+/// What a client needs beside the table to sign its requests.
+fn signing() -> String {
+    format!(
+        "\n/** How a request in a session is signed: its headers, and the domain that the signed bytes of each kind start with. */\n\
+         export const signing = {{\n  counterHeader: {COUNTER_HEADER:?},\n  signatureHeader: {SIGNATURE_HEADER:?},\n  \
+         requestDomain: {REQUEST_DOMAIN:?},\n  possessionDomain: {POSSESSION_DOMAIN:?},\n  \
+         sessionDomain: {SESSION_DOMAIN:?},\n}} as const;\n"
     )
 }
 
 /// The module of the origin of external content: apart from the other, since what shows such content alone needs it.
 pub(super) fn external_content() -> String {
     format!(
-        "{HEADER}\n/** The origin of external content: this port on the name of the page, and what comes before `/` and an id. */\n\
+        "{HEADER}\n/** The origin of external content: this port on the name of the page, and what comes before `/`, an id, `/` and a ticket. */\n\
          export const externalContent = {{ port: {CONTENT_PORT}, path: {CONTENT_PATH:?} }} as const;\n"
     )
 }
@@ -193,8 +207,8 @@ pub(super) fn tables(routes: &[Route], declarations: &mut Declarations) -> Strin
         let (name, method) = (route.name, route.method.as_str());
         writeln!(
             table,
-            "{doc}  {name}: {{ method: {method:?}, path: {:?}, takesId: {}, changesState: {} }},",
-            route.path, route.takes_id, route.changes_state
+            "{doc}  {name}: {{ method: {method:?}, path: {:?}, takesId: {}, changesState: {}, inSession: {} }},",
+            route.path, route.takes_id, route.changes_state, route.needs_session
         )
         .expect("text");
         if let Some(call) = route.call {
@@ -204,7 +218,7 @@ pub(super) fn tables(routes: &[Route], declarations: &mut Declarations) -> Strin
         writeln!(answers, "{doc}  readonly {name}: {answer};").expect("text");
     }
     format!(
-        "\n/** Every request a client can make. The path of one that takes an id goes on with `/` and the id. */\nexport const routes = {{\n{table}}} as const;\n\n\
+        "\n/** Every request a client can make. The path of one that takes an id goes on with `/` and the id, and one that is in a session is signed. */\nexport const routes = {{\n{table}}} as const;\n\n\
          /** What is sent to each of those that change something. The others take no body. */\n\
          export interface Calls {{\n{calls}}}\n\n\
          /** What each of them is answered, when it is not an `ApiError`. */\n\

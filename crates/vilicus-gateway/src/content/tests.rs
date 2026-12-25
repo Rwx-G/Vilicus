@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use hyper::header::COOKIE;
 use hyper::{Method, Request, StatusCode};
 use tokio::runtime::Builder;
-use vilicus_proto::gateway::ExternalContent;
+use vilicus_proto::gateway::{CONTENT_TICKET_LEN, ExternalContent, TicketedContent};
 use vilicus_types::{ClientFacingError, InstanceName};
 
 use super::*;
@@ -16,7 +16,16 @@ use crate::test_support::{
 
 const NAME: &str = "vilicus.example.org";
 const HOST: &str = "vilicus.example.org:8443";
-const RECORD: &str = "/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+const RECORD: &str =
+    "/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f/BQUFBQUFBQUFBQUFBQUFBQ";
+
+/// The ticket of [`RECORD`].
+const TICKET: ContentTicket = ContentTicket::from_bytes([5; CONTENT_TICKET_LEN]);
+
+/// The address of the record whose id ends with `last`, with that ticket.
+fn ending(last: &str) -> String {
+    RECORD.replace("98f/", &format!("98{last}/"))
+}
 
 fn of(html: &str) -> Answer {
     Ok(GatewayReply::ExternalContent(ExternalContent {
@@ -165,10 +174,10 @@ fn no_content_and_no_refusal_adds_a_header() {
     let hostile = "<meta http-equiv=\"set-cookie\" content=\"a=b\">\r\nSet-Cookie: a=b\r\n\r\n";
     let core = FakeCore::answering(move |request| {
         Some(match request {
-            GatewayRequest::ExternalContent { id, .. } if id.to_string().ends_with('f') => {
+            GatewayRequest::FramedContent { id, .. } if id.to_string().ends_with('f') => {
                 of(hostile)
             }
-            GatewayRequest::ExternalContent { id, .. } if id.to_string().ends_with('0') => {
+            GatewayRequest::FramedContent { id, .. } if id.to_string().ends_with('0') => {
                 Ok(GatewayReply::Listeners(NOT_SET_UP))
             }
             _ => Err(ApiError::NotFound.to_client_error()),
@@ -178,10 +187,8 @@ fn no_content_and_no_refusal_adds_a_header() {
     let expected = headers_of(&good);
     assert!(!expected.contains_key("set-cookie"));
     assert!(!text(good).contains("<meta http"));
-    let (missing, wrong) = (
-        format!("{}e", &RECORD[..RECORD.len() - 1]),
-        format!("{}0", &RECORD[..RECORD.len() - 1]),
-    );
+    let (missing, wrong) = (ending("e"), ending("0"));
+    let (record, _) = RECORD.rsplit_once('/').expect("a ticket");
     for (method, target, status) in [
         (Method::HEAD, RECORD, StatusCode::OK),
         (Method::GET, missing.as_str(), StatusCode::NOT_FOUND),
@@ -192,6 +199,15 @@ fn no_content_and_no_refusal_adds_a_header() {
         (Method::GET, "/external-content/../x", StatusCode::NOT_FOUND),
         (Method::GET, &RECORD.to_uppercase(), StatusCode::NOT_FOUND),
         (Method::GET, &format!("{RECORD}/"), StatusCode::NOT_FOUND),
+        // Without a ticket, or with what is none.
+        (Method::GET, record, StatusCode::NOT_FOUND),
+        (Method::GET, &format!("{record}/"), StatusCode::NOT_FOUND),
+        (Method::GET, &format!("{RECORD}A"), StatusCode::NOT_FOUND),
+        (
+            Method::GET,
+            &RECORD[..RECORD.len() - 1],
+            StatusCode::NOT_FOUND,
+        ),
         (
             Method::GET,
             &format!("{RECORD}?a=b"),
@@ -249,12 +265,16 @@ fn content_is_asked_for_in_a_session_alone() {
     assert!(core.asked().is_empty());
     let response = asked(&core, Some(HOST), &Method::GET, RECORD);
     assert_eq!(response.status(), StatusCode::OK);
-    let id = RECORD.rsplit('/').next().and_then(|id| Id::parse(id).ok());
+    let id = RECORD.split('/').nth(2).and_then(|id| Id::parse(id).ok());
     let id = id.expect("an id");
     let session = secret();
     assert_eq!(
         core.asked(),
-        [GatewayRequest::ExternalContent { session, id }]
+        [GatewayRequest::FramedContent {
+            session,
+            id,
+            ticket: TICKET
+        }]
     );
 }
 
@@ -267,13 +287,16 @@ fn large_answers_fit_in_the_memory_of_the_unit() {
     let links = link.repeat(external::MAX_HTML_LEN / link.len());
     let mut largest = 0;
     for html in [quotes, links] {
-        let content = ExternalContent {
-            member: member(),
-            html,
-            is_cut: false,
+        let given = TicketedContent {
+            content: ExternalContent {
+                member: member(),
+                html,
+                is_cut: false,
+            },
+            ticket: TICKET,
         };
-        let document = Document::of(&external::read(&content.html)).into_bytes();
-        let links = vilicus_proto::client::to_json(&external::links_of(&content, true));
+        let document = Document::of(&external::read(&given.content.html)).into_bytes();
+        let links = vilicus_proto::client::to_json(&external::links_of(&given, true));
         largest = largest.max(document.len()).max(links.as_str().len());
     }
     assert!(largest > external::MAX_HTML_LEN, "{largest}");

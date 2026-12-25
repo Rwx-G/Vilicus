@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use vilicus_proto::SocketKind;
 use vilicus_proto::client::ApiError;
 use vilicus_proto::frame::{read_message, write_message};
-use vilicus_proto::gateway::{GatewayMessage, GatewayReply, GatewayRequest};
+use vilicus_proto::gateway::{ContentTicket, GatewayMessage, GatewayReply, GatewayRequest};
 use vilicus_proto::message::{
     FIRST_VERSION, Hello, HelloReply, Message, PEER_PROTOCOL, Request, Response,
 };
@@ -23,9 +23,10 @@ const OWN: [u8; 16] = [0x75; 16];
 const KIND: SocketKind = SocketKind::Control;
 
 fn ask(stream: &mut UnixStream, session: [u8; 16], id: Id) -> Result<GatewayReply, ClientError> {
-    let request = GatewayRequest::ExternalContent {
+    let request = GatewayRequest::FramedContent {
         session: SessionSecret::from_bytes(session),
         id,
+        ticket: ContentTicket::from_bytes(id.to_bytes()),
     };
     let request = Request::read(id, request).expect("it reads");
     write_message(stream, KIND, &GatewayMessage::Request(request)).expect("asked");

@@ -48,6 +48,35 @@ export const en = {
   "session.signed_out.explanation": "Sign in with the passkey you have for Vilicus.",
   "session.signed_in": "You are signed in",
   "session.signed_in.explanation": "This version of Vilicus has nothing more to show yet.",
+  "session.proof_every": {
+    by: "minutes",
+    cases: {
+      one: "Vilicus asks for your passkey again every {minutes:number} minute.",
+      other: "Vilicus asks for your passkey again every {minutes:number} minutes.",
+    },
+  },
+  "session.proof_every.hours": {
+    by: "hours",
+    cases: {
+      one: "Vilicus asks for your passkey again every {hours:number} hour.",
+      other: "Vilicus asks for your passkey again every {hours:number} hours.",
+    },
+  },
+  "session.unproven": "Is it still you?",
+  "session.unproven.explanation":
+    "Vilicus asks for your passkey again from time to time, so that nobody else goes on in your place.",
+  "session.lost": "You have to sign in again",
+  "device.not_paired": "Vilicus does not know this browser",
+  "device.not_paired.explanation":
+    "Vilicus opens only in a browser that is paired with it. If you have paired one, use it in its usual window, not a private one. If its data was cleared, it has to be paired again. This version of Vilicus cannot do that yet.",
+  "device.no_storage": "This browser keeps nothing for Vilicus",
+  "device.no_storage.explanation":
+    "Vilicus needs to keep a key in this browser. Allow this site to store data in the settings of the browser, then reload the page.",
+  "device.busy": "Vilicus is waiting for another tab",
+  "device.busy.explanation":
+    "Another tab of Vilicus in this browser is still waiting for an answer. Close the tabs you do not need, then try again.",
+  "device.too_old": "This browser is too old for Vilicus",
+  "device.too_old.explanation": "Update this browser, or use another one that is paired with Vilicus.",
   "sign_in.failed": "Signing in did not work",
   "passkey.asking": "Follow what your device asks.",
   "passkey.not_given":
@@ -66,11 +95,17 @@ export const en = {
   "confirm.in_doubt": "Check whether this was done",
   "action.sign_in": "Sign in with a passkey",
   "action.sign_out": "Sign out",
+  "action.prove": "Continue with a passkey",
   "action.confirm": "Confirm with a passkey",
+  "action.show_again": "Show again",
+  "action.next": "Show the next action",
+  "text.foreign": "{words:text}",
+  "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
   "content.frame": "Content from outside the household",
   "content.stranger":
     "Somebody outside the household wrote what is in this box. Nothing in it comes from Vilicus.",
+  "content.frame_empty": "If the frame stays empty, show the content again.",
   "content.no_frame":
     "Vilicus cannot show this content: a part of the server is not running. The person who installed Vilicus can start it.",
   "content.cut": "Part of this content cannot be shown.",
@@ -152,6 +187,17 @@ export const en = {
   "error.registration.expired": "This took too long, or this attempt was already used. Start again.",
   "error.registration.refused": "Vilicus cannot take this passkey. Try with another device.",
   "error.session.ended": "Your session is over. Sign in again.",
+  "error.session.unproven": 
+    "Vilicus asks for your passkey again. Open Vilicus in another tab to show it, then come back and try again. What is on this page stays.",
+  "error.request.unsigned": "This browser did not sign what it sent. Sign in again.",
+  "error.request.refused": "Vilicus did not recognise this browser. Sign in again.",
+  "error.request.replayed":
+    "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
+  "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
+  "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
+  "error.device.other_member":
+    "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
+  "error.device.refused": "Vilicus did not recognise the key of this browser. It has to be paired again.",
   "error.step_up.unknown": "There is nothing left to confirm here. Start again from the action you wanted.",
   "error.step_up.altered": "What you confirmed is not what Vilicus was asked to do. Reload the page and start again.",
   "error.step_up.used":

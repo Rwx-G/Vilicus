@@ -1,7 +1,7 @@
 // What a script is made of, counted, to hold the bundle to its sources without the word of the bundler (Story 7.3,
 // D180): the files are those the imports lead to, as the TypeScript compiler reads them. What a changed bundle would
-// need to reach something else, a global, a member or a text, shows here. The words of the sources
-// in another order do not.
+// need to reach something else, a global, a member or a text, shows here, and so does a part of the client that was
+// taken out. The same words in another order do not, nor what is no word, such as an operator.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SyntaxKind } from "typescript/ast";
@@ -45,12 +45,17 @@ export function filesFrom(api, entry) {
   return [...files];
 }
 
+/** What a bundler leaves out: an import, and what is only declared. */
+const isErased = ({ kind, modifiers }) =>
+  kind === SyntaxKind.ImportDeclaration ||
+  (modifiers?.some((modifier) => modifier.kind === SyntaxKind.DeclareKeyword) ?? false);
+
 /** How often each name, text and number is in `source`. A bundler gives a name that is taken a number at its end. */
 export function wordsOf(api, path, source, into = new Map()) {
   const { sourceFile } = api.createSourceFile(path, source);
   const count = (word) => into.set(word, (into.get(word) ?? 0) + 1);
   const visit = (node) => {
-    if (isType(node)) {
+    if (isType(node) || isErased(node)) {
       return;
     }
     if (node.kind === SyntaxKind.Identifier || node.kind === SyntaxKind.PrivateIdentifier) {

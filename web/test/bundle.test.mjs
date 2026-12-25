@@ -74,6 +74,23 @@ test("the script has no name and no text more often than its sources", () => {
   }
 });
 
+test("the client's part of the script has each name and text as often as its sources", () => {
+  const ofClient = new Map();
+  for (const path of sources.filter((path) => path.startsWith("src/"))) {
+    wordsOf(api, path, readFileSync(path, "utf8"), ofClient);
+  }
+  // The bundler gives these the names they have where they are made: Lit's own, and those of the images.
+  for (const name of ["css", "html", "LitElement", "nothing", "logo", "logoDark"]) {
+    assert.ok(ofClient.delete(`name ${name}`), name);
+  }
+  const part = script.split(/^(?=\/\/ )/m).filter((module) => module.startsWith("// src/")).join("");
+  const takenOut = (bundled) => moreThan(wordsOf(api, "bundle.js", bundled), ofClient);
+  assert.deepEqual(takenOut(part), []);
+  const check = 'typeof value["code"] === "string"';
+  assert.ok(part.includes(check));
+  assert.deepEqual(takenOut(part.replace(check, "true")), ["name value", "text code", "text string"]);
+});
+
 test("the images are their sources, and the style sheet is but for its comments and spaces", () => {
   for (const image of [...images, "../doc/assets/icon.svg"]) {
     const name = /([^/]+)\.svg$/.exec(image)[1];

@@ -346,8 +346,8 @@ setup of a new instance) and hands them over; the Gateway does not run without t
 - **Port 8443 is for external content**, such as the body of a message: browsers keep apart what they load from two
   ports, so that such content is never on the origin of the client (D139). Both ports are the instance's, under one
   name and one certificate, and no other number will do. When another program of the host has port 8443, the client is
-  served without external content: `systemctl status vilicus-gateway-content.socket` then shows a failure. This version
-  has no external content to show yet.
+  served without external content and says so: `systemctl status vilicus-gateway-content.socket` then shows a failure.
+  This version has no external content to show yet.
 - **An interface that is not the household's.** Private is what the source address says, not where it comes from: whoever
   is on the network of any interface of the host can take a private address. On a host with an interface towards the
   provider or another network, name those that may reach the Gateway, the loopback and `lan0` for example, in
@@ -424,6 +424,12 @@ IPAddressAllow=localhost
 
   nginx then has `proxy_pass http://127.0.0.1:8080;` in the server on port 443 and `proxy_pass http://127.0.0.1:8081;`
   in the one on port 8443. Neither may add a cookie or a policy to what comes from port 8081.
+
+  Two things the Gateway cannot see here. If the proxy does not serve port 8443, or not from port 8081, the client shows
+  a frame with the error of the browser or of the proxy in it: the Gateway knows its own listeners alone. And whichever
+  process of the host takes port 8080 or 8081 while the Gateway does not have it gets what the proxy sends there, the
+  session cookies included (R109). On a host that has other users, or programs you do not trust that far, write two
+  free ports below 1024 in the place of both: root alone opens those.
 
   Then, so that port 8444 is not opened at all:
 

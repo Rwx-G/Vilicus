@@ -171,6 +171,26 @@ sudo systemctl stop $audit
 sudo cmp "$kept/older" $logs/audit.db || failed "the writer changed the file that was put there"
 echo "ok: the writer left the file that was put there"
 
+# --- A stop at any moment of a start leaves the log as it was, and nothing beside it
+sudo find $logs -mindepth 1 -delete
+sudo cp -p "$kept/older" $logs/audit.db
+older=$(sudo sha256sum $logs/audit.db)
+since=$(date '+%Y-%m-%d %H:%M:%S.%6N')
+# In milliseconds, after a thousand that keeps the zeroes.
+for moment in $(seq 1000 2 1198); do
+  sudo systemctl start --no-block $audit
+  sleep "0.${moment#?}"
+  sudo systemctl stop $audit
+  left=$(sudo ls -A $logs | xargs)
+  test "$left" = audit.db || failed "a stop after 0.${moment#?} s leaves '$left'"
+done
+is "the log after the stops" "$(sudo sha256sum $logs/audit.db)" "$older"
+taken_back=$(sudo journalctl --no-pager -o cat --since "$since" -u $audit | grep -c "this process is told to stop" || true)
+echo "ok: $taken_back of them came before the log was open"
+sudo systemctl start $audit
+is "it opens after them" "$(status)" "$one_entry"
+sudo systemctl stop $audit
+
 # --- A damaged log stays as it is, with the entries a crash left beside it, and uses up the permit
 sudo find $logs -mindepth 1 -delete
 sudo cp -p "$kept/older" $logs/audit.db

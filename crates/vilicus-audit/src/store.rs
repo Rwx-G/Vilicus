@@ -28,7 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use vilicus_crypto::{AUDIT_HASH_LEN, AuditChainKey, AuditKey, CryptoError, DatabaseKey};
+use vilicus_crypto::{
+    AUDIT_HASH_LEN, AuditChainKey, AuditKey, CryptoError, DatabaseKey, KeyMemoryError,
+};
 use vilicus_proto::CanonicalBytes;
 use vilicus_proto::audit::{
     AUDIT_CHECK_HOLD, AUDIT_CHECK_TIME, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
@@ -83,6 +85,19 @@ impl Keys {
             chain: Arc::new(audit.chain_key()?),
         })
     }
+
+    /// Whether the process was told to stop, which took back the key that opens the log.
+    fn are_taken_back(&self) -> bool {
+        self.database
+            .0
+            .with_sqlcipher_key_text(|_| ())
+            .is_err_and(|error| is_of_a_stop(&error))
+    }
+}
+
+/// Whether `error` is that of a process told to stop, whose keys are wiped at once.
+pub(crate) fn is_of_a_stop(error: &CryptoError) -> bool {
+    matches!(error, CryptoError::KeyMemory(KeyMemoryError::Wiped))
 }
 
 struct FileKey(DatabaseKey);
@@ -242,6 +257,11 @@ impl Store {
                     "nothing is recorded: {detail}. Keep {directory} as it is, find out what changed it, and \
                      restart this service once the log is put back"
                 )),
+                _ if self.keys.as_ref().is_some_and(Keys::are_taken_back) => {
+                    log::line(format_args!(
+                        "the log is not opened any more, and is as it was: this process is told to stop"
+                    ));
+                }
                 _ => log::line(format_args!(
                     "nothing is recorded for now: {detail}. It is tried again with each entry"
                 )),

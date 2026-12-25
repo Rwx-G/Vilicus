@@ -17,6 +17,7 @@ use crate::audit::tests::LONG;
 use crate::keys::tests::key_memory;
 use crate::push::tests::destination;
 use crate::record::tests::scratch_dir;
+use crate::record::tests_call::ella;
 use crate::sockets::tests::runtime;
 
 const ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
@@ -412,7 +413,8 @@ fn a_failure_is_said_once_and_says_no_place() {
     let mut to = PushDestinationRow {
         host: host.to_owned(),
         topic: "said-once-topic".to_owned(),
-        ..destination(AlertRecipient::InstanceAdmin, false)
+        // No other test has the server of a member fail.
+        ..destination(AlertRecipient::Member(ella()), false)
     };
     let said = || {
         let lines = log::captured::lines();
@@ -427,10 +429,11 @@ fn a_failure_is_said_once_and_says_no_place() {
         way.runtime.block_on(way.servers.send(&to, "text")),
         Sent::Refused
     );
-    assert!(said() > 0);
+    assert_eq!(said(), 1);
     to.failing_since = Some(to.confirmed_at);
     assert_eq!(
         way.runtime.block_on(way.servers.send(&to, "text")),
         Sent::Refused
     );
+    assert_eq!(said(), 1);
 }

@@ -360,6 +360,29 @@ fn a_proxy_started_again_is_given_the_rules_again() {
     assert!(core.alerts.raised().is_empty());
 }
 
+/// What a proxy took is not in force once it left.
+#[test]
+fn the_reach_of_the_core_ends_with_the_proxy() {
+    let core = Core::new();
+    let requests = proxy(&core.socket, |request| match request {
+        EgressRequest::Configure(_) => right(request),
+        EgressRequest::Health => None,
+    });
+    let rare = Bounds {
+        again: LONG * 10,
+        ..BOUNDS
+    };
+    let egress = core.watch(rare);
+    assert!(core.runtime.block_on(egress.let_core_reach(&[])));
+    while requests.recv_timeout(LONG).expect("asked") != EgressRequest::Health {}
+    let mut in_force = egress.in_force.clone();
+    let none = in_force.wait_for(Option::is_none);
+    let none = core
+        .runtime
+        .block_on(async { timeout(LONG, none).await.is_ok() });
+    assert!(none);
+}
+
 /// One that takes the rules and leaves would have two lines each time.
 #[test]
 fn a_proxy_that_comes_and_goes_is_told_once() {

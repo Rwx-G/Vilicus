@@ -88,3 +88,17 @@ The review of this story found nothing High or Medium. Its Lows:
 | L2: an opening without a head held the turn of the member's requests, 10 seconds out of 30 | 5 seconds, and no other opening for 5 minutes | "after an opening without a head there is no other for minutes, and the readings go on"; "a stream without a head, and an id that does not come, hold nobody up for long" |
 | L3: the times of the client and the guards of the shell had no test | They have | `web/test/changes.test.mjs`; "what a page reads by itself takes nothing from the screen that is still so" |
 | L4: a browser test counted against the host | The times are tested with a clock that the test moves, and the browser test counts readings alone | the same |
+
+**Gates** on `bf1998da`, which has the epic at `6ed7515d`, from an LF export in the pinned Rust image: format, clippy, build, the tests of the workspace (2222 passed, 8 ignored), the CI unit tests, and the checks of the workspace, the supply chain (with `--vendor`), the packaging, SQLCipher, the wording on hpke, the units, the release gates and the web client. The commit after it changes this file alone.
+
+**Browsers,** Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1: the client's tests (216), those of the passkeys and the sessions (108) and the check of what reaches the outside (203) pass.
+
+**Mutations:** 33 in Rust. Five survived at first, and each got its test or a sharper one: a stream that is asked about, the first of several ends, the end of a connection, the question among the requests of clients, and the mark on a route without a session. 20 of the times and the order in the client, against `web/test/changes.test.mjs`; two survived at first, and none does now. 4 in the bundle as browsers load it, in the current Chrome and Firefox: each of the two guards of what the shell shows, and the limits of an opening and of a new id. None survives.
+
+**Under load:** the tests of the passkeys, with those of the streams, and those of the streams and the connection to the Core in the Gateway pass 100 times out of 100, eight at once, and so does `web/test/changes.test.mjs`. The three browser tests that the review led to, new or changed, pass 25 times in each of the four browsers. All the browser tests of this story passed 8 times in each.
+
+**Fuzzing:** the coverage passes, and `client_json` and `closed_types` ran 240 seconds each without a finding.
+
+**In the VM:** on Debian 13, the gates `package-executables-start`, `package-core-ready-and-stopped`, `package-gateway`, `testbed-executables-start` and `testbed-socket-peers` pass.
+
+**Not run:** a real nginx or Caddy before the stream; a real phone that sleeps or a tab that a browser froze (hidden pages are simulated); a session that idles for 15 minutes in a browser (the Core's tests have it); Android and Safari; the other release gates in the VM; the jobs on GitHub's runners, since nothing was pushed.

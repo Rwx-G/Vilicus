@@ -14,14 +14,14 @@ use super::host::{Failure, Host, NOT_ROOT};
 
 pub(crate) const VERIFY: HostCommand = HostCommand {
     noun: "audit",
-    verb: "verify",
+    verb: Some("verify"),
     summary: "check the hash chain of the whole audit log",
     run: verify,
 };
 
 pub(crate) const COMPARE: HostCommand = HostCommand {
     noun: "audit",
-    verb: "compare",
+    verb: Some("compare"),
     summary: "the same, and that the log still has an entry count and a head hash noted before",
     run: compare,
 };

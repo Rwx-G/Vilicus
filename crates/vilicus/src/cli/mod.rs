@@ -4,12 +4,14 @@
 //! process's arguments. So whatever is not listed here is refused, and never repeated, since it may
 //! be a secret typed there by mistake.
 //!
-//! A command is `vilicus <noun> <verb>` and nothing more (spine, Consistency Conventions, CLI). It is an
+//! A command is `vilicus <noun> <verb>` and nothing more (spine, Consistency Conventions, CLI), or `vilicus status`
+//! of the whole instance (PRD FR-4). It is an
 //! entry of a [`HostCommand`] table and a function over a [`Host`], which asks the operator, the Core and the
 //! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off.
 
 mod audit;
 mod audit_loss;
+mod bootstrap;
 mod clock;
 pub(crate) mod host;
 mod instance;
@@ -18,6 +20,7 @@ mod sealer;
 mod systemctl;
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -62,7 +65,8 @@ const EXIT_CREDENTIALS: &str = "243";
 #[derive(Debug)]
 pub(crate) struct HostCommand {
     pub(crate) noun: &'static str,
-    pub(crate) verb: &'static str,
+    /// None for a command of the whole instance.
+    pub(crate) verb: Option<&'static str>,
     /// What it does, for the usage.
     pub(crate) summary: &'static str,
     pub(crate) run: fn(&mut dyn Host) -> Result<(), Failure>,
@@ -76,8 +80,19 @@ impl PartialEq for HostCommand {
 
 impl Eq for HostCommand {}
 
+/// As it is typed after `vilicus`.
+impl fmt::Display for HostCommand {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.noun)?;
+        self.verb
+            .map_or(Ok(()), |verb| write!(formatter, " {verb}"))
+    }
+}
+
 /// The commands of this version.
 pub(crate) const COMMANDS: &[HostCommand] = &[
+    bootstrap::STATUS,
+    bootstrap::TOKEN,
     clock::ACKNOWLEDGE,
     instance::CREATE,
     audit::VERIFY,
@@ -107,7 +122,7 @@ pub(crate) const USAGE_ERROR: u8 = 2;
 
 const USAGE: &str = "\
 Usage: vilicus <role>
-       vilicus <noun> <verb>
+       vilicus <noun> [<verb>]
 
 Runs one process of the instance. The systemd units start them; each role is a process of its own.
 
@@ -133,15 +148,9 @@ No secret and no setting is taken from the command line or from the environment.
 
 /// The usage, with `commands`.
 pub(crate) fn usage(commands: &[HostCommand]) -> String {
-    let lines = commands.iter().map(|command| {
-        let HostCommand {
-            noun,
-            verb,
-            summary,
-            ..
-        } = command;
-        format!("  {noun} {verb}\n      {summary}\n")
-    });
+    let lines = commands
+        .iter()
+        .map(|command| format!("  {command}\n      {}\n", command.summary));
     USAGE.to_owned() + &lines.collect::<String>() + USAGE_END
 }
 
@@ -166,10 +175,11 @@ pub(crate) fn parse(
         "--help" => Command::Help,
         "--version" => Command::Version,
         noun => {
-            let verb = arguments.next()?;
-            let command = commands
-                .iter()
-                .find(|command| command.noun == noun && verb.to_str() == Some(command.verb));
+            let verb = arguments.next();
+            let is_it = |command: &&HostCommand| {
+                command.noun == noun && command.verb.map(OsStr::new) == verb.as_deref()
+            };
+            let command = commands.iter().find(is_it);
             Command::Host(command?)
         }
     };
@@ -193,9 +203,8 @@ pub(crate) fn run(command: &HostCommand) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
-            let HostCommand { noun, verb, .. } = command;
             // Nobody left to tell when standard error is closed; the status says it.
-            let _ = writeln!(std::io::stderr(), "vilicus {noun} {verb}: {failure}");
+            let _ = writeln!(std::io::stderr(), "vilicus {command}: {failure}");
             ExitCode::from(failure.status())
         }
     }
@@ -276,7 +285,16 @@ mod tests {
     #[test]
     fn each_command_is_read_from_its_noun_and_its_verb_alone() {
         for command in COMMANDS {
-            let (noun, verb) = (command.noun, command.verb);
+            let line = format!("\n  {command}\n      {}\n", command.summary);
+            assert!(usage(COMMANDS).contains(&line));
+            let noun = command.noun;
+            let Some(verb) = command.verb else {
+                assert_eq!(parsed(&[noun]), Some(Command::Host(command)));
+                for more in ["", "more", noun, "--help"] {
+                    assert_eq!(parsed(&[noun, more]), None, "{more}");
+                }
+                continue;
+            };
             assert_eq!(parsed(&[noun, verb]), Some(Command::Host(command)));
             for refused in [
                 &[verb][..],
@@ -287,18 +305,20 @@ mod tests {
             ] {
                 assert_eq!(parsed(refused), None, "{refused:?}");
             }
-            let line = format!("\n  {noun} {verb}\n      {}\n", command.summary);
-            assert!(usage(COMMANDS).contains(&line));
         }
     }
 
-    /// No two commands have one name, and a noun alone is no command: `audit` is the role.
+    /// No two commands have one name, and the noun of one with a verb is none alone: `audit` is the role.
     #[test]
     fn every_command_can_be_reached() {
         for (index, command) in COMMANDS.iter().enumerate() {
             assert_eq!(COMMANDS.iter().position(|one| one == command), Some(index));
-            let role = (command.noun == "audit").then_some(Command::Audit);
-            assert_eq!(parsed(&[command.noun]), role);
+            let alone = match command {
+                HostCommand { verb: None, .. } => Some(Command::Host(command)),
+                HostCommand { noun: "audit", .. } => Some(Command::Audit),
+                _ => None,
+            };
+            assert_eq!(parsed(&[command.noun]), alone);
         }
     }
 

@@ -47,6 +47,37 @@ keys and your changes to the settings. Vilicus is stopped meanwhile, so every me
 package of Debian, an upgrade does not start again what you disabled: after `systemctl disable vilicus.target`,
 Vilicus stays stopped until you start it.
 
+## Setting up a new instance
+
+A new instance belongs to nobody yet. Its setup page, on port 8444, is served to private addresses alone, and opens
+with a setup code that only root of this host can read. As root:
+
+```
+vilicus status
+```
+
+It shows the addresses of the page, the SHA-256 fingerprint of its temporary certificate, and the setup code.
+
+1. Open one of the addresses on a device at home. The browser warns of the certificate, which this host made itself.
+2. Have the browser show that certificate, and compare its SHA-256 fingerprint with the one of `vilicus status`. If they
+   differ, another machine answers in the place of this one: do not type the code.
+3. Type the setup code. Capitals, spaces and hyphens do not matter.
+
+This version opens the setup and goes no further: the name of the instance and its first administrator come with a later
+one.
+
+- **The code** is good once, and for 15 minutes. The Core makes one each time it starts until the instance is set up,
+  and writes that one to its journal, which the groups `adm` and `systemd-journal` can read, and whatever the journal is
+  forwarded to. If that is more people than should set up the instance, use the next command instead.
+- **Another code:** `vilicus bootstrap token`. It is shown on your terminal alone, and it ends the code before it and
+  a setup that a browser has open. Run it when the code is too old, when it was used and its answer never came, or when
+  `vilicus status` says that a browser has the setup open and it is not yours.
+- **A setup that was left**, for a week or by a power cut, is no trouble: nobody can go on with it without a new code.
+- **Once the instance is set up**, that is for good: a row of `core.db` and the file `/var/lib/vilicus/bootstrap-ended`
+  each say it, and either is enough. An older `core.db` put back, or a new one made beside `wrappers.db`, does not open
+  the setup again. A copy of the whole directory from before the setup ended does: put none back.
+- A setup page that says "too many tries" limits the address you came from. The code stays good: wait half a minute.
+
 ## The two keys
 
 `/etc/credstore.encrypted/vilicus.instance-key` opens `core.db`, and `vilicus.audit-key` beside it the audit log.
@@ -303,11 +334,14 @@ from the Core, over that socket: no file and no credential of systemd holds it.
 
 ## The host's CLI
 
-`vilicus <noun> <verb>`, as root, asks the Core that runs, and the commands on the audit log ask the audit writer
+`vilicus status` and `vilicus <noun> <verb>`, as root, ask the Core that runs, and the commands on the audit log the audit writer
 first; `vilicus instance create` alone works without the Core, and wants it stopped. A command needs a terminal when it
 has a question, and takes no secret from an argument, a variable, a file or a pipe. Before it sends anything it checks
 that the unit of whom it asks listens on the administration socket: when it refuses, look at the journal of that unit
 before you try again.
+
+`vilicus status` says whether the instance is set up, and how to open its setup if it is not; `vilicus bootstrap token`
+makes another setup code ("Setting up a new instance" above).
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
 suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
@@ -363,8 +397,8 @@ RestrictNetworkInterfaces=lo lan0
   the start, so one that comes later, or is made again as the provider's link is when it dials, would be let in. For the
   same reason `lan0` is shut out if it is made again, until `systemctl restart vilicus.target`.
 
-- **A new instance.** Until it has a certificate the Core makes a temporary one, for the addresses of the host, and
-  prints where the setup page is and the SHA-256 fingerprint of that certificate: `journalctl -u vilicus-core`. The
+- **A new instance.** "Setting up a new instance" above is how its setup is opened. Until it has a certificate the Core makes a temporary one, for the addresses of the host, and
+  prints where the setup page is and the SHA-256 fingerprint of that certificate: `vilicus status` shows both. The
   browser warns of it. Compare the two before you go on. Port 443 closes every connection meanwhile.
 - **The certificate** is the operator's, and an external tool renews it. As root, with the chain and the key in PEM:
 

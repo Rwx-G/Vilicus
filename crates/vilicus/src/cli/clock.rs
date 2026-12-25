@@ -11,7 +11,7 @@ use super::host::{Failure, Host};
 
 pub(crate) const ACKNOWLEDGE: HostCommand = HostCommand {
     noun: "clock",
-    verb: "acknowledge",
+    verb: Some("acknowledge"),
     summary: "end the suspension of the security delays, once the clock of this host is right",
     run: acknowledge,
 };

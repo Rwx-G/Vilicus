@@ -42,8 +42,7 @@ use vilicus_storage::{
     SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
-    ActionName, HANDLER_TIME_BUDGET, Id, RuntimePolicyKey, Tier, TimeZoneName,
-    UNLOCK_WINDOW_DEFAULT, UtcMillis,
+    ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
 };
 
 use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
@@ -1075,12 +1074,14 @@ pub struct CoreDb {
 }
 
 impl CoreDb {
-    /// Opens `core.db` at `paths` and starts its writer, one of `threads` until it has closed the file.
+    /// Opens `core.db` at `paths` and starts its writer, one of `threads` until it has closed the file. An
+    /// operation it does not begin `begun_within` is refused.
     pub(crate) fn open(
         paths: &CorePaths,
         clocks: Arc<dyn Clocks>,
         alerts: Arc<Alerts>,
         spool: SpoolSize,
+        begun_within: Duration,
         threads: &Threads,
         hashes: &ParameterHashes,
     ) -> Result<Self, CoreDbUnavailable> {
@@ -1125,7 +1126,7 @@ impl CoreDb {
         }));
         Ok(Self {
             queue: Mutex::new(Some(queue)),
-            begun_within: HANDLER_TIME_BUDGET,
+            begun_within,
             wrapper_writes: Arc::default(),
             suspended,
             audit_end,
@@ -1190,12 +1191,26 @@ impl CoreDb {
         self.run(|keeper| Ok(keeper.store.transaction(read)?)).await
     }
 
-    /// Has the writer of `core.db` do nothing else for `time`.
+    /// Has the writer of `core.db` do nothing else, from the return of this until what it gives is dropped.
     #[cfg(test)]
-    pub(crate) fn hold(&self, time: Duration) {
-        let queue = self.queue().expect("open");
-        let held = queue.try_send(Box::new(move |_| std::thread::sleep(time)));
+    pub(crate) fn hold(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, released) = std::sync::mpsc::channel();
+        let (begin, begun) = std::sync::mpsc::channel();
+        let held = self.queue().expect("open").try_send(Box::new(move |_| {
+            begin.send(()).expect("the test waits");
+            // Ended by the drop of its sender.
+            let _ = released.recv();
+        }));
         assert!(held.is_ok(), "there is room");
+        begun.recv().expect("it runs");
+        release
+    }
+
+    /// How many jobs the writer has not begun.
+    #[cfg(test)]
+    pub(crate) fn queued_jobs(&self) -> usize {
+        let queue = self.queue().expect("open");
+        queue.max_capacity() - queue.capacity()
     }
 
     /// Whether a suspension lasts. It is said from the reading that showed the doubt, also when the

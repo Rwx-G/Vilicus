@@ -549,7 +549,7 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
 /// until a log takes them, and in `core.db` once the spool has no room for one.
 #[test]
 fn a_broken_log_does_not_lose_the_check_that_found_it() {
-    let mut core = Core::over("admin-check-refused", Opening::new(SMALL));
+    let mut core = Core::over("admin-check-refused", Opening::patient(SMALL));
     core.wait_no_longer_than(SPOOLING);
     core.writer.set(Mode::Refuses(AuditError::Damaged));
     let flaw = AuditFlaw::Unreadable;

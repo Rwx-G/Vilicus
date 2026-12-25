@@ -5,6 +5,7 @@ use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
 use vilicus_storage::AUDIT_SPOOL_FILE_NAME;
 
 use super::*;
@@ -59,7 +60,7 @@ impl Core {
         meanwhile: impl FnOnce(&Writer),
     ) -> Self {
         let runtime = runtime();
-        let core_db = Arc::new(Opening::new(size));
+        let core_db = Arc::new(Opening::patient(size));
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), bounds);
         meanwhile(&writer);
         let threads = Threads::new();
@@ -94,6 +95,13 @@ impl Core {
     pub(super) fn append(&self, number: u8) -> Result<Kept, Unrecorded> {
         self.runtime
             .block_on(self.trail.append(&owed(number), ORDINARY))
+    }
+
+    /// The same, which goes on while the test does something else.
+    pub(super) fn appending(&self, number: u8) -> JoinHandle<Result<Kept, Unrecorded>> {
+        let trail = self.trail.clone();
+        let appending = async move { trail.append(&owed(number), ORDINARY).await };
+        self.runtime.spawn(appending)
     }
 
     pub(super) fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {
@@ -993,6 +1001,31 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
     assert_eq!(core.writer.entries().len(), usize::from(COUNT));
     assert_eq!(core.writer.connections().1, taken);
     assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 0);
+}
+
+/// A disk that stalls has the writer record nothing and `core.db` begin nothing. What begins is refused, but for the
+/// emergency set, and so is each entry. The one that was with `core.db` reaches the log once the disk is back; the
+/// next ones were taken nowhere, and are for the file that has them to send again.
+#[test]
+fn an_entry_that_a_stalled_core_db_has_is_recorded_later() {
+    let core = Core::new("trail-stalled", SHORT);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    core.writer.set(Mode::Leaves);
+    core.writer.hang_up();
+    let core_db = core.core_db.get().expect("open");
+    let held = core_db.hold();
+    for number in [1, 2] {
+        core.append(number).expect_err("on no disk");
+    }
+    for tier in TIERS {
+        core.ready(tier, ORDINARY).expect_err("no place for it");
+        assert_eq!(core.ready(tier, Standing::Emergency), Ok(()));
+    }
+    drop(held);
+    core.writer.set(Mode::Records);
+    core.writer.wait_for(1);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    assert_recorded(&core.writer, [1]);
 }
 
 /// Without `core.db` there is no spool: a write that can be undone needs the log as well.

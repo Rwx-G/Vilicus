@@ -262,7 +262,8 @@ impl AdminService {
                 Ok((AdminReply::AuditCheckKept, Some(owed)))
             }
             AdminRequest::AuditLossState => {
-                let loss = core_db.show_audit_loss().await?.map(|row| AuditLoss {
+                let rows = core_db.show_audit_losses().await?.into_iter();
+                let losses = rows.map(|row| AuditLoss {
                     mark: row.mark,
                     is_replaced: row.is_replaced,
                     entries_before: row.entries_before,
@@ -271,15 +272,18 @@ impl AdminService {
                     first_seen_at: row.first_seen_at,
                     last_seen_at: row.last_seen_at,
                 });
-                Ok((AdminReply::AuditLossState { loss }, None))
+                let losses = losses.collect();
+                Ok((AdminReply::AuditLossState { losses }, None))
             }
-            AdminRequest::AuditLossAcknowledge { mark } => {
+            AdminRequest::AuditLossAcknowledge { marks } => {
                 let owed = self.trail.made(Event::Command {
                     audited,
                     standing,
                     outcome: AuditOutcome::Done,
                 })?;
-                let is_lost_again = core_db.acknowledge_audit_loss(mark, owed.clone()).await?;
+                let is_lost_again = core_db
+                    .acknowledge_audit_losses(marks, owed.clone())
+                    .await?;
                 let reply = AdminReply::AuditLossAcknowledged { is_lost_again };
                 Ok((reply, Some(owed)))
             }

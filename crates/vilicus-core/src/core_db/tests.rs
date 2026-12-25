@@ -1126,12 +1126,34 @@ impl Core {
             .expect("kept");
     }
 
+    fn losses(&self) -> Vec<AuditLossRow> {
+        self.wait(self.db.show_audit_losses()).expect("read")
+    }
+
+    /// The losses of the only kind there is.
     fn loss(&self) -> Option<AuditLossRow> {
-        self.wait(self.db.show_audit_loss()).expect("read")
+        let mut losses = self.losses();
+        assert!(losses.len() <= 1, "{losses:?}");
+        losses.pop()
+    }
+
+    fn acknowledge_losses(&self, marks: &[u64]) -> Result<bool, CoreDbError> {
+        self.wait(self.db.acknowledge_audit_losses(marks.to_vec(), owed(1)))
     }
 
     fn acknowledge_loss(&self, mark: u64) -> Result<bool, CoreDbError> {
-        self.wait(self.db.acknowledge_audit_loss(mark, owed(1)))
+        self.acknowledge_losses(&[mark])
+    }
+
+    /// Another log takes the entries.
+    fn replace_log(&self, log: Id) {
+        self.wait(self.db.note_audit_log(log)).expect("kept");
+    }
+
+    /// What each alert there is tells, and how many times it was raised.
+    fn all_told(&self) -> Vec<(Alert, u32)> {
+        let queued = self.queued().into_iter();
+        queued.map(|one| (one.alert, one.times)).collect()
     }
 
     /// What the one alert there is tells, and how many times it was raised.
@@ -1308,43 +1330,72 @@ fn a_flapping_log_is_told_once_an_hour_and_can_be_acknowledged() {
     assert_eq!(core.loss(), None);
 }
 
-/// A log that another one replaced waits as a lost end does, and is the largest loss there is. After it comes an
-/// older copy that grew: how many of its entries are gone is not known (R2-3, R2-5).
+fn replaced(entries_before: Option<u64>, logs: u32) -> Alert {
+    let replaced = InstanceAdminAlert::AuditLogReplaced {
+        entries_before,
+        logs,
+    };
+    replaced.into()
+}
+
+/// The end of the log `log`, with `count` entries.
+fn end_of(log: Id, count: u64) -> AuditReceipt {
+    AuditReceipt {
+        log,
+        ..end_of_a_log(count)
+    }
+}
+
+/// The largest lost end is that of an older copy that grew: how many of its entries are gone is not known (R2-3).
 #[test]
 fn the_largest_loss_is_the_one_that_is_kept() {
     let core = Core::new("core-loss-largest", BesideNewCoreDb::NewWrappers);
-    let kept = || {
-        let loss = core.loss().expect("lost");
-        (loss.is_replaced, loss.entries_before, loss.entries_now)
-    };
-    for ((before, now), expected) in [
-        ((500, 3), (500, 3)),
-        ((400, 3), (500, 3)),
-        ((50, 63), (50, 63)),
-        ((900, 1), (50, 63)),
-        ((60, 60), (60, 60)),
+    for (times, (before, now), expected) in [
+        (1, (500, 3), (500, 3)),
+        (2, (400, 3), (500, 3)),
+        (3, (50, 63), (50, 63)),
+        (4, (900, 1), (50, 63)),
+        (5, (60, 60), (60, 60)),
     ] {
         core.lose(before, now);
-        assert_eq!(kept(), (false, Some(expected.0), expected.1));
+        let loss = core.loss().expect("lost");
+        assert_eq!((loss.is_replaced, loss.times), (false, times));
+        assert_eq!(
+            (loss.entries_before, loss.entries_now),
+            (Some(expected.0), expected.1)
+        );
     }
     assert_eq!(core.told_lost(), (end_lost(500, 3), 1), "one in the hour");
-    core.wait(core.db.note_audit_log(noe())).expect("kept");
-    assert_eq!(kept(), (true, Some(60), 0));
-    let told = || {
-        let queued = core.queued();
-        queued.iter().map(|one| one.times).collect::<Vec<_>>()
-    };
-    assert_eq!(told(), [1, 1], "a whole log does not wait for it");
-    let of_the_new_one = AuditReceipt {
-        log: noe(),
-        ..end_of_a_log(1)
-    };
-    core.wait(core.db.note_audit_end(of_the_new_one, Some(1_000)))
+}
+
+/// Of logs that were replaced the largest is kept as well, whether the count of another one is known or not. Two of
+/// them are told as two, since root that began one new log explains one.
+#[test]
+fn the_largest_replaced_log_is_the_one_that_is_kept() {
+    let core = Core::new("core-loss-logs", BesideNewCoreDb::NewWrappers);
+    core.wait(core.db.note_audit_end(end_of_a_log(9), None))
         .expect("kept");
-    core.wait(core.db.note_audit_log(ella())).expect("kept");
-    assert_eq!(kept(), (true, Some(60), 0));
-    assert_eq!(core.loss().map(|loss| loss.times), Some(8));
-    assert_eq!(told(), [1, 1], "and is told once in the hour as well");
+    for (times, log) in [(1, noe()), (2, ella()), (3, noe())] {
+        core.replace_log(log);
+        let loss = core.loss().expect("replaced");
+        assert_eq!((loss.is_replaced, loss.times), (true, times));
+        assert_eq!(loss.entries_before, Some(9));
+    }
+    let (one, three) = (replaced(Some(9), 1), replaced(Some(9), 3));
+    assert_eq!(core.told_lost(), (one.clone(), 1), "one in the hour");
+    core.pass(FURTHER_LOSS_TOLD);
+    assert_eq!(core.told_lost(), (three.clone(), 2));
+    for (alert, is_expected) in [(one, true), (three, false)] {
+        let text = alert.to_string();
+        assert_eq!(text.contains("what to expect"), is_expected, "{text}");
+        for part in [
+            "had 9 entries at least",
+            "`new-log`",
+            "`vilicus audit acknowledge`",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+    }
 }
 
 #[test]
@@ -1353,23 +1404,109 @@ fn a_log_that_was_replaced_is_told_again_until_it_is_acknowledged() {
     core.wait(core.db.note_audit_end(end_of_a_log(9), None))
         .expect("kept");
     assert_eq!(core.loss(), None, "the first log replaces none");
-    core.wait(core.db.note_audit_log(noe())).expect("kept");
-    let replaced = InstanceAdminAlert::AuditLogReplaced {
-        entries_before: Some(9),
-    };
+    core.replace_log(noe());
     for times in 1..=3 {
-        assert_eq!(core.told_lost(), (replaced.clone().into(), times));
+        assert_eq!(core.told_lost(), (replaced(Some(9), 1), times));
         core.deliver_all();
         core.pass(LOSS_TOLD_AGAIN);
-    }
-    let text = replaced.to_string();
-    for part in ["what to expect", "`new-log`", "`vilicus audit acknowledge`"] {
-        assert!(text.contains(part), "{text}");
     }
     let mark = core.loss().expect("lost").mark;
     assert!(!core.acknowledge_loss(mark).expect("as shown"));
     core.pass(2 * LOSS_TOLD_AGAIN);
     assert_eq!(core.told_lost().1, 4, "no more");
+}
+
+/// The review of D178, R3-1: root begins a new log with the permit and leaves its alert. Three days later the end of
+/// that log is cut. That is told as a cut, at once and each day, beside the log that was to be expected.
+#[test]
+fn a_cut_after_a_new_log_is_told_as_a_cut() {
+    let core = Core::new("core-loss-kinds", BesideNewCoreDb::NewWrappers);
+    core.wait(core.db.note_audit_end(end_of_a_log(9), None))
+        .expect("kept");
+    core.replace_log(noe());
+    core.pass(3 * LOSS_TOLD_AGAIN);
+    let new_log = |times| (replaced(Some(9), 1), times);
+    assert_eq!(core.all_told(), [new_log(2)]);
+    core.wait(core.db.note_audit_end(end_of(noe(), 5_000), None))
+        .expect("kept");
+    core.pass(MOMENT);
+    let cut_at = core.clocks.read().wall;
+    core.wait(core.db.note_audit_end(end_of(noe(), 1), Some(5_000)))
+        .expect("kept");
+    let cut = |times| (end_lost(5_000, 1), times);
+    assert_eq!(core.all_told(), [new_log(2), cut(1)], "at once");
+    let losses = core.losses();
+    let kinds: Vec<_> = losses
+        .iter()
+        .map(|row| {
+            assert_eq!(row.times, 1);
+            (row.is_replaced, row.entries_before, row.first_seen_at)
+        })
+        .collect();
+    let expected = [(false, Some(5_000), cut_at), (true, Some(9), noon())];
+    assert_eq!(kinds, expected);
+
+    // Each comes back a day after it was told itself.
+    core.pass(LOSS_TOLD_AGAIN - MOMENT);
+    assert_eq!(core.all_told(), [new_log(3), cut(1)]);
+    core.pass(MOMENT);
+    assert_eq!(core.all_told(), [new_log(3), cut(2)]);
+}
+
+/// The other way round it is the same: a log is replaced after its end was cut.
+#[test]
+fn a_new_log_after_a_cut_is_told_at_once() {
+    let core = Core::new("core-loss-kinds-back", BesideNewCoreDb::NewWrappers);
+    core.lose(9, 4);
+    core.replace_log(noe());
+    let told = core.all_told();
+    assert_eq!(told, [(end_lost(9, 4), 1), (replaced(Some(4), 1), 1)]);
+}
+
+/// Root acknowledges the kinds it was shown, each up to what it was shown: a kind that came since waits, with a
+/// restart in between too, and so does one more of a kind that was shown. A mark that is not known refuses all.
+#[test]
+fn an_acknowledgement_covers_the_kinds_that_were_shown() {
+    let core = Core::new("core-loss-kinds-shown", BesideNewCoreDb::NewWrappers);
+    core.lose(9, 4);
+    let cut = core.loss().expect("lost").mark;
+    core.replace_log(noe());
+    assert!(core.acknowledge_loss(cut).expect("as shown"));
+    let new_log = core.loss().expect("the other kind waits");
+    assert!(new_log.is_replaced);
+
+    let lose = |before, now| {
+        let noted = core.db.note_audit_end(end_of(noe(), now), Some(before));
+        core.wait(noted).expect("kept");
+    };
+    lose(8, 7);
+    let marks: Vec<_> = core.losses().iter().map(|row| row.mark).collect();
+    assert_eq!(marks.len(), 2);
+    for refused in [
+        vec![],
+        vec![marks[0], marks[0]],
+        vec![marks[0], marks[1], marks[1] ^ 1],
+    ] {
+        let refused = core.acknowledge_losses(&refused);
+        assert!(
+            matches!(refused, Err(CoreDbError::LostAgain)),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(core.losses().len(), 2, "nothing was removed");
+    lose(6, 5);
+    assert!(core.acknowledge_losses(&marks).expect("as shown"));
+    let since = core.loss().expect("lost since");
+    assert_eq!((since.is_replaced, since.entries_before), (false, Some(6)));
+
+    core.replace_log(ella());
+    let core = core.restart();
+    assert!(core.acknowledge_loss(since.mark).expect("as shown"));
+    let last = core.loss().expect("the other kind waits");
+    assert!(last.is_replaced);
+    assert!(!core.acknowledge_loss(last.mark).expect("as shown"));
+    let nothing = core.acknowledge_loss(last.mark);
+    assert!(matches!(nothing, Err(CoreDbError::NothingLost)));
 }
 
 /// The acknowledgement and its audit entry are one commit.

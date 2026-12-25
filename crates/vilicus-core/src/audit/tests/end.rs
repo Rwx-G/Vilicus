@@ -38,11 +38,16 @@ impl Core {
         alerts[0].times
     }
 
-    /// How many losses wait to be acknowledged.
-    fn losses(&self) -> u32 {
+    /// How many lost ends wait to be acknowledged, and how many replaced logs.
+    fn losses(&self) -> (u32, u32) {
         let core_db = self.core_db.get().expect("open");
-        let loss = self.runtime.block_on(core_db.show_audit_loss());
-        loss.expect("read").map_or(0, |loss| loss.times)
+        let losses = self.runtime.block_on(core_db.show_audit_losses());
+        let losses = losses.expect("read");
+        let of = |is_replaced| {
+            let row = losses.iter().find(|loss| loss.is_replaced == is_replaced);
+            row.map_or(0, |loss| loss.times)
+        };
+        (of(false), of(true))
     }
 
     /// The place `core.db` has.
@@ -133,8 +138,11 @@ fn on_disk(core: &Core, label: &str) -> CorePaths {
 }
 
 fn replaced(entries_before: u64) -> Alert {
-    let entries_before = Some(entries_before);
-    InstanceAdminAlert::AuditLogReplaced { entries_before }.into()
+    let replaced = InstanceAdminAlert::AuditLogReplaced {
+        entries_before: Some(entries_before),
+        logs: 1,
+    };
+    replaced.into()
 }
 
 /// The writer has a log whose end was cut while it was stopped: that is told once, and entries are taken.
@@ -151,9 +159,9 @@ fn a_cut_end_is_told_once_and_the_log_takes_entries() {
     let core = Core::started(paths, writer);
     assert_eq!(core.ends_lost(), [(3, 1)], "nor by the next Core");
     // What it has now is known in its turn.
-    assert_eq!((core.times(), core.losses()), (1, 1));
+    assert_eq!((core.times(), core.losses()), (1, (1, 0)));
     core.restart_writer(|writer| writer.cut(2));
-    assert_eq!(core.losses(), 2);
+    assert_eq!(core.losses(), (2, 0));
     assert_eq!(core.times(), 1, "told once an hour at most");
 }
 
@@ -292,9 +300,10 @@ fn a_new_log_has_no_lost_end() {
     core.wait_compared(before);
     assert_eq!(core.ends_lost(), []);
     assert_eq!(core.alerts(), [replaced(3)]);
-    assert_eq!(core.losses(), 2);
+    assert_eq!(core.losses(), (0, 2));
     core.restart_writer(|writer| writer.cut(1));
-    assert_eq!(core.losses(), 3);
+    assert_eq!(core.ends_lost().len(), 1, "a cut is told as one, at once");
+    assert_eq!(core.losses(), (1, 2));
 }
 
 /// A backup put back whole has both of one moment. That is the case that nobody can tell from both having been
@@ -353,7 +362,7 @@ fn a_log_that_left_is_told_with_its_count() {
         }
     });
     assert_eq!(core.alerts(), [replaced(5)], "the first one again, cut");
-    assert_eq!(core.losses(), 2);
+    assert_eq!(core.losses(), (0, 2));
 }
 
 /// A writer that takes a connection and answers nothing: an entry that comes as it is compared with waits in the

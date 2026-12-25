@@ -37,7 +37,9 @@ verifies() {
 }
 shows() { echo "$shown" | grep -qF -- "$1" || failed "it does not show '$1'"; echo "ok: it shows '$1'"; }
 # How often the Core said that the log lost the last entry it knew in it.
-ends_lost() { is "$1" "$(journal_of $core | grep -c "the audit log had [0-9]* entries, and it has not the last")" "$2"; }
+lost_ends() { journal_of $core | grep -c "the audit log had [0-9]* entries, and it has not the last"; }
+ends_lost() { is "$1" "$(lost_ends)" "$2"; }
+told_ends() { test "$(lost_ends)" = "$1"; }
 count() { echo "$shown" | sed -n 's/^  Entry count: //p'; }
 hash() { echo "$shown" | sed -n 's/^  Head hash:   //p'; }
 
@@ -175,7 +177,7 @@ at_a_terminal "the loss shown is acknowledged" 0 expect "Entries it had:        
   expect "it is not known how many are gone" expect "2 losses" expect "Type yes to go on: " send 'yes\n' \
   expect "Acknowledged." $of_root
 is "with an entry for what was shown and one for the acknowledgement" "$(entries)" $((held + 4))
-wait_for "the journal of the Core has it" said $core 'the instance admin acknowledged that the audit log lost entries$'
+wait_for "the journal of the Core has it" said $core 'the instance admin acknowledged that the audit log lost its end: it had 5 entries, and then [78], times=2'
 starts
 # shellcheck disable=SC2086
 at_a_terminal "it is acknowledged once" 1 expect "no loss of the audit log that waits to be acknowledged" $of_root
@@ -189,8 +191,21 @@ sudo install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null $logs/new-log
 starts
 wait_for "the Core tells of the new log" said $core 'root began a new log with the permit .new-log.; if nobody did'
 # shellcheck disable=SC2086
-at_a_terminal "the new log is acknowledged" 0 expect "Another audit log took the place of the last one" \
-  expect "this is what to expect" expect "Type yes to go on: " send 'yes\n' expect "Acknowledged." $of_root
+at_a_terminal "the new log is shown as that" 1 expect "Another audit log took the place of the last one" \
+  expect "this is what to expect" expect "Type yes to go on: " send 'no\n' expect "Nothing was changed" $of_root
+ends_lost "a new log is no lost end" 3
+# Its end is cut before anybody acknowledged that: that is told as a cut, and shown beside it.
+sudo systemctl stop vilicus.target $audit
+sudo cp -p $logs/audit.db "$held/new"
+starts
+verifies "the new log" 0
+sudo systemctl stop vilicus.target $audit
+sudo cp -p "$held/new" $logs/audit.db
+starts
+wait_for "the cut is told at once" told_ends 4
+# shellcheck disable=SC2086
+at_a_terminal "both are acknowledged" 0 expect "The audit log has not the last entry any more" \
+  expect "Another audit log took the place of the last one" expect "that explains the new log, and not the lost end" \
+  expect "Type yes to go on: " send 'yes\n' expect "Acknowledged." $of_root
 # shellcheck disable=SC2086
 at_a_terminal "once as well" 1 expect "no loss of the audit log that waits to be acknowledged" $of_root
-ends_lost "a new log is no lost end" 3

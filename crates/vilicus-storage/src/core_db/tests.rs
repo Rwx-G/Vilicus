@@ -810,25 +810,32 @@ fn audit_loss(mark: u64) -> AuditLossRow {
 }
 
 /// D178: a loss of the audit log stays until it is acknowledged, whichever log takes the entries, and the next one
-/// takes its place.
+/// of its kind takes its place.
 #[test]
 fn a_loss_of_the_audit_log_is_kept_until_it_is_removed() {
     let (dir, mut store) = created("core-audit-loss");
     within(&mut store, |tables| {
-        assert_eq!(tables.audit_loss()?, None);
+        assert_eq!(tables.audit_losses()?, []);
         for loss in [1, 2, 3, 4].map(audit_loss) {
             tables.set_audit_loss(&loss)?;
-            assert_eq!(tables.audit_loss()?, Some(loss));
+            assert!(tables.audit_losses()?.contains(&loss));
         }
+        let unknown = AuditLossRow {
+            entries_before: None,
+            ..audit_loss(6)
+        };
+        assert!(tables.set_audit_loss(&unknown).is_err(), "of a lost end");
         tables.replace_audit_log(subject(1)).map(drop)
     });
     store.close().expect("closed");
     let mut store = open_core(&dir, &KEY, seal()).expect("opened");
     within(&mut store, |tables| {
-        assert_eq!(tables.audit_loss()?, Some(audit_loss(4)));
-        tables.remove_audit_loss()?;
-        assert_eq!(tables.audit_loss()?, None);
-        assert!(tables.remove_audit_loss().is_err(), "there is none");
+        assert_eq!(tables.audit_losses()?, [4, 3].map(audit_loss));
+        tables.remove_audit_loss(true)?;
+        assert_eq!(tables.audit_losses()?, [audit_loss(4)]);
+        assert!(tables.remove_audit_loss(true).is_err(), "there is none");
+        tables.remove_audit_loss(false)?;
+        assert_eq!(tables.audit_losses()?, []);
         Ok(())
     });
 }

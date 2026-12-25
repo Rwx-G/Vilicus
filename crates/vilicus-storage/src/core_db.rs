@@ -59,8 +59,8 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
 /// household key is (D162). Without its audit entry a change made here would be hidden, and with an older
 /// id of the log so would be the log that took its place (D172), with an older place of its end what was cut
-/// from it (D178), as with an older check what the last one found (D174). Without the loss that nobody acknowledged,
-/// its alert would not come back. With older numbers of the audit spool, entries that were taken out of it would be
+/// from it (D178), as with an older check what the last one found (D174). Without the losses that nobody acknowledged,
+/// their alerts would not come back. With older numbers of the audit spool, entries that were taken out of it would be
 /// hidden (D173).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
@@ -183,16 +183,16 @@ const SCHEMA: &str = "
         CHECK ((log IS NULL) = (hash IS NULL) AND (log IS NULL) = (flaw IS NOT NULL))
     ) STRICT;
     CREATE TABLE audit_loss (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
+        is_replaced INTEGER PRIMARY KEY CHECK (is_replaced IN (0, 1)),
         mark INTEGER NOT NULL CHECK (mark >= 0),
-        is_replaced INTEGER NOT NULL CHECK (is_replaced IN (0, 1)),
         entries_before INTEGER CHECK (entries_before >= 0),
         entries_now INTEGER NOT NULL CHECK (entries_now >= 0),
         times INTEGER NOT NULL CHECK (times >= 1),
         first_seen_at INTEGER NOT NULL,
         last_seen_at INTEGER NOT NULL,
         told_at INTEGER NOT NULL,
-        told_times INTEGER NOT NULL CHECK (told_times BETWEEN 0 AND times)
+        told_times INTEGER NOT NULL CHECK (told_times BETWEEN 0 AND times),
+        CHECK (is_replaced = 1 OR entries_before IS NOT NULL)
     ) STRICT;
 ";
 
@@ -404,14 +404,14 @@ pub enum AuditCheckResult {
     },
 }
 
-/// Entries that the audit log lost, which nobody acknowledged yet.
+/// The losses of one kind of the audit log that nobody acknowledged yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditLossRow {
     /// A random number that each further loss changes: an acknowledgement names it, and covers what was shown alone.
     pub mark: u64,
-    /// The largest of these losses is that of a whole log, whose place another one took.
+    /// Their kind: whole logs, whose place another one took, or else the last entries of one. Each has its row.
     pub is_replaced: bool,
-    /// How many entries the log had at that loss; `None` when that is not known.
+    /// How many entries the log had at the largest of them; `None`, of a whole log alone, when that is not known.
     pub entries_before: Option<u64>,
     /// How many of its own it had after it.
     pub entries_now: u64,
@@ -1365,13 +1365,13 @@ impl CoreTables<'_> {
         )
     }
 
-    /// The loss of the audit log that nobody acknowledged; `None` when there is none.
-    pub fn audit_loss(&self) -> Result<Option<AuditLossRow>> {
+    /// The losses of the audit log that nobody acknowledged, one row for each kind: lost ends first.
+    pub fn audit_losses(&self) -> Result<Vec<AuditLossRow>> {
         let column = |column| malformed("audit_loss", column);
-        let mut found = self.rows(
+        self.rows(
             "SELECT mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at,
                     told_at, told_times
-             FROM audit_loss",
+             FROM audit_loss ORDER BY is_replaced",
             [],
             |row| {
                 Ok(AuditLossRow {
@@ -1389,18 +1389,17 @@ impl CoreTables<'_> {
                     told_times: row.get(8)?,
                 })
             },
-        )?;
-        Ok(found.pop())
+        )
     }
 
-    /// Stores `loss` in the place of the one there is, if any.
+    /// Stores `loss` in the place of the one of its kind, if any.
     pub fn set_audit_loss(&self, loss: &AuditLossRow) -> Result<()> {
         let column = |column| malformed("audit_loss", column);
         self.change_one(
             "INSERT OR REPLACE INTO audit_loss
-             (id, mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at,
-              told_at, told_times)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at, told_at,
+              told_times)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 signed(loss.mark, column("mark"))?,
                 loss.is_replaced,
@@ -1417,9 +1416,12 @@ impl CoreTables<'_> {
         )
     }
 
-    /// Removes the loss there is, which was acknowledged.
-    pub fn remove_audit_loss(&self) -> Result<()> {
-        self.change_one("DELETE FROM audit_loss", [])
+    /// Removes the loss there is of a kind, which was acknowledged.
+    pub fn remove_audit_loss(&self, is_replaced: bool) -> Result<()> {
+        self.change_one(
+            "DELETE FROM audit_loss WHERE is_replaced = ?1",
+            [is_replaced],
+        )
     }
 
     /// Stores `check` in the place of the last one.

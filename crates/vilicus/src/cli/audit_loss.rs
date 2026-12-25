@@ -14,17 +14,22 @@ pub(crate) const ACKNOWLEDGE: HostCommand = HostCommand {
 };
 
 fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
-    let AdminReply::AuditLossState { loss } = host.ask(AdminRequest::AuditLossState)? else {
+    let AdminReply::AuditLossState { losses } = host.ask(AdminRequest::AuditLossState)? else {
         return Err(Failure::OtherAnswer(Server::Core));
     };
-    let Some(loss) = loss else {
+    if losses.is_empty() {
         return Err(Failure::Nothing(
             "the Core knows of no loss of the audit log that waits to be acknowledged. Nothing was changed.",
         ));
+    }
+    let question = match losses.len() {
+        1 => "Acknowledge this loss?",
+        _ => "Acknowledge all of this?",
     };
-    host.confirm(&(shown(&loss) + "Acknowledge this loss?"))?;
+    host.confirm(&(shown(&losses) + question))?;
     // What was shown alone: one more loss meanwhile waits in its place.
-    let request = AdminRequest::AuditLossAcknowledge { mark: loss.mark };
+    let marks = losses.iter().map(|loss| loss.mark).collect();
+    let request = AdminRequest::AuditLossAcknowledge { marks };
     let AdminReply::AuditLossAcknowledged { is_lost_again } = host.ask(request)? else {
         return Err(Failure::OtherAnswer(Server::Core));
     };
@@ -40,7 +45,21 @@ fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
 }
 
 /// What the operator decides on.
-fn shown(loss: &AuditLoss) -> String {
+fn shown(losses: &[AuditLoss]) -> String {
+    let is_alone = losses.len() == 1;
+    let each: Vec<_> = losses.iter().map(|loss| of_kind(loss, is_alone)).collect();
+    format!(
+        "\
+{}The journal of the Core has each loss: `journalctl -u vilicus-core`.
+This brings no entry back, and changes nothing in the log but for its own entry. Keep a copy of the log first if
+nobody meant this: the alert that reminds of it ends here.
+",
+        each.concat()
+    )
+}
+
+/// The losses of one kind, which are the only ones or not.
+fn of_kind(loss: &AuditLoss, is_alone: bool) -> String {
     let AuditLoss {
         is_replaced,
         entries_before,
@@ -85,23 +104,32 @@ The audit log has not the last entry any more that the Core knew in it, as it wa
 "
         )
     };
-    let why = if *is_replaced {
-        "\
+    let why = match (*is_replaced, *times, is_alone) {
+        (false, ..) => {
+            "\
+Its end was cut, an older copy put back, or the file is damaged. `vilicus audit verify` tells a damaged file.
+"
+        }
+        (true, 1, true) => {
+            "\
 If root began a new log here with the permit `new-log`, this is what to expect, and nothing is wrong. If nobody did,
-look for the old log in the backups. The journal of the Core has each loss: `journalctl -u vilicus-core`.
+look for the old log in the backups.
 "
-    } else {
-        "\
-Its end was cut, an older copy put back, or the file is damaged. `vilicus audit verify` tells a damaged file, and
-the journal of the Core has each loss: `journalctl -u vilicus-core`.
+        }
+        (true, 1, false) => {
+            "\
+If root began a new log here with the permit `new-log`, that explains the new log, and not the lost end. If nobody
+did, look for the old log in the backups.
 "
+        }
+        (true, ..) => {
+            "\
+Each new log that root began here with the permit `new-log` explains one of these losses and no more. For the others,
+look for the old log in the backups.
+"
+        }
     };
-    format!(
-        "\
-{what}{seen}{why}This brings no entry back, and changes nothing in the log but for its own entry. Keep a copy of the log first if
-nobody meant this: the alert that reminds of it ends here.
-"
-    )
+    format!("{what}{seen}{why}")
 }
 
 #[cfg(test)]
@@ -185,17 +213,31 @@ mod tests {
         UtcMillis::from_millis(millis).expect("in range")
     }
 
+    fn lost_end(times: u64) -> AuditLoss {
+        AuditLoss {
+            mark: 77,
+            is_replaced: false,
+            entries_before: Some(4_321),
+            entries_now: 1_234,
+            times,
+            first_seen_at: at(1_000),
+            last_seen_at: at(2_000),
+        }
+    }
+
+    fn replaced_log(times: u64) -> AuditLoss {
+        AuditLoss {
+            mark: 88,
+            is_replaced: true,
+            entries_before: Some(98_765),
+            entries_now: 0,
+            ..lost_end(times)
+        }
+    }
+
     fn state(times: u64) -> AdminReply {
         AdminReply::AuditLossState {
-            loss: Some(AuditLoss {
-                mark: 77,
-                is_replaced: false,
-                entries_before: Some(4_321),
-                entries_now: 1_234,
-                times,
-                first_seen_at: at(1_000),
-                last_seen_at: at(2_000),
-            }),
+            losses: vec![lost_end(times)],
         }
     }
 
@@ -205,7 +247,7 @@ mod tests {
         for times in [1, 3] {
             let mut host = Scripted::new(true, [state(times), DONE]);
             acknowledge(&mut host).expect("done");
-            let acknowledged = AdminRequest::AuditLossAcknowledge { mark: 77 };
+            let acknowledged = AdminRequest::AuditLossAcknowledge { marks: vec![77] };
             assert_eq!(host.asked, [AdminRequest::AuditLossState, acknowledged]);
             let (before, after) = host
                 .said
@@ -227,15 +269,12 @@ mod tests {
     #[test]
     fn each_kind_of_loss_has_its_own_words() {
         let words = |is_replaced, entries_before| {
-            shown(&AuditLoss {
-                mark: 1,
+            shown(&[AuditLoss {
                 is_replaced,
                 entries_before,
                 entries_now: 50,
-                times: 1,
-                first_seen_at: at(1_000),
-                last_seen_at: at(1_000),
-            })
+                ..lost_end(1)
+            }])
         };
         let replaced = words(true, Some(4_321));
         for part in [
@@ -258,6 +297,34 @@ mod tests {
         }
     }
 
+    /// The review of D178, R3-1: a cut end is shown beside a log that root replaced, with one question for both, and
+    /// "nothing is wrong" is said of one replaced log alone.
+    #[test]
+    fn a_cut_end_is_not_hidden_behind_a_new_log() {
+        const EXPECTED: &str = "nothing is wrong";
+        assert!(shown(&[replaced_log(1)]).contains(EXPECTED));
+        for losses in [
+            vec![lost_end(1)],
+            vec![replaced_log(2)],
+            vec![lost_end(1), replaced_log(1)],
+            vec![lost_end(1), replaced_log(2)],
+        ] {
+            let text = shown(&losses);
+            assert!(!text.contains(EXPECTED), "{text}");
+        }
+        let both = AdminReply::AuditLossState {
+            losses: vec![lost_end(1), replaced_log(1)],
+        };
+        let mut host = Scripted::new(true, [both, DONE]);
+        acknowledge(&mut host).expect("done");
+        let marks = vec![77, 88];
+        let acknowledged = AdminRequest::AuditLossAcknowledge { marks };
+        assert_eq!(host.asked, [AdminRequest::AuditLossState, acknowledged]);
+        for part in ["4321\n", "1234\n", "98765\n", "and not the lost end"] {
+            assert!(host.said.contains(part), "{}", host.said);
+        }
+    }
+
     #[test]
     fn a_loss_since_the_question_is_said() {
         let again = AdminReply::AuditLossAcknowledged {
@@ -277,7 +344,7 @@ mod tests {
 
     #[test]
     fn without_a_loss_the_operator_is_not_asked() {
-        let mut host = Scripted::new(true, [AdminReply::AuditLossState { loss: None }]);
+        let mut host = Scripted::new(true, [AdminReply::AuditLossState { losses: Vec::new() }]);
         assert!(matches!(acknowledge(&mut host), Err(Failure::Nothing(_))));
         assert_eq!(host.asked, [AdminRequest::AuditLossState]);
         assert!(host.said.is_empty());

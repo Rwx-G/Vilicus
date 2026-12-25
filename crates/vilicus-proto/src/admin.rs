@@ -9,7 +9,7 @@ use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
 /// A command of the CLI, or one step of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdminRequest {
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
@@ -29,10 +29,10 @@ pub enum AdminRequest {
     },
     /// Whether the audit log lost entries, and nobody acknowledged it yet.
     AuditLossState,
-    /// The instance admin knows of the loss they were shown, and is not to be told of it again.
+    /// The instance admin knows of the losses they were shown, and is not to be told of them again.
     AuditLossAcknowledge {
-        /// The [`AuditLoss::mark`] that came with it. What the log lost since is not acknowledged by it.
-        mark: u64,
+        /// The [`AuditLoss::mark`] of each. What the log lost since is not acknowledged by it.
+        marks: Vec<u64>,
     },
 }
 
@@ -66,9 +66,9 @@ impl Wire for AdminRequest {
                 wire::tagged("audit_checked", wire::record(finding))
             }
             Self::AuditLossState => Cbor::from("audit_loss_state"),
-            Self::AuditLossAcknowledge { mark } => wire::tagged(
+            Self::AuditLossAcknowledge { marks } => wire::tagged(
                 "audit_loss_acknowledge",
-                wire::record([("mark", mark.to_cbor())]),
+                wire::record([("marks", marks.to_cbor())]),
             ),
         }
     }
@@ -96,9 +96,9 @@ impl Wire for AdminRequest {
             "audit_loss_state" => read.no_payload(TYPE).map(|()| Self::AuditLossState),
             "audit_loss_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let mark = fields.required("mark")?;
+                let marks = fields.required("marks")?;
                 fields.finish()?;
-                Ok(Self::AuditLossAcknowledge { mark })
+                Ok(Self::AuditLossAcknowledge { marks })
             }
             _ => Err(read.unknown(TYPE)),
         }
@@ -120,12 +120,12 @@ pub enum AdminReply {
     AuditCheckKept,
     /// To [`AdminRequest::AuditLossState`].
     AuditLossState {
-        /// `None` when no loss waits to be acknowledged.
-        loss: Option<AuditLoss>,
+        /// One at most for each kind; none when no loss waits to be acknowledged.
+        losses: Vec<AuditLoss>,
     },
     /// To [`AdminRequest::AuditLossAcknowledge`]: it is done.
     AuditLossAcknowledged {
-        /// The log lost entries again since it was shown, which waits for an acknowledgement of its own.
+        /// A loss that was not shown waits for an acknowledgement of its own.
         is_lost_again: bool,
     },
 }
@@ -139,10 +139,10 @@ impl Wire for AdminReply {
                 wire::tagged("clock_acknowledged", wire::record(delays))
             }
             Self::AuditCheckKept => Cbor::from("audit_check_kept"),
-            Self::AuditLossState { loss } => {
-                let loss = loss.map(|loss| ("loss", loss.to_cbor()));
-                wire::tagged("audit_loss_state", wire::record(loss))
-            }
+            Self::AuditLossState { losses } => wire::tagged(
+                "audit_loss_state",
+                wire::record([("losses", losses.to_cbor())]),
+            ),
             Self::AuditLossAcknowledged { is_lost_again } => wire::tagged(
                 "audit_loss_acknowledged",
                 wire::record([("is_lost_again", is_lost_again.to_cbor())]),
@@ -158,9 +158,9 @@ impl Wire for AdminReply {
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let loss = fields.optional("loss")?;
+                let losses = fields.required("losses")?;
                 fields.finish()?;
-                Ok(Self::AuditLossState { loss })
+                Ok(Self::AuditLossState { losses })
             }
             "audit_loss_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -280,19 +280,19 @@ impl Wire for PendingDelay {
 }
 
 /// Entries that the audit log had and lost: its last entry was not the one the Core knew any more, or another log took
-/// its place. Of several losses since the last acknowledgement, this is the largest.
+/// its place. Of several losses of its kind since the last acknowledgement, this is the largest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditLoss {
     /// Names what is shown here, which a further loss changes. For [`AdminRequest::AuditLossAcknowledge`], and for
     /// nobody to read.
     pub mark: u64,
-    /// Another log took the place of the one that had the entries.
+    /// The kind: another log took the place of the one that had the entries.
     pub is_replaced: bool,
     /// How many entries the log had; `None` when that is not known.
     pub entries_before: Option<u64>,
     /// How many it had after the loss; not fewer when an older copy grew, and then how many are gone is not known.
     pub entries_now: u64,
-    /// How many losses the Core saw since the last acknowledgement.
+    /// How many losses of this kind the Core saw since the last acknowledgement.
     pub times: u64,
     /// When it saw the first of them.
     pub first_seen_at: UtcMillis,
@@ -364,13 +364,16 @@ mod tests {
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
-            (AdminRequest::AuditLossAcknowledge { mark: 6 }, true),
+            (
+                AdminRequest::AuditLossAcknowledge { marks: vec![6, 7] },
+                true,
+            ),
         ]
         .into_iter()
         .chain(checked)
         {
             let bytes = encode(&request).expect("in the profile");
-            assert_eq!(decode::<AdminRequest>(&bytes), Ok(request));
+            assert_eq!(decode::<AdminRequest>(&bytes), Ok(request.clone()));
             assert_eq!(request.writes(), writes);
             assert!(!request.carries_secret());
         }
@@ -404,14 +407,16 @@ mod tests {
         };
         let kept = [
             AdminReply::AuditCheckKept,
-            AdminReply::AuditLossState { loss: None },
-            AdminReply::AuditLossState { loss: Some(loss) },
+            AdminReply::AuditLossState { losses: Vec::new() },
             AdminReply::AuditLossState {
-                loss: Some(AuditLoss {
-                    is_replaced: true,
-                    entries_before: None,
-                    ..loss
-                }),
+                losses: vec![
+                    loss,
+                    AuditLoss {
+                        is_replaced: true,
+                        entries_before: None,
+                        ..loss
+                    },
+                ],
             },
             AdminReply::AuditLossAcknowledged {
                 is_lost_again: false,

@@ -6,7 +6,9 @@ use core::fmt;
 
 use vilicus_module_api::is_identifier;
 use vilicus_storage::{Acknowledger, MigrationTrack};
-use vilicus_types::{AlertAudience, AvailabilityState, Id, ModuleName, Partition, SuspensionCause};
+use vilicus_types::{
+    AlertAudience, AvailabilityState, Id, ModuleName, Partition, SuspensionCause, UtcMillis,
+};
 
 use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck, SocketName};
 use crate::availability::Fault;
@@ -39,6 +41,7 @@ displayed! {
     u64: |text| text.parse().ok();
     i64: |text| text.parse().ok();
     Id: |text| Id::parse(text).ok();
+    UtcMillis: |text| text.parse().ok();
     ModuleName: |text| ModuleName::parse(text).ok();
     AvailabilityState: |text| AvailabilityState::ALL.iter().copied().find(|state| state.as_str() == text);
     SuspensionCause: |text| SuspensionCause::ALL.iter().copied().find(|cause| cause.as_str() == text);
@@ -215,6 +218,7 @@ stored! {
         WrappersUnchecked = "wrappers_unchecked" {},
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},
+        CertificateExpiring = "certificate_expiring" { not_after },
     }
 }
 
@@ -245,6 +249,8 @@ stored! {
         AuditLogReplaced = "audit_log_replaced" { entries_before, logs },
         AuditEndLost = "audit_end_lost" { entries_before, entries_now },
         AuditEndUnchecked = "audit_end_unchecked" {},
+        GatewaySocketMissing = "gateway_socket_missing" {},
+        CertificateExpiring = "certificate_expiring" { not_after },
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -297,7 +303,8 @@ impl Alert {
     }
 
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
-    /// is, and so are the alerts about the sockets of the Core, the audit log and the loss of other alerts.
+    /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance
+    /// and the loss of other alerts.
     pub fn is_security(&self) -> bool {
         match self {
             Self::EveryAdult(_) => true,
@@ -314,6 +321,7 @@ impl Alert {
                     | InstanceAdminAlert::AuditLogReplaced { .. }
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
+                    | InstanceAdminAlert::CertificateExpiring { .. }
             ),
         }
     }

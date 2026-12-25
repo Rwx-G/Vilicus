@@ -14,8 +14,10 @@
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use vilicus_types::UtcMillis;
+
 use super::queue::ALERT_QUEUE_MAX;
-use super::{Alert, InstanceAdminAlert};
+use super::{AdultsAlert, Alert, InstanceAdminAlert};
 use crate::log;
 
 type Wake = Box<dyn Fn() + Send + Sync>;
@@ -87,6 +89,14 @@ impl Alerts {
         if let Some(wake) = self.wake.get() {
             wake();
         }
+    }
+
+    /// Raises that the certificate of the instance, which ends at `not_after`, is within the lead time of its end:
+    /// to the instance admin and to every adult (FR-65). Each certificate is one cause, however often this is
+    /// called for it.
+    pub fn certificate_expiring(&self, not_after: UtcMillis) {
+        self.raise(InstanceAdminAlert::CertificateExpiring { not_after });
+        self.raise(AdultsAlert::CertificateExpiring { not_after });
     }
 
     /// The writer of `core.db` is woken by `wake` from now on.

@@ -18,7 +18,7 @@ use core::fmt;
 
 use vilicus_module_api::{Consumer, ModuleDeclaration};
 use vilicus_storage::{Acknowledger, MigrationTrack, ModuleFile, Partition};
-use vilicus_types::{AvailabilityState, Id, ModuleName, SuspensionCause};
+use vilicus_types::{AvailabilityState, Id, ModuleName, SuspensionCause, UtcMillis};
 
 use crate::availability::Fault;
 use crate::sockets::PeerUnit;
@@ -190,6 +190,11 @@ pub enum AdultsAlert {
     /// `wrappers.db` holds writes `core.db` knows nothing of: `core.db` is an older copy, put back or
     /// restored, and what it says of pending delays is of that day.
     CoreDbBehind,
+    /// The certificate of the instance ends soon ([`Alerts::certificate_expiring`]).
+    CertificateExpiring {
+        /// When it ends.
+        not_after: UtcMillis,
+    },
 }
 
 impl fmt::Display for AdultsAlert {
@@ -234,6 +239,10 @@ impl fmt::Display for AdultsAlert {
             Self::CoreDbBehind => {
                 formatter.write_str("core.db is an older copy: its pending delays are of that day")
             }
+            Self::CertificateExpiring { not_after } => write!(
+                formatter,
+                "the certificate of the instance ends at {not_after}: browsers refuse the instance after it"
+            ),
         }
     }
 }
@@ -439,6 +448,14 @@ pub enum InstanceAdminAlert {
     /// The audit writer has not said for a while whether the log still has the last entry known of it: a log whose
     /// end was cut is not noticed until it does. It may record entries all the same.
     AuditEndUnchecked,
+    /// The Gateway has no socket of the Core, for want of its directory: nobody is served over the network
+    /// (D177, point 11).
+    GatewaySocketMissing,
+    /// The certificate of the instance ends soon ([`Alerts::certificate_expiring`]).
+    CertificateExpiring {
+        /// When it ends.
+        not_after: UtcMillis,
+    },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -732,6 +749,15 @@ impl fmt::Display for InstanceAdminAlert {
                 "the audit writer does not say whether the audit log still has its last entries: if its end was \
                  cut, that is not noticed until it does; see the logs of the Core and of vilicus-audit.service, \
                  and run `vilicus audit verify`",
+            ),
+            Self::GatewaySocketMissing => formatter.write_str(
+                "the Gateway has no socket of the Core, and nobody is served over the network; see the logs of \
+                 the Core and of vilicus-gateway-directory.service, then restart vilicus.target",
+            ),
+            Self::CertificateExpiring { not_after } => write!(
+                formatter,
+                "the certificate of the instance ends at {not_after}, and browsers refuse the instance after it: \
+                 put a renewed one in its place"
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

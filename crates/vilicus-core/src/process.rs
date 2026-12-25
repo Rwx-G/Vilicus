@@ -90,7 +90,7 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::time::Instant;
 use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
-use crate::alert::Alerts;
+use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::audit::Trail;
 use crate::availability::ModuleStates;
 use crate::boundary::in_module_code;
@@ -224,6 +224,7 @@ pub fn run(handlers: Handlers) -> Result<(), StartError> {
                 setup,
                 access,
                 execution.trail(),
+                execution.alerts(),
             );
         },
         |_, _, _| {},
@@ -242,7 +243,7 @@ fn access_of(execution: &Execution) -> Access {
 }
 
 /// Makes the Gateway's socket, in the directory `packaging/systemd/vilicus-gateway-directory.service` has systemd
-/// make before the Core starts. Without it the Core serves its CLI all the same, and says so. The `setup` of the
+/// make before the Core starts. Without it the Core serves its CLI all the same, says so and alerts the instance admin. The `setup` of the
 /// instance lasts as long as this version runs: no story that ends it is built.
 fn listen_gateway(
     sockets: &Sockets,
@@ -250,6 +251,7 @@ fn listen_gateway(
     setup: Setup,
     access: Access,
     trail: &Trail,
+    alerts: &Alerts,
 ) {
     let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
     let clocks = Arc::new(HostClocks::default());
@@ -259,6 +261,7 @@ fn listen_gateway(
             "the Gateway has no socket, and nobody is served over the network: {error}. Once that is settled, \
              restart vilicus.target"
         ));
+        alerts.raise(InstanceAdminAlert::GatewaySocketMissing);
     }
 }
 

@@ -77,6 +77,7 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::WrappersUnchecked.into(),
         AdultsAlert::WrapperWriteMissing.into(),
         AdultsAlert::CoreDbBehind.into(),
+        AdultsAlert::CertificateExpiring { not_after: noon() }.into(),
         InstanceAdminAlert::NewerThanCode {
             module: module.clone(),
             partition: Partition::Home,
@@ -136,6 +137,8 @@ fn samples() -> Vec<Alert> {
         replaced(Some(9)),
         end_lost(9, 4),
         InstanceAdminAlert::AuditEndUnchecked.into(),
+        InstanceAdminAlert::GatewaySocketMissing.into(),
+        InstanceAdminAlert::CertificateExpiring { not_after: noon() }.into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
     let unit = PeerUnit::parse("vilicus-ai@assistant-1-local.service").expect("a unit");
@@ -252,7 +255,8 @@ fn a_stored_alert_that_was_not_written_so_is_refused() {
 }
 
 #[test]
-fn what_every_adult_is_told_the_sockets_the_audit_log_and_a_loss_are_about_security() {
+fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss_are_about_security()
+ {
     for alert in samples() {
         let told_to_adults = alert.audience() == AlertAudience::EveryAdult;
         let counts_losses = alert == InstanceAdminAlert::AlertsDropped.into();
@@ -275,9 +279,36 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_and_a_loss_are_about_secur
                     | InstanceAdminAlert::AuditEndUnchecked
             )
         );
-        let is_security = told_to_adults || counts_losses || of_a_socket || of_the_audit_log;
+        let of_the_certificate = matches!(
+            alert,
+            Alert::InstanceAdmin(InstanceAdminAlert::CertificateExpiring { .. })
+        );
+        let is_security = told_to_adults
+            || counts_losses
+            || of_a_socket
+            || of_the_audit_log
+            || of_the_certificate;
         assert_eq!(alert.is_security(), is_security);
     }
+}
+
+/// Story 8.3, AC4: the instance admin and every adult are told, once for each certificate.
+#[test]
+fn a_certificate_near_its_end_is_told_to_both_audiences_once() {
+    let alerts = Alerts::default();
+    let renewed = UtcMillis::from_millis(noon().as_millis() + 1).expect("a time");
+    for not_after in [noon(), noon(), renewed] {
+        alerts.certificate_expiring(not_after);
+    }
+    let raised = alerts.raised();
+    let of = |not_after| -> [Alert; 2] {
+        [
+            InstanceAdminAlert::CertificateExpiring { not_after }.into(),
+            AdultsAlert::CertificateExpiring { not_after }.into(),
+        ]
+    };
+    assert_eq!(raised, [of(noon()), of(renewed)].concat());
+    assert_eq!(alerts.times_raised(), 6);
 }
 
 #[test]

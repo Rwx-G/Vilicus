@@ -266,12 +266,17 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
             Setup::default(),
             access,
             execution.trail(),
+            execution.alerts(),
         );
         Ok(())
     };
     until_ended(runtime, &execution, started).expect("started");
     let lines = crate::log::captured::lines().concat();
     assert!(lines.contains("the Gateway has no socket"), "{lines}");
+    let stored = core_db::store_of(&paths).transaction(crate::alert::queue::all);
+    let missing = crate::alert::InstanceAdminAlert::GatewaySocketMissing.into();
+    let told = stored.expect("read").into_iter();
+    assert_eq!(told.filter(|one| one.alert == missing).count(), 1);
 }
 
 /// The next Core has the data as soon as the last one ended.

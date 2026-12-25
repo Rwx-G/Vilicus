@@ -104,4 +104,19 @@ mod tests {
         whole.remove(COOKIE);
         assert_eq!(shown(&whole).err(), Some(ApiError::SessionEnded));
     }
+
+    /// AC2: the Core gets what was signed, the query with it, and not what a route makes of it.
+    #[test]
+    fn the_request_goes_on_as_it_came() {
+        let mut whole = headers(&SIGNED);
+        let cookie = HeaderValue::from_str(&session_cookie()).expect("a value");
+        whole.append(COOKIE, cookie);
+        let request = hyper::Request::post("/a//b/?c=%C3%A9&d").body(());
+        let (head, ()) = request.expect("a request").into_parts();
+        let shown = shown(&whole).unwrap_or_else(|error| panic!("{error:?}"));
+        let signed = shown.of(&head, Some(b" {}"));
+        assert_eq!(signed.method, b"POST");
+        assert_eq!(signed.path, b"/a//b/?c=%C3%A9&d");
+        assert_eq!(signed.body, b" {}");
+    }
 }

@@ -235,7 +235,7 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
                 last_doubt: 1,
             },
             AdminRequest::AuditLossState,
-            AdminRequest::AuditLossAcknowledge { mark: 1 },
+            AdminRequest::AuditLossAcknowledge { marks: vec![1] },
         ] {
             let refused = runtime.block_on(service.answer(request));
             assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen), "{mode:?}");
@@ -533,7 +533,7 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
         ),
     ] {
         let request = AdminRequest::AuditChecked { finding };
-        assert_eq!(core.answer(request), Ok(AdminReply::AuditCheckKept));
+        assert_eq!(core.answer(request.clone()), Ok(AdminReply::AuditCheckKept));
         let entry = core.writer.entries().pop().expect("an entry");
         assert_eq!(entry.action.as_str(), "audit.verify");
         assert_eq!(entry.parameters, hash_of(entry.id, &request));
@@ -599,13 +599,16 @@ impl Core {
 
     fn loss(&self) -> Option<AuditLoss> {
         match self.answer(AdminRequest::AuditLossState) {
-            Ok(AdminReply::AuditLossState { loss }) => loss,
+            Ok(AdminReply::AuditLossState { mut losses }) => {
+                assert!(losses.len() <= 1, "{losses:?}");
+                losses.pop()
+            }
             other => panic!("{other:?}"),
         }
     }
 
     fn acknowledge_loss(&self, mark: u64) -> Result<AdminReply, AdminRefused> {
-        self.answer(AdminRequest::AuditLossAcknowledge { mark })
+        self.answer(AdminRequest::AuditLossAcknowledge { marks: vec![mark] })
     }
 }
 

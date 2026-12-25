@@ -366,7 +366,11 @@ fn end_lost(entries_before: u64, entries_now: u64) -> Alert {
 }
 
 fn replaced(entries_before: Option<u64>) -> Alert {
-    InstanceAdminAlert::AuditLogReplaced { entries_before }.into()
+    InstanceAdminAlert::AuditLogReplaced {
+        entries_before,
+        logs: 1,
+    }
+    .into()
 }
 
 /// However often an audit log loses its end or is replaced, that is one row, which stays within the bound. Which of

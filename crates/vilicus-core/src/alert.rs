@@ -408,8 +408,11 @@ pub enum InstanceAdminAlert {
     /// Another audit log takes the entries than before. Nobody but an operator puts one in its place. It is raised
     /// again as a lost end is, until root acknowledges it.
     AuditLogReplaced {
-        /// How many entries the one before had at least; `None` when that is not known.
+        /// How many entries the one before had at least; `None` when that is not known. Of several that were replaced,
+        /// this is the largest.
         entries_before: Option<u64>,
+        /// How many were replaced since the last acknowledgement: root that began one new log explains one.
+        logs: u32,
     },
     /// The audit log has not the last entry any more that the Core knew in it, as it was then: its end was cut or
     /// an older copy put back while its writer was stopped, or the file is damaged there. It is raised again until
@@ -670,15 +673,34 @@ impl fmt::Display for InstanceAdminAlert {
                  one under its id, or core.db or the spool holds it in no form this version knows; the \
                  log of the Core says which",
             ),
-            Self::AuditLogReplaced { entries_before } => {
-                formatter.write_str("another audit log took the place of the last one")?;
-                if let Some(entries) = entries_before {
-                    write!(formatter, ", which had {entries} entries at least")?;
+            Self::AuditLogReplaced {
+                entries_before,
+                logs,
+            } => {
+                let is_only_one = *logs <= 1;
+                if is_only_one {
+                    formatter
+                        .write_str("another audit log took the place of the last one, which had ")?;
+                } else {
+                    write!(
+                        formatter,
+                        "another audit log took the place of the last one {logs} times, and the largest of those that \
+                         were replaced had "
+                    )?;
                 }
-                formatter.write_str(
+                match entries_before {
+                    Some(entries) => write!(formatter, "{entries} entries at least")?,
+                    None => formatter.write_str("a number of entries that is not known")?,
+                }
+                formatter.write_str(if is_only_one {
                     ": that is what to expect once root began a new log with the permit `new-log`; if nobody did, \
-                     look for the old one in the backups. This is told again each day until root runs \
-                     `vilicus audit acknowledge`",
+                     look for the old one in the backups."
+                } else {
+                    ". Each new log that root began with the permit `new-log` explains one of these and no more: for \
+                     the others, look for the old one in the backups, and in the journal of the Core for the time."
+                })?;
+                formatter.write_str(
+                    " This is told again each day until root runs `vilicus audit acknowledge`",
                 )
             }
             Self::AuditEndLost {

@@ -181,9 +181,9 @@ impl Core {
                 let core_db = core_db.get().expect("open");
                 self.wait(core_db.note_audit_end(end_of_a_log(4), Some(9)))
                     .expect("kept");
-                let loss = self.wait(core_db.show_audit_loss()).expect("read");
-                let mark = loss.expect("a loss").mark;
-                let acknowledge = AdminRequest::AuditLossAcknowledge { mark };
+                let losses = self.wait(core_db.show_audit_losses()).expect("read");
+                let marks = losses.iter().map(|loss| loss.mark).collect();
+                let acknowledge = AdminRequest::AuditLossAcknowledge { marks };
                 self.wait(self.admin.answer(acknowledge)).expect("done");
                 "audit.acknowledge"
             }

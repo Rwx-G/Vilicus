@@ -163,7 +163,7 @@ impl<'a> Reader<'a> {
 
 /// Parameters of one occurrence, its measures and the rows it is about: two alerts that differ by them
 /// alone are the same one, raised twice.
-const OF_OCCURRENCE: [&str; 8] = [
+const OF_OCCURRENCE: [&str; 9] = [
     "available",
     "required",
     "dead_letter",
@@ -172,6 +172,7 @@ const OF_OCCURRENCE: [&str; 8] = [
     "link",
     "entries_before",
     "entries_now",
+    "logs",
 ];
 
 /// The stored form of the alerts of one audience, read and written from one list of their kinds and
@@ -240,7 +241,7 @@ stored! {
         AuditSpoolAltered = "audit_spool_altered" {},
         AuditEntryLost = "audit_entry_lost" {},
         AuditEntryRefused = "audit_entry_refused" {},
-        AuditLogReplaced = "audit_log_replaced" { entries_before },
+        AuditLogReplaced = "audit_log_replaced" { entries_before, logs },
         AuditEndLost = "audit_end_lost" { entries_before, entries_now },
         AuditEndUnchecked = "audit_end_unchecked" {},
         AlertsDropped = "alerts_dropped" {},

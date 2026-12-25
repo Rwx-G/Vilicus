@@ -17,9 +17,10 @@ use rustls::{
     SupportedProtocolVersion,
 };
 use vilicus_proto::SocketKind;
+use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    ApiError, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, SessionId, SessionState,
-    SetupMark, SetupState, StepUpResult,
+    ApiError, Changed, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, SessionId,
+    SessionState, SetupMark, SetupState, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -421,10 +422,21 @@ impl FakeCore {
                     SessionRequest::Prove(_) => GatewayReply::Proven(self::state()),
                     SessionRequest::Logout(scope) => GatewayReply::LoggedOut(scope.clone()),
                     SessionRequest::StepUp(_) => GatewayReply::StepUp(StepUpResult::Done),
+                    SessionRequest::Changes => GatewayReply::StreamOpened(OpenedStream {
+                        stream: StreamId::from_bytes([1; STREAM_ID_LEN]),
+                        first: Changed {
+                            everything: true,
+                            records: Vec::new(),
+                        },
+                    }),
                     SessionRequest::ExternalContent(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));
                     }
                 },
+                GatewayRequest::Changes { .. } => {
+                    std::thread::sleep(Duration::from_secs(1));
+                    GatewayReply::Changes(Vec::new())
+                }
                 GatewayRequest::FramedContent { .. } => {
                     return Some(Err(ApiError::NotFound.to_client_error()));
                 }

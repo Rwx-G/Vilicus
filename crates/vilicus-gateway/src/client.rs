@@ -33,6 +33,7 @@ use vilicus_proto::message::{
 use vilicus_proto::{SocketKind, Wire, wire};
 use vilicus_types::{CallId, ClientError, Id, UtcMillis};
 
+use crate::changes::Streams;
 use crate::log::Seldom;
 use crate::tries::Tries;
 
@@ -45,8 +46,17 @@ const CORE_SOCKET: &str = "/run/vilicus/peer/core.sock";
 const KIND: SocketKind = SocketKind::Control;
 
 /// The requests in progress at once, as many as the Core takes on one connection: the crate of the executable,
-/// which knows both, checks it. One place is the Gateway's own.
-pub const REQUESTS_AT_ONCE: usize = 8;
+/// which knows both, checks it.
+pub const REQUESTS_AT_ONCE: usize = REQUESTS_OF_CLIENTS + LISTENERS_AT_ONCE + CHANGES_AT_ONCE;
+
+/// Those of clients.
+pub(crate) const REQUESTS_OF_CLIENTS: usize = 7;
+
+/// The questions whom to serve.
+const LISTENERS_AT_ONCE: usize = 1;
+
+/// The questions what the change streams say: the one that waits, and the next, for which the Core ends it.
+const CHANGES_AT_ONCE: usize = 2;
 
 /// The most of them for clients of one address. `[ASSUMPTION]`.
 pub(crate) const REQUESTS_OF_ONE_PEER: usize = 3;
@@ -201,20 +211,20 @@ fn ended() -> io::Error {
 
 /// The places that each holder, an address or a member, may have at once. One that has no request in progress or
 /// waiting is forgotten.
-struct Shares<Holder> {
+pub(crate) struct Shares<Holder> {
     places: usize,
     of_holders: std::sync::Mutex<HashMap<Holder, Weak<Semaphore>>>,
 }
 
 impl<Holder: Eq + Hash> Shares<Holder> {
-    fn new(places: usize) -> Self {
+    pub(crate) fn new(places: usize) -> Self {
         Self {
             places,
             of_holders: std::sync::Mutex::default(),
         }
     }
 
-    fn of(&self, holder: Holder) -> Arc<Semaphore> {
+    pub(crate) fn of(&self, holder: Holder) -> Arc<Semaphore> {
         let mut shares = self
             .of_holders
             .lock()
@@ -259,6 +269,8 @@ pub(crate) struct Core {
     pub(crate) setup_tries: Tries,
     /// Told when a step of the setup may have changed whom to serve.
     pub(crate) setup_changed: Notify,
+    /// The change streams that its clients read.
+    pub(crate) streams: Streams,
     /// What the operator is told of answers to another request, and of refusals the client API does not
     /// declare: a client can have either happen as often as it likes.
     pub(crate) other_answers: Seldom,
@@ -276,6 +288,8 @@ struct Peer {
     of_peers: Shares<IpAddr>,
     /// That of the question whom to serve, which waits for no client.
     of_the_gateway: Arc<Semaphore>,
+    /// Those of the question what the streams say, which waits long.
+    of_changes: Arc<Semaphore>,
     /// How long a request waits for its place, and for its answer.
     place: Duration,
     answer: Duration,
@@ -291,9 +305,10 @@ impl Core {
             peer: Arc::new(Peer {
                 socket,
                 current: Mutex::default(),
-                of_clients: Arc::new(Semaphore::new(REQUESTS_AT_ONCE - 1)),
+                of_clients: Arc::new(Semaphore::new(REQUESTS_OF_CLIENTS)),
                 of_peers: Shares::new(REQUESTS_OF_ONE_PEER),
-                of_the_gateway: Arc::new(Semaphore::new(1)),
+                of_the_gateway: Arc::new(Semaphore::new(LISTENERS_AT_ONCE)),
+                of_changes: Arc::new(Semaphore::new(CHANGES_AT_ONCE)),
                 place: PLACE,
                 answer,
             }),
@@ -302,6 +317,7 @@ impl Core {
             large_of_members: Shares::new(LARGE_ANSWERS_OF_ONE_MEMBER),
             setup_tries: Tries::default(),
             setup_changed: Notify::new(),
+            streams: Streams::new(),
             other_answers: Seldom::default(),
             undeclared_refusals: Seldom::default(),
             lasting_faults: Seldom::default(),
@@ -319,6 +335,7 @@ impl Core {
         // Without a place nothing left.
         let all = match ask.request {
             GatewayRequest::Listeners { .. } => &self.peer.of_the_gateway,
+            GatewayRequest::Changes { .. } => &self.peer.of_changes,
             GatewayRequest::Instance
             | GatewayRequest::Setup(_)
             | GatewayRequest::OpenSetup(_)

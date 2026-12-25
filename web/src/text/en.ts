@@ -301,7 +301,8 @@ export const en = {
   "error.session.unproven": 
     "Vilicus asks for your passkey again. Open Vilicus in another tab to show it, then come back and try again. What is on this page stays.",
   "error.request.unsigned": "This browser did not sign what it sent. Sign in again.",
-  "error.request.refused": "Vilicus did not recognise this browser. Sign in again.",
+  "error.request.refused": 
+    "Vilicus did not recognise this browser. Sign in again: that also ends the session it had, if somebody copied it.",
   "error.request.replayed":
     "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",

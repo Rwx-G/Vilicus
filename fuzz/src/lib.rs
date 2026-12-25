@@ -29,13 +29,14 @@ use vilicus_proto::audit::{
     AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt,
     AuditRecord, AuditReply, AuditRequest, ParametersHash,
 };
+use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, CertificateFinding, ChosenName, ClientType, DeviceNonce, DeviceProof, ExternalLink,
-    ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, Method, NewName,
-    PasskeyAssertion, ROUTES, ReachedName, ReadyCertificate, SessionId, SessionProof, SessionState,
-    SetupCode, SetupMark, SetupName, SetupState, StepUp, StepUpPrompt, StepUpResult, from_json,
-    read_signed, to_json,
+    Call, CertificateFinding, Changed, ChangedRecord, ChosenName, ClientType, DeviceNonce,
+    DeviceProof, ExternalLink, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge,
+    LogoutScope, Method, NewName, PasskeyAssertion, ROUTES, ReachedName, ReadyCertificate,
+    SessionId, SessionProof, SessionState, SetupCode, SetupMark, SetupName, SetupState, StepUp,
+    StepUpPrompt, StepUpResult, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -372,6 +373,10 @@ const MCP_SEEDS: &[&str] = &[
 /// byte-taking function without a target, and refuse an entry here that takes no bytes.
 pub const NOT_DECODERS: &[(&str, &str)] = &[
     ("frame::write_frame", "writes the message bytes it is given"),
+    (
+        "changes::from_bytes",
+        "wraps the bytes of the id of a stream, all of which are one",
+    ),
     (
         "canonical::from_stored",
         "wraps stored bytes without decoding them",
@@ -1044,13 +1049,14 @@ fn signed_request(data: &[u8]) {
             true => format!("{}/{}", route.path, sample::id()),
             false => route.path.to_owned(),
         };
-        if let Ok((_, call_id)) = read_signed(method, path.as_bytes(), data) {
-            assert_eq!(call_id.is_some(), route.changes_state);
+        if let Ok(read) = read_signed(method, path.as_bytes(), data) {
+            assert_eq!(read.call_id.is_some(), route.changes_state);
             assert_eq!(data.is_empty(), !route.changes_state);
         }
     }
-    if read_signed(Method::Get.as_str().as_bytes(), data, b"").is_ok() {
+    if let Ok(read) = read_signed(Method::Get.as_str().as_bytes(), data, b"") {
         let is_of = |path: &str| data.starts_with(path.as_bytes());
+        assert_eq!(read.is_by_itself, data.ends_with(b"?by-itself"));
         assert!(ROUTES.iter().any(|route| is_of(route.path)));
     }
 }
@@ -1296,6 +1302,12 @@ closed_types!(
     RequestSignature,
     ContentTicket,
     TicketedContent,
+    StreamId,
+    HeldStream,
+    OpenedStream,
+    StreamNews,
+    Changed,
+    ChangedRecord,
     GatewayReply,
     ListenerAddress,
     ListenerState,

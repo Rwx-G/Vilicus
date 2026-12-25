@@ -7,6 +7,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 mod devices;
 mod requests;
+mod streams;
 
 use tokio::runtime::Runtime;
 use vilicus_crypto::sha256;
@@ -423,6 +424,8 @@ impl Access {
             endings: _,
             requests,
             tickets,
+            // Opening one is a GET, and changes nothing that anybody else sees.
+            streams: _,
             registering,
             entries: _,
             counters_told: _,

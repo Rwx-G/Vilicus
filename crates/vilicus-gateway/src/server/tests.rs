@@ -1,6 +1,8 @@
 //! Story 7.1, AC4, AC5, AC6 and AC8, over real sockets: a Core that says what each test wants, and clients of
 //! the loopback.
 
+mod streams;
+
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::TcpListener as StdListener;
@@ -20,7 +22,7 @@ use super::*;
 use crate::address::tests::ip;
 use crate::client::{
     LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_MEMBER, LARGE_ANSWERS_OF_ONE_PEER, REQUESTS_AT_ONCE,
-    REQUESTS_OF_ONE_PEER,
+    REQUESTS_OF_CLIENTS, REQUESTS_OF_ONE_PEER,
 };
 use crate::pages;
 use crate::test_support::{
@@ -1463,7 +1465,7 @@ fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
     let certificate = Certificate::of_loopback();
     for (kind, expected) in [
         (Kind::Https, REQUESTS_OF_ONE_PEER),
-        (Kind::Proxy, REQUESTS_AT_ONCE - 1),
+        (Kind::Proxy, REQUESTS_OF_CLIENTS),
     ] {
         let now = AtomicUsize::new(0);
         let most = Arc::new(AtomicUsize::new(0));

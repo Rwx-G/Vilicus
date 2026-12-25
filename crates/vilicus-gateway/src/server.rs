@@ -9,12 +9,10 @@
 //! has no certificate, so it closes every connection.
 
 use std::collections::HashMap;
-use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::Poll;
 use std::time::Duration;
 
 use rustls::ServerConfig;
@@ -32,6 +30,7 @@ use vilicus_proto::gateway::{
 use vilicus_types::InstanceName;
 
 use crate::certificate::{Found, Given};
+use crate::changes;
 use crate::client::Core;
 use crate::host::Entrance;
 use crate::http::{self, HttpLimits};
@@ -213,6 +212,7 @@ pub(crate) fn start(
         let socket = TcpListener::from_std(socket)?;
         runtime.spawn(listen(kind, address, socket, Arc::clone(&shared)));
     }
+    runtime.spawn(changes::relay(Arc::clone(&core)));
     let has = Has { given, has_proxy };
     runtime.spawn(follow(core, has, setup, tell, limits));
     Ok(())
@@ -221,7 +221,7 @@ pub(crate) fn start(
 /// Serves one listener. That of the setup ends once the instance has its certificate, for systemd too.
 async fn listen(kind: Kind, address: SocketAddr, socket: TcpListener, shared: Arc<Shared>) {
     let has_ended = end_of_setup(kind, shared.known.clone());
-    first(
+    http::first(
         has_ended,
         accept(kind, address, || socket.accept(), &shared),
     )
@@ -279,19 +279,6 @@ fn end_of_setup(
             std::future::pending::<()>().await;
         }
     })
-}
-
-/// Ends with the first of `one` and `other` that does.
-async fn first(one: impl Future<Output = ()>, other: impl Future<Output = ()>) {
-    let (mut one, mut other) = (pin!(one), pin!(other));
-    poll_fn(|context| {
-        if one.as_mut().poll(context).is_ready() || other.as_mut().poll(context).is_ready() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await;
 }
 
 /// Serves `stream` in a task of its own, or closes it and says why.
@@ -474,7 +461,7 @@ async fn follow(
             tell.closed().await;
             return;
         }
-        first(sleep(limits.ask_again), core.setup_changed.notified()).await;
+        http::first(sleep(limits.ask_again), core.setup_changed.notified()).await;
     }
 }
 

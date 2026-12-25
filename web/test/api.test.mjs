@@ -1,9 +1,11 @@
 // Story 7.2: the vectors of crates/vilicus-proto/src/client/tests.rs, as JavaScript sees them. The compiler has
 // checked the values of samples.generated.ts against the generated types before this runs.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { routes } from "../src/api/client-api.generated.ts";
+import { ANSWER_MS } from "../src/api/request.ts";
 import * as values from "../src/api/values.ts";
 import * as older from "./older-client.ts";
 import * as samples from "./samples.generated.ts";
@@ -23,6 +25,15 @@ test("a number JavaScript rounds is among those the Core refuses", () => {
     return small !== undefined && String(Number(small)) !== small;
   });
   assert.ok(rounded.length > 0);
+});
+
+test("an answer has longer than the Gateway waits for a place and then for the Core", () => {
+  const gateway = readFileSync(new URL("../../crates/vilicus-gateway/src/client.rs", import.meta.url), "utf8");
+  const [place, answer] = ["PLACE", "ANSWER"].map((name) => {
+    const [, seconds] = new RegExp(`^const ${name}: Duration = Duration::from_secs\\((\\d+)\\);$`, "m").exec(gateway);
+    return Number(seconds);
+  });
+  assert.ok(ANSWER_MS > (place + answer) * 1000);
 });
 
 test("an instant is what Date reads and writes, from year 0 to 9999", () => {

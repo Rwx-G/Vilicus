@@ -115,7 +115,7 @@ before(async () => {
   });
   content = await witness(8443, { "/leaves": html(`<script>location = "https://${NAME}:9444/left";</script>`) });
   const answered = (script) => async (path, own, request) => {
-    if (path === routes.session.path) {
+    if (path.split("?")[0] === routes.session.path) {
       sessionsAsked += 1;
       await sessionHeld;
       return session;

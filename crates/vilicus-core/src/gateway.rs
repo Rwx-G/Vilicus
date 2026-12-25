@@ -377,6 +377,10 @@ impl GatewayService {
                 .session_id(&by)
                 .map(GatewayReply::SessionId)
                 .map_err(|refused| refused.to_client_error()),
+            SessionRequest::Changes => access
+                .open_stream(&by)
+                .map(GatewayReply::StreamOpened)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::ProofChallenge => access
                 .begin_proof(&by)
                 .await
@@ -476,6 +480,9 @@ impl Service for GatewayService {
                 let admitted = access.admit(&signed, &request, call_id);
                 let by = admitted.map_err(|refused| refused.to_client_error())?;
                 self.in_session(by, request, call_id).await
+            }
+            GatewayRequest::Changes { open } => {
+                Ok(GatewayReply::Changes(access.changes(&open).await))
             }
             GatewayRequest::FramedContent {
                 session,

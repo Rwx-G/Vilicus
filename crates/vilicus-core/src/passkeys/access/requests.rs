@@ -44,12 +44,13 @@ impl Admitted {
     }
 }
 
-/// What a request needs, and whether it is something its member does. The page asks who is logged in by itself, and
+/// What a request needs, and whether it is something its member does, unless the page says that it asks by itself
+/// ([`vilicus_proto::client::BY_ITSELF`]). The page asks who is logged in and for its stream by itself, and
 /// for a challenge as it asks the member. What brings a passkey is a use once the passkey is accepted
 /// ([`Sessions::prove`](crate::passkeys::sessions::Sessions::prove)), and not for being sent.
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
-        SessionRequest::State => (Need::Proof, false),
+        SessionRequest::State | SessionRequest::Changes => (Need::Proof, false),
         SessionRequest::SessionId
         | SessionRequest::ProofChallenge
         | SessionRequest::Prove(_)
@@ -79,17 +80,20 @@ impl Access {
             return Err(self.request_refused(member, ApiError::RequestRefused, why));
         };
         let read = read_signed(&signed.method, &signed.path, &signed.body);
-        if !read.is_ok_and(|(own, own_id)| own == *request && own_id == call_id) {
+        let read = read
+            .ok()
+            .filter(|read| read.request == *request && read.call_id == call_id);
+        let Some(read) = read else {
             let why = const { ErrorCode::from_static("request.mismatch") };
             return Err(self.request_refused(member, ApiError::RequestRefused, why));
-        }
+        };
         let (need, is_use) = terms(request);
         let numbered = Numbered {
             id,
             counter: signed.counter,
             is_for_id: matches!(request, SessionRequest::SessionId),
             need,
-            is_use,
+            is_use: is_use && !read.is_by_itself,
         };
         let now = self.now();
         let taken = self.state().sessions.advance(handle, numbered, now);
@@ -246,6 +250,8 @@ impl Access {
     #[cfg(any(test, feature = "testing"))]
     pub fn end_proofs_for_tests(&self) {
         let now = self.now();
-        self.state().sessions.end_proofs(now);
+        let mut state = self.state();
+        state.sessions.end_proofs(now);
+        state.streams.wake();
     }
 }

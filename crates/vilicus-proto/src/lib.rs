@@ -44,6 +44,7 @@
 pub mod admin;
 pub mod audit;
 pub mod canonical;
+pub mod changes;
 pub mod client;
 pub mod egress;
 pub mod frame;

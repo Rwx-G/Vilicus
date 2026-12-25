@@ -92,6 +92,7 @@ mod effect;
 mod error;
 mod exception_class;
 mod id;
+mod instance_name;
 mod label;
 mod limits;
 mod name;
@@ -129,6 +130,7 @@ pub use effect::EffectOutcome;
 pub use error::{ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass};
 pub use exception_class::ExceptionClass;
 pub use id::{Id, IdError};
+pub use instance_name::InstanceName;
 pub use label::{
     VOCABULARY_LABEL_MAX_LEN, VOCABULARY_LABEL_SEPARATORS, is_vocabulary_label,
     is_vocabulary_label_letter,

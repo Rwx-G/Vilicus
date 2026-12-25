@@ -278,11 +278,15 @@ for (const name of BROWSERS) {
           test("AC6: with neither, the same content does it, and is seen", async () => {
             const { check, end } = checks(prefix);
             await show(nameOf(run, PASSIVE), rights);
-            const does = passive.filter((vector) => reachedBy(run, vector.name).length > 0).map((vector) => vector.name);
-            const doesNot = passive.map((vector) => vector.name).filter((vector) => !does.includes(vector));
-            console.log(`${name} does not even try: ${doesNot.join(", ")}`);
             // At least one of each kind of attempt that a vector can make.
             const needed = ["img", "iframe", "link-stylesheet", "script-src", "style-background", "css-exfil", "script-inline", "handler-onerror", "app-img"];
+            const isSeen = (vector) => reachedBy(run, vector).length > 0;
+            for (const end = Date.now() + 15_000; !needed.every(isSeen) && Date.now() < end; ) {
+              await quiet();
+            }
+            const does = passive.map((vector) => vector.name).filter(isSeen);
+            const doesNot = passive.map((vector) => vector.name).filter((vector) => !does.includes(vector));
+            console.log(`${name} does not even try: ${doesNot.join(", ")}`);
             check("is_seen", needed.every((vector) => does.includes(vector)), `not seen: ${doesNot}`);
             for (const vector of ["meta-refresh", "click-top", "click-blank", "click-link", "click-base", "form-get", "form-post-app", "isolation"]) {
               await show(nameOf(run, vector), rights);
@@ -358,7 +362,9 @@ for (const name of BROWSERS) {
               page = await context.newPage();
               await page.route(asked, (route) => route.fulfill({ status, json: answer }));
               await page.goto(`${APP}/#${ids[LINKS_NAME]}`);
-              await page.locator("vilicus-external-content :is(iframe, [role=status])").first().waitFor();
+              // Not the sentence that says it is on its way, which a slow answer brings.
+              const isTold = page.locator("vilicus-external-content :is(iframe, [role=status])");
+              await isTold.filter({ hasNotText: text("content.asking") }).first().waitFor();
               return shownBy(page);
             };
             const told = {

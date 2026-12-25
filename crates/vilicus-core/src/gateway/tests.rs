@@ -222,8 +222,9 @@ fn a_closed_setup_listener_needs_no_certificate() {
 #[test]
 fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     crate::keys::tests::key_memory();
-    let core = Core::new(LIMITS);
+    // Before the sockets, whose tasks keep it at work until they end.
     let access = AccessCore::unnamed("gateway-socket");
+    let core = Core::new(LIMITS);
     let service = Arc::new(service_of(setup(), &access));
     let unit = PeerUnit::parse(UNIT).expect("a unit");
     let mut client = core.client_of(unit, service);
@@ -293,8 +294,8 @@ fn kept(service: &GatewayService) -> Kept {
 /// more; whoever adds one extends what is compared.
 #[test]
 fn no_get_of_the_client_api_changes_anything() {
-    let core = Core::new(LIMITS);
     let (access, mut page) = AccessCore::with_a_page("gateway-gets");
+    let core = Core::new(LIMITS);
     let service = Arc::new(service_of(setup(), &access));
     made(
         service
@@ -376,8 +377,8 @@ fn what_was_asked_goes_on_when_the_gateway_leaves() {
 #[test]
 fn a_name_that_cannot_be_read_is_not_told_as_none() {
     crate::keys::tests::key_memory();
-    let core = Core::new(LIMITS);
     let access = AccessCore::unnamed("gateway-unread");
+    let core = Core::new(LIMITS);
     let mut service = service_of(setup(), &access);
     service.access = access.without_core_db();
     let unit = PeerUnit::parse(UNIT).expect("a unit");

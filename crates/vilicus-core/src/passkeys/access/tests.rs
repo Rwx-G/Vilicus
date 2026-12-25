@@ -21,7 +21,7 @@ use crate::audit::tests::{Mode, PATIENT, SPOOLING, Writer, hash_of, hash_of_none
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
-use crate::execution::Threads;
+use crate::execution::threads::tests::Joined;
 use crate::passkeys::ceremony::CHALLENGE_LEN;
 use crate::passkeys::soft_authenticator::{Asserted, BACKUP_ELIGIBLE, SoftPasskey, USER_VERIFIED};
 use crate::passkeys::step_up::{Done, NotDone};
@@ -88,6 +88,8 @@ pub(crate) struct Core {
     devices: Mutex<Vec<(Id, SoftDevice)>>,
     /// Whose each passkey is, by its credential id.
     owners: Mutex<HashMap<Vec<u8>, Id>>,
+    /// The writer's of `core_db`. Dropped last.
+    _threads: Joined,
 }
 
 /// The key pair of a browser that is paired, and its id.
@@ -131,10 +133,10 @@ impl Core {
         let paths = new_paths(&format!("access-{label}"));
         let clocks = Arc::new(SetClocks::at(noon()));
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
-        let core_db = Arc::new(Opening::default());
+        let (core_db, threads) = (Arc::new(Opening::default()), Joined::new());
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
         core_db
-            .open(&paths, Arc::clone(&on), &Arc::default(), &Threads::new())
+            .open(&paths, Arc::clone(&on), &Arc::default(), &threads)
             .expect("opened");
         let (runtime, writer) = (runtime(), Writer::new());
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
@@ -150,6 +152,7 @@ impl Core {
             ran: Ran::default(),
             devices: Mutex::default(),
             owners: Mutex::default(),
+            _threads: threads,
         }
     }
 

@@ -31,8 +31,9 @@ use vilicus_proto::audit::{
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
     Call, ClientType, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks, InstanceState,
-    LoggedIn, Login, LoginChallenge, LogoutScope, Method, PasskeyAssertion, ROUTES, SessionProof,
-    SessionState, StepUp, StepUpPrompt, StepUpResult, from_json, read_signed, to_json,
+    LoggedIn, Login, LoginChallenge, LogoutScope, Method, PasskeyAssertion, ROUTES, SessionId,
+    SessionProof, SessionState, StepUp, StepUpPrompt, StepUpResult, from_json, read_signed,
+    to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -1278,6 +1279,7 @@ closed_types!(
     Naming,
     NewSession,
     SessionSecret,
+    SessionId,
     SessionState,
     LoginChallenge,
     LoggedIn,

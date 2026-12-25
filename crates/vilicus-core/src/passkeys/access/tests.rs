@@ -874,6 +874,9 @@ fn each_check_of_a_confirmation_refuses() {
         } else {
             assert_eq!(honest, Err(ApiError::StepUpUsed), "{what}");
         }
+        // It is spent now, which another session does not learn.
+        let elsewhere = core.step_up(&sessions[other], &confirm(&prompt, &of_noe));
+        assert_eq!(elsewhere, Err(ApiError::StepUpUnknown), "{what}");
     }
 }
 

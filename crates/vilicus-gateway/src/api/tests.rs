@@ -606,6 +606,34 @@ fn a_request_of_another_site_reaches_no_route() {
     assert!(fake.asked().is_empty(), "the Core was asked");
 }
 
+/// AC4 of Story 7.6 (FR-10, D33): a step-up takes a passkey and nothing else. A code offered in its place, or beside
+/// it, reaches no Core.
+#[test]
+fn a_totp_code_is_refused_as_the_factor_of_a_step_up() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let path = "/api/v1/step-up";
+    let assertion =
+        &serde_json::from_str::<serde_json::Value>(&login()).expect("JSON")["body"]["assertion"];
+    let call = |body: serde_json::Value| {
+        json!({ "call_id": "5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a", "body": body }).to_string()
+    };
+    let passkey = json!({ "request_id": "AQID", "request_hash": "AQID", "assertion": assertion });
+    let mut both = passkey.clone();
+    both["totp"] = json!("123456");
+    let code = json!({ "request_id": "AQID", "request_hash": "AQID", "totp": "123456" });
+    for with_code in [code, both] {
+        let answer = response(&core, &Method::POST, path, Sent::whole(&call(with_code)));
+        let (status, body) = read(&answer);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "gateway.body_invalid");
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+    // The passkey alone does.
+    response(&core, &Method::POST, path, Sent::whole(&call(passkey)));
+    assert_eq!(fake.asked().len(), 1);
+}
+
 /// A body is JSON, short, whole and in time, or nothing of it counts.
 #[test]
 fn a_body_that_is_not_as_it_must_be_is_refused_and_the_core_not_asked() {

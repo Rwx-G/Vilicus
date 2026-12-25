@@ -71,7 +71,7 @@ So that only someone with host access can start the wizard, over a connection I 
 | Story | What it needs |
 |---|---|
 | 8.3 | Its AC11 and AC12: a new code at the instance name, and each step asks `Bootstrap::hold`, checks `Hold::stands` as it stores, and prolongs the setup. What a step did goes into `core.db`. The Core tells `Setup::certificate_installed` and makes `/var/lib/vilicus/setup-ended` |
-| 8.4 | Its AC9 and AC10: `Access::begin_first_registration` and `Access::finish_first_registration` for the first passkey, which end the setup themselves; `wrappers.db` after it and never before |
+| 8.4 | Its AC9 to AC11: `Access::begin_first_registration` and `Access::finish_first_registration` for the first passkey, which end the setup themselves; `wrappers.db` after it and never before |
 | 8.5 | `OneTimeToken` and `ONE_TIME_TOKEN_LIFETIME` for the token of `vilicus admin recover` |
 | 11.1 | `vilicus status` shows the setup alone now: the rest is that story's |
 
@@ -98,9 +98,9 @@ All are in D185, Proposed. Those that somebody could want otherwise:
 
 ## Open points
 
-- A copy of the whole data directory from before the end opens a setup again (R127). The restore of a backup, in its own story, has to make `bootstrap-ended`.
+- A copy of the whole data directory from before the end opens a setup again (R127). The restore of a backup makes `bootstrap-ended` (Story 12.4, AC9).
 - Behind a reverse proxy that was set up first there is no setup page (R130). Story 8.3 has to say it to the operator.
-- A Gateway that is compromised during the setup can make itself the administrator (R131). D185 has a proposal for the owner, and nothing was built for it.
+- A Gateway that is compromised during the setup can make itself the administrator (R131). Story 8.4 finds a passkey that was put in the place of the operator's, by a sign-in through a Gateway that was started again (its AC11).
 - No screen reader was tried on the page. Its field, its error and its focus are tested in browsers.
 
 ## Decision
@@ -121,6 +121,12 @@ An independent review of the Core's part found no way in without the code, none 
 | L4: a lost answer looked like a theft | The page asks how the setup is before it says that the code was used |
 | L5: checks without a test | Each has one |
 | L6: two tests failed at random | The way to the audit writer held the lock of the data for a moment after the Core of the test had ended. The test waits for that lock |
+
+A second round found them closed, and asked for texts that an operator can follow:
+
+- How to compare the fingerprint, in the command, on the page and in `packaging/README.md`. The certificate viewers of the browsers of the test image, Chrome 158 and 159 and Firefox 161 and 162, do not agree on a form: Chrome shows small letters without colons and the value of the public key too, Firefox shows capitals with colons, cut short until it is clicked. So the host keeps one form, and says what does not matter.
+- Where to go when the tries of an address are used up, where to type the command, and what to do for somebody who did not install Vilicus.
+- R131 with the backup secret, T132 with what helps, and one statement on who can read the code.
 
 ## Result
 

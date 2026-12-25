@@ -67,6 +67,16 @@ So that the instance has an administrator, a way to be alerted, and backups that
 **When** the setup goes on
 **Then** the admin recovery code of AC5 comes before the destination and the backup secret: until it is printed, an operator who loses that passkey has no way back but a new instance
 
+**AC11 (D185, R131)**
+**Given** the passkey of AC1 is stored
+**When** the setup goes on
+**Then** the Gateway is started again before any other step, and the operator signs in through it with the passkey they just made; no other step is offered before that sign-in succeeded
+**And** `vilicus status` shows how many passkeys administrators have, when each was registered, and when one was last used to sign in, in the time of the host with its zone; the page asks the operator to compare it with what they did
+**And** a sign-in that fails, a second passkey, or no sign-in at that moment is told as a sign that somebody else made themselves the administrator, with what to do: purge the instance and set it up again, since the backup secret was not shown yet or is not to be trusted
+**And** a test registers another passkey in the place of the operator's: the operator's sign-in fails, and `vilicus status` shows no sign-in
+
+This catches a Gateway that was compromised as the passkey was made and is honest after its restart. It does not catch one that is taken over again after the restart, nor a Gateway whose program itself is false: for those only a way that does not pass through the Gateway helps, which is for after V0.1 (D185). That a compromise does not outlive the process rests on the unit of the Gateway, which has no writable directory and executes nothing outside `/usr`; the story tests it.
+
 **Dependencies:**
 - Story 8.3 (instance name and certificate)
 - Story 7.6 (passkey registration)

@@ -688,21 +688,21 @@ var ALGORITHM = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
 var LATE = "TimeoutError";
 function opened(late) {
   return new Promise((resolve, reject) => {
-    const opening = indexedDB.open("vilicus", 1);
+    const opening2 = indexedDB.open("vilicus", 1);
     late.addEventListener("abort", () => {
       reject(late.reason);
     });
-    opening.addEventListener("upgradeneeded", () => {
-      opening.result.createObjectStore(STORE);
+    opening2.addEventListener("upgradeneeded", () => {
+      opening2.result.createObjectStore(STORE);
     });
-    opening.addEventListener("success", () => {
+    opening2.addEventListener("success", () => {
       if (late.aborted) {
-        opening.result.close();
+        opening2.result.close();
       }
-      resolve(opening.result);
+      resolve(opening2.result);
     });
-    opening.addEventListener("error", () => {
-      reject(opening.error);
+    opening2.addEventListener("error", () => {
+      reject(opening2.error);
     });
   });
 }
@@ -818,7 +818,18 @@ function openSession(login, idOf) {
 var ANSWER_MS = 5e4;
 var NEW_ID_MS = 1e4;
 var never = new AbortController().signal;
-var OPEN_MS = 1e4;
+var OPEN_MS = 5e3;
+async function inTime(time, act) {
+  const late = new AbortController();
+  const timer = setTimeout(() => {
+    late.abort();
+  }, time);
+  try {
+    return await act(late.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 var within = (signal, time) => AbortSignal.any([signal, AbortSignal.timeout(time)]);
 function read(route, isAnswer, ...id) {
   return readUntil(never, route, isAnswer, ...id);
@@ -830,13 +841,17 @@ function readAgain(signal, route, isAnswer, ...id) {
   return ask(route, `${[route.path, ...id].join("/")}?${byItself}`, null, isAnswer, signal);
 }
 async function openStream({ method, path }, signal) {
-  const late = new AbortController();
-  const timer = setTimeout(() => {
-    late.abort();
-  }, OPEN_MS);
-  const both = AbortSignal.any([signal, late.signal]);
+  let isLate = false;
   try {
-    const sent = await inTurn((turn) => sendInTurn(turn, method, `${path}?${byItself}`, null, () => both));
+    const sent = await inTurn(
+      (turn) => inTime(OPEN_MS, (late) => {
+        late.addEventListener("abort", () => {
+          isLate = true;
+        });
+        const both = AbortSignal.any([signal, late]);
+        return sendInTurn(turn, method, `${path}?${byItself}`, null, () => both);
+      })
+    );
     if (sent.kind === "unsigned") {
       return { kind: sent.why === "busy" ? "unavailable" : "refused" };
     }
@@ -847,9 +862,7 @@ async function openStream({ method, path }, signal) {
     const error = await response.json();
     return { kind: isApiError(error) && error.retry_class === "not_retryable" ? "refused" : "unavailable" };
   } catch {
-    return { kind: "unavailable" };
-  } finally {
-    clearTimeout(timer);
+    return { kind: isLate ? "no_head" : "unavailable" };
   }
 }
 async function change(route, body, isAnswer, callId = newCallId()) {
@@ -886,8 +899,7 @@ async function sendInTurn(turn, method, path, json, limit) {
 async function useNewId(turn) {
   const { method, path } = routes.session;
   try {
-    const limit = AbortSignal.timeout(NEW_ID_MS);
-    await sendInTurn(turn, method, path, null, () => limit);
+    await inTime(NEW_ID_MS, (late) => sendInTurn(turn, method, path, null, () => late));
   } catch {
   }
 }
@@ -995,6 +1007,7 @@ var NAME = "vilicus-changes";
 var POLL_MS = 3e4;
 var SPREAD_MS = 5e3;
 var FIRST_MS = 1e4;
+var NO_HEAD_MS = 5 * 6e4;
 var SILENCE_MS = 5e4;
 var UNHEARD_MS = 6e4;
 var EVERYTHING = { everything: true, records: [] };
@@ -1002,6 +1015,7 @@ var listeners = /* @__PURE__ */ new Set();
 var others = new BroadcastChannel(NAME);
 var isSignedIn = false;
 var following = null;
+var opening = (signal) => openStream(routes.changes, signal);
 function whenChanged(listener) {
   listeners.add(listener);
   return () => {
@@ -1019,7 +1033,7 @@ function settle() {
     following = null;
   } else if (following === null) {
     following = new AbortController();
-    void follow(following.signal);
+    void follow(following.signal, opening);
   }
 }
 function tell(changed) {
@@ -1031,8 +1045,8 @@ function pass(changed) {
   tell(changed);
   others.postMessage(changed);
 }
-async function follow(signal) {
-  const held = () => hold(signal);
+async function follow(signal, opening2) {
+  const held = () => hold(signal, opening2);
   const wasFree = await navigator.locks.request(NAME, { ifAvailable: true }, async (lock) => {
     if (lock !== null) {
       await held();
@@ -1077,24 +1091,33 @@ function listen(signal) {
     { signal }
   );
 }
-async function hold(signal) {
-  let due = null;
+async function hold(signal, opening2) {
+  let isTroubled = false;
+  let mayOpenFrom = performance.now();
   while (!signal.aborted) {
-    const came = await readStream(signal);
-    if (came === "ended") {
-      due = null;
+    let began = performance.now();
+    const came = began < mayOpenFrom ? "unavailable" : await readStream(signal, opening2);
+    if (came === "lasted" || came === "brief" && !isTroubled) {
+      isTroubled = came === "brief";
       await pause(Math.random() * SPREAD_MS, signal);
       continue;
     }
-    due ??= performance.now() + (came === "refused" ? 0 : Math.random() * POLL_MS);
-    await pause(due - performance.now(), signal);
-    if (!signal.aborted) {
+    if (came === "no_head") {
+      mayOpenFrom = performance.now() + NO_HEAD_MS;
+    }
+    if (!isTroubled && came !== "refused") {
+      const wait = Math.random() * POLL_MS;
+      await pause(wait, signal);
+      began += wait;
+    }
+    if (came !== "brief" && !signal.aborted) {
       pass(EVERYTHING);
     }
-    due = performance.now() + POLL_MS;
+    isTroubled = true;
+    await pause(began + POLL_MS - performance.now(), signal);
   }
 }
-async function readStream(signal) {
+async function readStream(signal, opening2) {
   const silence = new AbortController();
   let timer;
   const hear = (time) => {
@@ -1103,9 +1126,9 @@ async function readStream(signal) {
       silence.abort();
     }, time);
   };
-  let hasBegun = false;
+  let begun = null;
   try {
-    const opened2 = await openStream(routes.changes, AbortSignal.any([signal, silence.signal]));
+    const opened2 = await opening2(AbortSignal.any([signal, silence.signal]));
     if (opened2.kind !== "open") {
       return opened2.kind;
     }
@@ -1121,10 +1144,10 @@ async function readStream(signal) {
         if (!isChanged(changed)) {
           throw new RangeError("no notice");
         }
-        hasBegun = true;
+        begun ??= performance.now();
         pass(changed);
       }
-      if (hasBegun) {
+      if (begun !== null) {
         hear(SILENCE_MS);
         others.postMessage(null);
       }
@@ -1134,7 +1157,10 @@ async function readStream(signal) {
     clearTimeout(timer);
     silence.abort();
   }
-  return hasBegun ? "ended" : "unavailable";
+  if (begun === null) {
+    return "unavailable";
+  }
+  return performance.now() - begun < POLL_MS ? "brief" : "lasted";
 }
 function pause(time, signal) {
   return new Promise((resolve) => {

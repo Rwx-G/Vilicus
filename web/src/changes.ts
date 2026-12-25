@@ -9,7 +9,7 @@
  */
 import { type Changed, routes } from "./api/client-api.generated.ts";
 import { Events } from "./api/events.ts";
-import { isChanged, openStream } from "./api/request.ts";
+import { isChanged, type Opened, openStream } from "./api/request.ts";
 
 /** Is told what changed, for as long as somebody sees the page of a member who is signed in. */
 export type Listener = (changed: Changed) => void;
@@ -25,10 +25,15 @@ const POLL_MS = 30_000;
 const SPREAD_MS = 5_000;
 /** The time after which a stream without a first event is none: something on the way holds it back. `[ASSUMPTION]` */
 const FIRST_MS = 10_000;
+/** The time without another opening after one whose head did not come: the member's requests waited. `[ASSUMPTION]` */
+const NO_HEAD_MS = 5 * 60_000;
 /** The time after which one that says nothing is lost. The Gateway gives a sign of life every 20 seconds. */
 const SILENCE_MS = 50_000;
 /** The time after which a tab that hears nothing of the one with the stream reads by itself. */
 const UNHEARD_MS = 60_000;
+
+/** What opens a stream that lasts until a signal: a test has one of its own. */
+type Open = (signal: AbortSignal) => Promise<Opened>;
 
 const EVERYTHING: Changed = { everything: true, records: [] };
 
@@ -36,6 +41,8 @@ const listeners = new Set<Listener>();
 const others = new BroadcastChannel(NAME);
 let isSignedIn = false;
 let following: AbortController | null = null;
+
+const opening: Open = (signal) => openStream(routes.changes, signal);
 
 /** Tells `listener` what changes from now on, until what this gives is called. */
 export function whenChanged(listener: Listener): () => void {
@@ -59,7 +66,7 @@ function settle(): void {
     following = null;
   } else if (following === null) {
     following = new AbortController();
-    void follow(following.signal);
+    void follow(following.signal, opening);
   }
 }
 
@@ -76,8 +83,8 @@ function pass(changed: Changed): void {
 }
 
 /** Holds the stream, or listens to the tab that does until it lets go. */
-async function follow(signal: AbortSignal): Promise<void> {
-  const held = () => hold(signal);
+export async function follow(signal: AbortSignal, opening: Open): Promise<void> {
+  const held = () => hold(signal, opening);
   const wasFree = await navigator.locks.request(NAME, { ifAvailable: true }, async (lock) => {
     if (lock !== null) {
       await held();
@@ -127,29 +134,44 @@ function listen(signal: AbortSignal): void {
   );
 }
 
-/** Holds the stream, and reads now and then while there is none. */
-async function hold(signal: AbortSignal): Promise<void> {
-  let due: number | null = null;
+/**
+ * Holds the stream, and reads now and then while there is none. One that ends soon after it began had everything read
+ * already: the first is opened again at once, as after a restart, and the next ones as seldom as a page reads without
+ * one, in case something on the way ends them all.
+ */
+async function hold(signal: AbortSignal, opening: Open): Promise<void> {
+  let isTroubled = false;
+  let mayOpenFrom = performance.now();
   while (!signal.aborted) {
-    const came = await readStream(signal);
-    if (came === "ended") {
-      // The first event of the next one has everything read again.
-      due = null;
+    let began = performance.now();
+    const came = began < mayOpenFrom ? "unavailable" : await readStream(signal, opening);
+    if (came === "lasted" || (came === "brief" && !isTroubled)) {
+      isTroubled = came === "brief";
       await pause(Math.random() * SPREAD_MS, signal);
       continue;
     }
+    if (came === "no_head") {
+      mayOpenFrom = performance.now() + NO_HEAD_MS;
+    }
     // A session that is refused is over, which the page finds out as it reads.
-    due ??= performance.now() + (came === "refused" ? 0 : Math.random() * POLL_MS);
-    await pause(due - performance.now(), signal);
-    if (!signal.aborted) {
+    if (!isTroubled && came !== "refused") {
+      const wait = Math.random() * POLL_MS;
+      await pause(wait, signal);
+      began += wait;
+    }
+    if (came !== "brief" && !signal.aborted) {
       pass(EVERYTHING);
     }
-    due = performance.now() + POLL_MS;
+    isTroubled = true;
+    await pause(began + POLL_MS - performance.now(), signal);
   }
 }
 
-/** Passes on what a stream says until it ends, and says what there was. */
-async function readStream(signal: AbortSignal): Promise<"ended" | "refused" | "unavailable"> {
+/** Passes on what a stream says until it ends, and says what there was: "brief" is one that ended soon. */
+async function readStream(
+  signal: AbortSignal,
+  opening: Open,
+): Promise<"lasted" | "brief" | Exclude<Opened["kind"], "open">> {
   const silence = new AbortController();
   let timer: number | undefined;
   const hear = (time: number): void => {
@@ -158,9 +180,9 @@ async function readStream(signal: AbortSignal): Promise<"ended" | "refused" | "u
       silence.abort();
     }, time);
   };
-  let hasBegun = false;
+  let begun: number | null = null;
   try {
-    const opened = await openStream(routes.changes, AbortSignal.any([signal, silence.signal]));
+    const opened = await opening(AbortSignal.any([signal, silence.signal]));
     if (opened.kind !== "open") {
       return opened.kind;
     }
@@ -176,10 +198,10 @@ async function readStream(signal: AbortSignal): Promise<"ended" | "refused" | "u
         if (!isChanged(changed)) {
           throw new RangeError("no notice");
         }
-        hasBegun = true;
+        begun ??= performance.now();
         pass(changed);
       }
-      if (hasBegun) {
+      if (begun !== null) {
         hear(SILENCE_MS);
         // The others hear that there is a stream.
         others.postMessage(null);
@@ -191,7 +213,10 @@ async function readStream(signal: AbortSignal): Promise<"ended" | "refused" | "u
     clearTimeout(timer);
     silence.abort();
   }
-  return hasBegun ? "ended" : "unavailable";
+  if (begun === null) {
+    return "unavailable";
+  }
+  return performance.now() - begun < POLL_MS ? "brief" : "lasted";
 }
 
 /** Waits for `time`, or until `signal`. */

@@ -105,10 +105,10 @@ this.stopListening = whenChanged(({ everything, records }) => {
 });
 ```
 
-- A notice says which records changed, and nothing of what is in them. With `everything`, the page reads all that it shows: so it is after each opening of a stream, when the page is seen again, and every 30 seconds while there is no stream. Its `version` counts the changes of that stream; it is not the version of the record.
+- A notice says which records changed, and nothing of what is in them. With `everything`, the page reads all that it shows: so it is after each opening of a stream, when the page is seen again, and about every 30 seconds while there is no stream, or none that lasts. Its `version` counts the changes of that stream; it is not the version of the record.
 - What a page reads by itself, after a notice or at a time of its own, it asks for with `readAgain`. That does not make the session last. What a member asks for is asked with `read`. A change never goes by itself.
 - A page that nobody sees hears nothing and need not ask: it is told `everything` once it is seen.
-- When a reading fails, the page leaves on the screen what is there. The shell says when the session is over.
+- When a reading fails, the page leaves on the screen what is there, and reads again after a while, with `readAgain`: nothing tells it a second time before the next change, or the next stream, which may be 10 minutes away. The shell says when the session is over.
 - A list that a member is typing in is not replaced under their hands: the page keeps what was typed.
 
 On the side of the Core, whoever commits a change calls `Access::announce` with the id and with who may read it, and whoever changes the rights of a member calls `Access::rights_changed`.

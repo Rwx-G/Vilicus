@@ -1085,15 +1085,10 @@ for (const browser of BROWSERS) {
           await page.clock.runFor(500);
           return isSo();
         });
-      await passUntil("the first reading", () => polls() === 1);
-      for (const count of [1, 2, 3]) {
-        // It tries a stream right after each reading.
-        await until("another try", () => refusals === count + 1);
-        await page.clock.runFor(25_000);
-        assert.equal(polls(), count);
-        await passUntil("the next reading", () => polls() === count + 1);
-      }
-      await until("the last that fails", () => refusals === 5 && streams().length === 0);
+      // How long each wait is, `web/test/changes.test.mjs` says: here the store and the keys of the browser take a time
+      // of their own, which its clock does not know.
+      await passUntil("some readings", () => polls() >= 3);
+      assert.ok(refusals >= 3, "it tries a stream before each");
       await page.unroute(stream);
       await passUntil("a stream", requests.isSettled);
       const count = polls();
@@ -1101,6 +1096,98 @@ for (const browser of BROWSERS) {
       await page.clock.runFor(45_000);
       await pause(200);
       assert.equal(polls(), count);
+    });
+
+    test("Story 7.8: a stream without a head, and an id that does not come, hold nobody up for long", async () => {
+      await page.clock.install();
+      await open();
+      await enrol();
+      const isStream = (url) => url.pathname === routes.changes.path;
+      let openings = 0;
+      // Nothing answers it, as behind a proxy that keeps the answer until it ends.
+      await page.route(isStream, () => {
+        openings += 1;
+      });
+      await button("action.sign_in").click();
+      await title("session.signed_in").waitFor();
+      await until("an opening", () => openings === 1);
+      let isOver = false;
+      const reading = read().then((answer) => {
+        isOver = true;
+        return answer;
+      });
+      await page.clock.runFor(4000);
+      assert.equal(isOver, false, "it waits for its turn");
+      await page.clock.runFor(1000);
+      assert.equal((await reading).status, 200);
+      await page.unroute(isStream);
+
+      // The reading that uses the new id of the session has no answer.
+      await answered({ end_proofs: {} });
+      await page.reload();
+      await title("session.unproven").waitFor();
+      let readings = 0;
+      const isReading = (url) => url.pathname === routes.session.path;
+      await page.route(isReading, () => {
+        readings += 1;
+      });
+      await button("action.prove").click();
+      await until("the reading", () => readings === 1);
+      await page.clock.runFor(10_000);
+      await title("session.signed_in").waitFor();
+    });
+
+    test("Story 7.8: what a page reads by itself takes nothing from the screen that is still so", async () => {
+      await open();
+      const member = await enrol();
+      await signIn();
+      const { sent, streams } = requests;
+      const isReading = (url) => url.pathname === routes.session.path;
+      const readings = () => sent.filter((path) => path === AGAIN).length;
+      // It has no answer.
+      const before = readings();
+      let lost = 0;
+      page.on("requestfailed", (request) => {
+        lost += Number(isReading(new URL(request.url())));
+      });
+      await page.route(isReading, (route) => route.abort());
+      await answered({ change_rights: { member } });
+      await until("a reading that fails", () => readings() === before + 1 && lost === 1);
+      await page.unroute(isReading);
+      const shown = () => page.evaluate(() => document.querySelector("vilicus-shell").updateComplete);
+      await shown();
+      assert.equal(await title("session.signed_in").count(), 1);
+
+      // Its answer is from before the member signed out, and is read after that.
+      await page.evaluate((again) => {
+        const real = globalThis.fetch;
+        globalThis.fetch = async (path, options) => {
+          const answer = await real(path, options);
+          if (path === again) {
+            const json = answer.json.bind(answer);
+            answer.json = async () => {
+              globalThis.isWaiting = true;
+              await new Promise((resolve) => {
+                globalThis.goOn = resolve;
+              });
+              return json();
+            };
+          }
+          return answer;
+        };
+      }, AGAIN);
+      await answered({ change_rights: { member } });
+      await page.waitForFunction(() => globalThis.isWaiting);
+      await button("action.sign_out").click();
+      await title("session.signed_out").waitFor();
+      await page.evaluate(async () => {
+        globalThis.goOn();
+        // After whatever the answer had wait for it.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await document.querySelector("vilicus-shell").updateComplete;
+      });
+      assert.equal(await title("session.signed_out").count(), 1);
+      assert.equal(streams().length, 0);
     });
 
     test("what the browser signs is recorded", async () => {

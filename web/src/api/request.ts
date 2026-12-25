@@ -53,8 +53,21 @@ const NEW_ID_MS = 10_000;
 /** For a request that nobody takes back. */
 const never = new AbortController().signal;
 
-/** How long the head of a stream may take, its turn included: the next request waits for it. `[ASSUMPTION]` */
-const OPEN_MS = 10_000;
+/** How long the head of a stream may take once it has the turn: the next request waits for it. `[ASSUMPTION]` */
+const OPEN_MS = 5_000;
+
+/** Runs `act` with a signal that comes after `time`, unless `act` has ended by then. */
+async function inTime<Result>(time: number, act: (late: AbortSignal) => Promise<Result>): Promise<Result> {
+  const late = new AbortController();
+  const timer = setTimeout(() => {
+    late.abort();
+  }, time);
+  try {
+    return await act(late.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** What is given up after a time, whoever wants it. */
 const within = (signal: AbortSignal, time: number): AbortSignal => AbortSignal.any([signal, AbortSignal.timeout(time)]);
@@ -99,17 +112,23 @@ export type Opened =
   /** There is none for this session, now or later. */
   | { readonly kind: "refused" }
   /** There may be one later. */
-  | { readonly kind: "unavailable" };
+  | { readonly kind: "unavailable" }
+  /** The same, and the requests of the member waited for it: something on the way keeps the whole answer back. */
+  | { readonly kind: "no_head" };
 
 /** Opens the stream of `route`, which lasts until `signal`. */
 export async function openStream({ method, path }: ReadingRoute, signal: AbortSignal): Promise<Opened> {
-  const late = new AbortController();
-  const timer = setTimeout(() => {
-    late.abort();
-  }, OPEN_MS);
-  const both = AbortSignal.any([signal, late.signal]);
+  let isLate = false;
   try {
-    const sent = await inTurn((turn) => sendInTurn(turn, method, `${path}?${byItself}`, null, () => both));
+    const sent = await inTurn((turn) =>
+      inTime(OPEN_MS, (late) => {
+        late.addEventListener("abort", () => {
+          isLate = true;
+        });
+        const both = AbortSignal.any([signal, late]);
+        return sendInTurn(turn, method, `${path}?${byItself}`, null, () => both);
+      }),
+    );
     if (sent.kind === "unsigned") {
       return { kind: sent.why === "busy" ? "unavailable" : "refused" };
     }
@@ -120,9 +139,7 @@ export async function openStream({ method, path }: ReadingRoute, signal: AbortSi
     const error: unknown = await response.json();
     return { kind: isApiError(error) && error.retry_class === "not_retryable" ? "refused" : "unavailable" };
   } catch {
-    return { kind: "unavailable" };
-  } finally {
-    clearTimeout(timer);
+    return { kind: isLate ? "no_head" : "unavailable" };
   }
 }
 
@@ -187,8 +204,7 @@ async function sendInTurn(
 async function useNewId(turn: Turn): Promise<void> {
   const { method, path } = routes.session;
   try {
-    const limit = AbortSignal.timeout(NEW_ID_MS);
-    await sendInTurn(turn, method, path, null, () => limit);
+    await inTime(NEW_ID_MS, (late) => sendInTurn(turn, method, path, null, () => late));
   } catch {
     // No answer.
   }

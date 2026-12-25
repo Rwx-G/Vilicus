@@ -2,6 +2,7 @@
 //! back.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
 
 use tokio::runtime::Runtime;
@@ -438,7 +439,9 @@ fn nothing_opens_the_setup_again_once_it_ended() {
     assert_eq!(host.open(&token), Err(ApiError::NotFound));
     let another = draw().expect("drawn");
     assert_eq!(host.wait_for(another), Err(NoToken::Ended));
-    assert!(is_there(&host.paths, ENDED_FILE));
+    let file = host.paths.data.join(ENDED_FILE);
+    let mode = file.metadata().expect("made").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 
     host.restart(|_| {});
     assert!(host.is_closed());
@@ -473,6 +476,26 @@ fn an_end_that_nobody_saw_yet_closes_the_setup() {
     host.end_unseen();
     let hold = host.runtime.block_on(host.bootstrap().hold(&secret));
     assert_eq!(hold.map(drop), Err(ApiError::NotFound));
+}
+
+/// The first passkey is stored, and `core.db` cannot be read right after: the setup is over all the same, and the
+/// next start makes the file.
+#[test]
+fn the_setup_ends_although_core_db_cannot_be_read_then() {
+    let mut host = Host::new("unread-end");
+    let secret = host.open(&host.token()).expect("opened");
+    let hold = host.runtime.block_on(host.bootstrap().hold(&secret));
+    let hold = hold.expect("read").expect("it has the setup");
+    host.end_unseen();
+    host.run.as_ref().expect("it runs").core_db.stop();
+    host.runtime.block_on(hold.ended());
+    assert!(host.is_closed());
+    assert!(!host.has_the_setup(&secret));
+    assert!(!is_there(&host.paths, ENDED_FILE));
+    drop(hold);
+    host.restart(|_| {});
+    assert!(host.is_closed());
+    assert!(is_there(&host.paths, ENDED_FILE));
 }
 
 /// The secret of each setup is its own: that of one before opens nothing.

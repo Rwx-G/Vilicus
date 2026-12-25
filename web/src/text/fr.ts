@@ -17,11 +17,11 @@ export const fr = {
     "Vilicus n’a pas encore d’administrateur. La personne qui l’a installé doit terminer la configuration\u202f: sur le serveur, «\u202fsudo vilicus status\u202f» dit comment.",
   "setup.code_needed": "Configurer Vilicus",
   "setup.code_needed.explanation":
-    "Vilicus est installé, et personne ne l’administre encore. Un code que seul le serveur montre prouve que c’est le tien.",
-  "setup.step.command": "Sur le serveur, lance cette commande\u202f:",
+    "Vilicus est installé, et personne ne l’administre encore. Un code que seul le serveur montre prouve que c’est le tien. Si tu n’as pas installé Vilicus, ferme cette page.",
+  "setup.step.command": "Dans un terminal sur le serveur, lance cette commande\u202f:",
   "setup.command.status": "sudo vilicus status",
   "setup.step.fingerprint":
-    "Elle montre une empreinte SHA-256. L’avertissement à côté de l’adresse de cette page mène à son certificat, qui en a une aussi. Compare les deux. Si elles sont différentes, arrête-toi là\u202f: cette page n’est pas celle de ton serveur.",
+    "Elle montre une empreinte SHA-256. L’avertissement à côté de l’adresse de cette page mène à son certificat, qui en a une aussi. Compare-les en entier\u202f: les deux-points et les majuscules ne comptent pas. Si le navigateur en montre deux, prends celle du certificat, pas celle de la clé publique. Si elle est coupée, clique dessus. Si elles sont différentes, arrête-toi là\u202f: cette page n’est pas celle de ton serveur.",
   "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
   "setup.code": "Code de configuration",
   "setup.code.hint":
@@ -144,7 +144,7 @@ export const fr = {
   "error.setup.code_used":
     "Ce code a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus bootstrap token\u202f» t’en donne un nouveau. Si quelqu’un d’autre s’est servi de celui-ci, cela ferme aussi la configuration ouverte avec.",
   "error.setup.too_many_tries":
-    "Trop de codes sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Si ce n’était pas toi, ouvre cette page sur un autre appareil, ou sur le serveur lui-même.",
+    "Trop de codes sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Si ce n’était pas toi, ouvre cette page sur un appareil du même réseau que le serveur, ou sur le serveur lui-même, à l’adresse https://127.0.0.1:8444",
   "error.login.refused":
     "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed":

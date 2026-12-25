@@ -17,11 +17,11 @@ export const en = {
     "Vilicus has no administrator yet. The person who installed it has to finish the setup: on the server, “sudo vilicus status” says how.",
   "setup.code_needed": "Set up Vilicus",
   "setup.code_needed.explanation":
-    "Vilicus is installed and nobody administers it yet. A code that only the server shows proves that it is yours.",
-  "setup.step.command": "On the server, run this command:",
+    "Vilicus is installed and nobody administers it yet. A code that only the server shows proves that it is yours. If you did not install Vilicus, close this page.",
+  "setup.step.command": "In a terminal on the server, run this command:",
   "setup.command.status": "sudo vilicus status",
   "setup.step.fingerprint":
-    "It shows a SHA-256 fingerprint. The warning beside the address of this page leads to its certificate, which has one too. Compare the two. If they differ, stop here: this page is not your server’s.",
+    "It shows a SHA-256 fingerprint. The warning beside the address of this page leads to its certificate, which has one too. Compare all of it: colons and capitals do not matter. If the browser shows two, take the one of the certificate, not of the public key. If it is cut short, click it. If they differ, stop here: this page is not your server’s.",
   "setup.step.code": "It also shows a setup code. Type it below.",
   "setup.code": "Setup code",
   "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
@@ -143,7 +143,7 @@ export const en = {
   "error.setup.code_used":
     "This code was already used, and each works only once. On the server, “sudo vilicus bootstrap token” gives you a new one. If somebody else used this one, that also ends the setup they opened.",
   "error.setup.too_many_tries":
-    "Too many codes came from the address of this device. Wait half a minute, then try again. If you did not type them, open this page on another device, or on the server itself.",
+    "Too many codes came from the address of this device. Wait half a minute, then try again. If you did not type them, open this page on a device that is on the same network as the server, or on the server itself, at https://127.0.0.1:8444",
   "error.login.refused":
     "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed":

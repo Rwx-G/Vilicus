@@ -9,6 +9,7 @@ use vilicus_proto::signed::{
 use vilicus_types::{CONTENT_TICKET_LIFETIME, SESSION_LIFETIME, SESSION_PROOF, SHA256_LEN};
 
 use super::*;
+use crate::passkeys::sessions::{Need, NotTaken, Numbered};
 use crate::passkeys::tickets::TICKETS_OF_ONE_SESSION;
 
 /// A page of the browser that logged in: what it keeps to sign its requests.
@@ -478,6 +479,43 @@ fn a_session_does_not_last_by_passkeys_that_are_refused() {
     core.clocks.pass(MOMENT);
     let answer = core.admit(&page.get(STATE)).map(drop);
     assert_eq!(answer, Err(ApiError::SessionEnded));
+}
+
+/// D184: to ask for the id of the session, as a client does by itself, is nothing a member does.
+#[test]
+fn a_session_does_not_last_by_questions_for_its_id() {
+    let (core, _, mut page) = signed_in("requests-idle-id");
+    core.clocks.pass(SESSION_IDLE - MOMENT);
+    assert!(core.admit(&page.get(ID)).is_ok());
+    core.clocks.pass(MOMENT);
+    let answer = core.admit(&page.get(ID)).map(drop);
+    assert_eq!(answer, Err(ApiError::SessionEnded));
+}
+
+/// D184: two passkeys may be used while the signature of a request is looked at. Its id is then neither that of the
+/// session nor the one before.
+#[test]
+fn a_request_for_an_id_of_long_ago_is_not_taken() {
+    let (core, soft, mut page) = signed_in("requests-long-ago");
+    let first = page.id;
+    for _ in 0..2 {
+        let proof = core.proof_by(&mut page, &soft);
+        assert_eq!(core.prove(&mut page, &proof), Ok(()));
+    }
+    let proof = core.proof_by(&mut page, &soft);
+    let by = core.admit(&page.post("/api/v1/session/proof", &proof));
+    let by = by.expect("let in");
+    assert!(core.wait(core.access.prove(&by, &proof)).is_ok());
+    let late = Numbered {
+        id: first,
+        counter: u64::MAX,
+        is_for_id: true,
+        need: Need::Nothing,
+        is_use: false,
+    };
+    let now = core.access.now();
+    let taken = core.access.state().sessions.advance(by.handle, late, now);
+    assert_eq!(taken, Err(NotTaken::Renewed));
 }
 
 /// AC2: a request that is refused for want of a proof is no use of its number, and one whose number is used is told so

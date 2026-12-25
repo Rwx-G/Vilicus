@@ -54,6 +54,7 @@ pub mod execution;
 pub mod gateway;
 pub mod handlers;
 pub mod host_cli;
+mod https;
 pub mod instance;
 pub mod instances;
 pub mod keys;

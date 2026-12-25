@@ -102,6 +102,7 @@ use crate::egress::EgressProxy;
 use crate::execution::Execution;
 use crate::gateway::{self, GatewayService, Setup};
 use crate::handlers::Handlers;
+use crate::https::Servers;
 use crate::instance::CREATE_COMMAND;
 use crate::log;
 use crate::passkeys::access::Access;
@@ -543,7 +544,8 @@ fn serve(
         });
         let egress = egress.transpose().map_err(StartError::Runtime)?;
         if let Some(egress) = egress {
-            let servers = PushServers::through(Arc::new(egress)).map_err(StartError::Runtime)?;
+            let servers = Arc::new(Servers::of_host().map_err(StartError::Runtime)?);
+            let servers = PushServers::through(Arc::new(egress), servers);
             let stage = Arc::new(Stage::of(&execution, servers, sockets_stop.clone()));
             names.access.destinations().are_of(&stage);
             runtime.spawn(stage.run());

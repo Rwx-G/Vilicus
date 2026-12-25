@@ -310,7 +310,9 @@ fn a_stream_gives_signs_of_life_and_ends_with_its_connection() {
     let begun = Instant::now();
     open(&mut client);
     let rest = read_to(&mut client, LAST);
-    assert!(begun.elapsed() >= SHORT * 2);
+    let lasted = begun.elapsed();
+    // At SOON the question would have failed, and that ends it too.
+    assert!(lasted >= SHORT * 2 && lasted < SOON, "{lasted:?}");
     assert!(rest.matches("3\r\n:\n\n\r\n").count() >= 2, "{rest}");
     assert!(is_ended(&mut client));
 }

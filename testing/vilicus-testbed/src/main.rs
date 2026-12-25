@@ -16,7 +16,8 @@
 //! plugin and the AI process double and stops them once the file exists (Story 10.1), and `core --pending-delay` starts a security delay, for
 //! the one that has the host's CLI end its suspension (Story 5.6). `core --access <directory> <name>` serves the
 //! Gateway as the instance `name`, enrols members and has them confirm an action, for the browser tests of the web
-//! client (Story 7.6). `core --external-content <directory> <contents> <socket> <name>` stores texts from outside as
+//! client (Story 7.6). `core --setup <directory> <name>` does as that instance before it has an administrator, for the
+//! browser test of the setup (Story 8.4). `core --external-content <directory> <contents> <socket> <name>` stores texts from outside as
 //! records and gives them to the Gateway of the instance `name`, for the browser tests of the content origin
 //! (Story 7.5). `audit --append <socket>` and `audit --status <socket>` ask the
 //! audit writer something as whoever runs them (Story 6.1). A later story adds the CI test key of D102. Its tests hold the registry of the modules it links, the reference module and a
@@ -67,6 +68,7 @@ fn main() -> ExitCode {
         ["audit", "--append", socket] => return audit::append(socket),
         ["audit", "--status", socket] => return audit::status(socket),
         ["core", "--access", directory, name] => return ended(access::run(directory, name)),
+        ["core", "--setup", directory, name] => return ended(access::run_setup(directory, name)),
         [
             "core",
             "--external-content",
@@ -99,7 +101,7 @@ fn main() -> ExitCode {
                  <directory> [<audit socket>] | core --stop-during-an-endless-call <directory> | core \
                  --unlock <directory> <audit socket> | core --create-core-db <directory> | core --read-core-db <directory> | core \
                  --without-storage | core --peers <unit>... | core --instances <file> <plugin> | core --pending-delay | core \
-                 --access <directory> <name> | core --external-content <directory> <contents> <socket> <name> | audit \
+                 --access|--setup <directory> <name> | core --external-content <directory> <contents> <socket> <name> | audit \
                  --append|--status <socket>]"
             );
             return ExitCode::from(2);

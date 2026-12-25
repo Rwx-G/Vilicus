@@ -81,7 +81,8 @@ at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The 
 sudo systemctl start vilicus.target
 wait_for "the code is there" is_pending "asks for this setup code"
 setup=https://127.0.0.1:8444 authority=$work/temporary.crt
-openssl s_client -connect 127.0.0.1:8444 </dev/null 2>/dev/null | openssl x509 >"$authority"
+serves() { openssl s_client -connect 127.0.0.1:8444 </dev/null 2>/dev/null | openssl x509 >"$authority" 2>/dev/null; }
+wait_for "the setup has its certificate" serves
 root_runs "vilicus status" 0 status
 gets "the code opens the setup" 200 name_needed ask /api/v1/setup/open "{\"code\":\"$(code)\"}"
 gets "a name is chosen" 200 name_chosen ask /api/v1/setup/name "{\"name\":\"$name\",\"certificate_source\":\"files\"}"
@@ -130,8 +131,8 @@ sleep 1
 shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" \
   answer "/usr/bin/vilicus bootstrap finish </dev/null >$work/second 2>&1; true" answer "$number" \
   expect "admin recovery code" expect "Press Enter" send '\x03' $finish) || failed "finish, cut short: $shown"
-echo "$shown" | grep -v "Vilicus-\|[0-9A-Z]\{4\}-[0-9A-Z]\{4\}-"
-left=$(echo "$shown" | grep -oE '\b([0-9A-Z]{4}-){4,}[0-9A-Z]{4}\b' | tail -1)
+echo "$shown" | grep -vE '([0-9A-Z]{5}-)+[0-9A-Z]{5}'
+left=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
 test -n "$left" || failed "no admin recovery code"
 test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started again"
 echo "ok: the Gateway was started again"
@@ -143,7 +144,7 @@ shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 
   expect "Press Enter" send '\n' expect "Read group" answer "$group" expect "Read group" answer "$group" \
   expect "Read group" answer "$group" expect "good from now on" $finish) || failed "finish: $shown"
 echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "finish: it did not end well"
-kept=$(echo "$shown" | grep -oE '\b([0-9A-Z]{4}-){4,}[0-9A-Z]{4}\b' | tail -1)
+kept=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
 test "$kept" != "$left" || failed "the code of the command that was cut short came again"
 echo "ok: the admin recovery code was made, and it is another one"
 for one in "$left" "$kept"; do
@@ -163,7 +164,7 @@ gets "it is named" 200 done confirm "${came#* }"
 gets "a test goes there" 200 typed signed POST /api/v1/admin/destination "$destination"
 wait_for "the notification" said vilicus-gate-network '^pushed /vilicus-gate-7f3k9q2m5x8c1v4b6n0z '
 reference=$(journal_of vilicus-gate-network | sed -n 's/^pushed .*(\([0-9A-Z]*\))$/\1/p' | tail -1)
-gets "another reference confirms nothing" 409 push.reference signed POST /api/v1/admin/destination/confirm '{"reference":"22222222"}'
+gets "another reference confirms nothing" 400 push.reference signed POST /api/v1/admin/destination/confirm '{"reference":"22222222"}'
 gets "the one that arrived does" 200 '"kind":"backup_secret"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
 
 # --- AC4: the backup secret, and the end

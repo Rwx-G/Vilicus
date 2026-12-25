@@ -24,7 +24,7 @@ fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Respons
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, None, method, &uri, has_body));
+        .block_on(answer(core, None, method, &uri, has_body, true));
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -335,10 +335,8 @@ fn another_answer_leaves_a_change_in_doubt_and_is_told_seldom() {
             (unanswered("/a/reading", false), ApiError::UnexpectedReply),
         ] {
             for _ in 0..3 {
-                assert_eq!(
-                    answer_of(&core, None, &route, None, false).await,
-                    Err(expected)
-                );
+                let answer = answer_of(&core, None, (&route, None), false, true).await;
+                assert_eq!(answer, Err(expected));
             }
         }
     });
@@ -400,12 +398,14 @@ fn a_reply_to_another_request_is_none() {
         }),
         GatewayReply::ExternalContent(ExternalContent {
             html: String::new(),
+            is_cut: false,
         }),
     ];
     for route in ROUTES {
-        let taken = replies
-            .iter()
-            .filter(|reply| (route.answer)(reply, external::links_of).is_some());
+        let taken = replies.iter().filter(|reply| {
+            let links_of = |content: &ExternalContent| external::links_of(content, true);
+            (route.answer)(reply, &links_of).is_some()
+        });
         assert_eq!(taken.count(), 1, "{}", route.path);
     }
 }

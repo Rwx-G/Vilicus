@@ -57,12 +57,14 @@ impl HttpLimits {
 }
 
 /// Serves the client and the API, or external content, over `stream`, taken by a listener of `kind` from a client at
-/// the address `from` ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes.
+/// the address `from` ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes. The client is told
+/// whether it `has_frame`: whether external content is served to who comes this way.
 pub(crate) async fn serve(
     kind: Kind,
     stream: impl AsyncRead + AsyncWrite + Unpin,
     from: Option<IpAddr>,
     core: Arc<Core>,
+    has_frame: bool,
     limits: HttpLimits,
     closed: impl Future<Output = ()>,
 ) {
@@ -91,7 +93,7 @@ pub(crate) async fn serve(
                     api::refusal_of(error, pages::ALLOWED).map(Answer::Json),
                 );
             }
-            let answer = api::answer(&core, from, method, uri, has_body).await;
+            let answer = api::answer(&core, from, method, uri, has_body, has_frame).await;
             whole(kind, answer.map(Answer::Json))
         }
     });

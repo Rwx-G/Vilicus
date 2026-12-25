@@ -30,22 +30,30 @@ use crate::pages::{ALLOWED, is_read, name_of};
 #[derive(Debug)]
 pub(crate) struct Document(Bytes);
 
+/// All of a document but its body. It has no address and no style. It says what is needed for a browser to read the
+/// rest as it was written, that it is HTML of today in UTF-8, and has the browsers of phones make no link of what
+/// looks like a number or a date.
+macro_rules! document {
+    ($body:literal) => {
+        concat!(
+            "<!doctype html><html><head><meta charset=\"utf-8\">",
+            "<meta name=\"format-detection\" content=\"telephone=no, date=no, address=no, email=no\">",
+            "</head><body>",
+            $body,
+            "</body></html>\n"
+        )
+    };
+}
+
 impl Document {
-    /// The document around what was read. It has no address and no style, and says what is needed for a browser to
-    /// read the rest as it was written: that it is HTML of today, in UTF-8.
+    /// The document around what was read.
     fn of(shown: &Shown) -> Self {
-        let html = &shown.html;
-        let text = format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>{html}</body></html>\n"
-        );
-        Self(text.into())
+        Self(format!(document!("{}"), shown.html).into())
     }
 
     /// The one that goes with a refusal. The client says what happened, beside the frame.
     fn empty() -> Self {
-        Self(Bytes::from_static(
-            b"<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>\n",
-        ))
+        Self(Bytes::from_static(document!("").as_bytes()))
     }
 
     pub(crate) fn len(&self) -> usize {

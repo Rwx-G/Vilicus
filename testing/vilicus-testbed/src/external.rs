@@ -168,9 +168,13 @@ fn answer(request: GatewayRequest, contents: &Contents) -> Result<GatewayReply, 
             bootstrap_complete: true,
         })),
         GatewayRequest::ExternalContent { id } => {
-            let html = contents.get(&id).map(|html| normalized(html));
+            let html = contents.get(&id);
+            let html = html.map(|html| normalized(html));
             let html = html.ok_or(ApiError::NotFound.to_client_error())?;
-            Ok(GatewayReply::ExternalContent(ExternalContent { html }))
+            Ok(GatewayReply::ExternalContent(ExternalContent {
+                html,
+                is_cut: false,
+            }))
         }
     }
 }

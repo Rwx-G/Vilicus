@@ -65,7 +65,10 @@ fn external_text_is_stored_as_such_and_served_by_its_id() {
     for name in ["a", "b"] {
         let id = Id::parse(ids[name].as_str().expect("text")).expect("an id");
         let html = texts[name].as_str().expect("text").to_owned();
-        let expected = GatewayReply::ExternalContent(ExternalContent { html });
+        let expected = GatewayReply::ExternalContent(ExternalContent {
+            html,
+            is_cut: false,
+        });
         assert_eq!(ask(&mut stream, id), Ok(expected), "{name}");
     }
     let other = Id::new_v7(UtcMillis::UNIX_EPOCH, [1; 10]).expect("an id");

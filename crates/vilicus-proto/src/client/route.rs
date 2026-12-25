@@ -6,7 +6,7 @@ use vilicus_types::{CallId, Id};
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{ApiError, ClientJson, ExternalLinks, InstanceState, to_json};
-use crate::gateway::{GatewayReply, GatewayRequest};
+use crate::gateway::{ExternalContent, GatewayReply, GatewayRequest};
 
 /// The method of a route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +64,7 @@ pub struct Route {
     /// none.
     pub ask: AskOf,
     /// What the client gets of the reply; `None` for the reply to another request.
-    pub answer: fn(&GatewayReply, LinksOf) -> Option<ClientJson>,
+    pub answer: fn(&GatewayReply, LinksOf<'_>) -> Option<ClientJson>,
     #[cfg(test)]
     pub(super) doc: &'static [&'static str],
     /// The shape of the call, for a route that takes one.
@@ -82,7 +82,7 @@ pub struct Route {
 pub type AskOf = fn(Option<Id>, Option<&[u8]>) -> Result<Ask, ApiError>;
 
 /// The links of external HTML, which the Gateway reads: it alone has a reader of HTML (D182).
-pub type LinksOf = fn(&str) -> ExternalLinks;
+pub type LinksOf<'a> = &'a dyn Fn(&ExternalContent) -> ExternalLinks;
 
 impl Route {
     /// Whether `path` is one of this route, and with which id.
@@ -171,7 +171,7 @@ macro_rules! of_reply {
     };
     ($of:ident, $links_of:ident, $variant:ident($answer:ty) by links) => {
         match $of {
-            GatewayReply::$variant(content) => Some(to_json::<$answer>(&$links_of(&content.html))),
+            GatewayReply::$variant(content) => Some(to_json::<$answer>(&$links_of(content))),
             _ => None,
         }
     };
@@ -336,7 +336,8 @@ pub(super) mod tests {
     fn is_true_of_its_request(route: &Route) -> bool {
         let sample = route.sample.map(|sample| sample());
         let id = route.takes_id.then(crate::client::sample::id);
-        let ask = (route.ask)(id, sample.as_ref().map(|call| call.as_str().as_bytes()));
+        let body = sample.as_ref().map(|call| call.as_str().as_bytes());
+        let ask = (route.ask)(id, body);
         ask.expect("its own sample").request.writes() == route.changes_state
     }
 

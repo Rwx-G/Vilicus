@@ -173,6 +173,9 @@ fn every_listener_serves_the_client() {
 /// The record that has external content in these tests.
 const RECORD: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
+/// What the Core of these tests says it left something out of.
+const LEFT_OUT: &str = "and more";
+
 /// A Core that has external content, and an answer to nothing else but whom to serve.
 fn core_with_content(html: &'static str) -> FakeCore {
     FakeCore::answering(move |request| {
@@ -181,6 +184,7 @@ fn core_with_content(html: &'static str) -> FakeCore {
             GatewayRequest::ExternalContent { id } if id.to_string() == RECORD => {
                 Ok(GatewayReply::ExternalContent(ExternalContent {
                     html: html.to_owned(),
+                    is_cut: html.contains(LEFT_OUT),
                 }))
             }
             _ => Err(ApiError::NotFound.to_client_error()),
@@ -271,7 +275,10 @@ fn the_links_of_external_content_are_told_to_the_client() {
     assert_eq!(got.status(), "200");
     assert_eq!(
         got.body,
-        r#"{"links":[{"shown":"here","address":"https://example.org/a"}],"is_whole":true}"#
+        concat!(
+            r#"{"links":[{"shown":"here","address":"https://example.org/a"}],"#,
+            r#""is_whole":true,"has_all_links":true,"has_frame":false}"#
+        )
     );
     let other = RECORD.replace('0', "1");
     for (id, status) in [(other.as_str(), "404"), ("x", "404"), ("", "404")] {
@@ -279,6 +286,61 @@ fn the_links_of_external_content_are_told_to_the_client() {
         assert_eq!(got.status(), status, "{id}");
         assert!(got.body.contains("gateway.not_found"), "{}", got.body);
     }
+}
+
+/// What the Core left out is told as what the reader leaves out.
+#[test]
+fn what_the_core_left_out_is_told() {
+    for (html, is_whole) in [("a", true), (LEFT_OUT, false)] {
+        let core = core_with_content(html);
+        let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
+        let got = get(&mut gateway.tcp(), &links_path()).expect("answered");
+        let told = format!("\"is_whole\":{is_whole}");
+        assert!(got.body.contains(&told), "{html}: {}", got.body);
+    }
+}
+
+/// A client shows no frame where nothing of ours would fill it, and learns of it from its own origin: the listener
+/// that counts is the one beside that it came by.
+#[test]
+fn a_client_is_told_whether_the_content_is_served_beside_it() {
+    let certificate = Certificate::of_loopback();
+    let core = core_with_content("a");
+    for (kinds, has_frame) in [
+        (&[Kind::Https][..], false),
+        (&[Kind::Https, Kind::Content], true),
+        (
+            &[Kind::Https, Kind::OverlayContent, Kind::ProxyContent],
+            false,
+        ),
+        (&[Kind::Overlay, Kind::Content], false),
+        (&[Kind::Overlay, Kind::OverlayContent], true),
+        (&[Kind::Proxy, Kind::Content], false),
+        (&[Kind::Proxy, Kind::ProxyContent], true),
+    ] {
+        let gateway = Gateway::new(kinds, Some(&certificate), core.socket.clone(), LIMITS);
+        let got = if kinds[0].is_of_proxy() {
+            get(&mut gateway.tcp(), &links_path())
+        } else {
+            let stream = connect(gateway.addresses[0], &certificate, Offer::default());
+            get(&mut stream.expect("connected"), &links_path())
+        };
+        let got = got.expect("answered");
+        let told = format!("\"has_frame\":{has_frame}");
+        assert!(got.body.contains(&told), "{kinds:?}: {}", got.body);
+    }
+    for kind in Kind::ALL {
+        let of_content = kind.of_content();
+        assert!(of_content.is_none_or(Kind::is_of_content), "{kind:?}");
+        let has_client = !kind.is_of_content() && kind != Kind::Setup;
+        assert_eq!(of_content.is_some(), has_client, "{kind:?}");
+    }
+}
+
+/// The path of the links of that record.
+fn links_path() -> String {
+    let route = ROUTES.iter().find(|route| route.name == "external_links");
+    format!("{}/{RECORD}", route.expect("a route").path)
 }
 
 /// The setup of an instance has no external content, and no name to have it under.
@@ -291,6 +353,7 @@ fn a_setup_listener_has_no_external_content() {
             GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state.clone()),
             _ => GatewayReply::ExternalContent(ExternalContent {
                 html: "hello".to_owned(),
+                is_cut: false,
             }),
         }))
     });
@@ -633,6 +696,7 @@ fn shared(bootstrap_complete: bool, limits: Limits) -> Arc<Shared> {
         ..Known::default()
     };
     Arc::new(Shared {
+        kinds: Vec::new(),
         core: Arc::new(Core::at(scratch().join("none.sock"), SOON)),
         instance: Some(Certificate::of_loopback().config()),
         known: watch::channel(known).1,

@@ -80,9 +80,11 @@ impl Wire for GatewayRequest {
             "instance" => read.no_payload(TYPE).map(|()| Self::Instance),
             "external_content" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let id = fields.required("id")?;
+                let request = Self::ExternalContent {
+                    id: fields.required("id")?,
+                };
                 fields.finish()?;
-                Ok(Self::ExternalContent { id })
+                Ok(request)
             }
             _ => Err(read.unknown(TYPE)),
         }
@@ -177,6 +179,8 @@ impl Wire for GatewayReply {
 pub struct ExternalContent {
     /// The HTML, as it came but for NFC, the form that every text of the protocol has.
     pub html: String,
+    /// Whether the record had more, which the Core left out: no message holds more than some.
+    pub is_cut: bool,
 }
 
 impl fmt::Debug for ExternalContent {
@@ -189,14 +193,20 @@ impl fmt::Debug for ExternalContent {
 
 impl Wire for ExternalContent {
     fn to_cbor(&self) -> Cbor {
-        wire::record([("html", self.html.to_cbor())])
+        wire::record([
+            ("html", self.html.to_cbor()),
+            ("is_cut", self.is_cut.to_cbor()),
+        ])
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let mut fields = Fields::open(value, "ExternalContent")?;
-        let html = fields.required("html")?;
+        let content = Self {
+            html: fields.required("html")?,
+            is_cut: fields.required("is_cut")?,
+        };
         fields.finish()?;
-        Ok(Self { html })
+        Ok(content)
     }
 }
 
@@ -350,10 +360,13 @@ mod tests {
             let instance = GatewayReply::Instance(InstanceState { bootstrap_complete });
             listeners.into_iter().chain([instance])
         });
-        let content = GatewayReply::ExternalContent(ExternalContent {
-            html: "<p>".to_owned(),
+        let contents = [false, true].map(|is_cut| {
+            GatewayReply::ExternalContent(ExternalContent {
+                html: "<p>".to_owned(),
+                is_cut,
+            })
         });
-        for reply in states.chain([content]) {
+        for reply in states.chain(contents) {
             let bytes = encode(&reply).expect("in the profile");
             assert_eq!(decode::<GatewayReply>(&bytes), Ok(reply));
         }

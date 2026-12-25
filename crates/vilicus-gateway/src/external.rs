@@ -12,27 +12,34 @@
 //! that shows it and is asked for its HTML gives it back (`web/browser/`).
 //!
 //! What a browser does not read as tags is known by the element it is in ([`Emitter::emit_current_tag`]). Content
-//! whose reader is a program goes with its element ([`tags::is_dropped`]); so do SVG and MathML, whose rules are
-//! others. Any other element that is not kept leaves its text.
+//! whose reader is a program goes with its element ([`Name::Dropped`]); so do SVG and MathML, up to where a browser
+//! ends them ([`foreign`]). Any other element that is not kept leaves its text: that of `noscript` too, since it is
+//! what a browser shows where no script runs.
+//!
+//! An element that goes with its content and never ends takes all that follows. A stranger may want that, so it is
+//! told as a cut. What a browser too reads as one comment, or as one tag, is not.
 //!
 //! # What it may cost
 //!
 //! The text is read once, from its start to its end, and each step looks at no more than [`tree::MAX_DEPTH`] open
-//! elements. Nothing calls itself. What is longer than a limit here is cut, and it is said that it was
-//! ([`ExternalLinks::is_whole`]).
+//! elements, and a link at no more than [`tree::MAX_LINKS`] others. Nothing calls itself. What is longer than a limit here is cut, and it is said that it was
+//! ([`ExternalLinks::is_whole`], [`ExternalLinks::has_all_links`]).
 
 #[cfg(any(test, feature = "testing"))]
 mod check;
+mod foreign;
 mod tags;
 #[cfg(test)]
 mod tests;
 mod tree;
 
 use html5gum::{Emitter, Error, State, Tokenizer};
-use vilicus_proto::client::ExternalLinks;
+use vilicus_proto::client::{ExternalLink, ExternalLinks};
+use vilicus_proto::gateway::ExternalContent;
 
 #[cfg(feature = "testing")]
 pub use self::check::check;
+use self::foreign::Foreign;
 use self::tags::{Attributes, Name};
 use self::tree::Tree;
 
@@ -44,7 +51,11 @@ pub struct Shown {
     /// HTML that a page may hold in its body: it asks for nothing, runs nothing and leads nowhere.
     pub html: String,
     /// Where its links led.
-    pub links: ExternalLinks,
+    pub links: Vec<ExternalLink>,
+    /// Whether it has all of the text that a browser shows as text.
+    pub is_whole: bool,
+    /// Whether no link was left out for being one too many.
+    pub has_all_links: bool,
 }
 
 /// Reads `html`, whatever it holds. What is after [`MAX_HTML_LEN`] is left out.
@@ -62,9 +73,15 @@ pub fn read(html: &str) -> Shown {
     tree.finished()
 }
 
-/// The links of `html`, for the client.
-pub(crate) fn links_of(html: &str) -> ExternalLinks {
-    read(html).links
+/// The links of `content`, for a client that `has_frame` for it or not.
+pub(crate) fn links_of(content: &ExternalContent, has_frame: bool) -> ExternalLinks {
+    let read = read(&content.html);
+    ExternalLinks {
+        links: read.links,
+        is_whole: read.is_whole && !content.is_cut,
+        has_all_links: read.has_all_links,
+        has_frame,
+    }
 }
 
 /// What the tokenizer tells, put into words of [`tags`] and handed to the tree.
@@ -82,8 +99,15 @@ struct Reader {
     attribute: Vec<u8>,
     value: Vec<u8>,
     attributes: Attributes,
-    /// The element that is left out with its content, and how many of its name are open.
-    dropped: Option<(Vec<u8>, usize)>,
+    dropped: Option<Dropped>,
+}
+
+/// What is left out with its content.
+enum Dropped {
+    /// An element of HTML by its name, and how many of that name are open.
+    Html(Vec<u8>, usize),
+    /// An element of another language.
+    Foreign(Foreign),
 }
 
 impl Reader {
@@ -105,41 +129,59 @@ impl Reader {
         self.value.clear();
     }
 
-    fn is_in(&self, names: &[&[u8]]) -> bool {
-        let dropped = self.dropped.as_ref();
-        dropped.is_some_and(|(name, _)| names.contains(&name.as_slice()))
+    /// Reads a tag in what is left out, and says whether it is one of it.
+    fn is_dropped(&mut self) -> bool {
+        let has_ended = match &mut self.dropped {
+            None => return false,
+            Some(Dropped::Html(name, open)) => {
+                if *name == self.name {
+                    if !self.is_end_tag {
+                        *open += 1;
+                    } else if *open > 1 {
+                        *open -= 1;
+                    } else {
+                        self.dropped = None;
+                    }
+                }
+                return true;
+            }
+            Some(Dropped::Foreign(foreign)) if self.is_end_tag => foreign.end(&self.name),
+            Some(Dropped::Foreign(foreign)) => {
+                foreign.start(&self.name, &self.attributes, self.is_self_closing)
+            }
+        };
+        match has_ended {
+            foreign::Goes::On => true,
+            foreign::Goes::EndsWithTag => {
+                self.dropped = None;
+                true
+            }
+            foreign::Goes::EndsBeforeTag => {
+                self.dropped = None;
+                false
+            }
+        }
     }
 
     fn start(&mut self) {
-        let name = Name::of(&self.name);
-        if let Some((dropped, open)) = &mut self.dropped {
-            if *dropped == self.name && !(self.is_self_closing && name == Name::Foreign) {
-                *open += 1;
-            }
-            return;
-        }
-        match name {
+        match Name::of(&self.name) {
             Name::Shown(element) => self.tree.start(element, &self.attributes),
             Name::Area => self.tree.area(&self.attributes),
-            Name::Foreign if self.is_self_closing => self.tree.other(),
-            Name::Dropped | Name::Foreign => {
+            Name::Dropped => {
                 self.tree.other();
-                self.dropped = Some((self.name.clone(), 1));
+                self.dropped = Some(Dropped::Html(self.name.clone(), 1));
+            }
+            Name::Foreign(language) => {
+                self.tree.other();
+                if !self.is_self_closing {
+                    self.dropped = Some(Dropped::Foreign(Foreign::new(language)));
+                }
             }
             Name::Other => self.tree.other(),
         }
     }
 
     fn end(&mut self) {
-        if let Some((dropped, open)) = &mut self.dropped {
-            if *dropped == self.name {
-                *open -= 1;
-                if *open == 0 {
-                    self.dropped = None;
-                }
-            }
-            return;
-        }
         match Name::of(&self.name) {
             Name::Shown(element) => self.tree.end(element),
             _ => self.tree.other(),
@@ -147,33 +189,33 @@ impl Reader {
     }
 }
 
-/// The elements of other languages than HTML.
-const FOREIGN: &[&[u8]] = &[b"svg", b"math"];
-
 impl Emitter for Reader {
     type Token = Tree;
 
     fn emit_current_tag(&mut self) -> Option<State> {
         self.end_attribute();
         self.flush();
-        if self.is_end_tag {
-            self.end();
-        } else {
-            self.start();
-            self.last_start.clone_from(&self.name);
+        let is_dropped = self.is_dropped();
+        // In SVG and in MathML these names say nothing about what follows.
+        let is_foreign = is_dropped
+            && matches!(&self.dropped, Some(Dropped::Foreign(foreign)) if !foreign.was_in_html());
+        match (is_dropped, self.is_end_tag) {
+            (true, _) => {}
+            (false, true) => self.end(),
+            (false, false) => self.start(),
         }
         self.attributes = Attributes::default();
-        // In SVG and in MathML these names say nothing about what follows.
-        if self.is_end_tag || self.is_in(FOREIGN) {
+        if self.is_end_tag {
             return None;
         }
-        // The elements whose content a browser does not read as HTML. `noscript` is one where scripts may run, and
-        // is left out here wherever its end is.
+        self.last_start.clone_from(&self.name);
+        if is_foreign {
+            return None;
+        }
+        // The elements whose content a browser that runs no script does not read as HTML.
         match self.name.as_slice() {
             b"title" | b"textarea" => Some(State::RcData),
-            b"style" | b"xmp" | b"iframe" | b"noembed" | b"noframes" | b"noscript" => {
-                Some(State::RawText)
-            }
+            b"style" | b"xmp" | b"iframe" | b"noembed" | b"noframes" => Some(State::RawText),
             b"script" => Some(State::ScriptData),
             b"plaintext" => Some(State::PlainText),
             _ => None,
@@ -185,7 +227,7 @@ impl Emitter for Reader {
     }
 
     fn adjusted_current_node_present_but_not_in_html_namespace(&mut self) -> bool {
-        self.is_in(FOREIGN)
+        matches!(self.dropped, Some(Dropped::Foreign(_)))
     }
 
     fn pop_token(&mut self) -> Option<Tree> {
@@ -199,6 +241,9 @@ impl Emitter for Reader {
 
     fn emit_eof(&mut self) {
         self.flush();
+        if self.dropped.is_some() {
+            self.tree.cut();
+        }
         self.has_ended = true;
     }
 

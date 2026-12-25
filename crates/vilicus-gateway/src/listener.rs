@@ -62,6 +62,16 @@ impl Kind {
         )
     }
 
+    /// The kind that serves external content to who comes by this one; the setup of an instance has none.
+    pub(crate) const fn of_content(self) -> Option<Self> {
+        match self {
+            Self::Https => Some(Self::Content),
+            Self::Overlay => Some(Self::OverlayContent),
+            Self::Proxy => Some(Self::ProxyContent),
+            Self::Setup | Self::Content | Self::OverlayContent | Self::ProxyContent => None,
+        }
+    }
+
     /// Whether what connects is a reverse proxy of this host, which speaks for many.
     pub(crate) const fn is_of_proxy(self) -> bool {
         matches!(self, Self::Proxy | Self::ProxyContent)

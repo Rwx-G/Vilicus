@@ -248,9 +248,14 @@ client_type! {
     ExternalLinks {
         /// The links that go somewhere, in the order of the content.
         links: Vec<ExternalLink>,
-        /// Whether the frame shows all of the text and the list has all of the links: content that is too long or
-        /// has too many is cut.
+        /// Whether the frame shows all of the text. It does not when the content is too long, or when something in it
+        /// that is not shown takes the rest with it.
         is_whole: bool,
+        /// Whether these are all the links there are in what the frame shows: no more than some are told.
+        has_all_links: bool,
+        /// Whether the Gateway serves the frame at all. Where it does not, a browser would have a page of its own there,
+        /// and a client shows no frame.
+        has_frame: bool,
     }
 }
 

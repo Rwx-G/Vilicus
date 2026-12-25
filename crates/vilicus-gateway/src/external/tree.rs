@@ -2,7 +2,7 @@
 //! [`super`]). Each rule here is one of the HTML standard, "The rules for parsing tokens in HTML content" (13.2.6.4),
 //! done before a browser has to do it.
 
-use vilicus_proto::client::{ExternalLink, ExternalLinks, normalized};
+use vilicus_proto::client::{ExternalLink, normalized};
 
 use super::Shown;
 use super::tags::{Attributes, Element, Kind};
@@ -22,7 +22,7 @@ pub(super) const MAX_LEN: usize = 1024 * 1024;
 const END_LEN: usize = (MAX_DEPTH + 2 * TABLE_PARTS) * "</blockquote>".len();
 
 /// The most links told. `[ASSUMPTION]`.
-const MAX_LINKS: usize = 500;
+pub(super) const MAX_LINKS: usize = 500;
 
 /// The longest address told, once in ASCII. `[ASSUMPTION]`: browsers go further, and nobody reads this one.
 const MAX_ADDRESS_LEN: usize = 4096;
@@ -39,7 +39,10 @@ pub(super) struct Tree {
     links: Vec<ExternalLink>,
     /// For each `a` that is open, the link its text is for.
     links_open: Vec<Option<usize>>,
+    /// The link that is open and not written, since too much is open around it, with what its text is for.
+    link_unwritten: Option<Option<usize>>,
     is_cut: bool,
+    misses_links: bool,
     is_full: bool,
     /// The last tag was that of a `pre`, after which a browser leaves out one line break.
     is_after_pre: bool,
@@ -56,12 +59,18 @@ impl Tree {
         }
     }
 
+    /// Something that the content says is not shown.
+    pub(super) fn cut(&mut self) {
+        self.is_cut = true;
+    }
+
     /// Whether nothing more fits.
     pub(super) fn is_full(&self) -> bool {
         self.is_full
     }
 
     pub(super) fn finished(mut self) -> Shown {
+        self.end_unwritten_link();
         self.close_to(0);
         let mut links = self.links;
         for link in &mut links {
@@ -69,10 +78,9 @@ impl Tree {
         }
         Shown {
             html: self.html,
-            links: ExternalLinks {
-                links,
-                is_whole: !self.is_cut,
-            },
+            links,
+            is_whole: !self.is_cut,
+            has_all_links: !self.misses_links,
         }
     }
 
@@ -93,7 +101,10 @@ impl Tree {
                 self.start_part(element, attributes);
                 return;
             }
-            Kind::Link => self.close_link(),
+            Kind::Link => {
+                self.end_unwritten_link();
+                self.close_link();
+            }
             _ => {}
         }
         let is_link = element.kind() == Kind::Link;
@@ -103,6 +114,9 @@ impl Tree {
         self.make_way(element.kind());
         if self.open.len() >= MAX_DEPTH {
             // Its text is shown, in the element that is open.
+            if is_link {
+                self.link_unwritten = Some(link);
+            }
             return;
         }
         self.write(element, &attributes.of(element));
@@ -119,13 +133,17 @@ impl Tree {
     pub(super) fn area(&mut self, attributes: &Attributes) {
         self.other();
         if let Some(address) = attributes.href() {
-            self.link(address);
+            let link = self.link(address);
+            self.end_link(link);
         }
     }
 
     pub(super) fn end(&mut self, element: Element) {
         self.is_after_pre = false;
         let kind = element.kind();
+        if kind == Kind::Link && self.end_unwritten_link() {
+            return;
+        }
         let is_part = matches!(
             kind,
             Kind::Caption | Kind::Columns | Kind::Section | Kind::Row | Kind::Cell
@@ -213,6 +231,9 @@ impl Tree {
 
     /// Ends what is open beyond the first `count` elements.
     fn close_to(&mut self, count: usize) {
+        if self.open.len() > count {
+            self.end_unwritten_link();
+        }
         while self.open.len() > count {
             let Some(element) = self.open.pop() else {
                 return;
@@ -221,7 +242,8 @@ impl Tree {
             self.html.push_str(element.name());
             self.html.push('>');
             if element == Element::A {
-                self.links_open.pop();
+                let link = self.links_open.pop().flatten();
+                self.end_link(link);
             }
         }
     }
@@ -336,7 +358,7 @@ impl Tree {
             return None;
         }
         if self.links.len() >= MAX_LINKS {
-            self.is_cut = true;
+            self.misses_links = true;
             return None;
         }
         self.links.push(ExternalLink {
@@ -346,12 +368,37 @@ impl Tree {
         Some(self.links.len() - 1)
     }
 
-    /// Adds `character` to the text of the link that is open.
-    fn link_text(&mut self, character: char) {
-        let Some(Some(index)) = self.links_open.last() else {
+    /// Ends the text of `link`. One without any that leads where another does tells nothing, and gives its place back:
+    /// such links would else leave no room for the others.
+    fn end_link(&mut self, link: Option<usize>) {
+        let Some(index) = link.filter(|index| index + 1 == self.links.len()) else {
             return;
         };
-        let Some(link) = self.links.get_mut(*index) else {
+        let is_told = |link: &ExternalLink| {
+            let same = |other: &ExternalLink| other.address == link.address;
+            link.shown.is_empty() && link.address.is_some() && self.links[..index].iter().any(same)
+        };
+        if self.links.last().is_some_and(is_told) {
+            self.links.pop();
+        }
+    }
+
+    /// Ends the link that is not written, and says whether there was one.
+    fn end_unwritten_link(&mut self) -> bool {
+        let link = self.link_unwritten.take();
+        if let Some(link) = link {
+            self.end_link(link);
+        }
+        link.is_some()
+    }
+
+    /// Adds `character` to the text of the link that is open.
+    fn link_text(&mut self, character: char) {
+        let open = self.link_unwritten.or(self.links_open.last().copied());
+        let Some(Some(index)) = open else {
+            return;
+        };
+        let Some(link) = self.links.get_mut(index) else {
             return;
         };
         let count = link.shown.chars().count();
@@ -381,13 +428,17 @@ fn is_left_out(character: char) -> bool {
     character.is_control() && !matches!(character, '\t' | '\n' | '\r')
 }
 
-/// Whether `character` changes how those around it are shown and is not seen itself: the text of a link stands
-/// beside texts of the client.
+/// Whether `character` is not seen itself, and may change how those around it are shown: the text of a link stands
+/// beside texts of the client, which says so when there is none to see. These are what Unicode has no glyph for
+/// (Default_Ignorable_Code_Point), the marks of annotations, and the pattern of Braille without a dot.
 fn shows_nothing(character: char) -> bool {
     matches!(
         character,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}'
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
     ) || (character.is_control() && !character.is_whitespace())
 }
 

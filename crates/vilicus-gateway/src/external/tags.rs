@@ -3,6 +3,8 @@
 
 use std::fmt::{self, Write as _};
 
+use super::foreign::Language as ForeignLanguage;
+
 /// What an element is to the rules that say which may be in which.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -145,7 +147,7 @@ pub(super) enum Name {
     /// It goes with its content, which is for a program or is shown nowhere.
     Dropped,
     /// So does an element of another language, whose start tag may be its end too.
-    Foreign,
+    Foreign(ForeignLanguage),
     /// It goes, and its text stays.
     Other,
 }
@@ -154,10 +156,13 @@ impl Name {
     pub(super) fn of(name: &[u8]) -> Self {
         match name {
             b"area" => Self::Area,
-            b"script" | b"style" | b"template" | b"noscript" | b"title" | b"iframe"
-            | b"noembed" | b"noframes" => Self::Dropped,
-            b"svg" | b"math" => Self::Foreign,
-            name => Element::named(name).map_or(Self::Other, Self::Shown),
+            b"script" | b"style" | b"template" | b"title" | b"iframe" | b"noembed"
+            | b"noframes" => Self::Dropped,
+            name => match (ForeignLanguage::of(name), Element::named(name)) {
+                (Some(language), _) => Self::Foreign(language),
+                (None, Some(element)) => Self::Shown(element),
+                (None, None) => Self::Other,
+            },
         }
     }
 }
@@ -205,6 +210,9 @@ pub(super) struct Attributes {
     scope: Option<Option<Scope>>,
     /// Where a link leads. It is never written: it goes to the client.
     href: Option<String>,
+    /// These two say where an element of another language ends (`foreign`).
+    has_look_of_font: bool,
+    has_html_encoding: Option<bool>,
 }
 
 impl Attributes {
@@ -231,12 +239,27 @@ impl Attributes {
             b"href" => {
                 self.href.get_or_insert_with(|| value.into_owned());
             }
+            b"color" | b"face" | b"size" => self.has_look_of_font = true,
+            b"encoding" => {
+                let is_html = |of: &&str| value.eq_ignore_ascii_case(of);
+                self.has_html_encoding.get_or_insert_with(|| {
+                    ["text/html", "application/xhtml+xml"].iter().any(is_html)
+                });
+            }
             _ => {}
         }
     }
 
     pub(super) fn href(&self) -> Option<&str> {
         self.href.as_deref()
+    }
+
+    pub(super) fn has_look_of_font(&self) -> bool {
+        self.has_look_of_font
+    }
+
+    pub(super) fn has_html_encoding(&self) -> bool {
+        self.has_html_encoding == Some(true)
     }
 
     /// Those that `element` may have, as they are written in its tag.

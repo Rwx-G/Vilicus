@@ -287,7 +287,7 @@ fn no_get_of_the_client_api_changes_anything() {
             }
             result => {
                 let reply = result.expect("answered");
-                let answer = (route.answer)(&reply, |_| panic!("the Core reads no HTML"));
+                let answer = (route.answer)(&reply, &|_| panic!("the Core reads no HTML"));
                 assert!(answer.is_some(), "{}", route.path);
             }
         }

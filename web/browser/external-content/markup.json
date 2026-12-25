@@ -43,12 +43,12 @@
     {
       "html": "before<svg><p>inside<img src=\"{A}\">",
       "name": "svg-unclosed",
-      "shown": "before"
+      "shown": "before<p>inside</p>"
     },
     {
       "html": "<noscript><p title=\"</noscript><img src={A} onerror={MARK}>\">x</noscript>",
       "name": "noscript-attribute",
-      "shown": "&quot;&gt;x"
+      "shown": "<p>x</p>"
     },
     {
       "html": "<style><!--</style><img src=\"{A}\">--></style>after",
@@ -299,6 +299,86 @@
       "html": "<nobr>a<font face=\"x\" color=\"red\">b</font></nobr><center>c</center>",
       "name": "nobr-font",
       "shown": "abc"
+    },
+    {
+      "html": "<svg>x<b>b <svg>x<big>big <svg>x<blockquote>blockquote <svg>x<body>body <svg>x<br>br <svg>x<center>center <svg>x<code>code <svg>x<dd>dd <svg>x<div>div <svg>x<dl>dl <svg>x<dt>dt <svg>x<em>em <svg>x<embed>embed <svg>x<h1>h1 <svg>x<h2>h2 <svg>x<h3>h3 <svg>x<h4>h4 <svg>x<h5>h5 <svg>x<h6>h6 <svg>x<head>head <svg>x<hr>hr <svg>x<i>i <svg>x<img>img <svg>x<li>li <svg>x<listing>listing <svg>x<menu>menu <svg>x<meta>meta <svg>x<nobr>nobr <svg>x<ol>ol <svg>x<p>p <svg>x<pre>pre <svg>x<ruby>ruby <svg>x<s>s <svg>x<small>small <svg>x<span>span <svg>x<strong>strong <svg>x<strike>strike <svg>x<sub>sub <svg>x<sup>sup <svg>x<table>table <svg>x<tt>tt <svg>x<u>u <svg>x<ul>ul <svg>x<var>var ",
+      "name": "svg-ends-at-html",
+      "shown": "<b>b big <blockquote>blockquote body <br>br center <code>code <dd>dd <div>div <dl>dl <dt>dt <em>em embed <h1>h1 </h1><h2>h2 </h2><h3>h3 </h3><h4>h4 </h4><h5>h5 </h5><h6>h6 head <hr>hr <i>i img <li>li listing menu meta nobr <ol>ol <p>p </p><pre>pre ruby <s>s <small>small <span>span <strong>strong strike <sub>sub <sup>sup <table><tbody><tr><td>table tt <u>u <ul>ul <var>var </var></ul></u></td></tr></tbody></table></sup></sub></strong></span></small></s></pre></ol></li></i></h6></em></dt></dl></div></dd></code></blockquote></b>"
+    },
+    {
+      "html": "<math>x<b>b <math>x<big>big <math>x<blockquote>blockquote <math>x<body>body <math>x<br>br <math>x<center>center <math>x<code>code <math>x<dd>dd <math>x<div>div <math>x<dl>dl <math>x<dt>dt <math>x<em>em <math>x<embed>embed <math>x<h1>h1 <math>x<h2>h2 <math>x<h3>h3 <math>x<h4>h4 <math>x<h5>h5 <math>x<h6>h6 <math>x<head>head <math>x<hr>hr <math>x<i>i <math>x<img>img <math>x<li>li <math>x<listing>listing <math>x<menu>menu <math>x<meta>meta <math>x<nobr>nobr <math>x<ol>ol <math>x<p>p <math>x<pre>pre <math>x<ruby>ruby <math>x<s>s <math>x<small>small <math>x<span>span <math>x<strong>strong <math>x<strike>strike <math>x<sub>sub <math>x<sup>sup <math>x<table>table <math>x<tt>tt <math>x<u>u <math>x<ul>ul <math>x<var>var ",
+      "name": "math-ends-at-html",
+      "shown": "<b>b big <blockquote>blockquote body <br>br center <code>code <dd>dd <div>div <dl>dl <dt>dt <em>em embed <h1>h1 </h1><h2>h2 </h2><h3>h3 </h3><h4>h4 </h4><h5>h5 </h5><h6>h6 head <hr>hr <i>i img <li>li listing menu meta nobr <ol>ol <p>p </p><pre>pre ruby <s>s <small>small <span>span <strong>strong strike <sub>sub <sup>sup <table><tbody><tr><td>table tt <u>u <ul>ul <var>var </var></ul></u></td></tr></tbody></table></sup></sub></strong></span></small></s></pre></ol></li></i></h6></em></dt></dl></div></dd></code></blockquote></b>"
+    },
+    {
+      "html": "<svg>x<a href=\"{A}\">x<g>x<image>x<text>x<cite>x<font>x<mi>x<article>x</article></svg>after",
+      "name": "svg-goes-on",
+      "shown": "after"
+    },
+    {
+      "html": "<svg>x<font size=1>a</font><svg>x<font color=red>b</font><math>x<font face=x>c",
+      "name": "svg-font",
+      "shown": "abc"
+    },
+    {
+      "html": "<svg>x</p>a<svg>x</br>b<math>x</p>c",
+      "name": "svg-end-p",
+      "shown": "abc"
+    },
+    {
+      "html": "<svg><foreignObject>x<p>x</p>x</foreignObject>x<desc>x<b>x</desc>x</svg>after",
+      "name": "svg-html-inside",
+      "shown": "after"
+    },
+    {
+      "html": "<svg><foreignObject>x</svg>after<svg><desc>x<svg>x<p>x</desc>x</svg>end",
+      "name": "svg-html-ended-by-svg",
+      "shown": "afterend"
+    },
+    {
+      "html": "<svg><desc><style></desc></svg>x</style>x</desc></svg>after",
+      "name": "svg-html-raw",
+      "shown": "after"
+    },
+    {
+      "html": "<math><mi>x<p>x</p></mi>x<annotation-xml encoding=\"TEXT/html\">x<p>x</annotation-xml>x</math>after",
+      "name": "math-html-inside",
+      "shown": "after"
+    },
+    {
+      "html": "<math><annotation-xml encoding=\"x\" encoding=\"text/html\">x<p>after",
+      "name": "math-annotation-plain",
+      "shown": "<p>after</p>"
+    },
+    {
+      "html": "<svg><mi>x<p>after",
+      "name": "svg-names-of-math",
+      "shown": "<p>after</p>"
+    },
+    {
+      "html": "<math><desc>x<p>after",
+      "name": "math-names-of-svg",
+      "shown": "<p>after</p>"
+    },
+    {
+      "html": "Dear member, your invoice:<svg><p>IMPORTANT TEXT <a href=\"{A}\">pay</a> rest",
+      "name": "svg-text-taken",
+      "shown": "Dear member, your invoice:<p>IMPORTANT TEXT <a>pay</a> rest</p>"
+    },
+    {
+      "html": "a<noscript>b<img src=\"{A}\">c",
+      "name": "noscript-unclosed",
+      "shown": "abc"
+    },
+    {
+      "html": "a<template>b<p>c",
+      "name": "template-unclosed",
+      "shown": "a"
+    },
+    {
+      "html": "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><a href=\"https://good.example/\">g<table><tr><td><a href=\"{A}\">click me</a>",
+      "name": "link-beyond-depth",
+      "shown": "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><a>g<table><tbody><tr><td>click me</td></tr></tbody></table></a></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>"
     }
   ]
 }

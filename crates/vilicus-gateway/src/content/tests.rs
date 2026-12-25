@@ -16,6 +16,7 @@ const RECORD: &str = "/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 fn of(html: &str) -> Answer {
     Ok(GatewayReply::ExternalContent(ExternalContent {
         html: html.to_owned(),
+        is_cut: false,
     }))
 }
 

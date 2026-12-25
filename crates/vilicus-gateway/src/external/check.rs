@@ -15,7 +15,7 @@ pub fn check(html: &str) {
     if first.len() <= MAX_HTML_LEN {
         let again = read(&first);
         assert_eq!(again.html, first, "read again, from {html}");
-        assert!(again.links.links.is_empty(), "{first}");
+        assert!(again.links.is_empty(), "{first}");
     }
 }
 

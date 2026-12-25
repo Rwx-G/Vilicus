@@ -25,7 +25,7 @@ fn shown(html: &str) -> String {
 }
 
 fn links(html: &str) -> Vec<ExternalLink> {
-    read(html).links.links
+    read(html).links
 }
 
 fn addresses(html: &str) -> Vec<String> {
@@ -321,13 +321,13 @@ fn what_is_too_long_is_cut_and_told() {
     ] {
         let html = format!("a<p>{}", unit.repeat(MAX_HTML_LEN / unit.len() + 1));
         let read = read(&html);
-        assert!(!read.links.is_whole, "{what}");
+        assert!(!read.is_whole, "{what}");
         assert!(read.html.len() <= super::tree::MAX_LEN, "{what}");
         check(&html);
     }
     let fits = "a".repeat(MAX_HTML_LEN);
     let read = read(&fits);
-    assert!(read.links.is_whole);
+    assert!(read.is_whole);
     assert_eq!(read.html, fits);
 }
 
@@ -401,7 +401,13 @@ fn the_text_of_a_link_is_short_and_plain() {
     };
     assert_eq!(text("a\u{202e}b\u{200b}c\u{ad}d\u{2066}e&#1;f"), "abcdef");
     assert_eq!(text("e\u{301}"), "\u{e9}");
-    assert_eq!(text("<img src=x alt=y>"), "");
+    for nothing in [
+        "<img src=x alt=y>",
+        " &#x3164; ",
+        "\u{115f}\u{1160}\u{ffa0}\u{2800}\u{34f}\u{fe0f}\u{e0041}",
+    ] {
+        assert_eq!(text(nothing), "", "{nothing:?}");
+    }
     let long = text(&"ab ".repeat(100));
     assert!(
         long.ends_with('\u{2026}') && long.chars().count() <= 101,
@@ -409,13 +415,30 @@ fn the_text_of_a_link_is_short_and_plain() {
     );
 }
 
+/// What is missing of the list is not what is missing of the text. A link that says nothing and leads where another does
+/// takes no place: a stranger could else have the links that matter left out.
 #[test]
 fn links_beyond_the_limit_are_told_as_missing() {
     let link = "<a href=\"https://example.com/\">x</a>";
-    let some = read(&link.repeat(500)).links;
-    assert!(some.is_whole && some.links.len() == 500);
-    let more = read(&link.repeat(501)).links;
-    assert!(!more.is_whole && more.links.len() == 500);
+    let some = read(&link.repeat(500));
+    assert!(some.is_whole && some.has_all_links && some.links.len() == 500);
+    let more = read(&link.repeat(501));
+    assert!(more.is_whole && !more.has_all_links && more.links.len() == 500);
+    let empty = "<a href=\"https://example.com/\"> <img src=x>\u{200b}</a><area href=\"https://example.com/\">";
+    let after = "<a href=\"https://last.example/\">last</a>";
+    let read = read(&format!("{}{after}", empty.repeat(5000)));
+    assert!(read.is_whole && read.has_all_links);
+    let shown: Vec<&str> = read.links.iter().map(|link| link.shown.as_str()).collect();
+    assert_eq!(shown, ["", "last"]);
+}
+
+/// An address that is too long to tell may be any, so it is never one that was told.
+#[test]
+fn links_without_text_to_addresses_that_are_not_told_are_each_told() {
+    let long = format!("<a href=\"https://example.com/{}\"></a>", "a".repeat(5000));
+    assert_eq!(links(&long.repeat(3)).len(), 3);
+    let two = r#"<a href="https://a.example/"></a><a href="https://b.example/"></a>"#;
+    assert_eq!(links(two).len(), 2);
 }
 
 /// Text is that of the innermost link that holds it: in a cell a link begins anew, and the one around the table goes
@@ -425,4 +448,90 @@ fn each_text_goes_to_the_link_that_holds_it() {
     let html = r#"<a href="https://one.example/">a<table><tr><td>b<a href="https://two.example/">c</a>d</table>e</a>f"#;
     let texts: Vec<String> = links(html).into_iter().map(|link| link.shown).collect();
     assert_eq!(texts, ["abde", "c"]);
+}
+
+/// Where no more elements fit, the text of a link is still told for that link: around it is another, with an address
+/// that looks better.
+#[test]
+fn a_link_too_deep_to_be_written_has_its_own_text() {
+    let around = format!("{}<a href=\"https://good.example/\">g", "<div>".repeat(95));
+    let inside = "<table><tr><td><a href=\"https://evil.example/\">click me";
+    let told = |html: &str| -> Vec<(String, String)> {
+        let links = links(html).into_iter();
+        links
+            .map(|link| (link.address.expect("told"), link.shown))
+            .collect()
+    };
+    let own = |address: &str, shown: &str| (address.to_owned(), shown.to_owned());
+    let (good, evil) = ("https://good.example/", "https://evil.example/");
+    for (after, expected) in [
+        ("", vec![own(good, "g"), own(evil, "click me")]),
+        (
+            "</a> x</table>y",
+            vec![own(good, "g xy"), own(evil, "click me")],
+        ),
+        ("</table>y", vec![own(good, "gy"), own(evil, "click me")]),
+        (
+            "<a href=\"https://evil.example/2\">2",
+            vec![
+                own(good, "g"),
+                own(evil, "click me"),
+                own("https://evil.example/2", "2"),
+            ],
+        ),
+        (
+            "<a href=\"#\">2",
+            vec![own(good, "g"), own(evil, "click me")],
+        ),
+    ] {
+        let html = format!("{around}{inside}{after}");
+        check(&html);
+        assert_eq!(told(&html), expected, "{after}");
+    }
+}
+
+/// What takes the rest of the content away with it is told as a cut, and what a browser shows after it is kept.
+#[test]
+fn what_an_unclosed_element_takes_away_is_told() {
+    for (html, expected, is_whole) in [
+        ("a<svg><path d=x>b</path>", "a", false),
+        ("a<svg><desc>b<p>c", "a", false),
+        ("a<math><mi>b<p>c", "a", false),
+        ("a<template>b", "a", false),
+        ("a<style>b", "a", false),
+        ("a<title>b", "a", false),
+        ("a<svg>b<p>c", "a<p>c</p>", true),
+        ("a<svg>b</svg>c", "ac", true),
+        ("a<noscript>b", "ab", true),
+        ("a<template>b</template>c", "ac", true),
+    ] {
+        let read = read(html);
+        assert_eq!(
+            (read.html.as_str(), read.is_whole),
+            (expected, is_whole),
+            "{html}"
+        );
+    }
+    let html = concat!(
+        "Dear member, your invoice:<svg><p>IMPORTANT TEXT ",
+        r#"<a href="https://evil.example/">pay</a> rest"#
+    );
+    assert_eq!(
+        shown(html),
+        "Dear member, your invoice:<p>IMPORTANT TEXT <a>pay</a> rest</p>"
+    );
+    assert_eq!(addresses(html), ["https://evil.example/"]);
+}
+
+/// Elements of other languages cost no more than others, however deep.
+#[test]
+fn svg_goes_no_deeper_than_it_may() {
+    let html = format!(
+        "{}{}after",
+        "<svg>".repeat(50_000),
+        "</desc>".repeat(50_000)
+    );
+    let read = read(&html);
+    assert_eq!((read.html.as_str(), read.is_whole), ("", false));
+    check(&"<svg><desc>".repeat(40_000));
 }

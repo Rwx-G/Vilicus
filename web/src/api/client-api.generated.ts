@@ -133,10 +133,17 @@ export interface ExternalLinks {
   /** The links that go somewhere, in the order of the content. */
   readonly links: ReadonlyArray<ExternalLink>;
   /**
-   * Whether the frame shows all of the text and the list has all of the links: content that is too long or
-   * has too many is cut.
+   * Whether the frame shows all of the text. It does not when the content is too long, or when something in it
+   * that is not shown takes the rest with it.
    */
   readonly is_whole: boolean;
+  /** Whether these are all the links there are in what the frame shows: no more than some are told. */
+  readonly has_all_links: boolean;
+  /**
+   * Whether the Gateway serves the frame at all. Where it does not, a browser would have a page of its own there,
+   * and a client shows no frame.
+   */
+  readonly has_frame: boolean;
 }
 
 /** Every request a client can make. The path of one that takes an id goes on with `/` and the id. */

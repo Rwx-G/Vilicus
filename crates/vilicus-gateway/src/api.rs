@@ -14,6 +14,7 @@ use hyper::header::{
 };
 use hyper::{Method, Response, StatusCode, Uri};
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
+use vilicus_proto::gateway::ExternalContent;
 use vilicus_types::{ClientFacingError, Id};
 
 use crate::client::{AskError, Core};
@@ -66,16 +67,18 @@ fn route(method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>>
     Ok(*found)
 }
 
-/// Answers the request for `uri` with `method`, of a client at the address `from` ([`Core::ask`]).
+/// Answers the request for `uri` with `method`, of a client at the address `from` ([`Core::ask`]) that `has_frame`
+/// for external content or not.
 pub(crate) async fn answer(
     core: &Core,
     from: Option<IpAddr>,
     method: &Method,
     uri: &Uri,
     has_body: bool,
+    has_frame: bool,
 ) -> Response<ClientJson> {
     match route(method, uri) {
-        Ok((route, id)) => match answer_of(core, from, route, id, has_body).await {
+        Ok(found) => match answer_of(core, from, found, has_body, has_frame).await {
             Ok(answer) => written(StatusCode::OK, answer),
             Err(error) => refusal(error),
         },
@@ -86,14 +89,15 @@ pub(crate) async fn answer(
 async fn answer_of(
     core: &Core,
     from: Option<IpAddr>,
-    route: &Route,
-    id: Option<Id>,
+    (route, id): (&Route, Option<Id>),
     has_body: bool,
+    has_frame: bool,
 ) -> Result<ClientJson, ApiError> {
     // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
     let ask = (route.ask)(id, has_body.then_some(&[]))?;
+    let links_of = |content: &ExternalContent| external::links_of(content, has_frame);
     match core.ask(from, ask).await {
-        Ok(reply) => (route.answer)(&reply, external::links_of).ok_or_else(|| {
+        Ok(reply) => (route.answer)(&reply, &links_of).ok_or_else(|| {
             core.other_answers.line(format_args!(
                 "the Core gave another answer than that to {}",
                 route.path

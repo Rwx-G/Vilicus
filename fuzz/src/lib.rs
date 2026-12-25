@@ -267,7 +267,12 @@ pub const TARGETS: &[Target] = &[
         name: "client_json",
         input: Input::Json,
         kind: SocketKind::Control,
-        decoders: &["client::from_json", "client::read_signed"],
+        // A signed request goes through `ask`, as one that comes to the Gateway does.
+        decoders: &[
+            "client::from_json",
+            "client::route::ask",
+            "client::route::read_signed",
+        ],
         check: client_json,
     },
     Target {

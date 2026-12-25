@@ -259,7 +259,7 @@ impl Store {
                 )),
                 _ if self.keys.as_ref().is_some_and(Keys::are_taken_back) => {
                     log::line(format_args!(
-                        "the log is not opened any more, and is as it was: this process is told to stop"
+                        "the log is not opened any more: this process is told to stop"
                     ));
                 }
                 _ => log::line(format_args!(

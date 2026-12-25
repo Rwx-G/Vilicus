@@ -26,6 +26,11 @@
       "shown": "a]]&gt;b"
     },
     {
+      "html": "<svg><style><!--</style></svg>hidden--></svg>after",
+      "name": "svg-style-comment",
+      "shown": "after"
+    },
+    {
       "html": "<svg/><b>after</b>",
       "name": "svg-self-closing",
       "shown": "<b>after</b>"

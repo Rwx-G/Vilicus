@@ -65,13 +65,60 @@ It shows the addresses of the page, the SHA-256 fingerprint of its temporary cer
    Chrome shows small letters without colons, and a second value, which is of the public key: take the one of the
    certificate. If they differ, another machine answers in the place of this one: do not type the code.
 3. Type the setup code. Capitals, spaces and hyphens do not matter.
+4. Say what the instance is called, and where the certificate of that name comes from ("The name" below).
+5. Give Vilicus the certificate, as the page says, and have the page check the name. The instance then has it, and port
+   8444 closes.
+6. Make another code with `vilicus bootstrap token`, open `https://<the name>` and type it there.
 
 Set the instance up soon after you installed it, in one go, and from a device on the host's own network. What the browser
 shows and what you type passes through the Gateway: if that process were taken over while the setup lasts, it could make
 itself the administrator, and comparing the fingerprint would not show it.
 
-This version opens the setup and goes no further: the name of the instance and its first administrator come with a later
-one.
+This version goes no further: the first administrator comes with a later one.
+
+### The name
+
+It is a whole name of the DNS, and no address: passkeys are bound to it, so it is hard to change once there are any. It has
+to be Vilicus's own, since browsers go to it over HTTPS alone afterwards, on every port ("HTTPS alone" below). It leads the
+devices of the household to this host, and comes from one of three places:
+
+- **A dynamic DNS service.** Many give a name below their own for nothing. Your ACME client proves that it is yours
+  through the DNS (DNS-01), so no port of the host has to be open to the internet.
+- **A private network** (an overlay such as Tailscale), which gives the host a name and its certificate. Every device of
+  the household joins it. Android runs one VPN at a time, so its app and the tunnel of Vilicus exclude each other there.
+  Most of these networks give addresses in 100.64.0.0/10, which are refused until you name their interface; `vilicus
+  instance listen` is to do that in a later version.
+- **An authority of your own**, which you install on every device of the household, for a name that the DNS at home knows.
+
+### The check
+
+The browser that has the setup goes to the name and fetches a mark there, which it can only if the name leads to this
+Gateway and it takes the certificate. Nothing else is served at the name before. The name is held to HTTPS once the check
+succeeded, and not by the check, so a wrong name can be taken back until then.
+
+- Use a browser in which you never went past a warning for that name: it would take a wrong certificate as well.
+- Open `https://<the name>` on a second device too, before you confirm. An error of Vilicus is right there; a warning about the
+  certificate is not.
+- Behind a reverse proxy the check shows that the browser takes the certificate of the proxy. It says nothing of the way
+  between the proxy and Vilicus.
+
+While the setup is pending, a certificate that Vilicus cannot use does not keep the Gateway from starting: the page says what
+is wrong with it. Once the instance has its name, or while the Core does not answer, the Gateway does not start with one.
+
+### Beginning again
+
+Until the first administrator exists, nothing is lost by it. If no browser opens the name any more, and a new certificate for
+it is no way out, have the instance forget its name:
+
+```
+vilicus bootstrap restart
+systemctl restart vilicus.target
+```
+
+The setup page is then at the address again, port 8444, with a new code from `vilicus status`. Browsers that already
+went to the former name keep going there over HTTPS alone.
+
+### The code, and a setup that stops
 
 - **The code** is good once, and for 15 minutes. The Core makes one each time it starts until the instance is set up,
   and writes that one to its journal, which the groups `adm` and `systemd-journal` can read, and whatever the journal is
@@ -83,7 +130,9 @@ one.
 - **Once the instance is set up**, that is for good: a row of `core.db` and the file `/var/lib/vilicus/bootstrap-ended`
   each say it, and either is enough. An older `core.db` put back, or a new one made beside `wrappers.db`, does not open
   the setup again. A copy of the whole directory from before the setup ended does: put none back.
-- **A setup page that says that too many codes came from your address** limits that address alone, and the code stays
+- **A setup that has its name** closes port 8444 for good: `/var/lib/vilicus/setup-ended` keeps its socket from being
+  opened at any start. `vilicus status` has the address to go on at.
+- **A setup page that says that too many tries came from your address** limits that address alone, and the code stays
   good. Wait half a minute. Behind a NAT, a port forward or a reverse proxy, you have one address with everybody who
   comes that way, and somebody else there can use up your tries: open the page on a device that is on the same network as the
   host, or on the host itself, at `https://127.0.0.1:8444`.
@@ -407,7 +456,7 @@ RestrictNetworkInterfaces=lo lan0
   the start, so one that comes later, or is made again as the provider's link is when it dials, would be let in. For the
   same reason `lan0` is shut out if it is made again, until `systemctl restart vilicus.target`.
 
-- **A new instance.** "Setting up a new instance" above is how its setup is opened. Until it has a certificate the Core makes a temporary one, for the addresses of the host, and
+- **A new instance.** "Setting up a new instance" above is how its setup is opened. Until it has its name the Core makes a temporary one, for the addresses of the host, and
   prints where the setup page is and the SHA-256 fingerprint of that certificate: `vilicus status` shows both. The
   browser warns of it. Compare the two before you go on. Port 443 closes every connection meanwhile.
 - **The certificate** is the operator's, and an external tool renews it. As root, with the chain and the key in PEM:
@@ -422,7 +471,7 @@ systemctl reload-or-restart vilicus-gateway
   These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
   `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
-- **HTTPS alone (HSTS).** Once a browser saw the instance under its name with a certificate it trusts, it goes to that
+- **HTTPS alone (HSTS).** From when the instance has its name, once a browser saw it there with a certificate it trusts, it goes to that
   name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
     HTTP, `http://<the name>:8123` for example, is no longer reached from these browsers. Names below it are not
@@ -440,7 +489,8 @@ systemctl reload-or-restart vilicus-gateway
 - **Behind a reverse proxy of the same host**, which ends TLS, the Gateway speaks plain HTTP to it on the loopback. Any
   process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the setup of
   the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside
-  meanwhile. It serves no certificate in this mode, that of the setup included: the setup goes through the proxy too.
+  meanwhile. The setup begins at the address of the host, on port 8444, in this mode too, and goes on through the proxy once
+  the instance has its name.
   The proxy ends TLS on ports 443 and 8443, both and no other, and has a listener of the Gateway for each. It has to
   pass on the `Host` header of the browser, port included: the Gateway answers for no other host than the instance
   (below), and refuses external content that is not asked for on port 8443, and anything else that is, so a proxy that
@@ -478,10 +528,9 @@ IPAddressAllow=localhost
   session cookies and the external content it asks for included (R109). On a host that has other users, or programs you do not trust that far, write two
   free ports below 1024 in the place of both: root alone opens those.
 
-  Then, so that port 8444 is not opened at all:
+  Then:
 
 ```
-systemctl mask --now vilicus-gateway-setup.socket
 systemctl daemon-reload
 systemctl restart vilicus.target
 ```
@@ -489,7 +538,8 @@ systemctl restart vilicus.target
 - **By its name.** Once the instance has a name, it answers for `https://<name>` alone, on port 443: the passkeys are
   bound to that name, and a page of another site cannot have its own name lead here. By an address the browser then
   gets "misdirected request" (421), except on port 8444 until the setup ended. Until the instance has a name it is the
-  other way round: it is reached by its address, and through a proxy by a private one. The Gateway learns the name from
+  other way round: it is reached by its address, and through a proxy by a private one, and at the name that is to be checked
+  there is the mark alone. The Gateway learns the name from
   the Core, so before `vilicus instance create`, and while the Core was never there, any other host gets 503. A new
   name holds from the next `systemctl restart vilicus-gateway`.
 

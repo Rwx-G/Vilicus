@@ -20,8 +20,9 @@
 //! an id the Core drew, so the writer records it once however often it comes. Another entry under that id is
 //! never taken for it: the row stays, and the instance admin is told.
 //!
-//! What had no effect leaves no row: the entry of a refusal is lost with a Core that ends before it is
-//! acknowledged or in the spool.
+//! What had no effect leaves no row, nor does an unlock: such an entry is lost with a Core that ends before it is
+//! acknowledged or in the spool. While neither takes it, it waits in memory ([`held`]), and whoever asked hears that
+//! it is not known to be recorded. Whoever repeats what is refused has a part of that room only.
 //!
 //! # A writer that does not answer
 //!
@@ -65,6 +66,7 @@ use crate::sockets::race::first;
 use crate::unlock::UnlockRefused;
 
 mod entry;
+mod held;
 mod link;
 pub(crate) mod outcome;
 #[cfg(test)]
@@ -72,7 +74,8 @@ pub(crate) mod tests;
 
 pub use entry::{Audited, OwedEntry, ParameterHashes};
 pub(crate) use entry::{Authentication, Event, Share, Standing};
-use link::{Ask, Asked, Link, Need, Room};
+use held::{Held, Losses};
+use link::{Ask, Asked, Fate, Link, Need, NotKept, Room};
 
 /// The writer's socket for entries, in the directory systemd makes for its unit.
 pub(crate) const APPEND_SOCKET: &str = "/run/vilicus/audit/append.sock";
@@ -232,6 +235,9 @@ struct Shared {
     is_unreadable_told: AtomicBool,
     /// What the end of the process waits for, within [`CLOSE_BOUND`].
     actions: Progress,
+    /// The entries that wait in memory.
+    held: Progress,
+    losses: Arc<Losses>,
     /// Told when an entry `core.db` holds could not be sent.
     owed: Notify,
     bounds: Bounds,
@@ -254,11 +260,14 @@ impl Trail {
     ) -> io::Result<Self> {
         let (link, asked) = mpsc::channel(QUEUED);
         let thread = SocketThread::start()?;
+        let held = Progress::new();
+        let losses = Arc::new(Losses::new(Arc::clone(&alerts)));
         let serving = Link::new(
             socket,
             thread,
             Arc::clone(&alerts),
             Arc::clone(&core_db),
+            (Held::new(held.clone()), Arc::clone(&losses)),
             bounds,
         );
         runtime.spawn(serving.serve(asked));
@@ -269,6 +278,8 @@ impl Trail {
             alerts,
             is_unreadable_told: AtomicBool::new(false),
             actions: Progress::new(),
+            held,
+            losses,
             owed: Notify::new(),
             bounds,
         })))
@@ -282,6 +293,24 @@ impl Trail {
     /// What the end of the process waits for.
     pub(crate) fn actions(&self) -> &Progress {
         &self.0.actions
+    }
+
+    /// The Core stops, and nothing makes entries any more: has what waits in memory recorded until `deadline`, and
+    /// tells the log how many entries are lost.
+    pub(crate) async fn settle(&self, deadline: Instant) {
+        let settling = async {
+            // Those that were asked before it are recorded or held once it is answered.
+            let _ = self.ask_until(Ask::Settle, deadline).await;
+            self.0.held.none(deadline).await
+        };
+        let _ = timeout_at(deadline, settling).await;
+        let left = self.0.held.count();
+        if left > 0 {
+            log::line(format_args!(
+                "audit: {left} entries still waited in memory and are lost: neither the log nor the spool took them"
+            ));
+        }
+        self.0.losses.end(Duration::ZERO);
     }
 
     /// Something that ends with an entry begins: the end of the process waits until this is dropped.
@@ -299,7 +328,8 @@ impl Trail {
             (Standing::Ordinary, Tier::ReversibleWrite) => Need::LogOrRoom,
             (Standing::Ordinary, Tier::Irreversible | Tier::HumanOnly) => Need::Log,
         };
-        self.ask(Ask::Presence(need)).await.map(drop)
+        let asked = self.ask(Ask::Presence(need)).await;
+        asked.map(drop).map_err(|error| error.why)
     }
 
     /// Records how the unlock of `member` ended, and gives `unlock` back. A member unlocks also while the
@@ -339,7 +369,8 @@ impl Trail {
         Ok(recovery)
     }
 
-    /// Records that `intruder` was refused on `socket`, and tells `ended` whether the log or the spool has it. Nobody
+    /// Records that `intruder` was refused on `socket`, and tells `ended` whether the log or the spool has it, or it
+    /// waits for them. Nobody
     /// waits for it: a client that is refused learns nothing of the audit writer. The caller sees to it that nobody makes the log grow by coming back.
     pub(crate) fn intruder_refused(
         &self,
@@ -367,7 +398,10 @@ impl Trail {
         self.0.runtime.spawn(async move {
             let _running = running;
             // Said by the log when it fails.
-            ended(trail.append(&owed, standing).await.is_ok());
+            let recorded = trail.append_unfiled(&owed, standing).await;
+            // One that waits in memory counts, or whoever comes back would fill it.
+            let is_held = |error: NotKept| error.fate == Fate::Held;
+            ended(recorded.map_or_else(is_held, |_| true));
         });
     }
 
@@ -408,55 +442,79 @@ impl Trail {
         owed: Result<OwedEntry, Unrecorded>,
         standing: Standing,
     ) -> Result<Kept, Unrecorded> {
-        let recorded = match owed {
-            Ok(owed) => self.append(&owed, standing).await,
-            Err(error) => Err(error),
-        };
-        if recorded.is_err() && standing == Standing::Emergency {
-            self.0.alerts.raise(InstanceAdminAlert::AuditEntryLost);
+        match owed {
+            // The one who knows what becomes of it tells.
+            Ok(owed) => {
+                let recorded = self.append_unfiled(&owed, standing).await;
+                recorded.map_err(|error| error.why)
+            }
+            Err(error) => {
+                if standing == Standing::Emergency {
+                    self.0.alerts.raise(InstanceAdminAlert::AuditEntryLost);
+                }
+                Err(error)
+            }
         }
-        recorded
     }
 
-    /// Returns once `owed`, the entry of something of `standing`, is in the log, since now or since an earlier
-    /// attempt, or in the spool.
+    /// The same as [`append`](Self::append), for an entry that no file has: it waits in memory while neither the log
+    /// nor the spool takes it, and is answered as not known to be recorded.
+    async fn append_unfiled(&self, owed: &OwedEntry, standing: Standing) -> Result<Kept, NotKept> {
+        self.send(owed, Room::Memory(standing)).await
+    }
+
+    /// Returns once `owed`, the entry of something of `standing` that a file has as well, is in the log, since now or
+    /// since an earlier attempt, or in the spool.
     pub(crate) async fn append(
         &self,
         owed: &OwedEntry,
         standing: Standing,
     ) -> Result<Kept, Unrecorded> {
-        self.send(owed, Room::Spool(standing)).await
+        let sent = self.send(owed, Room::Spool(standing)).await;
+        sent.map_err(|error| error.why)
     }
 
     /// Returns once `owed`, which a file has and which is sent again from there, is in the log.
     pub(crate) async fn append_from_file(&self, owed: &OwedEntry) -> Result<(), Unrecorded> {
-        self.send(owed, Room::File).await.map(drop)
+        let sent = self.send(owed, Room::File).await;
+        sent.map(drop).map_err(|error| error.why)
     }
 
-    async fn send(&self, owed: &OwedEntry, room: Room) -> Result<Kept, Unrecorded> {
+    async fn send(&self, owed: &OwedEntry, room: Room) -> Result<Kept, NotKept> {
         let appended = self.ask(Ask::Append(owed.clone(), room)).await;
-        if let Err(error) = &appended {
+        if let Err(NotKept { why, fate }) = &appended {
             let entry = owed.entry();
+            let waits = match fate {
+                Fate::Held => ". It waits in memory",
+                Fate::Gone | Fate::GoneAndTold => "",
+            };
             log::line(format_args!(
-                "audit: the entry {} of {} is not known to be recorded: {error}",
+                "audit: the entry {} of {} is not known to be recorded: {why}{waits}",
                 entry.id, entry.action
             ));
         }
         appended
     }
 
-    async fn ask(&self, ask: Ask) -> Result<Kept, Unrecorded> {
-        let whole = self.0.bounds.whole;
-        let until = Instant::now() + whole;
+    async fn ask(&self, ask: Ask) -> Result<Kept, NotKept> {
+        self.ask_until(ask, Instant::now() + self.0.bounds.whole)
+            .await
+    }
+
+    async fn ask_until(&self, ask: Ask, until: Instant) -> Result<Kept, NotKept> {
         let (reply, answer) = oneshot::channel();
         let asked = Asked { ask, until, reply };
-        if self.0.link.send_timeout(asked, whole).await.is_err() {
-            return Err(Unrecorded::Busy);
+        let left = until.saturating_duration_since(Instant::now());
+        if let Err(unsent) = self.0.link.send_timeout(asked, left).await {
+            if let Ask::Append(_, Room::Memory(_)) = unsent.into_inner().ask {
+                self.0.losses.add();
+            }
+            return Err(Unrecorded::Busy.into());
         }
         match timeout_at(until, answer).await {
             // Dropped only with the runtime.
-            Ok(answer) => answer.unwrap_or(Err(Unrecorded::Away)),
-            Err(_) => Err(Unrecorded::Busy),
+            Ok(answer) => answer.unwrap_or(Err(Unrecorded::Away.into())),
+            Err(_) => Err(Unrecorded::Busy.into()),
         }
     }
 

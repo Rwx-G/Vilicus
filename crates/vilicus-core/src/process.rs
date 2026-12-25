@@ -57,7 +57,7 @@
 //! tells systemd, and the Core stops ([`Execution`]): no job, opening or action starts any more,
 //! queued calls of module code are answered `module_unavailable`, the calls that run end their
 //! transactions, whose connections need no key of the pool any more, the files close, and the actions in
-//! progress append their audit entries, all within [`CLOSE_BOUND`]. `core.db` then takes the last
+//! progress append their audit entries, and those that wait in memory are sent, all within [`CLOSE_BOUND`]. `core.db` then takes the last
 //! alerts, saves the uptime and closes. The threads left, its own among them, have
 //! [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
 //!

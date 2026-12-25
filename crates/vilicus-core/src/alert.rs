@@ -405,8 +405,27 @@ pub enum InstanceAdminAlert {
     /// One entry is not recorded, and will not be: the log has another one under its id, or `core.db` or the
     /// spool has it in no form this version knows.
     AuditEntryRefused,
-    /// Another audit log takes the entries than before. Nobody but an operator puts one in its place.
-    AuditLogReplaced,
+    /// Another audit log takes the entries than before. Nobody but an operator puts one in its place. It is raised
+    /// again as a lost end is, until root acknowledges it.
+    AuditLogReplaced {
+        /// How many entries the one before had at least; `None` when that is not known. Of several that were replaced,
+        /// this is the largest.
+        entries_before: Option<u64>,
+        /// How many were replaced since the last acknowledgement: root that began one new log explains one.
+        logs: u32,
+    },
+    /// The audit log has not the last entry any more that the Core knew in it, as it was then: its end was cut or
+    /// an older copy put back while its writer was stopped, or the file is damaged there. It is raised again until
+    /// root acknowledges it, with the largest of the losses that nobody acknowledged.
+    AuditEndLost {
+        /// How many entries it had then.
+        entries_before: u64,
+        /// How many it has now.
+        entries_now: u64,
+    },
+    /// The audit writer has not said for a while whether the log still has the last entry known of it: a log whose
+    /// end was cut is not noticed until it does. It may record entries all the same.
+    AuditEndUnchecked,
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -654,9 +673,51 @@ impl fmt::Display for InstanceAdminAlert {
                  one under its id, or core.db or the spool holds it in no form this version knows; the \
                  log of the Core says which",
             ),
-            Self::AuditLogReplaced => formatter.write_str(
-                "another audit log took the place of the last one: if nobody meant it, look for the old \
-                 one in the backups",
+            Self::AuditLogReplaced {
+                entries_before,
+                logs,
+            } => {
+                let is_only_one = *logs <= 1;
+                if is_only_one {
+                    formatter
+                        .write_str("another audit log took the place of the last one, which had ")?;
+                } else {
+                    write!(
+                        formatter,
+                        "another audit log took the place of the last one {logs} times, and the largest of those that \
+                         were replaced had "
+                    )?;
+                }
+                match entries_before {
+                    Some(entries) => write!(formatter, "{entries} entries at least")?,
+                    None => formatter.write_str("a number of entries that is not known")?,
+                }
+                formatter.write_str(if is_only_one {
+                    ": that is what to expect once root began a new log with the permit `new-log`; if nobody did, \
+                     look for the old one in the backups."
+                } else {
+                    ". Each new log that root began with the permit `new-log` explains one of these and no more: for \
+                     the others, look for the old one in the backups, and in the journal of the Core for the time."
+                })?;
+                formatter.write_str(
+                    " This is told again each day until root runs `vilicus audit acknowledge`",
+                )
+            }
+            Self::AuditEndLost {
+                entries_before,
+                entries_now,
+            } => write!(
+                formatter,
+                "the audit log had {entries_before} entries, and it has not the last of them any more as it was: \
+                 it has {entries_now} now. Its end was cut, an older copy put back, or the file is damaged; \
+                 `vilicus audit verify` tells the last from the others. It takes new entries all the same: if \
+                 nobody meant it, keep a copy of it, and look for the last whole one in the backups. This is told \
+                 again each day until root runs `vilicus audit acknowledge`"
+            ),
+            Self::AuditEndUnchecked => formatter.write_str(
+                "the audit writer does not say whether the audit log still has its last entries: if its end was \
+                 cut, that is not noticed until it does; see the logs of the Core and of vilicus-audit.service, \
+                 and run `vilicus audit verify`",
             ),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),

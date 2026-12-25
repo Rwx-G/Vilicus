@@ -35,10 +35,11 @@ use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
-use vilicus_proto::audit::AuditOutcome;
+use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
-    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, CoreStore, CoreTables,
-    DeadlineId, FileKeying, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
+    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead,
+    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal, SuspensionId,
+    SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, HANDLER_TIME_BUDGET, Id, RuntimePolicyKey, Tier, TimeZoneName,
@@ -330,6 +331,11 @@ pub enum CoreDbError {
     /// The clocks came in doubt again, or the Core was restarted, since the state that was to be
     /// acknowledged.
     DoubtedAgain,
+    /// No loss of the audit log waits to be acknowledged.
+    NothingLost,
+    /// The audit log lost entries again since the loss that was to be acknowledged was shown, and the Core does not
+    /// know them apart any more.
+    LostAgain,
     /// A step of an alert's delivery was refused.
     Delivery(DeliveryRefused),
     /// `wrappers.db` is behind the counter kept here, or a write of it does not follow the counter.
@@ -354,6 +360,8 @@ impl fmt::Display for CoreDbError {
             Self::DoubtedAgain => {
                 "the clocks came in doubt again, or the Core was restarted, since they were shown"
             }
+            Self::NothingLost => "no loss of the audit log waits to be acknowledged",
+            Self::LostAgain => "the audit log lost entries again since its loss was shown",
             Self::Delivery(refused) => {
                 return write!(formatter, "the delivery of the alert: {refused:?}");
             }
@@ -478,11 +486,232 @@ pub struct ClockState {
     pub deadlines: Vec<Deadline>,
 }
 
-/// A random number, and room to count up from it.
-fn first_doubt() -> io::Result<u64> {
+/// A random number that fits a column, and room to count up from it.
+fn random_number() -> io::Result<u64> {
     let mut random = [0; 8];
     os_random(&mut random).map_err(io::Error::other)?;
     Ok(u64::from_ne_bytes(random) >> 1)
+}
+
+fn head_of(place: &AuditPosition) -> AuditHead {
+    AuditHead {
+        sequence: place.sequence,
+        hash: place.hash.0.to_vec(),
+    }
+}
+
+/// Keeps `log` as the audit log that takes the entries. When another one did before, it gives the loss of that one,
+/// with how many entries it left: put back later, it is compared with nothing.
+fn keep_audit_log(
+    tables: &CoreTables<'_>,
+    log: Id,
+    last_end: &AuditEnd,
+) -> Result<Option<Loss>, vilicus_storage::Error> {
+    let kept = tables.audit_end()?.map(|(log, end)| (log, end.sequence));
+    let Some(before) = tables.replace_audit_log(log)?.filter(|one| *one != log) else {
+        return Ok(None);
+    };
+    // The place in memory may be of that log too, and later than the one kept.
+    let last = last_end.get().map(|end| (end.log, end.position.sequence));
+    let ends = [kept, last].into_iter().flatten();
+    let entries_before = ends.filter(|(log, _)| *log == before).map(|(_, end)| end);
+    Ok(Some(Loss::Replaced {
+        entries_before: entries_before.max(),
+    }))
+}
+
+/// How long after the instance admin was told of a loss of the audit log they are told again, until they acknowledge
+/// it (D178).
+pub(crate) const LOSS_TOLD_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long after it at the earliest they are told that there was one more: a writer that keeps losing its end, or
+/// says so, does not have the alert delivered each time.
+pub(crate) const FURTHER_LOSS_TOLD: Duration = Duration::from_secs(60 * 60);
+
+/// What the audit log lost at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loss {
+    /// Its last entries.
+    End {
+        entries_before: u64,
+        entries_now: u64,
+    },
+    /// Everything: another log took its place.
+    Replaced { entries_before: Option<u64> },
+}
+
+impl Loss {
+    fn is_replaced(self) -> bool {
+        matches!(self, Self::Replaced { .. })
+    }
+
+    /// The alert of it, as the largest of `times` of its kind.
+    fn alert(self, times: u32) -> Alert {
+        let alert = match self {
+            Self::End {
+                entries_before,
+                entries_now,
+            } => InstanceAdminAlert::AuditEndLost {
+                entries_before,
+                entries_now,
+            },
+            Self::Replaced { entries_before } => InstanceAdminAlert::AuditLogReplaced {
+                entries_before,
+                logs: times,
+            },
+        };
+        alert.into()
+    }
+
+    /// The larger of two losses of one kind is the one with the greater size. The largest lost end is that of an older
+    /// copy that grew: how many of its entries are others than before is not known.
+    fn size(self) -> (u8, u64) {
+        match self {
+            Self::Replaced { entries_before } => (0, entries_before.unwrap_or(0)),
+            Self::End {
+                entries_before,
+                entries_now,
+            } => match entries_before.checked_sub(entries_now) {
+                Some(lost @ 1..) => (0, lost),
+                Some(0) | None => (1, entries_before),
+            },
+        }
+    }
+
+    /// The largest loss that `row` holds.
+    fn of(row: &AuditLossRow) -> Self {
+        match (row.is_replaced, row.entries_before) {
+            (false, Some(entries_before)) => Self::End {
+                entries_before,
+                entries_now: row.entries_now,
+            },
+            (_, entries_before) => Self::Replaced { entries_before },
+        }
+    }
+
+    /// What waits to be acknowledged once this one, seen at `now`, joins `kept`, those of its kind. `mark` names it. Of
+    /// several the numbers of the largest are kept: a small one would hide it.
+    fn joins(self, kept: Option<AuditLossRow>, mark: u64, now: UtcMillis) -> AuditLossRow {
+        let largest = match kept.as_ref().map(Self::of) {
+            Some(kept) if self.size() < kept.size() => kept,
+            _ => self,
+        };
+        let (is_replaced, entries_before, entries_now) = match largest {
+            Self::End {
+                entries_before,
+                entries_now,
+            } => (false, Some(entries_before), entries_now),
+            Self::Replaced { entries_before } => (true, entries_before, 0),
+        };
+        AuditLossRow {
+            mark,
+            is_replaced,
+            entries_before,
+            entries_now,
+            times: kept.map_or(0, |kept| kept.times).saturating_add(1),
+            first_seen_at: kept.map_or(now, |kept| kept.first_seen_at),
+            last_seen_at: now,
+            told_at: kept.map_or(now, |kept| kept.told_at),
+            told_times: kept.map_or(0, |kept| kept.told_times),
+        }
+    }
+}
+
+/// The losses of the kind of `loss` that wait to be acknowledged. A cut end and a replaced log wait apart: root may
+/// expect the second, and would take the first for a part of it.
+fn waiting_with(
+    tables: &CoreTables<'_>,
+    loss: Loss,
+) -> Result<Option<AuditLossRow>, vilicus_storage::Error> {
+    let mut rows = tables.audit_losses()?.into_iter();
+    Ok(rows.find(|row| row.is_replaced == loss.is_replaced()))
+}
+
+/// Tells the instance admin of `loss` if they were not yet, if there was one more since for [`FURTHER_LOSS_TOLD`], or if
+/// they were [`LOSS_TOLD_AGAIN`] ago. It gives the row as it is then, and the alert.
+/// After a clock that was wrong the time from the last one says nothing, whichever way it was: it is told, and counts
+/// from now on.
+fn told_of_loss(
+    tables: &CoreTables<'_>,
+    loss: AuditLossRow,
+    now: UtcMillis,
+) -> Result<(AuditLossRow, Option<Alert>), vilicus_storage::Error> {
+    let since = Duration::from_millis(now.as_millis().abs_diff(loss.told_at.as_millis()));
+    let is_due = match loss.told_times {
+        0 => true,
+        told if told < loss.times => since >= FURTHER_LOSS_TOLD,
+        _ => since >= LOSS_TOLD_AGAIN,
+    };
+    if !is_due {
+        return Ok((loss, None));
+    }
+    let alert = Loss::of(&loss).alert(loss.times);
+    queue::raise(tables, &alert, 1, now)?;
+    let told = AuditLossRow {
+        told_at: now,
+        told_times: loss.times,
+        ..loss
+    };
+    Ok((told, Some(alert)))
+}
+
+/// Tells the instance admin again of each kind of loss that nobody acknowledged, when that is due. It gives the alerts,
+/// for the log of the operator once they are committed.
+fn remind_of_losses(
+    tables: &CoreTables<'_>,
+    now: UtcMillis,
+) -> Result<Vec<Alert>, vilicus_storage::Error> {
+    let mut alerts = Vec::new();
+    for loss in tables.audit_losses()? {
+        if let (told, Some(alert)) = told_of_loss(tables, loss, now)? {
+            tables.set_audit_loss(&told)?;
+            alerts.push(alert);
+        }
+    }
+    Ok(alerts)
+}
+
+/// The losses of one kind as root was last shown them, so that an acknowledgement covers these alone while others go on.
+#[derive(Clone, Copy, Debug)]
+struct ShownLoss {
+    shown: AuditLossRow,
+    /// Those of that kind seen since then, together.
+    since: Option<AuditLossRow>,
+}
+
+/// The last place of the audit log that its writer gave since the Core runs, for the next commit there is
+/// ([`CoreDb::audit_end_moved`]).
+#[derive(Clone, Debug, Default)]
+struct AuditEnd(Arc<Mutex<Option<AuditReceipt>>>);
+
+impl AuditEnd {
+    fn set(&self, end: AuditReceipt) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(end);
+    }
+
+    fn get(&self) -> Option<AuditReceipt> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps it with what `tables` writes. The place is the word of another process: one that cannot be kept for
+    /// what it is takes nothing else with it, and is not tried again.
+    fn keep(&self, tables: &CoreTables<'_>) -> Result<(), vilicus_storage::Error> {
+        let Some(end) = self.get() else {
+            return Ok(());
+        };
+        match tables.advance_audit_end(end.log, &head_of(&end.position)) {
+            Err(error) if !error.is_environmental() => {
+                log::line(format_args!(
+                    "audit: the last place the writer gave, {}, is not kept: {error}",
+                    end.position.sequence
+                ));
+                let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                *last = last.filter(|last| *last != end);
+                Ok(())
+            }
+            kept => kept,
+        }
+    }
 }
 
 /// What the writer thread owns.
@@ -495,6 +724,8 @@ struct Keeper {
     /// The last turn failed: said once, not at each turn.
     is_failing: bool,
     spool: Spool,
+    audit_end: AuditEnd,
+    shown_losses: Vec<ShownLoss>,
 }
 
 impl Keeper {
@@ -528,12 +759,14 @@ impl Keeper {
         }
         let mut keeper = Self {
             store,
-            time: Timekeeper::resume(clock, now, first_doubt()?),
+            time: Timekeeper::resume(clock, now, random_number()?),
             clocks,
             alerts,
             suspended,
             is_failing: false,
             spool,
+            audit_end: AuditEnd::default(),
+            shown_losses: Vec::new(),
         };
         keeper.try_turn(true)?;
         Ok(keeper)
@@ -558,25 +791,33 @@ impl Keeper {
             time,
             alerts,
             suspended,
+            audit_end,
             ..
         } = self;
-        let turn = alerts.drain(|waiting| {
+        let (turn, reminders) = alerts.drain(|waiting| {
             store.transaction(|tables| {
                 for one in waiting {
                     queue::raise(tables, &one.alert, one.times, now.wall)?;
                 }
+                let reminders = remind_of_losses(tables, now.wall)?;
                 let turn = time.turn(tables, now, must_save)?;
                 if turn.suspended {
                     // Before the commit, which may fail.
                     suspended.store(true, Ordering::SeqCst);
                 }
-                Ok::<_, vilicus_storage::Error>(turn)
+                if turn.saved.is_some() {
+                    audit_end.keep(tables)?;
+                }
+                Ok::<_, vilicus_storage::Error>((turn, reminders))
             })
         })?;
         self.time.committed(turn);
         self.suspended.store(turn.suspended, Ordering::SeqCst);
         if let Some(alert) = turn.alert() {
             log::line(format_args!("{alert}"));
+        }
+        for alert in reminders {
+            log::line(format_args!("not acknowledged yet: {alert}"));
         }
         Ok(now)
     }
@@ -687,6 +928,108 @@ impl Keeper {
         })
     }
 
+    /// In one commit, does what `work` does and keeps the loss it gives until that is acknowledged. The instance
+    /// admin is told of the first one of its kind at once, and the log of the operator has each.
+    fn note_loss(
+        &mut self,
+        work: impl FnOnce(&CoreTables<'_>, &AuditEnd) -> Result<Option<Loss>, vilicus_storage::Error>,
+    ) -> Result<(), CoreDbError> {
+        let now = self.clocks.read().wall;
+        let mark = random_number().map_err(vilicus_storage::Error::from)?;
+        let last_end = &self.audit_end;
+        let loss = self.store.transaction(|tables| {
+            let Some(loss) = work(tables, last_end)? else {
+                return Ok(None);
+            };
+            let joined = loss.joins(waiting_with(tables, loss)?, mark, now);
+            let (kept, _) = told_of_loss(tables, joined, now)?;
+            tables.set_audit_loss(&kept)?;
+            Ok::<_, vilicus_storage::Error>(Some(loss))
+        })?;
+        if let Some(loss) = loss {
+            let mut shown = self.shown_losses.iter_mut();
+            if let Some(kind) = shown.find(|kind| kind.shown.is_replaced == loss.is_replaced()) {
+                kind.since = Some(loss.joins(kind.since, mark, now));
+            }
+            log::line(format_args!("{}", loss.alert(1)));
+        }
+        Ok(())
+    }
+
+    /// The losses that wait for an acknowledgement, which root is about to be shown.
+    fn show_losses(&mut self) -> Result<Vec<AuditLossRow>, CoreDbError> {
+        let losses = self.store.transaction(|tables| tables.audit_losses())?;
+        let shown = losses.iter().map(|row| ShownLoss {
+            shown: *row,
+            since: None,
+        });
+        self.shown_losses = shown.collect();
+        Ok(losses)
+    }
+
+    /// Whether losses that were not shown go on waiting: those since the ones that `marks` name, and those of a kind
+    /// that they do not name. The former take the place of what was shown, and are told.
+    fn acknowledge_losses(&mut self, marks: &[u64], owed: &OwedEntry) -> Result<bool, CoreDbError> {
+        let now = self.clocks.read().wall;
+        let shown = &self.shown_losses;
+        let (acknowledged, is_lost_again) = self.store.transaction(|tables| {
+            let waiting = tables.audit_losses()?;
+            if waiting.is_empty() {
+                return Err(CoreDbError::NothingLost);
+            }
+            let mut acknowledged = Vec::new();
+            for row in waiting {
+                let kind = shown
+                    .iter()
+                    .find(|kind| kind.shown.is_replaced == row.is_replaced);
+                let named = kind.map_or(row, |kind| kind.shown);
+                if !marks.contains(&named.mark) {
+                    continue;
+                }
+                match kind.and_then(|kind| kind.since) {
+                    Some(since) => tables.set_audit_loss(&told_of_loss(tables, since, now)?.0)?,
+                    None => tables.remove_audit_loss(row.is_replaced)?,
+                }
+                acknowledged.push(named);
+            }
+            if marks.is_empty() || acknowledged.len() != marks.len() {
+                return Err(CoreDbError::LostAgain);
+            }
+            keep_entry(tables, owed)?;
+            Ok((acknowledged, !tables.audit_losses()?.is_empty()))
+        })?;
+        self.shown_losses.clear();
+        for row in acknowledged {
+            log::line(format_args!(
+                "the instance admin acknowledged {}, times={}",
+                match Loss::of(&row) {
+                    Loss::End {
+                        entries_before,
+                        entries_now,
+                    } => format!(
+                        "that the audit log lost its end: it had {entries_before} entries, and then {entries_now}"
+                    ),
+                    Loss::Replaced {
+                        entries_before: Some(entries),
+                    } => format!(
+                        "that another audit log took the place of the last one, which had {entries} entries at least"
+                    ),
+                    Loss::Replaced {
+                        entries_before: None,
+                    } => "that another audit log took the place of the last one".to_owned(),
+                },
+                row.times,
+            ));
+        }
+        if is_lost_again {
+            log::line(format_args!(
+                "the audit log lost entries that were not shown before that acknowledgement: they wait for one of \
+                 their own"
+            ));
+        }
+        Ok(is_lost_again)
+    }
+
     fn delivery<T>(
         &mut self,
         step: impl FnOnce(
@@ -727,6 +1070,7 @@ pub struct CoreDb {
     /// Held from the intent of a write of `wrappers.db` to its end, and by a cross-check.
     wrapper_writes: Arc<tokio::sync::Mutex<()>>,
     suspended: Arc<AtomicBool>,
+    audit_end: AuditEnd,
 }
 
 impl CoreDb {
@@ -752,6 +1096,7 @@ impl CoreDb {
         let suspended = Arc::new(AtomicBool::new(true));
         let of_keeper = (Arc::clone(&alerts), Arc::clone(&suspended));
         let mut keeper = Keeper::resume(store, clocks, of_keeper.0, of_keeper.1, spool)?;
+        let audit_end = keeper.audit_end.clone();
         let (queue, mut jobs) = mpsc::channel::<Job>(QUEUED_JOBS);
         threads
             .spawn("core-db".to_owned(), move || {
@@ -782,6 +1127,7 @@ impl CoreDb {
             begun_within: HANDLER_TIME_BUDGET,
             wrapper_writes: Arc::default(),
             suspended,
+            audit_end,
         })
     }
 
@@ -841,6 +1187,14 @@ impl CoreDb {
         read: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
     ) -> Result<T, CoreDbError> {
         self.run(|keeper| Ok(keeper.store.transaction(read)?)).await
+    }
+
+    /// Has the writer of `core.db` do nothing else for `time`.
+    #[cfg(test)]
+    pub(crate) fn hold(&self, time: Duration) {
+        let queue = self.queue().expect("open");
+        let held = queue.try_send(Box::new(move |_| std::thread::sleep(time)));
+        assert!(held.is_ok(), "there is room");
     }
 
     /// Whether a suspension lasts. It is said from the reading that showed the doubt, also when the
@@ -911,27 +1265,97 @@ impl CoreDb {
 
     /// Forgets the audit entry `id`: the audit log has it.
     pub(crate) async fn entry_recorded(&self, id: Id) -> Result<(), CoreDbError> {
-        self.read(move |tables| tables.remove_audit_entry(id)).await
+        self.run(move |keeper| {
+            let Keeper {
+                store, audit_end, ..
+            } = keeper;
+            Ok(store.transaction(|tables| {
+                audit_end.keep(tables)?;
+                tables.remove_audit_entry(id)
+            })?)
+        })
+        .await
     }
 
     /// Keeps `log` as the audit log that takes the entries, and tells the instance admin when another one
     /// did before.
     pub(crate) async fn note_audit_log(&self, log: Id) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
-            let now = keeper.clocks.read();
-            Ok(keeper.store.transaction(|tables| {
-                if tables
-                    .replace_audit_log(log)?
-                    .is_some_and(|before| before != log)
-                {
-                    let alert = Alert::from(InstanceAdminAlert::AuditLogReplaced);
-                    log::line(format_args!("{alert}"));
-                    queue::raise(tables, &alert, 1, now.wall)?;
-                }
-                Ok::<_, vilicus_storage::Error>(())
-            })?)
+            keeper.note_loss(|tables, last_end| keep_audit_log(tables, log, last_end))
         })
         .await
+    }
+
+    /// The last place known of the audit log (R68). It may be behind what the writer acknowledged, never ahead of
+    /// it.
+    pub(crate) async fn audit_end(&self) -> Result<Option<AuditReceipt>, CoreDbError> {
+        self.read(|tables| {
+            let Some((log, AuditHead { sequence, hash })) = tables.audit_end()? else {
+                return Ok(None);
+            };
+            let hash = hash.try_into().map(AuditHash);
+            let hash = hash.map_err(|_| vilicus_storage::Error::MalformedCoreRow {
+                table: "audit_log",
+                column: "hash",
+            })?;
+            let position = AuditPosition { sequence, hash };
+            Ok(Some(AuditReceipt { log, position }))
+        })
+        .await
+    }
+
+    /// Has `end`, the last place the audit writer acknowledged, kept with a commit that is made anyway: that of
+    /// the next entry owed, of the next save of the clocks, at the latest [`SAVE_INTERVAL`] and a turn from
+    /// now, or of the end of the Core. A crash before it leaves an earlier place, which the log has too.
+    ///
+    /// [`SAVE_INTERVAL`]: crate::deadlines::SAVE_INTERVAL
+    pub(crate) fn audit_end_moved(&self, end: AuditReceipt) {
+        self.audit_end.set(end);
+    }
+
+    /// Keeps `end`, how the audit log stands, in the place of what was known. `lost` is how many entries it had,
+    /// when it has not the last of them any more: the instance admin is told in the same commit, and then
+    /// again until they acknowledge it ([`acknowledge_audit_losses`](Self::acknowledge_audit_losses)).
+    pub(crate) async fn note_audit_end(
+        &self,
+        end: AuditReceipt,
+        lost: Option<u64>,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.note_loss(|tables, last_end| {
+                let replaced = keep_audit_log(tables, end.log, last_end)?;
+                tables.set_audit_end(end.log, &head_of(&end.position))?;
+                let lost = lost.map(|entries_before| Loss::End {
+                    entries_before,
+                    entries_now: end.position.sequence,
+                });
+                Ok(replaced.or(lost))
+            })?;
+            // One that waited for a commit is of the end that was lost.
+            keeper.audit_end.set(end);
+            Ok(())
+        })
+        .await
+    }
+
+    /// The losses of the audit log that nobody acknowledged yet, one row for each kind, for root to see: what root
+    /// then acknowledges are these.
+    pub(crate) async fn show_audit_losses(&self) -> Result<Vec<AuditLossRow>, CoreDbError> {
+        self.run(Keeper::show_losses).await
+    }
+
+    /// The instance admin acknowledges the losses they were shown, which `marks` name: they are not told of them again.
+    /// True when a loss that was not shown waits for an acknowledgement of its own. Refused, all of them, when what was
+    /// lost since is not known apart from what was shown, as after a restart of the Core. The caller has checked that
+    /// it is root on the administration socket. `owed` is kept with it, as with
+    /// [`acknowledge_suspension`](Self::acknowledge_suspension).
+    pub(crate) async fn acknowledge_audit_losses(
+        &self,
+        marks: Vec<u64>,
+        owed: OwedEntry,
+    ) -> Result<bool, CoreDbError> {
+        self.run(move |keeper| keeper.acknowledge_losses(&marks, &owed))
+            .await
     }
 
     /// Keeps what a check of the audit chain found in the place of what the last one did; `None`, the chain

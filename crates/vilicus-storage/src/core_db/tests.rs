@@ -606,8 +606,10 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.replace_household_key_version(subject(1), 1)?;
         tables.append_audit_entry(subject(1), &[1])?;
         tables.replace_audit_log(subject(1))?;
+        tables.set_audit_end(subject(1), &head(1, 1))?;
         tables.set_audit_spool(SPOOL)?;
         tables.set_audit_check(&audit_check(1))?;
+        tables.set_audit_loss(&audit_loss(1))?;
         Ok(id)
     });
     store.close().expect("closed");
@@ -629,9 +631,10 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         })?;
         tables.replace_household_key_version(subject(1), 2)?;
         tables.remove_audit_entry(subject(1))?;
-        tables.replace_audit_log(subject(2))?;
+        tables.set_audit_end(subject(1), &head(2, 2))?;
         tables.set_audit_spool(AuditSpoolRow { next: 9, ..SPOOL })?;
         tables.set_audit_check(&audit_check(2))?;
+        tables.set_audit_loss(&audit_loss(2))?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -682,6 +685,52 @@ fn the_audit_entries_and_their_log_are_kept() {
         assert_eq!(tables.replace_audit_log(subject(3))?, Some(subject(3)));
         assert_eq!(tables.replace_audit_log(subject(4))?, Some(subject(3)));
         assert_eq!(tables.replace_audit_log(subject(4))?, Some(subject(4)));
+        Ok(())
+    });
+}
+
+fn head(sequence: u64, hash: u8) -> AuditHead {
+    AuditHead {
+        sequence,
+        hash: vec![hash; 36],
+    }
+}
+
+/// The last place of the log goes forward, back only when it is set, and is of one log.
+#[test]
+fn the_end_of_the_audit_log_is_kept() {
+    let (dir, mut store) = created("core-audit-end");
+    within(&mut store, |tables| {
+        tables.set_audit_end(subject(1), &head(1, 1))?;
+        assert_eq!(tables.audit_end()?, None, "there is no log yet");
+        tables.replace_audit_log(subject(1))?;
+        assert_eq!(tables.audit_end()?, None, "no place of it is known");
+        tables.set_audit_end(subject(1), &head(0, 1))?;
+        tables.advance_audit_end(subject(1), &head(5, 2))?;
+        for other in [head(4, 3), head(5, 3)] {
+            tables.advance_audit_end(subject(1), &other)?;
+        }
+        tables.advance_audit_end(subject(2), &head(9, 3))?;
+        tables.replace_audit_log(subject(1))?;
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.audit_end()?, Some((subject(1), head(5, 2))));
+        tables.set_audit_end(subject(1), &head(3, 4))?;
+        assert_eq!(tables.audit_end()?, Some((subject(1), head(3, 4))));
+        // Also from the last number there is, which no place is after.
+        let last = AuditHead {
+            sequence: i64::MAX as u64,
+            ..head(0, 5)
+        };
+        tables.advance_audit_end(subject(1), &last)?;
+        assert_eq!(tables.audit_end()?, Some((subject(1), last)));
+        tables.set_audit_end(subject(1), &head(3, 4))?;
+        assert_eq!(tables.audit_end()?, Some((subject(1), head(3, 4))));
+        tables.replace_audit_log(subject(2))?;
+        assert_eq!(tables.audit_end()?, None, "of another log");
         Ok(())
     });
 }
@@ -744,6 +793,51 @@ fn the_last_check_of_the_audit_chain_is_kept() {
         let kept = within(&mut store, |tables| tables.audit_check());
         assert_eq!(kept, Some(check));
     }
+}
+
+fn audit_loss(mark: u64) -> AuditLossRow {
+    AuditLossRow {
+        mark,
+        is_replaced: mark % 2 == 1,
+        entries_before: (mark > 1).then_some(9),
+        entries_now: 4,
+        times: 3,
+        first_seen_at: at(5),
+        last_seen_at: at(6),
+        told_at: at(7),
+        told_times: 2,
+    }
+}
+
+/// D178: a loss of the audit log stays until it is acknowledged, whichever log takes the entries, and the next one
+/// of its kind takes its place.
+#[test]
+fn a_loss_of_the_audit_log_is_kept_until_it_is_removed() {
+    let (dir, mut store) = created("core-audit-loss");
+    within(&mut store, |tables| {
+        assert_eq!(tables.audit_losses()?, []);
+        for loss in [1, 2, 3, 4].map(audit_loss) {
+            tables.set_audit_loss(&loss)?;
+            assert!(tables.audit_losses()?.contains(&loss));
+        }
+        let unknown = AuditLossRow {
+            entries_before: None,
+            ..audit_loss(6)
+        };
+        assert!(tables.set_audit_loss(&unknown).is_err(), "of a lost end");
+        tables.replace_audit_log(subject(1)).map(drop)
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.audit_losses()?, [4, 3].map(audit_loss));
+        tables.remove_audit_loss(true)?;
+        assert_eq!(tables.audit_losses()?, [audit_loss(4)]);
+        assert!(tables.remove_audit_loss(true).is_err(), "there is none");
+        tables.remove_audit_loss(false)?;
+        assert_eq!(tables.audit_losses()?, []);
+        Ok(())
+    });
 }
 
 /// Who acknowledged a suspension is read back as it was given, for both of those who may.

@@ -100,6 +100,16 @@ closed_set! {
 }
 
 closed_set! {
+    /// A language of the texts of Vilicus (PRD FR-110), under its BCP 47 tag.
+    pub enum Language {
+        /// French.
+        French => "fr",
+        /// English.
+        English => "en",
+    }
+}
+
+closed_set! {
     /// A value of the Core's runtime policy, kept in `core.db` (spine AD-22, D113).
     pub enum RuntimePolicyKey {
         /// The unlock window proposed at unlock, in seconds (PRD FR-12).

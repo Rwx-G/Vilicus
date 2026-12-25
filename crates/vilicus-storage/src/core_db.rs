@@ -4,8 +4,8 @@
 //! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
 //! acknowledged, the id of the log that has the others, what the last check of its chain found, which
-//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, and the passkeys and the
-//! device keys of its members.
+//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, the passkeys and the
+//! device keys of its members, and where the notifications of each recipient are pushed.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -36,8 +36,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use vilicus_types::{
-    AlertAudience, AlertDeliveryState, AuditFlaw, DeadlineKind, Id, InstanceName, RuntimePolicyKey,
-    SuspensionCause, TimeZoneName, UtcMillis,
+    AlertAudience, AlertDeliveryState, AuditFlaw, DeadlineKind, Id, InstanceName, Language,
+    RuntimePolicyKey, SuspensionCause, TimeZoneName, UtcMillis,
 };
 
 use crate::audit_db::AuditHead;
@@ -64,6 +64,7 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// their alerts would not come back. With older numbers of the audit spool, entries that were taken out of it would be
 /// hidden (D173). An older passkey has an older signature counter, and may be one that was removed since; it is bound
 /// to the name of the instance (D183). An older device key may be one that was removed since (D184).
+/// An older destination would have the alerts pushed where nobody reads them any more (D188).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -81,6 +82,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("instance", "SELECT * FROM instance"),
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
+    ("push_destinations", "SELECT * FROM push_destinations"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -221,6 +223,31 @@ const SCHEMA: &str = "
         public_key BLOB NOT NULL CHECK (length(public_key) = 65),
         registered_at INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE push_destinations (
+        seq INTEGER PRIMARY KEY,
+        recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
+        place INTEGER NOT NULL CHECK (place IN (0, 1)),
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        private_range TEXT,
+        topic TEXT NOT NULL,
+        token TEXT,
+        language TEXT NOT NULL,
+        confirmed_at INTEGER NOT NULL,
+        failing_since INTEGER
+    ) STRICT;
+    CREATE TABLE alert_pushes (
+        alert INTEGER NOT NULL,
+        recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
+        pushed_at INTEGER NOT NULL,
+        PRIMARY KEY (alert, recipient)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE push_times (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
+        is_security INTEGER NOT NULL CHECK (is_security IN (0, 1)),
+        pushed_at INTEGER NOT NULL
+    ) STRICT;
 ";
 
 /// Declares the id of a row of `core.db`.
@@ -255,6 +282,10 @@ row_id! {
 row_id! {
     /// An alert of the queue.
     AlertId
+}
+row_id! {
+    /// A push that was begun.
+    PushId
 }
 
 /// What the Core last saved of its clocks.
@@ -486,6 +517,54 @@ pub struct DeviceRow {
     pub public_key: [u8; 65],
     /// When it was paired, on the wall clock.
     pub registered_at: UtcMillis,
+}
+
+/// Where the notifications of a recipient are pushed: a topic of an ntfy-type server (D188). Whoever knows the topic
+/// and the token reads them, so neither is shown by `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PushDestinationRow {
+    /// Whose it is.
+    pub recipient: AlertRecipient,
+    /// Whether it is the second one, tried when the first fails.
+    pub is_second: bool,
+    /// The host name of the server.
+    pub host: String,
+    /// Its port.
+    pub port: u16,
+    /// The private range its addresses are in, for a named private destination.
+    pub private_range: Option<String>,
+    /// The topic.
+    pub topic: String,
+    /// The access token, where the server asks for one.
+    pub token: Option<String>,
+    /// The language of what is pushed there.
+    pub language: Language,
+    /// When a test notification was confirmed, on the wall clock.
+    pub confirmed_at: UtcMillis,
+    /// Since when no push to it succeeds.
+    pub failing_since: Option<UtcMillis>,
+}
+
+impl std::fmt::Debug for PushDestinationRow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PushDestinationRow")
+            .field("recipient", &self.recipient)
+            .field("is_second", &self.is_second)
+            .field("failing_since", &self.failing_since)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A push that was begun, by which it can be [forgotten](CoreTables::forget_push).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushTimeRow {
+    /// Its id.
+    pub id: PushId,
+    /// Whether it told of an alert about security.
+    pub is_security: bool,
+    /// When it was begun, on the wall clock.
+    pub pushed_at: UtcMillis,
 }
 
 /// What computes and checks the MAC of the rows that must agree, under a key this crate never holds.
@@ -775,6 +854,14 @@ fn recipient_bytes(recipient: AlertRecipient) -> Vec<u8> {
     }
 }
 
+fn recipient_of(bytes: Vec<u8>, otherwise: impl Fn() -> Error) -> Result<AlertRecipient> {
+    if bytes.is_empty() {
+        Ok(AlertRecipient::InstanceAdmin)
+    } else {
+        id_of(bytes, otherwise).map(AlertRecipient::Member)
+    }
+}
+
 fn deadline_of(row: &Row<'_>) -> Result<DeadlineRow> {
     let column = |column| malformed("deadlines", column);
     Ok(DeadlineRow {
@@ -845,13 +932,8 @@ fn alert_of(row: &Row<'_>) -> Result<AlertRow> {
 
 fn delivery_of(row: &Row<'_>) -> Result<AlertDeliveryRow> {
     let column = |column| malformed("alert_deliveries", column);
-    let recipient: Vec<u8> = row.get(0)?;
     Ok(AlertDeliveryRow {
-        recipient: if recipient.is_empty() {
-            AlertRecipient::InstanceAdmin
-        } else {
-            AlertRecipient::Member(id_of(recipient, || column("recipient"))?)
-        },
+        recipient: recipient_of(row.get(0)?, || column("recipient"))?,
         state: member_of(
             AlertDeliveryState::ALL,
             AlertDeliveryState::as_str,
@@ -891,6 +973,30 @@ fn device_of(row: &Row<'_>) -> Result<DeviceRow> {
             .try_into()
             .map_err(|_| column("public_key"))?,
         registered_at: instant(row.get(3)?, column("registered_at"))?,
+    })
+}
+
+fn push_destination_of(row: &Row<'_>) -> Result<PushDestinationRow> {
+    let column = |column| malformed("push_destinations", column);
+    let failing_since: Option<i64> = row.get(9)?;
+    Ok(PushDestinationRow {
+        recipient: recipient_of(row.get(0)?, || column("recipient"))?,
+        is_second: row.get(1)?,
+        host: row.get(2)?,
+        port: row.get(3)?,
+        private_range: row.get(4)?,
+        topic: row.get(5)?,
+        token: row.get(6)?,
+        language: member_of(
+            Language::ALL,
+            Language::as_str,
+            &row.get::<_, String>(7)?,
+            column("language"),
+        )?,
+        confirmed_at: instant(row.get(8)?, column("confirmed_at"))?,
+        failing_since: failing_since
+            .map(|since| instant(since, column("failing_since")))
+            .transpose()?,
     })
 }
 
@@ -1046,6 +1152,119 @@ impl CoreTables<'_> {
         }
         self.change_one("DELETE FROM devices WHERE id = ?1", [id.to_bytes()])?;
         Ok(true)
+    }
+
+    /// Every destination, in the order they were set.
+    pub fn push_destinations(&self) -> Result<Vec<PushDestinationRow>> {
+        self.rows(
+            "SELECT recipient, place, host, port, private_range, topic, token, language, confirmed_at, \
+             failing_since \
+             FROM push_destinations ORDER BY seq",
+            [],
+            push_destination_of,
+        )
+    }
+
+    /// Stores `destination` in place of the one its recipient has there.
+    pub fn set_push_destination(&self, destination: &PushDestinationRow) -> Result<()> {
+        self.remove_push_destination(destination.recipient, destination.is_second)?;
+        self.change_one(
+            "INSERT INTO push_destinations (recipient, place, host, port, private_range, topic, token, language, \
+             confirmed_at, failing_since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![
+                recipient_bytes(destination.recipient),
+                destination.is_second,
+                destination.host,
+                destination.port,
+                destination.private_range,
+                destination.topic,
+                destination.token,
+                destination.language.as_str(),
+                destination.confirmed_at.as_millis(),
+                destination.failing_since.map(UtcMillis::as_millis),
+            ],
+        )
+    }
+
+    /// Removes a destination of `recipient`; false when there is none.
+    pub fn remove_push_destination(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+    ) -> Result<bool> {
+        let is_it =
+            |row: &PushDestinationRow| row.recipient == recipient && row.is_second == is_second;
+        if !self.push_destinations()?.iter().any(is_it) {
+            return Ok(false);
+        }
+        self.change_one(
+            "DELETE FROM push_destinations WHERE recipient = ?1 AND place = ?2",
+            rusqlite::params![recipient_bytes(recipient), is_second],
+        )?;
+        Ok(true)
+    }
+
+    /// When the alert `id` was last pushed to `recipient`, on the wall clock.
+    pub fn alert_pushed_at(
+        &self,
+        id: AlertId,
+        recipient: AlertRecipient,
+    ) -> Result<Option<UtcMillis>> {
+        let pushed = self.rows(
+            "SELECT pushed_at FROM alert_pushes WHERE alert = ?1 AND recipient = ?2",
+            rusqlite::params![id.0, recipient_bytes(recipient)],
+            |row| instant(row.get(0)?, malformed("alert_pushes", "pushed_at")),
+        )?;
+        Ok(pushed.into_iter().next())
+    }
+
+    /// Stores that the alert `id` was pushed to `recipient`.
+    pub fn set_alert_pushed(
+        &self,
+        id: AlertId,
+        recipient: AlertRecipient,
+        at: UtcMillis,
+    ) -> Result<()> {
+        self.change(
+            "INSERT OR REPLACE INTO alert_pushes (alert, recipient, pushed_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![id.0, recipient_bytes(recipient), at.as_millis()],
+        )
+        .map(drop)
+    }
+
+    /// The pushes to `recipient` that are kept, in the order they were begun.
+    pub fn pushes(&self, recipient: AlertRecipient) -> Result<Vec<PushTimeRow>> {
+        self.rows(
+            "SELECT seq, is_security, pushed_at FROM push_times WHERE recipient = ?1 ORDER BY seq",
+            [recipient_bytes(recipient)],
+            |row| {
+                Ok(PushTimeRow {
+                    id: PushId(row.get(0)?),
+                    is_security: row.get(1)?,
+                    pushed_at: instant(row.get(2)?, malformed("push_times", "pushed_at"))?,
+                })
+            },
+        )
+    }
+
+    /// Stores that a push to `recipient` begins.
+    pub fn begin_push(
+        &self,
+        recipient: AlertRecipient,
+        is_security: bool,
+        at: UtcMillis,
+    ) -> Result<PushId> {
+        self.change(
+            "INSERT INTO push_times (recipient, is_security, pushed_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![recipient_bytes(recipient), is_security, at.as_millis()],
+        )?;
+        Ok(PushId(self.0.last_insert_rowid()))
+    }
+
+    /// Forgets a push: it is too old to count, or nobody got it.
+    pub fn forget_push(&self, id: PushId) -> Result<()> {
+        self.change("DELETE FROM push_times WHERE seq = ?1", [id.0])
+            .map(drop)
     }
 
     /// The value the runtime policy holds for `key`, if one was set.
@@ -1329,6 +1548,7 @@ impl CoreTables<'_> {
     /// Removes an alert and its deliveries.
     pub fn remove_alert(&self, id: AlertId) -> Result<()> {
         self.remove_deliveries(id)?;
+        self.change("DELETE FROM alert_pushes WHERE alert = ?1", [id.0])?;
         self.change("DELETE FROM alerts WHERE id = ?1", [id.0])
             .map(drop)
     }

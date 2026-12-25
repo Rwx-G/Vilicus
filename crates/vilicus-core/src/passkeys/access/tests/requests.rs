@@ -571,7 +571,7 @@ fn a_step_up_proves_the_session() {
     assert_eq!(core.step_up(&page.secret, &confirm(&good, &soft)), Ok(()));
     let since = SESSION_IDLE / 2 + CEREMONY_LIFETIME - MOMENT;
     assert!(core.admit(&page.get(RECORD)).is_ok());
-    core.clocks.pass(SESSION_PROOF - since);
+    core.go_on(&mut page, SESSION_PROOF - since);
     assert!(
         core.admit(&page.get(RECORD)).is_ok(),
         "the step-up proved it"

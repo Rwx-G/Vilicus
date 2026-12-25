@@ -101,9 +101,10 @@ pub const SESSION_IDLE: Duration = Duration::from_secs(15 * MINUTE);
 /// How long a session of the web client lasts at most (D90).
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(12 * HOUR);
 
-/// How long the member of a session may go on before they show again, with a passkey, that it is them (D184,
-/// `[ASSUMPTION]`): nothing but this constant says how often they are asked.
-pub const SESSION_PROOF: Duration = Duration::from_secs(15 * MINUTE);
+/// How long the member of a session may go on before they show again, with a passkey, that it is them (D184, the
+/// owner's decision): nothing but this constant says how often they are asked. It is also how long requests that a page
+/// was made to sign ahead stay good.
+pub const SESSION_PROOF: Duration = Duration::from_secs(4 * HOUR);
 
 /// How long a device has to sign the nonce that binds a session to it (Story 7.7, AC8).
 pub const DEVICE_NONCE_LIFETIME: Duration = Duration::from_secs(MINUTE);

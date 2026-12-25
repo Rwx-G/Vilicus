@@ -8,7 +8,11 @@
 //!
 //! No server is trusted by its address: one on the network of the household needs a certificate too. Whom to trust is
 //! what the host says ([`AUTHORITIES`]), where its operator can add an authority of their own.
+//!
+//! The errors of rustls have names that the server chose, and that of the destination in them. So a [`Failure`] has none of
+//! their text.
 
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,7 +23,7 @@ use rustls::client::Resumption;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::version::TLS13;
-use rustls::{ClientConfig, ClientConnection, RootCertStore};
+use rustls::{CertificateError, ClientConfig, ClientConnection, RootCertStore};
 use tokio::net::UnixStream;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
@@ -45,6 +49,63 @@ const BYTES_MAX: usize = 64 * 1024;
 
 /// Connections at once: more than a household has destinations. `[ASSUMPTION]`.
 const CONNECTIONS: usize = 32;
+
+/// Why a server is not reached. All that is said of it in the log is here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    /// The file of the host has no authority.
+    NoAuthority,
+    /// The proxy is not there, or is not the one of the package.
+    NoProxy,
+    /// The proxy opens no tunnel: it is not allowed yet, the name has no address that is, or nobody listens there.
+    NoTunnel,
+    /// It took too long.
+    TooLate,
+    /// The certificate is for another name.
+    OtherName,
+    /// The certificate is not one that the host trusts, or not now.
+    NotTrusted,
+    /// It speaks no TLS 1.3.
+    NotTls,
+    /// The server says more than it may.
+    TooMuch,
+    /// The connection ended.
+    Ended,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NoAuthority => "the host has no file of authorities to trust",
+            Self::NoProxy => "the egress proxy is not there",
+            Self::NoTunnel => "the egress proxy opens no connection to it",
+            Self::TooLate => "it does not answer in time",
+            Self::OtherName => "its certificate is for another name",
+            Self::NotTrusted => "its certificate is not one that the host trusts now",
+            Self::NotTls => "it does not speak TLS 1.3",
+            Self::TooMuch => "it says too much",
+            Self::Ended => "the connection ended",
+        })
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(_: io::Error) -> Self {
+        Self::Ended
+    }
+}
+
+impl From<rustls::Error> for Failure {
+    fn from(error: rustls::Error) -> Self {
+        match error {
+            rustls::Error::InvalidCertificate(
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+            ) => Self::OtherName,
+            rustls::Error::InvalidCertificate(_) => Self::NotTrusted,
+            _ => Self::NotTls,
+        }
+    }
+}
 
 /// How long a server has, and how much it may say.
 #[derive(Clone, Copy, Debug)]
@@ -107,12 +168,12 @@ impl PushServers {
         body: &str,
     ) -> Sent {
         let opened = timeout(self.bounds.open, self.open(name, destination)).await;
-        let mut connection = match opened.unwrap_or_else(|late| Err(late.into())) {
+        let mut connection = match opened.unwrap_or(Err(Failure::TooLate)) {
             Ok(connection) => connection,
-            Err(error) => {
+            Err(failure) => {
                 // Once for as long as it fails.
                 if destination.failing_since.is_none() {
-                    tell(destination, &error);
+                    tell(destination, failure);
                 }
                 return Sent::Refused;
             }
@@ -131,19 +192,16 @@ impl PushServers {
         &self,
         name: ServerName<'static>,
         destination: &PushDestinationRow,
-    ) -> io::Result<Connection> {
+    ) -> Result<Connection, Failure> {
         let file = self.authorities.clone();
-        let config = tokio::task::spawn_blocking(move || trusting(&file));
-        let config = config.await.map_err(io::Error::other)??;
-        let tls = ClientConnection::new(Arc::new(config), name).map_err(io::Error::other)?;
+        let config = tokio::task::spawn_blocking(move || trusting(&file)).await;
+        let config = config.ok().and_then(io::Result::ok);
+        let config = config.ok_or(Failure::NoAuthority)?;
+        let tls = ClientConnection::new(Arc::new(config), name)?;
 
         let place = Arc::clone(&self.places).acquire_owned().await;
-        let place = place.map_err(io::Error::other)?;
-        let owner = owner_of(&self.socket)?;
-        let stream = UnixStream::connect(&self.socket).await?;
-        if stream.peer_cred()?.uid() != owner {
-            return Err(io::Error::other("another user listens there"));
-        }
+        let place = place.map_err(|_| Failure::Ended)?;
+        let stream = self.proxy_stream().await.map_err(|_| Failure::NoProxy)?;
         let mut connection = Connection {
             stream: ClientStream::new(stream, place, Arc::clone(&self.thread)),
             tls,
@@ -153,16 +211,25 @@ impl PushServers {
         connection.shake_hands().await?;
         Ok(connection)
     }
+
+    async fn proxy_stream(&self) -> io::Result<UnixStream> {
+        let owner = owner_of(&self.socket)?;
+        let stream = UnixStream::connect(&self.socket).await?;
+        if stream.peer_cred()?.uid() != owner {
+            return Err(io::Error::other("another user listens there"));
+        }
+        Ok(stream)
+    }
 }
 
 /// Says in the log that a destination fails, and neither where it is nor whose: the log is read by others.
-fn tell(destination: &PushDestinationRow, error: &io::Error) {
+fn tell(destination: &PushDestinationRow, failure: Failure) {
     let whose = match destination.recipient {
         AlertRecipient::InstanceAdmin => "the instance admin",
         AlertRecipient::Member(_) => "a member",
     };
     log::line(format_args!(
-        "push: the server of a destination of {whose} cannot be reached, and is tried again: {error}"
+        "push: the server of a destination of {whose} cannot be reached, and is tried again: {failure}"
     ));
 }
 
@@ -210,7 +277,7 @@ struct Connection {
 }
 
 impl Connection {
-    async fn tunnel(&mut self, destination: &PushDestinationRow) -> io::Result<()> {
+    async fn tunnel(&mut self, destination: &PushDestinationRow) -> Result<(), Failure> {
         let request = ntfy::tunnel_request(destination);
         self.write(request.as_bytes()).await?;
         let mut answer = Vec::new();
@@ -218,16 +285,16 @@ impl Connection {
             answer.extend(self.read().await?);
             match ntfy::tunnel(&answer) {
                 Some((true, length)) => return self.take_in(&answer[length..]),
-                Some((false, _)) => return Err(io::Error::other("the proxy lets nobody there")),
+                Some((false, _)) => return Err(Failure::NoTunnel),
                 None if answer.len() >= ntfy::ANSWER_MAX => {
-                    return Err(io::Error::other("the proxy answered something else"));
+                    return Err(Failure::NoProxy);
                 }
                 None => {}
             }
         }
     }
 
-    async fn shake_hands(&mut self) -> io::Result<()> {
+    async fn shake_hands(&mut self) -> Result<(), Failure> {
         self.flush().await?;
         while self.tls.is_handshaking() {
             let read = self.read().await?;
@@ -240,14 +307,14 @@ impl Connection {
     }
 
     /// Sends `request`, and reads what its answer says.
-    async fn ask(&mut self, request: &[u8]) -> io::Result<Sent> {
+    async fn ask(&mut self, request: &[u8]) -> Result<Sent, Failure> {
         self.tls.writer().write_all(request)?;
         self.flush().await?;
         let mut answer = Vec::new();
         loop {
             let most = (ntfy::ANSWER_MAX - answer.len()) as u64;
             match self.tls.reader().take(most).read_to_end(&mut answer) {
-                Err(error) if !is_passing(&error) => return Err(error),
+                Err(error) if !is_passing(&error) => return Err(error.into()),
                 _ => {}
             }
             match ntfy::sent(&answer) {
@@ -261,23 +328,23 @@ impl Connection {
     }
 
     /// Reads what is there, once something is. The end of the stream is an error: something is always waited for.
-    async fn read(&mut self) -> io::Result<Vec<u8>> {
+    async fn read(&mut self) -> Result<Vec<u8>, Failure> {
         let space: fn(&mut Vec<u8>) -> &mut [u8] = Vec::as_mut_slice;
         let (mut read, count) = self.stream.read(vec![0; 4096], space).await?;
         if count == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+            return Err(Failure::Ended);
         }
         let left = self.left.checked_sub(count);
-        self.left = left.ok_or_else(|| io::Error::other("the server says too much"))?;
+        self.left = left.ok_or(Failure::TooMuch)?;
         read.truncate(count);
         Ok(read)
     }
 
     /// Gives rustls the bytes that came.
-    fn take_in(&mut self, mut read: &[u8]) -> io::Result<()> {
+    fn take_in(&mut self, mut read: &[u8]) -> Result<(), Failure> {
         while !read.is_empty() {
             self.tls.read_tls(&mut read)?;
-            self.tls.process_new_packets().map_err(io::Error::other)?;
+            self.tls.process_new_packets()?;
         }
         Ok(())
     }

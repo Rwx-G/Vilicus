@@ -24,7 +24,7 @@ fn minute(number: i64) -> UtcMillis {
     UtcMillis::from_millis(noon().as_millis() + number * MINUTE).expect("a time")
 }
 
-fn destination(recipient: AlertRecipient, is_second: bool) -> PushDestinationRow {
+pub(crate) fn destination(recipient: AlertRecipient, is_second: bool) -> PushDestinationRow {
     PushDestinationRow {
         recipient,
         is_second,
@@ -387,9 +387,46 @@ fn a_destination_is_checked() {
         (topic("a", Some("")), DestinationRefused::Token),
         (topic("a", Some("t\r\nX: y")), DestinationRefused::Token),
         (host("192.0.2.10"), DestinationRefused::Host),
+        (
+            PushDestinationRow {
+                port: 0,
+                ..fine.clone()
+            },
+            DestinationRefused::Port,
+        ),
         (host("a.example.org/x"), DestinationRefused::Host),
     ] {
         assert_eq!(check(&bad), Err(why), "{} {}", bad.host, bad.topic);
+    }
+}
+
+/// The same as the egress proxy takes, which refuses all of the rules for one that is wrong.
+#[test]
+fn the_range_of_a_private_destination_is_checked() {
+    for good in [
+        "10.1.2.0/24",
+        "10.0.0.0/8",
+        "172.31.0.1/32",
+        "192.168.1.0/24",
+        "fd00::/8",
+    ] {
+        assert!(is_private_range(good), "{good}");
+    }
+    for bad in [
+        "10.0.0.0",
+        "10.0.0.0/7",
+        "10.0.0.0/33",
+        "0.0.0.0/0",
+        "172.32.0.0/16",
+        "127.0.0.1/32",
+        "::/0",
+        "::ffff:10.0.0.0/104",
+        "fe80::/64",
+        "a/8",
+        "10.0.0.0/8/8",
+        "",
+    ] {
+        assert!(!is_private_range(bad), "{bad}");
     }
 }
 
@@ -409,6 +446,8 @@ struct State {
     ill: HashMap<String, Sent>,
     /// Hosts that never answer.
     stuck: Vec<String>,
+    /// The hosts that were last allowed.
+    allowed: Vec<String>,
     /// Host and body.
     asked: Vec<(String, String)>,
 }
@@ -430,9 +469,16 @@ impl Servers {
 }
 
 impl Transport for Servers {
+    async fn allow(&self, destinations: &[PushDestinationRow]) -> bool {
+        let hosts = destinations.iter().map(|one| one.host.clone());
+        self.state().allowed = hosts.collect();
+        true
+    }
+
     async fn send(&self, destination: &PushDestinationRow, body: &str) -> Sent {
         let (sent, is_stuck) = {
             let mut state = self.state();
+            assert!(state.allowed.contains(&destination.host), "it is allowed");
             let asked = (destination.host.clone(), body.to_owned());
             state.asked.push(asked);
             let sent = state.ill.get(&destination.host).copied();
@@ -454,6 +500,8 @@ const FAST: Pace = Pace {
 /// A Core with its stage, on files that outlive it.
 struct Core {
     runtime: Runtime,
+    /// Dropped before the threads, whose end waits for whoever has `core.db`.
+    stage: Arc<Stage<Servers>>,
     core_db: Arc<Opening>,
     writer: Writer,
     alerts: Arc<Alerts>,
@@ -496,9 +544,11 @@ impl Core {
             .open(paths, clocks, &alerts, &threads)
             .expect("opened");
         let of_db = Arc::clone(&core_db);
-        let stage = Stage::new(servers.clone(), of_db, Arc::clone(&alerts), trail, FAST);
         let stop = Stop::default();
-        runtime.spawn(Arc::new(stage).run(stop.clone()));
+        let of_alerts = Arc::clone(&alerts);
+        let stage = Stage::new(servers.clone(), of_db, of_alerts, trail, FAST, stop.clone());
+        let stage = Arc::new(stage);
+        runtime.spawn(Arc::clone(&stage).run());
         Self {
             runtime,
             core_db,
@@ -506,6 +556,7 @@ impl Core {
             alerts,
             threads,
             stop,
+            stage,
         }
     }
 
@@ -528,6 +579,7 @@ impl Core {
         let deadline = Instant::now() + LONG;
         runtime().block_on(self.threads.ended(deadline));
         assert_eq!(self.threads.left(), 0, "it is closed");
+        drop(self.stage);
         until(|| Arc::strong_count(&self.core_db) == 1);
     }
 }
@@ -663,6 +715,57 @@ fn what_the_cap_holds_is_told_and_recorded_once() {
         .iter()
         .find(|one| one.alert == expected.clone().into());
     assert_eq!(held.expect("told").times, 1);
+}
+
+/// AC4: a destination is kept once the reference of its test was typed, and what waited goes there.
+#[test]
+fn a_destination_is_kept_once_its_test_was_seen() {
+    let servers = Servers::default();
+    let core = Core::start(&files(&[]), &servers);
+    core.raise(OF_SECURITY);
+    let new = destination(ADMIN, false);
+    let test = |of: &PushDestinationRow| core.runtime.block_on(core.stage.test(of.clone()));
+    let confirm = |typed: &str| {
+        core.runtime
+            .block_on(core.stage.confirm(ADMIN, false, typed))
+    };
+
+    servers.set("one.example.org", Sent::Refused);
+    assert_eq!(test(&new), Err(NotConfirmed::NotSent));
+    assert_eq!(confirm("22222222"), Err(NotConfirmed::NoTest));
+    let bad = PushDestinationRow {
+        port: 0,
+        ..new.clone()
+    };
+    let refused = NotConfirmed::Destination(DestinationRefused::Port);
+    assert_eq!(test(&bad), Err(refused));
+
+    servers.state().ill.clear();
+    assert_eq!(test(&new), Ok(()));
+    let asked = servers.asked("one.example.org");
+    assert_eq!(
+        asked.len(),
+        2,
+        "the tests, and no alert before one was seen"
+    );
+    let (text, rest) = asked[1].split_once(" (").expect("a reference");
+    assert_eq!(text, "Vilicus: something needs your attention.");
+    let reference = rest.strip_suffix(')').expect("a reference");
+    let wrong = if reference == "22222222" {
+        "33333333"
+    } else {
+        "22222222"
+    };
+    assert_eq!(confirm(wrong), Err(NotConfirmed::WrongReference));
+    let stored = || {
+        let stored = core.core_db.get().expect("open").push_destinations();
+        core.runtime.block_on(stored).expect("read")
+    };
+    assert!(stored().is_empty());
+    assert_eq!(confirm(&reference.to_lowercase()), Ok(()));
+    assert_eq!(stored(), [new]);
+    until(|| core.states() == [AlertDeliveryState::Delivered]);
+    assert_eq!(confirm(reference), Err(NotConfirmed::NoTest));
 }
 
 /// A stage that was told to stop begins nothing more.

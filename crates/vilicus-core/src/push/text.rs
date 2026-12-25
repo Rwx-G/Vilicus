@@ -33,6 +33,15 @@ impl Reference {
         }
         Some(Self(reference))
     }
+
+    /// Whether a person who typed `text` read this one: small letters count, and a space or a hyphen does not.
+    pub(super) fn is_typed(&self, text: &str) -> bool {
+        let is_kept = |byte: &u8| !matches!(byte, b' ' | b'-');
+        text.bytes()
+            .filter(is_kept)
+            .map(|byte| byte.to_ascii_uppercase())
+            .eq(self.0)
+    }
 }
 
 impl std::fmt::Display for Reference {
@@ -91,6 +100,17 @@ mod tests {
             ),
         ] {
             assert_eq!(body(severity, language, reference), expected);
+        }
+    }
+
+    #[test]
+    fn a_reference_is_recognised_as_a_person_types_it() {
+        let reference = Reference::of(&[0, 1, 29, 0, 8, 9, 10, 11]).expect("enough");
+        for typed in ["23Z2ABCD", "23z2abcd", " 23Z2-abcd "] {
+            assert!(reference.is_typed(typed), "{typed}");
+        }
+        for typed in ["", "23Z2ABC", "23Z2ABCDD", "23Z2ABCE", "23Z2.ABCD"] {
+            assert!(!reference.is_typed(typed), "{typed}");
         }
     }
 

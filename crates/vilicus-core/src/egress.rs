@@ -18,17 +18,20 @@ use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::egress::{
-    EGRESS_PROTOCOL, EgressCaller, EgressMessage, EgressReply, EgressRequest, EgressRules,
+    Destination, EGRESS_PROTOCOL, EgressCaller, EgressMessage, EgressReply, EgressRequest,
+    EgressRules, PrivateDestination,
 };
 use vilicus_proto::message::Message;
+use vilicus_storage::PushDestinationRow;
 
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::log;
 use crate::outgoing::Outgoing;
 use crate::process::UNIT;
+use crate::push;
 use crate::sockets::Stop;
 use crate::sockets::race::{First, first};
 
@@ -59,7 +62,14 @@ impl Bounds {
 
 /// The rules the egress proxy is given, for as long as this lives.
 #[derive(Debug)]
-pub struct EgressProxy(watch::Sender<EgressRules>);
+pub struct EgressProxy {
+    rules: watch::Sender<EgressRules>,
+    /// The last the proxy took, `None` while there is none.
+    in_force: watch::Receiver<Option<EgressRules>>,
+}
+
+/// How long the Core waits for rules to be in force before it goes on without. `[ASSUMPTION]`.
+const IN_FORCE: Duration = Duration::from_secs(5);
 
 impl EgressProxy {
     /// Watches the proxy of the host from `runtime` until `stop` begins.
@@ -75,7 +85,9 @@ impl EgressProxy {
         bounds: Bounds,
     ) -> io::Result<Self> {
         let (sender, rules) = watch::channel(initial_rules());
+        let (told, in_force) = watch::channel(None);
         let watched = Watched {
+            in_force: told,
             socket,
             thread: SocketThread::start()?,
             places: Arc::new(Semaphore::new(1)),
@@ -86,14 +98,70 @@ impl EgressProxy {
             // The connection closes with the task, and nobody goes out any more.
             first(stop.begun(), watched.keep(rules)).await;
         });
-        Ok(Self(sender))
+        Ok(Self {
+            rules: sender,
+            in_force,
+        })
     }
 
     /// Puts `rules` in the place of the last ones. The proxy checks them, and refuses all of them for one
     /// it cannot take: nobody goes out then, the log says it and the check fails.
     pub fn set_rules(&self, rules: EgressRules) {
-        self.0.send_replace(rules);
+        self.rules.send_replace(rules);
     }
+
+    /// Lets the Core itself reach the servers of `destinations`, and no other. Whether that is in force, after a wait
+    /// that has an end.
+    pub(crate) async fn let_core_reach(&self, destinations: &[PushDestinationRow]) -> bool {
+        let (allow, private) = reachable(destinations);
+        self.rules.send_if_modified(|rules| {
+            let core = rules.callers.iter_mut().find(|caller| caller.unit == UNIT);
+            let Some(core) = core.filter(|core| core.allow != allow || core.private != private)
+            else {
+                return false;
+            };
+            core.allow = allow;
+            core.private = private;
+            true
+        });
+        let wanted = self.rules.borrow().clone();
+        let mut in_force = self.in_force.clone();
+        let is_there = in_force.wait_for(|rules| rules.as_ref() == Some(&wanted));
+        matches!(timeout(IN_FORCE, is_there).await, Ok(Ok(_)))
+    }
+}
+
+/// The servers of `destinations`, public and private. The proxy refuses all of the rules for one that it cannot take,
+/// so one that is not fit is left out, and so is a server that is there already: one that is named as private is that
+/// alone.
+fn reachable(destinations: &[PushDestinationRow]) -> (Vec<Destination>, Vec<PrivateDestination>) {
+    let (mut allow, mut private): (Vec<Destination>, Vec<PrivateDestination>) = Default::default();
+    let fit = || destinations.iter().filter(|one| push::check(one).is_ok());
+    for one in fit() {
+        let is_new = !private
+            .iter()
+            .any(|known| known.host == one.host && known.port == one.port);
+        if let Some(range) = one.private_range.as_ref().filter(|_| is_new) {
+            private.push(PrivateDestination {
+                host: one.host.clone(),
+                port: one.port,
+                range: range.clone(),
+            });
+        }
+    }
+    for one in fit().filter(|one| one.private_range.is_none()) {
+        let public = Destination {
+            host: one.host.clone(),
+            port: one.port,
+        };
+        let is_private = private
+            .iter()
+            .any(|known| known.host == one.host && known.port == one.port);
+        if !is_private && !allow.contains(&public) {
+            allow.push(public);
+        }
+    }
+    (allow, private)
 }
 
 /// The rules of a Core that just started: its own socket, from which nothing may be reached yet.
@@ -112,6 +180,7 @@ fn initial_rules() -> EgressRules {
 
 /// What the task that watches the proxy knows.
 struct Watched {
+    in_force: watch::Sender<Option<EgressRules>>,
     socket: PathBuf,
     /// Reads and closes the connections.
     thread: Arc<SocketThread>,
@@ -126,6 +195,7 @@ impl Watched {
     async fn keep(&self, mut rules: watch::Receiver<EgressRules>) {
         let mut checks = Checks::new(self.bounds.every);
         while let Err(error) = self.session(&mut rules, &mut checks).await {
+            self.in_force.send_replace(None);
             if checks.failed(&error) {
                 self.alerts.raise(InstanceAdminAlert::EgressProxyAway);
             }
@@ -140,7 +210,8 @@ impl Watched {
         checks: &mut Checks,
     ) -> io::Result<()> {
         let mut proxy = self.connect().await?;
-        proxy.configure(rules).await?;
+        self.in_force
+            .send_replace(Some(proxy.configure(rules).await?));
         loop {
             let news = first(rules.changed(), proxy.0.over());
             match first(sleep_until(checks.next), news).await {
@@ -156,7 +227,10 @@ impl Watched {
                         self.alerts.raise(InstanceAdminAlert::EgressProxyAway);
                     }
                 }
-                First::B(First::A(Ok(()))) => proxy.configure(rules).await?,
+                First::B(First::A(Ok(()))) => {
+                    self.in_force
+                        .send_replace(Some(proxy.configure(rules).await?));
+                }
                 First::B(First::A(Err(_))) => return Ok(()),
                 First::B(First::B(why)) => return Err(why),
             }
@@ -232,12 +306,15 @@ impl Checks {
 struct Proxy(Outgoing);
 
 impl Proxy {
-    /// Gives the last rules.
-    async fn configure(&mut self, rules: &mut watch::Receiver<EgressRules>) -> io::Result<()> {
-        let rules = Box::new(rules.borrow_and_update().clone());
-        let configure = EgressRequest::Configure(rules);
+    /// Gives the last rules, and says which they are.
+    async fn configure(
+        &mut self,
+        rules: &mut watch::Receiver<EgressRules>,
+    ) -> io::Result<EgressRules> {
+        let rules = rules.borrow_and_update().clone();
+        let configure = EgressRequest::Configure(Box::new(rules.clone()));
         if self.ask(configure, EgressReply::Configured).await? {
-            Ok(())
+            Ok(rules)
         } else {
             Err(io::Error::other("it refused; its log says why"))
         }

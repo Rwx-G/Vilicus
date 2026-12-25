@@ -23,6 +23,7 @@
 //! in Vilicus all the same.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -42,10 +43,13 @@ use crate::sockets::Stop;
 use crate::sockets::race::first;
 
 pub mod limits;
-pub mod ntfy;
+mod ntfy;
+pub mod receipt;
+pub mod server;
 mod text;
 
 use limits::{Past, may_push};
+use receipt::{NotConfirmed, Tests};
 use text::Reference;
 
 /// How much a push presses.
@@ -80,6 +84,9 @@ pub enum Sent {
 
 /// What brings a push to the server of a destination, within a time of its own.
 pub trait Transport: Send + Sync + 'static {
+    /// Has the Core reach the servers of `destinations`, and no other. False when that is not so within a while.
+    fn allow(&self, destinations: &[PushDestinationRow]) -> impl Future<Output = bool> + Send;
+
     /// Sends `body` to `destination`, as the whole message: no title, priority or link beside it.
     fn send(
         &self,
@@ -363,6 +370,10 @@ pub(crate) fn reached(tables: &CoreTables<'_>, now: UtcMillis) -> Result<Vec<Rea
 pub enum DestinationRefused {
     /// The host is no DNS name.
     Host,
+    /// There is no such port.
+    Port,
+    /// The range is not one of a private network.
+    Range,
     /// The topic is not one of an ntfy-type server.
     Topic,
     /// The token has characters that no token has.
@@ -393,6 +404,13 @@ pub fn check(destination: &PushDestinationRow) -> core::result::Result<(), Desti
     if InstanceName::new(&destination.host).is_none() {
         return Err(DestinationRefused::Host);
     }
+    if destination.port == 0 {
+        return Err(DestinationRefused::Port);
+    }
+    let range = destination.private_range.as_deref();
+    if !range.is_none_or(is_private_range) {
+        return Err(DestinationRefused::Range);
+    }
     if !is_named(&destination.topic, TOPIC_MAX, b"-_") {
         return Err(DestinationRefused::Topic);
     }
@@ -406,6 +424,38 @@ pub fn check(destination: &PushDestinationRow) -> core::result::Result<(), Desti
         return Err(DestinationRefused::Guessable);
     }
     Ok(())
+}
+
+/// The ranges a named private destination may be in, which the egress proxy checks too (D105, D133).
+const PRIVATE_NETWORKS: [(IpAddr, u8); 4] = [
+    (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)), 8),
+    (IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)), 12),
+    (IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0)), 16),
+    (IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), 7),
+];
+
+/// Whether `text` is `address/length`, within a private network.
+fn is_private_range(text: &str) -> bool {
+    let Some((address, length)) = text.split_once('/') else {
+        return false;
+    };
+    let (Ok(address), Ok(length)) = (address.parse::<IpAddr>(), length.parse::<u8>()) else {
+        return false;
+    };
+    let (address, most) = in_v6_bits(address);
+    PRIVATE_NETWORKS.iter().any(|(network, of_network)| {
+        let (network, most_of_network) = in_v6_bits(*network);
+        let is_in = (address ^ network) >> (128 - u32::from(*of_network)) == 0;
+        most == most_of_network && (*of_network..=most).contains(&length) && is_in
+    })
+}
+
+/// The bits of an address from the highest of 128, and how many it has.
+fn in_v6_bits(address: IpAddr) -> (u128, u8) {
+    match address {
+        IpAddr::V4(address) => (u128::from(u32::from(address)) << 96, 32),
+        IpAddr::V6(address) => (u128::from(address), 128),
+    }
 }
 
 /// How often the stage looks, and how long it waits after a failure.
@@ -455,15 +505,19 @@ pub struct Stage<T> {
     trail: Trail,
     pace: Pace,
     turns: Mutex<HashMap<AlertRecipient, Turn>>,
+    tests: Mutex<Tests>,
+    /// Held while the destinations are gathered and allowed, so that no older set takes the place of a newer one.
+    allowing: tokio::sync::Mutex<()>,
+    stop: Stop,
 }
 
 impl<T: Transport> Stage<T> {
     /// The stage of `execution`, whose pushes go by `transport`.
-    pub fn of(execution: &Execution, transport: T) -> Self {
+    pub fn of(execution: &Execution, transport: T, stop: Stop) -> Self {
         let core_db = execution.core_db_opening();
         let alerts = Arc::clone(execution.alerts());
         let trail = execution.trail().clone();
-        Self::new(transport, core_db, alerts, trail, Pace::CORE)
+        Self::new(transport, core_db, alerts, trail, Pace::CORE, stop)
     }
 
     fn new(
@@ -472,6 +526,7 @@ impl<T: Transport> Stage<T> {
         alerts: Arc<Alerts>,
         trail: Trail,
         pace: Pace,
+        stop: Stop,
     ) -> Self {
         Self {
             transport,
@@ -480,6 +535,9 @@ impl<T: Transport> Stage<T> {
             trail,
             pace,
             turns: Mutex::default(),
+            tests: Mutex::default(),
+            allowing: tokio::sync::Mutex::default(),
+            stop,
         }
     }
 
@@ -487,15 +545,84 @@ impl<T: Transport> Stage<T> {
         self.turns.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs until `stop` begins. What is being sent then is found interrupted at the next start.
-    pub async fn run(self: Arc<Self>, stop: Stop) {
+    fn tests(&self) -> MutexGuard<'_, Tests> {
+        self.tests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs until the Core stops. What is being sent then is found interrupted at the next start.
+    pub async fn run(self: Arc<Self>) {
         let work = async {
             loop {
                 self.look().await;
                 sleep(self.pace.every).await;
             }
         };
-        first(stop.begun(), work).await;
+        first(self.stop.begun(), work).await;
+    }
+
+    /// Does `work`, as long as the Core does not stop.
+    fn spawn(self: &Arc<Self>, work: impl Future<Output = ()> + Send + 'static) {
+        let stop = self.stop.clone();
+        tokio::spawn(async move {
+            first(stop.begun(), work).await;
+        });
+    }
+
+    /// Has the Core reach the destinations there are, and those that are tested.
+    async fn allow(&self, core_db: &CoreDb) {
+        let _allowing = self.allowing.lock().await;
+        let Ok(mut destinations) = core_db.push_destinations().await else {
+            return;
+        };
+        destinations.extend(self.tests().destinations(Instant::now()));
+        // When it cannot be, the pushes fail, and are tried again as others are.
+        self.transport.allow(&destinations).await;
+    }
+
+    /// Sends a test to `destination`, which was not confirmed yet. [`Self::confirm`] is for the reference it has.
+    pub async fn test(
+        &self,
+        destination: PushDestinationRow,
+    ) -> std::result::Result<(), NotConfirmed> {
+        check(&destination).map_err(NotConfirmed::Destination)?;
+        let core_db = self.core_db.get().ok_or(NotConfirmed::NotSent)?;
+        let reference = reference().ok_or(NotConfirmed::NotSent)?;
+        self.tests()
+            .begin(destination.clone(), reference, Instant::now())?;
+        self.allow(core_db).await;
+        // The server cannot tell it from an alert.
+        let body = text::body(Severity::Ordinary, destination.language, reference);
+        match self.transport.send(&destination, &body).await {
+            // The member sees whether it came.
+            Sent::Taken | Sent::Unknown => Ok(()),
+            Sent::Refused => {
+                self.tests()
+                    .end(destination.recipient, destination.is_second);
+                Err(NotConfirmed::NotSent)
+            }
+        }
+    }
+
+    /// Keeps the destination whose test had the reference that `recipient` typed, in place of the one they had there.
+    pub async fn confirm(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+    ) -> std::result::Result<(), NotConfirmed> {
+        let confirmed = self
+            .tests()
+            .confirm(recipient, is_second, typed, Instant::now())?;
+        let core_db = self.core_db.get().ok_or(NotConfirmed::NotStored)?;
+        let stored = core_db.confirm_push_destination(confirmed).await;
+        stored.map_err(|_| NotConfirmed::NotStored)?;
+        self.tests().end(recipient, is_second);
+        // What waits need not wait for the end of a failure of the one before.
+        if let Some(turn) = self.turns().get_mut(&recipient) {
+            turn.failures = 0;
+            turn.next = None;
+        }
+        Ok(())
     }
 
     /// Begins what is due.
@@ -503,6 +630,7 @@ impl<T: Transport> Stage<T> {
         let Some(core_db) = self.core_db.get() else {
             return;
         };
+        self.allow(core_db).await;
         let now = Instant::now();
         let is_busy = |turn: &Turn| turn.is_pushing || turn.next.is_some_and(|next| now < next);
         let busy = self
@@ -521,7 +649,7 @@ impl<T: Transport> Stage<T> {
         for push in due.pushes {
             self.turns().entry(push.recipient).or_default().is_pushing = true;
             let stage = Arc::clone(self);
-            tokio::spawn(async move { stage.push(push).await });
+            self.spawn(async move { stage.push(push).await });
         }
     }
 
@@ -574,7 +702,7 @@ impl<T: Transport> Stage<T> {
     }
 
     /// Tells the instance admin, and the audit log, that the limits hold back what is for `recipient` (I11).
-    async fn tell_held(&self, recipient: AlertRecipient) {
+    async fn tell_held(self: &Arc<Self>, recipient: AlertRecipient) {
         {
             let mut turns = self.turns();
             let told = &mut turns.entry(recipient).or_default().held_told;
@@ -591,7 +719,7 @@ impl<T: Transport> Stage<T> {
             .raise(InstanceAdminAlert::NotificationsHeld { member });
         let trail = self.trail.clone();
         // A writer that is late holds back no push.
-        tokio::spawn(async move { trail.notification_held(member).await });
+        self.spawn(async move { trail.notification_held(member).await });
     }
 }
 
@@ -603,4 +731,4 @@ fn reference() -> Option<Reference> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

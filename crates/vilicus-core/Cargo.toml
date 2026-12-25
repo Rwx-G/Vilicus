@@ -41,6 +41,10 @@ toml.workspace = true
 # new package.
 libc.workspace = true
 
+# TLS to the push servers of the household (Story 8.1, D188; owner approval 2026-12-25): a direct edge to a package of
+# the release tree, at the version and with the features the Gateway takes, not a new package.
+rustls.workspace = true
+
 # Test code only: the registry tests change module files outside the authorizer and defensive mode,
 # to plant what no migration can make (forged shadow tables, rewritten versions) and check that the
 # Core refuses the file.

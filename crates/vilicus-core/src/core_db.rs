@@ -1533,14 +1533,26 @@ impl CoreDb {
         .await
     }
 
-    /// Stores where the notifications of a recipient are pushed, in place of the destination they have there, once a
-    /// test notification to it was confirmed ([`push::check`] comes before that).
-    pub async fn set_push_destination(
+    /// Where notifications are pushed.
+    pub(crate) async fn push_destinations(&self) -> Result<Vec<PushDestinationRow>, CoreDbError> {
+        self.read(|tables| tables.push_destinations()).await
+    }
+
+    /// Stores a destination that was just confirmed, in place of the one its recipient has there.
+    pub(crate) async fn confirm_push_destination(
         &self,
         destination: PushDestinationRow,
     ) -> Result<(), CoreDbError> {
-        self.read(move |tables| tables.set_push_destination(&destination))
-            .await
+        self.run(move |keeper| {
+            let confirmed = PushDestinationRow {
+                confirmed_at: keeper.clocks.read().wall,
+                failing_since: None,
+                ..destination
+            };
+            let set = |tables: &CoreTables<'_>| tables.set_push_destination(&confirmed);
+            Ok(keeper.store.transaction(set)?)
+        })
+        .await
     }
 
     /// Removes a destination of `recipient`; false when there is none.

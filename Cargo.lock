@@ -894,6 +894,7 @@ dependencies = [
  "aws-lc-rs",
  "libc",
  "rusqlite",
+ "rustls",
  "sd-notify",
  "tokio",
  "toml",

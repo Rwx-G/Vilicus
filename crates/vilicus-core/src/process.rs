@@ -103,6 +103,8 @@ use crate::handlers::Handlers;
 use crate::instance::CREATE_COMMAND;
 use crate::log;
 use crate::passkeys::access::Access;
+use crate::push::Stage;
+use crate::push::server::PushServers;
 use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 use crate::sockets::admin::AdminService;
 use crate::sockets::{
@@ -506,6 +508,11 @@ fn serve(
             )
         });
         let egress = egress.transpose().map_err(StartError::Runtime)?;
+        if let Some(egress) = egress {
+            let servers = PushServers::through(Arc::new(egress)).map_err(StartError::Runtime)?;
+            let stage = Stage::of(&execution, servers, sockets_stop.clone());
+            runtime.spawn(Arc::new(stage).run());
+        }
         // What a gate makes the loop do starts tasks.
         let _entered = runtime.enter();
         main_loop(
@@ -516,7 +523,7 @@ fn serve(
             &mut tell_systemd,
             |turn| at_turn(turn, &execution, sockets.as_ref()),
         );
-        Ok((sockets, egress))
+        Ok(sockets)
     };
     until_ended(runtime, &execution, started)?;
     log::line(format_args!("stopped"));

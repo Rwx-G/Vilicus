@@ -2,7 +2,7 @@
 title: 'Instance name and certificate setup'
 epic: 8
 story: 3
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-65, FR-4, D51, D76, E24, D113, D137, D138, DC-78, DC-79]

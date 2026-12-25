@@ -66,9 +66,9 @@ fn a_whole_chain_is_ready() {
         by: Some(&root),
         ..Says::default()
     });
-    let leaf = leaf(&between);
-    assert_eq!(finding(&[&leaf, &between]), ready(false));
-    assert_eq!(finding(&[&leaf, &between, &root]), ready(true));
+    let own = leaf(&between);
+    assert_eq!(finding(&[&own, &between]), ready(false));
+    assert_eq!(finding(&[&own, &between, &root]), ready(true));
     // One that vouches for itself: a device takes it once it was told to.
     let alone = Certificate::that(&Says {
         names: &[NAME],
@@ -81,6 +81,18 @@ fn a_whole_chain_is_ready() {
         ..Says::default()
     });
     assert_eq!(finding(&[&wide, &root]), ready(true));
+    // The end that comes first is told, whichever certificate has it.
+    let early = Certificate::that(&Says {
+        subject: "an authority",
+        is_authority: true,
+        valid: [b"200101000000Z", b"310101000000Z"],
+        ..Says::default()
+    });
+    let CertificateFinding::Ready(told) = finding(&[&leaf(&early), &early]) else {
+        panic!("it is good");
+    };
+    let expected = UtcMillis::parse_rfc3339("2031-01-01T00:00:00Z").expect("valid");
+    assert_eq!(told.valid_until, expected);
 }
 
 #[test]
@@ -120,6 +132,25 @@ fn what_is_wrong_with_a_certificate_is_told() {
             ..Says::default()
         });
         assert_eq!(finding(&[&one, &root]), expected);
+    }
+    // An authority that is over, or not there yet, under a certificate that is good.
+    for (valid, expected) in [
+        (
+            [b"200101000000Z", b"291231235959Z"],
+            CertificateFinding::Expired,
+        ),
+        (
+            [b"300101000001Z", b"491231235959Z"],
+            CertificateFinding::NotYetValid,
+        ),
+    ] {
+        let authority = Certificate::that(&Says {
+            subject: "an authority",
+            is_authority: true,
+            valid,
+            ..Says::default()
+        });
+        assert_eq!(finding(&[&leaf(&authority), &authority]), expected);
     }
     // An authority that signs with the name of the right one and another key.
     let forged = authority();

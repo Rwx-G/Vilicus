@@ -6,7 +6,8 @@
 //!
 //! The last certificate of the file is taken for the authority, whether or not it vouches for itself: the ones before
 //! must lead to it. So a file that has the certificate of the name alone is incomplete, which is what most of the
-//! renewal programs write beside the whole one.
+//! renewal programs write beside the whole one. Its dates count as those of the others do: a browser may take a chain
+//! whose authority it has with other dates, but a file that has one that is over was not made for this.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,16 +112,35 @@ fn examine(
     let verify =
         |at| verify_server_cert_signed_by_trust_anchor(&leaf, &authorities, rest, at, algorithms);
     verify(now)?;
-    let over = verify(UnixTime::since_unix_epoch(AFTER_ALL))
-        .err()
-        .ok_or_else(|| none.clone())?;
+    // The one that is trusted has no dates for `webpki`, so each is looked at by itself. Whatever else is refused of a
+    // certificate that is asked alone says nothing.
+    let of_dates = |one: &CertificateDer<'static>, at| {
+        let Ok(one) = ParsedCertificate::try_from(one) else {
+            return Ok(());
+        };
+        match verify_server_cert_signed_by_trust_anchor(&one, &authorities, &[], at, algorithms) {
+            Err(error) if is_of_dates(&error) => Err(error),
+            _ => Ok(()),
+        }
+    };
+    of_dates(authority, now)?;
+    let after_all = UnixTime::since_unix_epoch(AFTER_ALL);
+    let end = |one| of_dates(one, after_all).err().as_ref().and_then(end_of);
+    let first_end = chain.iter().filter_map(end).min();
     Ok(ReadyCertificate {
-        valid_until: end_of(&over).ok_or(over)?,
+        valid_until: first_end.ok_or(none)?,
         has_own_authority: authorities
             .roots
             .first()
             .is_some_and(|anchor| is_named_twice(authority, &anchor.subject)),
     })
+}
+
+fn is_of_dates(error: &Error) -> bool {
+    matches!(
+        refused(error),
+        CertificateFinding::Expired | CertificateFinding::NotYetValid
+    )
 }
 
 /// The end of the certificate that `error` says is over.

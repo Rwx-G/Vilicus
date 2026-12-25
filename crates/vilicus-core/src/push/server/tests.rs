@@ -143,6 +143,15 @@ fn server(
     certificate: &SetupCertificate,
     answer: &'static [u8],
 ) -> (impl Fn(Blocking) + Send + 'static, Receiver<String>) {
+    server_behind(OPEN, certificate, answer)
+}
+
+/// [`server`], behind a proxy that says `greeting`.
+fn server_behind(
+    greeting: &'static [u8],
+    certificate: &SetupCertificate,
+    answer: &'static [u8],
+) -> (impl Fn(Blocking) + Send + 'static, Receiver<String>) {
     let config = tls_of(certificate, &TLS13);
     let (asked, was_asked) = channel();
     let serve = move |mut client: Blocking| {
@@ -150,7 +159,7 @@ fn server(
             return;
         };
         let _ = asked.send(tunnel);
-        client.write_all(OPEN).expect("written");
+        client.write_all(greeting).expect("written");
         let mut tls = ServerConnection::new(Arc::clone(&config)).expect("a connection");
         let mut stream = Stream::new(&mut tls, &mut client);
         let Some(mut request) = head(&mut stream) else {
@@ -228,6 +237,14 @@ fn a_proxy_that_refuses_or_speaks_otherwise_opens_nothing() {
         });
         assert_eq!(way.push_to_address(), Sent::Refused);
     }
+    // The refusal counts, also where the server would answer.
+    let certificate = certificate();
+    let refusal = b"HTTP/1.1 403 Forbidden\r\n\r\n";
+    let (serve, asked) = server_behind(refusal, &certificate, b"HTTP/1.1 200 OK\r\n\r\n");
+    let way = Way::new(&pem(&certificate), PATIENT, serve);
+    assert_eq!(way.push_to_address(), Sent::Refused);
+    drop(way);
+    assert!(asked.try_iter().all(|one| one.starts_with("CONNECT")));
 }
 
 /// Whoever is there says nothing at any step, and each has an end.
@@ -290,6 +307,25 @@ fn what_a_server_says_is_bounded() {
     });
     assert_eq!(way.push_to_address(), Sent::Refused);
     assert!(written.recv_timeout(LONG).expect("ended") < 1 << 20);
+}
+
+/// Who says too much and then waits is left at once: neither the bytes of a connection nor its time are used up.
+#[test]
+fn too_long_an_answer_is_not_waited_for() {
+    const TOO_LONG: &[u8] = &[b'a'; 2 * ntfy::ANSWER_MAX];
+    let start = Instant::now();
+    let way = Way::new(&pem(&certificate()), PATIENT, |mut client| {
+        let _ = head(&mut client);
+        let _ = client.write_all(TOO_LONG);
+        let _ = client.read(&mut [0]);
+    });
+    assert_eq!(way.push_to_address(), Sent::Refused);
+
+    let certificate = certificate();
+    let (serve, _asked) = server(&certificate, TOO_LONG);
+    let way = Way::new(&pem(&certificate), PATIENT, serve);
+    assert_eq!(way.push_to_address(), Sent::Unknown);
+    assert!(start.elapsed() < LONG);
 }
 
 #[test]

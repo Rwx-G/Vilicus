@@ -99,7 +99,7 @@ development_status:
   5-7-debian-package-install-remove-and-purge: done
   epic-5-retrospective: optional
 
-  epic-6: in-progress
+  epic-6: done
   6-1-audit-writer-and-hmac-chain: done
   6-2-core-audit-append-path: done
   6-3-audit-spool-and-emergency-set: done

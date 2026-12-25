@@ -117,7 +117,7 @@ So that every passkey is bound to the name members will keep using.
 
 | Story | What it needs |
 |---|---|
-| 8.1 and AC4 | The Gateway goes on telling the end of the certificate once a day, and `gateway::Setup::end_is_near` says once per certificate that it is within `certificate_alert_lead_time`. `GatewayService::listeners` writes that to the Core's log; the call of `Alerts::certificate_expiring` goes there |
+| 8.1 and AC4 | The Gateway goes on telling the end of the certificate once a day, and `gateway::Setup::end_is_near` says once per certificate that it is within `certificate_alert_lead_time`. `GatewayService::listeners` writes that to the Core's log; the call of `Alerts::certificate_expiring` goes there. Once a renewed certificate is told, `Alerts::end(Over::Certificates { before })` with its end date goes there too, or the alert never says that it is over |
 | 8.4 | The page at the name says `setup.open` where the first administrator comes next. The routes of the setup are there until `Bootstrap` ended. The open point on `X-Forwarded-For` there comes from the review of this story |
 | 11.2 | `vilicus instance listen`, which the page names for a private network |
 

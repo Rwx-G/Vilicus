@@ -77,7 +77,7 @@ pub use connection::initialise;
 pub use core_db::{
     Acknowledger, AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, AuditCheckResult,
     AuditCheckRow, AuditSpoolRow, CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockRow, CoreStore,
-    CoreTables, DeadlineId, DeadlineRow, NewAlert, NewDeadline, RowSeal, SuspensionId,
+    CoreTables, DeadlineId, DeadlineRow, NewAlert, NewDeadline, PasskeyRow, RowSeal, SuspensionId,
     SuspensionRow, WrapperCounterRow, create_core, open_core,
 };
 pub use core_schema::{CORE_SCHEMA_VERSION, core_migrations};

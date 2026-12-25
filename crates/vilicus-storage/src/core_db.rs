@@ -3,8 +3,9 @@
 //! the runtime policy, the accumulated uptime and the durable deadlines, the suspensions of the
 //! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
-//! acknowledged, the id of the log that has the others, what the last check of its chain found, and which
-//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait.
+//! acknowledged, the id of the log that has the others, what the last check of its chain found, which
+//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, and the passkeys of
+//! its members.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -35,7 +36,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use vilicus_types::{
-    AlertAudience, AlertDeliveryState, AuditFlaw, DeadlineKind, Id, RuntimePolicyKey,
+    AlertAudience, AlertDeliveryState, AuditFlaw, DeadlineKind, Id, InstanceName, RuntimePolicyKey,
     SuspensionCause, TimeZoneName, UtcMillis,
 };
 
@@ -58,7 +59,9 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
 /// household key is (D162). Without its audit entry a change made here would be hidden, and with an older
 /// id of the log so would be the log that took its place (D172), as with an older check what the last one
-/// found (D174). With older numbers of the audit spool, so would be entries that were taken out of it (D173).
+/// found (D174). With older numbers of the audit spool, so would be entries that were taken out of it (D173). An older passkey
+/// has an older signature counter, and may be one that was removed since; it is bound to the name of the instance
+/// (D183).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -72,6 +75,8 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_log", "SELECT * FROM audit_log"),
     ("audit_spool", "SELECT * FROM audit_spool"),
     ("audit_check", "SELECT * FROM audit_check"),
+    ("instance", "SELECT * FROM instance"),
+    ("passkeys", "SELECT * FROM passkeys"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -174,6 +179,21 @@ const SCHEMA: &str = "
         hash BLOB,
         flaw TEXT,
         CHECK ((log IS NULL) = (hash IS NULL) AND (log IS NULL) = (flaw IS NOT NULL))
+    ) STRICT;
+    CREATE TABLE instance (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        name TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE passkeys (
+        seq INTEGER PRIMARY KEY,
+        member BLOB NOT NULL CHECK (length(member) = 16),
+        user_handle BLOB NOT NULL CHECK (length(user_handle) = 32),
+        credential_id BLOB NOT NULL,
+        public_key BLOB NOT NULL,
+        sign_count INTEGER NOT NULL CHECK (sign_count BETWEEN 0 AND 4294967295),
+        backup_eligible INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),
+        backed_up INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
+        registered_at INTEGER NOT NULL
     ) STRICT;
 ";
 
@@ -383,6 +403,27 @@ pub enum AuditCheckResult {
         /// Why.
         flaw: AuditFlaw,
     },
+}
+
+/// A passkey of a member, as the Core stores it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasskeyRow {
+    /// Whose it is.
+    pub member: Id,
+    /// What the authenticator gives back to say whose it is.
+    pub user_handle: [u8; 32],
+    /// Its credential id, which no other row has.
+    pub credential_id: Vec<u8>,
+    /// Its public key, in the form the authenticator gave it.
+    pub public_key: Vec<u8>,
+    /// The last signature counter seen.
+    pub sign_count: u32,
+    /// Whether it may be copied to other devices.
+    pub backup_eligible: bool,
+    /// Whether it was copied, when last seen.
+    pub backed_up: bool,
+    /// When it was registered, on the wall clock.
+    pub registered_at: UtcMillis,
 }
 
 /// What computes and checks the MAC of the rows that must agree, under a key this crate never holds.
@@ -761,6 +802,23 @@ fn delivery_of(row: &Row<'_>) -> Result<AlertDeliveryRow> {
     })
 }
 
+fn passkey_of(row: &Row<'_>) -> Result<PasskeyRow> {
+    let column = |column| malformed("passkeys", column);
+    Ok(PasskeyRow {
+        member: id_of(row.get(0)?, || column("member"))?,
+        user_handle: row
+            .get::<_, Vec<u8>>(1)?
+            .try_into()
+            .map_err(|_| column("user_handle"))?,
+        credential_id: row.get(2)?,
+        public_key: row.get(3)?,
+        sign_count: row.get(4)?,
+        backup_eligible: row.get(5)?,
+        backed_up: row.get(6)?,
+        registered_at: instant(row.get(7)?, column("registered_at"))?,
+    })
+}
+
 /// The tables of `core.db` inside one transaction.
 #[derive(Debug)]
 pub struct CoreTables<'a>(Transaction<'a>);
@@ -814,6 +872,69 @@ impl CoreTables<'_> {
             [time_zone.as_str()],
         )
         .map(drop)
+    }
+
+    /// The name of the instance, once it has one.
+    pub fn instance_name(&self) -> Result<Option<InstanceName>> {
+        let names = self.rows("SELECT name FROM instance", [], |row| {
+            InstanceName::new(&row.get::<_, String>(0)?).ok_or(malformed("instance", "name"))
+        })?;
+        Ok(names.into_iter().next())
+    }
+
+    /// Stores the name of the instance, in place of any other.
+    pub fn set_instance_name(&self, name: &InstanceName) -> Result<()> {
+        self.change(
+            "INSERT OR REPLACE INTO instance (id, name) VALUES (1, ?1)",
+            [name.as_str()],
+        )
+        .map(drop)
+    }
+
+    /// Every passkey, in the order they were registered.
+    pub fn passkeys(&self) -> Result<Vec<PasskeyRow>> {
+        self.rows(
+            "SELECT member, user_handle, credential_id, public_key, sign_count, backup_eligible, backed_up, \
+             registered_at FROM passkeys ORDER BY seq",
+            [],
+            passkey_of,
+        )
+    }
+
+    /// Stores a passkey; false when one has its credential id.
+    pub fn insert_passkey(&self, passkey: &PasskeyRow) -> Result<bool> {
+        let is_same = |row: &PasskeyRow| row.credential_id == passkey.credential_id;
+        if self.passkeys()?.iter().any(is_same) {
+            return Ok(false);
+        }
+        self.change_one(
+            "INSERT INTO passkeys (member, user_handle, credential_id, public_key, sign_count, backup_eligible, \
+             backed_up, registered_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                passkey.member.to_bytes(),
+                passkey.user_handle,
+                passkey.credential_id,
+                passkey.public_key,
+                passkey.sign_count,
+                passkey.backup_eligible,
+                passkey.backed_up,
+                passkey.registered_at.as_millis(),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Stores what an assertion says of the passkey of that credential id; fails when none has it.
+    pub fn passkey_used(
+        &self,
+        credential_id: &[u8],
+        sign_count: u32,
+        backed_up: bool,
+    ) -> Result<()> {
+        self.change_one(
+            "UPDATE passkeys SET sign_count = ?2, backed_up = ?3 WHERE credential_id = ?1",
+            rusqlite::params![credential_id, sign_count, backed_up],
+        )
     }
 
     /// The value the runtime policy holds for `key`, if one was set.

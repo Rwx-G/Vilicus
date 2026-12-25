@@ -152,6 +152,10 @@ test("without a stream a page reads every 30 seconds, and tries one each time", 
   await one.leave();
   await pass(4 * POLL);
   assert.equal(one.told.length, 4, "a page that nobody sees reads nothing");
+  const early = await tab("unavailable");
+  await pass(SECOND);
+  await early.leave();
+  assert.deepEqual(early.told, []);
 });
 
 test("a session that is refused is read at once, and then as seldom", async () => {
@@ -222,7 +226,11 @@ test("streams that end soon have a page read every 30 seconds, and one that last
   await pass(POLL);
   one.stream().end();
   await pass(SPREAD / 2);
-  assert.equal(one.opened.at(-1), second + 4 * POLL + SPREAD / 2);
+  const recovered = second + 4 * POLL + SPREAD / 2;
+  assert.equal(one.opened.at(-1), recovered);
+  await endSoon();
+  await pass(SPREAD / 2);
+  assert.equal(one.opened.at(-1), recovered + SECOND + SPREAD / 2, "a restart again");
   await one.leave();
 });
 

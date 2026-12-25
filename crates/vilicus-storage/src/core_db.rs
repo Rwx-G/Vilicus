@@ -232,7 +232,8 @@ const SCHEMA: &str = "
         recovery_code_at INTEGER CHECK ((recovery_code IS NULL) = (recovery_code_at IS NULL)),
         destination_at INTEGER,
         backup_key BLOB,
-        backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL))
+        backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL)),
+        recovered_at INTEGER CHECK (recovered_at IS NULL OR recovery_code IS NOT NULL)
     ) STRICT;
     CREATE TABLE passkeys (
         seq INTEGER PRIMARY KEY,
@@ -560,6 +561,9 @@ pub struct AdministratorRow {
     pub destination_at: Option<UtcMillis>,
     /// The backup public key, as `vilicus-crypto` writes it, and when its secret was made.
     pub backup_key: Option<(Vec<u8>, UtcMillis)>,
+    /// When they came back with their recovery code, until the next code is stored (Story 8.5). The one they came back
+    /// with is good until then.
+    pub recovered_at: Option<UtcMillis>,
 }
 
 /// A device of a member, by its public key, as the Core stores it (D35).
@@ -1109,6 +1113,7 @@ fn administrator_of(row: &Row<'_>) -> Result<AdministratorRow> {
         recovery_code: made(2, "recovery_code_at")?,
         destination_at: at(4, "destination_at")?,
         backup_key: made(5, "backup_key_at")?,
+        recovered_at: at(7, "recovered_at")?,
     })
 }
 
@@ -1183,6 +1188,7 @@ impl AdministratorRow {
             recovery_code: None,
             destination_at: None,
             backup_key: None,
+            recovered_at: None,
         }
     }
 }
@@ -1219,6 +1225,12 @@ impl CoreTables<'_> {
             1 => Ok(()),
             _ => Err(Error::CoreDbMixed),
         }
+    }
+
+    /// The same on the `count` rows of it that a scan found.
+    fn change_all(&self, sql: &str, parameters: impl rusqlite::Params, count: usize) -> Result<()> {
+        let is_whole = self.0.execute(sql, parameters)? == count;
+        is_whole.then_some(()).ok_or(Error::CoreDbMixed)
     }
 
     /// The household time zone.
@@ -1358,8 +1370,8 @@ impl CoreTables<'_> {
     /// Who administers the instance, once somebody does.
     pub fn administrator(&self) -> Result<Option<AdministratorRow>> {
         let rows = self.rows(
-            "SELECT member, made_at, recovery_code, recovery_code_at, destination_at, backup_key, backup_key_at \
-             FROM administrator",
+            "SELECT member, made_at, recovery_code, recovery_code_at, destination_at, backup_key, backup_key_at, \
+             recovered_at FROM administrator",
             [],
             administrator_of,
         )?;
@@ -1369,9 +1381,47 @@ impl CoreTables<'_> {
     /// Stores the hash of a recovery code of the administrator, made at `at`, in the place of the one before.
     pub fn set_recovery_code(&self, hash: &[u8], at: UtcMillis) -> Result<()> {
         self.change_one(
-            "UPDATE administrator SET recovery_code = ?1, recovery_code_at = ?2",
+            "UPDATE administrator SET recovery_code = ?1, recovery_code_at = ?2, recovered_at = NULL",
             rusqlite::params![hash, at.as_millis()],
         )
+    }
+
+    /// Has the administrator come back at `at` with `passkey` and `device`, which are theirs and take the place of every
+    /// passkey and device they had. Whatever else is stored of them stays. False, and nothing changes, when `passkey` or
+    /// `device` is there already.
+    pub fn recover_administrator(
+        &self,
+        passkey: &PasskeyRow,
+        device: &DeviceRow,
+        at: UtcMillis,
+    ) -> Result<bool> {
+        let member = passkey.member.to_bytes();
+        let (passkeys, devices) = (self.passkeys()?, self.devices()?);
+        let has_passkey = |row: &PasskeyRow| row.credential_id == passkey.credential_id;
+        let has_device =
+            |row: &DeviceRow| row.id == device.id || row.public_key == device.public_key;
+        if passkeys.iter().any(has_passkey) || devices.iter().any(has_device) {
+            return Ok(false);
+        }
+        let own = passkeys.iter().filter(|row| row.member == passkey.member);
+        self.change_all(
+            "DELETE FROM passkeys WHERE member = ?1",
+            [member],
+            own.count(),
+        )?;
+        let own = devices.iter().filter(|row| row.member == passkey.member);
+        self.change_all(
+            "DELETE FROM devices WHERE member = ?1",
+            [member],
+            own.count(),
+        )?;
+        self.insert_passkey(passkey)?;
+        self.insert_device(device)?;
+        self.change_one(
+            "UPDATE administrator SET recovered_at = ?2 WHERE member = ?1",
+            rusqlite::params![member, at.as_millis()],
+        )?;
+        Ok(true)
     }
 
     /// Stores that the out-of-browser destination of the administrator was confirmed at `at`.

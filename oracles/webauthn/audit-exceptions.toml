@@ -1,5 +1,6 @@
 # Exceptions to the advisory gate on this oracle's Cargo.lock, read by ci/check_audit_report.py from
-# the webauthn-oracle job, under the rules of oracles/hpke/audit-exceptions.toml. There is none.
+# the webauthn-oracle job, under the rules of oracles/hpke/audit-exceptions.toml.
 
 # Advisory id = reason.
 [advisories]
+RUSTSEC-2026-0543 = "chrono 0.4.46 is unmaintained. It is only named in the lockfile, by an optional feature of the serde_with 3.25.0 that webauthn-rs-core 0.6.3 uses; that feature is off, so the oracle never compiles it."

@@ -64,6 +64,22 @@ const fn generic(severity: Severity, language: Language) -> &'static str {
     }
 }
 
+/// The most bytes of a [`body`].
+pub(super) const BODY_MAX: usize = {
+    let mut most = 0;
+    let mut at = 0;
+    while at < SEVERITIES.len() * LANGUAGES.len() {
+        let severity = SEVERITIES[at % SEVERITIES.len()];
+        let len = generic(severity, LANGUAGES[at / SEVERITIES.len()]).len();
+        most = if len > most { len } else { most };
+        at += 1;
+    }
+    most + REFERENCE_LEN + " ()".len()
+};
+
+const SEVERITIES: [Severity; 2] = [Severity::Ordinary, Severity::Security];
+const LANGUAGES: [Language; 2] = [Language::French, Language::English];
+
 /// The whole body of a push.
 pub(super) fn body(severity: Severity, language: Language, reference: Reference) -> String {
     format!("{} ({reference})", generic(severity, language))

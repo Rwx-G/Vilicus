@@ -54,6 +54,29 @@ fn control_group(program: &Path, unit: &str, bound: Duration) -> io::Result<Stri
     }
 }
 
+/// How long the Gateway may take to end and to be there again. Its unit bounds both.
+const RESTART_BOUND: Duration = Duration::from_secs(180);
+
+/// Has systemd start the Gateway again, and waits until it says that it is ready.
+pub(super) fn restart_gateway() -> io::Result<()> {
+    restart(Path::new(PROGRAM), RESTART_BOUND)
+}
+
+fn restart(program: &Path, bound: Duration) -> io::Result<()> {
+    let program = Program {
+        path: program,
+        bound,
+        words: Words::Shown,
+    };
+    // Not `reload-or-restart`: what was taken over ends with its process.
+    let arguments = ["restart", "--", "vilicus-gateway.service"];
+    let status = program.run(&arguments, &mut |_| Ok(()), &mut |_| Ok(()))?;
+    status
+        .success()
+        .then_some(())
+        .ok_or(io::ErrorKind::Other.into())
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
@@ -83,6 +106,20 @@ mod tests {
             said("nothing-inherited", "env | grep -c HOME", long).ok(),
             None
         );
+    }
+
+    /// Story 8.4, AC11.
+    #[test]
+    fn the_gateway_is_another_process_afterwards() {
+        let long = Duration::from_secs(30);
+        let run =
+            |label, script: &str| with_script(label, script, |program| restart(program, long));
+        run(
+            "restart",
+            "test \"$*\" = 'restart -- vilicus-gateway.service'",
+        )
+        .expect("restarted");
+        assert!(run("not-restarted", "exit 1").is_err());
     }
 
     #[test]

@@ -412,7 +412,8 @@ pub enum InstanceAdminAlert {
     /// on the disk, or the disk lost it. It is missing in the audit log. Raised once for each.
     AuditSpoolAltered,
     /// An action of the emergency set was done, and neither the audit writer nor the spool is known to have its
-    /// entry. A disk that was too slow may have it all the same.
+    /// entry. A disk that was too slow may have it all the same. Raised also, once for all of them, for entries of
+    /// whatever left none in a file and found no place in the memory of the Core while neither took any.
     AuditEntryLost,
     /// One entry is not recorded, and will not be: the log has another one under its id, or `core.db` or the
     /// spool has it in no form this version knows.
@@ -677,8 +678,9 @@ impl fmt::Display for InstanceAdminAlert {
                  missing in the audit log; the log of the Core says which",
             ),
             Self::AuditEntryLost => formatter.write_str(
-                "an unlock or another action of the emergency set was done, and may have no audit entry: \
-                 neither the audit writer nor the spool is known to have it; the log of the Core says which",
+                "what an unlock, another action of the emergency set or a refusal should have left in the audit \
+                 log may be missing there: neither the audit writer nor the spool is known to have it; the log \
+                 of the Core says which, and how many",
             ),
             Self::AuditEntryRefused => formatter.write_str(
                 "an audit entry the Core kept is not recorded, and will not be: the audit log holds another \

@@ -360,7 +360,8 @@ pub fn run_with_access<F: Future<Output = ()>>(
             let setup = Setup::default();
             setup.bootstrap_completed();
             setup.certificate_installed();
-            listen_gateway(sockets, cgroups, setup, access, execution.trail());
+            let (trail, alerts) = (execution.trail(), execution.alerts());
+            listen_gateway(sockets, cgroups, setup, access, trail, alerts);
         },
         move |_, _, _| {
             if let (Some(work), Ok(access)) = (work.take(), access.try_recv()) {

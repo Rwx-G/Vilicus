@@ -68,4 +68,4 @@ So that I keep control of my authenticators and my alerts without opening a time
 - `doc/prd.md` FR-10, FR-50, FR-56
 - `doc/key-management.md` section 3
 - `doc/capability-matrix.md` section 1
-- `doc/decisions.md` D33, D71, D106, D124, D135, D181
+- `doc/decisions.md` D33, D71, D106, D124, D135, D181, D188 (`Stage::test` and `Stage::confirm`; the banner of a member without a working destination, `CoreDb::reached`, Story 8.1 AC7; a change of language goes into the destination, AC10)

@@ -1,6 +1,7 @@
 import type {
   ApiError,
   Call,
+  Changed,
   DeviceNonce,
   Id,
   InstanceState,
@@ -10,11 +11,12 @@ import type {
   NamedDestinations,
   SessionId,
   SessionState,
+  SetupMark,
   SetupState,
   StepUpPrompt,
   StepUpResult,
 } from "./client-api.generated.ts";
-import { routes } from "./client-api.generated.ts";
+import { byItself, routes } from "./client-api.generated.ts";
 import { type Header, inTurn, type Turn, type Unsigned } from "../device.ts";
 import { newCallId } from "./values.ts";
 
@@ -49,9 +51,30 @@ export interface ChangingRoute {
  * How long an answer may take. `[ASSUMPTION]`: longer than the Gateway waits, first for a place and then for the Core,
  * so that no request is under way any more when the next is sent.
  */
-const ANSWER_MS = 50_000;
+export const ANSWER_MS = 50_000;
+/** How long the member waits at most for {@link useNewId}, after what they did. `[ASSUMPTION]` */
+const NEW_ID_MS = 10_000;
 /** For a request that nobody takes back. */
 const never = new AbortController().signal;
+
+/** How long the head of a stream may take once it has the turn: the next request waits for it. `[ASSUMPTION]` */
+const OPEN_MS = 5_000;
+
+/** Runs `act` with a signal that comes after `time`, unless `act` has ended by then. */
+async function inTime<Result>(time: number, act: (late: AbortSignal) => Promise<Result>): Promise<Result> {
+  const late = new AbortController();
+  const timer = setTimeout(() => {
+    late.abort();
+  }, time);
+  try {
+    return await act(late.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What is given up after a time, whoever wants it. */
+const within = (signal: AbortSignal, time: number): AbortSignal => AbortSignal.any([signal, AbortSignal.timeout(time)]);
 
 /** Asks the Gateway. `isAnswer` is what makes the answer one of its type: the compiler has not seen it. A route
  * that takes an id is given it. */
@@ -71,6 +94,95 @@ export function readUntil<Route extends ReadingRoute, Answer>(
   ...id: Route["takesId"] extends true ? [Id] : []
 ): Promise<Outcome<Answer>> {
   return ask(route, [route.path, ...id].join("/"), null, isAnswer, signal);
+}
+
+/** How long a browser may take to reach a name that leads nowhere. `[ASSUMPTION]`. */
+const REACHING_MS = 15_000;
+
+/**
+ * Asks `route` of the instance under the name `host`, from another origin: the page of the setup at the address does, to learn
+ * whether this browser reaches the instance so. It shows no cookie there, and no answer says more than that.
+ */
+export async function readAtName<Answer>(
+  host: string,
+  { method, path }: ReadingRoute,
+  isAnswer: (value: unknown) => value is Answer,
+): Promise<Outcome<Answer>> {
+  try {
+    const response = await fetch(`https://${host}${path}`, {
+      method,
+      mode: "cors",
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(REACHING_MS),
+    });
+    return outcomeOf(response.ok, await response.json(), isAnswer);
+  } catch {
+    return { kind: "no_answer" };
+  }
+}
+
+function outcomeOf<Answer>(
+  isOk: boolean,
+  body: unknown,
+  isAnswer: (value: unknown) => value is Answer,
+): Outcome<Answer> {
+  if (isOk) {
+    return isAnswer(body) ? { kind: "answered", answer: body } : { kind: "no_answer" };
+  }
+  return isApiError(body) ? { kind: "refused", error: body } : { kind: "no_answer" };
+}
+
+/**
+ * The same, for a page that asks by itself: after a notice, or when the time for it has come. It does not make the
+ * session last, so a page that nobody uses does not keep its member signed in (D187). What a member does is asked with
+ * {@link read}.
+ */
+export function readAgain<Route extends ReadingRoute & { readonly inSession: true }, Answer>(
+  signal: AbortSignal,
+  route: Route,
+  isAnswer: (value: unknown) => value is Answer,
+  ...id: Route["takesId"] extends true ? [Id] : []
+): Promise<Outcome<Answer>> {
+  return ask(route, `${[route.path, ...id].join("/")}?${byItself}`, null, isAnswer, signal);
+}
+
+/** What came of the question for a stream. */
+export type Opened =
+  | { readonly kind: "open"; readonly body: ReadableStream<Uint8Array<ArrayBuffer>> }
+  /** There is none for this session, now or later. */
+  | { readonly kind: "refused" }
+  /** There may be one later. */
+  | { readonly kind: "unavailable" }
+  /** The same, and the requests of the member waited for it: something on the way keeps the whole answer back. */
+  | { readonly kind: "no_head" };
+
+/** Opens the stream of `route`, which lasts until `signal`. */
+export async function openStream({ method, path }: ReadingRoute, signal: AbortSignal): Promise<Opened> {
+  let isLate = false;
+  try {
+    const sent = await inTurn((turn) =>
+      inTime(OPEN_MS, (late) => {
+        late.addEventListener("abort", () => {
+          isLate = true;
+        });
+        const both = AbortSignal.any([signal, late]);
+        return sendInTurn(turn, method, `${path}?${byItself}`, null, () => both);
+      }),
+    );
+    if (sent.kind === "unsigned") {
+      return { kind: sent.why === "busy" ? "unavailable" : "refused" };
+    }
+    const { response } = sent;
+    if (response.ok && response.body !== null) {
+      return { kind: "open", body: response.body };
+    }
+    const error: unknown = await response.json();
+    return { kind: isApiError(error) && error.retry_class === "not_retryable" ? "refused" : "unavailable" };
+  } catch {
+    return { kind: isLate ? "no_head" : "unavailable" };
+  }
 }
 
 /**
@@ -98,8 +210,9 @@ async function sendInTurn(
   method: string,
   path: string,
   json: string | null,
-  send: (signature: ReadonlyArray<Header>) => Promise<Response>,
+  limit: () => AbortSignal,
 ): Promise<Unsigned | { readonly kind: "sent"; readonly response: Response }> {
+  const send = (signature: ReadonlyArray<Header>) => sendOnce(method, path, json, signature, limit());
   let mayRepeat = json === null;
   let mayRenew = path !== routes.sessionId.path;
   for (;;) {
@@ -114,7 +227,7 @@ async function sendInTurn(
     } else if (code === "session.renewed" && mayRenew) {
       mayRenew = false;
       const { sessionId } = routes;
-      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, sender(sessionId.method, sessionId.path));
+      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, limit);
       if (told.kind === "unsigned" || !told.response.ok) {
         return told;
       }
@@ -124,6 +237,23 @@ async function sendInTurn(
     }
   }
 }
+
+/**
+ * Uses the id that the session has after a passkey, which a request of the member may do much later: until one does, a
+ * copy of what this browser keeps could ask for that id, and shut the browser out by using it first. What comes of it
+ * is nothing to anybody: without an answer, the next request does the same.
+ */
+async function useNewId(turn: Turn): Promise<void> {
+  const { method, path } = routes.session;
+  try {
+    await inTime(NEW_ID_MS, (late) => sendInTurn(turn, method, path, null, () => late));
+  } catch {
+    // No answer.
+  }
+}
+
+/** Whether a request with this path brings a passkey. */
+const bringsPasskey = (path: string): boolean => path === routes.prove.path || path === routes.stepUp.path;
 
 async function codeOf(response: Response): Promise<string | null> {
   const body: unknown = await response.clone().json();
@@ -137,17 +267,22 @@ function sessionIdIn(value: unknown): SessionId["session"] {
   return value.session;
 }
 
-/** What sends a request with these parts once it is signed. */
-function sender(method: string, path: string, json: string | null = null, signal = never) {
-  return (signature: ReadonlyArray<Header>): Promise<Response> =>
-    fetch(path, {
-      headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
-      body: json,
-      method,
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]),
-    });
+/** Sends a request with these parts, until `signal`. */
+function sendOnce(
+  method: string,
+  path: string,
+  json: string | null,
+  signature: ReadonlyArray<Header>,
+  signal: AbortSignal,
+): Promise<Response> {
+  return fetch(path, {
+    headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
+    body: json,
+    method,
+    cache: "no-store",
+    redirect: "error",
+    signal,
+  });
 }
 
 async function ask<Answer>(
@@ -157,20 +292,22 @@ async function ask<Answer>(
   isAnswer: (value: unknown) => value is Answer,
   signal: AbortSignal,
 ): Promise<Outcome<Answer>> {
+  const limit = () => within(signal, ANSWER_MS);
   try {
-    const send = sender(method, path, json, signal);
     const sent = inSession
-      ? await inTurn((turn) => sendInTurn(turn, method, path, json, send))
-      : ({ kind: "sent", response: await send([]) } as const);
+      ? await inTurn(async (turn) => {
+          const answered = await sendInTurn(turn, method, path, json, limit);
+          if (answered.kind === "sent" && bringsPasskey(path)) {
+            await useNewId(turn);
+          }
+          return answered;
+        })
+      : ({ kind: "sent", response: await sendOnce(method, path, json, [], limit()) } as const);
     if (sent.kind === "unsigned") {
       return sent;
     }
     const { response } = sent;
-    const body: unknown = await response.json();
-    if (response.ok) {
-      return isAnswer(body) ? { kind: "answered", answer: body } : { kind: "no_answer" };
-    }
-    return isApiError(body) ? { kind: "refused", error: body } : { kind: "no_answer" };
+    return outcomeOf(response.ok, await response.json(), isAnswer);
   } catch {
     return { kind: "no_answer" };
   }
@@ -206,8 +343,32 @@ export function isSessionId(value: unknown): value is SessionId {
   return hasFields(value) && typeof value["session"] === "string";
 }
 
+/** Each kind of a `SetupState`, or this does not compile. */
+const SETUP_KINDS = {
+  code_needed: null,
+  name_needed: null,
+  name_chosen: null,
+  named: null,
+} satisfies Record<SetupState["kind"], null>;
+
+export function isSetupMark(value: unknown): value is SetupMark {
+  return hasFields(value) && typeof value["mark"] === "string";
+}
+
 export function isSetupState(value: unknown): value is SetupState {
-  return hasFields(value) && (value["kind"] === "code_needed" || value["kind"] === "open");
+  return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(SETUP_KINDS, value["kind"]);
+}
+
+export function isChanged(value: unknown): value is Changed {
+  return (
+    hasFields(value) &&
+    typeof value["everything"] === "boolean" &&
+    Array.isArray(value["records"]) &&
+    value["records"].every(
+      (record: unknown) =>
+        hasFields(record) && typeof record["id"] === "string" && typeof record["version"] === "string",
+    )
+  );
 }
 
 export function isStepUpPrompt(value: unknown): value is StepUpPrompt {

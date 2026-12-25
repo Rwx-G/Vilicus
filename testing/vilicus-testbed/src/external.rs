@@ -204,6 +204,7 @@ fn answer(request: GatewayRequest, held: &Held) -> Result<GatewayReply, ClientEr
             bootstrap_complete: true,
             temporary: None,
             naming: Naming::Named(held.name.clone()),
+            chosen: None,
         })),
         GatewayRequest::Instance => Ok(GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,

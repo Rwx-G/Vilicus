@@ -143,6 +143,15 @@ client_errors! {
         SetupCodeUsed: "setup.code_used", NotRetryable;
         /// Too many setup codes came from this address. The next one is looked at in a while.
         SetupTooManyTries: "setup.too_many_tries", Retryable;
+        /// This browser does not have the setup any more: it takes a new setup code.
+        SetupSessionEnded: "setup.session_ended", NotRetryable;
+        /// The instance cannot have this name: it is no name of the DNS with a dot in it.
+        SetupNameRefused: "setup.name_refused", NotRetryable;
+        /// It is an address, and a passkey is bound to a name.
+        SetupNameIsAddress: "setup.name_is_address", NotRetryable;
+        /// It is not shown that this browser reaches the instance under its name: what it brought is not of this setup,
+        /// was used, or is of another name than the one chosen last.
+        SetupNameNotReached: "setup.name_not_reached", NotRetryable;
         /// The passkey is refused. Which check refused it is in the audit log.
         LoginRefused: "login.refused", NotRetryable;
         /// The passkey signed, and can be copied where it could not when it was registered, or the other way round:

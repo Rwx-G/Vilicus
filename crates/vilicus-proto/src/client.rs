@@ -35,7 +35,7 @@
 //! [`ByteString`]: crate::wire::ByteString
 
 use unicode_normalization::UnicodeNormalization;
-use vilicus_types::{Id, UtcMillis};
+use vilicus_types::{CertificateSource, Id, UtcMillis};
 
 use crate::wire::ByteString;
 
@@ -51,7 +51,9 @@ pub use call::Call;
 pub use error::ApiError;
 pub use json::{ClientJson, ClientType, JsonRefused};
 pub(crate) use json::{base64url, bytes as from_base64url};
-pub use route::{Ask, Asked, LinksOf, Made, MadeOf, Method, ROUTES, Route, read_signed};
+pub use route::{
+    Ask, Asked, BY_ITSELF, LinksOf, Made, MadeOf, Method, ROUTES, ReadRequest, Route, read_signed,
+};
 
 /// Port of the origin of external content, on the name of the instance (D139, D182).
 pub const CONTENT_PORT: u16 = 8443;
@@ -223,13 +225,6 @@ macro_rules! hides_contents {
 }
 
 /// Its second argument, once for each repetition of the first.
-#[cfg_attr(
-    not(any(test, feature = "testing")),
-    expect(
-        unused_macros,
-        reason = "no choice of the API carries anything yet; that of the sample does"
-    )
-)]
 macro_rules! second {
     ($first:ty, $second:tt) => {
         $second
@@ -252,9 +247,101 @@ client_type! {
     SetupState [
         /// This browser has to give the setup code first, which only who is at the host can read.
         CodeNeeded => "code_needed",
-        /// This browser gave it, and sets the instance up.
-        Open => "open",
+        /// This browser gave it, and has to say what the instance is called.
+        NameNeeded => "name_needed",
+        /// This browser gave it, and the instance has a name to be checked, which can still be another one.
+        NameChosen(ChosenName) => "name_chosen",
+        /// The instance has its name, under which the setup goes on.
+        Named(SetupName) => "named",
     ]
+}
+
+client_type! {
+    /// The name of the instance.
+    SetupName {
+        /// It, as a browser has it in an address.
+        name: String,
+    }
+}
+
+client_type! {
+    /// What the instance is to be called, as the operator says it.
+    NewName {
+        /// The name, as a browser has it in an address: lower case, `xn--` for another script, no final dot.
+        name: String,
+        /// Where its certificate comes from.
+        certificate_source: CertificateSource,
+    }
+}
+
+client_type! {
+    /// What the instance is to be called, until a browser reached it so.
+    ChosenName {
+        /// The name.
+        name: String,
+        /// Where its certificate comes from.
+        certificate_source: CertificateSource,
+        /// What the server has for that name. Absent until it looked.
+        certificate: Option<CertificateFinding>,
+        /// Whether the server has what it takes for a browser to reach it under that name.
+        can_be_checked: bool,
+    }
+}
+
+client_type! {
+    /// What the server has for the name of the instance.
+    CertificateFinding [
+        /// It is behind a reverse proxy, which has the certificate.
+        BehindProxy => "behind_proxy",
+        /// A certificate that a browser may take, with its key.
+        Ready(ReadyCertificate) => "ready",
+        /// Neither a certificate nor a key.
+        Missing => "missing",
+        /// A certificate without its key, or a key without its certificate.
+        Incomplete => "incomplete",
+        /// What it was given cannot be read as a certificate and a key.
+        Unreadable => "unreadable",
+        /// The key is that of another certificate.
+        OtherKey => "other_key",
+        /// The certificate is for other names.
+        OtherName => "other_name",
+        /// The certificate is over.
+        Expired => "expired",
+        /// The certificate is good later, or the clock of the host is wrong.
+        NotYetValid => "not_yet_valid",
+        /// The certificate comes without that of the authority that gave it.
+        ChainIncomplete => "chain_incomplete",
+        /// It is refused for another reason, which the log of the host has.
+        Refused => "refused",
+    ]
+}
+
+client_type! {
+    /// A certificate that a browser may take.
+    ReadyCertificate {
+        /// When it is over.
+        valid_until: UtcMillis,
+        /// Whether its authority vouches for itself: a device takes it only once it was told to trust that authority.
+        has_own_authority: bool,
+    }
+}
+
+client_type! {
+    /// What only the server tells, to a browser that reached it under the name chosen for it.
+    SetupMark {
+        /// It is good once, for the browser that has the setup.
+        mark: ByteString,
+    }
+}
+
+client_type! {
+    /// What shows that this browser reaches the instance under its name.
+    ReachedName {
+        /// The name.
+        name: String,
+        /// What it was told there.
+        mark: ByteString,
+    }
 }
 
 client_type! {
@@ -354,6 +441,28 @@ client_type! {
     SessionId {
         /// What the device signs from now on. The counter begins again.
         session: ByteString,
+    }
+}
+
+client_type! {
+    /// That something changed which the member may read. It says which record, and nothing of what is in it: the
+    /// client reads that with a request it signs.
+    Changed {
+        /// Whether to read everything again that is shown. It is so for the first notice of a stream: what changed
+        /// before it was told nowhere.
+        everything: bool,
+        /// The records that changed.
+        records: Vec<ChangedRecord>,
+    }
+}
+
+client_type! {
+    /// A record that changed.
+    ChangedRecord {
+        /// Its id.
+        id: Id,
+        /// A number that goes up with each change told on this stream, and means nothing on another.
+        version: u64,
     }
 }
 

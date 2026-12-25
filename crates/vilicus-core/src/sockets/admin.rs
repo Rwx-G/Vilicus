@@ -23,10 +23,10 @@ use vilicus_types::{
 
 use super::connection::{Connection, Service};
 use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
-use crate::bootstrap::{self, Bootstrap, NoToken};
+use crate::bootstrap::name::NameSetup;
+use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
-use crate::gateway::Setup;
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,42 +146,38 @@ impl ClientFacingError for AdminRefused {
 pub(crate) struct AdminService {
     core_db: Arc<Opening>,
     trail: Trail,
-    bootstrap: Bootstrap,
-    setup: Arc<Setup>,
+    names: NameSetup,
 }
 
 /// What a request gave, and its audit entry when the change it made keeps it in `core.db`.
 type Answered = (AdminReply, Option<OwedEntry>);
 
 impl AdminService {
-    /// The service over what `core_db` holds once it is open, whose commands `trail` records, of an instance with
-    /// this `bootstrap` and this `setup` page.
-    pub(crate) fn new(
-        core_db: Arc<Opening>,
-        trail: Trail,
-        bootstrap: Bootstrap,
-        setup: Arc<Setup>,
-    ) -> Self {
+    /// The service over what `core_db` holds once it is open, whose commands `trail` records, of the instance
+    /// that `names` sets up.
+    pub(crate) fn new(core_db: Arc<Opening>, trail: Trail, names: NameSetup) -> Self {
         Self {
             core_db,
             trail,
-            bootstrap,
-            setup,
+            names,
         }
     }
 
     /// Reads again how the bootstrap stands, which this Core may not have done since `core.db` is open.
     async fn look_at_the_bootstrap(&self) -> Result<(), AdminRefused> {
-        let looked = self.bootstrap.look().await;
+        let looked = self.names.bootstrap.look().await;
         looked.map_err(|_| AdminRefused::CoreDbFailed)
     }
 
     /// Where the setup stands; `None` once the bootstrap ended.
-    fn pending_setup(&self) -> Result<Option<PendingSetup>, AdminRefused> {
-        let token = self.bootstrap.status()?;
+    async fn pending_setup(&self) -> Result<Option<PendingSetup>, AdminRefused> {
+        let name = self.names.access.instance_name().await;
+        let name = name.map_err(|_| AdminRefused::CoreDbFailed)?;
+        let token = self.names.bootstrap.status()?;
         Ok(token.map(|token| PendingSetup {
             token,
-            page: self.setup.page(),
+            page: self.names.setup.page(),
+            name,
         }))
     }
 
@@ -246,13 +242,14 @@ impl AdminService {
             AdminRequest::Status => {
                 self.look_at_the_bootstrap().await?;
                 let status = self
-                    .pending_setup()?
+                    .pending_setup()
+                    .await?
                     .map_or(SetupStatus::Done, SetupStatus::Pending);
                 Ok((AdminReply::Status(status), None))
             }
             AdminRequest::BootstrapToken => {
                 self.look_at_the_bootstrap().await?;
-                self.pending_setup()?.ok_or(AdminRefused::SetupDone)?;
+                self.pending_setup().await?.ok_or(AdminRefused::SetupDone)?;
                 let token = bootstrap::draw()?;
                 let owed = self.trail.made(Event::Command {
                     audited,
@@ -261,9 +258,20 @@ impl AdminService {
                 })?;
                 // Its entry first: the token is in memory alone, and a crash after it leaves none.
                 core_db.owe(owed.clone()).await?;
-                self.bootstrap.wait_for(token).await?;
-                let setup = self.pending_setup()?.ok_or(AdminRefused::SetupDone)?;
+                self.names.bootstrap.wait_for(token).await?;
+                let setup = self.pending_setup().await?;
+                let setup = setup.ok_or(AdminRefused::SetupDone)?;
                 Ok((AdminReply::BootstrapToken(setup), Some(owed)))
+            }
+            AdminRequest::BootstrapRestart => {
+                self.look_at_the_bootstrap().await?;
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                self.names.restart(owed.clone()).await?;
+                Ok((AdminReply::BootstrapRestarted, Some(owed)))
             }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
@@ -372,6 +380,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     let (action, tier, standing) = match request {
         AdminRequest::Status => ("instance.status", Tier::Read, Ordinary),
         AdminRequest::BootstrapToken => ("bootstrap.token", Tier::HumanOnly, Ordinary),
+        AdminRequest::BootstrapRestart => ("bootstrap.restart", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),

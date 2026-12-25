@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use vilicus_core::passkeys::Readers;
 use vilicus_core::passkeys::access::Access;
 use vilicus_core::passkeys::step_up::{Done, NotDone, StepUpAction};
 use vilicus_core::process::{StartError, run_with_access};
@@ -104,6 +105,15 @@ enum Asked {
     },
     /// Makes a member the instance admin.
     MakeAdmin {
+        member: Id,
+    },
+    /// The record `id` changed, which `reader` alone may read. No module of the product announces a change yet.
+    Announce {
+        id: Id,
+        reader: Id,
+    },
+    /// What the member may read is not what it was.
+    ChangeRights {
         member: Id,
     },
     /// Each member who is signed in has to show their passkey again.
@@ -212,6 +222,15 @@ impl Test {
             Asked::RemoveDevice { device } => self.access.remove_device(device).await?.into(),
             Asked::MakeAdmin { member } => {
                 self.access.make_admin_for_tests(member).await?;
+                Value::Null
+            }
+            Asked::Announce { id, reader } => {
+                let readers: Readers = Arc::new(move |member| member == reader);
+                self.access.announce(id, &readers);
+                Value::Null
+            }
+            Asked::ChangeRights { member } => {
+                self.access.rights_changed(member);
                 Value::Null
             }
             Asked::EndProofs {} => {

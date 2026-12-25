@@ -286,6 +286,11 @@ pub(crate) enum Event<'a> {
         how: Authentication,
         outcome: AuditOutcome,
     },
+    /// A step of the setup of the instance, by the browser that has it: there is no member yet.
+    SetupStep {
+        audited: &'a Audited,
+        outcome: AuditOutcome,
+    },
     /// Somebody who cannot be on a socket of the Core by accident was refused there.
     Intrusion {
         /// The connection, with the socket.
@@ -315,7 +320,9 @@ impl Event<'_> {
             Self::Command {
                 standing, outcome, ..
             } => (*standing, outcome),
-            Self::Confirmed { outcome, .. } => (Standing::Ordinary, outcome),
+            Self::Confirmed { outcome, .. } | Self::SetupStep { outcome, .. } => {
+                (Standing::Ordinary, outcome)
+            }
             Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
             // A refusal, which nothing waits for.
             Self::Intrusion { .. } | Self::NotificationHeld { .. } | Self::EgressRefused { .. } => {
@@ -365,6 +372,10 @@ impl Event<'_> {
             } => AuditEntry {
                 principal: Principal::Member,
                 member: Some(member),
+                ..plain(id, at, audited, outcome, hashes)?
+            },
+            Self::SetupStep { audited, outcome } => AuditEntry {
+                principal: Principal::Member,
                 ..plain(id, at, audited, outcome, hashes)?
             },
             Self::Authentication {

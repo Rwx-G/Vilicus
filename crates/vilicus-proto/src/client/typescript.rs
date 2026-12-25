@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use super::shape::{Shape, Shaped, Variant};
-use super::{ApiError, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route};
+use super::{ApiError, BY_ITSELF, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route};
 use crate::signed::{
     COUNTER_HEADER, POSSESSION_DOMAIN, REQUEST_DOMAIN, SESSION_DOMAIN, SIGNATURE_HEADER,
 };
@@ -174,7 +174,7 @@ pub(super) fn module(routes: &[Route]) -> String {
         "{HEADER}\n{}\n{FORMS}{}{tables}{}",
         comment("", &rule),
         declarations.into_text(),
-        signing()
+        signing() + &by_itself()
     )
 }
 
@@ -185,6 +185,14 @@ fn signing() -> String {
          export const signing = {{\n  counterHeader: {COUNTER_HEADER:?},\n  signatureHeader: {SIGNATURE_HEADER:?},\n  \
          requestDomain: {REQUEST_DOMAIN:?},\n  possessionDomain: {POSSESSION_DOMAIN:?},\n  \
          sessionDomain: {SESSION_DOMAIN:?},\n}} as const;\n"
+    )
+}
+
+/// The one query of a request.
+fn by_itself() -> String {
+    format!(
+        "\n/** The query of a request that the page makes by itself, and not because its member did something: it does not make the session last. It is signed with the path. */\n\
+         export const byItself = {BY_ITSELF:?};\n"
     )
 }
 

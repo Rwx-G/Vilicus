@@ -272,7 +272,10 @@ fn creation_entry(
 }
 
 /// Stores `owed`, the entry of what this transaction changes.
-fn keep_entry(tables: &CoreTables<'_>, owed: &OwedEntry) -> Result<(), vilicus_storage::Error> {
+pub(crate) fn keep_entry(
+    tables: &CoreTables<'_>,
+    owed: &OwedEntry,
+) -> Result<(), vilicus_storage::Error> {
     let stored = owed
         .to_stored()
         .map_err(|error| io::Error::other(error.to_string()))?;

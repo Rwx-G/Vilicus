@@ -1,6 +1,6 @@
-//! How often one address may try the setup code (PRD FR-4; Story 8.2). The Core takes the right code however many wrong
-//! ones came before, so that nobody shuts the operator out; what is kept from it here is the work of a flood, from
-//! the address that makes it alone.
+//! How often one address may try the setup code, or a step of the setup (PRD FR-4; Stories 8.2 and 8.3). The Core
+//! takes the right code however many wrong ones came before, so that nobody shuts the operator out; what is kept from
+//! it here is the work of a flood, from the address that makes it alone.
 
 use std::collections::HashMap;
 use std::net::IpAddr;

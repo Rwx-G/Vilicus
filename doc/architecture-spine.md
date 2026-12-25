@@ -433,7 +433,7 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 
 - **Binds:** FR-28, FR-50, FR-56, web client
 - **Prevents:** each screen polling at its own rate, or a change channel that carries data the client has not read through a signed request.
-- **Rule:** clients receive changes over one server-sent event stream per web session, opened by a signed request (AD-21), carrying only change notices (ids and versions); the client re-reads through signed requests. Polling every 30 seconds is the fallback. The stream is in the CSP `connect-src` of AD-19.
+- **Rule:** clients receive changes over one server-sent event stream per web session, opened by a signed request (AD-21), carrying only change notices (ids and versions, which number the changes of that stream alone); the client re-reads through signed requests. Polling every 30 seconds is the fallback. The tabs of a browser share the stream, rights are looked at as a notice is told, and neither the stream nor what a page reads by itself is a use of the session: those requests have a mark in the signed path (D187). The stream is in the CSP `connect-src` of AD-19.
 
 ## Consistency Conventions
 
@@ -466,7 +466,7 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | OpenSSL (system, for SQLCipher) | Debian 13 libssl3, 3.5 LTS line |
 | tokio | 1.53.3, features `rt-multi-thread`, `net`, `sync`, `time` |
 | hyper, features `server` and `http1`, with no framework above it (D177) | 1.13.1 |
-| rustls (aws-lc-rs provider, without `tls12`) / tokio-rustls | 0.23.49 / 0.26.6 |
+| rustls (aws-lc-rs provider, without `tls12`), of the Gateway and of the Core's push stage (D188) / tokio-rustls, of the Gateway | 0.23.49 / 0.26.6 |
 | serde_json (the JSON of the client API) | 1.0.157 |
 | typescript (checks the types of the web client, never shipped, D179) | 7.1.2, pinned exactly |
 | Node (checks and tests of the web client, never shipped, D179) | 26.15.1, by the digest of its image |

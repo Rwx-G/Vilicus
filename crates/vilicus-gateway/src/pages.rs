@@ -13,6 +13,7 @@ use hyper::header::{
 use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
 use vilicus_proto::client::{ApiError, CONTENT_PORT};
+use vilicus_types::InstanceName;
 
 use crate::listener::Kind;
 
@@ -61,7 +62,8 @@ const ASSET_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; sandbox"
 /// The answer to a request of a browser for the client, on a listener of `kind` that it called `host`; `None` when
 /// it is for something else. A browser that asks for a page there is none of gets the document, which says so. To a
 /// HEAD it is that to a GET, whose body hyper leaves out. A page is told by its path alone, as the client does it:
-/// a query is nothing to it, and other programs add one to a link.
+/// a query is nothing to it, and other programs add one to a link. The page of the setup may ask the instance under the
+/// name `chosen` for it as well.
 pub(crate) fn answer(
     kind: Kind,
     host: &Authority,
@@ -69,6 +71,7 @@ pub(crate) fn answer(
     uri: &Uri,
     headers: &HeaderMap,
     has_body: bool,
+    chosen: Option<&InstanceName>,
 ) -> Option<Response<Content>> {
     if !is_read(method) || has_body {
         return None;
@@ -77,11 +80,13 @@ pub(crate) fn answer(
     if let Some(asset) = ASSETS.iter().find(|asset| asset.path == target) {
         return Some(file(asset));
     }
+    let chosen = chosen.filter(|_| kind == Kind::Setup);
+    let document = |status| document(status, kind, host, headers, chosen);
     if PAGES.contains(&uri.path()) {
-        return Some(document(StatusCode::OK, kind, host, headers));
+        return Some(document(StatusCode::OK));
     }
     let is_page = !NOT_PAGES.iter().any(|start| target.starts_with(start));
-    (is_page && wants_page(headers)).then(|| document(StatusCode::NOT_FOUND, kind, host, headers))
+    (is_page && wants_page(headers)).then(|| document(StatusCode::NOT_FOUND))
 }
 
 /// Why a request for a page or a file of the client, which [`answer`] has nothing for, is refused.
@@ -180,10 +185,11 @@ fn document(
     kind: Kind,
     host: &Authority,
     headers: &HeaderMap,
+    chosen: Option<&InstanceName>,
 ) -> Response<Content> {
     let content = content_origin(kind, host);
     // Never without a policy: that of a file allows nothing at all.
-    let policy = HeaderValue::from_str(&policy(content.as_deref()))
+    let policy = HeaderValue::from_str(&policy(content.as_deref(), chosen))
         .unwrap_or(HeaderValue::from_static(ASSET_POLICY));
     let body = Bytes::from_static(preferred_document(headers).as_bytes());
     let mut response = written(status, DOCUMENT_TYPE, "no-store", policy, body);
@@ -194,16 +200,18 @@ fn document(
 }
 
 /// The policy of a document (AD-19): scripts, styles, images and requests of its own origin alone, one Trusted
-/// Types policy, that of Lit, and frames of `content` alone.
+/// Types policy, that of Lit, and frames of `content` alone. The page of the setup asks the instance under the name
+/// `chosen` for it too, whether this browser reaches it so. That name is as the Core stored it, never as it was typed.
 ///
 /// It has no nonce. The one script of the document is allowed by its origin, and the browser tells a page its own
 /// policy, so any script could take the nonce and load a module of another origin, which Trusted Types do not see
 /// (`web/browser/probes.ts`).
-fn policy(content: Option<&str>) -> String {
+fn policy(content: Option<&str>, chosen: Option<&InstanceName>) -> String {
     let frames = content.unwrap_or("'none'");
+    let chosen = chosen.map_or(String::new(), |name| format!(" {}", name.origin()));
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-         connect-src 'self'; frame-src {frames}; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; \
+         connect-src 'self'{chosen}; frame-src {frames}; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; \
          trusted-types lit-html; require-trusted-types-for 'script'"
     )
 }

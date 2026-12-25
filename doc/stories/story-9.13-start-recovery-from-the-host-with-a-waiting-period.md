@@ -55,4 +55,4 @@ So that I get my partition back while a thief of my secret is slowed down and se
 - `doc/prd.md` FR-14, FR-50, FR-56
 - `doc/key-management.md` section 6
 - `doc/architecture-spine.md` AD-30, AD-32
-- `doc/decisions.md` D39, D75, D105, D135
+- `doc/decisions.md` D39, D75, D105, D135, D188 (the acknowledgement: `AlertTokens`, Story 8.1 AC3; the wait at its maximum: `CoreDb::reached`, AC7)

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { routes } from "../src/api/client-api.generated.ts";
 import {
   change,
   isDeviceNonce,
@@ -11,16 +12,21 @@ import {
   isLogoutScope,
   isNamedDestinations,
   isSessionState,
+  isSetupMark,
   isSetupState,
   isStepUpPrompt,
   isStepUpResult,
   read,
+  readAtName,
 } from "../src/api/request.ts";
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
-import { codeErrorKey, mayHaveOpened, setupView } from "../src/setup.ts";
+import { codeErrorKey, mayHaveOpened, setupView, understood } from "../src/setup.ts";
+import { isAskingAllowed } from "../src/setup-policy.ts";
+import { en } from "../src/text/en.ts";
+import { fr } from "../src/text/fr.ts";
 import { errorTextKey, unsignedTextKey } from "../src/text.ts";
 import * as samples from "./samples.generated.ts";
 
@@ -192,9 +198,11 @@ test("each end of a sign-in has its text, and another try where one can help", (
 
 test("Story 8.2: how far the setup is, and nothing of it at another address", () => {
   const refusedWith = (code, retry_class) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class } });
+  const chosen = { name: "home.example.org", certificate_source: "files", can_be_checked: false };
   const cases = [
     [{ kind: "answered", answer: { kind: "code_needed" } }, "setup.code_needed", "setup_code", "when_seen"],
-    [{ kind: "answered", answer: { kind: "open" } }, "setup.open", undefined, "when_seen"],
+    [{ kind: "answered", answer: { kind: "name_needed" } }, "setup.name_needed", "setup_name", "when_seen"],
+    [{ kind: "answered", answer: { kind: "name_chosen", value: chosen } }, "setup.name_chosen", "setup_check", "when_seen"],
     [refusedWith("gateway.not_found", "not_retryable"), "instance.not_set_up", undefined, "by_itself"],
     [refusedWith("core.stopping", "retryable"), "instance.unavailable", undefined, "by_itself"],
     [{ kind: "no_answer" }, "instance.unreachable", undefined, "by_itself"],
@@ -203,9 +211,106 @@ test("Story 8.2: how far the setup is, and nothing of it at another address", ()
     const view = setupView(outcome);
     assert.deepEqual([view.title, view.offer, view.again], [title, offer, again], JSON.stringify(outcome));
   }
-  assert.ok(isSetupState({ kind: "open", newer: 1 }));
-  for (const other of [null, {}, { kind: "newer" }, { kind: null }]) {
+  assert.ok(isSetupState({ kind: "name_needed", newer: 1 }));
+  for (const other of [null, {}, { kind: "newer" }, { kind: "toString" }, { kind: null }]) {
     assert.ok(!isSetupState(other), JSON.stringify(other));
+  }
+});
+
+test("Story 8.3: at the address the named instance sends the operator to its name, and there it goes on", () => {
+  const outcome = { kind: "answered", answer: { kind: "named", value: { name: "home.example.org" } } };
+  try {
+    globalThis.location = { port: "8444" };
+    const moved = setupView(outcome);
+    assert.deepEqual([moved.title, moved.offer, moved.host, moved.again], ["setup.named", "setup_moved", "home.example.org", "never"]);
+    globalThis.location = { port: "" };
+    assert.equal(setupView(outcome).title, "setup.open");
+  } finally {
+    delete globalThis.location;
+  }
+});
+
+test("Story 8.3: after too many tries the page says what works where it is, and at the name that is not the address", () => {
+  const outcome = { kind: "refused", error: { code: "setup.too_many_tries", message_key: "error.setup.too_many_tries", retry_class: "retryable" } };
+  try {
+    for (const [port, key] of [["8444", "error.setup.too_many_tries"], ["", "setup.too_many_tries.at_name"]]) {
+      globalThis.location = { port };
+      assert.equal(codeErrorKey(outcome), key);
+      for (const catalog of [en, fr]) {
+        assert.equal(catalog[key].includes("127.0.0.1:8444"), port === "8444");
+      }
+    }
+  } finally {
+    delete globalThis.location;
+  }
+});
+
+/** Does `work` with a network that gives `answer`, and returns what was asked of it. */
+async function withNetwork(answer, work) {
+  const { fetch } = globalThis;
+  const asked = [];
+  globalThis.fetch = async (url, options) => {
+    asked.push({ url, ...options });
+    return answer(asked.length);
+  };
+  try {
+    await work();
+  } finally {
+    globalThis.fetch = fetch;
+  }
+  return asked;
+}
+
+test("Story 8.3, AC2: the mark is asked at the name without a cookie, and goes nowhere else", async () => {
+  const mark = () => new Response(JSON.stringify({ mark: "AAAA" }));
+  const [asked, ...more] = await withNetwork(mark, async () => {
+    const outcome = await readAtName("home.example.org", routes.setupMark, isSetupMark);
+    assert.deepEqual(outcome, { kind: "answered", answer: { mark: "AAAA" } });
+  });
+  assert.equal(more.length, 0);
+  assert.equal(asked.url, "https://home.example.org/api/v1/setup/mark");
+  assert.deepEqual([asked.credentials, asked.redirect], ["omit", "error"]);
+});
+
+test("Story 8.3: the page may ask the name once the policy has it whole", async () => {
+  const policies = ["https://home.example.org.attacker.example", "https://www.home.example.org", "https://home.example.org"];
+  const page = (time) =>
+    new Response("", { headers: { "content-security-policy": `connect-src 'self' ${policies[time - 1]}; frame-src 'none'` } });
+  const asked = await withNetwork(page, async () => {
+    assert.equal(await isAskingAllowed("home.example.org"), true);
+  });
+  assert.equal(asked.length, policies.length);
+});
+
+test("Story 8.3, AC7: a name is taken as a browser has it, and an address or a part of one is refused", () => {
+  for (const typed of [
+    "home.example.org",
+    "  Home.Example.ORG. ",
+    "https://home.example.org",
+    "https://home.example.org/",
+    "home.example.org:443",
+  ]) {
+    assert.deepEqual(understood(typed), { kind: "name", host: "home.example.org" }, typed);
+  }
+  assert.deepEqual(understood("m\u00fcller.example"), { kind: "name", host: "xn--mller-kva.example" });
+  for (const typed of ["10.0.0.10", "10.0.0.10.", "0x0a00000a", "167772170", "[::1]", "[2001:db8::1]"]) {
+    assert.deepEqual(understood(typed), { kind: "refused", why: "error.setup.name_is_address" }, typed);
+  }
+  for (const typed of [
+    "",
+    ".",
+    "home",
+    "home.example.org:8444",
+    "home.example.org/vilicus",
+    "home.example.org?a",
+    "home.example.org#a",
+    "a@home.example.org",
+    "http://home.example.org",
+    "home example.org",
+    "2001:db8::1",
+    "*.example.org/;",
+  ]) {
+    assert.deepEqual(understood(typed), { kind: "refused", why: "error.setup.name_refused" }, typed);
   }
 });
 

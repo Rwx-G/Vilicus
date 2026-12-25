@@ -31,7 +31,7 @@ So that my personal partition and the household partition exist from day one and
 **AC3 (FR-7, FR-56, D105, D135)**
 **Given** the member configures an out-of-browser destination
 **When** the Core sends a test notification, whose push payload carries no token (D135)
-**Then** the enrollment completes only after its receipt is confirmed by the check of Story 8.1 AC4 (open until settled there)
+**Then** the enrollment completes only after its receipt is confirmed by the check of Story 8.1 AC4 (D188: the reference of the notification, typed in the client)
 **And** an enrollment abandoned before redemption leaves no member account, no partition and no wrapper behind
 
 **AC4 (FR-7, AD-36)**
@@ -64,4 +64,4 @@ So that my personal partition and the household partition exist from day one and
 - `doc/prd.md` FR-7, FR-15, FR-56, FR-110, UJ-1
 - `doc/key-management.md` section 3
 - `doc/architecture-spine.md` AD-36, AD-52
-- `doc/decisions.md` D74, D105, D121, D135, D181, D184 (`register_device` of the Core and `newDevice` of `web/src/device.ts`, with the enrollment token as the context)
+- `doc/decisions.md` D74, D105, D121, D135, D181, D184 (`register_device` of the Core and `newDevice` of `web/src/device.ts`, with the enrollment token as the context), D188 (`Stage::test` and `Stage::confirm`; the list of the member's alerts with how many times each was raised, their passkeys and their devices, `CoreDb::alerts_of`, Story 8.1 AC2, AC8 and AC10; the language of the member goes into the destination)

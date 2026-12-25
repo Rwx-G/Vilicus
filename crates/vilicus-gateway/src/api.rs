@@ -13,20 +13,22 @@ use std::time::{Duration, Instant};
 
 use hyper::body::{Body, Bytes};
 use hyper::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
-    HeaderValue, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+    HeaderMap, HeaderName, HeaderValue, ORIGIN, SET_COOKIE, VARY, X_CONTENT_TYPE_OPTIONS,
 };
 use hyper::http::request::Parts;
 use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
 use tokio::time::timeout;
+use vilicus_proto::changes::StreamId;
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
-use vilicus_proto::gateway::{GatewayReply, TicketedContent};
-use vilicus_types::{ClientFacingError, Id};
+use vilicus_proto::gateway::{GatewayReply, GatewayRequest, SessionRequest, TicketedContent};
+use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_types::{ClientFacingError, Id, InstanceName};
 
+use crate::changes::{self, Begun};
 use crate::client::{AskError, Core, LargePlace};
 use crate::host::Entrance;
-use crate::listener::Kind;
 use crate::{cookie, external, host, signature};
 
 const JSON: &str = "application/json";
@@ -40,11 +42,14 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::SetupCodeMistyped
         | ApiError::DestinationHostRefused
         | ApiError::DestinationPortRefused
-        | ApiError::DestinationRangeRefused => StatusCode::BAD_REQUEST,
+        | ApiError::DestinationRangeRefused
+        | ApiError::SetupNameRefused
+        | ApiError::SetupNameIsAddress => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
         | ApiError::SessionEnded
         | ApiError::SetupCodeRefused
+        | ApiError::SetupSessionEnded
         | ApiError::SessionUnproven
         | ApiError::RequestUnsigned
         | ApiError::RequestRefused
@@ -62,6 +67,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         ApiError::NoInstanceName
         | ApiError::SetupCodeExpired
         | ApiError::SetupCodeUsed
+        | ApiError::SetupNameNotReached
         | ApiError::LoginExpired
         | ApiError::RequestReplayed
         | ApiError::SessionRenewed
@@ -94,11 +100,11 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
 /// A route, and the id in the path of a request for it.
 type Found = (&'static Route, Option<Id>);
 
-/// The route of `uri` for `method` on a listener of `kind`, or the answer that there is none. No route has a query
-/// yet. The setup is on its own listener alone, where nothing but its temporary certificate is.
-fn route(kind: Kind, method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
+/// The route of `uri` for `method`, or the answer that there is none. The setup is where the entrance `has_setup`
+/// alone.
+fn route(has_setup: bool, method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
     let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
-    let is_here = |route: &&Route| kind == Kind::Setup || !route.of_setup;
+    let is_here = |route: &&Route| !route.at_chosen_name && (has_setup || !route.of_setup);
     let here = ROUTES.iter().filter(is_here);
     let on_path: Vec<Found> = here.filter_map(of_path).collect();
     if on_path.is_empty() {
@@ -115,10 +121,18 @@ fn route(kind: Kind, method: &Method, uri: &Uri) -> Result<Found, Box<Response<C
             &allowed.join(", "),
         )));
     };
-    if uri.query().is_some() {
-        return Err(Box::new(refusal(ApiError::QueryRefused)));
-    }
+    // What the query says is for the Core, which reads it where it is signed.
+    found
+        .0
+        .is_by_itself(uri.query())
+        .map_err(|refused| Box::new(refusal(refused)))?;
     Ok(*found)
+}
+
+/// The body of an answer.
+pub(crate) enum Answered {
+    Json(ClientJson),
+    Events(Begun),
 }
 
 /// Answers a request with this `head`, for `host`, that came in at `entrance` from a client at the address `from`
@@ -131,18 +145,27 @@ pub(crate) async fn answer(
     head: &Parts,
     body: impl Body<Data = Bytes> + Unpin,
     time: Duration,
-) -> Response<ClientJson> {
-    let (route, id) = match route(entrance.kind, &head.method, &head.uri) {
+) -> Response<Answered> {
+    let (route, id) = match route(entrance.has_setup, &head.method, &head.uri) {
         Ok(found) => found,
-        Err(refusal) => return *refusal,
+        Err(refusal) => return refusal.map(Answered::Json),
     };
     if !host::is_own_page(&head.method, &head.headers, host) {
-        return refusal(ApiError::CrossSite);
+        return refusal(ApiError::CrossSite).map(Answered::Json);
     }
     let found = (route, id);
     match answer_of(core, from, entrance, found, head, body, time).await {
         Ok(told) => {
-            let mut response = written(StatusCode::OK, told.json);
+            let mut response = written(StatusCode::OK, told.json).map(Answered::Json);
+            if let Some((stream, place)) = told.stream {
+                Begun::describe(response.headers_mut());
+                response = response.map(|body| match body {
+                    Answered::Json(first) => {
+                        Answered::Events(core.streams.begin(stream, first, place))
+                    }
+                    events => events,
+                });
+            }
             if let Some(cookie) = told.cookie {
                 response.headers_mut().insert(SET_COOKIE, cookie);
             }
@@ -151,8 +174,55 @@ pub(crate) async fn answer(
             }
             response
         }
-        Err(error) => refusal(error),
+        Err(error) => refusal(error).map(Answered::Json),
     }
+}
+
+/// Answers a request for the mark, which the page of the setup at one of `pages`, its origins, asks the instance under
+/// `name`, which was chosen for it. Any other request there gets `None`: until it is shown that a browser reaches it,
+/// that name is no host of this instance.
+///
+/// That page is of another origin, so it reads the answer because it is named in it. It shows no session here, and no
+/// other origin is answered.
+pub(crate) async fn mark(
+    core: &Core,
+    from: Option<IpAddr>,
+    name: &InstanceName,
+    pages: &[String],
+    head: &Parts,
+) -> Option<Response<ClientJson>> {
+    let is_asked = |route: &&Route| {
+        route.at_chosen_name
+            && route.path == head.uri.path()
+            && head.uri.query().is_none()
+            && route.method.as_str() == head.method.as_str()
+    };
+    let route = ROUTES.iter().find(is_asked)?;
+    let mut origins = head.headers.get_all(ORIGIN).iter();
+    let (Some(origin), None) = (origins.next(), origins.next()) else {
+        return Some(refusal(ApiError::CrossSite));
+    };
+    if !pages
+        .iter()
+        .any(|page| page.as_bytes() == origin.as_bytes())
+    {
+        return Some(refusal(ApiError::CrossSite));
+    }
+    let answer = async {
+        let ask = route.ask_at_chosen_name(name)?;
+        let reply = core.ask(from, ask).await;
+        let reply = reply.map_err(|error| told(core, &error, route.path, route.changes_state))?;
+        let json = (route.answer)(&reply, &|given| external::links_of(given, false));
+        json.ok_or(ApiError::UnexpectedReply)
+    };
+    let mut response = match answer.await {
+        Ok(json) => written(StatusCode::OK, json),
+        Err(error) => refusal(error),
+    };
+    let headers = response.headers_mut();
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+    headers.insert(VARY, HeaderValue::from_name(ORIGIN));
+    Some(response)
 }
 
 /// The most bytes of a body. `[ASSUMPTION]`: the longest of the API is a confirmation, of a few thousand.
@@ -212,6 +282,8 @@ struct Told {
     cookie: Option<HeaderValue>,
     /// The place of an answer that may be large.
     place: Option<LargePlace>,
+    /// The stream whose first event it is, and its place.
+    stream: Option<(StreamId, changes::Place)>,
 }
 
 /// The answer to a request for a route.
@@ -229,21 +301,39 @@ async fn answer_of(
         true => Some(signature::shown(&head.headers)?),
         false => None,
     };
-    if route.of_setup
-        && route.changes_state
-        && !core.setup_tries.take(entrance.peer, Instant::now())
-    {
-        return Err(ApiError::SetupTooManyTries);
-    }
     let body = body_of(route, &head.headers, body, time).await?;
     let ask = if route.of_setup {
-        route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?
+        let ask = route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?;
+        if route.changes_state {
+            // What cannot be a code takes no try: behind a proxy everybody has one address, and the operator with them.
+            if let GatewayRequest::OpenSetup(code) = &ask.request
+                && OneTimeToken::from_text(&code.code).is_none()
+            {
+                return Err(ApiError::SetupCodeMistyped);
+            }
+            if !core.setup_tries.take(entrance.peer, Instant::now()) {
+                return Err(ApiError::SetupTooManyTries);
+            }
+        }
+        ask
     } else {
         let signed = shown.map(|shown| shown.of(head, body.as_deref()));
         route.ask(id, body.as_deref(), signed)?
     };
     let links_of = |given: &TicketedContent| external::links_of(given, entrance.has_frame);
-    match core.ask(from, ask).await {
+    // Before the Core has another stream.
+    let mut of_stream = match ask.request {
+        GatewayRequest::InSession {
+            request: SessionRequest::Changes,
+            ..
+        } => Some(core.streams.place(from).ok_or(ApiError::Busy)?),
+        _ => None,
+    };
+    let answered = core.ask(from, ask).await;
+    if route.of_setup && route.changes_state {
+        core.setup_changed.notify_one();
+    }
+    match answered {
         Ok(reply) => {
             let place = match &reply {
                 GatewayReply::TicketedContent(given) => {
@@ -267,6 +357,12 @@ async fn answer_of(
                 json,
                 cookie: cookie::told(reply.session_change()),
                 place,
+                stream: match &reply {
+                    GatewayReply::StreamOpened(opened) => {
+                        of_stream.take().map(|place| (opened.stream, place))
+                    }
+                    _ => None,
+                },
             })
         }
         Err(error) => Err(told(core, &error, route.path, route.changes_state)),

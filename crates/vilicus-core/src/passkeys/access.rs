@@ -67,6 +67,7 @@ use super::ceremony::{
     Accepted, Assertion, Challenge, Passkey, Refusal, Registering, Registration, RelyingParty,
     SignIn, Stored, USER_HANDLE_LEN, UserHandle,
 };
+use super::changes::Streams;
 use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
 use super::step_up::{NotTaken, Requests, StepUpAction};
@@ -80,6 +81,7 @@ use crate::log;
 
 mod devices;
 mod requests;
+mod streams;
 
 pub use requests::Admitted;
 
@@ -220,6 +222,7 @@ struct State {
     endings: u64,
     requests: Requests,
     tickets: Tickets,
+    streams: Streams,
     registering: VecDeque<Begun>,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
@@ -243,11 +246,12 @@ impl State {
         true
     }
 
-    /// Forgets what waits in sessions that are over.
+    /// Forgets what waits in sessions that are over, and ends their streams.
     fn forget_ended(&mut self, now: Duration) {
         let lasting = self.sessions.handles(now);
         self.requests.keep_of(|session| lasting.contains(session));
         self.tickets.keep_of(|session| lasting.contains(session));
+        self.streams.keep_of(|session| lasting.contains(session));
     }
 }
 
@@ -420,6 +424,7 @@ impl Access {
                 endings: 0,
                 requests: Requests::default(),
                 tickets: Tickets::default(),
+                streams: Streams::default(),
                 registering: VecDeque::new(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
@@ -473,15 +478,21 @@ impl Access {
     /// name are refused by their relying party: a renaming has each member enrol again (Story 8.x, `vilicus
     /// instance rename`).
     pub async fn name_instance(&self, name: InstanceName) -> Result<(), ApiError> {
+        self.renamed(move |tables| tables.set_instance_name(&name))
+            .await
+    }
+
+    /// Runs `work`, which may change the name of the instance, in one transaction of `core.db`.
+    pub(crate) async fn renamed<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
+    ) -> Result<T, ApiError> {
         let core_db = self.core_db()?;
         let mut known = self.known().await?;
-        let stored = name.clone();
-        core_db
-            .passkeys(move |tables| tables.set_instance_name(&stored))
-            .await
-            .map_err(|_| ApiError::StorageUnavailable)?;
-        known.name = Some(name);
-        Ok(())
+        let done = core_db.passkeys(move |tables| Ok((work(tables)?, tables.instance_name()?)));
+        let (done, name) = done.await.map_err(|_| ApiError::StorageUnavailable)?;
+        known.name = name;
+        Ok(done)
     }
 
     /// The relying party the instance is. There is none before it has its name, and no ceremony without one.
@@ -810,7 +821,7 @@ impl Access {
             Err(NotTaken::Refused(error)) => return refused(Failed::new(error)),
         };
         let challenge = taken.challenge;
-        let ended = match self
+        let stored = self
             .of_member(
                 member,
                 &step_up.assertion,
@@ -819,16 +830,15 @@ impl Access {
                     party.verify_step_up(&challenge, own, passkeys, assertion)
                 },
             )
-            .await
-        {
+            .await;
+        // The session may have ended while the assertion was looked at; if not, the passkey proves it too.
+        let proven = stored.and_then(|stored| {
+            let proven = self.proven_by(&stored, handle);
+            proven.map(|()| stored).map_err(Failed::new)
+        });
+        let ended = match proven {
             Err(failed) => refused(failed),
-            // It may have ended while the assertion was looked at; if not, the passkey proves it too.
             Ok(stored) => {
-                if let Err(error) = self.proven_by(&stored, handle) {
-                    let ended = refused(Failed::new(error));
-                    self.state().requests.ended(id, ended);
-                    return ended;
-                }
                 let audited = taken.audited();
                 let (outcome, ended) = match taken.run(stored).await {
                     Ok(()) => (AuditOutcome::Done, Ok(())),

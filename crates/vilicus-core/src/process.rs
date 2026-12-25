@@ -94,6 +94,7 @@ use crate::alert::{Alerts, InstanceAdminAlert, Over};
 use crate::audit::Trail;
 use crate::availability::ModuleStates;
 use crate::bootstrap::Bootstrap;
+use crate::bootstrap::name::NameSetup;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
 use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
@@ -218,35 +219,25 @@ pub fn run(handlers: Handlers) -> Result<(), StartError> {
         paths,
         None,
         initialise,
-        |sockets, execution, first_start| {
-            let access = access_of(execution);
+        |sockets, execution, names| {
             let cgroups = Arc::new(units_helper());
             let (trail, alerts) = (execution.trail(), execution.alerts());
-            listen_gateway(sockets, cgroups, first_start, access, trail, alerts);
+            listen_gateway(sockets, cgroups, names, trail, alerts);
         },
         |_, _, _| {},
     )
 }
 
-/// What an instance has until it is set up, for its Gateway and for root.
-struct FirstStart {
-    bootstrap: Bootstrap,
-    setup: Arc<Setup>,
-}
-
-impl FirstStart {
-    fn of(execution: &Execution, paths: &CorePaths) -> Self {
-        let bootstrap = Bootstrap::new(
-            execution.core_db_opening(),
-            execution.trail().clone(),
-            paths.data.clone(),
-            Arc::new(HostClocks::default()),
-        );
-        Self {
-            bootstrap,
-            setup: Arc::default(),
-        }
-    }
+/// The setup of the instance at `paths`, for its Gateway and for root.
+fn setup_of(execution: &Execution, paths: &CorePaths, settings: &Settings) -> NameSetup {
+    let bootstrap = Bootstrap::new(
+        execution.core_db_opening(),
+        execution.trail().clone(),
+        paths.data.clone(),
+        Arc::new(HostClocks::default()),
+    );
+    let setup = Setup::telling(settings.certificate_alert_lead_time());
+    NameSetup::new(bootstrap, access_of(execution), Arc::new(setup))
 }
 
 /// The logins, sessions and step-ups of this Core.
@@ -266,20 +257,13 @@ fn access_of(execution: &Execution) -> Access {
 fn listen_gateway(
     sockets: &Sockets,
     cgroups: Arc<dyn UnitCgroups>,
-    first_start: &FirstStart,
-    access: Access,
+    names: &NameSetup,
     trail: &Trail,
     alerts: &Alerts,
 ) {
     let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
     let clocks = Arc::new(HostClocks::default());
-    let service = GatewayService::new(
-        Arc::clone(&first_start.setup),
-        first_start.bootstrap.clone(),
-        access,
-        trail.clone(),
-        clocks,
-    );
+    let service = GatewayService::new(names.clone(), trail.clone(), clocks);
     tell_listening(
         sockets.listen_peer(unit, cgroups, Arc::new(service)),
         alerts,
@@ -388,13 +372,12 @@ pub fn run_with_access<F: Future<Output = ()>>(
         paths,
         Some(audit),
         vilicus_storage::initialise,
-        move |sockets, execution, first_start| {
-            let access = access_of(execution);
-            let _ = given.send((access.clone(), first_start.bootstrap.clone()));
-            first_start.bootstrap.skip();
-            first_start.setup.certificate_installed();
+        move |sockets, execution, names| {
+            let _ = given.send((names.access.clone(), names.bootstrap.clone()));
+            names.bootstrap.skip();
+            names.setup.certificate_installed();
             let (trail, alerts) = (execution.trail(), execution.alerts());
-            listen_gateway(sockets, cgroups, first_start, access, trail, alerts);
+            listen_gateway(sockets, cgroups, names, trail, alerts);
         },
         move |_, _, _| {
             if let (Some(work), Ok((access, bootstrap))) = (work.take(), access.try_recv()) {
@@ -507,7 +490,7 @@ fn serve(
     paths: CorePaths,
     audit: Option<PathBuf>,
     initialise_storage: impl FnOnce() -> Result<(), vilicus_storage::Error>,
-    listen: impl FnOnce(&Sockets, &Execution, &FirstStart),
+    listen: impl FnOnce(&Sockets, &Execution, &NameSetup),
     mut at_turn: impl FnMut(u64, &Arc<Execution>, Option<&Arc<Sockets>>),
 ) -> Result<(), StartError> {
     let (sigterm, stop) = mpsc::channel();
@@ -526,7 +509,7 @@ fn serve(
     let (runtime, execution) =
         Execution::start_on_host(handlers, states, audit, spool).map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
-    let first_start = FirstStart::of(&execution, &paths);
+    let names = setup_of(&execution, &paths, &settings);
     let started = |runtime: &Runtime| {
         let directory = RuntimeDirectory {
             path: Path::new(RUNTIME_DIRECTORY),
@@ -538,7 +521,7 @@ fn serve(
             &paths,
             &directory,
             &sockets_stop,
-            &first_start,
+            &names,
         );
         if prepared.is_err() {
             // Those already made serve nobody while the Core ends.
@@ -546,8 +529,8 @@ fn serve(
         }
         let sockets = prepared?.map(Arc::new);
         if let Some(sockets) = &sockets {
-            listen(sockets, &execution, &first_start);
-            runtime.spawn(first_start.bootstrap.clone().begin());
+            listen(sockets, &execution, &names);
+            runtime.spawn(names.clone().begin());
         }
         // Without a runtime directory there is no systemd, which makes the proxy's.
         let egress = sockets.as_ref().map(|_| {
@@ -628,7 +611,7 @@ fn prepare(
     paths: &CorePaths,
     directory: &RuntimeDirectory<'_>,
     stop: &Stop,
-    first_start: &FirstStart,
+    names: &NameSetup,
 ) -> Result<Option<Sockets>, StartError> {
     log::line(format_args!(
         "{} runtime workers, {} blocking permits",
@@ -681,8 +664,7 @@ fn prepare(
         let admin = AdminService::new(
             execution.core_db_opening(),
             execution.trail().clone(),
-            first_start.bootstrap.clone(),
-            Arc::clone(&first_start.setup),
+            names.clone(),
         );
         sockets
             .listen_admin(Arc::new(admin))

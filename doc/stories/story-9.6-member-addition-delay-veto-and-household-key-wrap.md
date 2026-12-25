@@ -64,4 +64,4 @@ The FR-8 wrap code also waits on the owner's approval of `spikes/hpke-review/REV
 - `doc/prd.md` FR-8, FR-50, FR-56, UJ-2
 - `doc/key-management.md` section 5
 - `doc/architecture-spine.md` AD-30, AD-36
-- `doc/decisions.md` D34, D74, D88, D119, D120, D121
+- `doc/decisions.md` D34, D74, D88, D119, D120, D121, D188 (the wait at its maximum: `CoreDb::reached`, Story 8.1 AC7)

@@ -63,8 +63,8 @@ fn prepare_it(
     directory: &RuntimeDirectory<'_>,
     stop: &Stop,
 ) -> Result<Option<Sockets>, StartError> {
-    let first_start = FirstStart::of(execution, paths);
-    prepare(runtime, execution, paths, directory, stop, &first_start)
+    let names = setup_of(execution, paths, &Settings::default());
+    prepare(runtime, execution, paths, directory, stop, &names)
 }
 
 /// The signal stops the sockets, also when the loop is over.
@@ -268,16 +268,14 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
     let (runtime, execution) = started();
     let started = |runtime: &Runtime| {
         let directory = optional(&directory);
-        let first_start = FirstStart::of(&execution, &paths);
+        let names = setup_of(&execution, &paths, &Settings::default());
         let stop = Stop::default();
-        let sockets = prepare(runtime, &execution, &paths, &directory, &stop, &first_start)?;
+        let sockets = prepare(runtime, &execution, &paths, &directory, &stop, &names)?;
         let sockets = sockets.as_ref().expect("open");
-        let access = access_of(&execution);
         listen_gateway(
             sockets,
             Arc::new(units_helper()),
-            &first_start,
-            access,
+            &names,
             execution.trail(),
             execution.alerts(),
         );

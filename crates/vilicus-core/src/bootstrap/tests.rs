@@ -9,6 +9,7 @@ use tokio::runtime::Runtime;
 use vilicus_proto::audit::AuditEntry;
 use vilicus_types::Principal;
 
+use super::name::NameSetup;
 use super::*;
 use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, hash_of_none, trail_to};
 use crate::clock::testing::SetClocks;
@@ -19,7 +20,7 @@ use crate::passkeys::access::ENTRIES_AT_ONCE;
 use crate::record::tests::noon;
 use crate::sockets::tests::runtime;
 
-const MOMENT: Duration = Duration::from_millis(1);
+pub(crate) const MOMENT: Duration = Duration::from_millis(1);
 
 /// One of a Core without `core.db`.
 pub(crate) fn nowhere(trail: &Trail) -> Bootstrap {
@@ -42,7 +43,13 @@ pub(crate) enum Kept {
     Unknown,
     Nobody(usize),
     Bearer([u8; ONE_TIME_TOKEN_LEN], Duration, usize),
-    Browser(Hash, UtcMillis, Duration, usize),
+    Browser(
+        Hash,
+        UtcMillis,
+        [Duration; 2],
+        Option<[u8; MARK_LEN]>,
+        usize,
+    ),
     Ended,
 }
 
@@ -83,29 +90,31 @@ impl Bootstrap {
                 secret,
                 since,
                 opened,
-            }) => Kept::Browser(*secret, *since, *opened, over.len()),
+                used,
+                mark,
+            }) => Kept::Browser(*secret, *since, [*opened, *used], *mark, over.len()),
         }
     }
 }
 
 /// The files of an instance, and the Core that runs on them now.
-struct Host {
-    runtime: Runtime,
-    clocks: Arc<SetClocks>,
-    paths: CorePaths,
-    writer: Writer,
+pub(crate) struct Host {
+    pub(crate) runtime: Runtime,
+    pub(crate) clocks: Arc<SetClocks>,
+    pub(crate) paths: CorePaths,
+    pub(crate) writer: Writer,
     run: Option<Run>,
 }
 
 struct Run {
-    bootstrap: Bootstrap,
+    names: NameSetup,
     core_db: Arc<Opening>,
     _threads: Joined,
 }
 
 impl Host {
     /// One that was just installed, whose Core runs.
-    fn new(label: &str) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         let paths = new_paths(&format!("bootstrap-{label}"));
         let clocks = Arc::new(SetClocks::at(noon()));
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
@@ -135,19 +144,19 @@ impl Host {
             PATIENT,
         );
         let data = self.paths.data.clone();
-        let bootstrap = Bootstrap::new(Arc::clone(&core_db), trail, data, on);
-        self.runtime
-            .block_on(bootstrap.look())
-            .expect("it can be read");
+        let bootstrap = Bootstrap::new(Arc::clone(&core_db), trail.clone(), data, on);
+        let names = name::tests::over(bootstrap, &trail);
+        self.wait(names.bootstrap.look()).expect("it can be read");
+        self.wait(names.settle()).expect("it can be read");
         self.run = Some(Run {
-            bootstrap,
+            names,
             core_db,
             _threads: threads,
         });
     }
 
     /// Ends the Core, does `meanwhile`, and starts it.
-    fn restart(&mut self, meanwhile: impl FnOnce(&CorePaths)) {
+    pub(crate) fn restart(&mut self, meanwhile: impl FnOnce(&CorePaths)) {
         self.stop();
         meanwhile(&self.paths);
         self.start();
@@ -168,12 +177,35 @@ impl Host {
         }
     }
 
-    fn bootstrap(&self) -> &Bootstrap {
-        &self.run.as_ref().expect("it runs").bootstrap
+    pub(crate) fn wait<T>(&self, work: impl Future<Output = T>) -> T {
+        self.runtime.block_on(work)
+    }
+
+    pub(crate) fn names(&self) -> &NameSetup {
+        &self.run.as_ref().expect("it runs").names
+    }
+
+    pub(crate) fn bootstrap(&self) -> &Bootstrap {
+        &self.names().bootstrap
+    }
+
+    /// Has its trail give up soon when the audit writer is away.
+    pub(crate) fn wait_no_longer(&mut self) {
+        let run = self.run.as_mut().expect("it runs");
+        let core_db = Arc::clone(&run.core_db);
+        let (trail, _) = trail_to(self.runtime.handle(), &self.writer, core_db, SPOOLING);
+        run.names = name::tests::over(run.names.bootstrap.over(trail.clone()), &trail);
+    }
+
+    /// How many entries `core.db` has that the audit log is not known to have.
+    pub(crate) fn owed(&self) -> usize {
+        let core_db = self.run.as_ref().expect("it runs").core_db.get();
+        let owed = self.wait(core_db.expect("open").owed_entries());
+        owed.expect("read").0.len()
     }
 
     /// The text of the token that waits.
-    fn token(&self) -> String {
+    pub(crate) fn token(&self) -> String {
         match self.bootstrap().status() {
             Ok(Some(TokenStatus::Waiting { token, .. })) => token.to_text(),
             other => panic!("{other:?}"),
@@ -184,27 +216,25 @@ impl Host {
         self.runtime.block_on(self.bootstrap().wait_for(token))
     }
 
-    fn renew(&self) -> String {
+    pub(crate) fn renew(&self) -> String {
         let token = draw().expect("drawn");
         self.wait_for(token).expect("pending");
         self.token()
     }
 
-    fn open(&self, code: &str) -> Result<SessionSecret, ApiError> {
+    pub(crate) fn open(&self, code: &str) -> Result<SessionSecret, ApiError> {
         let code = SetupCode {
             code: code.to_owned(),
         };
-        let opened = self.runtime.block_on(self.bootstrap().open(&code))?;
-        assert_eq!(opened.state, SetupState::Open);
-        Ok(opened.secret)
+        self.runtime.block_on(self.bootstrap().open(&code))
     }
 
-    fn has_the_setup(&self, secret: &SessionSecret) -> bool {
-        self.bootstrap().setup(Some(secret)) == Ok(SetupState::Open)
+    pub(crate) fn has_the_setup(&self, secret: &SessionSecret) -> bool {
+        self.bootstrap().has_the_setup(Some(secret)) == Ok(true)
     }
 
     /// Ends the bootstrap in `core.db`, as the first passkey does.
-    fn end_unseen(&self) {
+    pub(crate) fn end_unseen(&self) {
         let end = self.bootstrap().end_in_core_db();
         self.runtime.block_on(end).expect("ended");
     }
@@ -217,20 +247,20 @@ impl Host {
             .expect("read");
     }
 
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         let bootstrap = self.bootstrap();
         let is_complete = bootstrap.is_complete();
         assert_eq!(
             bootstrap.instance().map(|state| state.bootstrap_complete),
             Ok(is_complete)
         );
-        assert_eq!(bootstrap.setup(None).is_err(), is_complete);
+        assert_eq!(bootstrap.has_the_setup(None).is_err(), is_complete);
         assert_eq!(bootstrap.status() == Ok(None), is_complete);
         is_complete
     }
 }
 
-fn is_there(paths: &CorePaths, name: &str) -> bool {
+pub(crate) fn is_there(paths: &CorePaths, name: &str) -> bool {
     paths.data.join(name).exists()
 }
 
@@ -267,11 +297,11 @@ fn each_start_has_its_token_in_the_log() {
 fn a_token_is_good_once() {
     let host = Host::new("once");
     let bootstrap = host.bootstrap();
-    assert_eq!(bootstrap.setup(None), Ok(SetupState::CodeNeeded));
+    assert_eq!(bootstrap.has_the_setup(None), Ok(false));
     let token = host.token();
     let secret = host.open(&token.to_lowercase()).expect("opened");
     assert!(host.has_the_setup(&secret));
-    assert_eq!(bootstrap.setup(None), Ok(SetupState::CodeNeeded));
+    assert_eq!(bootstrap.has_the_setup(None), Ok(false));
     let other = SessionSecret::from_bytes([1; SESSION_SECRET_LEN]);
     assert!(!host.has_the_setup(&other));
     let in_use = TokenStatus::InUse { since: noon() };
@@ -306,7 +336,7 @@ fn of_two_browsers_at_once_one_has_the_setup() {
         let mut opened = Vec::new();
         for one in tries {
             match host.runtime.block_on(one).expect("ran") {
-                Ok(session) => opened.push(session.secret),
+                Ok(secret) => opened.push(secret),
                 Err(refused) => assert_eq!(refused, ApiError::SetupCodeUsed),
             }
         }
@@ -395,10 +425,7 @@ fn wrong_tokens_shut_nobody_out() {
 #[test]
 fn a_token_is_not_spent_without_a_record() {
     let mut host = Host::new("unrecorded");
-    let run = host.run.as_mut().expect("it runs");
-    let core_db = Arc::clone(&run.core_db);
-    let (trail, _) = trail_to(host.runtime.handle(), &host.writer, core_db, SPOOLING);
-    run.bootstrap = run.bootstrap.over(trail);
+    host.wait_no_longer();
     let token = host.token();
     host.writer.set(Mode::Leaves);
     assert_eq!(host.open(&token), Err(ApiError::NotRecorded));
@@ -552,12 +579,12 @@ fn a_bootstrap_that_cannot_be_read_is_open_to_nobody() {
         bootstrap_complete: false,
     };
     assert_eq!(bootstrap.instance(), Ok(not_set_up));
-    for name in ["core.db", WRAPPERS_FILE_NAME, ENDED_FILE] {
+    for name in ["core.db", WRAPPERS_FILE_NAME, ENDED_FILE, SETUP_ENDED_FILE] {
         fs::write(data.join(name), b"").expect("written");
         assert_eq!(bootstrap.instance(), Err(away), "{name}");
         fs::remove_file(data.join(name)).expect("removed");
     }
-    assert_eq!(bootstrap.setup(None), Err(away));
+    assert_eq!(bootstrap.has_the_setup(None), Err(away));
     assert!(!bootstrap.is_complete());
     assert_eq!(bootstrap.status(), Err(NoToken::Unknown));
     let token = draw().expect("drawn");

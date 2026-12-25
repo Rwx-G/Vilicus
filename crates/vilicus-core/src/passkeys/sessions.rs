@@ -83,6 +83,13 @@ impl Session {
             .flatten()
     }
 
+    /// When it ends if it is not used, or its member has to show again that it is them.
+    pub(super) fn ends(&self) -> Duration {
+        (self.last_used + SESSION_IDLE)
+            .min(self.opened + SESSION_LIFETIME)
+            .min(self.proof_ends)
+    }
+
     /// Whether its member has to show again that it is them.
     pub(super) fn is_unproven(&self, now: Duration) -> bool {
         now >= self.proof_ends

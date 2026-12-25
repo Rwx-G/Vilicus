@@ -1,14 +1,16 @@
 //! The routes of the client API: all that is served under its prefix, in one table for the Gateway, the Core,
 //! the clients and the tests.
 
-use vilicus_types::{CallId, Id};
+use vilicus_types::{CallId, Id, InstanceName};
 
+use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, ClientJson, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
-    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations, SessionId,
-    SessionProof, SessionState, SetupCode, SetupState, StepUp, StepUpPrompt, StepUpResult, to_json,
+    ApiError, Call, Changed, ClientJson, DestinationToName, DestinationToRemove, DeviceNonce,
+    ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
+    NewName, ReachedName, SessionId, SessionProof, SessionState, SetupCode, SetupMark, SetupState,
+    StepUp, StepUpPrompt, StepUpResult, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -63,6 +65,15 @@ pub enum Asked {
     InSession(SessionRequest),
     /// One of the setup of the instance, which goes there with the session of the setup, if the browser has one.
     InSetup(SetupRequest),
+    /// One that is made under the name that was chosen for the instance, which goes to the Core with that name.
+    AtChosenName(NameRequest),
+}
+
+/// A request under the name that was chosen for the instance and not checked yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameRequest {
+    /// What shows that a browser reached it.
+    Mark,
 }
 
 /// A request of the setup of the instance. Nobody is a member yet, and no device is paired: none is signed.
@@ -72,15 +83,28 @@ pub enum SetupRequest {
     State,
     /// A setup code.
     Open(SetupCode),
+    /// What the instance is to be called.
+    ChooseName(NewName),
+    /// That a browser reached it under that name.
+    ConfirmName(ReachedName),
 }
 
 impl SetupRequest {
-    /// What the Core is asked for a browser that shows `session`, or none.
-    fn of(self, session: Option<SessionSecret>) -> GatewayRequest {
-        match self {
+    /// What the Core is asked for a browser that shows `session`, or none, which then does not have the setup.
+    fn of(self, session: Option<SessionSecret>) -> Result<GatewayRequest, ApiError> {
+        let of_step = |session: Option<SessionSecret>| session.ok_or(ApiError::SetupSessionEnded);
+        Ok(match self {
             Self::State => GatewayRequest::Setup(session),
             Self::Open(code) => GatewayRequest::OpenSetup(code),
-        }
+            Self::ChooseName(name) => GatewayRequest::ChooseName {
+                session: of_step(session)?,
+                name,
+            },
+            Self::ConfirmName(reached) => GatewayRequest::ConfirmName {
+                session: of_step(session)?,
+                reached,
+            },
+        })
     }
 }
 
@@ -120,8 +144,12 @@ pub struct Route {
     /// Whether it is for who is logged in alone, and so signed by their device. The others cannot use a session.
     pub needs_session: bool,
     /// Whether it is of the setup of the instance: the Gateway has it on the setup listener alone, and the session it
-    /// is given is that of the setup, never that of a member. No device signs it.
+    /// is given is that of the setup, never that of a member. Once the instance has its name, it has it there instead.
+    /// No device signs it.
     pub of_setup: bool,
+    /// Whether it is served under the name that was chosen for the instance and not checked yet, and there alone: the
+    /// setup page asks it from its own address, which is another origin.
+    pub at_chosen_name: bool,
     /// What a request with the id of its path, for a route that takes one, and this body, or none, is made into.
     pub make: MadeOf,
     /// What the client gets of the reply; `None` for the reply to another request.
@@ -145,29 +173,59 @@ pub type MadeOf = fn(Option<Id>, Option<&[u8]>) -> Result<Made, ApiError>;
 /// The links of external HTML, which the Gateway reads: it alone has a reader of HTML (D182).
 pub type LinksOf<'a> = &'a dyn Fn(&TicketedContent) -> ExternalLinks;
 
+/// The one query there is: the page asks by itself, and not because its member did something. Such a request does not
+/// make the session last (D187). It is signed with the path, so nobody on the way adds it or takes it away. A request
+/// that may change something has none.
+pub const BY_ITSELF: &str = "by-itself";
+
+/// What [`read_signed`] finds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadRequest {
+    /// What is asked.
+    pub request: SessionRequest,
+    /// The id of the call.
+    pub call_id: Option<CallId>,
+    /// Whether the page asks by itself ([`BY_ITSELF`]).
+    pub is_by_itself: bool,
+}
+
 /// Reads a request of a session as it came: the Core does, to compare it with what the Gateway made of it. It is the
 /// reading the Gateway does, by the same table, so a request it would refuse is refused here.
-pub fn read_signed(
-    method: &[u8],
-    path: &[u8],
-    body: &[u8],
-) -> Result<(SessionRequest, Option<CallId>), ApiError> {
-    // No route has a query, and none of their paths has its mark.
+pub fn read_signed(method: &[u8], path: &[u8], body: &[u8]) -> Result<ReadRequest, ApiError> {
     let path = str::from_utf8(path).map_err(|_| ApiError::NotFound)?;
+    let (path, query) = match path.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (path, None),
+    };
     let of_path = |route: &&Route| route.method.as_str().as_bytes() == method;
     let found = ROUTES
         .iter()
         .filter(of_path)
         .find_map(|route| Some((route, route.of(path)?)));
     let (route, id) = found.ok_or(ApiError::NotFound)?;
+    let is_by_itself = route.is_by_itself(query)?;
     let made = (route.make)(id, (!body.is_empty()).then_some(body))?;
     match made.asked {
-        Asked::InSession(request) => Ok((request, made.call_id)),
-        Asked::OfAnybody(_) | Asked::InSetup(_) => Err(ApiError::NotFound),
+        Asked::InSession(request) => Ok(ReadRequest {
+            request,
+            call_id: made.call_id,
+            is_by_itself,
+        }),
+        Asked::OfAnybody(_) | Asked::InSetup(_) | Asked::AtChosenName(_) => Err(ApiError::NotFound),
     }
 }
 
 impl Route {
+    /// Whether a request with this query is one that the page makes by itself. Any other query is refused, and each on
+    /// a route that is no reading of a session.
+    pub fn is_by_itself(&self, query: Option<&str>) -> Result<bool, ApiError> {
+        match query {
+            None => Ok(false),
+            Some(BY_ITSELF) if self.needs_session && self.method == Method::Get => Ok(true),
+            Some(_) => Err(ApiError::QueryRefused),
+        }
+    }
+
     /// Whether `path` is one of this route, and with which id.
     pub fn of(&self, path: &str) -> Option<Option<Id>> {
         if !self.takes_id {
@@ -196,7 +254,8 @@ impl Route {
                 signed: signed.ok_or(ApiError::SessionEnded)?,
                 request,
             },
-            Asked::InSetup(request) => request.of(None),
+            Asked::InSetup(request) => request.of(None)?,
+            Asked::AtChosenName(_) => return Err(ApiError::NotFound),
         };
         Ok(Ask { request, call_id })
     }
@@ -212,10 +271,25 @@ impl Route {
         let Made { asked, call_id } = (self.make)(id, body)?;
         match asked {
             Asked::InSetup(request) => Ok(Ask {
-                request: request.of(session),
+                request: request.of(session)?,
                 call_id,
             }),
-            Asked::OfAnybody(_) | Asked::InSession(_) => Err(ApiError::NotFound),
+            Asked::OfAnybody(_) | Asked::InSession(_) | Asked::AtChosenName(_) => {
+                Err(ApiError::NotFound)
+            }
+        }
+    }
+
+    /// The same for a route that is served under the name chosen for the instance, of a client that asked it under
+    /// `name`. A route of another kind is not found.
+    pub fn ask_at_chosen_name(&self, name: &InstanceName) -> Result<Ask, ApiError> {
+        match (self.make)(None, None)?.asked {
+            Asked::AtChosenName(NameRequest::Mark) => {
+                Ok(Ask::read(GatewayRequest::SetupMark(name.clone())))
+            }
+            Asked::OfAnybody(_) | Asked::InSession(_) | Asked::InSetup(_) => {
+                Err(ApiError::NotFound)
+            }
         }
     }
 }
@@ -227,6 +301,18 @@ macro_rules! of_route {
     };
     (of_setup $($rest:tt)*) => {
         false
+    };
+    (at_chosen_name at_chosen_name $($rest:tt)*) => {
+        true
+    };
+    (at_chosen_name $($rest:tt)*) => {
+        false
+    };
+    (make at_chosen_name $($rest:tt)*) => {
+        of_route!(made AtChosenName $($rest)*)
+    };
+    ($what:ident at_chosen_name $($rest:tt)*) => {
+        of_route!($what $($rest)*)
     };
     (make in_setup $($rest:tt)*) => {
         of_route!(made InSetup $($rest)*)
@@ -343,7 +429,8 @@ macro_rules! of_reply {
 /// the Core, `reads_by_id:` one made of the id its path ends with too, or `changes:` something with a body, given as
 /// its type and what makes the request of it: it is then sent as a [`Call`](super::Call). With the scope `in_session`,
 /// who is not logged in is refused, and what is made is a [`SessionRequest`]; a record is read in a session alone.
-/// With `in_setup` it is of the setup of the instance, and what is made is a [`SetupRequest`].
+/// With `in_setup` it is of the setup of the instance, and what is made is a [`SetupRequest`]. With `at_chosen_name` it
+/// reads, for anybody, and what is made is a [`NameRequest`].
 /// A route that changes something also has a `sample:` of its body, which the tests alone compile:
 /// they make its request, and look whether it writes.
 macro_rules! client_routes {
@@ -373,6 +460,7 @@ macro_rules! client_routes {
                 ),
                 needs_session: of_route!(needs_session $($scope)?),
                 of_setup: of_route!(of_setup $($scope)?),
+                at_chosen_name: of_route!(at_chosen_name $($scope)?),
                 make: of_route!(
                     make $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
                 ),
@@ -429,6 +517,37 @@ client_routes! {
         answer: SetupOpened(SetupState) of |session: &NewSetupSession| &session.state,
     }
 
+    /// Says what the instance is to be called. It is called so only once a browser reached it under that name, and
+    /// another one can be said until then.
+    chooseName {
+        method: Post,
+        path: "setup/name",
+        scope: in_setup,
+        changes: NewName => SetupRequest::ChooseName,
+        sample: crate::client::sample::new_name(),
+        answer: Setup(SetupState),
+    }
+
+    /// What shows that a browser reached the instance under the name chosen for it. It is asked there, by the setup
+    /// page at the address, whose browser has to take the certificate of the name for that.
+    setupMark {
+        method: Get,
+        path: "setup/mark",
+        scope: at_chosen_name,
+        reads: NameRequest::Mark,
+        answer: SetupMark(SetupMark),
+    }
+
+    /// Gives the instance its name, and its certificate for good. The setup page at the address ends with it.
+    confirmName {
+        method: Post,
+        path: "setup/name/confirm",
+        scope: in_setup,
+        changes: ReachedName => SetupRequest::ConfirmName,
+        sample: crate::client::sample::reached_name(),
+        answer: Setup(SetupState),
+    }
+
     /// Begins a login. The server keeps nothing of it.
     loginChallenge {
         method: Post,
@@ -471,6 +590,16 @@ client_routes! {
         scope: in_session,
         reads: SessionRequest::SessionId,
         answer: SessionId(SessionId),
+    }
+
+    /// Opens the stream of the changes that the member may read, as server-sent events: the data of each is one
+    /// answer. It is the one stream of the session, and does not make the session last longer.
+    changes {
+        method: Get,
+        path: "changes",
+        scope: in_session,
+        reads: SessionRequest::Changes,
+        answer: StreamOpened(Changed) of |opened: &OpenedStream| &opened.first,
     }
 
     /// Begins the proof that the member of the session is still there. The server keeps nothing of it.
@@ -660,7 +789,12 @@ pub(super) mod tests {
                 of_session += 1;
                 assert_eq!(asked, Err(ApiError::SessionEnded), "{}", route.path);
             } else {
-                assert!(asked.is_ok(), "{}", route.path);
+                let without = match asked {
+                    Err(ApiError::SetupSessionEnded) => route.of_setup,
+                    Err(ApiError::NotFound) => route.at_chosen_name,
+                    asked => asked.is_ok(),
+                };
+                assert!(without, "{}", route.path);
             }
         }
         assert!(of_session > 0);
@@ -695,24 +829,52 @@ pub(super) mod tests {
                     call_id,
                 } => {
                     assert!(route.needs_session, "{}", route.path);
-                    assert_eq!(read, Ok((request, call_id)));
+                    let read_as = |is_by_itself| ReadRequest {
+                        request: request.clone(),
+                        call_id,
+                        is_by_itself,
+                    };
+                    assert_eq!(read, Ok(read_as(false)));
+                    // Nothing that changes something passes for what a page asks by itself.
+                    let marked = format!("{path}?{BY_ITSELF}");
+                    let expected = match route.method {
+                        Method::Post => Err(ApiError::QueryRefused),
+                        Method::Get => {
+                            assert!(!route.changes_state, "{}", route.path);
+                            Ok(read_as(true))
+                        }
+                    };
+                    assert_eq!(read_signed(method, marked.as_bytes(), &body), expected);
                 }
                 Made {
-                    asked: Asked::OfAnybody(_) | Asked::InSetup(_),
+                    asked: Asked::OfAnybody(_) | Asked::InSetup(_) | Asked::AtChosenName(_),
                     ..
                 } => {
                     assert!(!route.needs_session, "{}", route.path);
                     assert_eq!(read, Err(ApiError::NotFound));
+                    let marked = route.is_by_itself(Some(BY_ITSELF));
+                    assert_eq!(marked, Err(ApiError::QueryRefused), "{}", route.path);
                 }
             }
             for (method, path) in [
                 (&b"PUT"[..], path.clone()),
-                (method, format!("{path}?")),
                 (method, format!("{path}/")),
                 (method, path.replacen("/api", "/API", 1)),
             ] {
                 let refused = read_signed(method, path.as_bytes(), &body);
                 assert_eq!(refused, Err(ApiError::NotFound), "{path}");
+            }
+            for query in [
+                "",
+                "by-itself=",
+                "by-itself&a",
+                "by-itself?",
+                "By-itself",
+                "a",
+            ] {
+                let path = format!("{path}?{query}");
+                let refused = read_signed(method, path.as_bytes(), &body);
+                assert_eq!(refused, Err(ApiError::QueryRefused), "{path}");
             }
             assert_eq!(read_signed(method, b"\xff", &body), Err(ApiError::NotFound));
         }
@@ -728,10 +890,14 @@ pub(super) mod tests {
             assert!(!route.needs_session, "{}", route.path);
             let sample = route.sample.map(|sample| sample());
             let body = sample.as_ref().map(|call| call.as_str().as_bytes());
-            let ask = route.ask_in_setup(None, body, None).expect("a request");
+            let session = Some(crate::client::sample::session());
+            let ask = route.ask_in_setup(None, body, session).expect("a request");
             let is_known = matches!(
                 ask.request,
-                GatewayRequest::Setup(_) | GatewayRequest::OpenSetup(_)
+                GatewayRequest::Setup(_)
+                    | GatewayRequest::OpenSetup(_)
+                    | GatewayRequest::ChooseName { .. }
+                    | GatewayRequest::ConfirmName { .. }
             );
             assert!(is_known, "{}", route.path);
         }
@@ -744,8 +910,11 @@ pub(super) mod tests {
     fn a_route_that_no_device_signs_is_named_here() {
         // Nobody is logged in yet, or there is no member at all.
         const OF_ANYBODY: [&str; 4] = ["instance", "loginChallenge", "deviceNonce", "login"];
-        const IN_SETUP: [&str; 2] = ["setup", "openSetup"];
+        // For anybody too, under a name that is not that of the instance yet.
+        const AT_CHOSEN_NAME: [&str; 1] = ["setupMark"];
+        const IN_SETUP: [&str; 4] = ["setup", "openSetup", "chooseName", "confirmName"];
         let (mut of_anybody, mut in_setup) = (Vec::new(), Vec::new());
+        let mut at_chosen_name = Vec::new();
         for route in ROUTES {
             let (path, body) = sent(route);
             let id = route.of(&path).expect("its path");
@@ -753,8 +922,8 @@ pub(super) mod tests {
             let made = (route.make)(id, body).expect("its own sample").asked;
             let (name, scope) = (route.name, (route.needs_session, route.of_setup));
             let signed = crate::client::sample::signed(route.path);
-            let asked = route.ask(id, body, Some(signed)).expect("a request");
-            let is_signed = matches!(asked.request, GatewayRequest::InSession { .. });
+            let asked = route.ask(id, body, Some(signed)).map(|asked| asked.request);
+            let is_signed = matches!(asked, Ok(GatewayRequest::InSession { .. }));
             match made {
                 Asked::OfAnybody(_) => {
                     assert_eq!(scope, (false, false), "{name}");
@@ -765,7 +934,15 @@ pub(super) mod tests {
                     in_setup.push(name);
                 }
                 Asked::InSession(_) => assert_eq!(scope, (true, false), "{name}"),
+                Asked::AtChosenName(_) => {
+                    assert_eq!(scope, (false, false), "{name}");
+                    assert_eq!(asked, Err(ApiError::NotFound), "{name}");
+                    at_chosen_name.push(name);
+                }
             }
+            let chosen = InstanceName::new("home.example.org").expect("a name");
+            let is_asked = route.ask_at_chosen_name(&chosen).is_ok();
+            assert_eq!(is_asked, route.at_chosen_name, "{name}");
             assert_eq!(is_signed, route.needs_session, "{name}");
             // The setup session opens nothing of a member.
             let session = Some(crate::client::sample::session());
@@ -774,6 +951,27 @@ pub(super) mod tests {
         }
         assert_eq!(of_anybody, OF_ANYBODY);
         assert_eq!(in_setup, IN_SETUP);
+        assert_eq!(at_chosen_name, AT_CHOSEN_NAME);
+    }
+
+    /// Story 8.3: a step of the setup is asked in its session, and what is asked at the chosen name in none, since a
+    /// page of another origin asks it. That one reads.
+    #[test]
+    fn a_step_of_the_setup_takes_its_session_and_the_mark_none() {
+        let called = |name| ROUTES.iter().find(|route| route.name == name).expect(name);
+        for name in ["chooseName", "confirmName"] {
+            let route = called(name);
+            let sample = route.sample.expect("a sample")();
+            let refused = route.ask_in_setup(None, Some(sample.as_str().as_bytes()), None);
+            assert_eq!(refused, Err(ApiError::SetupSessionEnded), "{name}");
+        }
+        let at_chosen_name: Vec<&Route> =
+            ROUTES.iter().filter(|route| route.at_chosen_name).collect();
+        let [mark] = at_chosen_name[..] else {
+            panic!("one route");
+        };
+        assert_eq!(mark.name, "setupMark");
+        assert!(!mark.of_setup && !mark.needs_session && !mark.changes_state);
     }
 
     /// AC5 of Story 7.6 (FR-50, D117): nothing in the table is of a TOTP factor, in its names or in what it takes.
@@ -797,7 +995,13 @@ pub(super) mod tests {
         let sample = route.sample.map(|sample| sample());
         let id = route.takes_id.then(crate::client::sample::id);
         let body = sample.as_ref().map(|call| call.as_str().as_bytes());
-        let ask = route.ask(id, body, Some(crate::client::sample::signed(route.path)));
+        let ask = if route.of_setup {
+            route.ask_in_setup(id, body, Some(crate::client::sample::session()))
+        } else if route.at_chosen_name {
+            route.ask_at_chosen_name(&InstanceName::new("home.example.org").expect("a name"))
+        } else {
+            route.ask(id, body, Some(crate::client::sample::signed(route.path)))
+        };
         ask.expect("its own sample").request.writes() == route.changes_state
     }
 

@@ -29,7 +29,7 @@ fn asked_with(
     }
     let host = host.parse().expect("a host");
     let uri = target.parse().expect("a target");
-    answer(kind, &host, &Method::GET, &uri, &headers, false)
+    answer(kind, &host, &Method::GET, &uri, &headers, false, None)
 }
 
 /// As a browser asks for a page.
@@ -314,7 +314,7 @@ fn nothing_but_a_plain_read_is_for_the_client() {
     for target in ["/", ASSETS[0].path] {
         let uri: Uri = target.parse().expect("a target");
         let is_taken = |method: &Method, has_body| {
-            answer(Kind::Https, &host, method, &uri, &headers, has_body).is_some()
+            answer(Kind::Https, &host, method, &uri, &headers, has_body, None).is_some()
         };
         for method in [Method::GET, Method::HEAD] {
             assert!(is_taken(&method, false), "{method}");

@@ -1,4 +1,4 @@
-// Stories 7.6 and 7.7 in real browsers, with virtual authenticators (web/browser/run.sh): the shipped Gateway before a
+// Stories 7.6 to 7.8 in real browsers, with virtual authenticators (web/browser/run.sh): the shipped Gateway before a
 // Core of the testbed, which enrols the members and pairs their browsers, as no route of the product does.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -8,7 +8,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 
 import { bundle } from "../build.mjs";
-import { routes } from "../src/api/client-api.generated.ts";
+import { byItself, routes } from "../src/api/client-api.generated.ts";
 import { textIn } from "../src/text.ts";
 import { authenticators } from "./authenticator.mjs";
 import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
@@ -127,6 +127,7 @@ async function cuttingProxy() {
   };
 }
 
+let changing;
 let confirming;
 let destinations;
 /** The instance admin, once there is one: each browser has a passkey of theirs. */
@@ -134,6 +135,7 @@ let admin;
 let pairing;
 let elsewhere;
 before(async () => {
+  changing = await moduleOf("changing");
   confirming = await moduleOf("confirming");
   destinations = await moduleOf("destinations");
   pairing = await moduleOf("pairing");
@@ -153,6 +155,7 @@ for (const browser of BROWSERS) {
     let page;
     let held;
     let faults;
+    let requests;
 
     before(async () => {
       launched = await launchForPasskeys(browser);
@@ -166,6 +169,7 @@ for (const browser of BROWSERS) {
       await held?.unplug();
       await context?.close();
       context = await launched.newContext(options);
+      requests = watchRequests();
       page = await context.newPage();
       faults = [];
       page.on("pageerror", (error) => faults.push(String(error)));
@@ -212,6 +216,17 @@ for (const browser of BROWSERS) {
         opening.result.close();
       }, String(counter));
 
+    /** What the browser keeps of its session. */
+    const kept = () =>
+      page.evaluate(async () => {
+        const opening = indexedDB.open("vilicus");
+        await new Promise((resolve) => opening.addEventListener("success", resolve));
+        const asked = opening.result.transaction("kept").objectStore("kept").get("session");
+        await new Promise((resolve) => asked.addEventListener("success", resolve));
+        opening.result.close();
+        return { id: asked.result.id, counter: String(asked.result.counter) };
+      });
+
     const title = (key) => page.getByRole("heading", { level: 1, name: text(key), exact: true });
     const button = (key) => page.getByRole("button", { name: text(key), exact: true });
     const says = (key) => page.getByRole("status").getByText(text(key), { exact: true }).waitFor();
@@ -225,11 +240,69 @@ for (const browser of BROWSERS) {
       await addPairing(where);
     }
 
-    async function addPairing(where = page) {
-      const path = "/assets/pairing.js";
-      await where.route(`**${path}`, (route) => route.fulfill({ contentType: "text/javascript", body: pairing }));
+    const addPairing = (where = page) => addModule("pairing", pairing, where);
+
+    async function addModule(name, body, where) {
+      const path = `/assets/${name}.js`;
+      await where.route(`**${path}`, (route) => route.fulfill({ contentType: "text/javascript", body }));
       await where.evaluate((path) => import(path).then(() => null), path);
     }
+
+    /** What a page reads by itself. */
+    const AGAIN = `${routes.session.path}?${byItself}`;
+
+    /** Follows the requests of the context: what is sent besides the stream, and the pages that have one open. */
+    function watchRequests() {
+      const [open, sent, readings] = [new Set(), [], new Set()];
+      let hasRead = false;
+      const pathOf = (request) => {
+        const { pathname, search } = new URL(request.url());
+        return pathname + search;
+      };
+      const isStream = (path) => path.startsWith(routes.changes.path);
+      context.on("request", (request) => {
+        const path = pathOf(request);
+        if (isStream(path)) {
+          hasRead = false;
+          readings.clear();
+          open.add(request);
+        } else if (path.startsWith("/api/")) {
+          sent.push(path);
+          if (path === AGAIN) {
+            readings.add(request);
+          }
+        }
+      });
+      for (const end of ["requestfinished", "requestfailed"]) {
+        context.on(end, (request) => {
+          open.delete(request);
+          hasRead ||= readings.has(request);
+        });
+      }
+      const streams = () => [...open].map((request) => request.frame().page()).filter((where) => !where.isClosed());
+      return { sent, streams, isSettled: () => streams().length === 1 && hasRead };
+    }
+
+    /** Waits until the page has its stream and read what it says first: it then sends nothing by itself for a while. */
+    const settled = () => until("a stream and a reading", requests.isSettled);
+
+    /** Waits until `isSo`. */
+    async function until(what, isSo) {
+      for (const begun = performance.now(); !(await isSo()); await pause(20)) {
+        assert.ok(performance.now() - begun < 30_000, what);
+      }
+    }
+
+    const heardIn = (where) => where.evaluate(() => globalThis.heard);
+    const hasHeard = (where, id) => async () =>
+      (await heardIn(where)).some(({ changed }) => changed.records.some((record) => record.id === id));
+
+    /** Has the page be seen or not, as when its member goes to another tab. */
+    const show = (where, isSeen) =>
+      where.evaluate((isSeen) => {
+        Object.defineProperty(document, "hidden", { value: !isSeen, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      }, isSeen);
 
     /** Pairs the browser of `where` with the member, and opens the client again. */
     async function pair(member, where = page) {
@@ -264,6 +337,7 @@ for (const browser of BROWSERS) {
     async function signIn() {
       await button("action.sign_in").click();
       await title("session.signed_in").waitFor();
+      await settled();
       return (await session()).value;
     }
 
@@ -865,6 +939,83 @@ for (const browser of BROWSERS) {
       assert.deepEqual(faults, []);
     });
 
+    test("Story 7.7: nothing is said of a confirmation that the Core does not know", async () => {
+      await page.route(/\/assets\/client-.*\.js$/, (route) =>
+        route.fulfill({ contentType: "text/javascript", body: confirming }),
+      );
+      await open();
+      await enrol();
+      const asked = await answered({ begin_step_up: { session: await signIn(), text: "unknown" } });
+      // Whatever became of the first, the second answer is about a request that nobody remembers.
+      const request_id = Buffer.from(randomBytes(16)).toString("base64url");
+      await page.evaluate((asked) => globalThis.showPrompt(asked), { ...asked, request_id });
+      await spoil({ [routes.stepUp.path]: "lost" });
+      await button("action.confirm").click();
+      await title("confirm.in_doubt").waitFor();
+      assert.deepEqual(await stillSpoiled(), []);
+    });
+
+    test("Story 7.7: right after each passkey the browser uses the new id of its session, and a copy gets none", async () => {
+      await page.route(/\/assets\/client-.*\.js$/, (route) =>
+        route.fulfill({ contentType: "text/javascript", body: confirming }),
+      );
+      await open();
+      await enrol();
+      const secret = await signIn();
+      const prove = async () => {
+        await answered({ end_proofs: {} });
+        await page.reload();
+        await addPairing();
+        await title("session.unproven").waitFor();
+        return async () => {
+          await button("action.prove").click();
+          await title("session.signed_in").waitFor();
+        };
+      };
+      const stepUp = async () => {
+        const asked = await answered({ begin_step_up: { session: secret, text: "new id" } });
+        await page.evaluate((asked) => globalThis.showPrompt(asked), asked);
+        return async () => {
+          await button("action.confirm").click();
+          await title("confirm.done").waitFor();
+        };
+      };
+      for (const begin of [prove, stepUp]) {
+        const confirm = await begin();
+        await keepCounter(1000);
+        const before = await kept();
+        await confirm();
+        if (begin === prove) {
+          await settled();
+        }
+        const after = await kept();
+        assert.notEqual(after.id, before.id);
+        const counter = Number(after.counter);
+        assert.ok(counter > 0 && counter < 1000, "the counter begins again, and the new id is used");
+        // The copy has what the browser kept before.
+        await page.evaluate((id) => globalThis.pairing.open(id), before.id);
+        await keepCounter(2000);
+        assert.deepEqual(codeOf(await read(page, routes.sessionId.path)), [403, "request.refused"]);
+        await page.evaluate((id) => globalThis.pairing.open(id), after.id);
+        await keepCounter(after.counter);
+        assert.equal((await read()).status, 200, "the browser goes on");
+      }
+
+      // That use is lost, or the id it asks for first: the member is told what they did, and the next request goes on.
+      for (const path of [routes.session.path, routes.sessionId.path]) {
+        for (const begin of [prove, stepUp]) {
+          const confirm = await begin();
+          await spoil({ [path]: "lost" });
+          await confirm();
+          assert.deepEqual(await stillSpoiled(), []);
+          await page.reload();
+          await addPairing();
+          await title("session.signed_in").waitFor();
+        }
+      }
+      assert.deepEqual(faults, []);
+    });
+
     test("Story 7.7: a connection that is cut has nobody told what is not so", async () => {
       const proxy = await cuttingProxy();
       try {
@@ -918,6 +1069,222 @@ for (const browser of BROWSERS) {
       await page.reload();
       await title("session.signed_in").waitFor();
       assert.deepEqual(faults, []);
+    });
+
+    test("Story 7.8, AC1 and AC2: the tabs of a browser share one stream, and read again what changed", async () => {
+      await open();
+      const member = await enrol();
+      const { sent, streams } = requests;
+      await signIn();
+      const other = await context.newPage();
+      await other.goto(`${ORIGIN}/`);
+      await other.getByRole("heading", { level: 1, name: text("session.signed_in"), exact: true }).waitFor();
+      sent.length = 0;
+      for (const where of [page, other]) {
+        await addModule("changing", changing, where);
+      }
+      const announce = (id, reader) => answered({ announce: { id, reader } });
+      const [ofAnother, own] = [newMember(), newMember()];
+      await until("both listen", async () => (await heardIn(page)).length > 0 && (await heardIn(other)).length > 0);
+      await announce(ofAnother, newMember());
+      await announce(own, member);
+      for (const where of [page, other]) {
+        await until("the notice", hasHeard(where, own));
+        const heard = await heardIn(where);
+        assert.deepEqual(heard.at(-1), { changed: { everything: false, records: [{ id: own, version: "1" }] }, read: "answered" });
+        assert.ok(!JSON.stringify(heard).includes(ofAnother));
+      }
+      assert.deepEqual(streams(), [page]);
+      // Nobody did anything: no request says that the member was there.
+      assert.ok(sent.length > 0 && sent.every((path) => path === AGAIN), String(sent));
+
+      // The tab with the stream is hidden, or closed, and another takes its place.
+      const isOf = (where) => () => streams().length === 1 && streams()[0] === where;
+      await show(page, false);
+      await until("a stream of the other tab", isOf(other));
+      await show(page, true);
+      await other.close();
+      await until("a stream of the first tab", isOf(page));
+      const next = newMember();
+      await until("a notice of it", async () => {
+        await announce(next, member);
+        return hasHeard(page, next)();
+      });
+      assert.deepEqual(streams(), [page]);
+    });
+
+    test("Story 7.8, AC3: a page that nobody sees has no stream, and reads everything once it is seen", async () => {
+      await open();
+      await enrol();
+      const { streams } = requests;
+      await signIn();
+      await show(page, false);
+      await until("no stream", () => streams().length === 0);
+      await show(page, true);
+      await settled();
+    });
+
+    test("Story 7.8: the end of a session ends its stream, and every tab says so", async () => {
+      await open();
+      await enrol();
+      const { streams } = requests;
+      await signIn();
+      const other = await context.newPage();
+      await other.goto(`${ORIGIN}/`);
+      const saysThere = (key) => other.getByRole("heading", { level: 1, name: text(key), exact: true }).waitFor();
+      await saysThere("session.signed_in");
+      await answered({ end_proofs: {} });
+      await title("session.unproven").waitFor();
+      await saysThere("session.unproven");
+      assert.equal(streams().length, 0);
+      await page.bringToFront();
+      await button("action.prove").click();
+      await title("session.signed_in").waitFor();
+      await until("a stream of the same session", () => streams().length === 1);
+      await show(other, false);
+      await show(other, true);
+      await saysThere("session.signed_in");
+      await button("action.sign_out").click();
+      await title("session.signed_out").waitFor();
+      await saysThere("session.signed_out");
+      await until("no stream", () => streams().length === 0);
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 7.8, AC3: without a stream a page reads every 30 seconds, until there is one", async () => {
+      await page.clock.install();
+      await page.addInitScript(() => {
+        Math.random = () => 0.5;
+      });
+      await open();
+      await enrol();
+      const { sent, streams } = requests;
+      const stream = (url) => url.pathname === routes.changes.path;
+      // One that something on the way holds back is none, as one that fails.
+      let refusals = 0;
+      await page.route(stream, (route) => {
+        refusals += 1;
+        return refusals % 2 === 0 ? route.abort() : route.fulfill({ contentType: "text/event-stream", body: ":\n\n" });
+      });
+      await button("action.sign_in").click();
+      await title("session.signed_in").waitFor();
+      const polls = () => sent.filter((path) => path === AGAIN).length;
+      // The clock stands still while something is asked, however long this host takes for it.
+      const isAsking = () =>
+        page.evaluate(async () => {
+          const { held, pending } = await navigator.locks.query();
+          return [...held, ...pending].some(({ name }) => name === "vilicus-session");
+        });
+      const passUntil = (what, isSo) =>
+        until(what, async () => {
+          if (!isSo() && streams().length === 0 && !(await isAsking())) {
+            await page.clock.runFor(500);
+          }
+          return isSo();
+        });
+      // How long each wait is, `web/test/changes.test.mjs` says: here the store and the keys of the browser take a time
+      // of their own, which its clock does not know.
+      await passUntil("some readings", () => polls() >= 3);
+      assert.ok(refusals >= 3, "it tries a stream before each");
+      await page.unroute(stream);
+      await passUntil("a stream", requests.isSettled);
+      const count = polls();
+      // Less than the time after which it is lost.
+      await page.clock.runFor(45_000);
+      await pause(200);
+      assert.equal(polls(), count);
+    });
+
+    test("Story 7.8: a stream without a head, and an id that does not come, hold nobody up for long", async () => {
+      await page.clock.install();
+      await open();
+      await enrol();
+      const isStream = (url) => url.pathname === routes.changes.path;
+      let openings = 0;
+      // Nothing answers it, as behind a proxy that keeps the answer until it ends.
+      await page.route(isStream, () => {
+        openings += 1;
+      });
+      await button("action.sign_in").click();
+      await title("session.signed_in").waitFor();
+      await until("an opening", () => openings === 1);
+      let isOver = false;
+      const reading = read().then((answer) => {
+        isOver = true;
+        return answer;
+      });
+      await page.clock.runFor(4000);
+      assert.equal(isOver, false, "it waits for its turn");
+      await page.clock.runFor(1000);
+      assert.equal((await reading).status, 200);
+      await page.unroute(isStream);
+
+      // The reading that uses the new id of the session has no answer.
+      await answered({ end_proofs: {} });
+      await page.reload();
+      await title("session.unproven").waitFor();
+      let readings = 0;
+      const isReading = (url) => url.pathname === routes.session.path;
+      await page.route(isReading, () => {
+        readings += 1;
+      });
+      await button("action.prove").click();
+      await until("the reading", () => readings === 1);
+      await page.clock.runFor(10_000);
+      await title("session.signed_in").waitFor();
+    });
+
+    test("Story 7.8: what a page reads by itself takes nothing from the screen that is still so", async () => {
+      await open();
+      const member = await enrol();
+      await signIn();
+      const { sent, streams } = requests;
+      const isReading = (url) => url.pathname === routes.session.path;
+      const readings = () => sent.filter((path) => path === AGAIN).length;
+      // It has no answer.
+      const before = readings();
+      let lost = 0;
+      page.on("requestfailed", (request) => {
+        lost += Number(isReading(new URL(request.url())));
+      });
+      await page.route(isReading, (route) => route.abort());
+      await answered({ change_rights: { member } });
+      await until("a reading that fails", () => readings() === before + 1 && lost === 1);
+      await page.unroute(isReading);
+      const shown = () => page.evaluate(() => document.querySelector("vilicus-shell").updateComplete);
+      await shown();
+      assert.equal(await title("session.signed_in").count(), 1);
+
+      // Its answer is from before the member signed out, and is read after that.
+      await page.evaluate((again) => {
+        const real = globalThis.fetch;
+        globalThis.fetch = async (path, options) => {
+          const answer = await real(path, options);
+          if (path === again) {
+            const json = answer.json.bind(answer);
+            answer.json = async () => {
+              globalThis.isWaiting = true;
+              await new Promise((resolve) => {
+                globalThis.goOn = resolve;
+              });
+              return json();
+            };
+          }
+          return answer;
+        };
+      }, AGAIN);
+      await answered({ change_rights: { member } });
+      await page.waitForFunction(() => globalThis.isWaiting);
+      await button("action.sign_out").click();
+      await title("session.signed_out").waitFor();
+      await page.evaluate(async () => {
+        globalThis.goOn();
+        // After whatever the answer had wait for it.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await document.querySelector("vilicus-shell").updateComplete;
+      });
+      assert.equal(await title("session.signed_out").count(), 1);
+      assert.equal(streams().length, 0);
     });
 
     test("what the browser signs is recorded", async () => {

@@ -42,7 +42,7 @@ So that my data is usable for a period I control and locks itself even if I neve
 **AC5 (FR-12, UX-DR4)**
 **Given** an unlocked member
 **When** any page of the member web is shown
-**Then** it displays the remaining unlock time, refreshed through the change stream
+**Then** it displays the remaining unlock time, refreshed through the change stream: the Core announces each change of the window (`Access::announce`), and the page reads it again with `readAgain`, which is no use of the session (D187)
 **And** choosing, extending and ending a window each produce an audit entry
 
 **AC6 (FR-11)**

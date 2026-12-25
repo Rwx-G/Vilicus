@@ -177,7 +177,8 @@ pub(crate) fn admin_service() -> admin::AdminService {
     static RUNTIME: std::sync::LazyLock<Runtime> = std::sync::LazyLock::new(runtime);
     let trail = crate::audit::tests::recording(RUNTIME.handle());
     let bootstrap = crate::bootstrap::tests::nowhere(&trail);
-    admin::AdminService::new(Arc::default(), trail, bootstrap, Arc::default())
+    let names = crate::bootstrap::name::tests::over(bootstrap, &trail);
+    admin::AdminService::new(Arc::default(), trail, names)
 }
 
 pub(crate) fn runtime() -> Runtime {
@@ -356,7 +357,7 @@ pub(crate) fn list(root: &Path, group: &str, pids: &[u32]) {
     fs::write(group.join("cgroup.procs"), pids).expect("written");
 }
 
-fn until(condition: impl Fn() -> bool) {
+pub(crate) fn until(condition: impl Fn() -> bool) {
     let deadline = Instant::now() + LONG;
     while !condition() {
         assert!(Instant::now() < deadline, "it never came true");

@@ -29,7 +29,7 @@ So that the instance has an administrator, a way to be alerted, and backups that
 **AC3 (FR-56, D105, D135)**
 **Given** the admin is authenticated on a setup route
 **When** the admin configures an out-of-browser destination
-**Then** the step completes only after a test notification sent to it is confirmed by the receipt check of Story 8.1 AC4 (open until settled there; the push payload carries no token, D135)
+**Then** the step completes only after a test notification sent to it is confirmed by the receipt check of Story 8.1 AC4 (D188: the reference of the notification, typed in the client; the push payload carries no token, D135)
 
 **AC4 (FR-53, AD-52)**
 **Given** the destination is confirmed
@@ -88,6 +88,8 @@ Without a paired device a passkey opens no session (Story 7.7). `Access::finish_
 
 The key stays in the storage of the page's origin, port included. The passkey is thus created at the address where the admin will sign in, `https://<name>`; on another port, in another browser or after a private window the browser is not paired (R122), and pairing it is Story 9.7.
 
+**Open (R137, from the review of Story 8.3):** behind a proxy the setup is at the instance name for whoever the proxy lets in. Until the bootstrap ended, the Gateway could refuse a client of which the proxy says, by the last address of `X-Forwarded-For`, that it is public, as a listener without a proxy does (D177). The header would be believed only from the proxy that the operator chose, and only to refuse, never to let somebody in. The refusal has to say why, since the router of some homes shows their public address to their own devices, and `packaging/README.md` how each proxy sends the header. To decide here, before the setup at the name leads to an administrator.
+
 **Dependencies:**
 - Story 8.3 (instance name and certificate)
 - Story 7.6 (passkey registration)
@@ -98,4 +100,4 @@ The key stays in the storage of the page's origin, port included. The passkey is
 - `doc/prd.md` FR-4, FR-5, FR-53, FR-56, UJ-1
 - `doc/architecture-spine.md` AD-31, AD-52
 - `doc/architecture.md` section 7.1
-- `doc/decisions.md` D76, D101, D105, D106, D128, D135, D184 (no session without a paired device: the browser of the instance admin is registered with the passkey, AC12)
+- `doc/decisions.md` D76, D101, D105, D106, D128, D135, D184 (no session without a paired device: the browser of the instance admin is registered with the passkey, AC12), D188 (`Stage::test` and `Stage::confirm` of the Core)

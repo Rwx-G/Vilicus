@@ -4,7 +4,9 @@
 //!
 //! While the bootstrap is pending, whoever sets the instance up shows first that they can read this host: they type
 //! the bootstrap token, 128 random bits, into the setup page. The Core draws one as it finds out that the bootstrap
-//! is pending, so at each of its starts, and writes it to its log, which is the one token a log of the Core has.
+//! is pending and that the instance has no name yet, so at each of its starts until then, and writes it to its log, which
+//! is the one token a log of the Core has. With its name the instance may be reached from further away, by a proxy, so
+//! nothing opens its setup from then on unless root asked for it.
 //! Root has another one made with `vilicus bootstrap token`. There is one at most. It is good once, for
 //! [`ONE_TIME_TOKEN_LIFETIME`], and is in memory alone: neither a restart nor a power cut leaves one behind.
 //!
@@ -14,14 +16,14 @@
 //! # The session of the setup
 //!
 //! The browser that gave the token has the setup, alone, by a secret of which the Core keeps a hash. It ends after
-//! [`SESSION_IDLE`], with the process, and when root has another token made: that is the way to take the setup back
-//! from whoever used the token first. A step of the setup asks for it with [`Bootstrap::hold`], and asks again, with
+//! [`SESSION_IDLE`] without a step, after [`SESSION_LIFETIME`] whatever it did, with the process, and when root has
+//! another token made: that is the way to take the setup back from whoever used the token first. A step of the setup asks for it with [`Bootstrap::hold`], and asks again, with
 //! [`Hold::stands`], in the job of `core.db` that stores what it did. Root's token takes its place in such a job as
 //! well, so what the browser before did is stored earlier, and seen, or is refused.
 //!
-//! No route leads to a step yet: Story 8.3, whose steps are the first uses of this session, has each of them prolong
-//! it, within `SESSION_LIFETIME`. What a step did belongs in `core.db`, so that a setup that was left goes on where
-//! it was, a week later or after a power cut, with a new token.
+//! A step prolongs it once it is done ([`Bootstrap::prolong`]); to look at how far the setup is does not. What a step
+//! did is in `core.db`, so that a setup that was left goes on where it was, a week later or after a power cut, with a
+//! new token. The first steps, which give the instance its name, are in [`name`].
 //!
 //! # Wrong tokens
 //!
@@ -50,20 +52,23 @@ use std::time::Duration;
 use vilicus_crypto::{os_random, sha256};
 use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::audit::AuditOutcome;
-use vilicus_proto::client::{ApiError, InstanceState, SetupCode, SetupState};
-use vilicus_proto::gateway::NewSetupSession;
+use vilicus_proto::client::{ApiError, InstanceState, SetupCode};
 use vilicus_proto::one_time_token::{ONE_TIME_TOKEN_LEN, OneTimeToken};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_storage::{CORE_FILE_NAME, CoreTables, WRAPPERS_FILE_NAME};
 use vilicus_types::{
-    ClientFacingError, ONE_TIME_TOKEN_LIFETIME, SESSION_IDLE, SHA256_LEN, Tier, UtcMillis,
+    ClientFacingError, ONE_TIME_TOKEN_LIFETIME, SESSION_IDLE, SESSION_LIFETIME, SHA256_LEN, Tier,
+    UtcMillis,
 };
 
+use self::name::SETUP_ENDED_FILE;
 use crate::audit::{Authentication, Standing, Trail};
 use crate::clock::Clocks;
 use crate::core_db::Opening;
 use crate::log;
 use crate::passkeys::access::{Entries, Entry};
+
+pub(crate) mod name;
 
 /// The command that has another token made, as the Core's log names it.
 pub const TOKEN_COMMAND: &str = "vilicus bootstrap token";
@@ -74,6 +79,9 @@ pub const ENDED_FILE: &str = "bootstrap-ended";
 /// The domains of the hashes, which each digest starts with (D124).
 const TOKEN_DOMAIN: &[u8] = b"vilicus/v1/bootstrap-token";
 const SESSION_DOMAIN: &[u8] = b"vilicus/v1/setup-session";
+
+/// Length of a mark, in bytes ([`name`]).
+const MARK_LEN: usize = 32;
 
 /// Tokens that are over and still known. `[ASSUMPTION]`: root makes fewer during one setup.
 const OVER_KNOWN: usize = 16;
@@ -97,6 +105,16 @@ struct Session {
     secret: Hash,
     since: UtcMillis,
     opened: Duration,
+    /// When it was opened, or its last step was done.
+    used: Duration,
+    /// What shows that its browser reached the instance under the name chosen last; `None` when none could be drawn.
+    mark: Option<[u8; MARK_LEN]>,
+}
+
+/// A mark nobody was told yet.
+fn draw_mark() -> Option<[u8; MARK_LEN]> {
+    let mut mark = [0; MARK_LEN];
+    os_random(&mut mark).ok().map(|()| mark)
 }
 
 /// The session of a setup, by what stands for its secret.
@@ -174,7 +192,10 @@ impl Pending {
         let is_over = match &self.holder {
             Holder::Nobody => false,
             Holder::Bearer(waiting) => now.saturating_sub(waiting.made) >= ONE_TIME_TOKEN_LIFETIME,
-            Holder::Browser(session) => now.saturating_sub(session.opened) >= SESSION_IDLE,
+            Holder::Browser(session) => {
+                now.saturating_sub(session.used) >= SESSION_IDLE
+                    || now.saturating_sub(session.opened) >= SESSION_LIFETIME
+            }
         };
         if is_over {
             self.replace(Holder::Nobody, Over::Expired);
@@ -305,20 +326,29 @@ impl Bootstrap {
         let core_db = self.0.core_db.get();
         let core_db = core_db.ok_or(ApiError::StorageUnavailable)?;
         let (data, now) = (self.0.data.clone(), self.0.clocks.read().wall);
-        let has_ended = core_db.bootstrap(move |tables| has_ended(tables, &data, now));
-        let has_ended = has_ended.await.map_err(|_| ApiError::StorageUnavailable)?;
+        let read = core_db.bootstrap(move |tables| {
+            Ok((
+                has_ended(tables, &data, now)?,
+                tables.instance_name()?.is_some(),
+            ))
+        });
+        let (has_ended, is_named) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
         let now = self.now();
         let mut stage = self.stage();
         if has_ended {
             *stage = Stage::Ended;
         } else if matches!(*stage, Stage::Unknown) {
             let mut pending = Pending::new(now);
-            match draw() {
-                Ok(token) => {
+            match (!is_named).then(draw) {
+                None => log::line(format_args!(
+                    "this instance has its name and no administrator yet. Run `{TOKEN_COMMAND}` as root for a code \
+                     that opens its setup there"
+                )),
+                Some(Ok(token)) => {
                     tell(&token);
                     pending.wait_for(token, now);
                 }
-                Err(_) => log::line(format_args!(
+                Some(Err(_)) => log::line(format_args!(
                     "no setup code could be drawn: run `{TOKEN_COMMAND}` as root for one"
                 )),
             }
@@ -342,6 +372,11 @@ impl Bootstrap {
                 bootstrap_complete: true,
             }),
         }
+    }
+
+    /// Whether the bootstrap is known to be pending.
+    fn is_pending(&self) -> bool {
+        matches!(*self.stage(), Stage::Pending(_))
     }
 
     /// Whether the bootstrap is known to have ended.
@@ -377,20 +412,70 @@ impl Bootstrap {
         }
     }
 
-    /// How far the setup is for the browser that shows `secret`, or nothing. It is no use of its session.
-    pub(crate) fn setup(&self, secret: Option<&SessionSecret>) -> Result<SetupState, ApiError> {
+    /// Whether the browser that shows `secret`, or nothing, has the setup. It is no use of its session.
+    pub(crate) fn has_the_setup(&self, secret: Option<&SessionSecret>) -> Result<bool, ApiError> {
         let shown = secret.map(|secret| hash(SESSION_DOMAIN, secret.as_bytes()));
-        self.pending(|pending, now| match pending.holder(now) {
-            Holder::Browser(session) if Some(session.secret) == shown => SetupState::Open,
-            _ => SetupState::CodeNeeded,
+        self.pending(|pending, now| {
+            matches!(pending.holder(now), Holder::Browser(held) if Some(held.secret) == shown)
         })
     }
 
-    fn is_held_by(&self, session: SetupSession) -> bool {
-        let is_held = self.pending(|pending, now| {
-            matches!(pending.holder(now), Holder::Browser(held) if held.secret == session.0)
+    /// Does `work` with `session` and the moment, when it has the setup.
+    fn session<T>(
+        &self,
+        session: SetupSession,
+        work: impl FnOnce(&mut Session, Duration) -> T,
+    ) -> Option<T> {
+        let done = self.pending(|pending, now| match pending.holder(now) {
+            Holder::Browser(held) if held.secret == session.0 => Some(work(held, now)),
+            _ => None,
         });
-        is_held == Ok(true)
+        done.ok().flatten()
+    }
+
+    fn is_held_by(&self, session: SetupSession) -> bool {
+        self.session(session, |_, _| ()).is_some()
+    }
+
+    /// A step of `session` is done, so it has [`SESSION_IDLE`] again.
+    fn prolong(&self, session: SetupSession) {
+        self.session(session, |held, now| held.used = now);
+    }
+
+    /// What shows that the browser that has the setup reached the instance under its chosen name.
+    fn mark(&self) -> Option<[u8; MARK_LEN]> {
+        let mark = self.pending(|pending, now| match pending.holder(now) {
+            Holder::Browser(session) => session.mark,
+            _ => None,
+        });
+        mark.ok().flatten()
+    }
+
+    /// Gives `session` another mark. The one before is good for nothing.
+    fn spend_mark(&self, session: SetupSession) -> Option<[u8; MARK_LEN]> {
+        let spent = self.session(session, |held, _| {
+            std::mem::replace(&mut held.mark, draw_mark())
+        });
+        spent.flatten()
+    }
+
+    /// Whether `given` is the mark of `session`, which is spent by it.
+    fn take_mark(&self, session: SetupSession, given: &[u8]) -> bool {
+        // By their hashes: how long it takes says nothing of a mark that would match.
+        self.spend_mark(session)
+            .is_some_and(|mark| hash(SESSION_DOMAIN, &mark) == hash(SESSION_DOMAIN, given))
+    }
+
+    /// Takes the setup from whoever has it, or could have it by a token.
+    fn take_back(&self) -> Result<(), NoToken> {
+        match &mut *self.stage() {
+            Stage::Unknown => Err(NoToken::Unknown),
+            Stage::Ended => Err(NoToken::Ended),
+            Stage::Pending(pending) => {
+                pending.replace(Holder::Nobody, Over::Expired);
+                Ok(())
+            }
+        }
     }
 
     /// The setup for a step of the browser that shows `secret`, or `None` when it does not have it. It reads first
@@ -412,7 +497,7 @@ impl Bootstrap {
     /// The audit log is asked for room before the token is spent, and `core.db` whether the bootstrap ended after
     /// all, and neither for a token that is refused. Of two browsers with one token the first to be here gets the
     /// setup.
-    pub(crate) async fn open(&self, code: &SetupCode) -> Result<NewSetupSession, ApiError> {
+    pub(crate) async fn open(&self, code: &SetupCode) -> Result<SessionSecret, ApiError> {
         let typed = OneTimeToken::from_text(&code.code);
         self.checked(typed.as_ref())?;
         let ready = self.0.trail.ready(Tier::HumanOnly, Standing::Ordinary);
@@ -427,6 +512,8 @@ impl Bootstrap {
                 secret: hash(SESSION_DOMAIN, &secret),
                 since,
                 opened: now,
+                used: now,
+                mark: draw_mark(),
             };
             pending.replace(Holder::Browser(session), Over::Used);
             Ok(())
@@ -441,10 +528,7 @@ impl Bootstrap {
             .trail
             .authenticated(None, Authentication::Setup, done)
             .await;
-        Ok(NewSetupSession {
-            secret: SessionSecret::from_bytes(secret),
-            state: SetupState::Open,
-        })
+        Ok(SessionSecret::from_bytes(secret))
     }
 
     fn checked(&self, typed: Option<&OneTimeToken>) -> Result<(), ApiError> {
@@ -574,9 +658,14 @@ fn is_there(path: &Path) -> io::Result<bool> {
 
 /// Whether the directory `data` can be read and has nothing of an instance.
 fn has_nothing(data: &Path) -> bool {
-    [CORE_FILE_NAME, WRAPPERS_FILE_NAME, ENDED_FILE]
-        .iter()
-        .all(|name| matches!(is_there(&data.join(name)), Ok(false)))
+    [
+        CORE_FILE_NAME,
+        WRAPPERS_FILE_NAME,
+        ENDED_FILE,
+        SETUP_ENDED_FILE,
+    ]
+    .iter()
+    .all(|name| matches!(is_there(&data.join(name)), Ok(false)))
 }
 
 fn make_file(path: &Path) -> io::Result<()> {

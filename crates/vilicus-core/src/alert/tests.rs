@@ -787,9 +787,9 @@ fn what_is_over_waits_until_it_is_stored() {
         assert_eq!(stored, result);
         given
     };
-    assert_eq!(given(&[missing, renewed], Err(())), [missing]);
+    assert_eq!(given(&[renewed], Err(())), [missing]);
     // One that ends again while the last end of it is stored may be of an alert raised in between.
-    assert_eq!(given(&[missing], Ok(())), [missing, renewed]);
+    assert_eq!(given(&[missing], Ok(())), [renewed, missing]);
     assert_eq!(given(&[], Ok(())), [missing]);
     assert!(!alerts.is_waiting());
 }
@@ -822,14 +822,14 @@ fn what_was_said_last_of_an_alert_holds() {
         let not_after = at(number);
         InstanceAdminAlert::CertificateExpiring { not_after }.into()
     };
-    alerts.raise(certificate(1));
     alerts.raise(certificate(2));
+    alerts.raise(certificate(1));
     alerts.end(Over::Certificates { before: at(3) });
     alerts.raise(certificate(2));
     let expected = [
         (missing, true),
-        (certificate(1), true),
         (certificate(2), false),
+        (certificate(1), true),
     ];
     assert_eq!(write(&mut store), expected);
 }

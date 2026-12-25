@@ -482,6 +482,7 @@ fn an_alert_keeps_its_count_and_its_deliveries() {
                 raised_at: at(10),
                 last_raised_at: at(20),
                 times: 2,
+                over_at: None,
                 deliveries: vec![
                     delivery(
                         AlertRecipient::InstanceAdmin,
@@ -995,6 +996,30 @@ fn what_is_dropped_is_written_over() {
     let mut bytes = *b"tk_1";
     write_over(&mut bytes);
     assert_eq!(bytes, [0; 4]);
+}
+
+/// What an alert is about is over once, until it is raised again.
+#[test]
+fn an_alert_is_over_until_it_is_raised_again() {
+    let (_dir, mut store) = created("core-alert-over");
+    let alert = NewAlert {
+        audience: AlertAudience::InstanceAdmin,
+        kind: "a_kind",
+        parameters: "",
+        cause: "",
+        is_security: false,
+    };
+    within(&mut store, |tables| {
+        let id = tables.insert_alert(&alert, 1, at(1))?;
+        let over_at = || Ok::<_, Error>(tables.alert(id)?.expect("kept").over_at);
+        assert_eq!(over_at()?, None);
+        tables.end_alert(id, at(2))?;
+        tables.end_alert(id, at(3))?;
+        assert_eq!(over_at()?, Some(at(2)));
+        tables.repeat_alert(id, "", 1, at(4))?;
+        assert_eq!(over_at()?, None);
+        Ok(())
+    });
 }
 
 #[test]

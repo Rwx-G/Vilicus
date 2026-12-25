@@ -740,6 +740,51 @@ fn a_queue_full_of_security_alerts_loses_none() {
     );
 }
 
+/// Review of Story 8.1, L-7: an alert whose cause is over stays, and says so until it is raised again.
+#[test]
+fn an_alert_whose_cause_is_over_says_so() {
+    let (_, mut store) = new_store("alerts-over");
+    let at = |number| UtcMillis::from_millis(noon().as_millis() + number).expect("a time");
+    let to_admin = |not_after| InstanceAdminAlert::CertificateExpiring { not_after }.into();
+    let to_adults = |not_after| AdultsAlert::CertificateExpiring { not_after }.into();
+    let missing = InstanceAdminAlert::GatewaySocketMissing.into();
+    let old: [Alert; 2] = [to_admin(at(1)), to_adults(at(1))];
+    let new: Alert = to_admin(at(2));
+    for alert in old.iter().chain([&new, &missing]) {
+        raise(&mut store, alert);
+    }
+    let over = |store: &mut CoreStore| -> Vec<Alert> {
+        let over = all(store).into_iter().filter(|one| one.over_at.is_some());
+        over.map(|one| one.alert).collect()
+    };
+    let end = |store: &mut CoreStore, what| {
+        within(store, |tables| queue::end(tables, what, noon()));
+    };
+    assert!(over(&mut store).is_empty());
+    end(&mut store, Over::Certificates { before: at(2) });
+    assert_eq!(over(&mut store), old);
+    end(&mut store, Over::GatewaySocketMissing);
+    assert_eq!(over(&mut store).last(), Some(&missing));
+    raise(&mut store, &missing);
+    assert_eq!(over(&mut store), old);
+    assert_eq!(all(&mut store).len(), 4);
+}
+
+/// What is over waits for `core.db` as an alert does.
+#[test]
+fn what_is_over_waits_until_it_is_stored() {
+    let alerts = Alerts::default();
+    alerts.end(Over::GatewaySocketMissing);
+    alerts.end(Over::GatewaySocketMissing);
+    assert!(alerts.is_waiting());
+    let taken = alerts.over();
+    assert_eq!(taken, [Over::GatewaySocketMissing]);
+    let before = noon();
+    alerts.end(Over::Certificates { before });
+    alerts.over_is_stored(&taken);
+    assert_eq!(alerts.over(), [Over::Certificates { before }]);
+}
+
 /// AC5: what cannot be written waits, in order, and is in the log from the start.
 #[test]
 fn an_alert_that_cannot_be_written_waits() {

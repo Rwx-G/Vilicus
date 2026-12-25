@@ -90,7 +90,7 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::time::Instant;
 use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
-use crate::alert::{Alerts, InstanceAdminAlert};
+use crate::alert::{Alerts, InstanceAdminAlert, Over};
 use crate::audit::Trail;
 use crate::availability::ModuleStates;
 use crate::bootstrap::Bootstrap;
@@ -280,12 +280,22 @@ fn listen_gateway(
         trail.clone(),
         clocks,
     );
-    if let Err(error) = sockets.listen_peer(unit, cgroups, Arc::new(service)) {
+    tell_listening(
+        sockets.listen_peer(unit, cgroups, Arc::new(service)),
+        alerts,
+    );
+}
+
+/// Says that the Gateway has no socket, or that this is over.
+fn tell_listening(listened: Result<(), SocketError>, alerts: &Alerts) {
+    if let Err(error) = listened {
         log::line(format_args!(
             "the Gateway has no socket, and nobody is served over the network: {error}. Once that is settled, \
              restart vilicus.target"
         ));
         alerts.raise(InstanceAdminAlert::GatewaySocketMissing);
+    } else {
+        alerts.end(Over::GatewaySocketMissing);
     }
 }
 

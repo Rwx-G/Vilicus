@@ -139,6 +139,7 @@ const SCHEMA: &str = "
         raised_at INTEGER NOT NULL,
         last_raised_at INTEGER NOT NULL,
         times INTEGER NOT NULL CHECK (times >= 1),
+        over_at INTEGER,
         UNIQUE (cause, kind, audience)
     ) STRICT;
     CREATE TABLE alert_deliveries (
@@ -411,6 +412,8 @@ pub struct AlertRow {
     pub last_raised_at: UtcMillis,
     /// How many times it was raised.
     pub times: u32,
+    /// Since when what it is about is over, where the Core knows it.
+    pub over_at: Option<UtcMillis>,
     /// Its deliveries, by recipient; empty until it is addressed.
     pub deliveries: Vec<AlertDeliveryRow>,
 }
@@ -958,10 +961,11 @@ fn suspension_of(row: &Row<'_>) -> Result<SuspensionRow> {
 }
 
 const ALERT_COLUMNS: &str =
-    "id, audience, kind, parameters, is_security, raised_at, last_raised_at, times";
+    "id, audience, kind, parameters, is_security, raised_at, last_raised_at, times, over_at";
 
 fn alert_of(row: &Row<'_>) -> Result<AlertRow> {
     let column = |column| malformed("alerts", column);
+    let over_at: Option<i64> = row.get(8)?;
     Ok(AlertRow {
         id: AlertId(row.get(0)?),
         audience: member_of(
@@ -976,6 +980,9 @@ fn alert_of(row: &Row<'_>) -> Result<AlertRow> {
         raised_at: instant(row.get(5)?, column("raised_at"))?,
         last_raised_at: instant(row.get(6)?, column("last_raised_at"))?,
         times: row.get(7)?,
+        over_at: over_at
+            .map(|over| instant(over, column("over_at")))
+            .transpose()?,
         deliveries: Vec::new(),
     })
 }
@@ -1623,8 +1630,8 @@ impl CoreTables<'_> {
         at: UtcMillis,
     ) -> Result<()> {
         self.change(
-            "UPDATE alerts SET times = min(times + ?4, ?5), last_raised_at = ?2, parameters = ?3 \
-             WHERE id = ?1",
+            "UPDATE alerts SET times = min(times + ?4, ?5), last_raised_at = ?2, parameters = ?3, \
+             over_at = NULL WHERE id = ?1",
             rusqlite::params![id.0, at.as_millis(), parameters, times, u32::MAX],
         )
         .map(drop)
@@ -1641,6 +1648,15 @@ impl CoreTables<'_> {
         self.change(
             "DELETE FROM alert_deliveries WHERE alert = ?1 AND recipient = ?2",
             rusqlite::params![id.0, recipient_bytes(recipient)],
+        )
+        .map(drop)
+    }
+
+    /// What the alert `id` is about is over at `at`, unless it is so already.
+    pub fn end_alert(&self, id: AlertId, at: UtcMillis) -> Result<()> {
+        self.change(
+            "UPDATE alerts SET over_at = ?2 WHERE id = ?1 AND over_at IS NULL",
+            rusqlite::params![id.0, at.as_millis()],
         )
         .map(drop)
     }

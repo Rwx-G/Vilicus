@@ -30,7 +30,7 @@ use vilicus_storage::{
 };
 use vilicus_types::{AlertAudience, AlertDeliveryState, Id, UtcMillis};
 
-use super::{Alert, InstanceAdminAlert};
+use super::{Alert, InstanceAdminAlert, Over};
 
 /// The alerts the queue holds, delivered ones included. `[ASSUMPTION]`.
 pub const ALERT_QUEUE_MAX: u64 = 1_000;
@@ -48,6 +48,8 @@ pub struct QueuedAlert {
     pub last_raised_at: UtcMillis,
     /// How many times it was raised.
     pub times: u32,
+    /// Since when what it is about is over, where the Core knows it ([`Over`]): it stays, and says so.
+    pub over_at: Option<UtcMillis>,
     /// Where its delivery to each recipient stands; empty until it is addressed.
     pub deliveries: Vec<AlertDeliveryRow>,
 }
@@ -121,6 +123,7 @@ fn stored(row: AlertRow) -> Option<QueuedAlert> {
         raised_at: row.raised_at,
         last_raised_at: row.last_raised_at,
         times: row.times,
+        over_at: row.over_at,
         deliveries: row.deliveries,
     })
 }
@@ -159,6 +162,17 @@ pub(crate) fn raise(
         return raise(tables, &InstanceAdminAlert::AlertsDropped.into(), times, at);
     }
     tables.insert_alert(&new, times, at).map(drop)
+}
+
+/// Notes on the alerts that `over` ends that what they are about is over. Each stays, and is still told to whoever does
+/// not have it.
+pub(crate) fn end(tables: &CoreTables<'_>, over: Over, at: UtcMillis) -> Result<()> {
+    for one in all(tables)? {
+        if over.ends(&one.alert) {
+            tables.end_alert(one.id, at)?;
+        }
+    }
+    Ok(())
 }
 
 /// The members who are told what is for the adults: those who have a passkey (D188).

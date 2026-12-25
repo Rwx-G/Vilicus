@@ -800,10 +800,14 @@ impl Keeper {
             audit_end,
             ..
         } = self;
+        let over = alerts.over();
         let (turn, reminders) = alerts.drain(|waiting| {
             store.transaction(|tables| {
                 for one in waiting {
                     queue::raise(tables, &one.alert, one.times, now.wall)?;
+                }
+                for one in &over {
+                    queue::end(tables, *one, now.wall)?;
                 }
                 let reminders = remind_of_losses(tables, now.wall)?;
                 let turn = time.turn(tables, now, must_save)?;
@@ -817,6 +821,7 @@ impl Keeper {
                 Ok::<_, vilicus_storage::Error>((turn, reminders))
             })
         })?;
+        alerts.over_is_stored(&over);
         self.time.committed(turn);
         self.suspended.store(turn.suspended, Ordering::SeqCst);
         if let Some(alert) = turn.alert() {

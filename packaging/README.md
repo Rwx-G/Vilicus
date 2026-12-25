@@ -50,7 +50,8 @@ Vilicus stays stopped until you start it.
 ## Setting up a new instance
 
 A new instance belongs to nobody yet. Its setup page, on port 8444, is served to private addresses alone, and opens
-with a setup code that only root of this host can read. As root:
+with a setup code. Root reads that code with the command below; whoever reads the journal of the Core can read the one
+that the Core makes as it starts (see "The code" below). As root:
 
 ```
 vilicus status
@@ -59,8 +60,10 @@ vilicus status
 It shows the addresses of the page, the SHA-256 fingerprint of its temporary certificate, and the setup code.
 
 1. Open one of the addresses on a device at home. The browser warns of the certificate, which this host made itself.
-2. Have the browser show that certificate, and compare its SHA-256 fingerprint with the one of `vilicus status`. If they
-   differ, another machine answers in the place of this one: do not type the code.
+2. Have the browser show that certificate, and compare its SHA-256 fingerprint with the one of `vilicus status`, all of
+   it. Colons and capitals do not matter: Firefox shows it as the command does, and cuts it short until you click it;
+   Chrome shows small letters without colons, and a second value, which is of the public key: take the one of the
+   certificate. If they differ, another machine answers in the place of this one: do not type the code.
 3. Type the setup code. Capitals, spaces and hyphens do not matter.
 
 Set the instance up soon after you installed it, in one go, and from a device on the host's own network. What the browser
@@ -82,8 +85,8 @@ one.
   the setup again. A copy of the whole directory from before the setup ended does: put none back.
 - **A setup page that says that too many codes came from your address** limits that address alone, and the code stays
   good. Wait half a minute. Behind a NAT, a port forward or a reverse proxy, you have one address with everybody who
-  comes that way, and somebody else there can use up your tries: open the page on a device of the host's own network, or
-  on the host itself, at `https://127.0.0.1:8444`.
+  comes that way, and somebody else there can use up your tries: open the page on a device that is on the same network as the
+  host, or on the host itself, at `https://127.0.0.1:8444`.
 
 ## The two keys
 

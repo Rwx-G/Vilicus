@@ -16,6 +16,7 @@ mod client;
 mod http;
 mod listener;
 mod log;
+mod pages;
 mod process;
 mod server;
 pub mod socket_units;

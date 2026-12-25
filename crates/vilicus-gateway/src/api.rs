@@ -1,14 +1,17 @@
 //! The client API (spine AD-14): JSON over HTTP on one side, one typed request to the Core on the other.
 //!
-//! [`ROUTES`] is all the Gateway answers. A route names the request it becomes and how the answer is written,
-//! so the Gateway has no other way to the Core, and none of its paths leads to the MCP server, which has a
-//! socket of its own that this unit cannot reach. What the service gives hyper is a [`ClientJson`], a declared
-//! type or a declared error, which only `vilicus-proto` makes. What hyper refuses itself
+//! [`ROUTES`] is all the Gateway answers beside the files of the web client (`pages`). A route names the request it
+//! becomes and how the answer is written, so the Gateway has no other way to the Core, and none of its paths leads
+//! to the MCP server, which has a socket of its own that this unit cannot reach. What the service gives hyper is a
+//! [`ClientJson`], a declared type or a declared error, which only `vilicus-proto` makes. What hyper refuses itself
 //! has a status and no body, or no answer at all.
 
 use std::net::IpAddr;
 
-use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTIONS};
+use hyper::header::{
+    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, HeaderValue,
+    X_CONTENT_TYPE_OPTIONS,
+};
 use hyper::{Method, Response, StatusCode, Uri};
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
 use vilicus_types::ClientFacingError;
@@ -47,11 +50,10 @@ fn route(method: &Method, uri: &Uri) -> Result<&'static Route, Box<Response<Clie
         .find(|route| route.method.as_str() == method.as_str())
     else {
         let allowed: Vec<&str> = on_path.iter().map(|route| route.method.as_str()).collect();
-        let mut response = refusal(ApiError::MethodNotAllowed);
-        if let Ok(allowed) = HeaderValue::from_str(&allowed.join(", ")) {
-            response.headers_mut().insert(ALLOW, allowed);
-        }
-        return Err(Box::new(response));
+        return Err(Box::new(refusal_of(
+            ApiError::MethodNotAllowed,
+            &allowed.join(", "),
+        )));
     };
     if uri.query().is_some() {
         return Err(Box::new(refusal(ApiError::QueryRefused)));
@@ -135,6 +137,17 @@ pub(crate) fn refusal(error: ApiError) -> Response<ClientJson> {
     written(status(error), error.to_json())
 }
 
+/// The refusal of a request for something that `allowed` methods read. The answer that another is not allowed names
+/// them (RFC 9110, 15.5.6).
+pub(crate) fn refusal_of(error: ApiError, allowed: &str) -> Response<ClientJson> {
+    let mut response = refusal(error);
+    if let (ApiError::MethodNotAllowed, Ok(allowed)) = (error, HeaderValue::from_str(allowed)) {
+        response.headers_mut().insert(ALLOW, allowed);
+    }
+    response
+}
+
+/// An answer that is JSON, that no browser keeps, and that no page of another origin reads, embeds or shows.
 fn written(status: StatusCode, body: ClientJson) -> Response<ClientJson> {
     let mut response = Response::new(body);
     *response.status_mut() = status;
@@ -143,6 +156,14 @@ fn written(status: StatusCode, body: ClientJson) -> Response<ClientJson> {
         (CONTENT_TYPE, "application/json"),
         (CACHE_CONTROL, "no-store"),
         (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (
+            CONTENT_SECURITY_POLICY,
+            "default-src 'none'; frame-ancestors 'none'",
+        ),
+        (
+            HeaderName::from_static("cross-origin-resource-policy"),
+            "same-origin",
+        ),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }

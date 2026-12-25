@@ -1,0 +1,25 @@
+/* src/client.css */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#faf8f6, #15181f);
+  --surface: light-dark(#ffffff, #1c2130);
+  --ink: light-dark(#1c2130, #f3f1ee);
+  --quiet: light-dark(#5a5f6e, #a9adb9);
+  --line: light-dark(#e2ddd7, #343a4b);
+  --accent: light-dark(#a8322a, #ef6a55);
+  --accent-hover: light-dark(#8c2821, #f58a78);
+  --accent-text: light-dark(#a8322a, #ef6a55);
+  --on-accent: light-dark(#ffffff, #15181f);
+  --focus: light-dark(#1c2130, #ffffff);
+  --margin: max(1.25rem, env(safe-area-inset-left), env(safe-area-inset-right));
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.0625rem / 1.55 system-ui, sans-serif;
+}
+vilicus-shell:not(:defined) {
+  display: block;
+  padding: 2rem var(--margin);
+}

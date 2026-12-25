@@ -12,13 +12,13 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
-use hyper::Request;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::header::{HOST, HeaderMap};
 use hyper::http::uri::Authority;
 use hyper::rt::{Read, ReadBufCursor, Sleep, Timer, Write};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
+use hyper::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::timeout;
 
@@ -26,6 +26,8 @@ use vilicus_proto::client::{ApiError, ClientJson};
 
 use crate::api;
 use crate::client::Core;
+use crate::listener::Kind;
+use crate::pages;
 
 /// What one connection may take. `[ASSUMPTION]`: no document fixes these values, and Story 7.8, whose streams
 /// last, revises them.
@@ -53,8 +55,10 @@ impl HttpLimits {
     };
 }
 
-/// Serves the API over `stream`, to a client at the address `from` ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes.
+/// Serves the client and the API over `stream`, taken by a listener of `kind` from a client at the address `from`
+/// ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes.
 pub(crate) async fn serve(
+    kind: Kind,
     stream: impl AsyncRead + AsyncWrite + Unpin,
     from: Option<IpAddr>,
     core: Arc<Core>,
@@ -66,12 +70,18 @@ pub(crate) async fn serve(
         async move {
             let has_body = !request.body().is_end_stream();
             let (method, uri) = (request.method(), request.uri());
-            let response = if has_one_host(request.headers()) {
-                api::answer(&core, from, method, uri, has_body).await
-            } else {
-                api::refusal(ApiError::BadHost)
+            let headers = request.headers();
+            let Some(host) = one_host(headers) else {
+                return whole(api::refusal(ApiError::BadHost).map(Answer::Json));
             };
-            Ok::<_, Infallible>(response.map(|body| Whole(Some(body))))
+            if let Some(page) = pages::answer(kind, &host, method, uri, headers, has_body) {
+                return whole(page.map(Answer::Client));
+            }
+            if let Some(error) = pages::refusal(method, uri, has_body) {
+                return whole(api::refusal_of(error, pages::ALLOWED).map(Answer::Json));
+            }
+            let answer = api::answer(&core, from, method, uri, has_body).await;
+            whole(answer.map(Answer::Json))
         }
     });
     let connection = http1::Builder::new()
@@ -96,15 +106,14 @@ pub(crate) async fn serve(
     }
 }
 
-/// Whether a request says once, in the form of one, which host it is for (RFC 9112, 3.2). Which hosts are this
+/// The host a request is for, if it says so once and in the form of one (RFC 9112, 3.2). Which hosts are this
 /// one's is not looked at (Story 7.6, AC10).
-fn has_one_host(headers: &HeaderMap) -> bool {
+fn one_host(headers: &HeaderMap) -> Option<Authority> {
     let mut hosts = headers.get_all(HOST).iter();
     let (Some(host), None) = (hosts.next(), hosts.next()) else {
-        return false;
+        return None;
     };
-    let host = host.to_str().ok().and_then(|host| host.parse().ok());
-    host.is_some_and(|host| is_host(&host))
+    host.to_str().ok()?.parse().ok().filter(is_host)
 }
 
 /// A name or an address, alone or with a port: a browser sends nothing else, and the grammar of an authority has
@@ -193,9 +202,35 @@ impl Timer for Timers {
     }
 }
 
-/// The body of every answer of this crate, there as a whole. It is a [`ClientJson`] until hyper takes it, so
-/// nothing else can be one.
-struct Whole(Option<ClientJson>);
+/// The body of every answer of this crate. Each of the two types is made in one place alone, `vilicus-proto` and
+/// [`pages`], so nothing else can be one.
+enum Answer {
+    Json(ClientJson),
+    Client(pages::Content),
+}
+
+impl Answer {
+    fn len(&self) -> usize {
+        match self {
+            Self::Json(json) => json.as_str().len(),
+            Self::Client(content) => content.len(),
+        }
+    }
+
+    fn into_bytes(self) -> Bytes {
+        match self {
+            Self::Json(json) => json.into_bytes().into(),
+            Self::Client(content) => content.into_bytes(),
+        }
+    }
+}
+
+/// A body that is there as a whole.
+struct Whole(Option<Answer>);
+
+fn whole(answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
+    Ok(answer.map(|body| Whole(Some(body))))
+}
 
 impl Body for Whole {
     type Data = Bytes;
@@ -208,7 +243,7 @@ impl Body for Whole {
         Poll::Ready(
             self.0
                 .take()
-                .map(|body| Ok(Frame::data(body.into_bytes().into()))),
+                .map(|answer| Ok(Frame::data(answer.into_bytes()))),
         )
     }
 
@@ -217,7 +252,7 @@ impl Body for Whole {
     }
 
     fn size_hint(&self) -> SizeHint {
-        let len = self.0.as_ref().map_or(0, |body| body.as_str().len());
+        let len = self.0.as_ref().map_or(0, Answer::len);
         SizeHint::with_exact(u64::try_from(len).unwrap_or(u64::MAX))
     }
 }

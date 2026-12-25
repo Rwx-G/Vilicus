@@ -110,6 +110,18 @@ is "and gets the state of the instance" "$(cat "$work/body")" '{"bootstrap_compl
 is "a private peer reaches the setup" "$(ask_from home https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
 is "443 has no certificate to serve" "$(here https://10.77.0.1 -k)" 000
 is "a public peer does not reach the setup" "$(ask_from public https://10.77.0.1:8444 -k)" 000
+# The page of the client at `1`, asked as a browser does; its policy and the files it names are left in $work.
+page_at() {
+  curl -s --max-time 4 -H 'Accept: text/html' -D "$work/head" -o "$work/page" -w '%{http_code}' "${@:2}" "$1/" || true
+}
+policy_has() { grep -i '^content-security-policy:' "$work/head" | grep -qF "$1"; }
+is "the setup serves the client" "$(page_at https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
+policy_has "trusted-types lit-html" || failed "the client has no policy"
+policy_has "frame-src 'none'" || failed "the setup lets the client show a frame"
+policy_has "script-src 'self';" || failed "scripts come from more than the origin of the client"
+for file in $(grep -o '"/assets/[^"]*"' "$work/page" | tr -d '"'); do
+  is "it has $file" "$(curl -s -o "$work/file" -w '%{http_code}' --cacert "$work/temporary.pem" "https://10.77.0.1:8444$file")" 200
+done
 is "a request that names no host is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H Host:)" 400
 hidden_key() { sudo journalctl --no-pager -o cat --since "$begun" -u 'vilicus-*' | grep -c 'PRIVATE KEY' || true; }
 is "no key in the journal" "$(hidden_key)" 0

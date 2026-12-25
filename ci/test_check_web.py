@@ -89,5 +89,36 @@ class Lockfile(unittest.TestCase):
         self.assertEqual(len(cw.check_lockfile({**LOCKFILE, "lockfileVersion": 1}, MANIFEST, LICENCES)), 1)
 
 
+class InstallScripts(unittest.TestCase):
+    SCRIPTS = {"web/check.sh": "npm ci --ignore-scripts\nnpm audit signatures\n"}
+
+    def with_script(self) -> dict:
+        lockfile = copy.deepcopy(LOCKFILE)
+        lockfile["packages"]["node_modules/tool"]["hasInstallScript"] = True
+        return lockfile
+
+    def test_one_that_is_explained_passes(self) -> None:
+        self.assertEqual(cw.check_install_scripts(self.with_script(), {"tool": "not needed"}, self.SCRIPTS), [])
+        self.assertEqual(cw.check_install_scripts(LOCKFILE, {}, self.SCRIPTS), [])
+
+    def test_one_that_is_not_explained_is_refused(self) -> None:
+        self.assertEqual(len(cw.check_install_scripts(self.with_script(), {}, self.SCRIPTS)), 1)
+        self.assertEqual(len(cw.check_install_scripts(self.with_script(), {"tool": " "}, self.SCRIPTS)), 1)
+        self.assertEqual(len(cw.check_install_scripts(LOCKFILE, {"tool": "not needed"}, self.SCRIPTS)), 1)
+
+    def test_an_install_that_runs_scripts_is_refused(self) -> None:
+        for line in ["npm ci", "    npm install --no-audit", "x && npm i", "npm rebuild", "npx tool"]:
+            self.assertEqual(len(cw.check_install_scripts(LOCKFILE, {}, {"web/check.sh": line})), 1, line)
+
+
+class Bundle(unittest.TestCase):
+    def test_its_changes_are_shown_in_a_pull_request(self) -> None:
+        attributes = (cw.REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+        lines = [line.split() for line in attributes.splitlines() if line.startswith("crates/vilicus-gateway/")]
+        self.assertTrue(lines)
+        for _, *given in lines:
+            self.assertFalse({"linguist-generated", "linguist-generated=true", "-diff", "binary"} & set(given), given)
+
+
 if __name__ == "__main__":
     unittest.main()

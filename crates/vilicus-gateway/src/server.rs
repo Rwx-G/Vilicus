@@ -301,10 +301,10 @@ fn let_in(
             Some(tls) => {
                 let handshake = TlsAcceptor::from(tls).accept(stream);
                 if let Ok(Ok(stream)) = timeout(limits.handshake, handshake).await {
-                    http::serve(stream, from, core, limits.http, closed).await;
+                    http::serve(kind, stream, from, core, limits.http, closed).await;
                 }
             }
-            None => http::serve(stream, from, core, limits.http, closed).await,
+            None => http::serve(kind, stream, from, core, limits.http, closed).await,
         }
     });
     Ok(())

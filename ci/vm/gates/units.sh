@@ -48,6 +48,7 @@ sudo rm -rf "${overrides:?}/$limited.d"
 sudo systemctl daemon-reload
 sudo systemctl reset-failed $limited
 sudo systemctl start vilicus.target
+wait_for "vilicus-gateway.socket after the control" systemctl is-active --quiet vilicus-gateway.socket
 
 sudo systemctl stop vilicus-gateway
 is "the Gateway does not run before somebody connects" "$(systemctl is-active vilicus-gateway || true)" inactive

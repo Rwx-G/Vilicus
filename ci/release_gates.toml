@@ -172,7 +172,7 @@ refused "its directory does not belong to root"
 # Story 7.1.
 [gate.package-gateway]
 target = "package"
-checks = "the shipped sockets listen on the private addresses of the host alone; an instance that is not set up serves a temporary certificate for its addresses whose fingerprint the Core printed; the operator's certificate is served, and its renewal after a reload-or-restart; the hybrid group is negotiated and TLS 1.2 refused; public peers and those of an overlay network the operator did not name are refused; a reverse proxy gets plain HTTP on the loopback; without the directory of the Core's socket the Gateway answers that the Core is unavailable, the Core says why, and both recover"
+checks = "the shipped sockets listen on the private addresses of the host alone; an instance that is not set up serves a temporary certificate for its addresses whose fingerprint the Core printed; the operator's certificate is served, and its renewal after a reload-or-restart; the hybrid group is negotiated and TLS 1.2 refused; public peers and those of an overlay network the operator did not name are refused; a reverse proxy gets plain HTTP on the loopback; the web client is served with its policy and every file it names; without the directory of the Core's socket the Gateway answers that the Core is unavailable, the Core says why, and both recover"
 timeout = 420
 command = 'bash ../files/ci/gates/gateway.sh'
 

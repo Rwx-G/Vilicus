@@ -124,4 +124,16 @@ An independent review of the Core's part found no way in without the code, none 
 
 ## Result
 
-@@RESULT@@
+| Criterion | Result | Tests that can fail |
+|---|---|---|
+| AC1 | Met, with the deviations above | `each_start_has_its_token_in_the_log`, `a_token_is_good_once`, `of_two_browsers_at_once_one_has_the_setup`, `a_token_and_its_setup_end_with_their_time`, `an_address_has_so_many_tries_and_takes_none_of_another`, `the_operator_has_the_page_its_fingerprint_and_then_the_code`; the gate `package-setup-is-opened-with-a-code` |
+| AC2 | Met | `root_reads_the_token_and_has_another_one_made`, `no_token_is_made_without_a_record`, `an_instance_that_is_set_up_has_no_token`; the same gate |
+| AC3 | Met | `the_setup_is_on_the_setup_listener_alone`; the gates `package-gateway` and `package-setup-is-opened-with-a-code`; the browser tests named "Story 8.2" |
+| AC4 | Met | `no_route_of_the_setup_leads_to_a_ceremony` |
+| AC5 | Met, with the deviation above | `a_refusal_says_what_is_wrong_with_a_real_token_alone`, `wrong_tokens_shut_nobody_out`, `the_tries_of_an_address_are_limited` |
+| The end is for good | Met | `the_first_passkey_ends_the_bootstrap`, `nothing_opens_the_setup_again_once_it_ended`, `a_household_that_lost_its_core_db_is_not_set_up_again`, `an_end_that_nobody_saw_yet_closes_the_setup`; the gate `package-installs-upgrades-and-goes` for a lost `core.db` |
+| The first passkey (review, M1 and M2) | Met in the Core; no route leads there before Story 8.4 | `a_first_passkey_is_of_the_setup_it_was_begun_in`, `a_setup_is_checked_as_its_passkey_is_stored`, `root_takes_a_setup_back_whole_or_not_at_all`, `there_is_one_first_passkey`, `no_other_passkey_comes_before_the_first` |
+
+Run on an export of the last commit that changes code or documents of the product: format, clippy, the tests of the workspace, the source checks of `ci/`, `web/check.sh`, the browser tests, and the two gates above with those of the purge, the start of the Core, the audit log and the host's CLI in the VM. The tests of the bootstrap, of the administration socket and of the tries ran 300 times under load without a failure, those of the first passkey 100 times. Each change of a list of mutations of the code is seen by a test.
+
+Not run: a fuzz campaign (the regressions and the coverage of the targets are), the other VM gates, a real power cut, and a real phone.

@@ -21,6 +21,7 @@ undocumented_unsafe_blocks = "deny"
 [dependencies]
 vilicus-types.workspace = true
 vilicus-proto.workspace = true
+html5gum.workspace = true
 hyper.workspace = true
 rustls.workspace = true
 sd-notify.workspace = true

@@ -49,16 +49,17 @@ export const ALLOWED = {
     "observe", "ok", "origin", "page", "password", "path", "pathname", "port", "preventDefault", "push", "pushState",
     "querySelector", "randomUUID", "rawId", "replaceAll", "request", "response", "select", "shadowRoot", "shiftKey",
     "signature", "size", "slice", "some", "startsWith", "stepUp", "stringify", "subtle", "target", "test", "timeout",
-    "title", "toBase64", "toISOString", "toString", "userHandle", "username", "writeText",
+    "title", "toBase64", "toISOString", "toString", "userHandle", "username", "value", "writeText",
   ],
   /** In a template of Lit. */
   elements: [
-    "a", "bdi", "button", "code", "div", "h1", "h2", "header", "iframe", "img", "li", "main", "ol", "p", "picture",
-    "source", "span", "strong",
+    "a", "bdi", "button", "code", "div", "form", "h1", "h2", "header", "iframe", "img", "input", "label", "li", "main",
+    "ol", "p", "picture", "source", "span", "strong", "vilicus-setup-code",
   ],
   attributes: [
-    "@click", "alt", "aria-describedby", "class", "dir", "height", "href", "id", "media", "role", "sandbox", "src",
-    "srcset", "tabindex", "title", "type", "width",
+    "@click", "@opened", "@submit", "alt", "aria-describedby", "aria-invalid", "autocapitalize", "autocomplete", "class",
+    "dir", "for", "height", "href", "id", "media", "role", "sandbox", "spellcheck", "src", "srcset", "tabindex", "title",
+    "type", "width",
   ],
 };
 

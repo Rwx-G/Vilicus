@@ -657,6 +657,9 @@ function isLoginChallenge(value) {
 function isSessionState(value) {
   return hasFields(value) && typeof value["member"] === "string";
 }
+function isSetupState(value) {
+  return hasFields(value) && (value["kind"] === "code_needed" || value["kind"] === "open");
+}
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
 }
@@ -750,7 +753,20 @@ var en = {
   "instance.asking": "One moment",
   "instance.asking.explanation": "Waiting for Vilicus to answer.",
   "instance.not_set_up": "Setup is not finished",
-  "instance.not_set_up.explanation": "Vilicus has no administrator yet. The person who installed it has to finish the setup.",
+  "instance.not_set_up.explanation": "Vilicus has no administrator yet. The person who installed it has to finish the setup: on the server, “sudo vilicus status” says how.",
+  "setup.code_needed": "Set up Vilicus",
+  "setup.code_needed.explanation": "Vilicus is installed and nobody administers it yet. A code that only the server shows proves that it is yours.",
+  "setup.step.command": "On the server, run this command:",
+  "setup.command.status": "sudo vilicus status",
+  "setup.step.fingerprint": "It shows a SHA-256 fingerprint. The warning beside the address of this page leads to its certificate, which has one too. Compare the two. If they differ, stop here: this page is not your server’s.",
+  "setup.step.code": "It also shows a setup code. Type it below.",
+  "setup.code": "Setup code",
+  "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
+  "setup.open_it": "Start the setup",
+  "setup.trying": "Checking the code.",
+  "setup.code_in_doubt": "Vilicus did not answer. Try again. If it then says that the code was already used, ask the server for a new one: sudo vilicus bootstrap token",
+  "setup.open": "The setup is open",
+  "setup.open.explanation": "From now on, this browser alone can set up Vilicus. The next step is to give Vilicus its name, and this version cannot do that yet.",
   "instance.unreachable": "Vilicus is not answering",
   "instance.unreachable.explanation": "Check that this device is on the household network and that the server is on.",
   "instance.unavailable": "Vilicus is not available",
@@ -835,9 +851,9 @@ var en = {
   "error.core.not_recorded": "Vilicus did not do this, because it cannot write it in its audit log. Tell the person who looks after the server.",
   "error.instance.no_name": "Vilicus has no name yet, and passkeys need one. The person who installed it has to finish the setup.",
   "error.setup.code_mistyped": "This is not a setup code: a character is wrong, missing or too many. Compare it with the one the server shows.",
-  "error.setup.code_refused": "This is not the code Vilicus is waiting for. On the server, `sudo vilicus status` shows the right one.",
-  "error.setup.code_expired": "This code no longer works. On the server, `sudo vilicus bootstrap token` gives you a new one.",
-  "error.setup.code_used": "This code was already used, and each works only once. If it was not you, somebody else has the setup open: on the server, `sudo vilicus bootstrap token` closes it and gives you a new code.",
+  "error.setup.code_refused": "This is not the code Vilicus is waiting for. On the server, “sudo vilicus status” shows the right one.",
+  "error.setup.code_expired": "This code no longer works. On the server, “sudo vilicus bootstrap token” gives you a new one.",
+  "error.setup.code_used": "This code was already used, and each works only once. On the server, “sudo vilicus bootstrap token” gives you a new one. If somebody else used this one, that also ends the setup they opened.",
   "error.setup.too_many_tries": "Too many codes came from this device. Wait half a minute, then try again.",
   "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
@@ -871,7 +887,20 @@ var fr = {
   "instance.asking": "Un instant",
   "instance.asking.explanation": "En attente d’une réponse de Vilicus.",
   "instance.not_set_up": "La configuration n’est pas terminée",
-  "instance.not_set_up.explanation": "Vilicus n’a pas encore d’administrateur. La personne qui l’a installé doit terminer la configuration.",
+  "instance.not_set_up.explanation": "Vilicus n’a pas encore d’administrateur. La personne qui l’a installé doit terminer la configuration : sur le serveur, « sudo vilicus status » dit comment.",
+  "setup.code_needed": "Configurer Vilicus",
+  "setup.code_needed.explanation": "Vilicus est installé, et personne ne l’administre encore. Un code que seul le serveur montre prouve que c’est le tien.",
+  "setup.step.command": "Sur le serveur, lance cette commande :",
+  "setup.command.status": "sudo vilicus status",
+  "setup.step.fingerprint": "Elle montre une empreinte SHA-256. L’avertissement à côté de l’adresse de cette page mène à son certificat, qui en a une aussi. Compare les deux. Si elles sont différentes, arrête-toi là : cette page n’est pas celle de ton serveur.",
+  "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
+  "setup.code": "Code de configuration",
+  "setup.code.hint": "Les majuscules, les espaces et les tirets ne comptent pas. Le code sert une seule fois, et le serveur dit combien de temps il reste valable.",
+  "setup.open_it": "Commencer la configuration",
+  "setup.trying": "Vérification du code.",
+  "setup.code_in_doubt": "Vilicus n’a pas répondu. Réessaie. S’il dit alors que le code a déjà servi, demandes-en un nouveau au serveur : sudo vilicus bootstrap token",
+  "setup.open": "La configuration est ouverte",
+  "setup.open.explanation": "À partir de maintenant, seul ce navigateur peut configurer Vilicus. L’étape suivante est de donner son nom à Vilicus, et cette version ne le permet pas encore.",
   "instance.unreachable": "Vilicus ne répond pas",
   "instance.unreachable.explanation": "Vérifie que cet appareil est connecté au réseau de la maison et que le serveur est allumé.",
   "instance.unavailable": "Vilicus n’est pas disponible",
@@ -957,9 +986,9 @@ var fr = {
   "error.core.not_recorded": "Vilicus ne l’a pas fait, car il ne peut pas l’écrire dans son journal d’audit. Préviens la personne qui s’occupe du serveur.",
   "error.instance.no_name": "Vilicus n’a pas encore de nom, et il en faut un pour les clés d’accès. La personne qui l’a installé doit terminer la configuration.",
   "error.setup.code_mistyped": "Ce n’est pas un code de configuration : un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
-  "error.setup.code_refused": "Ce n’est pas le code que Vilicus attend. Sur le serveur, `sudo vilicus status` montre le bon.",
-  "error.setup.code_expired": "Ce code n’est plus valable. Sur le serveur, `sudo vilicus bootstrap token` t’en donne un nouveau.",
-  "error.setup.code_used": "Ce code a déjà servi, et chacun ne sert qu’une fois. Si ce n’est pas toi, quelqu’un d’autre a ouvert la configuration : sur le serveur, `sudo vilicus bootstrap token` la lui ferme et te donne un nouveau code.",
+  "error.setup.code_refused": "Ce n’est pas le code que Vilicus attend. Sur le serveur, « sudo vilicus status » montre le bon.",
+  "error.setup.code_expired": "Ce code n’est plus valable. Sur le serveur, « sudo vilicus bootstrap token » t’en donne un nouveau.",
+  "error.setup.code_used": "Ce code a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, « sudo vilicus bootstrap token » t’en donne un nouveau. Si quelqu’un d’autre s’est servi de celui-ci, cela ferme aussi la configuration ouverte avec.",
   "error.setup.too_many_tries": "Trop de codes sont venus de cet appareil. Attends une demi-minute, puis réessaie.",
   "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
@@ -1038,17 +1067,18 @@ var asking = {
   explanation: "instance.asking.explanation",
   again: "never"
 };
+var notSetUp = {
+  title: "instance.not_set_up",
+  explanation: "instance.not_set_up.explanation",
+  again: "by_itself"
+};
 var AGAIN_MS = 1e4;
 var SILENCE_MS = 500;
 function viewOf(outcome) {
   if (outcome.kind !== "answered") {
     return unavailable(outcome);
   }
-  return outcome.answer.bootstrap_complete ? null : {
-    title: "instance.not_set_up",
-    explanation: "instance.not_set_up.explanation",
-    again: "by_itself"
-  };
+  return outcome.answer.bootstrap_complete ? null : notSetUp;
 }
 function unavailable(outcome) {
   if (outcome.kind === "no_answer") {
@@ -1164,6 +1194,137 @@ function signInView(outcome) {
   }
 }
 
+// src/setup.ts
+var codeNeeded = {
+  title: "setup.code_needed",
+  explanation: "setup.code_needed.explanation",
+  again: "when_seen",
+  offer: "setup_code"
+};
+var setupOpen = {
+  title: "setup.open",
+  explanation: "setup.open.explanation",
+  again: "when_seen"
+};
+function setupView(outcome) {
+  if (outcome.kind === "answered") {
+    return outcome.answer.kind === "open" ? setupOpen : codeNeeded;
+  }
+  const isElsewhere = outcome.kind === "refused" && outcome.error.code === "gateway.not_found";
+  return isElsewhere ? notSetUp : unavailable(outcome);
+}
+function codeErrorKey(outcome) {
+  const isInDoubt = outcome.kind === "no_answer" || outcome.error.retry_class === "unknown_outcome";
+  return isInDoubt ? "setup.code_in_doubt" : errorTextKey(outcome.error);
+}
+
+// src/setup-code.ts
+var SetupCode = class extends Component {
+  static properties = {
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      ol {
+        margin: 1.25rem 0;
+        padding-inline-start: 1.5rem;
+      }
+      li {
+        margin-bottom: 0.75rem;
+      }
+      code {
+        display: block;
+        margin-top: 0.25rem;
+        font-size: 1rem;
+        overflow-wrap: anywhere;
+      }
+      label {
+        display: block;
+        font-weight: 600;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+      input:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+      #said p {
+        margin: 0.5rem 0 0;
+      }
+      .wrong {
+        color: var(--accent-text);
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.error = null;
+    this.isTrying = false;
+  }
+  giveCode = async (submit) => {
+    submit.preventDefault();
+    const field = this.renderRoot.querySelector("input");
+    if (this.isTrying || field === null) {
+      return;
+    }
+    this.isTrying = true;
+    const outcome = await change(routes.openSetup, { code: field.value }, isSetupState);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.dispatchEvent(new Event("opened"));
+      return;
+    }
+    this.error = codeErrorKey(outcome);
+    await this.updateComplete;
+    field.focus();
+  };
+  render() {
+    return b2`
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("setup.command.status")}</code></li>
+        <li>${text("setup.step.fingerprint")}</li>
+        <li>${text("setup.step.code")}</li>
+      </ol>
+      <form @submit=${this.giveCode}>
+        <label for="code">${text("setup.code")}</label>
+        <input
+          id="code"
+          type="text"
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck="false"
+          aria-describedby="said"
+          aria-invalid=${this.error === null ? "false" : "true"}
+        />
+        <div id="said" role="status">${this.said()}</div>
+        <button type="submit">${text("setup.open_it")}</button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isTrying) {
+      return b2`<p class="quiet">${text("setup.trying")}</p>`;
+    }
+    return this.error === null ? b2`<p class="quiet">${text("setup.code.hint")}</p>` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-setup-code", SetupCode);
+
 // src/shell.ts
 var Shell = class extends Component {
   static properties = {
@@ -1222,7 +1383,7 @@ var Shell = class extends Component {
       }
     `
   ];
-  /** How often the member began to sign in or out. */
+  /** How often the member began to sign in or out, or opened the setup. */
   signings = 0;
   isAsking = false;
   next;
@@ -1273,7 +1434,7 @@ var Shell = class extends Component {
       setTimeout(this.endSilence, SILENCE_MS);
     }
     const { signings } = this;
-    const view = viewOf(await read(routes.instance, isInstanceState)) ?? sessionView(await read(routes.session, isSessionState));
+    const view = await this.look();
     if (signings === this.signings) {
       this.instance = view;
     }
@@ -1289,6 +1450,14 @@ var Shell = class extends Component {
         this.focusTitle();
       }
     }
+  }
+  /** What there is to show: of the instance, or once it is known, of the setup or of the session. */
+  async look() {
+    const view = viewOf(await read(routes.instance, isInstanceState));
+    if (view === notSetUp) {
+      return setupView(await read(routes.setup, isSetupState));
+    }
+    return view ?? sessionView(await read(routes.session, isSessionState));
   }
   tryAgain = () => {
     this.isTrying = true;
@@ -1315,6 +1484,13 @@ var Shell = class extends Component {
     const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
     return ended.kind === "answered" ? signedOut : sessionView(ended);
   });
+  /** Vilicus took the setup code. */
+  setupOpened = async () => {
+    this.signings += 1;
+    this.instance = setupOpen;
+    await this.updateComplete;
+    this.focusTitle();
+  };
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   arrive = async () => {
     this.page = pageAt(location.pathname);
@@ -1368,13 +1544,19 @@ var Shell = class extends Component {
         <p>${text(explanation)}</p>
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
       </div>
-      ${offer ? b2`<button type="button" @click=${offer === "sign_in" ? this.signIn : this.signOut}>
-            ${text(offer === "sign_in" ? "action.sign_in" : "action.sign_out")}
-          </button>` : A}
+      ${offer ? this.offered(offer) : A}
       ${again === "never" || again === "when_seen" ? A : b2`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}
           </button>`}
     `;
+  }
+  offered(offer) {
+    if (offer === "setup_code") {
+      return b2`<vilicus-setup-code @opened=${this.setupOpened}></vilicus-setup-code>`;
+    }
+    return b2`<button type="button" @click=${offer === "sign_in" ? this.signIn : this.signOut}>
+      ${text(offer === "sign_in" ? "action.sign_in" : "action.sign_out")}
+    </button>`;
   }
   /** What the page waits for, or does next without the member. */
   following() {

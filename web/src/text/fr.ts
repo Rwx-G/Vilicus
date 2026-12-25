@@ -14,7 +14,25 @@ export const fr = {
   "instance.asking.explanation": "En attente d’une réponse de Vilicus.",
   "instance.not_set_up": "La configuration n’est pas terminée",
   "instance.not_set_up.explanation":
-    "Vilicus n’a pas encore d’administrateur. La personne qui l’a installé doit terminer la configuration.",
+    "Vilicus n’a pas encore d’administrateur. La personne qui l’a installé doit terminer la configuration\u202f: sur le serveur, «\u202fsudo vilicus status\u202f» dit comment.",
+  "setup.code_needed": "Configurer Vilicus",
+  "setup.code_needed.explanation":
+    "Vilicus est installé, et personne ne l’administre encore. Un code que seul le serveur montre prouve que c’est le tien.",
+  "setup.step.command": "Sur le serveur, lance cette commande\u202f:",
+  "setup.command.status": "sudo vilicus status",
+  "setup.step.fingerprint":
+    "Elle montre une empreinte SHA-256. L’avertissement à côté de l’adresse de cette page mène à son certificat, qui en a une aussi. Compare les deux. Si elles sont différentes, arrête-toi là\u202f: cette page n’est pas celle de ton serveur.",
+  "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
+  "setup.code": "Code de configuration",
+  "setup.code.hint":
+    "Les majuscules, les espaces et les tirets ne comptent pas. Le code sert une seule fois, et le serveur dit combien de temps il reste valable.",
+  "setup.open_it": "Commencer la configuration",
+  "setup.trying": "Vérification du code.",
+  "setup.code_in_doubt":
+    "Vilicus n’a pas répondu. Réessaie. S’il dit alors que le code a déjà servi, demandes-en un nouveau au serveur\u202f: sudo vilicus bootstrap token",
+  "setup.open": "La configuration est ouverte",
+  "setup.open.explanation":
+    "À partir de maintenant, seul ce navigateur peut configurer Vilicus. L’étape suivante est de donner son nom à Vilicus, et cette version ne le permet pas encore.",
   "instance.unreachable": "Vilicus ne répond pas",
   "instance.unreachable.explanation":
     "Vérifie que cet appareil est connecté au réseau de la maison et que le serveur est allumé.",
@@ -120,11 +138,11 @@ export const fr = {
   "error.setup.code_mistyped":
     "Ce n’est pas un code de configuration\u202f: un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
   "error.setup.code_refused":
-    "Ce n’est pas le code que Vilicus attend. Sur le serveur, `sudo vilicus status` montre le bon.",
+    "Ce n’est pas le code que Vilicus attend. Sur le serveur, «\u202fsudo vilicus status\u202f» montre le bon.",
   "error.setup.code_expired":
-    "Ce code n’est plus valable. Sur le serveur, `sudo vilicus bootstrap token` t’en donne un nouveau.",
+    "Ce code n’est plus valable. Sur le serveur, «\u202fsudo vilicus bootstrap token\u202f» t’en donne un nouveau.",
   "error.setup.code_used":
-    "Ce code a déjà servi, et chacun ne sert qu’une fois. Si ce n’est pas toi, quelqu’un d’autre a ouvert la configuration\u202f: sur le serveur, `sudo vilicus bootstrap token` la lui ferme et te donne un nouveau code.",
+    "Ce code a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus bootstrap token\u202f» t’en donne un nouveau. Si quelqu’un d’autre s’est servi de celui-ci, cela ferme aussi la configuration ouverte avec.",
   "error.setup.too_many_tries": "Trop de codes sont venus de cet appareil. Attends une demi-minute, puis réessaie.",
   "error.login.refused":
     "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",

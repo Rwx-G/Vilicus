@@ -14,7 +14,24 @@ export const en = {
   "instance.asking.explanation": "Waiting for Vilicus to answer.",
   "instance.not_set_up": "Setup is not finished",
   "instance.not_set_up.explanation":
-    "Vilicus has no administrator yet. The person who installed it has to finish the setup.",
+    "Vilicus has no administrator yet. The person who installed it has to finish the setup: on the server, “sudo vilicus status” says how.",
+  "setup.code_needed": "Set up Vilicus",
+  "setup.code_needed.explanation":
+    "Vilicus is installed and nobody administers it yet. A code that only the server shows proves that it is yours.",
+  "setup.step.command": "On the server, run this command:",
+  "setup.command.status": "sudo vilicus status",
+  "setup.step.fingerprint":
+    "It shows a SHA-256 fingerprint. The warning beside the address of this page leads to its certificate, which has one too. Compare the two. If they differ, stop here: this page is not your server’s.",
+  "setup.step.code": "It also shows a setup code. Type it below.",
+  "setup.code": "Setup code",
+  "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
+  "setup.open_it": "Start the setup",
+  "setup.trying": "Checking the code.",
+  "setup.code_in_doubt":
+    "Vilicus did not answer. Try again. If it then says that the code was already used, ask the server for a new one: sudo vilicus bootstrap token",
+  "setup.open": "The setup is open",
+  "setup.open.explanation":
+    "From now on, this browser alone can set up Vilicus. The next step is to give Vilicus its name, and this version cannot do that yet.",
   "instance.unreachable": "Vilicus is not answering",
   "instance.unreachable.explanation":
     "Check that this device is on the household network and that the server is on.",
@@ -120,11 +137,11 @@ export const en = {
   "error.setup.code_mistyped":
     "This is not a setup code: a character is wrong, missing or too many. Compare it with the one the server shows.",
   "error.setup.code_refused":
-    "This is not the code Vilicus is waiting for. On the server, `sudo vilicus status` shows the right one.",
+    "This is not the code Vilicus is waiting for. On the server, “sudo vilicus status” shows the right one.",
   "error.setup.code_expired":
-    "This code no longer works. On the server, `sudo vilicus bootstrap token` gives you a new one.",
+    "This code no longer works. On the server, “sudo vilicus bootstrap token” gives you a new one.",
   "error.setup.code_used":
-    "This code was already used, and each works only once. If it was not you, somebody else has the setup open: on the server, `sudo vilicus bootstrap token` closes it and gives you a new code.",
+    "This code was already used, and each works only once. On the server, “sudo vilicus bootstrap token” gives you a new one. If somebody else used this one, that also ends the setup they opened.",
   "error.setup.too_many_tries": "Too many codes came from this device. Wait half a minute, then try again.",
   "error.login.refused":
     "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",

@@ -28,12 +28,12 @@ function fromGateway(request) {
 }
 
 /**
- * The Gateway behind a proxy on `port`. `change` takes the path and the answer, and may give another answer, or
- * `null` for none.
+ * The Gateway behind a proxy on `port`. `change` takes the path, the answer and the request, whose body
+ * nobody read, and may give another answer, or `null` for none.
  */
 export function proxy(port, change) {
   return listen(port, async (request, response) => {
-    const given = await change(request.url, await fromGateway(request));
+    const given = await change(request.url, await fromGateway(request), request);
     if (given === null) {
       request.socket.destroy();
       return;

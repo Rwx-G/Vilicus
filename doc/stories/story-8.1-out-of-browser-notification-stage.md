@@ -5,7 +5,7 @@ story: 1
 status: draft
 author: Rwx-G
 created: 2026-10-16
-implements: [FR-56, AD-32, D47, D75, D105, I11, FR-110, NFR-2, UX-DR4, E13, D118, D135, DC-81]
+implements: [FR-56, AD-32, D47, D75, D105, I11, FR-110, NFR-2, UX-DR4, E13, D118, D135, DC-81, D181]
 ---
 
 # Story 8.1: Out-of-browser notification stage
@@ -67,6 +67,12 @@ So that I learn of recoveries, additions and new ways in even when the app is cl
 **Then** every stored message is exactly the generic text and one opaque reference, with no field beyond id, times, event, topic and body, and the count matches the alerts published
 **And** the publish request sets no title, tags, priority, click URL, icon, actions or attachment (Story 1.13, "Payload and acknowledgement").
 
+**AC10 (FR-110, D181)**
+**Given** a recipient who chose a language (Stories 9.1 and 9.9)
+**When** the Core writes a notification to them, or lists an alert
+**Then** it is in that language, whatever their device or the server has
+**And** the French one says *tu* and makes no word agree with the reader, as the texts of the client do (`web/README.md`)
+
 **Decision tasks:**
 - [ ] Settle how the test notification of D105 proves receipt now that the push payload carries no token (D135): `doc/research-notes.md` section 4 holds it as **open**, to be settled before this story is built; the candidate it names is confirming the payload's opaque reference in the member's signed-in client, which alone acknowledges nothing (gate E13-2). AC4 and every enrollment, re-enrollment, recovery and destination-change story that requires a confirmed test notification (8.4, 9.1, 9.2, 9.5, 9.9, 9.12, 9.14) use the check settled here.
 
@@ -84,7 +90,7 @@ So that I learn of recoveries, additions and new ways in even when the app is cl
 - `doc/architecture.md` section 13.4
 - `doc/capability-matrix.md` section 11
 - `doc/ai-safety.md` I11
-- `doc/decisions.md` D47, D75, D105, D118, D135
+- `doc/decisions.md` D47, D75, D105, D118, D135, D181
 - `doc/research-notes.md` E13, section 4
 - `spikes/push-delivery/` (`RUNBOOK.md`, `android/README.md`)
 - `doc/qa/gates/1.13-e13-push-delivery-reliability.yml` (E13-1 to E13-4)

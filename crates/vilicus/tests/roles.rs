@@ -370,22 +370,22 @@ fn a_ready_core_has_locked_its_key_memory() {
     assert_eq!(core.ended().0.code(), Some(0));
 }
 
-/// AC4: no source of a shipped crate reads an environment variable, so that no secret comes from
-/// one; `sd-notify` alone reads systemd's three. No shipped crate starts another process, which
-/// would inherit them, but the units helper (D166) and the host's CLI, which each run systemd's own
-/// program and clear its environment, and the panic hook of D131 is set in one place.
-#[test]
-fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
-    fn sources(directory: PathBuf, found: &mut Vec<PathBuf>) {
+/// The sources of the shipped crates by their paths, without what only the tests have.
+fn shipped_sources() -> Vec<(PathBuf, String)> {
+    fn sources(directory: PathBuf, found: &mut Vec<(PathBuf, String)>) {
         for entry in std::fs::read_dir(directory).expect("read") {
             let path = entry.expect("an entry").path();
-            if path.file_stem().is_some_and(|name| name == "tests") {
+            let name = path.file_stem().and_then(OsStr::to_str).expect("a name");
+            if name == "tests" || name.starts_with("tests_") {
                 continue;
             }
             if path.is_dir() {
                 sources(path, found);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
-                found.push(path);
+                let source = std::fs::read_to_string(&path).expect("read");
+                // The unit tests written at the end of a file are not shipped.
+                let shipped = source.split("\nmod tests {").next().unwrap_or(&source);
+                found.push((path, shipped.to_owned()));
             }
         }
     }
@@ -394,12 +394,78 @@ fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
     for member in std::fs::read_dir(crates).expect("crates") {
         sources(member.expect("one").path().join("src"), &mut found);
     }
+    assert!(found.len() > 50, "{} sources", found.len());
+    found
+}
+
+/// Story 7.4, AC4: the operator reads English, whatever the language of the session. What the CLI prints is written
+/// in the shipped crates, whose words are English; the C library translates its own only after `setlocale`, which
+/// nothing calls; and a program of systemd is given no locale (`cli/program.rs`). A message may be too short for the
+/// words below, or in a third language: a letter that English has not gives most of those away.
+#[test]
+fn the_cli_prints_english_alone() {
+    /// Words that a sentence of French can hardly do without. English and the code may have one, and not two in a
+    /// line.
+    const FRENCH: [&str; 20] = [
+        "le", "la", "les", "un", "une", "du", "des", "de", "est", "sont", "ne", "pas", "vous",
+        "votre", "dans", "pour", "avec", "cette", "ce", "il",
+    ];
+    for (path, shipped) in &shipped_sources() {
+        let path = path.display();
+        assert!(!shipped.contains("setlocale"), "{path}");
+        for (index, line) in shipped.lines().enumerate() {
+            let line = line.to_lowercase();
+            let words: Vec<_> = line
+                .split(|letter: char| !letter.is_alphanumeric())
+                .collect();
+            let french = FRENCH.iter().filter(|word| words.contains(word)).count();
+            assert!(french < 2, "{path}:{}: {line}", index + 1);
+            // A letter alone between two apostrophes is no text: the strength of a passphrase knows some.
+            let is_foreign = |part: &str| {
+                let is_letter = |each: char| each.is_alphabetic() && !each.is_ascii();
+                part.chars().count() > 1 && part.contains(is_letter)
+            };
+            let is_comment = line.trim_start().starts_with("//");
+            assert!(
+                is_comment || !line.split('\'').any(is_foreign),
+                "{path}:{}: {line}",
+                index + 1
+            );
+        }
+    }
+    for arguments in [
+        &["--help"][..],
+        &["--version"],
+        &["aide"],
+        &["clock", "acknowledge"],
+        &["core-ended", "243"],
+    ] {
+        let [plain, french] = [None, Some("fr_FR.UTF-8")].map(|locale| {
+            let mut command = vilicus();
+            command.args(arguments);
+            for name in ["LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES"] {
+                match locale {
+                    Some(locale) => command.env(name, locale),
+                    None => command.env_remove(name),
+                };
+            }
+            let done = command.output().expect("started");
+            text(&done.stdout) + &text(&done.stderr)
+        });
+        assert!(plain.is_ascii() && !plain.is_empty(), "{plain}");
+        assert_eq!(french, plain, "{arguments:?}");
+    }
+}
+
+/// AC4: no source of a shipped crate reads an environment variable, so that no secret comes from
+/// one; `sd-notify` alone reads systemd's three. No shipped crate starts another process, which
+/// would inherit them, but the units helper (D166) and the host's CLI, which each run systemd's own
+/// program and clear its environment, and the panic hook of D131 is set in one place.
+#[test]
+fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
     let mut hooks = Vec::new();
     let mut starters = Vec::new();
-    for path in &found {
-        let source = std::fs::read_to_string(path).expect("read");
-        // The unit tests written at the end of a file are not shipped.
-        let shipped = source.split("\nmod tests {").next().unwrap_or(&source);
+    for (path, shipped) in &shipped_sources() {
         for word in ["env::var", "env::vars", "take_hook"] {
             assert!(!shipped.contains(word), "{word} in {}", path.display());
         }
@@ -412,7 +478,6 @@ fn the_shipped_sources_read_no_variable_start_no_process_and_set_no_hook() {
             hooks.push(path.file_name().expect("a name").to_owned());
         }
     }
-    assert!(found.len() > 50, "{} sources", found.len());
     assert_eq!(hooks, ["memory.rs"]);
     starters.sort();
     assert_eq!(starters, ["program.rs", "systemctl.rs"]);

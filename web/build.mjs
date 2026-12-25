@@ -7,8 +7,9 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
+import { languages } from "./src/language.ts";
 import { pages } from "./src/pages.ts";
-import { text } from "./src/text.ts";
+import { textIn } from "./src/text.ts";
 
 const WEB = dirname(fileURLToPath(import.meta.url));
 const TYPES = {
@@ -72,25 +73,28 @@ export async function client(entries = ENTRIES) {
     }
     return `/${found[0]}`;
   };
-  const values = {
-    name: text("name"),
-    loading: text("page.loading"),
+  const paths = {
     icon: only(/icon-.*\.svg$/),
     styles: only(/\.css$/),
     script: only(/\.js$/),
   };
-  const template = readFileSync(join(WEB, "src/index.html"), "utf8");
-  const page = template.replaceAll(/\{\{(\w+)\}\}/g, (_, name) => {
-    if (!Object.hasOwn(values, name) || /[&<>"]/.test(values[name])) {
-      throw new Error(`index.html: ${name} has no value that can stand there`);
-    }
-    return values[name];
-  });
   const assets = [...files.keys()].sort();
-  files.set("index.html", Buffer.from(page));
+  const template = readFileSync(join(WEB, "src/index.html"), "utf8");
+  for (const language of languages) {
+    const values = { ...paths, language, name: textIn(language, "name"), loading: textIn(language, "page.loading") };
+    const page = template.replaceAll(/\{\{(\w+)\}\}/g, (_, name) => {
+      if (!Object.hasOwn(values, name) || /[&<>"]/.test(values[name])) {
+        throw new Error(`index.html: ${name} has no value that can stand there`);
+      }
+      return values[name];
+    });
+    files.set(documentOf(language), Buffer.from(page));
+  }
   files.set("files.rs", Buffer.from(table(assets)));
   return files;
 }
+
+const documentOf = (language) => `index.${language}.html`;
 
 /** The table vilicus-gateway includes. */
 function table(assets) {
@@ -107,13 +111,17 @@ function table(assets) {
     },
 `;
   });
+  const documents = languages.map((language) => {
+    return `    (${quoted(language)}, include_str!(${quoted(documentOf(language))})),\n`;
+  });
   return `// Written by web/build.mjs with the files beside it. Never edit it: bash web/check.sh --write writes it again.
 
 /// The paths of the client's pages.
 pub(crate) const PAGES: &[&str] = &${JSON.stringify(Object.keys(pages))};
 
-/// The document of each page.
-const DOCUMENT: &str = include_str!("index.html");
+/// The document of each page, by the language it is in. The first is for a browser that prefers none of them.
+const DOCUMENTS: &[(&str, &str)] = &[
+${documents.join("")}];
 
 /// What the document asks for.
 pub(crate) const ASSETS: &[Asset] = &[

@@ -5,7 +5,7 @@ story: 1
 status: draft
 author: Rwx-G
 created: 2026-10-16
-implements: [FR-7, FR-15, FR-110, FR-56, D105, AD-36, UJ-1, D121, D135]
+implements: [FR-7, FR-15, FR-110, FR-56, D105, AD-36, UJ-1, D121, D135, D181]
 ---
 
 # Story 9.1: First member enrollment in the wizard
@@ -47,14 +47,21 @@ So that my personal partition and the household partition exist from day one and
 **Then** that browser is a paired device holding a non-extractable device key, every request of the session is signed by it, and the member's keys are derived so the session is usable
 **And** the enrollment, the pairing and the unlock each produce an audit entry, and the FR-56 alert for a completed enrollment states one passkey and one paired device
 
+**AC6 (FR-110, D181)**
+**Given** the enrollment shown in the browser's language
+**When** the person chooses French or English for the member
+**Then** the Core stores the language with the member, the page is in it from then on, and it holds on each of the member's devices
+**And** the answer that tells a session who the member is carries it, and the client sets it before it shows anything of that answer
+
 **Dependencies:**
 - Story 8.4 (the wizard offers the first member enrollment after the instance admin exists)
 - Story 4.5 (recovery secret format and recovery KEK)
 - Story 4.7 (member public key authentication, first-member case)
 - Story 7.7 (device key and signed requests)
+- Story 7.4 (catalogs, and the place where the language is set)
 
 **References:**
 - `doc/prd.md` FR-7, FR-15, FR-56, FR-110, UJ-1
 - `doc/key-management.md` section 3
 - `doc/architecture-spine.md` AD-36, AD-52
-- `doc/decisions.md` D74, D105, D121, D135
+- `doc/decisions.md` D74, D105, D121, D135, D181

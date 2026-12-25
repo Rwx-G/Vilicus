@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the web client in containers of the pinned Node image (Story 7.2, D179; Story 7.3, D180): the packages of
-# package-lock.json at its hashes, their advisories and registry signatures, then the types, the lint and the
-# tests, and the bundle that vilicus-gateway embeds against what its sources give. Only the first container has a
+# package-lock.json at its hashes, their advisories and registry signatures, then the catalogs, the types, the lint
+# and the tests, and the bundle that vilicus-gateway embeds against what its sources give. Only the first container has a
 # network, and none runs a script of a package.
 #
 # The generated types are compared with vilicus-proto by its own tests, without Node; the lockfile is judged by
@@ -40,9 +40,10 @@ in_container "${IMAGE}" sh -euc '
 in_container --network none "${IMAGE}" sh -euc '
     mkdir web
     cp -r /repo/doc doc
-    for each in build.mjs lint.mjs words.mjs LICENSE-LIT.txt tsconfig.json package.json src test browser; do cp -r "/repo/web/$each" web; done
+    for each in build.mjs catalogs.mjs lint.mjs words.mjs LICENSE-LIT.txt tsconfig.json package.json src test browser; do cp -r "/repo/web/$each" web; done
     mv node_modules web
     cd web
+    node catalogs.mjs
     node_modules/.bin/tsc --project .
     node lint.mjs
     node --test "test/*.test.mjs"

@@ -1,56 +1,56 @@
-import type { ApiError, ErrorMessageKey } from "./api/client-api.generated.ts";
+import type { ApiError } from "./api/client-api.generated.ts";
+import { type Language, language } from "./language.ts";
+import { en } from "./text/en.ts";
+import { fr } from "./text/fr.ts";
+import type { Message, PlacesOf, Translation, Value, ValuesFor } from "./text/message.ts";
 
-/**
- * Every text of the client, by its key: nothing else in `web/src` holds one. Story 7.4 puts the catalogs of both
- * languages in the place of this one.
- */
-const texts = {
-  "name": "Vilicus",
-  "page.loading":
-    "Vilicus is loading. If nothing else appears, load the page again. It needs JavaScript and a current browser.",
-  "page.home": "Home",
-  "page.not_found": "Page not found",
-  "not_found.explanation": "Nothing is at this address.",
-  "not_found.home": "Go to the home page",
-  "instance.asking": "Connecting",
-  "instance.asking.explanation": "Waiting for an answer from Vilicus.",
-  "instance.not_set_up": "Not set up yet",
-  "instance.not_set_up.explanation":
-    "This Vilicus has no administrator yet. The person who installed it finishes the setup.",
-  "instance.signed_out": "You are not signed in",
-  "instance.signed_out.explanation": "Vilicus is running. This version has no sign-in yet.",
-  "instance.unreachable": "No answer from Vilicus",
-  "instance.unreachable.explanation":
-    "Check that this device is on the household network, and that the server is on.",
-  "instance.unavailable": "Vilicus is not available",
-  "instance.failed": "Something went wrong",
-  "instance.asks_again": "This page tries again by itself.",
-  "action.again": "Try again",
-  "action.again.busy": "Trying",
-  "error.retryable": "Vilicus could not do this now. Try again in a moment.",
-  "error.not_retryable": "Vilicus refused this. Trying again will not help.",
-  "error.unknown_outcome": "It is not known whether this was done. Check before you try again.",
-  "error.gateway.bad_host": "The address of this page is not one Vilicus accepts.",
-  "error.gateway.not_found": "Vilicus does not have what this page asked for. Load the page again.",
-  "error.gateway.method_not_allowed": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.query_refused": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.body_refused": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.body_invalid": "Vilicus could not read what this page sent. Load the page again.",
-  "error.gateway.body_too_large": "This is too large for Vilicus.",
-  "error.gateway.core_unavailable": "It is starting, or it has stopped.",
-  "error.gateway.outcome_unknown": "It is not known whether this was done. Check before you try again.",
-  "error.gateway.unexpected_reply": "Vilicus has a fault. Its operator finds more in the journal of the server.",
-  "error.core.stopping": "It is stopping, or starting again.",
-  "error.core.busy": "It has too much to do. Try again in a moment.",
-  "error.core.no_answer": "It is not known whether this was done. Check before you try again.",
-  "error.core.unsendable": "Vilicus has an answer it cannot send. Its operator finds more in the journal of the server.",
-  "error.core.unsupported": "This version of Vilicus cannot do this.",
-} as const satisfies Record<string, string> & Record<ErrorMessageKey, string>;
+/** English is held to its own rules here: each form of a text has all of its places. */
+const catalogs = {
+  en: byName<Message>(en satisfies Translation<"en", typeof en>),
+  fr: byName<Message>(fr),
+};
 
-export type TextKey = keyof typeof texts;
+export type MessageKey = keyof typeof en;
 
-export function text(key: TextKey): string {
-  return texts[key];
+/** The places of a text in any language, so that no catalog has one that nothing is given for. */
+type PlacesAt<Key extends MessageKey> = PlacesOf<(typeof en | typeof fr)[Key]>;
+
+/** The keys of the texts that are the same whenever they are shown. */
+export type TextKey = { [Key in MessageKey]: [PlacesAt<Key>] extends [never] ? Key : never }[MessageKey];
+
+type Given<Key extends MessageKey> = [PlacesAt<Key>] extends [never] ? [] : [values: ValuesFor<PlacesAt<Key>>];
+
+/** The text of `key` in the language of the page. */
+export function text<Key extends MessageKey>(key: Key, ...given: Given<Key>): string {
+  return textIn(language(), key, ...given);
+}
+
+export function textIn<Key extends MessageKey>(language: Language, key: Key, ...given: Given<Key>): string {
+  const message = catalogs[language].get(key) as Message;
+  const values = byName<Value>(given[0] ?? {});
+  let form: string;
+  if (typeof message === "string") {
+    form = message;
+  } else {
+    const category = new Intl.PluralRules(language).select(values.get(message.by) as number);
+    form = byName<string>(message.cases).get(category) as string;
+  }
+  return form.replaceAll(/\{(\w+):\w+\}/g, (_, place: string) => written(language, values.get(place) as Value));
+}
+
+function byName<Each>(table: Readonly<Record<string, Each>>): Map<string, Each> {
+  return new Map(Object.entries(table));
+}
+
+function written(language: Language, value: Value): string {
+  switch (typeof value) {
+    case "string":
+      return value;
+    case "number":
+      return new Intl.NumberFormat(language).format(value);
+    default:
+      return new Intl.DateTimeFormat(language, { dateStyle: "long", timeStyle: "short" }).format(value);
+  }
 }
 
 /** The key of what a member is told of `error`. One this version does not know goes by its retry class. */
@@ -68,6 +68,7 @@ export function errorTextKey(error: ApiError): TextKey {
   }
 }
 
-function isErrorKey(key: string): key is TextKey {
-  return key.startsWith("error.") && Object.hasOwn(texts, key);
+/** Each is a `TextKey` too, or this does not compile: an error says nothing that could stand at a place. */
+function isErrorKey(key: string): key is Extract<MessageKey, `error.${string}`> {
+  return key.startsWith("error.") && Object.hasOwn(en, key);
 }

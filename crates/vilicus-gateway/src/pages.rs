@@ -1,8 +1,8 @@
 //! The web client: its document and what that asks for, embedded in the program (spine AD-19; D180).
 //!
 //! `web/build.mjs` writes the files and the table of them. A request is compared with the paths of that table and
-//! is never made a path of a file system. Each document has a policy of its own, with a nonce of its own, so no
-//! browser may keep one; the name of each other file changes with what it holds, so a browser may keep it for good.
+//! is never made a path of a file system. A document names the files of one version, under a policy that follows from
+//! the request, so no browser may keep one; the name of each other file changes with what it holds, so a browser may keep it for good.
 //! An open page never gets the files of another version: their names are not those it asks for.
 
 use hyper::body::Bytes;
@@ -12,7 +12,6 @@ use hyper::header::{
 };
 use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
-use rustls::crypto::aws_lc_rs;
 use vilicus_proto::client::ApiError;
 
 use crate::listener::Kind;
@@ -134,31 +133,23 @@ fn file(asset: &Asset) -> Response<Content> {
 
 fn document(status: StatusCode, kind: Kind, host: &Authority) -> Response<Content> {
     let content = content_origin(kind, host);
-    let made = nonce().and_then(|nonce| {
-        let policy = HeaderValue::from_str(&policy(&nonce, content.as_deref())).ok()?;
-        Some((policy, Bytes::from_static(DOCUMENT.as_bytes())))
-    });
-    // Never the document without its policy.
-    let (status, (policy, body)) = match made {
-        Some(made) => (status, made),
-        None => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            (HeaderValue::from_static(ASSET_POLICY), Bytes::new()),
-        ),
-    };
+    // Never without a policy: that of a file allows nothing at all.
+    let policy = HeaderValue::from_str(&policy(content.as_deref()))
+        .unwrap_or(HeaderValue::from_static(ASSET_POLICY));
+    let body = Bytes::from_static(DOCUMENT.as_bytes());
     written(status, DOCUMENT_TYPE, "no-store", policy, body)
 }
 
 /// The policy of a document (AD-19): scripts, styles, images and requests of its own origin alone, one Trusted
 /// Types policy, that of Lit, and frames of `content` alone.
 ///
-/// The document does not have the nonce, so that it allows nothing: its one script is allowed by its origin. A
-/// script that has the nonce hands it to what it imports as it runs, and a module of any origin is allowed then,
-/// which Trusted Types do not see (`web/browser/probes.ts`).
-fn policy(nonce: &str, content: Option<&str>) -> String {
+/// It has no nonce. The one script of the document is allowed by its origin, and the browser tells a page its own
+/// policy, so any script could take the nonce and load a module of another origin, which Trusted Types do not see
+/// (`web/browser/probes.ts`).
+fn policy(content: Option<&str>) -> String {
     let frames = content.unwrap_or("'none'");
     format!(
-        "default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'self'; img-src 'self'; \
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
          connect-src 'self'; frame-src {frames}; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; \
          trusted-types lit-html; require-trusted-types-for 'script'"
     )
@@ -185,14 +176,6 @@ fn content_origin(kind: Kind, host: &Authority) -> Option<String> {
             .is_some_and(|start| start.eq_ignore_ascii_case("0x"));
     let is_name = name.len() <= 253 && name.split('.').all(is_label) && !is_number;
     (kind != Kind::Setup && is_name).then(|| format!("https://{name}:{CONTENT_PORT}"))
-}
-
-/// 128 bits nobody can foresee, as text that needs no escape in HTML or in a header.
-fn nonce() -> Option<String> {
-    let mut bytes = [0; 16];
-    let random = aws_lc_rs::default_provider().secure_random;
-    random.fill(&mut bytes).ok()?;
-    Some(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 
 fn written(

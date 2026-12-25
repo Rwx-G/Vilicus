@@ -1,6 +1,6 @@
 //! Story 7.3: what the client is served as, and that nothing else is served.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -48,33 +48,14 @@ fn text(response: Response<Content>) -> String {
     String::from_utf8(response.into_body().into_bytes().to_vec()).expect("text")
 }
 
-/// The one nonce of the policy, which the document does not have: with it, its script could import a module of any
-/// origin.
-fn nonce_of(response: Response<Content>) -> String {
-    let scripts = directives(&response)["script-src"].clone();
-    let of_policy = scripts
-        .iter()
-        .find_map(|source| source.strip_prefix("'nonce-")?.strip_suffix('\''))
-        .expect("a nonce")
-        .to_owned();
-    let document = text(response);
-    assert!(!document.contains("nonce"), "{document}");
-    assert!(!document.contains(&of_policy), "{document}");
-    of_policy
-}
-
-/// AC2 and AC7: the whole policy, written out by hand here, on each kind of listener.
+/// AC2 and AC7: the whole policy, written out by hand here, on each kind of listener. No browser keeps the page.
 #[test]
 fn a_page_has_the_policy_of_the_client() {
     for kind in [Kind::Https, Kind::Overlay, Kind::Proxy, Kind::Setup] {
         for path in PAGES {
             let response = page(kind, NAMED, path);
             assert_eq!(response.status(), StatusCode::OK);
-            let mut directives = directives(&response);
-            let scripts = directives.remove("script-src").expect("scripts");
-            assert_eq!(scripts.len(), 2, "{scripts:?}");
-            assert_eq!(scripts[0], "'self'");
-            assert!(scripts[1].starts_with("'nonce-"), "{scripts:?}");
+            assert_eq!(header(&response, "cache-control"), "no-store");
             let frames = if kind == Kind::Setup {
                 "'none'"
             } else {
@@ -82,6 +63,7 @@ fn a_page_has_the_policy_of_the_client() {
             };
             let expected = BTreeMap::from([
                 ("default-src", vec!["'none'"]),
+                ("script-src", vec!["'self'"]),
                 ("style-src", vec!["'self'"]),
                 ("img-src", vec!["'self'"]),
                 ("connect-src", vec!["'self'"]),
@@ -92,22 +74,8 @@ fn a_page_has_the_policy_of_the_client() {
                 ("trusted-types", vec!["lit-html"]),
                 ("require-trusted-types-for", vec!["'script'"]),
             ]);
-            assert_eq!(directives, expected, "{kind:?}");
+            assert_eq!(directives(&response), expected, "{kind:?}");
         }
-    }
-}
-
-/// AC2: each answer has a nonce of its own, and no browser may keep it for another load.
-#[test]
-fn a_nonce_is_used_once() {
-    let mut seen = HashSet::new();
-    for _ in 0..100 {
-        let response = page(Kind::Https, NAMED, "/");
-        assert_eq!(header(&response, "cache-control"), "no-store");
-        let of_policy = nonce_of(response);
-        assert_eq!(of_policy.len(), 32);
-        assert!(of_policy.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert!(seen.insert(of_policy));
     }
 }
 
@@ -227,7 +195,6 @@ fn an_unknown_address_is_a_page_for_a_browser_alone() {
     let missing = page(Kind::Https, NAMED, "/nothing");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert_eq!(header(&missing, "cache-control"), "no-store");
-    assert_eq!(nonce_of(missing).len(), 32);
     for accept in [
         None,
         Some("*/*"),

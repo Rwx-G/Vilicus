@@ -31,8 +31,6 @@ test("AC6: Lit makes its policy before a line of the client runs, and nothing el
   const document = files.get("index.html").toString();
   assert.equal(document.match(/<script/g).length, 1);
   assert.match(document, /<script type="module" src="[^"]+"><\/script>/);
-  // With the nonce of the policy, this script could import a module of any origin.
-  assert.doesNotMatch(document, /nonce/i);
 });
 
 test("the imports lead to nothing but the client, the logo and Lit", () => {

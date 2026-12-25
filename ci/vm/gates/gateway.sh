@@ -118,11 +118,7 @@ policy_has() { grep -i '^content-security-policy:' "$work/head" | grep -qF "$1";
 is "the setup serves the client" "$(page_at https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
 policy_has "trusted-types lit-html" || failed "the client has no policy"
 policy_has "frame-src 'none'" || failed "the setup lets the client show a frame"
-nonce=$(grep -i '^content-security-policy:' "$work/head" | grep -o 'nonce-[0-9a-f]*' || true)
-test ${#nonce} = 38 || failed "the policy has no nonce"
-if grep -q nonce "$work/page"; then failed "the page has a nonce, which its script would hand on"; fi
-page_at https://10.77.0.1:8444 --cacert "$work/temporary.pem" >/dev/null
-! policy_has "$nonce" || failed "two answers have one nonce"
+policy_has "script-src 'self';" || failed "scripts come from more than the origin of the client"
 for file in $(grep -o '"/assets/[^"]*"' "$work/page" | tr -d '"'); do
   is "it has $file" "$(curl -s -o "$work/file" -w '%{http_code}' --cacert "$work/temporary.pem" "https://10.77.0.1:8444$file")" 200
 done

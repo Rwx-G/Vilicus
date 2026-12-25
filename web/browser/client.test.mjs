@@ -65,11 +65,13 @@ before(async () => {
   const withProbes = (path, given) => (isModule(path) ? { ...given, body: probes } : given);
 
   const html = (body) => ({ type: "text/html", body });
+  const module = { type: "text/javascript", body: "", headers: { "access-control-allow-origin": "*" } };
   elsewhere = await witness(9444, {
     "/around": html(`<iframe src="${PROBED}/"></iframe><iframe src="${CONTROL}/"></iframe>`),
     "/image": { type: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' },
     "/style-sheet": { type: "text/css", body: "" },
-    "/module": { type: "text/javascript", body: "", headers: { "access-control-allow-origin": "*" } },
+    "/module": module,
+    "/loaded-before": module,
   });
   content = await witness(8443, { "/leaves": html(`<script>location = "https://${NAME}:9444/left";</script>`) });
   await proxy(9443, (path, given) => {
@@ -89,9 +91,6 @@ before(async () => {
 after(() => {
   setTimeout(() => process.exit(), 1000).unref();
 });
-
-/** Two policies are the same but for their nonce. */
-const withoutNonce = (policy) => policy.replace(/'nonce-[0-9a-f]{32}'/, "'nonce'");
 
 for (const browser of BROWSERS) {
   for (const [device, options] of Object.entries(devices(browser))) {
@@ -361,7 +360,7 @@ for (const browser of BROWSERS) {
       test("AC6 and AC7: the policy stops what it is there to stop", async () => {
         const { policy, results, ...reached } = await probe(PROBED);
         const own = await context.request.get(`${GATEWAY}/`, { ignoreHTTPSErrors: true });
-        assert.equal(withoutNonce(policy), withoutNonce(own.headers()["content-security-policy"]));
+        assert.equal(policy, own.headers()["content-security-policy"]);
         // A browser need not tell the page that these were stopped; where they lead does.
         const silent = ["frame", "content_frame", "frame_that_leaves", "form", "beacon", "socket"];
         const allowed = Object.keys(results).filter((name) => results[name] === "allowed" && !silent.includes(name));
@@ -382,7 +381,7 @@ for (const browser of BROWSERS) {
         // It reaches the other origin, whose empty answer is no font.
         assert.deepEqual(refused.map(([name]) => name), ["font"]);
         assert.deepEqual([...reached.content].sort(), ["/form?", "/frame", "/leaves"]);
-        const paths = ["/beacon", "/fetch", "/font", "/frame", "/image", "/left", "/module", "/socket", "/style-sheet"];
+        const paths = ["/beacon", "/fetch", "/font", "/frame", "/image", "/left", "/loaded-before", "/module", "/socket", "/style-sheet"];
         assert.deepEqual([...reached.elsewhere].sort(), paths);
       });
 

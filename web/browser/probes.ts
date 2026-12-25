@@ -31,10 +31,18 @@ const attempts: Record<string, Attempt> = {
     document.createElement("script").src = `${ELSEWHERE}/script-address`;
   },
   handler: () => document.createElement("p").setAttribute("onclick", "run()"),
-  // A module that is imported as the program runs has the nonce of the script that imports it.
   module_elsewhere: () => import(`${ELSEWHERE}/module`),
   module_of_blob: () => import(URL.createObjectURL(new Blob(["export {}"], { type: "text/javascript" }))),
   module_of_data: () => import(["data:text/javascript", "export {}"].join(",")),
+  // Firefox imports a module that a link loaded before without asking the policy again, and a link needs no more
+  // than a nonce. The browser gives a page its own policy, so one with a nonce would hand it out here.
+  module_loaded_before: async () => {
+    const link = document.createElement("link");
+    link.nonce = await nonceOfPolicy();
+    const address = `${ELSEWHERE}/loaded-before`;
+    await loaded(link, { rel: "modulepreload", href: address }).catch(() => undefined);
+    await import(address);
+  },
   worker: () => new Worker("/assets/none.js").terminate(),
   other_policy: () => policies().createPolicy("other", asIs),
   // Lit made it as it loaded, before anything else could.
@@ -88,6 +96,17 @@ const attempts: Record<string, Attempt> = {
     form.submit();
   },
 };
+
+/** The nonce that the report of a refused image tells, or none. */
+function nonceOfPolicy(): Promise<string> {
+  return new Promise((resolve) => {
+    const read = ({ originalPolicy }: SecurityPolicyViolationEvent) => {
+      resolve(/'nonce-([^']+)'/.exec(originalPolicy)?.[1] ?? "");
+    };
+    document.addEventListener("securitypolicyviolation", read, { once: true });
+    loaded(new Image(), { src: `${ELSEWHERE}/image` }).then(() => resolve(""), () => undefined);
+  });
+}
 
 function policies(): { createPolicy(name: string, rules: typeof asIs): unknown } {
   return (globalThis as unknown as { trustedTypes: ReturnType<typeof policies> }).trustedTypes;

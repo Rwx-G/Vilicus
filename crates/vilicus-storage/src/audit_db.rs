@@ -261,21 +261,18 @@ fn connect_unchanged(path: &Path, key: &dyn FileKeying) -> Result<Connection> {
     }
 }
 
-/// Judges the log at `path` through a connection that cannot write to it, and, when it refuses the log, takes
-/// away what SQLite put beside it.
-fn judge_unchanged(
-    directory: &Path,
+/// A connection that adds to the log at `path`, with what [`judge`] gives, once the log was judged through one that
+/// cannot write to it.
+fn connect_judged(
     path: &Path,
     key: &dyn FileKeying,
     chain: &dyn AuditChain,
-) -> Result<()> {
-    let made = absent_beside(directory)?;
-    let judged =
-        connect_unchanged(path, key).and_then(|connection| judge(&connection, chain).map(drop));
-    if judged.is_err() {
-        remove_made(&made);
-    }
-    judged
+) -> Result<(Connection, Vec<u8>, AuditHead)> {
+    judge(&connect_unchanged(path, key)?, chain)?;
+    let connection = connect(path, key, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    handle::set_up(&connection, Setup::Role(RoleKind::Write))?;
+    let (opening, head) = judge(&connection, chain)?;
+    Ok((connection, opening, head))
 }
 
 /// The state of the `audit.db` at `path`, which is in `directory`.
@@ -289,7 +286,7 @@ fn found_in(directory: &Path, path: &Path) -> Result<FileState> {
     }
 }
 
-/// Opens `audit.db` in `directory` under `key` and `chain`. A log it refuses is as it was:
+/// Opens `audit.db` in `directory` under `key` and `chain`. A log it does not open is as it was:
 /// [`Error::AuditDbMissing`] when there is none, [`Error::AuditDbLost`] when only what SQLite keeps beside
 /// it is there, [`Error::WrongKey`] when the key does not open it or its start is damaged,
 /// [`Error::AuditDbSchemaVersion`] and [`Error::AuditDbSchemaChanged`] when it is not the file this version
@@ -305,10 +302,10 @@ pub fn open_audit(
         // SQLite would take it for a new database, and write its first page.
         return Err(Error::AuditDbSchemaVersion { found: None });
     }
-    judge_unchanged(directory, &path, key, &*chain)?;
-    let connection = connect(&path, key, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    handle::set_up(&connection, Setup::Role(RoleKind::Write))?;
-    let (opening, head) = judge(&connection, &*chain)?;
+    let made = absent_beside(directory)?;
+    // The key is lent for each connection, and a stop of the process may take it back between the two.
+    let (connection, opening, head) =
+        connect_judged(&path, key, &*chain).inspect_err(|_| remove_made(&made))?;
     let left = Files::of(directory)?;
     // SQLite has a write-ahead log by now.
     if left.database != Some(found) || left.wal.is_none() {

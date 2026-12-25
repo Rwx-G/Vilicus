@@ -154,12 +154,20 @@ for (const name of BROWSERS) {
       await page.locator("iframe").waitFor({ state: "attached" });
       await quiet();
     }
+    /** Whether the frame shows it, which on a busy host is some time after nobody is asked anything any more. */
     const isShown = async (vector) => {
-      const said = await frameOf()?.locator("body").textContent({ timeout: 5000 }).catch(String);
-      return [said?.includes(`shown ${vector}`) ?? false, said];
+      const end = Date.now() + 15_000;
+      for (;;) {
+        const said = await frameOf()?.locator("body").textContent({ timeout: 5000 }).catch(String);
+        const has = said?.includes(`shown ${vector}`) ?? false;
+        if (has || Date.now() > end) {
+          return [has, said];
+        }
+        await sleep(200);
+      }
     };
 
-    /** Clicks what a vector has to be clicked, by its mark or, where the mark is gone, by its said. */
+    /** Clicks what a vector has to be clicked, by its mark or, where the mark is gone, by its text. */
     async function click() {
       const frame = frameOf();
       const marked = frame.locator("#go");
@@ -190,7 +198,7 @@ for (const name of BROWSERS) {
               check("is_still_shown", still, after);
               check("reaches_nobody", reachedBy(run).length === 0, reachedBy(run).join(", "));
               check("opens_nothing", popups.length === 0);
-              check("saidstays", page.url().startsWith(`${APP}/#`), page.url());
+              check("page_stays", page.url().startsWith(`${APP}/#`), page.url());
               const cookies = (await context.cookies()).map((cookie) => cookie.name);
               check("sets_no_cookie", cookies.join() === SESSION.name, cookies.join());
               end();
@@ -228,7 +236,7 @@ for (const name of BROWSERS) {
               const reached = reachedBy(run, vector);
               check(`${vector}.blocked`, reached.length === 0, reached.join(", "));
               check(`${vector}.opens_nothing`, popups.length === 0);
-              check(`${vector}.saidstays`, page.url().startsWith(`${APP}/#`), page.url());
+              check(`${vector}.page_stays`, page.url().startsWith(`${APP}/#`), page.url());
             }
             const app = seen.app.filter(({ path }) => path.includes(`run=${run}`));
             check("client_is_not_asked", app.length === 0, JSON.stringify(app));

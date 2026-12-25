@@ -88,6 +88,8 @@ Without a paired device a passkey opens no session (Story 7.7). `Access::finish_
 
 The key stays in the storage of the page's origin, port included. The passkey is thus created at the address where the admin will sign in, `https://<name>`; on another port, in another browser or after a private window the browser is not paired (R122), and pairing it is Story 9.7.
 
+**Open (R137, from the review of Story 8.3):** behind a proxy the setup is at the instance name for whoever the proxy lets in. Until the bootstrap ended, the Gateway could refuse a client of which the proxy says, by the last address of `X-Forwarded-For`, that it is public, as a listener without a proxy does (D177). The header would be believed only from the proxy that the operator chose, and only to refuse, never to let somebody in. The refusal has to say why, since the router of some homes shows their public address to their own devices, and `packaging/README.md` how each proxy sends the header. To decide here, before the setup at the name leads to an administrator.
+
 **Dependencies:**
 - Story 8.3 (instance name and certificate)
 - Story 7.6 (passkey registration)

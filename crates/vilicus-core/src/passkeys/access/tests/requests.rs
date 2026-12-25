@@ -14,7 +14,7 @@ use crate::passkeys::tickets::TICKETS_OF_ONE_SESSION;
 
 /// A page of the browser that logged in: what it keeps to sign its requests.
 pub(crate) struct Page {
-    device: SoftDevice,
+    pub(super) device: SoftDevice,
     secret: SessionSecret,
     id: [u8; SESSION_ID_LEN],
     counter: u64,
@@ -27,11 +27,11 @@ impl Core {
     }
 
     /// The same in another browser of ella's.
-    fn page_elsewhere(&self, soft: &SoftPasskey) -> Page {
+    pub(super) fn page_elsewhere(&self, soft: &SoftPasskey) -> Page {
         self.page_on(self.pair(ella()).expect("paired"), soft)
     }
 
-    fn page_on(&self, device: SoftDevice, soft: &SoftPasskey) -> Page {
+    pub(super) fn page_on(&self, device: SoftDevice, soft: &SoftPasskey) -> Page {
         let login = login_for(&self.begin_login(), soft, self.proof_of(&device));
         let opened = self.wait(self.access.login(&login));
         let NewSession { secret, told } = opened.expect("logged in");
@@ -44,10 +44,10 @@ impl Core {
     }
 
     /// Whether `signed` is let in, as the Gateway reads it.
-    fn admit(&self, signed: &SignedRequest) -> Result<Admitted, ApiError> {
+    pub(super) fn admit(&self, signed: &SignedRequest) -> Result<Admitted, ApiError> {
         let read = read_signed(&signed.method, &signed.path, &signed.body);
-        let (request, call_id) = read.expect("a request of a session");
-        self.admit_as(signed, &request, call_id)
+        let read = read.expect("a request of a session");
+        self.admit_as(signed, &read.request, read.call_id)
     }
 
     /// The same, whatever the Gateway says that it read.
@@ -69,14 +69,14 @@ impl Core {
     }
 
     /// What `soft` gives to show that its member is still there.
-    fn proof_by(&self, page: &mut Page, soft: &SoftPasskey) -> SessionProof {
+    pub(super) fn proof_by(&self, page: &mut Page, soft: &SoftPasskey) -> SessionProof {
         let by = self.admit(&page.get(CHALLENGE)).expect("asked");
         let begun = self.wait(self.access.begin_proof(&by)).expect("begun");
         proof_for(&begun, soft)
     }
 
     /// The member goes on for `time`, up to its last moment, without a passkey.
-    fn go_on(&self, page: &mut Page, time: Duration) {
+    pub(super) fn go_on(&self, page: &mut Page, time: Duration) {
         let mut left = time;
         while left > Duration::ZERO {
             let step = left.min(SESSION_IDLE / 2);
@@ -89,7 +89,7 @@ impl Core {
         }
     }
 
-    fn prove(&self, page: &mut Page, proof: &SessionProof) -> Result<(), ApiError> {
+    pub(super) fn prove(&self, page: &mut Page, proof: &SessionProof) -> Result<(), ApiError> {
         let by = self.admit(&page.post("/api/v1/session/proof", proof));
         let proven = self.wait(self.access.prove(&by?, proof));
         proven.map(|state| {
@@ -114,10 +114,10 @@ fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
     }
 }
 
-const STATE: &str = "/api/v1/session";
+pub(super) const STATE: &str = "/api/v1/session";
 const ID: &str = "/api/v1/session/id";
 const CHALLENGE: &str = "/api/v1/session/proof/challenge";
-const RECORD: &str = "/api/v1/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+pub(super) const RECORD: &str = "/api/v1/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
 const NO_TICKET: ContentTicket = ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]);
 
@@ -171,7 +171,7 @@ impl Page {
         self.next("POST", path, to_json(&call).as_str().as_bytes())
     }
 
-    fn logout(&mut self) -> SignedRequest {
+    pub(super) fn logout(&mut self) -> SignedRequest {
         self.post(
             "/api/v1/logout",
             &vilicus_proto::client::LogoutScope::ThisSession,
@@ -197,7 +197,7 @@ fn other_form(request: &SignedRequest) -> SignedRequest {
     }
 }
 
-fn signed_in(label: &str) -> (Core, SoftPasskey, Page) {
+pub(super) fn signed_in(label: &str) -> (Core, SoftPasskey, Page) {
     let core = Core::new(label);
     let soft = core.register(ella(), 1);
     let page = core.page(&soft);
@@ -269,8 +269,8 @@ fn a_request_that_its_device_did_not_sign_so_is_refused() {
         wrongs.push(("a bit", altered(&|one| one.signature = signature)));
     }
     let count = wrongs.len();
-    let (request, call_id) =
-        read_signed(&honest.method, &honest.path, &honest.body).expect("a request");
+    let read = read_signed(&honest.method, &honest.path, &honest.body).expect("a request");
+    let (request, call_id) = (read.request, read.call_id);
     for (what, wrong) in wrongs {
         let answer = core.admit_as(&wrong, &request, call_id);
         assert_eq!(answer.map(drop), Err(ApiError::RequestRefused), "{what}");
@@ -294,7 +294,8 @@ fn a_request_that_its_device_did_not_sign_so_is_refused() {
 fn what_the_gateway_read_is_what_was_signed_or_nothing() {
     let (core, _, mut page) = signed_in("requests-mismatch");
     let signed = page.logout();
-    let (request, call_id) = read_signed(&signed.method, &signed.path, &signed.body).expect("one");
+    let read = read_signed(&signed.method, &signed.path, &signed.body).expect("one");
+    let (request, call_id) = (read.request, read.call_id);
     for (request, call_id) in [
         (SessionRequest::State, None),
         (SessionRequest::State, call_id),
@@ -597,6 +598,16 @@ fn a_lost_answer_shuts_nobody_out() {
     let mut asks = page.get(ID);
     asks.signature = RequestSignature::from_bytes([1; REQUEST_SIGNATURE_LEN]);
     assert_eq!(told(&asks), Err(ApiError::RequestRefused));
+    // A client that did not know the new id is no alarm. The last refusal has the last entry.
+    let entries = core.entries(6);
+    let of_requests = entries
+        .iter()
+        .filter(|entry| entry.action.as_str() == "member.use_session")
+        .map(|entry| entry.outcome.clone());
+    assert_eq!(
+        of_requests.collect::<Vec<_>>(),
+        ["request.replayed", "request.replayed", "request.signature"].map(refused)
+    );
 }
 
 /// AC3: whatever its member does and proves, a session ends in the end.

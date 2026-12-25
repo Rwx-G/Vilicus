@@ -1,10 +1,13 @@
 //! A record that has every form of a value of the client API, whose own types do not have them all yet. The tests
 //! make the vectors of it, and the fuzz target of the JSON reads it. No release has it.
 
-use vilicus_types::{CallId, Id, RetryClass, UtcMillis};
+use vilicus_types::{CallId, CertificateSource, Id, RetryClass, UtcMillis};
 
 use crate::client::json::MAX_SAFE_INTEGER;
-use crate::client::{Call, DeviceProof, Login, PasskeyAssertion, SessionProof, SetupCode, StepUp};
+use crate::client::{
+    Call, CertificateFinding, ChosenName, DeviceProof, Login, NewName, PasskeyAssertion,
+    ReachedName, ReadyCertificate, SessionProof, SetupCode, StepUp,
+};
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
 use crate::wire::ByteString;
@@ -74,6 +77,35 @@ pub fn session() -> SessionSecret {
 pub fn setup_code() -> SetupCode {
     SetupCode {
         code: "0000-0000-0000-0000-0000-0000-0000".to_owned(),
+    }
+}
+
+/// A name for the instance.
+pub fn new_name() -> NewName {
+    NewName {
+        name: "home.example.org".to_owned(),
+        certificate_source: CertificateSource::Files,
+    }
+}
+
+/// The same name once it was chosen, with a certificate.
+pub fn chosen_name() -> ChosenName {
+    ChosenName {
+        name: new_name().name,
+        certificate_source: CertificateSource::Files,
+        certificate: Some(CertificateFinding::Ready(ReadyCertificate {
+            valid_until: UtcMillis::UNIX_EPOCH,
+            has_own_authority: true,
+        })),
+        can_be_checked: true,
+    }
+}
+
+/// What a browser brings from that name, by its form alone.
+pub fn reached_name() -> ReachedName {
+    ReachedName {
+        name: new_name().name,
+        mark: ByteString(vec![8; 32]),
     }
 }
 

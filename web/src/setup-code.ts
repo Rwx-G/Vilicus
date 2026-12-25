@@ -1,10 +1,11 @@
-import { css, html, type TemplateResult } from "lit";
+import { html, type TemplateResult } from "lit";
 
 import { routes } from "./api/client-api.generated.ts";
 import { change, isSetupState, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
-import { codeErrorKey, mayHaveOpened } from "./setup.ts";
+import { codeErrorKey, isAtName, mayHaveOpened } from "./setup.ts";
+import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
 
 /** Asks for the setup code, and says how to get it. It sends `opened` once Vilicus took it. */
@@ -14,53 +15,7 @@ class SetupCode extends Component {
     isTrying: { state: true },
   };
 
-  static override styles = [
-    controls,
-    css`
-      :host {
-        display: block;
-      }
-      ol {
-        margin: 1.25rem 0;
-        padding-inline-start: 1.5rem;
-      }
-      li {
-        margin-bottom: 0.75rem;
-      }
-      code {
-        display: block;
-        margin-top: 0.25rem;
-        font-size: 1rem;
-        overflow-wrap: anywhere;
-      }
-      label {
-        display: block;
-        font-weight: 600;
-      }
-      input {
-        box-sizing: border-box;
-        width: 100%;
-        min-height: 2.75rem;
-        margin-top: 0.375rem;
-        padding: 0.5rem 0.75rem;
-        border: 1px solid var(--quiet);
-        border-radius: 0.375rem;
-        background: var(--surface);
-        color: var(--ink);
-        font: 1.0625rem / 1.5 ui-monospace, monospace;
-      }
-      input:focus-visible {
-        outline: 0.1875rem solid var(--focus);
-        outline-offset: 0.1875rem;
-      }
-      #said p {
-        margin: 0.5rem 0 0;
-      }
-      .wrong {
-        color: var(--accent-text);
-      }
-    `,
-  ];
+  static override styles = [controls, steps];
 
   /** What was wrong with the last code. */
   declare private error: TextKey | null;
@@ -94,16 +49,12 @@ class SetupCode extends Component {
 
   private async hasTheSetup(): Promise<boolean> {
     const setup = await read(routes.setup, isSetupState);
-    return setup.kind === "answered" && setup.answer.kind === "open";
+    return setup.kind === "answered" && setup.answer.kind !== "code_needed";
   }
 
   protected override render(): TemplateResult {
     return html`
-      <ol>
-        <li>${text("setup.step.command")} <code>${text("setup.command.status")}</code></li>
-        <li>${text("setup.step.fingerprint")}</li>
-        <li>${text("setup.step.code")}</li>
-      </ol>
+      ${isAtName() ? this.stepsAtName() : this.stepsAtAddress()}
       <form @submit=${this.giveCode}>
         <label for="code">${text("setup.code")}</label>
         <input
@@ -115,9 +66,38 @@ class SetupCode extends Component {
           aria-describedby="said"
           aria-invalid=${this.error === null ? "false" : "true"}
         />
-        <div id="said" role="status">${this.said()}</div>
+        <div id="said" class="said" role="status">${this.said()}</div>
         <button type="submit" ?disabled=${this.isTrying}>${text("setup.open_it")}</button>
       </form>
+    `;
+  }
+
+  /** The browser took the certificate of the name, so there is nothing to compare. */
+  private stepsAtName(): TemplateResult {
+    return html`
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("setup.command.token")}</code></li>
+        <li>${text("setup.step.code")}</li>
+      </ol>
+    `;
+  }
+
+  private stepsAtAddress(): TemplateResult {
+    return html`
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("setup.command.status")}</code></li>
+        <li>
+          <span>${text("setup.step.fingerprint")}</span>
+          <details>
+            <summary>${text("setup.fingerprint.how")}</summary>
+            <p>${text("setup.fingerprint.where")}</p>
+            <p>${text("setup.fingerprint.compare")}</p>
+            <p>${text("setup.fingerprint.chrome")}</p>
+            <p>${text("setup.fingerprint.firefox")}</p>
+          </details>
+        </li>
+        <li>${text("setup.step.code")}</li>
+      </ol>
     `;
   }
 

@@ -2,7 +2,7 @@
 title: 'Instance name and certificate setup'
 epic: 8
 story: 3
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-65, FR-4, D51, D76, E24, D113, D137, D138, DC-78, DC-79]
@@ -98,3 +98,57 @@ So that every passkey is bound to the name members will keep using.
 - `doc/research-notes.md` E24
 - `doc/stories/story-1.4-e24-passkeys-and-pwa-with-each-naming-option.md` (matrix, findings 1 to 6, open decision tasks settled)
 - `doc/qa/gates/1.4-e24-passkeys-and-pwa-with-each-naming-option.yml` (E24-1, E24-3)
+
+## Implementation Notes
+
+| Where | What |
+|---|---|
+| `vilicus-core`, `bootstrap/name` | The steps: the choice, the mark, the name, the end of the page at the address, and the way back |
+| `vilicus-core`, `bootstrap` | A step holds the setup and prolongs it; a mark is of its session |
+| `vilicus-core`, `gateway` | What the Gateway says it has for the name, for the page now and for the alert of AC4 later |
+| `vilicus-storage`, `core_db` | The choice, beside the name |
+| `vilicus-gateway`, `certificate` | What is wrong with the pair the unit was given |
+| `vilicus-gateway`, `http`, `api`, `pages`, `server` | The mark under the chosen name, the setup at the name, the policy of its page, and HTTPS alone from the end of the bootstrap on |
+| `vilicus`, `cli/bootstrap` | `vilicus bootstrap restart`, and the name in `vilicus status` |
+| `web/`, `setup-name`, `setup-check`, `setup-policy` | The two pages of this step |
+| `ci/vm/gates/bootstrap.sh` | The gate `package-setup-is-opened-with-a-code`, which now goes on to the name, a proxy and the way back |
+
+**What the next stories connect:**
+
+| Story | What it needs |
+|---|---|
+| 8.1 and AC4 | The Gateway goes on telling the end of the certificate once a day, and `gateway::Setup::end_is_near` says once per certificate that it is within `certificate_alert_lead_time`. `GatewayService::listeners` writes that to the Core's log; the call of `Alerts::certificate_expiring` goes there. Once a renewed certificate is told, `Alerts::end(Over::Certificates { before })` with its end date goes there too, or the alert never says that it is over |
+| 8.4 | The page at the name says `setup.open` where the first administrator comes next. The routes of the setup are there until `Bootstrap` ended. The open point on `X-Forwarded-For` there comes from the review of this story |
+| 11.2 | `vilicus instance listen`, which the page names for a private network |
+
+## Deviations
+
+- **AC4 is open.** The Core knows that the end is near and writes it to its log, and no alert goes out: that needs the notifications of Story 8.1. The page and `packaging/README.md` ask the operator to have the renewal run by itself.
+- **AC2, "the certificate must validate":** it is the browser that says so, by reaching the name. One in which somebody went past a warning for that name says it of a wrong certificate too (R132).
+- **AC9, "either certificate source is validated":** the end is the end of this step, not of the whole setup, which goes on at the name.
+- **D177 and D180 are amended:** the setup listener stays beside a reverse proxy, a pair that cannot be served is borne while the setup is pending, and no answer holds a browser to HTTPS before the bootstrap ended.
+- **D185 is amended:** the Core makes no code by itself once the instance has its name. After a restart, root makes one.
+
+## Choices made without the owner
+
+All are in D186, Proposed. Those that somebody could want otherwise:
+
+| Choice | Instead of | Why |
+|---|---|---|
+| The browser fetches a mark at the name | The operator opens the name and says that it worked | A click proves nothing, and a wrong name is bound to every passkey |
+| The setup listener stays beside a proxy | The setup goes through the proxy from the start | A proxy that was set up first left no setup page (R130) |
+| A file with the certificate alone is refused | It is served, and some devices refuse it | Browsers on a desktop often fill the gap, and others do not |
+| An authority that vouches for itself is a warning | A refusal | It is one of the three ways of FR-65 |
+| `vilicus bootstrap restart` | A purge | The audit log and the keys stay |
+| Refused steps are not recorded | An entry each | Whoever has no session could fill the log |
+
+## Open points
+
+- AC4, above.
+- The naming options are those of E24; Android, Safari, real authenticators and a real public CA are still to run (E24-1).
+- Where a browser other than Chrome and Firefox shows a fingerprint is not on the page: it was not looked at.
+- An instance on a private network with addresses in 100.64.0.0/10 is not reached before Story 11.2, which the page says.
+
+## Decision
+
+D186, **Proposed**. New risks R132 to R137, of which R136 is withdrawn, new threats T136 to T141. R130 is closed by it, if it is accepted.

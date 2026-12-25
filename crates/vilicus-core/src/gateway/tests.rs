@@ -35,7 +35,21 @@ fn service_of(setup: Setup, core: &AccessCore) -> GatewayService {
     let clocks = Arc::new(crate::clock::HostClocks::default());
     let (access, trail) = (core.access.clone(), core.trail.clone());
     let bootstrap = crate::bootstrap::tests::pending(&trail);
-    GatewayService::new(Arc::new(setup), bootstrap, access, trail, clocks)
+    let names = NameSetup::new(bootstrap, access, Arc::new(setup));
+    GatewayService::new(names, trail, clocks)
+}
+
+impl Setup {
+    /// Has the Gateway say `report`.
+    pub(crate) fn say(&self, report: CertificateReport) {
+        self.state().report = Some(report);
+    }
+
+    /// Whether the setup listener `at` has a certificate.
+    pub(crate) fn is_served_at(&self, at: ListenerAddress) -> bool {
+        let state = self.listeners(&[at], Naming::Unnamed, false, reading(0));
+        state.expect("answered").temporary.is_some()
+    }
 }
 
 fn made(state: Result<ListenerState, GatewayRefused>) -> TemporaryCertificate {
@@ -202,6 +216,7 @@ fn the_temporary_certificate_ends_with_the_instance_certificate() {
                 bootstrap_complete,
                 temporary: None,
                 naming: Naming::Unnamed,
+                chosen: None,
             }
         );
         assert!(setup.state().temporary.is_none());
@@ -245,6 +260,7 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     assert_eq!(ask(GatewayRequest::Instance), Ok(instance));
     let listeners = GatewayRequest::Listeners {
         setup: vec![at("10.0.2.17")],
+        certificate: None,
     };
     let Ok(GatewayReply::Listeners(state)) = ask(listeners.clone()) else {
         panic!("not answered");
@@ -253,6 +269,7 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     assert_eq!(state.naming, Naming::Unnamed);
     let moved = GatewayRequest::Listeners {
         setup: vec![at("10.0.2.20")],
+        certificate: None,
     };
     let refused = ask(moved).expect_err("too soon");
     assert_eq!(refused.code.as_str(), "gateway.too_soon");
@@ -268,7 +285,7 @@ fn the_gateway_is_told_of_the_end_of_the_bootstrap_and_no_earlier() {
     let sockets = Core::new(LIMITS);
     let bootstrap = core.bootstrap("gateway-told");
     let mut service = service_of(setup(), &core);
-    service.bootstrap = bootstrap.clone();
+    service.names.bootstrap = bootstrap.clone();
     let unit = PeerUnit::parse(UNIT).expect("a unit");
     let mut client = sockets.client_of(unit, Arc::new(service));
     client.greet(UNIT);
@@ -276,7 +293,10 @@ fn the_gateway_is_told_of_the_end_of_the_bootstrap_and_no_earlier() {
     let mut is_told = || {
         number += 1;
         let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an id");
-        let listeners = GatewayRequest::Listeners { setup: Vec::new() };
+        let listeners = GatewayRequest::Listeners {
+            setup: Vec::new(),
+            certificate: None,
+        };
         let request = Request::read(id, listeners).expect("a request that reads");
         client.send(&Message::<_, GatewayReply>::Request(request));
         match client.receive::<Message<GatewayRequest, GatewayReply>>() {
@@ -297,7 +317,12 @@ fn the_gateway_is_told_of_the_end_of_the_bootstrap_and_no_earlier() {
 
 /// What [`kept`] reads, the temporary certificate by its addresses, its time and its bytes.
 type Kept = (
-    (bool, Option<(Vec<IpAddr>, Duration, Vec<u8>)>),
+    (
+        bool,
+        Option<(Vec<IpAddr>, Duration, Vec<u8>)>,
+        Option<CertificateReport>,
+        Option<UtcMillis>,
+    ),
     crate::bootstrap::tests::Kept,
     crate::passkeys::access::tests::Kept,
 );
@@ -306,23 +331,31 @@ type Kept = (
 /// is among what is compared.
 fn kept(service: &GatewayService) -> Kept {
     let GatewayService {
-        setup,
-        bootstrap,
-        access,
+        names,
         trail: _,
         clocks: _,
     } = service;
-    let Setup { state } = &**setup;
+    let NameSetup {
+        bootstrap,
+        access,
+        setup,
+    } = names;
+    let Setup {
+        lead_time: _,
+        state,
+    } = &**setup;
     let state = state.lock().unwrap_or_else(PoisonError::into_inner);
     let State {
         certificate_installed,
         temporary,
+        report,
+        told,
     } = &*state;
     let temporary = temporary.as_ref().map(|temporary| {
         let certificate = temporary.certificate.certificate().to_vec();
         (temporary.addresses.clone(), temporary.issued, certificate)
     });
-    let setup = (*certificate_installed, temporary);
+    let setup = (*certificate_installed, temporary, report.clone(), *told);
     (setup, bootstrap.kept(), access.kept())
 }
 
@@ -337,6 +370,7 @@ fn no_get_of_the_client_api_changes_anything() {
     let service = Arc::new(service_of(setup(), &access));
     made(
         service
+            .names
             .setup
             .listeners(&[at("10.0.2.23")], Naming::Unnamed, false, reading(0)),
     );
@@ -352,7 +386,14 @@ fn no_get_of_the_client_api_changes_anything() {
         let id = route.takes_id.then_some(id);
         let path = id.map_or(route.path.to_owned(), |id| format!("{}/{id}", route.path));
         let signed = route.needs_session.then(|| page.get(&path));
-        let ask = route.ask(id, None, signed).expect("it takes no body");
+        let ask = if route.of_setup {
+            route.ask_in_setup(id, None, None)
+        } else if route.at_chosen_name {
+            route.ask_at_chosen_name(&InstanceName::new("home.example.org").expect("a name"))
+        } else {
+            route.ask(id, None, signed)
+        };
+        let ask = ask.expect("it takes no body");
         let request = Request::read(request_id, ask.request).expect("a request that reads");
         client.send(&Message::<_, GatewayReply>::Request(request));
         let Message::Response(Response { result, .. }) =
@@ -360,10 +401,10 @@ fn no_get_of_the_client_api_changes_anything() {
         else {
             panic!("no response to {}", route.path);
         };
-        let is_of_a_record = route.takes_id && route.needs_session;
+        // There is no record with external content yet, and no name was chosen.
+        let is_not_there = (route.takes_id && route.needs_session) || route.at_chosen_name;
         match result {
-            // There is no record with external content yet.
-            Err(refused) if is_of_a_record => {
+            Err(refused) if is_not_there => {
                 assert_eq!(refused, ApiError::NotFound.to_client_error());
             }
             result => {
@@ -418,12 +459,15 @@ fn a_name_that_cannot_be_read_is_not_told_as_none() {
     let access = AccessCore::unnamed("gateway-unread");
     let core = Core::new(LIMITS);
     let mut service = service_of(setup(), &access);
-    service.access = access.without_core_db();
+    service.names.access = access.without_core_db();
     let unit = PeerUnit::parse(UNIT).expect("a unit");
     let mut client = core.client_of(unit, Arc::new(service));
     client.greet(UNIT);
     let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [7; 10]).expect("an id");
-    let listeners = GatewayRequest::Listeners { setup: Vec::new() };
+    let listeners = GatewayRequest::Listeners {
+        setup: Vec::new(),
+        certificate: None,
+    };
     let request = Request::read(id, listeners).expect("a request that reads");
     client.send(&Message::<_, GatewayReply>::Request(request));
     let Message::Response(Response { result, .. }) =
@@ -450,4 +494,50 @@ fn the_page_is_that_of_the_certificate() {
     assert_eq!(page.fingerprint, Fingerprint(digest));
     setup.certificate_installed();
     assert_eq!(setup.page(), None);
+}
+
+/// D186: an instance that has its name has no setup page at the address, whatever was read of it so far.
+#[test]
+fn a_named_instance_gets_no_temporary_certificate() {
+    let setup = setup();
+    let name = InstanceName::new("home.example.org").expect("a name");
+    let of = |naming| {
+        let state = setup.listeners(&[at("10.0.2.17")], naming, false, reading(0));
+        state.expect("answered").temporary.is_some()
+    };
+    assert!(!of(Naming::Named(name)));
+    assert!(of(Naming::Unnamed));
+}
+
+/// AC4 of Story 8.3: the end of the instance certificate is told from the lead time on, once for each certificate, also
+/// when it is over already. What the Gateway has for another name, or behind a proxy, is no end of it.
+#[test]
+fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
+    const DAY: u64 = 24 * 60 * 60;
+    let name = InstanceName::new("home.example.org").expect("a name");
+    let setup = Setup::telling(Duration::from_secs(14 * DAY));
+    let ends = reading(30 * DAY).wall;
+    let say = |ends| {
+        setup.say(CertificateReport {
+            name: name.clone(),
+            finding: CertificateFinding::BehindProxy,
+            ends,
+        });
+    };
+    let near = |seconds| setup.end_is_near(&name, reading(seconds).wall);
+    assert_eq!(near(0), None);
+    say(None);
+    assert_eq!(near(40 * DAY), None);
+    say(Some(ends));
+    assert_eq!(near(16 * DAY - 1), None);
+    let other = InstanceName::new("other.example.org").expect("a name");
+    assert_eq!(setup.end_is_near(&other, reading(16 * DAY).wall), None);
+    assert_eq!(near(16 * DAY), Some(ends));
+    say(Some(ends));
+    assert_eq!(near(17 * DAY), None);
+    // A renewed one, whose end is far, and which then comes near without another start of the Core.
+    let renewed = reading(120 * DAY).wall;
+    say(Some(renewed));
+    assert_eq!(near(30 * DAY), None);
+    assert_eq!(near(121 * DAY), Some(renewed));
 }

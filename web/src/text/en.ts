@@ -20,8 +20,21 @@ export const en = {
     "Vilicus is installed and nobody administers it yet. A code that only the server shows proves that it is yours. If you did not install Vilicus, close this page.",
   "setup.step.command": "In a terminal on the server, run this command:",
   "setup.command.status": "sudo vilicus status",
+  "setup.command.token": "sudo vilicus bootstrap token",
+  "setup.command.restart": "sudo vilicus bootstrap restart",
+  "setup.command.certificate":
+    "sudo install -D -m u=rw,go= fullchain.pem /etc/credstore/vilicus.tls-certificate",
+  "setup.command.key": "sudo install -D -m u=rw,go= privkey.pem /etc/credstore/vilicus.tls-key",
+  "setup.command.gateway": "sudo systemctl reload-or-restart vilicus-gateway",
   "setup.step.fingerprint":
-    "It shows a SHA-256 fingerprint. The warning beside the address of this page leads to its certificate, which has one too. Compare all of it: colons and capitals do not matter. If the browser shows two, take the one of the certificate, not of the public key. If it is cut short, click it. If they differ, stop here: this page is not your server’s.",
+    "It shows a SHA-256 fingerprint. The certificate of this page has to have the same one. If they differ, stop here: this page is not your server’s.",
+  "setup.fingerprint.how": "How do I find it?",
+  "setup.fingerprint.where":
+    "The warning beside the address of this page leads to its certificate, and the fingerprints are among its details.",
+  "setup.fingerprint.compare": "Compare all of it. Colons and capitals do not matter.",
+  "setup.fingerprint.chrome":
+    "Chrome shows two, in small letters and without colons. Take the one of the certificate, not of the public key.",
+  "setup.fingerprint.firefox": "Firefox cuts it short: click it to see all of it.",
   "setup.step.code": "It also shows a setup code. Type it below.",
   "setup.code": "Setup code",
   "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
@@ -31,7 +44,99 @@ export const en = {
     "Vilicus did not answer. Try again. If it then says that the code was already used, ask the server for a new one: sudo vilicus bootstrap token",
   "setup.open": "The setup is open",
   "setup.open.explanation":
-    "From now on, this browser alone can set up Vilicus. The next step is to give Vilicus its name, and this version cannot do that yet.",
+    "This browser alone can go on with the setup. The next step is to create the first administrator, and this version cannot do that yet.",
+  "setup.name_needed": "Name Vilicus",
+  "setup.name_needed.explanation":
+    "This browser alone can now set up Vilicus. The household will open Vilicus at a name, with a certificate that browsers accept. An address in numbers is not enough: passkeys need a name.",
+  "setup.name": "Name of this Vilicus",
+  "setup.name.hint": "A whole name, such as home.example.org, without a port.",
+  "setup.name.understood": "Vilicus will be at https://{host:text}",
+  "setup.names.which": "Which name can I use?",
+  "setup.names.dns": "A free name from a dynamic DNS service",
+  "setup.names.dns.explanation":
+    "The service gives you a name below its own. A program on the server gets the certificate and renews it through the DNS (DNS-01), so nothing has to be open to the internet.",
+  "setup.names.private": "A name of your private network",
+  "setup.names.private.explanation":
+    "An overlay network, such as Tailscale, can give the server a name and its certificate. Each device of the household then has to join that network.",
+  "setup.names.private.android":
+    "Android has room for one VPN at a time. The app of that network and the tunnel of Vilicus cannot run together.",
+  "setup.names.private.listen":
+    "This version of Vilicus does not answer yet on the addresses of such a network that begin with 100.64 to 100.127. A later one will, once you name the interface with “vilicus instance listen”.",
+  "setup.names.authority": "A name of your own, with your own authority",
+  "setup.names.authority.explanation":
+    "You make the certificate yourself, for a name that the DNS of your home knows. You then have to install your authority on every phone and every computer of the household.",
+  "setup.source": "Where does the certificate come from?",
+  "setup.source.files": "From files on the server",
+  "setup.source.files.explanation":
+    "You put the certificate and its key on the server. No key goes through this page.",
+  "setup.source.proxy": "From a reverse proxy",
+  "setup.source.proxy.explanation":
+    "Your proxy has the certificate. You watch yourself that it does not expire: Vilicus does not see it. The encryption that also resists a future quantum computer ends at the proxy, if the proxy offers it at all.",
+  "setup.name.before": "Before you take this name",
+  "setup.name.keep":
+    "Choose one you will keep. Passkeys belong to a name: with another one, everybody would have to register theirs again.",
+  "setup.name.https":
+    "Once the setup is finished, browsers open this name over HTTPS alone, on every port, for a year after each visit.",
+  "setup.name.others":
+    "So it has to be the name of Vilicus alone. Another service there could no longer be opened over plain HTTP. One over HTTPS, on another port, would be sent the sessions of Vilicus.",
+  "setup.name.expiry":
+    "If the certificate expires or is lost, browsers keep the household out until there is a new one, and offer no way around it.",
+  "setup.name.use": "Use this name",
+  "setup.name.another": "Choose another name",
+  "setup.name_in_doubt":
+    "Vilicus did not answer, and may have done it all the same. Reload this page. If it is gone, open Vilicus at its name.",
+  "setup.name_chosen": "Check the name",
+  "setup.name_chosen.explanation":
+    "Vilicus takes this name once this browser has reached it there. Until then you can choose another.",
+  "setup.certificate": "The certificate",
+  "setup.files.explanation": "On the server, in the folder that has the two files:",
+  "setup.files.certificate": "Copy the certificate. Its file also needs those that lead to its authority.",
+  "setup.files.key": "Copy its key.",
+  "setup.files.restart": "Have Vilicus read them.",
+  "setup.files.renewal": "Have the program that renews the certificate do these three steps each time.",
+  "setup.proxy.ports": "The proxy serves the name on ports 443 and 8443, and passes each on to its own port of Vilicus.",
+  "setup.proxy.host": "It leaves the Host header as the browser sent it, with its port.",
+  "setup.proxy.closed": "It stays closed to the internet until the setup is finished.",
+  "setup.proxy.guide":
+    "The README of the package, in /usr/share/doc/vilicus, has the settings of Vilicus and of the proxy.",
+  "setup.finding.behind_proxy": "Vilicus waits for your proxy, and does not see its certificate.",
+  "setup.finding.ready": "Vilicus has a certificate for this name, valid until {until:instant}.",
+  "setup.finding.own_authority":
+    "Its authority is not vouched for by anybody else. That is fine for one of your own: a device accepts it once you have installed the authority there.",
+  "setup.finding.missing": "Vilicus has no certificate yet.",
+  "setup.finding.incomplete": "One of the two files is missing: Vilicus needs the certificate and its key.",
+  "setup.finding.unreadable": "Vilicus cannot read these files as a certificate and its key, in the PEM format.",
+  "setup.finding.other_key": "The key does not belong to this certificate.",
+  "setup.finding.other_name": "The certificate is for another name.",
+  "setup.finding.expired": "The certificate has expired.",
+  "setup.finding.not_yet_valid": "The certificate is not valid yet. Check the clock of the server too.",
+  "setup.finding.chain_incomplete":
+    "The file has the certificate alone. It also needs the one of the authority that gave it, often in a file called fullchain.pem.",
+  "setup.finding.refused":
+    "Vilicus cannot use this certificate. On the server, “journalctl -u vilicus-gateway” says why.",
+  "setup.check": "The check",
+  "setup.check.explanation":
+    "This browser now goes to Vilicus at its name. It gets there only if the name leads to the server and it accepts the certificate.",
+  "setup.check.proxy":
+    "Behind a proxy, this checks the certificate of the proxy, and not the way between the proxy and Vilicus.",
+  "setup.check.browser":
+    "Use a browser in which you never accepted a warning for this name: it would accept a wrong certificate too.",
+  "setup.check.device":
+    "Open https://{host:text} on a second device as well. For now it shows an error of Vilicus, and that is right. A warning about the certificate is not.",
+  "setup.check.run": "Check and take this name",
+  "setup.checking": "Going to Vilicus at its name.",
+  "setup.check.not_yet": "Vilicus is not ready for this name yet. Look at what it says about the certificate, then try again.",
+  "setup.not_reached":
+    "This browser did not reach Vilicus at its name. Open the address in a new tab to see why. If it warns you, the certificate is not one it accepts. If it finds nothing, the name does not lead to the server.",
+  "setup.address": "https://{host:text}",
+  "setup.too_many_tries.at_name":
+    "Too many tries were made on this page. If your reverse proxy is open to the internet, close it until the setup is finished. Then wait half a minute, and try again.",
+  "setup.named": "Vilicus has its name",
+  "setup.named.explanation": "The setup goes on there, and this page is no longer needed. Its temporary certificate is gone.",
+  "setup.moved.code": "On the server, make a new setup code:",
+  "setup.moved.open": "Then open Vilicus at its name and type the code there:",
+  "setup.moved.devices": "If a device of the household warns you about the certificate there, do not go on past the warning.",
+  "setup.moved.lost": "If no browser opens that page any more, this command lets you begin again with another name:",
   "instance.unreachable": "Vilicus is not answering",
   "instance.unreachable.explanation":
     "Check that this device is on the household network and that the server is on.",
@@ -178,7 +283,13 @@ export const en = {
   "error.setup.code_used":
     "This code was already used, and each works only once. On the server, “sudo vilicus bootstrap token” gives you a new one. If somebody else used this one, that also ends the setup they opened.",
   "error.setup.too_many_tries":
-    "Too many codes came from the address of this device. Wait half a minute, then try again. If you did not type them, open this page on a device that is on the same network as the server, or on the server itself, at https://127.0.0.1:8444",
+    "Too many tries came from the address of this device. Wait half a minute, then try again. If they were not yours, open this page on a device that is on the same network as the server, or on the server itself, at https://127.0.0.1:8444",
+  "error.setup.session_ended":
+    "This browser no longer has the setup: it waited too long, or a new code was made. On the server, “sudo vilicus bootstrap token” gives you a new code. Then reload this page.",
+  "error.setup.name_refused": "This is not a whole name. It needs a dot, as in home.example.org, and has no port and no path.",
+  "error.setup.name_is_address": "This is an address in numbers, and passkeys need a name.",
+  "error.setup.name_not_reached":
+    "Vilicus could not tell that this browser reached it at this name. Reload this page and check again.",
   "error.login.refused":
     "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed":
@@ -190,7 +301,8 @@ export const en = {
   "error.session.unproven": 
     "Vilicus asks for your passkey again. Open Vilicus in another tab to show it, then come back and try again. What is on this page stays.",
   "error.request.unsigned": "This browser did not sign what it sent. Sign in again.",
-  "error.request.refused": "Vilicus did not recognise this browser. Sign in again.",
+  "error.request.refused": 
+    "Vilicus did not recognise this browser. Sign in again: that also ends the session it had, if somebody copied it.",
   "error.request.replayed":
     "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",

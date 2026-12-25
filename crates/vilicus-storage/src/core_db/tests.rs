@@ -640,6 +640,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_loss(&audit_loss(2))?;
         tables.set_instance_name(&instance_name("two.example.org"))?;
         tables.passkey_used(&passkey(1).credential_id, 9, true)?;
+        tables.set_setup_choice(&instance_name("two.example.org"), CertificateSource::Files)?;
         tables.end_bootstrap(at(9))?;
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
@@ -879,6 +880,43 @@ fn the_name_of_the_instance_is_kept() {
             Some(name)
         );
     }
+}
+
+/// Story 8.3: a choice names nothing until it is confirmed, another takes its place, and what was confirmed can be
+/// forgotten, the name with it.
+#[test]
+fn a_choice_of_the_setup_names_the_instance_once_it_is_confirmed() {
+    let (dir, mut store) = created("core-setup-choice");
+    let [one, two] = ["one.example.org", "two.example.org"].map(instance_name);
+    let nothing: Result<()> = store.transaction(|tables| tables.confirm_setup_choice(at(1)));
+    assert!(matches!(nothing, Err(Error::CoreDbMixed)), "{nothing:?}");
+    within(&mut store, |tables| {
+        assert_eq!(tables.setup_choice()?, None);
+        tables.set_setup_choice(&one, CertificateSource::Files)?;
+        assert_eq!(tables.instance_name()?, None);
+        tables.confirm_setup_choice(at(5))?;
+        assert_eq!(tables.instance_name()?, Some(one.clone()));
+        tables.set_setup_choice(&two, CertificateSource::Proxy)?;
+        let of_two = |confirmed_at| SetupChoiceRow {
+            name: two.clone(),
+            certificate_source: CertificateSource::Proxy,
+            confirmed_at,
+        };
+        assert_eq!(tables.setup_choice()?, Some(of_two(None)));
+        tables.confirm_setup_choice(at(6))?;
+        assert_eq!(tables.setup_choice()?, Some(of_two(Some(at(6)))));
+        assert_eq!(tables.instance_name()?, Some(two.clone()));
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert!(tables.setup_choice()?.is_some());
+        tables.forget_setup_choice()?;
+        assert_eq!(tables.setup_choice()?, None);
+        assert_eq!(tables.instance_name()?, None);
+        tables.forget_setup_choice()
+    });
 }
 
 /// Story 8.2: the end of the bootstrap is there from its transaction on, and a second one changes nothing.

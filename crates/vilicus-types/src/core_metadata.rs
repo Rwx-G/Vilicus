@@ -107,6 +107,16 @@ closed_set! {
     }
 }
 
+closed_set! {
+    /// Where the certificate of the name of an instance comes from (PRD FR-65; D51; Story 8.3).
+    pub enum CertificateSource {
+        /// Its file and that of its key, which root puts on the host and the Gateway is given.
+        Files => "files",
+        /// A reverse proxy of the operator, which has them itself.
+        Proxy => "proxy",
+    }
+}
+
 /// The name of a time zone of the IANA database, such as `Europe/Paris`.
 ///
 /// Its form is checked, not its existence: this workspace holds no time zone data. Each segment

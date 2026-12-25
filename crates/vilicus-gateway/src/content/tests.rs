@@ -69,6 +69,7 @@ fn asked_of(
         address: [10, 0, 0, 10].into(),
         peer: [10, 0, 0, 1].into(),
         has_frame: false,
+        has_setup: false,
     };
     let runtime = Builder::new_current_thread().enable_all().build();
     runtime.expect("runtime").block_on(async {

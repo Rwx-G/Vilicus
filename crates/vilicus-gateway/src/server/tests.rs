@@ -1,6 +1,8 @@
 //! Story 7.1, AC4, AC5, AC6 and AC8, over real sockets: a Core that says what each test wants, and clients of
 //! the loopback.
 
+mod streams;
+
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::TcpListener as StdListener;
@@ -20,12 +22,12 @@ use super::*;
 use crate::address::tests::ip;
 use crate::client::{
     LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_MEMBER, LARGE_ANSWERS_OF_ONE_PEER, REQUESTS_AT_ONCE,
-    REQUESTS_OF_ONE_PEER,
+    REQUESTS_OF_CLIENTS, REQUESTS_OF_ONE_PEER,
 };
 use crate::pages;
 use crate::test_support::{
-    Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, get_of, loopback,
-    member, scratch, session_lines, session_lines_of, wait_until,
+    Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, Says, connect, exchange, get, get_of,
+    loopback, member, scratch, session_lines, session_lines_of, wait_until,
 };
 
 const INSTANCE: &str = "/api/v1/instance";
@@ -67,7 +69,7 @@ impl Gateway {
         start(
             runtime.handle(),
             listeners.collect(),
-            instance.map(Certificate::config),
+            instance.map_or(Given::Nothing, Certificate::given),
             Core::at(core, SOON),
             limits,
         )
@@ -121,6 +123,7 @@ fn with_temporary(certificate: &Certificate) -> ListenerState {
         bootstrap_complete: false,
         temporary: Some(certificate.temporary()),
         naming: Naming::Unnamed,
+        chosen: None,
     }
 }
 
@@ -211,6 +214,7 @@ fn core_with_content(html: &str) -> FakeCore {
     FakeCore::answering(move |request| {
         Some(match request {
             GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(ListenerState {
+                bootstrap_complete: true,
                 naming: named("example.com"),
                 ..NOT_SET_UP
             })),
@@ -451,6 +455,7 @@ fn large_answers_have_so_many_places() {
                     address: ip("10.0.0.10"),
                     peer: [10, 0, 0, 1].into(),
                     has_frame: true,
+                    has_setup: false,
                 };
                 runtime.spawn(async move {
                     let theirs = tokio::net::UnixStream::from_std(theirs).expect("a stream");
@@ -529,6 +534,7 @@ fn a_setup_listener_has_no_external_content() {
 fn https_is_asked_for_good_with_the_instance_certificate_alone() {
     let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
     let core = FakeCore::new(ListenerState {
+        bootstrap_complete: true,
         naming: named("example.com"),
         ..with_temporary(&temporary)
     });
@@ -667,6 +673,7 @@ fn a_new_instance_is_reached_with_the_temporary_certificate_alone() {
             address: setup.ip(),
             port: setup.port(),
         }],
+        certificate: None,
     };
     assert!(core.asked().contains(&asked), "{:?}", core.asked());
 
@@ -700,6 +707,7 @@ fn the_setup_listener_ends_with_the_instance_certificate() {
         bootstrap_complete: true,
         temporary: None,
         naming: named("home.example.org"),
+        chosen: None,
     });
     wait_until("the port refuses", || {
         std::net::TcpStream::connect(setup)
@@ -730,33 +738,351 @@ fn the_listener_of_a_reverse_proxy_speaks_plain_http() {
     assert!(connect(gateway.addresses[0], &instance, Offer::default()).is_err());
 }
 
-/// AC2: behind a reverse proxy nobody is served a certificate, that of the setup included, though its socket was
-/// passed. The Core is not told of that listener, so it makes no certificate for it.
+/// D186: behind a reverse proxy the setup begins at the address as well, and its port refuses once the step ended.
 #[test]
-fn there_is_no_setup_listener_behind_a_reverse_proxy() {
-    let core = FakeCore::new(with_temporary(&Certificate::of_loopback()));
+fn the_setup_listener_behind_a_reverse_proxy_ends_with_the_step() {
+    let temporary = Certificate::of_loopback();
+    let core = FakeCore::new(with_temporary(&temporary));
     let kinds = [Kind::Setup, Kind::Proxy];
     let gateway = Gateway::new(&kinds, None, core.socket.clone(), LIMITS);
-    let [setup, proxy] = gateway.addresses[..] else {
-        panic!("two listeners");
-    };
-    wait_until("the port of the setup refuses", || {
+    let setup = gateway.addresses[0];
+    wait_until("the certificate is served", || {
+        fetch(setup, &temporary).is_ok()
+    });
+    core.set(ListenerState {
+        naming: named("home.example.org"),
+        ..NOT_SET_UP
+    });
+    wait_until("the port refuses", || {
         std::net::TcpStream::connect(setup)
             .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
     });
-    let mut client = std::net::TcpStream::connect(proxy).expect("connected");
-    assert_eq!(
-        get(&mut client, INSTANCE).expect("answered").status(),
-        "200"
-    );
-    wait_until("the Core is asked", || core.asked().len() > 3);
-    for asked in core.asked() {
-        assert!(
-            matches!(&asked, GatewayRequest::Instance)
-                || asked == GatewayRequest::Listeners { setup: Vec::new() },
-            "{asked:?}"
-        );
+}
+
+/// What the Gateway said last that it has for a name.
+fn reported(core: &FakeCore) -> Option<CertificateReport> {
+    core.asked()
+        .into_iter()
+        .rev()
+        .find_map(|request| match request {
+            GatewayRequest::Listeners { certificate, .. } => Some(certificate),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// A Gateway whose Core has a name chosen and not checked, with the setup listener and one of `kind`.
+fn with_a_chosen_name(
+    kind: Kind,
+    instance: Option<&Certificate>,
+    temporary: &Certificate,
+) -> (FakeCore, Gateway) {
+    let core = FakeCore::new(ListenerState {
+        chosen: vilicus_types::InstanceName::new("home.example.org"),
+        ..with_temporary(temporary)
+    });
+    let kinds = [kind, Kind::Setup];
+    let gateway = Gateway::new(&kinds, instance, core.socket.clone(), LIMITS);
+    wait_until("the certificate is served", || {
+        fetch(gateway.addresses[1], temporary).is_ok()
+    });
+    wait_until("the name is known", || reported(&core).is_some());
+    (core, gateway)
+}
+
+/// AC2: the Core is told what there is for the name that was chosen, and of one that has its name, that one's.
+#[test]
+fn the_core_is_told_what_there_is_for_the_name() {
+    let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
+    for (kind, given, expected) in [
+        (Kind::Https, None, CertificateFinding::Missing),
+        (Kind::Https, Some(&instance), CertificateFinding::OtherName),
+        (Kind::Proxy, None, CertificateFinding::BehindProxy),
+    ] {
+        let (core, _gateway) = with_a_chosen_name(kind, given, &temporary);
+        let told = |name: &str| CertificateReport {
+            name: vilicus_types::InstanceName::new(name).expect("a name"),
+            finding: expected.clone(),
+            ends: None,
+        };
+        assert_eq!(reported(&core), Some(told("home.example.org")));
+        core.set(ListenerState {
+            bootstrap_complete: true,
+            naming: named("other.example.org"),
+            ..NOT_SET_UP
+        });
+        let other = Some(told("other.example.org"));
+        wait_until("the other is told", || reported(&core) == other);
     }
+}
+
+/// AC4, AC5: once the bootstrap ended, the end of the instance certificate goes on being told, seldom, and there is none
+/// behind a proxy, where the Core is asked no more.
+#[test]
+fn the_end_of_the_instance_certificate_goes_on_being_told() {
+    let instance = Certificate::that(&Says {
+        names: &["home.example.org"],
+        ..Says::default()
+    });
+    let questions = |core: &FakeCore| {
+        let asked = core.asked();
+        let is_question = |one: &&GatewayRequest| matches!(one, GatewayRequest::Listeners { .. });
+        asked.iter().filter(is_question).count()
+    };
+    let limits = Limits {
+        tell_again: Duration::from_millis(20),
+        ..LIMITS
+    };
+    let started = |kind| {
+        let core = FakeCore::new(ListenerState {
+            bootstrap_complete: true,
+            naming: named("home.example.org"),
+            ..NOT_SET_UP
+        });
+        let gateway = Gateway::new(&[kind], Some(&instance), core.socket.clone(), limits);
+        wait_until("the Core is told", || reported(&core).is_some());
+        (core, gateway)
+    };
+    let (core, _gateway) = started(Kind::Https);
+    let ends = reported(&core).and_then(|report| report.ends);
+    assert!(ends.is_some());
+    let before = questions(&core);
+    wait_until("it is told again", || questions(&core) > before + 2);
+    assert_eq!(reported(&core).and_then(|report| report.ends), ends);
+
+    let (core, _gateway) = started(Kind::Proxy);
+    assert_eq!(reported(&core).and_then(|report| report.ends), None);
+    std::thread::sleep(limits.tell_again * 5);
+    let before = questions(&core);
+    std::thread::sleep(limits.tell_again * 10);
+    assert_eq!(questions(&core), before);
+}
+
+/// AC2, D186: under the chosen name there is the mark, for the page of the setup at its address and for no other, and
+/// nothing holds the browser to HTTPS. Every other request is for a host that is not this one's.
+#[test]
+fn the_chosen_name_has_the_mark_alone() {
+    let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
+    for kind in [Kind::Https, Kind::Overlay, Kind::Proxy] {
+        let (core, gateway) = with_a_chosen_name(kind, Some(&instance), &temporary);
+        let page = format!("https://{}", gateway.addresses[1]);
+        let send = |line: &str, host: &str, more: &str| {
+            let request =
+                format!("{line} HTTP/1.1\r\nHost: {host}\r\n{more}Connection: close\r\n\r\n");
+            let got = if kind == Kind::Proxy {
+                exchange(&mut gateway.tcp(), &request)
+            } else {
+                connect(gateway.addresses[0], &instance, Offer::default())
+                    .and_then(|mut stream| exchange(&mut stream, &request))
+            };
+            let got = got.expect("answered");
+            assert!(!got.head.contains("strict-transport"), "{}", got.head);
+            got
+        };
+        let mark = "GET /api/v1/setup/mark";
+        let of_page = format!("Origin: {page}\r\nSec-Fetch-Site: cross-site\r\n");
+        for host in ["home.example.org", "HOME.example.org:443"] {
+            let got = send(mark, host, &of_page);
+            assert_eq!(got.status(), "200", "{kind:?} {}", got.body);
+            assert!(got.body.starts_with(r#"{"mark":""#), "{}", got.body);
+            let allowed = format!("access-control-allow-origin: {page}\r\n");
+            assert!(got.head.contains(&allowed), "{}", got.head);
+            assert!(got.head.contains("vary: origin\r\n"), "{}", got.head);
+            assert!(!got.head.contains("allow-credentials"), "{}", got.head);
+        }
+        let asked = core.asked();
+        let count = |asked: &[GatewayRequest]| {
+            let is_mark = |one: &&GatewayRequest| matches!(one, GatewayRequest::SetupMark(name) if name.as_str() == "home.example.org");
+            asked.iter().filter(is_mark).count()
+        };
+        assert_eq!(count(&asked), 2);
+        for origin in [
+            String::new(),
+            "Origin: null\r\n".to_owned(),
+            "Origin: https://attacker.example\r\n".to_owned(),
+            "Origin: https://home.example.org\r\n".to_owned(),
+            format!("Origin: {page}0\r\n"),
+            format!("Origin: http://{}\r\n", gateway.addresses[1]),
+            format!("Origin: {page}\r\nOrigin: https://attacker.example\r\n"),
+        ] {
+            let got = send(mark, "home.example.org", &origin);
+            assert_eq!(got.status(), "403", "{origin}");
+            assert!(!got.head.contains("access-control"), "{}", got.head);
+        }
+        for (line, host) in [
+            ("GET /", "home.example.org"),
+            ("GET /api/v1/instance", "home.example.org"),
+            ("GET /api/v1/setup", "home.example.org"),
+            ("GET /api/v1/setup/mark?a=1", "home.example.org"),
+            ("GET /api/v1/setup/mark", "other.example.org"),
+            ("GET /api/v1/setup/mark", "home.example.org:444"),
+            ("GET /api/v1/setup/mark", "www.home.example.org"),
+            ("POST /api/v1/setup/mark", "home.example.org"),
+        ] {
+            assert_eq!(send(line, host, &of_page).status(), "421", "{line} {host}");
+        }
+        // It takes no body, and the listener of the setup, whose page asks it, does not have it.
+        let with_body = format!("{of_page}Content-Length: 2\r\n");
+        let got = send(mark, "home.example.org", &with_body);
+        assert_ne!(got.status(), "200", "{kind:?}");
+        let mut stream =
+            connect(gateway.addresses[1], &temporary, Offer::default()).expect("connected");
+        let request = format!(
+            "{mark} HTTP/1.1\r\nHost: home.example.org\r\n{of_page}Connection: close\r\n\r\n"
+        );
+        let got = exchange(&mut stream, &request).expect("answered");
+        assert_ne!(got.status(), "200", "{kind:?}");
+        // At the address it is no route.
+        assert_eq!(send(mark, "127.0.0.1", "").status(), "404", "{kind:?}");
+        assert_eq!(count(&core.asked()), 2);
+
+        // Named, the instance answers there as any page of its own, and the mark is gone.
+        core.set(ListenerState {
+            naming: named("home.example.org"),
+            ..NOT_SET_UP
+        });
+        let status = |line: &str| {
+            let request =
+                format!("{line} HTTP/1.1\r\nHost: home.example.org\r\nConnection: close\r\n\r\n");
+            let got = if kind == Kind::Proxy {
+                exchange(&mut gateway.tcp(), &request)
+            } else {
+                connect(gateway.addresses[0], &instance, Offer::default())
+                    .and_then(|mut stream| exchange(&mut stream, &request))
+            };
+            let got = got.expect("answered");
+            (
+                got.status().to_owned(),
+                got.head.contains("strict-transport"),
+            )
+        };
+        wait_until("it is named", || status("GET /").0 == "200");
+        // Root can take the name back, so no browser is held to it yet.
+        assert_eq!(status("GET /"), ("200".to_owned(), false));
+        assert_eq!(status(mark), ("404".to_owned(), false));
+        core.set(ListenerState {
+            bootstrap_complete: true,
+            naming: named("home.example.org"),
+            ..NOT_SET_UP
+        });
+        wait_until("it is held to HTTPS", || status("GET /").1);
+        assert_eq!(status(mark), ("404".to_owned(), true));
+    }
+}
+
+/// AC11: the setup goes on under the name until the instance has its first administrator, and not after it.
+#[test]
+fn the_setup_goes_on_under_the_name_until_the_first_administrator() {
+    let certificate = Certificate::of_loopback();
+    let state = |bootstrap_complete, naming| ListenerState {
+        bootstrap_complete,
+        naming,
+        ..NOT_SET_UP
+    };
+    let own = || named("example.com");
+    let core = FakeCore::new(state(false, own()));
+    let kinds = [Kind::Https];
+    let gateway = Gateway::new(&kinds, Some(&certificate), core.socket.clone(), LIMITS);
+    let status = |host: &str| {
+        let mut stream = connect(gateway.addresses[0], &certificate, Offer::default());
+        let got = get_of(host, stream.as_mut().expect("connected"), "/api/v1/setup");
+        got.expect("answered").status().to_owned()
+    };
+    assert_eq!(status("example.com"), "200");
+    core.set(state(true, own()));
+    wait_until("the setup is over", || status("example.com") == "404");
+    // Without a name it is on its own listener alone.
+    let core = FakeCore::new(state(false, Naming::Unnamed));
+    let gateway = Gateway::new(&kinds, Some(&certificate), core.socket.clone(), LIMITS);
+    let mut stream = connect(gateway.addresses[0], &certificate, Offer::default());
+    let got = get(stream.as_mut().expect("connected"), "/api/v1/setup");
+    assert_eq!(got.expect("answered").status(), "404");
+}
+
+/// D186: the page of the setup may ask the chosen name, once there is one, and no other page may.
+#[test]
+fn the_page_of_the_setup_may_ask_the_chosen_name() {
+    let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
+    let (_core, gateway) = with_a_chosen_name(Kind::Https, Some(&instance), &temporary);
+    for (address, certificate, expected) in [
+        (
+            gateway.addresses[1],
+            &temporary,
+            "connect-src 'self' https://home.example.org; ",
+        ),
+        (gateway.addresses[0], &instance, "connect-src 'self'; "),
+    ] {
+        let mut stream = connect(address, certificate, Offer::default()).expect("connected");
+        let got = get(&mut stream, "/").expect("answered");
+        assert!(got.head.contains(expected), "{}", got.head);
+    }
+}
+
+/// A step of the setup is followed by a question to the Core at once, not at its next turn.
+#[test]
+fn a_step_of_the_setup_is_followed_at_once() {
+    let temporary = Certificate::of_loopback();
+    let core = FakeCore::new(with_temporary(&temporary));
+    let limits = Limits {
+        ask_again: SOON * 10,
+        ..LIMITS
+    };
+    let gateway = Gateway::new(&[Kind::Setup], None, core.socket.clone(), limits);
+    let address = gateway.addresses[0];
+    wait_until("the certificate is served", || {
+        fetch(address, &temporary).is_ok()
+    });
+    let questions = || {
+        let is_one = |one: &GatewayRequest| matches!(one, GatewayRequest::Listeners { .. });
+        core.asked().into_iter().filter(is_one).count()
+    };
+    let before = questions();
+    let body = r#"{"call_id":"5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a","body":{"code":"0000-0000-0000-0000-0000-0000-0000"}}"#;
+    let request = format!(
+        "POST /api/v1/setup/open HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://127.0.0.1\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = connect(address, &temporary, Offer::default()).expect("connected");
+    let got = exchange(&mut stream, &request).expect("answered");
+    assert_eq!(got.status(), "200", "{}", got.body);
+    wait_until("the Core is asked again", || questions() > before);
+}
+
+/// D186: what was given wrong keeps the Gateway from starting, but for a Core that says that the setup goes on.
+#[test]
+fn only_a_core_that_says_so_has_the_setup_pending() {
+    let pending = |core: &Core| runtime().block_on(is_setup_pending(core));
+    for (state, expected) in [
+        (NOT_SET_UP, true),
+        (
+            ListenerState {
+                bootstrap_complete: true,
+                ..NOT_SET_UP
+            },
+            false,
+        ),
+        (
+            ListenerState {
+                naming: named("home.example.org"),
+                ..NOT_SET_UP
+            },
+            false,
+        ),
+        (
+            ListenerState {
+                naming: Naming::Unread,
+                ..NOT_SET_UP
+            },
+            false,
+        ),
+    ] {
+        let fake = FakeCore::new(state);
+        assert_eq!(pending(&Core::at(fake.socket.clone(), SOON)), expected);
+    }
+    assert!(!pending(&Core::at(scratch().join("none.sock"), SOON)));
+    let silent = FakeCore::answering(|_| None);
+    assert!(!pending(&Core::at(silent.socket.clone(), SOON)));
 }
 
 /// A listener that nobody uses holds no place: there may be more of them than places.
@@ -801,7 +1127,7 @@ fn a_listener_that_ended_before_is_left_and_told_once() {
         address,
         socket,
     }];
-    start(runtime.handle(), listeners, None, nowhere, LIMITS).expect("started");
+    start(runtime.handle(), listeners, Given::Nothing, nowhere, LIMITS).expect("started");
     let told = || log::captured::with(&address.to_string());
     wait_until("it is told", || !told().is_empty());
     std::thread::sleep(ACCEPT_AGAIN * 3);
@@ -844,6 +1170,7 @@ fn what_the_core_says_last_holds() {
             bootstrap_complete,
             temporary: None,
             naming: Naming::Unnamed,
+            chosen: None,
         };
         learn(state, &mut setup, &tell).expect("learned");
         assert_eq!(known.borrow().bootstrap_complete, bootstrap_complete);
@@ -1138,7 +1465,7 @@ fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
     let certificate = Certificate::of_loopback();
     for (kind, expected) in [
         (Kind::Https, REQUESTS_OF_ONE_PEER),
-        (Kind::Proxy, REQUESTS_AT_ONCE - 1),
+        (Kind::Proxy, REQUESTS_OF_CLIENTS),
     ] {
         let now = AtomicUsize::new(0);
         let most = Arc::new(AtomicUsize::new(0));
@@ -1273,7 +1600,20 @@ fn what_the_core_does_not_say_is_told_once() {
     let (tell, _known) = watch::channel(Known::default());
     let asked = Arc::new(Core::at(core.socket.clone(), SOON));
     let runtime = runtime();
-    runtime.spawn(follow(asked, Vec::new(), tell, Duration::from_millis(5)));
+    let has = Has {
+        given: Given::Nothing,
+        has_proxy: false,
+    };
+    runtime.spawn(follow(
+        asked,
+        has,
+        Vec::new(),
+        tell,
+        Limits {
+            ask_again: Duration::from_millis(5),
+            ..LIMITS
+        },
+    ));
     let after = |more: usize| {
         let before = core.asked().len();
         wait_until("it is asked", || core.asked().len() > before + more);
@@ -1364,6 +1704,7 @@ fn the_name_is_asked_for_until_there_is_one() {
         bootstrap_complete: true,
         temporary: None,
         naming,
+        chosen: None,
     };
     let core = FakeCore::new(state(Naming::Unnamed));
     let instance = Some(&certificate);

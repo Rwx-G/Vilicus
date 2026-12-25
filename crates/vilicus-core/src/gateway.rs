@@ -9,10 +9,13 @@
 //! compares with what the browser shows. It is held in memory alone, for as long as [`Setup`] says, and
 //! dropped by [`Setup::certificate_installed`]: nothing of it is stored, so nothing has to be erased.
 //!
-//! Who may set the instance up, and whether its bootstrap ended, is for [`crate::bootstrap`]. In this version nothing
-//! installs the instance certificate: Story 8.3 does, and keeps what it did. The socket unit of the setup
-//! listener does not start where the file its condition names is there, which Story 8.3 has the Core make
-//! (`packaging/systemd/vilicus-gateway-setup.socket`).
+//! Who may set the instance up, and whether its bootstrap ended, is for [`crate::bootstrap`], and how it gets its name
+//! and its certificate for [`crate::bootstrap::name`]. The Gateway says what it has for that name as it asks about its
+//! listeners. The Core keeps what it said last, and tells it to the operator during the setup.
+//!
+//! Once the instance has its name, the Gateway goes on to say until when its certificate is good, and the Core looks with
+//! its own clock whether that is within the lead time of the operator's settings ([`Setup::end_is_near`]). A proxy's
+//! certificate is the operator's own to watch, and the Gateway says no end of it.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -21,22 +24,22 @@ use std::time::Duration;
 use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{Fingerprint, SetupPage};
-use vilicus_proto::client::{ApiError, LogoutScope, StepUpResult};
+use vilicus_proto::client::{ApiError, CertificateFinding, LogoutScope, StepUpResult};
 use vilicus_proto::gateway::{
-    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming, SessionRequest,
-    TemporaryCertificate,
+    CertificateReport, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
+    SessionRequest, TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_types::{
-    CallId, ClientError, ClientFacingError, ErrorCode, Id, MessageKey, Partition, RetryClass,
-    is_private_address,
+    CallId, CertificateSource, ClientError, ClientFacingError, ErrorCode, Id, InstanceName,
+    MessageKey, Partition, RetryClass, UtcMillis, is_private_address,
 };
 
 use crate::audit::Trail;
-use crate::bootstrap::Bootstrap;
+use crate::bootstrap::name::NameSetup;
 use crate::clock::{ClockReading, Clocks};
 use crate::log;
-use crate::passkeys::access::{Access, Admitted};
+use crate::passkeys::access::Admitted;
 use crate::sockets::{Connection, Service};
 
 mod external;
@@ -91,6 +94,8 @@ impl ClientFacingError for GatewayRefused {
 /// The temporary certificate, until the instance has its own.
 #[derive(Default)]
 pub struct Setup {
+    /// How long before the end of the instance certificate it is told.
+    lead_time: Duration,
     state: Mutex<State>,
 }
 
@@ -98,6 +103,10 @@ pub struct Setup {
 struct State {
     certificate_installed: bool,
     temporary: Option<Temporary>,
+    /// What the Gateway said last that it has for the name it was told.
+    report: Option<CertificateReport>,
+    /// The end of the certificate that was told to be near.
+    told: Option<UtcMillis>,
 }
 
 struct Temporary {
@@ -109,16 +118,60 @@ struct Temporary {
 }
 
 impl Setup {
+    /// One that tells the end of the instance certificate `lead_time` before.
+    pub(crate) fn telling(lead_time: Duration) -> Self {
+        Self {
+            lead_time,
+            state: Mutex::default(),
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The instance certificate is installed (Story 8.3): the temporary one is dropped, its key wiped, and none
+    /// The instance has its name and the certificate for it: the temporary one is dropped, its key wiped, and none
     /// is made any more. The Gateway ends the setup listener as it learns of it.
     pub fn certificate_installed(&self) {
         let mut state = self.state();
         state.certificate_installed = true;
         state.temporary = None;
+    }
+
+    /// The instance has no name any more, so its setup page at the address gets a certificate again.
+    pub(crate) fn begin_again(&self) {
+        *self.state() = State::default();
+    }
+
+    /// What the Gateway has for `name`, once it said it.
+    pub(crate) fn finding(&self, name: &InstanceName) -> Option<CertificateFinding> {
+        let state = self.state();
+        let report = state.report.as_ref().filter(|report| report.name == *name);
+        report.map(|report| report.finding.clone())
+    }
+
+    /// The end of the certificate the Gateway has for `name`, when it is near at `now` or was before. Each end is told
+    /// once.
+    fn end_is_near(&self, name: &InstanceName, now: UtcMillis) -> Option<UtcMillis> {
+        let mut state = self.state();
+        let report = state.report.as_ref().filter(|report| report.name == *name);
+        let ends = report.and_then(|report| report.ends)?;
+        let lead_time = i64::try_from(self.lead_time.as_millis()).unwrap_or(i64::MAX);
+        let is_near = ends.as_millis().saturating_sub(now.as_millis()) <= lead_time;
+        (is_near && state.told.replace(ends) != Some(ends)).then_some(ends)
+    }
+
+    /// Whether the Gateway has what it takes for a browser to reach the instance under `name`, whose certificate comes
+    /// from `source`.
+    pub(crate) fn serves(&self, name: &InstanceName, source: CertificateSource) -> bool {
+        matches!(
+            (source, self.finding(name)),
+            (CertificateSource::Files, Some(CertificateFinding::Ready(_)))
+                | (
+                    CertificateSource::Proxy,
+                    Some(CertificateFinding::BehindProxy)
+                )
+        )
     }
 
     /// Where the setup page is, and the fingerprint of its certificate, while there is one.
@@ -143,7 +196,9 @@ impl Setup {
             return Err(GatewayRefused::NotPrivate);
         }
         let mut state = self.state();
-        let temporary = if state.certificate_installed || setup.is_empty() {
+        // It may have its name before what says so was read again at a start.
+        let is_over = state.certificate_installed || matches!(naming, Naming::Named(_));
+        let temporary = if is_over || setup.is_empty() {
             None
         } else {
             Some(temporary(&mut state.temporary, setup, now)?)
@@ -152,6 +207,7 @@ impl Setup {
             bootstrap_complete,
             temporary,
             naming,
+            chosen: None,
         })
     }
 }
@@ -243,28 +299,48 @@ fn tell(places: &[ListenerAddress], all: usize, certificate: &SetupCertificate) 
 
 /// The service of the Gateway's socket.
 pub(crate) struct GatewayService {
-    setup: Arc<Setup>,
-    bootstrap: Bootstrap,
-    access: Access,
+    names: NameSetup,
     trail: Trail,
     clocks: Arc<dyn Clocks>,
 }
 
 impl GatewayService {
-    pub(crate) fn new(
-        setup: Arc<Setup>,
-        bootstrap: Bootstrap,
-        access: Access,
-        trail: Trail,
-        clocks: Arc<dyn Clocks>,
-    ) -> Self {
+    pub(crate) fn new(names: NameSetup, trail: Trail, clocks: Arc<dyn Clocks>) -> Self {
         Self {
-            setup,
-            bootstrap,
-            access,
+            names,
             trail,
             clocks,
         }
+    }
+
+    /// What the Gateway is to serve, on the setup listener it has at `setup` too.
+    async fn listeners(
+        &self,
+        setup: &[ListenerAddress],
+        certificate: Option<CertificateReport>,
+    ) -> Result<ListenerState, GatewayRefused> {
+        let NameSetup {
+            bootstrap,
+            access,
+            setup: page,
+        } = &self.names;
+        let naming = match access.instance_name().await {
+            Ok(Some(name)) => Naming::Named(name),
+            Ok(None) => Naming::Unnamed,
+            Err(_) => Naming::Unread,
+        };
+        page.state().report = certificate;
+        if let Naming::Named(name) = &naming
+            && let Some(ends) = page.end_is_near(name, self.clocks.read().wall)
+        {
+            log::line(format_args!(
+                "the certificate of {name} ends at {ends}, and no device reaches this instance after that. Renew it, \
+                 then run systemctl reload-or-restart vilicus-gateway"
+            ));
+        }
+        let chosen = self.names.chosen().await;
+        let state = page.listeners(setup, naming, bootstrap.is_complete(), self.clocks.read())?;
+        Ok(ListenerState { chosen, ..state })
     }
 
     /// Runs what a client asked to its end, and to its audit entry, also when the Gateway leaves.
@@ -291,7 +367,7 @@ impl GatewayService {
         request: SessionRequest,
         call_id: Option<CallId>,
     ) -> Result<GatewayReply, ClientError> {
-        let access = self.access.clone();
+        let access = self.names.access.clone();
         match request {
             SessionRequest::State => access
                 .session(&by)
@@ -300,6 +376,10 @@ impl GatewayService {
             SessionRequest::SessionId => access
                 .session_id(&by)
                 .map(GatewayReply::SessionId)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::Changes => access
+                .open_stream(&by)
+                .map(GatewayReply::StreamOpened)
                 .map_err(|refused| refused.to_client_error()),
             SessionRequest::ProofChallenge => access
                 .begin_proof(&by)
@@ -348,40 +428,41 @@ impl Service for GatewayService {
         _: &Arc<Connection>,
         request: Request<GatewayRequest>,
     ) -> Result<GatewayReply, ClientError> {
-        let (access, call_id) = (self.access.clone(), request.call_id);
+        let (names, call_id) = (self.names.clone(), request.call_id);
+        let access = names.access.clone();
         match request.body {
-            GatewayRequest::Listeners { setup } => {
-                let naming = match access.instance_name().await {
-                    Ok(Some(name)) => Naming::Named(name),
-                    Ok(None) => Naming::Unnamed,
-                    Err(_) => Naming::Unread,
-                };
-                self.setup
-                    .listeners(
-                        &setup,
-                        naming,
-                        self.bootstrap.is_complete(),
-                        self.clocks.read(),
-                    )
-                    .map(GatewayReply::Listeners)
-                    .map_err(|refused| refused.to_client_error())
-            }
-            GatewayRequest::Instance => self
+            GatewayRequest::Listeners { setup, certificate } => self
+                .listeners(&setup, certificate)
+                .await
+                .map(GatewayReply::Listeners)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Instance => names
                 .bootstrap
                 .instance()
                 .map(GatewayReply::Instance)
                 .map_err(|refused| refused.to_client_error()),
-            GatewayRequest::Setup(session) => self
-                .bootstrap
-                .setup(session.as_ref())
+            GatewayRequest::Setup(session) => names
+                .state(session.as_ref())
+                .await
                 .map(GatewayReply::Setup)
                 .map_err(|refused| refused.to_client_error()),
-            GatewayRequest::OpenSetup(code) => {
-                let bootstrap = self.bootstrap.clone();
-                self.to_its_end(async move { bootstrap.open(&code).await })
-                    .await
-                    .map(GatewayReply::SetupOpened)
-            }
+            GatewayRequest::OpenSetup(code) => self
+                .to_its_end(async move { names.open(&code).await })
+                .await
+                .map(GatewayReply::SetupOpened),
+            GatewayRequest::ChooseName { session, name } => self
+                .to_its_end(async move { names.choose(&session, &name).await })
+                .await
+                .map(GatewayReply::Setup),
+            GatewayRequest::SetupMark(name) => names
+                .mark(&name)
+                .await
+                .map(GatewayReply::SetupMark)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::ConfirmName { session, reached } => self
+                .to_its_end(async move { names.confirm(&session, &reached).await })
+                .await
+                .map(GatewayReply::Setup),
             GatewayRequest::LoginChallenge => access
                 .begin_login()
                 .await
@@ -399,6 +480,9 @@ impl Service for GatewayService {
                 let admitted = access.admit(&signed, &request, call_id);
                 let by = admitted.map_err(|refused| refused.to_client_error())?;
                 self.in_session(by, request, call_id).await
+            }
+            GatewayRequest::Changes { open } => {
+                Ok(GatewayReply::Changes(access.changes(&open).await))
             }
             GatewayRequest::FramedContent {
                 session,
@@ -424,4 +508,4 @@ async fn no_content(_: Partition, _: Id) -> Option<external::Found> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

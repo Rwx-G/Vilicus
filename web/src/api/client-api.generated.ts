@@ -76,6 +76,10 @@ export type ErrorCode =
   | "setup.code_expired"
   | "setup.code_used"
   | "setup.too_many_tries"
+  | "setup.session_ended"
+  | "setup.name_refused"
+  | "setup.name_is_address"
+  | "setup.name_not_reached"
   | "login.refused"
   | "passkey.changed"
   | "login.expired"
@@ -127,6 +131,10 @@ export type ErrorMessageKey =
   | "error.setup.code_expired"
   | "error.setup.code_used"
   | "error.setup.too_many_tries"
+  | "error.setup.session_ended"
+  | "error.setup.name_refused"
+  | "error.setup.name_is_address"
+  | "error.setup.name_not_reached"
   | "error.login.refused"
   | "error.passkey.changed"
   | "error.login.expired"
@@ -199,17 +207,98 @@ export interface StepUpPrompt {
   readonly timeout_seconds: Uint16;
 }
 
+export type CertificateSource =
+  | "files"
+  | "proxy";
+
+/** A certificate that a browser may take. */
+export interface ReadyCertificate {
+  /** When it is over. */
+  readonly valid_until: Timestamp;
+  /** Whether its authority vouches for itself: a device takes it only once it was told to trust that authority. */
+  readonly has_own_authority: boolean;
+}
+
+/** What the server has for the name of the instance. */
+export type CertificateFinding =
+  /** It is behind a reverse proxy, which has the certificate. */
+  | { readonly kind: "behind_proxy" }
+  /** A certificate that a browser may take, with its key. */
+  | { readonly kind: "ready"; readonly value: ReadyCertificate }
+  /** Neither a certificate nor a key. */
+  | { readonly kind: "missing" }
+  /** A certificate without its key, or a key without its certificate. */
+  | { readonly kind: "incomplete" }
+  /** What it was given cannot be read as a certificate and a key. */
+  | { readonly kind: "unreadable" }
+  /** The key is that of another certificate. */
+  | { readonly kind: "other_key" }
+  /** The certificate is for other names. */
+  | { readonly kind: "other_name" }
+  /** The certificate is over. */
+  | { readonly kind: "expired" }
+  /** The certificate is good later, or the clock of the host is wrong. */
+  | { readonly kind: "not_yet_valid" }
+  /** The certificate comes without that of the authority that gave it. */
+  | { readonly kind: "chain_incomplete" }
+  /** It is refused for another reason, which the log of the host has. */
+  | { readonly kind: "refused" };
+
+/** What the instance is to be called, until a browser reached it so. */
+export interface ChosenName {
+  /** The name. */
+  readonly name: string;
+  /** Where its certificate comes from. */
+  readonly certificate_source: CertificateSource;
+  /** What the server has for that name. Absent until it looked. */
+  readonly certificate?: CertificateFinding;
+  /** Whether the server has what it takes for a browser to reach it under that name. */
+  readonly can_be_checked: boolean;
+}
+
+/** The name of the instance. */
+export interface SetupName {
+  /** It, as a browser has it in an address. */
+  readonly name: string;
+}
+
 /** How far the setup of the instance is, for the browser that asks. */
 export type SetupState =
   /** This browser has to give the setup code first, which only who is at the host can read. */
   | { readonly kind: "code_needed" }
-  /** This browser gave it, and sets the instance up. */
-  | { readonly kind: "open" };
+  /** This browser gave it, and has to say what the instance is called. */
+  | { readonly kind: "name_needed" }
+  /** This browser gave it, and the instance has a name to be checked, which can still be another one. */
+  | { readonly kind: "name_chosen"; readonly value: ChosenName }
+  /** The instance has its name, under which the setup goes on. */
+  | { readonly kind: "named"; readonly value: SetupName };
 
 /** The setup code, as a person typed it. */
 export interface SetupCode {
   /** Its text. Case, spaces and hyphens do not count. */
   readonly code: string;
+}
+
+/** What the instance is to be called, as the operator says it. */
+export interface NewName {
+  /** The name, as a browser has it in an address: lower case, `xn--` for another script, no final dot. */
+  readonly name: string;
+  /** Where its certificate comes from. */
+  readonly certificate_source: CertificateSource;
+}
+
+/** What only the server tells, to a browser that reached it under the name chosen for it. */
+export interface SetupMark {
+  /** It is good once, for the browser that has the setup. */
+  readonly mark: Base64Url;
+}
+
+/** What shows that this browser reaches the instance under its name. */
+export interface ReachedName {
+  /** The name. */
+  readonly name: string;
+  /** What it was told there. */
+  readonly mark: Base64Url;
 }
 
 /** What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them. */
@@ -288,6 +377,28 @@ export interface SessionId {
   readonly session: Base64Url;
 }
 
+/** A record that changed. */
+export interface ChangedRecord {
+  /** Its id. */
+  readonly id: Id;
+  /** A number that goes up with each change told on this stream, and means nothing on another. */
+  readonly version: Uint64;
+}
+
+/**
+ * That something changed which the member may read. It says which record, and nothing of what is in it: the
+ * client reads that with a request it signs.
+ */
+export interface Changed {
+  /**
+   * Whether to read everything again that is shown. It is so for the first notice of a stream: what changed
+   * before it was told nowhere.
+   */
+  readonly everything: boolean;
+  /** The records that changed. */
+  readonly records: ReadonlyArray<ChangedRecord>;
+}
+
 /** That the member of a session is still there. */
 export interface SessionProof {
   /** The token of the challenge. */
@@ -356,6 +467,18 @@ export const routes = {
   setup: { method: "GET", path: "/api/v1/setup", takesId: false, changesState: false, inSession: false },
   /** Gives the setup code, and opens the setup for this browser alone. The session is in a cookie no script reads. */
   openSetup: { method: "POST", path: "/api/v1/setup/open", takesId: false, changesState: true, inSession: false },
+  /**
+   * Says what the instance is to be called. It is called so only once a browser reached it under that name, and
+   * another one can be said until then.
+   */
+  chooseName: { method: "POST", path: "/api/v1/setup/name", takesId: false, changesState: true, inSession: false },
+  /**
+   * What shows that a browser reached the instance under the name chosen for it. It is asked there, by the setup
+   * page at the address, whose browser has to take the certificate of the name for that.
+   */
+  setupMark: { method: "GET", path: "/api/v1/setup/mark", takesId: false, changesState: false, inSession: false },
+  /** Gives the instance its name, and its certificate for good. The setup page at the address ends with it. */
+  confirmName: { method: "POST", path: "/api/v1/setup/name/confirm", takesId: false, changesState: true, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -369,6 +492,11 @@ export const routes = {
    * it, and the one before is good for this question alone, until the new one is used.
    */
   sessionId: { method: "GET", path: "/api/v1/session/id", takesId: false, changesState: false, inSession: true },
+  /**
+   * Opens the stream of the changes that the member may read, as server-sent events: the data of each is one
+   * answer. It is the one stream of the session, and does not make the session last longer.
+   */
+  changes: { method: "GET", path: "/api/v1/changes", takesId: false, changesState: false, inSession: true },
   /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
   proofChallenge: { method: "POST", path: "/api/v1/session/proof/challenge", takesId: false, changesState: false, inSession: true },
   /** Proves it, and the session goes on. */
@@ -388,6 +516,13 @@ export const routes = {
 export interface Calls {
   /** Gives the setup code, and opens the setup for this browser alone. The session is in a cookie no script reads. */
   readonly openSetup: Call<SetupCode>;
+  /**
+   * Says what the instance is to be called. It is called so only once a browser reached it under that name, and
+   * another one can be said until then.
+   */
+  readonly chooseName: Call<NewName>;
+  /** Gives the instance its name, and its certificate for good. The setup page at the address ends with it. */
+  readonly confirmName: Call<ReachedName>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
   /** Proves it, and the session goes on. */
@@ -406,6 +541,18 @@ export interface Answers {
   readonly setup: SetupState;
   /** Gives the setup code, and opens the setup for this browser alone. The session is in a cookie no script reads. */
   readonly openSetup: SetupState;
+  /**
+   * Says what the instance is to be called. It is called so only once a browser reached it under that name, and
+   * another one can be said until then.
+   */
+  readonly chooseName: SetupState;
+  /**
+   * What shows that a browser reached the instance under the name chosen for it. It is asked there, by the setup
+   * page at the address, whose browser has to take the certificate of the name for that.
+   */
+  readonly setupMark: SetupMark;
+  /** Gives the instance its name, and its certificate for good. The setup page at the address ends with it. */
+  readonly confirmName: SetupState;
   /** Begins a login. The server keeps nothing of it. */
   readonly loginChallenge: LoginChallenge;
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -419,6 +566,11 @@ export interface Answers {
    * it, and the one before is good for this question alone, until the new one is used.
    */
   readonly sessionId: SessionId;
+  /**
+   * Opens the stream of the changes that the member may read, as server-sent events: the data of each is one
+   * answer. It is the one stream of the session, and does not make the session last longer.
+   */
+  readonly changes: Changed;
   /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
   readonly proofChallenge: LoginChallenge;
   /** Proves it, and the session goes on. */
@@ -442,3 +594,6 @@ export const signing = {
   possessionDomain: "vilicus/v1/device-pop",
   sessionDomain: "vilicus/v1/session",
 } as const;
+
+/** The query of a request that the page makes by itself, and not because its member did something: it does not make the session last. It is signed with the path. */
+export const byItself = "by-itself";

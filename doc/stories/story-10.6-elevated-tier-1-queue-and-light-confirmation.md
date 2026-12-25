@@ -68,7 +68,7 @@ So that the assistant cannot write on my behalf from tainted context without me 
 
 **Dependencies:**
 - Story 10.5 (taint)
-- Story 7.8 (change stream for the pending list)
+- Story 7.8 (change stream for the pending list: the first records that the product announces on it, so this story proves AC2 of Story 7.8 on the product, with rights that are looked at as a notice is told, D187)
 - Story 7.7 (device key)
 - Story 2.5 (canonical encoding and vectors)
 

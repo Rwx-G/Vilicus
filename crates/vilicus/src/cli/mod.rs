@@ -93,6 +93,7 @@ impl fmt::Display for HostCommand {
 pub(crate) const COMMANDS: &[HostCommand] = &[
     bootstrap::STATUS,
     bootstrap::TOKEN,
+    bootstrap::RESTART,
     clock::ACKNOWLEDGE,
     instance::CREATE,
     audit::VERIFY,

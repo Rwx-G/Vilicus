@@ -15,7 +15,7 @@ use hyper::http::uri::Authority;
 use hyper::{Method, Uri};
 use vilicus_proto::client::{ApiError, CONTENT_PORT};
 use vilicus_proto::gateway::Naming;
-use vilicus_types::is_private_address;
+use vilicus_types::{InstanceName, is_private_address};
 
 use crate::listener::Kind;
 
@@ -32,6 +32,9 @@ pub(crate) struct Entrance {
     pub(crate) peer: IpAddr,
     /// Whether external content is served to who comes this way.
     pub(crate) has_frame: bool,
+    /// Whether the instance is set up this way: on the setup listener, and under its name from when it has it until it
+    /// has its first administrator.
+    pub(crate) has_setup: bool,
 }
 
 /// The host a request is for, if it says so once and in the form of one (RFC 9112, 3.2). A target may name it again,
@@ -93,6 +96,12 @@ pub(crate) fn admit(naming: &Naming, entrance: Entrance, host: &Authority) -> Re
         }
     };
     is_admitted.then_some(()).ok_or(ApiError::OtherHost)
+}
+
+/// Whether `host` is `name` as a browser says it of a page on the port of HTTPS.
+pub(crate) fn is_named(name: &InstanceName, host: &Authority) -> bool {
+    host.host().eq_ignore_ascii_case(name.as_str())
+        && host.port_u16().unwrap_or(HTTPS_PORT) == HTTPS_PORT
 }
 
 /// Whether `host` is the address the client reached. Behind a proxy only the proxy knows that one, and it is an

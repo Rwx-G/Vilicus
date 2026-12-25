@@ -4,7 +4,7 @@
 //! The traits here are public in a private module: a type outside this crate cannot have a shape, so none can
 //! be sent to a client that is not declared here (Story 7.2, AC1).
 
-use vilicus_types::{CallId, Id, RetryClass, UtcMillis};
+use vilicus_types::{CallId, CertificateSource, Id, RetryClass, UtcMillis};
 
 use crate::value::Cbor;
 use crate::wire::{ByteString, DecodeError, Fields, Wire};
@@ -172,17 +172,26 @@ shapes!(
     ByteString => Bytes,
 );
 
-impl Shaped for RetryClass {
-    const SHAPE: Shape = Shape::Names {
-        name: "RetryClass",
-        names: &{
-            let mut names = [""; Self::ALL.len()];
-            let mut index = 0;
-            while index < names.len() {
-                names[index] = Self::ALL[index].as_str();
-                index += 1;
+/// Gives closed sets of `vilicus-types` their shape.
+macro_rules! named_sets {
+    ($($set:ident),+ $(,)?) => {
+        $(
+            impl Shaped for $set {
+                const SHAPE: Shape = Shape::Names {
+                    name: stringify!($set),
+                    names: &{
+                        let mut names = [""; Self::ALL.len()];
+                        let mut index = 0;
+                        while index < names.len() {
+                            names[index] = Self::ALL[index].as_str();
+                            index += 1;
+                        }
+                        names
+                    },
+                };
             }
-            names
-        },
+        )+
     };
 }
+
+named_sets!(RetryClass, CertificateSource);

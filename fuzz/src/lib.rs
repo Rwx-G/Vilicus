@@ -29,12 +29,14 @@ use vilicus_proto::audit::{
     AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt,
     AuditRecord, AuditReply, AuditRequest, ParametersHash,
 };
+use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, ClientType, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks, InstanceState,
-    LoggedIn, Login, LoginChallenge, LogoutScope, Method, PasskeyAssertion, ROUTES, SessionId,
-    SessionProof, SessionState, SetupCode, SetupState, StepUp, StepUpPrompt, StepUpResult,
-    from_json, read_signed, to_json,
+    Call, CertificateFinding, Changed, ChangedRecord, ChosenName, ClientType, DeviceNonce,
+    DeviceProof, ExternalLink, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge,
+    LogoutScope, Method, NewName, PasskeyAssertion, ROUTES, ReachedName, ReadyCertificate,
+    SessionId, SessionProof, SessionState, SetupCode, SetupMark, SetupName, SetupState, StepUp,
+    StepUpPrompt, StepUpResult, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -42,8 +44,9 @@ use vilicus_proto::egress::{
 };
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
-    ContentTicket, ExternalContent, GatewayReply, GatewayRequest, ListenerAddress, ListenerState,
-    Naming, NewSession, NewSetupSession, SessionRequest, TemporaryCertificate, TicketedContent,
+    CertificateReport, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
+    ListenerAddress, ListenerState, Naming, NewSession, NewSetupSession, SessionRequest,
+    TemporaryCertificate, TicketedContent,
 };
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -59,9 +62,9 @@ use vilicus_proto::webauthn::{self, AuthenticatorData, KeyParameters};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
-    ActionName, AuditFlaw, CallId, ClientError, DataType, DeadlineKind, ErrorCode, ExceptionClass,
-    Id, MessageKey, ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause,
-    Taint, Tier, UtcMillis,
+    ActionName, AuditFlaw, CallId, CertificateSource, ClientError, DataType, DeadlineKind,
+    ErrorCode, ExceptionClass, Id, InstanceName, MessageKey, ModuleName, OperatorSetting,
+    Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
 };
 
 /// Bytes per data item a decoded message may hold in memory, for the memory limit. Story 2.5
@@ -370,6 +373,10 @@ const MCP_SEEDS: &[&str] = &[
 /// byte-taking function without a target, and refuse an entry here that takes no bytes.
 pub const NOT_DECODERS: &[(&str, &str)] = &[
     ("frame::write_frame", "writes the message bytes it is given"),
+    (
+        "changes::from_bytes",
+        "wraps the bytes of the id of a stream, all of which are one",
+    ),
     (
         "canonical::from_stored",
         "wraps stored bytes without decoding them",
@@ -1016,6 +1023,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
         .chain([to_json(&sample::call()), state])
         .chain([
             to_json(&call_of(sample::setup_code())),
+            to_json(&call_of(sample::new_name())),
+            to_json(&call_of(sample::reached_name())),
             to_json(&call_of(sample::login())),
             to_json(&call_of(sample::step_up())),
             to_json(&call_of(LogoutScope::ThisSession)),
@@ -1040,13 +1049,14 @@ fn signed_request(data: &[u8]) {
             true => format!("{}/{}", route.path, sample::id()),
             false => route.path.to_owned(),
         };
-        if let Ok((_, call_id)) = read_signed(method, path.as_bytes(), data) {
-            assert_eq!(call_id.is_some(), route.changes_state);
+        if let Ok(read) = read_signed(method, path.as_bytes(), data) {
+            assert_eq!(read.call_id.is_some(), route.changes_state);
             assert_eq!(data.is_empty(), !route.changes_state);
         }
     }
-    if read_signed(Method::Get.as_str().as_bytes(), data, b"").is_ok() {
+    if let Ok(read) = read_signed(Method::Get.as_str().as_bytes(), data, b"") {
         let is_of = |path: &str| data.starts_with(path.as_bytes());
+        assert_eq!(read.is_by_itself, data.ends_with(b"?by-itself"));
         assert!(ROUTES.iter().any(|route| is_of(route.path)));
     }
 }
@@ -1055,6 +1065,8 @@ fn signed_request(data: &[u8]) {
 /// signature and a ticket are no JSON, but as short a text of a client.
 fn client_json(data: &[u8]) {
     json_as::<Call<SetupCode>>(data);
+    json_as::<Call<NewName>>(data);
+    json_as::<Call<ReachedName>>(data);
     json_as::<Call<Login>>(data);
     json_as::<Call<StepUp>>(data);
     json_as::<Call<LogoutScope>>(data);
@@ -1290,6 +1302,12 @@ closed_types!(
     RequestSignature,
     ContentTicket,
     TicketedContent,
+    StreamId,
+    HeldStream,
+    OpenedStream,
+    StreamNews,
+    Changed,
+    ChangedRecord,
     GatewayReply,
     ListenerAddress,
     ListenerState,
@@ -1297,6 +1315,16 @@ closed_types!(
     InstanceState,
     SetupState,
     SetupCode,
+    SetupName,
+    NewName,
+    ChosenName,
+    CertificateSource,
+    InstanceName,
+    CertificateFinding,
+    ReadyCertificate,
+    CertificateReport,
+    SetupMark,
+    ReachedName,
     NewSetupSession,
     Naming,
     NewSession,
@@ -1439,6 +1467,8 @@ mod tests {
             read::<Choice>(&seeds),
             read::<Call<Nested>>(&seeds),
             read::<Call<SetupCode>>(&seeds),
+            read::<Call<NewName>>(&seeds),
+            read::<Call<ReachedName>>(&seeds),
             read::<Call<Login>>(&seeds),
             read::<Call<StepUp>>(&seeds),
             read::<Call<LogoutScope>>(&seeds),

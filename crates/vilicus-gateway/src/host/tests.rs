@@ -13,6 +13,7 @@ fn at(kind: Kind) -> Entrance {
         address: REACHED.into(),
         peer: [10, 0, 0, 1].into(),
         has_frame: false,
+        has_setup: false,
     }
 }
 

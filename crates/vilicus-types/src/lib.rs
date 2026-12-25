@@ -121,8 +121,8 @@ pub use argon2id::{
 pub use availability::AvailabilityState;
 pub use call_id::{CallId, CallIdError};
 pub use core_metadata::{
-    AlertAudience, AlertDeliveryState, AuditFlaw, DeadlineKind, RuntimePolicyKey, SuspensionCause,
-    TimeZoneName,
+    AlertAudience, AlertDeliveryState, AuditFlaw, CertificateSource, DeadlineKind,
+    RuntimePolicyKey, SuspensionCause, TimeZoneName,
 };
 pub use data_type::DataType;
 pub use digest::{SHA256_LEN, sha256_hex};

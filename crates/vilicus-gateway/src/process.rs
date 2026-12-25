@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use sd_notify::NotifyState;
 use tokio::runtime::Builder;
 
+use crate::certificate::Given;
 use crate::client::Core;
 use crate::listener::{self, Refused};
 use crate::server::{self, Limits};
@@ -50,25 +51,29 @@ pub fn run() -> ExitCode {
 fn serve() -> Result<std::convert::Infallible, Failed> {
     let passed = activation::take().map_err(Failed::Activation)?;
     let listeners = listener::take(passed).map_err(Failed::Sockets)?;
-    let instance = tls::of_instance(Path::new(CREDENTIALS)).map_err(Failed::Certificate)?;
     let runtime = Builder::new_multi_thread()
         .worker_threads(WORKERS)
         .enable_all()
         .build()
         .map_err(Failed::Runtime)?;
+    let core = Core::installed();
+    let given = match tls::of_instance(Path::new(CREDENTIALS)) {
+        Ok(instance) => instance.map_or(Given::Nothing, Given::Pair),
+        // Whoever sets the instance up is told what is wrong with what they gave it. Afterwards the Gateway does not
+        // start, which the program that renewed the certificate sees.
+        Err(error) if runtime.block_on(server::is_setup_pending(&core)) => Given::Refused(error),
+        Err(error) => return Err(Failed::Certificate(error)),
+    };
     let places: Vec<String> = listeners
         .iter()
         .map(|listener| format!("{} {}", listener.kind.name(), listener.address))
         .collect();
-    let certificate = if instance.is_some() { "its" } else { "no" };
-    server::start(
-        runtime.handle(),
-        listeners,
-        instance,
-        Core::installed(),
-        Limits::GATEWAY,
-    )
-    .map_err(Failed::Runtime)?;
+    let certificate = match given {
+        Given::Pair(_) => "its",
+        Given::Nothing | Given::Refused(_) => "no",
+    };
+    server::start(runtime.handle(), listeners, given, core, Limits::GATEWAY)
+        .map_err(Failed::Runtime)?;
     log::line(format_args!(
         "ready, with {certificate} instance certificate, on {}",
         places.join(", ")

@@ -10,9 +10,10 @@ use hyper::body::{Frame, SizeHint};
 use hyper::header::{COOKIE, ORIGIN};
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
+use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    Asked, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made,
-    Method as RouteMethod, SessionId, SetupCode, SetupState, StepUpResult,
+    Asked, BY_ITSELF, Changed, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope,
+    Made, Method as RouteMethod, SessionId, SetupCode, SetupMark, SetupState, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -22,6 +23,7 @@ use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
 
 use super::*;
+use crate::listener::Kind;
 use crate::log;
 use crate::test_support::{
     Answer, FakeCore, NOT_SET_UP, SIGNED, in_session, member, scratch, secret, session_cookie,
@@ -104,6 +106,7 @@ fn at(kind: Kind, client: u8) -> Entrance {
         address: [10, 0, 0, 10].into(),
         peer: [10, 0, 0, client].into(),
         has_frame: true,
+        has_setup: kind == Kind::Setup,
     }
 }
 
@@ -126,7 +129,11 @@ fn answer_at(
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, None, entrance, &host, &head, body, time));
+        .block_on(answer(core, None, entrance, &host, &head, body, time))
+        .map(|body| match body {
+            Answered::Json(json) => json,
+            Answered::Events(_) => panic!("a stream"),
+        });
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -192,6 +199,7 @@ fn login() -> String {
 }
 
 const LOGIN: &str = "/api/v1/login";
+const CHANGES: &str = "/api/v1/changes";
 
 fn core(socket: PathBuf) -> Core {
     Core::at(socket, Duration::from_millis(300))
@@ -259,6 +267,11 @@ fn no_route_takes_a_message_of_mcp() {
     assert!(fake.asked().is_empty(), "the Core was asked");
 }
 
+/// The routes but the one at the chosen name, which a server tests with its host.
+fn at_the_address() -> impl Iterator<Item = &'static Route> {
+    ROUTES.iter().filter(|route| !route.at_chosen_name)
+}
+
 /// AC4: whoever calls a GET route has the Core asked for nothing that writes. That the Core then changes
 /// nothing is a test of `vilicus-core`.
 #[test]
@@ -267,10 +280,10 @@ fn a_get_asks_the_core_for_nothing_that_writes() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     let mut called = 0;
-    for route in ROUTES
-        .iter()
-        .filter(|route| route.method == RouteMethod::Get)
-    {
+    // The answer of a stream is no JSON: `server/tests/streams.rs` has it.
+    let is_read =
+        |route: &&'static Route| route.method == RouteMethod::Get && route.path != CHANGES;
+    for route in at_the_address().filter(is_read) {
         let (status, _) = ask(&core, &method_of(route), &target(route));
         // The Core of this test has no record.
         let expected = match route.takes_id && route.needs_session {
@@ -295,6 +308,7 @@ fn a_request_becomes_one_of_the_core_and_its_answer_json() {
             bootstrap_complete,
             temporary: None,
             naming: Naming::Unnamed,
+            chosen: None,
         });
         let (status, body) = ask(&core, &Method::GET, "/api/v1/instance");
         assert_eq!(status, StatusCode::OK);
@@ -321,7 +335,7 @@ fn a_method_no_route_has_is_refused_and_the_others_named() {
 fn a_query_that_no_route_declares_is_refused() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
-    for route in ROUTES {
+    for route in at_the_address() {
         for query in ["?", "?a=1", "?a=1&a=2"] {
             let target = target(route) + query;
             let (status, body) = ask(&core, &method_of(route), &target);
@@ -330,6 +344,29 @@ fn a_query_that_no_route_declares_is_refused() {
         }
     }
     assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
+/// Story 7.8: that a page asks by itself is for the Core to know, which reads it in the path that is signed. A route
+/// that changes something does not take it.
+#[test]
+fn a_read_that_a_page_makes_by_itself_reaches_the_core_as_one() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let marked = |route: &Route| format!("{}?{BY_ITSELF}", target(route));
+    for route in at_the_address() {
+        if route.needs_session && route.method == RouteMethod::Get {
+            continue;
+        }
+        let (status, body) = ask(&core, &method_of(route), &marked(route));
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{}", route.path);
+        assert_eq!(body["code"], "gateway.query_refused");
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+
+    let path = format!("/api/v1/session?{BY_ITSELF}");
+    assert_eq!(ask(&core, &Method::GET, &path).0, StatusCode::OK);
+    let expected = in_session(SessionRequest::State, "GET", &path, "");
+    assert_eq!(fake.asked(), [expected]);
 }
 
 fn refused(code: &'static str, key: &'static str, retry_class: RetryClass) -> ClientError {
@@ -469,6 +506,7 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         changes_state,
         needs_session: false,
         of_setup: false,
+        at_chosen_name: false,
         make: |_, _| Ok(Made::read(Asked::OfAnybody(GatewayRequest::Instance))),
         answer: |_, _| None,
     }
@@ -567,10 +605,10 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
         }),
-        GatewayReply::Setup(SetupState::Open),
+        GatewayReply::Setup(SetupState::NameNeeded),
         GatewayReply::SetupOpened(NewSetupSession {
             secret: secret(),
-            state: SetupState::Open,
+            state: SetupState::NameNeeded,
         }),
         GatewayReply::LoginChallenge(LoginChallenge {
             token: ByteString(Vec::new()),
@@ -610,6 +648,18 @@ fn a_reply_to_another_request_is_none() {
             },
             ticket: ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]),
         }),
+        GatewayReply::SetupMark(SetupMark {
+            mark: ByteString(Vec::new()),
+        }),
+        GatewayReply::StreamOpened(OpenedStream {
+            stream: StreamId::from_bytes([0; STREAM_ID_LEN]),
+            first: Changed {
+                everything: true,
+                records: Vec::new(),
+            },
+        }),
+        // For the streams that are open, and no answer of a route.
+        GatewayReply::Changes(Vec::new()),
         // What goes to the origin of external content alone.
         GatewayReply::ExternalContent(ExternalContent {
             member: member(),
@@ -739,7 +789,7 @@ fn a_request_of_another_site_reaches_no_route() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     let cookie = session_cookie();
-    for route in ROUTES {
+    for route in at_the_address() {
         let headers = [
             (ORIGIN, "https://attacker.example"),
             (COOKIE, cookie.as_str()),
@@ -852,10 +902,12 @@ fn a_body_that_is_not_as_it_must_be_is_refused_and_the_core_not_asked() {
 const OPEN_SETUP: &str = "/api/v1/setup/open";
 
 /// A call with a setup code, by its form alone.
+const SETUP_CODE: &str = "0000-0000-0000-0000-0000-0000-0000";
+
 fn setup_code() -> String {
     json!({
         "call_id": "5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a",
-        "body": { "code": "0000" },
+        "body": { "code": SETUP_CODE },
     })
     .to_string()
 }
@@ -906,7 +958,10 @@ fn the_setup_has_a_cookie_of_its_own() {
     let entrance = at(Kind::Setup, 1);
     let code = Sent::whole(&setup_code());
     let opened = from_page(entrance, &core, &Method::POST, OPEN_SETUP, "", code);
-    assert_eq!(read(&opened), (StatusCode::OK, json!({ "kind": "open" })));
+    assert_eq!(
+        read(&opened),
+        (StatusCode::OK, json!({ "kind": "name_needed" }))
+    );
     let told = opened.headers()[SET_COOKIE].to_str().expect("text");
     let own = told.split(';').next().expect("a pair").to_owned();
     assert!(own.starts_with("__Host-vilicus-setup="), "{own}");
@@ -933,6 +988,14 @@ fn the_tries_of_an_address_are_limited() {
         let (entrance, body) = (at(Kind::Setup, client), Sent::whole(body));
         from_page(entrance, &core, &Method::POST, path, "", body).status()
     };
+    // What is no call, and what is no code, costs nothing, and the Core does not hear of it.
+    let mistyped = setup_code().replace(SETUP_CODE, "0000");
+    for body in ["{}", "", &mistyped] {
+        for _ in 0..100 {
+            assert_eq!(send(1, OPEN_SETUP, body), StatusCode::BAD_REQUEST, "{body}");
+        }
+    }
+    assert!(fake.asked().is_empty());
     let mut taken = 0;
     while send(1, OPEN_SETUP, &setup_code()) == StatusCode::OK {
         taken += 1;
@@ -942,7 +1005,7 @@ fn the_tries_of_an_address_are_limited() {
     assert_eq!(refused, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(fake.asked().len(), taken);
     let code = SetupCode {
-        code: "0000".to_owned(),
+        code: SETUP_CODE.to_owned(),
     };
     assert_eq!(fake.asked()[0], GatewayRequest::OpenSetup(code));
     assert_eq!(send(1, LOGIN, &login()), StatusCode::OK);

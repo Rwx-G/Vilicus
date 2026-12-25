@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use vilicus_types::{DeadlineKind, SHA256_LEN, SuspensionCause, UtcMillis};
+use vilicus_types::{DeadlineKind, InstanceName, SHA256_LEN, SuspensionCause, UtcMillis};
 
 use crate::audit::AuditFinding;
 use crate::gateway::ListenerAddress;
@@ -20,6 +20,9 @@ pub enum AdminRequest {
     /// Make another bootstrap token. The one before is good for nothing any more, and whoever sets the instance up
     /// with it has to begin with the new one.
     BootstrapToken,
+    /// Begin the setup again at the address of the host: the instance forgets the name that was given to it and where
+    /// its certificate comes from (Story 8.3).
+    BootstrapRestart,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -50,6 +53,7 @@ impl RequestBody for AdminRequest {
         match self {
             Self::Status | Self::ClockState | Self::AuditLossState => false,
             Self::BootstrapToken
+            | Self::BootstrapRestart
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. } => true,
@@ -62,6 +66,7 @@ impl Wire for AdminRequest {
         match self {
             Self::Status => Cbor::from("status"),
             Self::BootstrapToken => Cbor::from("bootstrap_token"),
+            Self::BootstrapRestart => Cbor::from("bootstrap_restart"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -91,6 +96,7 @@ impl Wire for AdminRequest {
         match read.name {
             "status" => read.no_payload(TYPE).map(|()| Self::Status),
             "bootstrap_token" => read.no_payload(TYPE).map(|()| Self::BootstrapToken),
+            "bootstrap_restart" => read.no_payload(TYPE).map(|()| Self::BootstrapRestart),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -126,6 +132,9 @@ pub enum AdminReply {
     Status(SetupStatus),
     /// To [`AdminRequest::BootstrapToken`]: the token is made.
     BootstrapToken(PendingSetup),
+    /// To [`AdminRequest::BootstrapRestart`]: the name is forgotten. The setup page at the address is there again once
+    /// the units of Vilicus are started again.
+    BootstrapRestarted,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -153,6 +162,7 @@ impl Wire for AdminReply {
         match self {
             Self::Status(status) => wire::tagged("status", status.to_cbor()),
             Self::BootstrapToken(setup) => wire::tagged("bootstrap_token", setup.to_cbor()),
+            Self::BootstrapRestarted => Cbor::from("bootstrap_restarted"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -178,6 +188,7 @@ impl Wire for AdminReply {
             "bootstrap_token" => {
                 PendingSetup::from_cbor(read.payload(TYPE)?).map(Self::BootstrapToken)
             }
+            "bootstrap_restarted" => read.no_payload(TYPE).map(|()| Self::BootstrapRestarted),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -238,12 +249,16 @@ pub struct PendingSetup {
     pub token: TokenStatus,
     /// Where the setup page is; `None` when the Gateway serves none now.
     pub page: Option<SetupPage>,
+    /// The name of the instance, once it has it: the setup goes on there, and nowhere else.
+    pub name: Option<InstanceName>,
 }
 
 impl Wire for PendingSetup {
     fn to_cbor(&self) -> Cbor {
         let page = self.page.as_ref().map(|page| ("page", page.to_cbor()));
-        wire::record([("token", self.token.to_cbor())].into_iter().chain(page))
+        let name = self.name.as_ref().map(|name| ("name", name.to_cbor()));
+        let fields = [("token", self.token.to_cbor())].into_iter();
+        wire::record(fields.chain(page).chain(name))
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
@@ -251,6 +266,7 @@ impl Wire for PendingSetup {
         let setup = Self {
             token: fields.required("token")?,
             page: fields.optional("page")?,
+            name: fields.optional("name")?,
         };
         fields.finish()?;
         Ok(setup)
@@ -561,6 +577,7 @@ mod tests {
         for (request, writes) in [
             (AdminRequest::Status, false),
             (AdminRequest::BootstrapToken, true),
+            (AdminRequest::BootstrapRestart, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -645,6 +662,10 @@ mod tests {
         let setups = tokens.into_iter().flat_map(|token| {
             [None, Some(page.clone())].map(|page| PendingSetup {
                 token: token.clone(),
+                name: match page {
+                    None => InstanceName::new("home.example.org"),
+                    Some(_) => None,
+                },
                 page,
             })
         });
@@ -655,7 +676,10 @@ mod tests {
                     AdminReply::BootstrapToken(setup),
                 ]
             })
-            .chain([AdminReply::Status(SetupStatus::Done)])
+            .chain([
+                AdminReply::Status(SetupStatus::Done),
+                AdminReply::BootstrapRestarted,
+            ])
             .collect();
         for reply in states.chain(acknowledged).chain(kept).chain(setups) {
             let bytes = encode(&reply).expect("in the profile");

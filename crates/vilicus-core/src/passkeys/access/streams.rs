@@ -1,0 +1,82 @@
+//! The change streams of the running Core (AD-56, D187; Story 7.8).
+//!
+//! **Nothing in the product announces a change yet**: no module is served to a client. The story of the first route
+//! that reads the data of one calls [`Access::announce`] once a change is committed, and whichever changes what a
+//! member may read calls [`Access::rights_changed`].
+
+use tokio::time::{Instant, timeout_at};
+use vilicus_proto::changes::{HeldStream, OpenedStream, StreamNews};
+use vilicus_proto::client::Changed;
+
+use super::*;
+use crate::passkeys::changes::{NotOpened, Readers};
+
+/// How long a question of the Gateway waits for something to tell: shorter than the time the Core gives any request.
+const QUESTION: Duration = Duration::from_secs(20);
+
+const _: () = assert!(QUESTION.as_secs() < crate::sockets::Limits::CORE.answer.as_secs());
+
+impl Access {
+    /// Opens the stream of the session `by` was let into.
+    pub(crate) fn open_stream(&self, by: &Admitted) -> Result<OpenedStream, ApiError> {
+        let now = self.now();
+        let mut state = self.state();
+        let session = state.sessions.look(by.handle, now);
+        let member = session.ok_or(ApiError::SessionEnded)?.member;
+        let opened = state.streams.open(by.handle, member, now);
+        let stream = opened.map_err(|refused| match refused {
+            NotOpened::Full => ApiError::Busy,
+            NotOpened::NoRandom => ApiError::StorageUnavailable,
+        })?;
+        Ok(OpenedStream {
+            stream,
+            first: Changed {
+                everything: true,
+                records: Vec::new(),
+            },
+        })
+    }
+
+    /// What there is to tell of the streams `held`: as soon as there is something, and nothing after [`QUESTION`] or
+    /// when the Gateway asks again. An end is told at the moment it comes.
+    pub(crate) async fn changes(&self, held: &[HeldStream]) -> Vec<StreamNews> {
+        let until = Instant::now() + QUESTION;
+        let (question, mut woken) = {
+            let now = self.now();
+            self.state().streams.ask(held, now)
+        };
+        loop {
+            let now = self.now();
+            let (news, end) = {
+                let mut state = self.state();
+                if !state.streams.is_last(question) {
+                    return Vec::new();
+                }
+                let State {
+                    sessions, streams, ..
+                } = &mut *state;
+                streams.news(held, |handle| {
+                    let session = sessions.look(handle, now)?;
+                    (!session.is_unproven(now)).then(|| session.ends())
+                })
+            };
+            if !news.is_empty() || Instant::now() >= until {
+                return news;
+            }
+            let left = end.map(|end| Instant::now() + end.saturating_sub(now));
+            let _ = timeout_at(left.map_or(until, |left| left.min(until)), woken.changed()).await;
+        }
+    }
+
+    /// The record `id` changed. Whoever `readers` says may read it is told that it did, and nobody else is told
+    /// anything.
+    pub fn announce(&self, id: Id, readers: &Readers) {
+        let now = self.now();
+        self.state().streams.announce(id, readers, now);
+    }
+
+    /// What `member` may read is not what it was: their pages read everything again.
+    pub fn rights_changed(&self, member: Id) {
+        self.state().streams.rights_changed(member);
+    }
+}

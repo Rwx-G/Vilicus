@@ -3,9 +3,12 @@
  * gives is good is decided by the Core alone.
  */
 import {
+  type Id,
   type LoginChallenge,
+  type NewAdministrator,
   type NewPasskey,
   type PasskeyAssertion,
+  type RecoveryStep,
   routes,
   type SessionState,
   type SetupEnd,
@@ -18,14 +21,16 @@ import {
   isLoggedIn,
   isLoginChallenge,
   isNewPasskey,
+  isRecoveryStep,
   isSessionState,
   isSetupEnd,
   isStepUpResult,
   type Outcome,
   read,
+  type ReadingRoute,
 } from "./api/request.ts";
 import { base64UrlFromBytes, bytesFromBase64Url, newCallId } from "./api/values.ts";
-import { keepsAnything, newDevice, openSession, ownDevice, proofFor } from "./device.ts";
+import { keepsAnything, type NewDevice, newDevice, openSession, ownDevice, proofFor } from "./device.ts";
 
 /** Why there is nothing to send. */
 export type NoAssertion =
@@ -145,11 +150,17 @@ async function created(asked: NewPasskey): Promise<AuthenticatorAttestationRespo
   }
 }
 
-/**
- * Makes the passkey of the first administrator and the key of this browser, which the Core stores together. The browser
- * keeps its key before it sends anything: when the answer is lost it can sign in, if both were stored.
- */
-export async function makeAdministrator(): Promise<Outcome<SetupEnd> | NoAssertion> {
+/** A passkey and the key of this browser, which the Core has not stored yet. */
+interface Made {
+  readonly kind: "made";
+  readonly administrator: NewAdministrator;
+  readonly device: NewDevice;
+  /** The id the Core gives this browser. */
+  readonly id: Id;
+}
+
+/** Makes what `route` asks an administrator for. */
+async function made(route: ReadingRoute): Promise<Exclude<Outcome<never>, { kind: "answered" }> | NoAssertion | Made> {
   if (typeof PublicKeyCredential === "undefined") {
     return { kind: "no_passkeys" };
   }
@@ -158,30 +169,71 @@ export async function makeAdministrator(): Promise<Outcome<SetupEnd> | NoAsserti
   if (refused !== null) {
     return refused;
   }
-  const begun = await read(routes.beginAdministrator, isNewPasskey);
+  const begun = await read(route, isNewPasskey);
   if (begun.kind !== "answered") {
     return begun;
   }
   const { registration, device: id } = begun.answer;
-  const made = await created(begun.answer);
-  if ("kind" in made) {
-    return made;
+  const passkey = await created(begun.answer);
+  if ("kind" in passkey) {
+    return passkey;
   }
   const device = await newDevice(bytesFromBase64Url(registration));
-  try {
-    await device.keep(id);
-  } catch {
-    return { kind: "unsigned", why: "no_storage" };
-  }
   const text = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
   const administrator = {
     registration,
-    client_data: text(made.clientDataJSON),
-    attestation_object: text(made.attestationObject),
+    client_data: text(passkey.clientDataJSON),
+    attestation_object: text(passkey.attestationObject),
     device_key: device.key,
     device_proof: device.proof,
   };
-  return change(routes.makeAdministrator, administrator, isSetupEnd);
+  return { kind: "made", administrator, device, id };
+}
+
+/**
+ * Makes the passkey of the first administrator and the key of this browser, which the Core stores together. The browser
+ * keeps its key before it sends anything: when the answer is lost it can sign in, if both were stored.
+ */
+export async function makeAdministrator(): Promise<Outcome<SetupEnd> | NoAssertion> {
+  const first = await made(routes.beginAdministrator);
+  if (first.kind !== "made") {
+    return first;
+  }
+  try {
+    await first.device.keep(first.id);
+  } catch {
+    return { kind: "unsigned", why: "no_storage" };
+  }
+  return change(routes.makeAdministrator, first.administrator, isSetupEnd);
+}
+
+/**
+ * The same for an administrator who comes back (Story 8.5). This browser may have a key already, of the administrator
+ * they were or of a member, and it is good until the new one is stored: so the new one takes its place only then. When
+ * the answer is lost, whether this browser may still make a passkey says which it is.
+ */
+export async function comeBack(): Promise<Outcome<RecoveryStep> | NoAssertion> {
+  const next = await made(routes.beginRecovery);
+  if (next.kind !== "made") {
+    return next;
+  }
+  let stored = await change(routes.recover, next.administrator, isRecoveryStep);
+  const isInDoubt =
+    stored.kind === "no_answer" || (stored.kind === "refused" && stored.error.retry_class === "unknown_outcome");
+  if (isInDoubt) {
+    const again = await read(routes.beginRecovery, isNewPasskey);
+    if (again.kind === "refused" && again.error.code === "setup.session_ended") {
+      stored = { kind: "answered", answer: { kind: "recovered" } };
+    }
+  }
+  if (stored.kind === "answered") {
+    try {
+      await next.device.keep(next.id);
+    } catch {
+      return { kind: "unsigned", why: "no_storage" };
+    }
+  }
+  return stored;
 }
 
 /** Has the member of the session show with their passkey that it is still them: the session goes on. */

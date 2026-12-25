@@ -11,6 +11,7 @@ import {
   isLoginChallenge,
   isLogoutScope,
   isNamedDestinations,
+  isRecoveryStep,
   isSessionState,
   isSetupMark,
   isSetupState,
@@ -23,6 +24,7 @@ import {
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
+import { isRecoveryCode, isToken, recoveryErrorKey } from "../src/recovery.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import { administratorErrorKey, codeErrorKey, firstSignInView, mayHaveOpened, setupView, understood } from "../src/setup.ts";
 import { isAskingAllowed } from "../src/setup-policy.ts";
@@ -263,10 +265,13 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
 test("Story 8.4, AC11: a passkey that was just made and is not accepted may be somebody else's", () => {
   const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
   for (const code of ["login.refused", "device.not_paired", "device.refused"]) {
-    assert.equal(firstSignInView(refusedWith(code)).title, "setup.made.refused");
+    for (const [maker, explanation] of [["first", "setup.made.refused.explanation"], ["back", "recovery.made.refused.explanation"]]) {
+      const view = firstSignInView(refusedWith(code), maker);
+      assert.deepEqual([view.title, view.explanation], ["setup.made.refused", explanation]);
+    }
   }
-  assert.equal(firstSignInView(refusedWith("login.expired")).title, "sign_in.failed");
-  assert.equal(firstSignInView({ kind: "not_given" }).offer, "sign_in");
+  assert.equal(firstSignInView(refusedWith("login.expired"), "first").title, "sign_in.failed");
+  assert.equal(firstSignInView({ kind: "not_given" }, "back").offer, "sign_in");
 });
 
 test("Story 8.4, AC10: each way in which no administrator is made is told apart", () => {
@@ -281,6 +286,50 @@ test("Story 8.4, AC10: each way in which no administrator is made is told apart"
   ];
   for (const [failure, key] of cases) {
     assert.equal(administratorErrorKey(failure), key);
+  }
+});
+
+test("Story 8.5: the admin recovery code is known as such, and nothing but a token is sent", () => {
+  const code = "A0000-11111-22222-33333-44444-55555-66666";
+  for (const typed of [code, code.toLowerCase(), code.replaceAll("-", ""), ` ${code.replaceAll("-", " ")}\n`, code.slice(0, -1)]) {
+    assert.ok(isRecoveryCode(typed), typed);
+    assert.ok(!isToken(typed), typed);
+  }
+  // A token may begin with that letter too.
+  for (const typed of ["A0G4-0R40-M30E-2091-85GR-38E1-XHC7", "a0g40r40m30e209185gr38e1xhc7", " 000G 40R4 0M30 E209 185G R38E 1XHC "]) {
+    assert.ok(isToken(typed), typed);
+    assert.ok(!isRecoveryCode(typed), typed);
+  }
+  for (const typed of ["", "A", "000G-40R4", code.replace("A", "K"), code.slice(0, 12)]) {
+    assert.ok(!isToken(typed), typed);
+    assert.ok(!isRecoveryCode(typed), typed);
+  }
+});
+
+test("Story 8.5: what fails on the way back leads to the command that helps, and never to the setup", () => {
+  const refusedWith = (code, retry_class = "not_retryable") => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class } });
+  const cases = [
+    [refusedWith("setup.code_mistyped"), "recovery.token.mistyped"],
+    [refusedWith("setup.code_refused"), "recovery.token.refused"],
+    [refusedWith("setup.code_expired"), "recovery.token.expired"],
+    [refusedWith("setup.code_used"), "recovery.token.used"],
+    [refusedWith("setup.session_ended"), "recovery.ended"],
+    [refusedWith("setup.too_many_tries", "retryable"), "recovery.too_many_tries"],
+    [refusedWith("gateway.outcome_unknown", "unknown_outcome"), "recovery.in_doubt"],
+    [{ kind: "no_answer" }, "recovery.in_doubt"],
+    [{ kind: "not_given" }, "setup.admin.not_given"],
+    [{ kind: "unsigned", why: "no_storage" }, "setup.admin.no_storage"],
+    [refusedWith("core.busy", "retryable"), "error.core.busy"],
+  ];
+  for (const [failure, key] of cases) {
+    assert.equal(recoveryErrorKey(failure), key);
+    for (const catalog of [en, fr]) {
+      assert.ok(!catalog[key].includes("bootstrap token"), key);
+    }
+  }
+  assert.ok(isRecoveryStep({ kind: "recovered", newer: 1 }));
+  for (const other of [null, {}, { kind: "newer" }, { kind: "toString" }, { kind: null }]) {
+    assert.ok(!isRecoveryStep(other), JSON.stringify(other));
   }
 });
 

@@ -114,7 +114,46 @@ export const fr = {
   "setup.finished.explanation":
     "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter les membres du foyer. Cette version ne sait pas encore le faire.",
   "setup.second_passkey":
-    "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir, et cette version ne l’accepte pas encore. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Elle ne sait pas non plus encore l’ajouter.",
+    "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Cette version ne sait pas encore l’ajouter.",
+  "recovery.title": "Revenir comme administrateur",
+  "recovery.explanation":
+    "Cette page sert à l’administrateur de Vilicus qui a perdu sa clé d’accès. Si ce n’est pas toi, ferme-la.",
+  "recovery.code_never_here":
+    "Ne tape jamais le code de secours de l’administrateur sur cette page. Il se tape uniquement sur le serveur.",
+  "recovery.command": "sudo vilicus admin recover",
+  "recovery.step.code": "Là-bas, tape le code de secours de l’administrateur, celui de ton papier.",
+  "recovery.step.token": "Le serveur montre alors un jeton d’administrateur. C’est ce jeton que tu tapes ici.",
+  "recovery.token": "Jeton d’administrateur",
+  "recovery.token.hint":
+    "Il est fait de groupes de quatre caractères. Les majuscules, les espaces et les tirets ne comptent pas. Il sert une seule fois, et le serveur dit combien de temps il reste valable.",
+  "recovery.token.give": "Continuer",
+  "recovery.token.trying": "Vérification du jeton.",
+  "recovery.token.is_code":
+    "On dirait le code de secours de l’administrateur. Il n’a pas été envoyé. Tape-le uniquement sur le serveur, qui te donne ensuite un jeton pour cette page.",
+  "recovery.token.mistyped":
+    "Ce n’est pas un jeton d’administrateur\u202f: un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
+  "recovery.token.refused":
+    "Vilicus n’attend pas ce jeton. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» t’en donne un.",
+  "recovery.token.expired":
+    "Ce jeton n’est plus valable. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» t’en donne un nouveau.",
+  "recovery.token.used":
+    "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "recovery.too_many_tries":
+    "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Le jeton reste valable pendant ce temps.",
+  "recovery.ended":
+    "Ce navigateur ne peut plus créer la clé d’accès\u202f: il a trop attendu, ou un nouveau jeton a été fait. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» te donne un nouveau jeton.",
+  "recovery.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Réessaie.",
+  "recovery.passkey": "Crée ta nouvelle clé d’accès",
+  "recovery.passkey.former":
+    "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus.",
+  "recovery.passkey.browser":
+    "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée.",
+  "recovery.passkey.member":
+    "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre\u202f: celui-ci ne serait plus reconnu pour ce membre.",
+  "recovery.made.explanation":
+    "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
+  "recovery.made.refused.explanation":
+    "Tu viens de créer cette clé d’accès\u202f: quelqu’un d’autre a peut-être mis la sienne à sa place. Sur le serveur, relance «\u202fsudo vilicus admin recover\u202f» avec le même code\u202f: cela ferme la porte à cette personne.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Donner un nom à Vilicus",
   "setup.name_needed.explanation":

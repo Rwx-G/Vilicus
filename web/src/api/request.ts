@@ -10,6 +10,7 @@ import type {
   LogoutScope,
   NewPasskey,
   NamedDestinations,
+  RecoveryStep,
   SessionId,
   SessionState,
   SetupEnd,
@@ -392,6 +393,16 @@ const SETUP_KINDS = {
 
 export function isSetupEnd(value: unknown): value is SetupEnd {
   return hasFields(value) && value["kind"] === "ended";
+}
+
+/** Each kind of a `RecoveryStep`, or this does not compile. */
+const RECOVERY_KINDS = {
+  passkey_next: null,
+  recovered: null,
+} satisfies Record<RecoveryStep["kind"], null>;
+
+export function isRecoveryStep(value: unknown): value is RecoveryStep {
+  return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(RECOVERY_KINDS, value["kind"]);
 }
 
 export function isNewPasskey(value: unknown): value is NewPasskey {

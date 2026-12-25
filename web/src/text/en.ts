@@ -105,7 +105,44 @@ export const en = {
   "setup.finished.explanation":
     "The administrator, the alerts and the backup secret are ready. Next come the members of the household. This version cannot add them yet.",
   "setup.second_passkey":
-    "You have one passkey. If you lose it, the admin recovery code is the only way back, and this version cannot take it yet. A second passkey on another device would be a safer one. It cannot add one yet either.",
+    "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. This version cannot add one yet.",
+  "recovery.title": "Come back as the administrator",
+  "recovery.explanation":
+    "This page is for the administrator of Vilicus who lost their passkey. If that is not you, close it.",
+  "recovery.code_never_here": "Never type the admin recovery code on this page. It is typed at the server only.",
+  "recovery.command": "sudo vilicus admin recover",
+  "recovery.step.code": "There, type the admin recovery code from your paper.",
+  "recovery.step.token": "The server then shows an admin token. Type that token here.",
+  "recovery.token": "Admin token",
+  "recovery.token.hint":
+    "It has groups of four characters. Capitals, spaces and hyphens do not matter. It works once, and the server says for how long.",
+  "recovery.token.give": "Go on",
+  "recovery.token.trying": "Checking the token.",
+  "recovery.token.is_code":
+    "That looks like the admin recovery code. It was not sent. Type it at the server only, which then gives you a token for this page.",
+  "recovery.token.mistyped":
+    "This is not an admin token: a character is wrong, missing or too many. Compare it with the one the server shows.",
+  "recovery.token.refused":
+    "This is not a token Vilicus is waiting for. On the server, “sudo vilicus admin recover” gives you one.",
+  "recovery.token.expired": "This token no longer works. On the server, “sudo vilicus admin recover” gives you a new one.",
+  "recovery.token.used":
+    "This token was already used, and each works only once. On the server, “sudo vilicus admin recover” gives you a new one. If somebody else used this one, that also shuts them out.",
+  "recovery.too_many_tries":
+    "Too many tries came from the address of this device. Wait half a minute, then try again. The token stays good meanwhile.",
+  "recovery.ended":
+    "This browser can no longer make the passkey: it waited too long, or a new token was made. On the server, “sudo vilicus admin recover” gives you a new token.",
+  "recovery.in_doubt": "Vilicus did not answer, and may have stored nothing. Try again.",
+  "recovery.passkey": "Create your new passkey",
+  "recovery.passkey.former":
+    "Once it is stored, all your former passkeys stop working, and you are signed out everywhere. The adults of the household are told.",
+  "recovery.passkey.browser":
+    "Use the browser you will administer Vilicus with, and no private window.",
+  "recovery.passkey.member":
+    "If somebody uses Vilicus as a member in this browser, take another one: it would no longer know them.",
+  "recovery.made.explanation":
+    "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
+  "recovery.made.refused.explanation":
+    "You just made this passkey, so somebody else may have put theirs in its place. On the server, run “sudo vilicus admin recover” again with the same code: it shuts out whoever that was.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Name Vilicus",
   "setup.name_needed.explanation":

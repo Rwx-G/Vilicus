@@ -55,7 +55,7 @@ export const ALLOWED = {
   elements: [
     "a", "bdi", "button", "code", "details", "div", "fieldset", "form", "h1", "h2", "header", "iframe", "img",
     "input", "label", "legend", "li", "main", "ol", "p", "picture", "source", "span", "strong", "summary", "ul",
-    "vilicus-confirm-private-destination", "vilicus-confirm-private-destination-removal", "vilicus-foreign-text", "vilicus-private-place", "vilicus-setup-admin", "vilicus-setup-check", "vilicus-setup-code", "vilicus-setup-name", "vilicus-setup-secret",
+    "vilicus-admin-recovery", "vilicus-confirm-private-destination", "vilicus-confirm-private-destination-removal", "vilicus-foreign-text", "vilicus-private-place", "vilicus-setup-admin", "vilicus-setup-check", "vilicus-setup-code", "vilicus-setup-name", "vilicus-setup-secret",
   ],
   attributes: [
     ".asked", ".chosen", ".foreign", ".place", "?checked", "?disabled", "@change", "@chosen", "@click", "@input", "@kept", "@made", "@named", "@opened", "@renaming", "@submit", "alt", "aria-describedby", "aria-invalid", "autocapitalize", "autocomplete", "class", "dir", "for", "height", "href", "id", "media", "name", "required", "role", "sandbox", "spellcheck", "src", "srcset", "tabindex", "title", "translate", "type", "width",

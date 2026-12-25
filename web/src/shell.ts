@@ -20,13 +20,14 @@ import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } fro
 import { type Page, pageAt } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
 import { proofView, sessionView, signedOut, signInView } from "./session.ts";
-import { administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import "./admin-recovery.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
 import "./setup-code.ts";
 import "./setup-name.ts";
 import "./setup-secret.ts";
-import { text } from "./text.ts";
+import { type TextKey, text } from "./text.ts";
 
 /** What the button says for each thing a member can do. */
 const OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" } as const;
@@ -108,8 +109,8 @@ class Shell extends Component {
   declare private isSilent: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
-  /** This page made the first passkey. */
-  private isMaker = false;
+  /** This page just made the passkey of the administrator, the first one or that of who comes back. */
+  private maker: "first" | "back" | null = null;
   private isAsking = false;
   private next: number | undefined;
   private stopListening: (() => void) | undefined;
@@ -258,8 +259,11 @@ class Shell extends Component {
   }
 
   private readonly signIn = (): Promise<void> => {
-    const viewOfIt = this.isMaker ? firstSignInView : signInView;
-    return this.runSigning(async () => viewOfIt(await signIn()));
+    const { maker } = this;
+    return this.runSigning(async () => {
+      const signed = await signIn();
+      return maker === null ? signInView(signed) : firstSignInView(signed, maker);
+    });
   };
 
   private readonly prove = (): Promise<void> => this.runSigning(async () => proofView(await proveSession()));
@@ -283,8 +287,16 @@ class Shell extends Component {
   };
 
   private readonly administratorIsMade = (): Promise<void> => {
-    this.isMaker = true;
+    this.maker = "first";
     return this.showSetup(async () => administratorMade);
+  };
+
+  /** The page of the recovery is done, and what comes next is that of the instance. */
+  private readonly administratorIsBack = (): Promise<void> => {
+    this.maker = "back";
+    history.pushState(null, "", "/");
+    this.page = "home";
+    return this.showSetup(async () => administratorBack);
   };
 
   private async showSetup(next: () => Promise<InstanceView>): Promise<void> {
@@ -335,8 +347,7 @@ class Shell extends Component {
 
   protected override updated(): void {
     followChanges(this.isConnected && this.instance.offer === "sign_out");
-    const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey()) });
   }
 
   protected override render(): TemplateResult {
@@ -350,7 +361,38 @@ class Shell extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.page === "home" ? this.home() : this.notFound()}</main>
+      <main>${this.shown()}</main>
+    `;
+  }
+
+  private titleKey(): TextKey {
+    switch (this.page) {
+      case "home":
+        return this.instance.title;
+      case "admin_recovery":
+        return "recovery.title";
+      default:
+        return "page.not_found";
+    }
+  }
+
+  private shown(): TemplateResult {
+    switch (this.page) {
+      case "home":
+        return this.home();
+      case "admin_recovery":
+        return this.recovery();
+      default:
+        return this.notFound();
+    }
+  }
+
+  /** It says nothing of the instance, which is asked nothing before somebody brings a token. */
+  private recovery(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("recovery.title")}</h1>
+      <p>${text("recovery.explanation")}</p>
+      <vilicus-admin-recovery @made=${this.administratorIsBack}></vilicus-admin-recovery>
     `;
   }
 

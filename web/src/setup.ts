@@ -37,6 +37,14 @@ export const administratorMade: InstanceView = {
   offer: "setup_made",
 };
 
+/** The administrator is back, and nothing is theirs before the server checked them. */
+export const administratorBack: InstanceView = {
+  title: "setup.admin_made",
+  explanation: "recovery.made.explanation",
+  again: "never",
+  offer: "setup_made",
+};
+
 /**
  * Whether this page is at the name of the instance. The setup has a port of its own at the address, and browsers write
  * no port of a page on that of HTTPS.
@@ -45,15 +53,20 @@ export function isAtName(): boolean {
   return location.port === "";
 }
 
+const REFUSED_MAKER = {
+  first: "setup.made.refused.explanation",
+  back: "recovery.made.refused.explanation",
+} as const satisfies Record<string, TextKey>;
+
 /**
- * What came of the sign-in of whoever just made the first passkey: one that is not accepted then is no passkey they
+ * What came of the sign-in of whoever just made the passkey of the administrator: one that is not accepted then is no passkey they
  * chose wrong.
  */
-export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
+export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion, maker: "first" | "back"): InstanceView {
   const isAnothers =
     outcome.kind === "refused" && ["login.refused", "device.not_paired", "device.refused"].includes(outcome.error.code);
   return isAnothers
-    ? { title: "setup.made.refused", explanation: "setup.made.refused.explanation", again: "never" }
+    ? { title: "setup.made.refused", explanation: REFUSED_MAKER[maker], again: "never" }
     : signInView(outcome);
 }
 
@@ -166,7 +179,7 @@ export function codeErrorKey(outcome: Failure): TextKey {
   return isInDoubt(outcome) ? "setup.code_in_doubt" : refusedKey(outcome);
 }
 
-type Failure = Exclude<Outcome<never>, { kind: "answered" }>;
+export type Failure = Exclude<Outcome<never>, { kind: "answered" }>;
 
 /** Whether what was asked may have been done. */
 export function isInDoubt(outcome: Failure): boolean {

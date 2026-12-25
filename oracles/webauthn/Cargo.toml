@@ -12,7 +12,8 @@ publish = false
 
 [dependencies]
 # The verification under test, what reads its input, and the digests of the authenticator in software.
-vilicus-core = { path = "../../crates/vilicus-core" }
+# `testing` makes a challenge of given bytes, which the vectors and the two verifiers need to share.
+vilicus-core = { path = "../../crates/vilicus-core", features = ["testing"] }
 vilicus-crypto = { path = "../../crates/vilicus-crypto" }
 vilicus-proto = { path = "../../crates/vilicus-proto" }
 vilicus-types = { path = "../../crates/vilicus-types" }

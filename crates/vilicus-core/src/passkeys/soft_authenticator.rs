@@ -9,7 +9,7 @@ use aws_lc_rs::signature::{
 use vilicus_crypto::sha256;
 use vilicus_proto::webauthn::ClientData;
 
-use super::ceremony::{Assertion, Challenge, Registration, UserHandle};
+use super::ceremony::{Assertion, CHALLENGE_LEN, Registration, UserHandle};
 
 pub(crate) const USER_PRESENT: u8 = 1 << 0;
 pub(crate) const USER_VERIFIED: u8 = 1 << 2;
@@ -83,6 +83,19 @@ impl SoftPasskey {
     pub(crate) fn new_rsa(instance: &str, number: u8) -> Self {
         let key = RsaKeyPair::generate(KeySize::Rsa2048).expect("a key");
         Self::with_key(instance, number, SoftKey::Rs256(key))
+    }
+
+    /// Undoes every change a test made to what it says, and keeps its key.
+    #[allow(dead_code, reason = "the oracle uses it, which shares this file")]
+    pub(crate) fn make_honest(&mut self, instance: &str) {
+        let number = self.credential_id[0];
+        self.credential_id = vec![number; 32];
+        self.user_handle = [number; 32];
+        self.sign_count = 0;
+        self.flags = USER_PRESENT | USER_VERIFIED;
+        self.rp_id = instance.to_owned();
+        self.origin = format!("https://{instance}");
+        self.more_client_data = r#","crossOrigin":false"#.to_owned();
     }
 
     fn with_key(instance: &str, number: u8, key: SoftKey) -> Self {
@@ -163,7 +176,7 @@ impl SoftPasskey {
     }
 
     /// What its registration for `challenge` gives.
-    pub(crate) fn create(&self, challenge: &Challenge) -> Created {
+    pub(crate) fn create(&self, challenge: &[u8; CHALLENGE_LEN]) -> Created {
         let authenticator_data = self.new_credential_data(self.flags, &self.cose_key());
         Created {
             client_data: self.client_data(ClientData::CREATE, challenge),
@@ -173,7 +186,7 @@ impl SoftPasskey {
     }
 
     /// The same, signed with the key itself, which is of ES256.
-    pub(crate) fn create_self_signed(&self, challenge: &Challenge) -> Created {
+    pub(crate) fn create_self_signed(&self, challenge: &[u8; CHALLENGE_LEN]) -> Created {
         let mut created = self.create(challenge);
         let signature = self.sign(&signed(&created.authenticator_data, &created.client_data));
         created.attestation_object = attestation_object(
@@ -185,7 +198,7 @@ impl SoftPasskey {
     }
 
     /// What its use for `challenge` gives.
-    pub(crate) fn assert(&self, challenge: &Challenge) -> Asserted {
+    pub(crate) fn assert(&self, challenge: &[u8; CHALLENGE_LEN]) -> Asserted {
         self.assert_with(
             self.client_data(ClientData::GET, challenge),
             self.authenticator_data(self.flags),

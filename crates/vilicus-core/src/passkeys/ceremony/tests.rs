@@ -2,7 +2,7 @@ use super::*;
 use crate::passkeys::soft_authenticator::*;
 
 const INSTANCE: &str = "home.example.org";
-const CHALLENGE: Challenge = [0x5a; CHALLENGE_LEN];
+const CHALLENGE: [u8; CHALLENGE_LEN] = [0x5a; CHALLENGE_LEN];
 const HANDLE: UserHandle = [1; USER_HANDLE_LEN];
 
 fn relying_party(name: &str) -> RelyingParty {
@@ -10,7 +10,8 @@ fn relying_party(name: &str) -> RelyingParty {
 }
 
 fn register(created: &Created) -> Result<Passkey, Refusal> {
-    relying_party(INSTANCE).verify_registration(&CHALLENGE, HANDLE, created.registration())
+    let challenge = Challenge::of_bytes(CHALLENGE);
+    relying_party(INSTANCE).verify_registration(&challenge, HANDLE, created.registration())
 }
 
 /// A registered passkey, and its authenticator.
@@ -20,12 +21,39 @@ fn registered() -> (SoftPasskey, Passkey) {
     (soft, passkey)
 }
 
-fn assert_by(passkey: &Passkey, asserted: &Asserted) -> Result<Accepted, Refusal> {
-    relying_party(INSTANCE).verify_assertion(
-        &CHALLENGE,
-        std::slice::from_ref(passkey),
+/// The passkey as it is to be stored.
+fn stored<P>(accepted: Accepted<P>) -> Passkey {
+    let stored = accepted.store(|_| Ok::<_, core::convert::Infallible>(()));
+    stored.expect("stored").passkey().clone()
+}
+
+/// What a sign-in makes of an assertion, and a step-up of the passkey's own member, which is the same.
+fn assert_by(passkey: &Passkey, asserted: &Asserted) -> Result<Passkey, Refusal> {
+    assert_at(
+        &relying_party(INSTANCE),
+        CHALLENGE,
+        passkey,
         asserted.assertion(),
     )
+}
+
+fn assert_at(
+    party: &RelyingParty,
+    challenge: [u8; CHALLENGE_LEN],
+    passkey: &Passkey,
+    assertion: Assertion<'_>,
+) -> Result<Passkey, Refusal> {
+    let passkeys = std::slice::from_ref(passkey);
+    let signed_in = party.verify_sign_in(&Challenge::of_bytes(challenge), passkeys, assertion);
+    let confirmed = party.verify_step_up(
+        &Challenge::of_bytes(challenge),
+        &passkey.user_handle,
+        passkeys,
+        assertion,
+    );
+    let signed_in = signed_in.map(stored);
+    assert_eq!(confirmed.map(stored), signed_in);
+    signed_in
 }
 
 #[test]
@@ -45,7 +73,7 @@ fn a_registered_passkey_is_the_one_whose_assertion_is_accepted() {
         soft.flags |= BACKED_UP;
         let accepted = assert_by(&passkey, &soft.assert(&CHALLENGE)).expect("accepted");
         assert_eq!(
-            accepted.passkey,
+            accepted,
             Passkey {
                 sign_count: 5,
                 backed_up: true,
@@ -241,6 +269,18 @@ fn each_step_of_an_assertion_refuses() {
     );
     assert_eq!(assert_by(&passkey, &new), Err(Refusal::NewCredential));
 
+    // Each byte of the hash of the relying party counts, whatever else is signed.
+    for at in 0..SHA256_LEN {
+        let mut data = soft.authenticator_data(soft.flags);
+        data[at] ^= 1;
+        let other = soft.assert_with(soft.client_data(ClientData::GET, &CHALLENGE), data);
+        assert_eq!(
+            assert_by(&passkey, &other),
+            Err(Refusal::RelyingParty),
+            "{at}"
+        );
+    }
+
     // A passkey that could be copied when it was registered, and says it cannot be any more.
     let eligible = Passkey {
         backup_eligible: true,
@@ -268,6 +308,124 @@ fn each_step_of_an_assertion_refuses() {
     );
 }
 
+/// A passkey that changed in what never changes is refused as such when it signed itself, and only then: whoever
+/// does not have it reads that the signature is not good, and one that may be a copy that its counter is not.
+#[test]
+fn a_changed_backup_eligibility_is_told_to_who_has_the_passkey() {
+    let (mut soft, mut passkey) = registered();
+    soft.flags |= BACKUP_ELIGIBLE;
+    let mut asserted = soft.assert(&CHALLENGE);
+    let refusal = Err(Refusal::BackupEligibility);
+    assert_eq!(assert_by(&passkey, &asserted), refusal);
+    *asserted.signature.last_mut().expect("a signature") ^= 1;
+    assert_eq!(assert_by(&passkey, &asserted), Err(Refusal::Signature));
+    (soft.sign_count, passkey.sign_count) = (4, 5);
+    let asserted = soft.assert(&CHALLENGE);
+    assert_eq!(assert_by(&passkey, &asserted), Err(Refusal::Counter));
+}
+
+/// M1 of the review: what one member signs confirms nothing for another, however right it is, when the step-up is
+/// given every passkey of the instance.
+#[test]
+fn the_passkey_of_another_member_confirms_nothing() {
+    let (soft, passkey) = registered();
+    let other = Passkey {
+        credential_id: vec![2; 32],
+        user_handle: [2; USER_HANDLE_LEN],
+        ..passkey.clone()
+    };
+    let both = [other.clone(), passkey.clone()];
+    let challenge = Challenge::<StepUp>::of(&[7; SHA256_LEN], b"a request");
+    let asserted = soft.assert(challenge.as_bytes());
+    let confirm = |member: &UserHandle| {
+        let party = relying_party(INSTANCE);
+        let confirmed = party.verify_step_up(&challenge, member, &both, asserted.assertion());
+        confirmed.map(|accepted| stored(accepted).user_handle)
+    };
+    assert_eq!(confirm(&HANDLE), Ok(HANDLE));
+    assert_eq!(confirm(&other.user_handle), Err(Refusal::OtherMember));
+    assert_eq!(confirm(&[3; USER_HANDLE_LEN]), Err(Refusal::OtherMember));
+}
+
+/// The challenge of a step-up is of its session and of each byte of its request.
+#[test]
+fn the_challenge_of_a_step_up_is_of_one_request() {
+    let of = |session: u8, request: &[u8]| Challenge::<StepUp>::of(&[session; SHA256_LEN], request);
+    let challenge = of(1, b"a request");
+    assert_eq!(of(1, b"a request"), challenge);
+    for other in [
+        of(2, b"a request"),
+        of(1, b"a requesT"),
+        of(1, b"a request "),
+    ] {
+        assert_ne!(other, challenge);
+    }
+}
+
+/// What could not be stored is worth nothing.
+#[test]
+fn an_assertion_that_is_not_stored_gives_nothing() {
+    let (soft, passkey) = registered();
+    let challenge = Challenge::<SignIn>::of_bytes(CHALLENGE);
+    let asserted = soft.assert(&CHALLENGE);
+    let accepted = relying_party(INSTANCE)
+        .verify_sign_in(
+            &challenge,
+            std::slice::from_ref(&passkey),
+            asserted.assertion(),
+        )
+        .expect("accepted");
+    let mut seen = None;
+    let answer = accepted.store(|passkey| {
+        seen = Some(passkey.clone());
+        Err("the disk is full")
+    });
+    assert_eq!(answer, Err("the disk is full"));
+    assert_eq!(seen, Some(passkey));
+}
+
+/// What a registration says of itself is what is stored.
+#[test]
+fn a_registration_has_the_state_its_authenticator_gives() {
+    for (flags, eligible, backed_up) in [
+        (0, false, false),
+        (BACKUP_ELIGIBLE, true, false),
+        (BACKUP_ELIGIBLE | BACKED_UP, true, true),
+    ] {
+        let mut soft = SoftPasskey::new(INSTANCE, 1);
+        soft.flags |= flags;
+        let passkey = register(&soft.create(&CHALLENGE)).expect("registered");
+        assert_eq!(
+            (passkey.backup_eligible, passkey.backed_up),
+            (eligible, backed_up)
+        );
+    }
+}
+
+/// L1 of the review: a key the library verifies nothing with is not registered.
+#[test]
+fn a_short_rsa_key_is_not_registered() {
+    let soft = SoftPasskey::new_rsa(INSTANCE, 1);
+    let mut key = soft.cose_key();
+    // The first byte of the modulus, after its head.
+    let at = key.len() - 256 - 5;
+    assert!(key[at] >= 0x80);
+    key[at] = 0x7f;
+    let object = attestation_object(
+        b"\x64none",
+        &[0xa0],
+        &soft.new_credential_data(soft.flags, &key),
+    );
+    let created = Created {
+        attestation_object: object,
+        ..soft.create(&CHALLENGE)
+    };
+    assert_eq!(
+        register(&created),
+        Err(Refusal::Unreadable(Unreadable::Key))
+    );
+}
+
 /// Each passkey answers for itself: one whose signature is by another key, or that is not among those that may
 /// answer, is refused.
 #[test]
@@ -275,13 +433,21 @@ fn a_passkey_answers_for_itself_alone() {
     let (soft, passkey) = registered();
     let other = SoftPasskey::new(INSTANCE, 2);
     let other_passkey = relying_party(INSTANCE)
-        .verify_registration(&CHALLENGE, [2; 32], other.create(&CHALLENGE).registration())
+        .verify_registration(
+            &Challenge::of_bytes(CHALLENGE),
+            [2; 32],
+            other.create(&CHALLENGE).registration(),
+        )
         .expect("registered");
     let both = [passkey.clone(), other_passkey.clone()];
     let verify = |passkeys: &[Passkey], asserted: &Asserted| {
         relying_party(INSTANCE)
-            .verify_assertion(&CHALLENGE, passkeys, asserted.assertion())
-            .map(|accepted| accepted.passkey.credential_id)
+            .verify_sign_in(
+                &Challenge::of_bytes(CHALLENGE),
+                passkeys,
+                asserted.assertion(),
+            )
+            .map(|accepted| stored(accepted).credential_id)
     };
     for (soft, passkey) in [(&soft, &passkey), (&other, &other_passkey)] {
         let accepted = verify(&both, &soft.assert(&CHALLENGE));
@@ -330,7 +496,7 @@ fn the_counter_goes_up_or_is_not_kept() {
             Err(Refusal::Counter)
         };
         assert_eq!(
-            answer.map(|accepted| accepted.passkey.sign_count),
+            answer.map(|passkey| passkey.sign_count),
             expected,
             "{seen} then {given}"
         );
@@ -416,10 +582,12 @@ fn the_vectors_of_level_3_are_accepted_or_refused_for_a_reason() {
         let is_verified = |data: &[u8]| data[SHA256_LEN] & USER_VERIFIED != 0;
 
         let registered = relying_party.verify_registration(
-            registration["challenge"]
-                .as_slice()
-                .try_into()
-                .unwrap_or(&CHALLENGE),
+            &Challenge::of_bytes(
+                registration["challenge"]
+                    .as_slice()
+                    .try_into()
+                    .unwrap_or(CHALLENGE),
+            ),
             HANDLE,
             Registration {
                 client_data: &registration["client_data"],
@@ -459,12 +627,13 @@ fn the_vectors_of_level_3_are_accepted_or_refused_for_a_reason() {
             backed_up: false,
         };
         let verify = |signature: &[u8]| {
-            relying_party.verify_assertion(
+            assert_at(
+                &relying_party,
                 authentication["challenge"]
                     .as_slice()
                     .try_into()
                     .expect(title),
-                std::slice::from_ref(&passkey),
+                &passkey,
                 Assertion {
                     credential_id: &passkey.credential_id,
                     client_data: &authentication["client_data"],

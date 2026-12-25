@@ -168,13 +168,13 @@ unvendored = "rmcp and the packages below it must not enter the workspace's Carg
 record = "cross-tests the MCP messages of vilicus-proto against the client of rmcp 3.17.0 (D175)"
 
 # Story 7.6: the Core's verification of passkeys against webauthn-rs, on the same inputs, run by the webauthn-oracle
-# job. webauthn-rs was to be the Core's verifier (D124); the verifier is the Core's own, and webauthn-rs judges it.
+# job. webauthn-rs was to be the Core's verifier (D124); the verifier is the Core's own, and webauthn-rs judges it (D183).
 [oracle.webauthn]
 path = "oracles/webauthn"
 depends_on = ["core", "crypto", "proto", "types"]
 independent = ["webauthn-rs-core", "webauthn-rs-proto"]
 unvendored = "webauthn-rs and the packages below it must not enter the workspace's Cargo.lock or vendor/; the oracle fetches them at its lockfile's checksums, and its job runs cargo audit on that lockfile"
-record = "cross-tests the Core's verification of passkeys against webauthn-rs-core 0.6.3 (D124)"
+record = "cross-tests the Core's verification of passkeys against webauthn-rs-core 0.6.3 (D183)"
 
 # Packages that only the named workspace crates may declare as a dependency, each crate with its
 # reason: `linked` names those that may take the package as a normal or build dependency, `dev`

@@ -26,7 +26,7 @@
 # Every source has a `record`: what it is used for, and the decisions that allow it.
 
 [source.aws-lc-rs]
-record = "D28 and spine AD-18: AES-256-GCM, HKDF-SHA-256 and SHA-256 of vilicus-crypto"
+record = "D28 and spine AD-18: AES-256-GCM, HMAC-SHA-256, HKDF-SHA-256 and SHA-256 of vilicus-crypto, and the verification of ECDSA P-256 and RSA PKCS #1 v1.5 signatures of passkeys (D183)"
 
 [source.aws-lc-sys]
 record = "D28 and spine AD-18: the AWS-LC library aws-lc-rs is built on, its only backend"

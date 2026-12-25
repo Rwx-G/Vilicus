@@ -29,6 +29,7 @@ use vilicus_proto::audit::{
     AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt,
     AuditRecord, AuditReply, AuditRequest, ParametersHash,
 };
+use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord};
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
@@ -1303,6 +1304,9 @@ closed_types!(
     AuditCheckStep,
     AuditFinding,
     AuditFlaw,
+    SinkBackup,
+    SinkNote,
+    SinkRecord,
     GatewayRequest,
     SessionRequest,
     SignedRequest,

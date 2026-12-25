@@ -62,7 +62,7 @@
 //! [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
 //!
 //! When every thread that may use a database is joined and no job runs, the process returns from `main`.
-//! Otherwise it aborts: the exit handler of OpenSSL frees memory that such a thread still uses, or that
+//! Otherwise it aborts: the exit handlers of SQLCipher and OpenSSL free memory that such a thread still uses, or that
 //! its destructors free once its work is over (`execution/threads.rs`). The abort
 //! runs none; SQLite rolls an open transaction back at the next open. The process is not dumpable,
 //! so no core is written, and systemd reports the unit as failed, killed by SIGABRT. The key left is wiped

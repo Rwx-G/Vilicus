@@ -21,7 +21,7 @@ use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, end_of_a_log, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
-use crate::execution::Threads;
+use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
 use crate::sockets::Peer;
@@ -36,6 +36,7 @@ struct Core {
     clocks: Arc<SetClocks>,
     service: AdminService,
     writer: Writer,
+    _threads: Joined,
 }
 
 impl Core {
@@ -49,8 +50,9 @@ impl Core {
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
         let core_db = Arc::new(core_db);
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
+        let threads = Joined::new();
         core_db
-            .open(&paths, on, &Arc::default(), &Threads::new())
+            .open(&paths, on, &Arc::default(), &threads)
             .expect("opened");
         let (runtime, writer) = (runtime(), Writer::new());
         let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
@@ -59,6 +61,7 @@ impl Core {
             clocks,
             service: AdminService::new(core_db, trail),
             writer,
+            _threads: threads,
         }
     }
 
@@ -549,7 +552,7 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
 /// until a log takes them, and in `core.db` once the spool has no room for one.
 #[test]
 fn a_broken_log_does_not_lose_the_check_that_found_it() {
-    let mut core = Core::over("admin-check-refused", Opening::new(SMALL));
+    let mut core = Core::over("admin-check-refused", Opening::patient(SMALL));
     core.wait_no_longer_than(SPOOLING);
     core.writer.set(Mode::Refuses(AuditError::Damaged));
     let flaw = AuditFlaw::Unreadable;

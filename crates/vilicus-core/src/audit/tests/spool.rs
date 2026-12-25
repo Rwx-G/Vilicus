@@ -5,6 +5,7 @@ use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
 use vilicus_storage::AUDIT_SPOOL_FILE_NAME;
 
 use super::*;
@@ -12,7 +13,7 @@ use crate::alert::{Alert, InstanceAdminAlert, Intruder, SocketName};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolRefused, SpoolSize, create};
-use crate::execution::Threads;
+use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
 use crate::recovery::RecoveryRefused;
@@ -28,10 +29,10 @@ pub(super) struct Core {
     pub(super) runtime: Runtime,
     pub(super) paths: CorePaths,
     pub(super) core_db: Arc<Opening>,
-    threads: Threads,
     pub(super) writer: Writer,
     trail: Trail,
     alerts: Arc<Alerts>,
+    threads: Joined,
 }
 
 impl Core {
@@ -59,10 +60,10 @@ impl Core {
         meanwhile: impl FnOnce(&Writer),
     ) -> Self {
         let runtime = runtime();
-        let core_db = Arc::new(Opening::new(size));
+        let core_db = Arc::new(Opening::patient(size));
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), bounds);
         meanwhile(&writer);
-        let threads = Threads::new();
+        let threads = Joined::new();
         let clocks = Arc::new(SetClocks::at(noon()));
         core_db
             .open(&paths, clocks, &Arc::default(), &threads)
@@ -94,6 +95,13 @@ impl Core {
     pub(super) fn append(&self, number: u8) -> Result<Kept, Unrecorded> {
         self.runtime
             .block_on(self.trail.append(&owed(number), ORDINARY))
+    }
+
+    /// The same, which goes on while the test does something else.
+    pub(super) fn appending(&self, number: u8) -> JoinHandle<Result<Kept, Unrecorded>> {
+        let trail = self.trail.clone();
+        let appending = async move { trail.append(&owed(number), ORDINARY).await };
+        self.runtime.spawn(appending)
     }
 
     pub(super) fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {
@@ -424,7 +432,7 @@ fn what_may_begin_follows_the_tier() {
 }
 
 /// Nobody waits for the entries of the spool while a slow writer takes them: many who ask at once are all answered
-/// in their time, with a spool that has room and with a full one, and an unlock has its place there.
+/// between a few of them, with a spool that has room and with a full one, and an unlock has its place there.
 #[test]
 fn a_long_replay_holds_nobody_up() {
     const ASKED: u8 = 16;
@@ -437,16 +445,9 @@ fn a_long_replay_holds_nobody_up() {
             entries: if is_full { waiting } else { 2 * waiting },
             reserve: 2,
         };
-        // Many times what one entry takes with this writer and a write to a busy disk, and less than the writer
-        // takes for half as many entries as are asked.
+        // Longer than it takes to ask.
         let slow = Duration::from_secs(2);
-        let bounds = Bounds {
-            append: LONG,
-            spool: Duration::from_secs(10),
-            whole: 6 * slow,
-            ..PATIENT
-        };
-        let core = Core::of_size(paths, Writer::new(), bounds, size);
+        let core = Core::of_size(paths, Writer::new(), PATIENT, size);
         core.writer.set(Mode::Refuses(AuditError::NotRecorded));
         for number in 0..waiting {
             let kept = core.append(u8::try_from(number).expect("small"));
@@ -480,6 +481,8 @@ fn a_long_replay_holds_nobody_up() {
                 other => panic!("{is_full}: {other:?}"),
             }
         }
+        let taken = core.writer.sent() - sent;
+        assert!(taken < usize::from(ASKED / 2), "{taken} went before them");
         // One that comes after them, while the round that follows so many is under way.
         std::thread::sleep(Duration::from_millis(100));
         match core.append(250) {
@@ -1008,6 +1011,31 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
     assert_eq!(core.writer.entries().len(), usize::from(COUNT));
     assert_eq!(core.writer.connections().1, taken);
     assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 0);
+}
+
+/// A disk that stalls has the writer record nothing and `core.db` begin nothing. What begins is refused, but for the
+/// emergency set, and so is each entry. The one that was with `core.db` reaches the log once the disk is back; the
+/// next ones were taken nowhere, and are for the file that has them to send again.
+#[test]
+fn an_entry_that_a_stalled_core_db_has_is_recorded_later() {
+    let core = Core::new("trail-stalled", SHORT);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    core.writer.set(Mode::Leaves);
+    core.writer.hang_up();
+    let core_db = core.core_db.get().expect("open");
+    let held = core_db.hold();
+    for number in [1, 2] {
+        core.append(number).expect_err("on no disk");
+    }
+    for tier in TIERS {
+        core.ready(tier, ORDINARY).expect_err("no place for it");
+        assert_eq!(core.ready(tier, Standing::Emergency), Ok(()));
+    }
+    drop(held);
+    core.writer.set(Mode::Records);
+    core.writer.wait_for(1);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    assert_recorded(&core.writer, [1]);
 }
 
 /// Without `core.db` there is no spool: a write that can be undone needs the log as well.

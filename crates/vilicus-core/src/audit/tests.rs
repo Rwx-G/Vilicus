@@ -20,14 +20,15 @@ use crate::sockets::tests::scratch;
 
 const KIND: SocketKind = SocketKind::Control;
 
-/// Far above what any step of these tests takes.
-pub(crate) const LONG: Duration = Duration::from_secs(30);
+/// Far above what any step of these tests takes, also on a disk that stalls. No test that passes waits for it.
+pub(crate) const LONG: Duration = Duration::from_secs(120);
 
 /// For a writer that answers, or that the test makes answer.
 pub(crate) const PATIENT: Bounds = Bounds {
     append: LONG,
-    spool: Duration::from_secs(5),
-    whole: LONG,
+    spool: LONG,
+    // An entry goes to the writer only with the time of the spool left.
+    whole: Duration::from_secs(2 * LONG.as_secs()),
     again: Duration::from_millis(10),
     reconnect: Duration::from_millis(20),
     owed: Duration::from_millis(50),

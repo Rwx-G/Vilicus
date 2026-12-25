@@ -9,7 +9,7 @@
 //!
 //! Opening reads the opening record and the last one, not every one: the whole chain is [`check_audit`]'s,
 //! which `vilicus audit verify` asks for (Story 6.4). At a start nothing in the files can tell that the end was cut or that they are an
-//! older copy of the whole: only a hash kept elsewhere does.
+//! older copy of the whole: only a hash kept elsewhere does, as the Core's ([`AuditLog::has`]).
 //!
 //! While the log is open, only this process changes `audit.db` and `audit.db-wal`. It keeps the device,
 //! inode, links, size and change time that each had after its own last write, and compares them before each
@@ -477,6 +477,26 @@ impl AuditLog {
             self.take_over_new_owner()?;
         }
         checked
+    }
+
+    /// Whether the chain has `place`, with what was added since or not: its hash covers every record up to it. It
+    /// is read as [`check_chain`](Self::check_chain) reads, and one that cannot be is none, unless the host is
+    /// what prevents it.
+    pub fn has(&mut self, key: &dyn FileKeying, place: &AuditHead) -> Result<bool> {
+        self.check()?;
+        if place.sequence >= self.head.sequence {
+            return Ok(*place == self.head);
+        }
+        let found = connect_unchanged(&self.directory.join(AUDIT_FILE_NAME), key)
+            .and_then(|connection| stored(&connection, place.sequence));
+        if ffi::is_root() {
+            self.take_over_new_owner()?;
+        }
+        match found {
+            Ok(there) => Ok(there.hash == place.hash),
+            Err(error) if error.is_environmental() => Err(error),
+            Err(_) => Ok(false),
+        }
     }
 
     /// For the tests that run as root: the installed writer has a user of its own, and never comes here. SQLite

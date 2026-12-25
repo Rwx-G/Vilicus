@@ -20,11 +20,13 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 use serde_json::value::RawValue;
-use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
+use vilicus_proto::admin::{
+    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, Suspension,
+};
 use vilicus_proto::audit::{
-    AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditEntry, AuditFinding, AuditHash,
-    AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt, AuditRecord,
-    AuditReply, AuditRequest, ParametersHash,
+    AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditEntry, AuditFinding,
+    AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt,
+    AuditRecord, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
@@ -1134,6 +1136,7 @@ closed_types!(
     ClockState,
     Suspension,
     PendingDelay,
+    AuditLoss,
     EgressRequest,
     EgressReply,
     EgressRules,
@@ -1152,6 +1155,7 @@ closed_types!(
     AuditRequest,
     AuditPosition,
     AuditReceipt,
+    AuditCompared,
     AuditReply,
     AuditAdminRequest,
     AuditAdminReply,

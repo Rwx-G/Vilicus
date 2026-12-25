@@ -175,6 +175,72 @@ fn every_listener_serves_the_client() {
     assert!(!core.asked().contains(&GatewayRequest::Instance));
 }
 
+/// D180, point 7: each kind of answer holds the browser to HTTPS, once, where the certificate is that of the
+/// instance, and none does with the temporary one of the setup.
+#[test]
+fn https_is_asked_for_good_with_the_instance_certificate_alone() {
+    let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
+    let core = FakeCore::new(ListenerState {
+        naming: named("example.com"),
+        ..with_temporary(&temporary)
+    });
+    let kinds = [Kind::Https, Kind::Overlay, Kind::Setup];
+    let gateway = Gateway::new(&kinds, Some(&instance), core.socket.clone(), LIMITS);
+    let [https, overlay, setup] = gateway.addresses[..] else {
+        panic!("three listeners");
+    };
+    let proxy = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
+    wait_until("the certificate is served", || {
+        connect(setup, &temporary, Offer::default()).is_ok()
+    });
+    let own = "Host: example.com\r\n";
+    let first = format!("GET / HTTP/1.1\r\n{own}Connection: close\r\n\r\n");
+    let page = exchange(&mut proxy.tcp(), &first).expect("answered").body;
+    let file = page.split('"').find(|part| part.starts_with("/assets/"));
+    let file = file.expect("a file of the client");
+    for (status, line, headers) in [
+        ("200", "GET /", own),
+        (
+            "404",
+            "GET /nothing",
+            "Host: example.com\r\nAccept: text/html\r\n",
+        ),
+        ("200", &format!("GET {file}"), own),
+        ("200", &format!("GET {INSTANCE}"), own),
+        ("404", "GET /api/v1/nothing", own),
+        ("405", "DELETE /", own),
+        ("400", "GET /", ""),
+        ("421", "GET /", "Host: other.example\r\n"),
+    ] {
+        let request = format!("{line} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
+        let over_tls = |address, certificate| {
+            let mut stream = connect(address, certificate, Offer::default()).expect("connected");
+            exchange(&mut stream, &request).expect("answered")
+        };
+        for (kind, got, expected) in [
+            (Kind::Https, over_tls(https, &instance), 1),
+            (Kind::Overlay, over_tls(overlay, &instance), 1),
+            (Kind::Setup, over_tls(setup, &temporary), 0),
+            (
+                Kind::Proxy,
+                exchange(&mut proxy.tcp(), &request).expect("answered"),
+                1,
+            ),
+        ] {
+            assert_eq!(got.status(), status, "{kind:?}, {line}: {}", got.head);
+            let head = got.head.to_ascii_lowercase();
+            let given = |what: &str| head.matches(what).count();
+            assert_eq!(
+                given("strict-transport-security"),
+                expected,
+                "{kind:?}, {line}: {head}"
+            );
+            let whole = "\r\nstrict-transport-security: max-age=31536000\r\n";
+            assert_eq!(given(whole), expected, "{kind:?}, {line}: {head}");
+        }
+    }
+}
+
 /// A HEAD gets the head of the answer to a GET and no body (RFC 9110, 9.3.2), and what does not read is told what
 /// does.
 #[test]

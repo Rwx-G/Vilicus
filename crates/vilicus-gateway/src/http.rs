@@ -13,6 +13,7 @@ use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::header::{HeaderValue, STRICT_TRANSPORT_SECURITY};
 use hyper::rt::{Read, ReadBufCursor, Sleep, Timer, Write};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -27,6 +28,7 @@ use vilicus_proto::gateway::Naming;
 use crate::api;
 use crate::client::Core;
 use crate::host::{self, Entrance};
+use crate::listener::Kind;
 use crate::pages;
 use crate::server::Known;
 
@@ -85,26 +87,35 @@ pub(crate) async fn serve(
             let has_body = !body.is_end_stream();
             let (method, uri, headers) = (&head.method, &head.uri, &head.headers);
             let Some(host) = host::one_host(uri, headers) else {
-                return whole(api::refusal(ApiError::BadHost).map(Answer::Json));
+                return whole(
+                    entrance.kind,
+                    api::refusal(ApiError::BadHost).map(Answer::Json),
+                );
             };
             let admitted = host::admit(&naming(&mut known).await, entrance, &host);
             if admitted == Err(ApiError::OtherHost) {
-                return whole(api::refusal(ApiError::OtherHost).map(Answer::Json));
+                return whole(
+                    entrance.kind,
+                    api::refusal(ApiError::OtherHost).map(Answer::Json),
+                );
             }
             // The client is the same for everybody and says nothing of the instance: it is there to say that the
             // Core is not.
             if let Some(page) = pages::answer(entrance.kind, &host, method, uri, headers, has_body)
             {
-                return whole(page.map(Answer::Client));
+                return whole(entrance.kind, page.map(Answer::Client));
             }
             if let Some(error) = pages::refusal(method, uri, has_body) {
-                return whole(api::refusal_of(error, pages::ALLOWED).map(Answer::Json));
+                return whole(
+                    entrance.kind,
+                    api::refusal_of(error, pages::ALLOWED).map(Answer::Json),
+                );
             }
             if let Err(error) = admitted {
-                return whole(api::refusal(error).map(Answer::Json));
+                return whole(entrance.kind, api::refusal(error).map(Answer::Json));
             }
             let answer = api::answer(&core, from, &host, &head, body, limits.body).await;
-            whole(answer.map(Answer::Json))
+            whole(entrance.kind, answer.map(Answer::Json))
         }
     });
     let connection = http1::Builder::new()
@@ -220,8 +231,21 @@ impl Answer {
 /// A body that is there as a whole.
 struct Whole(Option<Answer>);
 
-fn whole(answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
-    Ok(answer.map(|body| Whole(Some(body))))
+/// For a year after its last visit, a browser goes to this name over HTTPS alone, on every port, and lets nobody
+/// pass a certificate it refuses (RFC 6797; D180, point 7). `[ASSUMPTION]`: no document fixes the time. Other names
+/// below this one are not ours to speak for.
+const HTTPS_ALONE: &str = "max-age=31536000";
+
+/// Every answer of this crate, on its way out through a listener of `kind`.
+fn whole(kind: Kind, answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
+    let mut answer = answer.map(|body| Whole(Some(body)));
+    if kind.has_instance_certificate() {
+        let https_alone = HeaderValue::from_static(HTTPS_ALONE);
+        answer
+            .headers_mut()
+            .insert(STRICT_TRANSPORT_SECURITY, https_alone);
+    }
+    Ok(answer)
 }
 
 impl Body for Whole {

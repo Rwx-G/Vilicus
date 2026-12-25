@@ -99,7 +99,7 @@ development_status:
   5-7-debian-package-install-remove-and-purge: done
   epic-5-retrospective: optional
 
-  epic-6: in-progress
+  epic-6: done
   6-1-audit-writer-and-hmac-chain: done
   6-2-core-audit-append-path: done
   6-3-audit-spool-and-emergency-set: done
@@ -109,7 +109,7 @@ development_status:
   epic-7: in-progress
   7-1-gateway-https-certificate-and-private-addresses: done
   7-2-client-api-typed-once-with-generated-typescript: done
-  7-3-web-client-shell-under-strict-csp: review
+  7-3-web-client-shell-under-strict-csp: done
   7-4-french-and-english-catalogs: ready-for-dev
   7-5-external-content-on-a-separate-origin: ready-for-dev
   7-6-passkey-authentication-and-action-bound-step-up: ready-for-dev

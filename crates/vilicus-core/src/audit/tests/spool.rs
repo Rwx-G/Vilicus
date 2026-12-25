@@ -24,25 +24,25 @@ const ORDINARY: Standing = Standing::Ordinary;
 const READS: u64 = 4;
 
 /// A trail with an open `core.db`, to a writer of the test.
-struct Core {
-    runtime: Runtime,
-    paths: CorePaths,
-    core_db: Arc<Opening>,
+pub(super) struct Core {
+    pub(super) runtime: Runtime,
+    pub(super) paths: CorePaths,
+    pub(super) core_db: Arc<Opening>,
     threads: Threads,
-    writer: Writer,
+    pub(super) writer: Writer,
     trail: Trail,
     alerts: Arc<Alerts>,
 }
 
 impl Core {
-    fn new(label: &str, bounds: Bounds) -> Self {
+    pub(super) fn new(label: &str, bounds: Bounds) -> Self {
         let paths = new_paths(label);
         let clocks = SetClocks::at(noon());
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &clocks).expect("created");
         Self::on(paths, Writer::new(), bounds)
     }
 
-    fn on(paths: CorePaths, writer: Writer, bounds: Bounds) -> Self {
+    pub(super) fn on(paths: CorePaths, writer: Writer, bounds: Bounds) -> Self {
         Self::of_size(paths, writer, bounds, SMALL)
     }
 
@@ -67,44 +67,47 @@ impl Core {
     }
 
     /// Ends the Core as a crash of its process would, `core.db` closed or not.
-    fn end(self) -> (CorePaths, Writer) {
+    pub(super) fn end(self) -> (CorePaths, Writer) {
         self.runtime.shutdown_background();
         self.core_db.stop();
         let deadline = tokio::time::Instant::now() + LONG;
         runtime().block_on(self.threads.ended(deadline));
         assert_eq!(self.threads.left(), 0, "it is closed");
+        // The lock on the directory goes with the last who has it, a task that the runtime is ending perhaps.
+        drop(self.trail);
+        until(|| Arc::strong_count(&self.core_db) == 1);
         (self.paths, self.writer)
     }
 
-    fn append(&self, number: u8) -> Result<Kept, Unrecorded> {
+    pub(super) fn append(&self, number: u8) -> Result<Kept, Unrecorded> {
         self.runtime
             .block_on(self.trail.append(&owed(number), ORDINARY))
     }
 
-    fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {
+    pub(super) fn ready(&self, tier: Tier, standing: Standing) -> Result<(), Unrecorded> {
         self.runtime.block_on(self.trail.ready(tier, standing))
     }
 
     /// The writer is away, and the Core knows.
-    fn lose_the_writer(&self) {
+    pub(super) fn lose_the_writer(&self) {
         self.writer.set(Mode::Leaves);
         self.writer.hang_up();
         assert_eq!(self.append(0), Ok(Kept::Spooled));
     }
 
     /// How many times the instance admin was told of `alert`.
-    fn told(&self, alert: InstanceAdminAlert) -> u32 {
+    pub(super) fn told(&self, alert: InstanceAdminAlert) -> u32 {
         self.alerts.times_of(&Alert::from(alert))
     }
 
-    fn waiting(&self) -> u64 {
+    pub(super) fn waiting(&self) -> u64 {
         let core_db = self.core_db.get().expect("open");
         let state = self.runtime.block_on(core_db.spool_state());
         state.expect("a spool").waiting
     }
 }
 
-fn until(condition: impl Fn() -> bool) {
+pub(super) fn until(condition: impl Fn() -> bool) {
     let deadline = Instant::now() + LONG;
     while !condition() {
         assert!(Instant::now() < deadline, "it never came true");
@@ -872,6 +875,9 @@ fn a_writer_that_hangs_does_not_hold_up_each_entry() {
         ..SPOOLING
     };
     let core = Core::new("trail-hung", bounds);
+    // The entry is what finds it silent, not the comparison.
+    core.writer.wait_compared(0);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
     core.writer.set(Mode::Silent);
     assert_eq!(core.append(0), Ok(Kept::Spooled));
     let sent = core.writer.sent();

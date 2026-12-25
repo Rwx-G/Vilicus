@@ -573,12 +573,16 @@ impl Access {
         }
     }
 
-    /// Ends every session of `member`, with the requests that wait in them: for a suspension, a new enrolment, a
-    /// recovery, or a passkey that is removed (Stories 8.x and 9.x). Whoever calls it records why.
+    /// Ends every session of `member`, with the requests that wait in them, and what was begun and is not done: a
+    /// login and the registration of a passkey, by which whoever is thrown out would come back. It is for a
+    /// suspension, a new enrolment, a recovery, or a passkey that is removed (Stories 8.x and 9.x). Whoever calls it
+    /// records why. It bars no login that comes after: a member who may have none is refused where one is verified
+    /// (Story 9.10).
     pub fn end_sessions_of(&self, member: Id) -> usize {
         let now = self.now();
         let mut state = self.state();
         state.endings += 1;
+        state.registering.retain(|begun| begun.member != member);
         let ended = state.sessions.end_all_of(member);
         let State {
             sessions, requests, ..
@@ -715,6 +719,7 @@ impl Access {
     /// Begins the registration of a passkey for `member`. The caller has settled that they may (the module
     /// documentation).
     pub async fn begin_registration(&self, member: Id) -> Result<RegistrationPrompt, ApiError> {
+        let endings = self.state().endings;
         let party = self.relying_party().await?;
         let core_db = self.core_db()?;
         let rows = core_db
@@ -735,6 +740,9 @@ impl Access {
         }
         let begun = self.now();
         let mut state = self.state();
+        if state.endings != endings {
+            return Err(ApiError::RegistrationExpired);
+        }
         if state.registering.len() >= REGISTRATIONS_AT_ONCE {
             state.registering.pop_front();
         }
@@ -766,16 +774,17 @@ impl Access {
         attestation_object: &[u8],
     ) -> Result<(), ApiError> {
         let party = self.relying_party().await?;
-        let begun = {
+        let (begun, endings) = {
             let mut state = self.state();
             let place = state.registering.iter().position(|one| one.id == *id);
-            place.and_then(|place| state.registering.remove(place))
+            let begun = place.and_then(|place| state.registering.remove(place));
+            (begun, state.endings)
         };
         let begun = begun.ok_or(ApiError::RegistrationExpired)?;
         let member = begun.member;
         let how = Authentication::PasskeyAdded;
         let registered = self
-            .try_registration(&party, begun, client_data, attestation_object)
+            .try_registration(&party, begun, endings, client_data, attestation_object)
             .await;
         let outcome = match registered {
             Ok(()) => AuditOutcome::Done,
@@ -798,6 +807,7 @@ impl Access {
         &self,
         party: &RelyingParty,
         begun: Begun,
+        endings: u64,
         client_data: &[u8],
         attestation_object: &[u8],
     ) -> Result<(), Failed> {
@@ -834,20 +844,28 @@ impl Access {
         let mut known = self.known().await.map_err(Failed::new)?;
         let credential = row.credential_id.clone();
         let core_db = self.core_db().map_err(Failed::new)?;
+        let access = self.clone();
         let is_stored = core_db
             .passkeys(move |tables| {
+                // Here, where nothing comes between: whoever ends the sessions of a member before this leaves no
+                // passkey behind, and one that is stored already is found by whoever removes them.
+                if access.state().endings != endings {
+                    return Ok(None);
+                }
                 // One handle for one member: two first registrations at once drew two.
                 let is_apart = |held: &PasskeyRow| {
                     (held.member == row.member) != (held.user_handle == row.user_handle)
                 };
                 if tables.passkeys()?.iter().any(is_apart) {
-                    return Ok(false);
+                    return Ok(Some(false));
                 }
-                tables.insert_passkey(&row)
+                tables.insert_passkey(&row).map(Some)
             })
             .await?;
-        if !is_stored {
-            return Err(refused(Refusal::KnownCredential));
+        match is_stored {
+            Some(true) => {}
+            Some(false) => return Err(refused(Refusal::KnownCredential)),
+            None => return Err(Failed::new(ApiError::RegistrationExpired)),
         }
         known.credentials.insert(credential);
         Ok(())

@@ -630,6 +630,69 @@ fn one_of_two_assertions_with_one_counter_is_accepted() {
     assert!(answers.contains(&Err(ApiError::LoginRefused)));
 }
 
+/// The second review, M4: whoever holds the session of a member and is thrown out leaves no passkey behind, at
+/// whichever point of its registration that is.
+#[test]
+fn a_registration_ends_with_the_sessions_of_its_member() {
+    let core = Core::new("registration-ended");
+    core.register(ella(), 1);
+    let expired = Err(ApiError::RegistrationExpired);
+    let begin = |member| {
+        let prompt = core
+            .wait(core.access.begin_registration(member))
+            .expect("begun");
+        let mut soft = SoftPasskey::new(INSTANCE, if member == ella() { 2 } else { 3 });
+        soft.user_handle = prompt.user_handle;
+        (prompt, soft)
+    };
+    let is_refused = |soft: &SoftPasskey| {
+        let answer = core.wait(core.access.login(&core.login_of(soft)));
+        assert_eq!(answer.map(drop), Err(ApiError::LoginRefused));
+    };
+
+    // Begun, and that of another member, which lasts.
+    let ((prompt, soft), (of_noe, soft_of_noe)) = (begin(ella()), begin(noe()));
+    core.access.end_sessions_of(ella());
+    assert_eq!(core.finish(&prompt, &soft), expired);
+    is_refused(&soft);
+    assert_eq!(core.finish(&of_noe, &soft_of_noe), Ok(()));
+
+    // Verified, and waiting for the writer.
+    let (prompt, soft) = begin(ella());
+    let created = soft.create(prompt.challenge.as_bytes());
+    let release = core.hold_the_writer();
+    let access = core.access.clone();
+    let running = core.runtime.spawn(async move {
+        let (data, object) = (&created.client_data, &created.attestation_object);
+        access.finish_registration(&prompt.id, data, object).await
+    });
+    let deadline = std::time::Instant::now() + crate::audit::tests::LONG;
+    while core.access.0.known.try_lock().is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "it never came to the writer"
+        );
+        std::thread::sleep(MOMENT);
+    }
+    core.access.end_sessions_of(ella());
+    drop(release);
+    assert_eq!(core.wait(running).expect("ran"), expired);
+    is_refused(&soft);
+
+    // About to begin.
+    let release = core.hold_the_writer();
+    let access = core.access.clone();
+    let mut beginning = Box::pin(async move { access.begin_registration(ella()).await });
+    {
+        let _runtime = core.runtime.enter();
+        assert!(is_waiting(beginning.as_mut()));
+    }
+    core.access.end_sessions_of(ella());
+    drop(release);
+    assert_eq!(core.wait(beginning).map(drop), expired);
+    assert!(core.access.state().registering.is_empty());
+}
+
 /// Whoever is stopped is stopped: a login that was under way when their sessions were ended opens none.
 #[test]
 fn a_login_under_way_when_the_sessions_of_its_member_end_opens_none() {

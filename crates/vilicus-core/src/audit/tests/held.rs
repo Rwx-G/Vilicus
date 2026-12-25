@@ -1,13 +1,13 @@
 //! D173, point 8: entries that no file has, while neither the writer nor `core.db` takes any.
 
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Sender, TryRecvError, channel};
 
 use tokio::task::JoinHandle;
 use vilicus_types::{Principal, UtcMillis};
 
 use super::spool::{Core, TIERS, until};
 use super::*;
-use crate::alert::{InstanceAdminAlert, Intruder, SocketName};
+use crate::alert::{Alert, InstanceAdminAlert, Intruder, SocketName};
 use crate::audit::held::{HELD, HELD_OF_ONE, Held};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
@@ -144,26 +144,41 @@ fn an_unlock_of_a_stalled_core_has_its_entry() {
     assert_eq!(core.lost(), 0);
 }
 
-/// The hour in which an intruder has no other entry begins with the one that waits in memory: they cannot fill it by
-/// coming back.
+/// What became of the entry of an intruder is told once it is known, so that no other one is sent for them while it
+/// waits in memory, and that none counts for their hour that was lost.
 #[test]
-fn an_intruder_held_in_memory_is_recorded_for_the_hour() {
+fn what_became_of_an_intruder_in_memory_is_told_at_the_end() {
     let (core, stall) = stalled("held-intruder", STALLED);
     let (tell, told) = channel();
     let ended = move |is_kept| tell.send(is_kept).expect("heard");
     core.trail
         .intruder_refused(&SocketName::Admin, Intruder::NotRoot, ended);
-    assert_eq!(told.recv_timeout(LONG), Ok(true));
+    // Behind it.
+    core.hold([1]);
+    assert_eq!(told.try_recv(), Err(TryRecvError::Empty));
     drop(stall);
     core.writer.set(Mode::Records);
+    assert_eq!(told.recv_timeout(LONG), Ok(true));
     assert_eq!(
         core.writer.wait_for(1)[0].action.to_string(),
         "socket.connect"
     );
 }
 
-fn queue() -> Held {
-    Held::new(Progress::new())
+/// One that finds the spool full after the wait is lost, and is told as such.
+#[test]
+fn an_intruder_that_the_spool_has_no_room_for_is_told_as_lost() {
+    let (core, stall) = stalled("held-intruder-full", STALLED);
+    core.hold(1..=u8::try_from(SMALL.entries).expect("small"));
+    let (tell, told) = channel();
+    let ended = move |is_kept| tell.send(is_kept).expect("heard");
+    core.trail
+        .intruder_refused(&SocketName::Admin, Intruder::NotRoot, ended);
+    // Behind it.
+    core.hold([100]);
+    assert_eq!(told.try_recv(), Err(TryRecvError::Empty));
+    drop(stall);
+    assert_eq!(told.recv_timeout(LONG), Ok(false));
 }
 
 /// How many of these entries a new queue takes.
@@ -182,7 +197,7 @@ fn taken(
 /// others, and all of it is bounded.
 #[test]
 fn one_origin_does_not_take_the_places_of_the_others() {
-    let mut held = queue();
+    let mut held = Held::default();
     let of = |who: usize, outcome: AuditOutcome| {
         (0..HELD).map(move |number| acted(number, member(who), outcome.clone()))
     };
@@ -213,7 +228,7 @@ fn failed_attempts_share_one_part_whoever_they_name() {
             })
         })
     };
-    let mut held = queue();
+    let mut held = Held::default();
     assert_eq!(
         taken(&mut held, attempts("member.unlock"), ORDINARY),
         HELD_OF_ONE
@@ -498,6 +513,95 @@ fn a_core_that_stops_takes_no_entry_for_another() {
     assert_log(&core.writer, 1..=3);
 }
 
+/// An attempt that runs out of time does not put the next one off beyond the end: the writer may be well by then. The
+/// pause is there for a Core that goes on, and is over when the stop comes.
+#[test]
+fn a_core_that_stops_tries_a_writer_that_was_late_again() {
+    let bounds = Bounds {
+        owed: 100 * LONG,
+        ..STALLED
+    };
+    for is_late_before in [false, true] {
+        let (runtime, writer) = (runtime(), Writer::new());
+        writer.serve_in_parallel();
+        writer.set(if is_late_before {
+            Mode::Holds
+        } else {
+            Mode::Leaves
+        });
+        let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), bounds);
+        let taken = || writer.connections().1;
+        for number in 1..=2 {
+            let entry = owed(number);
+            let holding = trail.append_unfiled(&entry, ORDINARY);
+            let answer = runtime.block_on(holding).expect_err("no answer");
+            assert_eq!(answer.fate, Fate::Held);
+        }
+        let settle = async move { trail.settle(Instant::now() + LONG / 4).await };
+        let begun = std::time::Instant::now();
+        if is_late_before {
+            writer.set(Mode::Records);
+            runtime.block_on(settle);
+        } else {
+            let sent = writer.sent();
+            writer.set(Mode::Holds);
+            let settling = runtime.spawn(settle);
+            writer.wait_sent(sent + 1);
+            // The next one is made once that attempt is over.
+            let before = taken();
+            until(|| taken() > before);
+            writer.set(Mode::Records);
+            runtime.block_on(settling).expect("ran");
+        }
+        assert!(begun.elapsed() < LONG / 4, "{is_late_before}");
+        assert_log(&writer, 1..=2);
+    }
+}
+
+/// An entry that the writer refuses for good does not keep those behind it.
+#[test]
+fn an_entry_in_conflict_keeps_nothing_back_in_memory() {
+    let (runtime, writer) = (runtime(), Writer::new());
+    let mut planted = owed(9).entry().clone();
+    planted.id = owed(1).entry().id;
+    writer.plant(planted.clone());
+    let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::default(), STALLED);
+    writer.set(Mode::Leaves);
+    for number in 1..=2 {
+        let entry = owed(number);
+        let holding = trail.append_unfiled(&entry, Standing::Emergency);
+        assert_eq!(runtime.block_on(holding), HELD_ANSWER);
+    }
+    writer.set(Mode::Records);
+    let entries = writer.wait_for(2);
+    assert_eq!(entries, [planted, owed(2).entry().clone()]);
+    let lost = Alert::from(InstanceAdminAlert::AuditEntryLost);
+    assert_eq!(alerts.times_of(&lost), 1);
+    let ready = trail.ready(Tier::HumanOnly, ORDINARY);
+    assert_eq!(runtime.block_on(ready), Ok(()));
+}
+
+/// The number has those that had no turn yet as well.
+#[test]
+fn a_core_that_stops_counts_what_was_asked_and_had_no_turn() {
+    const ASKED: usize = 29;
+    let bounds = Bounds {
+        append: LONG,
+        ..PATIENT
+    };
+    let core = Core::new("held-left-asked", bounds);
+    core.settled();
+    core.writer.set(Mode::Holds);
+    for number in 0..ASKED {
+        let (trail, entry) = (core.trail.clone(), acted(number, member(1), refused()));
+        core.runtime
+            .spawn(async move { trail.append_unfiled(&entry, ORDINARY).await });
+    }
+    until(|| core.trail.0.held.count() == ASKED);
+    core.settle(Duration::from_millis(300));
+    assert_said(&format!("audit: {ASKED} entries that waited in memory"));
+}
+
 /// It ends within its time when nothing takes them, and says how many are lost.
 #[test]
 fn a_core_that_stops_says_how_many_are_left() {
@@ -507,7 +611,7 @@ fn a_core_that_stops_says_how_many_are_left() {
     let begun = std::time::Instant::now();
     core.settle(Duration::from_millis(300));
     assert!(begun.elapsed() < LONG / 2, "{:?}", begun.elapsed());
-    assert_said(&format!("audit: {LEFT} entries still waited in memory"));
+    assert_said(&format!("audit: {LEFT} entries that waited in memory"));
     drop(stall);
 }
 

@@ -35,7 +35,7 @@ use vilicus_proto::audit::{
 use vilicus_proto::message::Message;
 use vilicus_types::{ClientFacingError, Id};
 
-use super::held::{Held, Losses};
+use super::held::{Held, Losses, Ticket};
 use super::{Bounds, Kept, OwedEntry, Standing, Unrecorded};
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::core_db::{CoreDbError, NoEntry, Opening, SpoolRefused, SpoolState, Spooled};
@@ -45,7 +45,7 @@ use crate::sockets::race::{First, first};
 
 pub(super) enum Ask {
     /// Record this entry, or have it wait in the spool as its room allows.
-    Append(OwedEntry, Room),
+    Append(OwedEntry, Room, Option<Ticket>),
     /// Say whether what would make an entry may begin.
     Presence(Need),
     /// The Core stops: what waits in memory goes to the log, whatever becomes of the spool.
@@ -90,7 +90,7 @@ pub(super) struct NotKept {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fate {
-    /// Nothing here has it.
+    /// Nothing here is known to have it: an answer that came too late may have been another one.
     Gone,
     /// The same, and the instance admin was told if they are to be.
     GoneAndTold,
@@ -289,8 +289,15 @@ impl Link {
 
     async fn answer(&mut self, Asked { ask, until, reply }: Asked) {
         let answer = match ask {
-            Ask::Append(owed, room) => {
+            Ask::Append(owed, room, ticket) => {
                 let appended = self.append(owed, room, until).await;
+                if let Some(ticket) = ticket {
+                    match appended {
+                        Ok(_) => ticket.keep(),
+                        Err(error) if error.fate == Fate::Held => self.held.give_last(ticket),
+                        Err(_) => drop(ticket),
+                    }
+                }
                 if let (Room::Memory(standing), Err(error)) = (room, appended)
                     && error.fate == Fate::Gone
                 {
@@ -300,6 +307,8 @@ impl Link {
             }
             Ask::Settle => {
                 self.is_stopping = true;
+                // There is no later time.
+                self.due = self.due.min(Instant::now());
                 Ok(Kept::InLog)
             }
             Ask::Presence(need) => self.present(need, until).await.map_err(NotKept::from),
@@ -566,7 +575,7 @@ impl Link {
             ));
             self.tell_lost(standing);
         }
-        self.held.pass();
+        self.held.drop_first();
     }
 
     /// Has the first entry that is held wait in the spool. One that `core.db` is late to take stays the first.
@@ -1220,8 +1229,9 @@ impl Link {
             is_told: true,
         };
         self.ail(ailing, format_args!("{error}"));
-        if had_connection && is_late {
-            // It takes connections and records nothing: each attempt holds up whoever asks meanwhile.
+        if had_connection && is_late && !self.is_stopping {
+            // It takes connections and records nothing: each attempt holds up whoever asks meanwhile. A Core that
+            // stops has no time for that pause, and the writer may be well before it ends.
             self.due = Instant::now() + self.bounds.owed;
         }
         Unrecorded::Away

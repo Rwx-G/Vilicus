@@ -34,7 +34,7 @@ use vilicus_types::{
 use super::threads::tests::Joined;
 use super::writer::QUEUED_JOBS;
 use super::*;
-use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
+use crate::alert::{Alert, DeclaredName, InstanceAdminAlert, Intruder, SocketName};
 use crate::audit::tests::{
     Mode, PATIENT, SHORT, SPOOLING, STALLED, Writer, audited, hash_of, hash_of_none, instance_key,
     owed,
@@ -2516,11 +2516,16 @@ fn a_core_that_stops_has_what_waits_in_memory_recorded() {
     for _ in 0..2 {
         act().expect_err("refused");
     }
+    let trail = instance.execution.trail();
+    trail.intruder_refused(&SocketName::Admin, Intruder::NotRoot, |_| ());
     instance.writer.set(Mode::Records);
+    let begun = Instant::now();
     instance.runtime.block_on(instance.execution.stop(LONG));
+    assert!(begun.elapsed() < LONG / 2, "it waits for no action");
     // Not a moment later: the process ends there.
-    assert_eq!(instance.writer.entries().len(), done + 2);
-    let outcomes = instance.outcomes(done + 2).split_off(done);
+    assert_eq!(instance.writer.entries().len(), done + 3);
+    let mut outcomes = instance.outcomes(done + 3).split_off(done);
+    outcomes.pop();
     let away = AuditOutcome::Refused(Unrecorded::Away.code());
     assert_eq!(outcomes, [away.clone(), away]);
     drop(stall);

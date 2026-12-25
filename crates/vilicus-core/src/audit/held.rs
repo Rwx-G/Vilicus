@@ -6,13 +6,14 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::{OwedEntry, Share, Standing};
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::core_db::{NO_EFFECT_SHARE, SpoolRefused, SpoolState};
-use crate::execution::{InProgress, Progress};
+use crate::execution::InProgress;
 use crate::log;
 
 /// How many entries wait in memory at most: the owner's decision (D173).
@@ -20,7 +21,7 @@ pub(super) const HELD: usize = 256;
 
 /// How many of them one origin may have, so that whoever repeats what is refused keeps nobody else's out.
 /// `[ASSUMPTION]`.
-pub(super) const HELD_OF_ONE: usize = HELD / 4;
+pub(crate) const HELD_OF_ONE: usize = HELD / 4;
 
 const _: () = assert!(HELD_OF_ONE < most_of(Share::NoEffect));
 
@@ -33,32 +34,44 @@ const fn most_of(share: Share) -> usize {
     }
 }
 
+/// Goes with an entry that no file has, from when it is asked for until the log or the spool has it, or nothing does.
+pub(super) struct Ticket {
+    /// The end of the process waits for it.
+    _left: InProgress,
+    /// Told once the log or the spool has the entry, and dropped when it is lost.
+    kept: Option<oneshot::Sender<()>>,
+}
+
+impl Ticket {
+    pub(super) fn new(left: InProgress, kept: Option<oneshot::Sender<()>>) -> Self {
+        Self { _left: left, kept }
+    }
+
+    /// The log or the spool has the entry.
+    pub(super) fn keep(self) {
+        if let Some(kept) = self.kept {
+            // Whoever asked may have left.
+            let _ = kept.send(());
+        }
+    }
+}
+
 struct One {
     owed: OwedEntry,
     standing: Standing,
-    /// The end of the process waits for it.
-    _left: InProgress,
+    ticket: Option<Ticket>,
 }
 
 /// Those entries, in the order in which they came.
+#[derive(Default)]
 pub(super) struct Held {
     entries: VecDeque<One>,
-    left: Progress,
     /// The first one, on its way to the spool. It is never sent there twice: while it is not known what became of
     /// it, nothing else goes there.
     pub(super) spooling: Option<JoinHandle<Result<SpoolState, SpoolRefused>>>,
 }
 
 impl Held {
-    /// None yet. `left` counts them.
-    pub(super) fn new(left: Progress) -> Self {
-        Self {
-            entries: VecDeque::new(),
-            left,
-            spooling: None,
-        }
-    }
-
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -80,17 +93,35 @@ impl Held {
             self.entries.push_back(One {
                 owed,
                 standing,
-                _left: self.left.begin(),
+                ticket: None,
             });
         }
         has_room
     }
 
-    /// The first one waits no more.
+    /// The last one goes on with `ticket`.
+    pub(super) fn give_last(&mut self, ticket: Ticket) {
+        if let Some(last) = self.entries.back_mut() {
+            last.ticket = Some(ticket);
+        }
+    }
+
+    /// The log or the spool has the first one, which waits no more.
     pub(super) fn pass(&mut self) {
+        if let Some(ticket) = self.remove_first() {
+            ticket.keep();
+        }
+    }
+
+    /// The first one is lost.
+    pub(super) fn drop_first(&mut self) {
+        self.remove_first();
+    }
+
+    fn remove_first(&mut self) -> Option<Ticket> {
         // One that a Core that stops did not wait for.
         self.spooling = None;
-        self.entries.pop_front();
+        self.entries.pop_front()?.ticket
     }
 }
 

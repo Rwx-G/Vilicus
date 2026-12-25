@@ -222,7 +222,7 @@ pub(crate) struct Turn {
     /// The doubt this turn dealt with.
     pub(crate) doubt: Option<SuspensionCause>,
     /// The clocks were saved, as read at this moment of the monotonic one.
-    saved: Option<Duration>,
+    pub(crate) saved: Option<Duration>,
 }
 
 /// What the Core knows of its clocks beside `core.db`. Nothing here changes for a transaction that

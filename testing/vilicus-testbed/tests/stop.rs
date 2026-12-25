@@ -16,8 +16,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AuditEntry, AuditHash, AuditMessage, AuditOutcome, AuditPosition, AuditReceipt,
-    AuditReply, AuditRequest, ParametersHash,
+    AUDIT_HASH_LEN, AuditCompared, AuditEntry, AuditHash, AuditMessage, AuditOutcome,
+    AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{SocketKind, frame};
@@ -30,6 +30,13 @@ const LONG: Duration = Duration::from_secs(30);
 
 /// The id of the writer's log.
 const LOG: [u8; 16] = *b"\x01\x7f\x22\xe2\x79\xb0\x7c\xc3\x98\xc4\xdc\x0c\x0c\x07\x39\x00";
+
+fn position(sequence: u64) -> AuditPosition {
+    AuditPosition {
+        sequence,
+        hash: AuditHash([0; AUDIT_HASH_LEN]),
+    }
+}
 
 /// How the writer of the test does with an entry.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,6 +101,21 @@ impl Writer {
                 }),
                 Message::Request(Request {
                     request_id,
+                    body: AuditRequest::Compare(_),
+                    ..
+                }) => {
+                    let entries = self.0.0.lock().expect("held").entries.len();
+                    Message::Response(Response {
+                        request_id,
+                        result: Ok(AuditReply::Compared(AuditCompared {
+                            log: Id::from_bytes(LOG).expect("an id"),
+                            end: position(entries as u64),
+                            has_seen: true,
+                        })),
+                    })
+                }
+                Message::Request(Request {
+                    request_id,
                     body: AuditRequest::Append(entry),
                     ..
                 }) => {
@@ -104,10 +126,7 @@ impl Writer {
                         request_id,
                         result: Ok(AuditReply::Recorded(AuditReceipt {
                             log: Id::from_bytes(LOG).expect("an id"),
-                            position: AuditPosition {
-                                sequence,
-                                hash: AuditHash([0; AUDIT_HASH_LEN]),
-                            },
+                            position: position(sequence),
                         })),
                     })
                 }

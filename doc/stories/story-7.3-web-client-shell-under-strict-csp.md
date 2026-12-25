@@ -2,7 +2,7 @@
 title: 'Web client shell under strict CSP'
 epic: 7
 story: 3
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-52, FR-17, AD-19, UX-DR2, NFR-9, E22, D122, D139, D180]
@@ -96,12 +96,12 @@ So that injected markup or script cannot run in the primary channel.
 - *AC4, Android.* Emulated, as the criterion says: the desktop builds with the screen, the touch (Chrome alone) and the name of a phone.
 - *AC5, "after login".* There is no login. The storage is inspected after each state of the shell, and all of it is empty: `localStorage`, `sessionStorage`, cookies, IndexedDB and caches. Story 7.6 has to run it again with a session.
 - *AC7, "the instance name".* The Gateway does not know that name before Story 8.3. It takes the name the request gave (R103).
-- *AC2, "with a nonce".* There is none, which is stricter: a script of the page could read it and load a module of another origin with it (Review). The edits of AC2 and AD-19 come with D180, which awaits the owner.
+- *AC2, "with a nonce".* There is none, which is stricter: a script of the page could read it and load a module of another origin with it (Review). The edits of AC2 and AD-19 come with D180.
 - *AC2, "its change stream".* `connect-src 'self'` is the whole origin of the client, which serves nothing but the client, the API and later the stream.
 
 ## Choices made without the owner
 
-They are recorded as D180, Proposed.
+They are recorded in D180, which the owner accepted on 2026-12-25, but for HSTS, which they wanted.
 
 | Choice | Alternatives | What each costs |
 |---|---|---|
@@ -110,7 +110,7 @@ They are recorded as D180, Proposed.
 | The setup listener serves the client | The API alone there | One more thing before the bootstrap. Without it, nobody sees that the instance waits for its setup |
 | An unknown address gives a page with 404 to a browser, and JSON to others | The page with 200; JSON for all | It rests on `Accept` naming HTML |
 | `form-action 'none'`, and `same-origin` for the opener and resource policies | The criterion's list alone | A story that needs a form post has to amend it |
-| No HSTS | HSTS | A first visit over HTTP is not protected, though nothing listens there. With HSTS, a lost certificate locks the household out |
+| No HSTS, until the owner decided otherwise (D180, point 7) | HSTS | A first visit over HTTP is not protected, though nothing listens there. With HSTS, a lost certificate locks the household out |
 | The lint lists what the client may use, and refuses the rest | A list of what is refused, as AC3 has it | Each story adds what it needs, in the open. A list of refusals missed ways to HTML (Review) |
 | No nonce in the policy | One for each answer, as AC2 had it | None for this client, whose one script is allowed by its origin. A page with an inline script would need another way |
 | The state is asked for on the home page alone, and not while the page is hidden | On every page | None seen |
@@ -120,7 +120,6 @@ They are recorded as D180, Proposed.
 
 ## Open points
 
-- **For the owner:** D180, R102 and R103.
 - **The browsers age.** "Current and previous" was true on 2026-12-24. The versions are in `web/browser/Dockerfile` and in the tests, which fail when the two differ, but nothing says that a newer release is out.
 - **7.4:** the texts are in `web/src/text.ts`. The language of the document, its title and the text shown until the client runs are written into `index.html` by the build, in English.
 - **7.5:** nothing listens on 8443 yet.
@@ -167,7 +166,7 @@ On `674b02c7`: two findings to fix before the merge, and four lesser ones. All a
 
 ## Decision
 
-**D180**, Proposed, is recorded in `doc/decisions.md`, with the edits it asked of D26, of the spine and of the PRD. The risks R102 and R103 are in `doc/architecture.md` and the threat T112 in `doc/threat-model.md`. The story stays in `review` until the owner has read it.
+**D180** is recorded in `doc/decisions.md`, with the edits it asked of D26, of the spine and of the PRD. The risks R102 and R103 are in `doc/architecture.md` and the threat T112 in `doc/threat-model.md`. The owner accepted it on 2026-12-25 and asked for HSTS, which came after this story, with the risk R118.
 
 ## Result
 

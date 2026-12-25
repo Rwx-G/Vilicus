@@ -122,6 +122,9 @@ policy_has "script-src 'self';" || failed "scripts come from more than the origi
 for file in $(grep -o '"/assets/[^"]*"' "$work/page" | tr -d '"'); do
   is "it has $file" "$(curl -s -o "$work/file" -w '%{http_code}' --cacert "$work/temporary.pem" "https://10.77.0.1:8444$file")" 200
 done
+# How often the last answer to page_at holds a browser to HTTPS, and for how long.
+https_alone() { grep -i '^strict-transport-security:' "$work/head" | tr -d '\r' | cut -d' ' -f2- | xargs; }
+is "the setup holds no browser to HTTPS" "$(https_alone)" ""
 is "a request that names no host is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H Host:)" 400
 hidden_key() { sudo journalctl --no-pager -o cat --since "$begun" -u 'vilicus-*' | grep -c 'PRIVATE KEY' || true; }
 is "no key in the journal" "$(hidden_key)" 0
@@ -186,6 +189,8 @@ certificate second
 install_certificate first first
 sudo systemctl reload-or-restart vilicus-gateway
 is "the certificate of the instance is served" "$(ask_from home https://10.77.0.1 --cacert "$work/first.pem")" 200
+page_at https://10.77.0.1 --cacert "$work/first.pem" >/dev/null
+is "and holds a browser to HTTPS" "$(https_alone)" "max-age=31536000"
 is "and not on the port of the setup" "$(here https://10.77.0.1:8444 --cacert "$work/first.pem")" 000
 install_certificate second second
 is "not before the hook of the renewal" "$(here https://10.77.0.1 --cacert "$work/first.pem")" 200
@@ -293,6 +298,8 @@ sudo systemctl daemon-reload
 sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 is "the proxy is served in plain HTTP" "$(here http://127.0.0.1:8080)" 200
+page_at http://127.0.0.1:8080 >/dev/null
+is "whose answers hold a browser to HTTPS" "$(https_alone)" "max-age=31536000"
 is "with no certificate" "$(here https://127.0.0.1:8080 -k) $(listens 443)" "000 "
 is "and nobody else is" "$(ask_from home http://10.77.0.1:8080)" 000
 no_setup() {

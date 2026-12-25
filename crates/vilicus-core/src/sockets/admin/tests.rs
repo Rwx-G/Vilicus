@@ -5,7 +5,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
-use vilicus_proto::audit::{AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition};
+use vilicus_proto::audit::{
+    AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
+};
 use vilicus_types::{
     ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, Principal, SuspensionCause, UtcMillis,
 };
@@ -16,7 +18,7 @@ use crate::audit::Bounds;
 use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, hash_of, trail_to};
 use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
-use crate::core_db::tests::{SMALL, new_paths, utc};
+use crate::core_db::tests::{SMALL, end_of_a_log, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::execution::Threads;
@@ -232,6 +234,8 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
                 suspension: 1,
                 last_doubt: 1,
             },
+            AdminRequest::AuditLossState,
+            AdminRequest::AuditLossAcknowledge { marks: vec![1] },
         ] {
             let refused = runtime.block_on(service.answer(request));
             assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen), "{mode:?}");
@@ -529,7 +533,7 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
         ),
     ] {
         let request = AdminRequest::AuditChecked { finding };
-        assert_eq!(core.answer(request), Ok(AdminReply::AuditCheckKept));
+        assert_eq!(core.answer(request.clone()), Ok(AdminReply::AuditCheckKept));
         let entry = core.writer.entries().pop().expect("an entry");
         assert_eq!(entry.action.as_str(), "audit.verify");
         assert_eq!(entry.parameters, hash_of(entry.id, &request));
@@ -575,4 +579,114 @@ fn a_broken_log_does_not_lose_the_check_that_found_it() {
     }
     assert_eq!(checks.count(), 6, "beside that of the creation");
     sending.abort();
+}
+
+// D178: the acknowledgement of a loss of the audit log
+
+impl Core {
+    fn lose(&self, before: u64, now: u64) {
+        let real = self.writer.end();
+        let short = AuditReceipt {
+            log: real.log,
+            ..end_of_a_log(now)
+        };
+        // The end that the writer has is the one known after it: a comparison finds no other loss.
+        for (end, lost) in [(short, Some(before)), (real, None)] {
+            let noted = self.db().note_audit_end(end, lost);
+            self.runtime.block_on(noted).expect("kept");
+        }
+    }
+
+    fn loss(&self) -> Option<AuditLoss> {
+        match self.answer(AdminRequest::AuditLossState) {
+            Ok(AdminReply::AuditLossState { mut losses }) => {
+                assert!(losses.len() <= 1, "{losses:?}");
+                losses.pop()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn acknowledge_loss(&self, mark: u64) -> Result<AdminReply, AdminRefused> {
+        self.answer(AdminRequest::AuditLossAcknowledge { marks: vec![mark] })
+    }
+}
+
+/// Root sees both counts and when, and acknowledges that alone; each step has its entry.
+#[test]
+fn a_loss_is_shown_and_acknowledged_with_its_entry() {
+    let core = Core::new("admin-loss");
+    assert_eq!(core.loss(), None);
+    let refused = core.acknowledge_loss(1);
+    assert_eq!(refused, Err(AdminRefused::NothingLost));
+    core.lose(9, 4);
+    let shown = core.loss().expect("lost");
+    core.clocks.pass(HOUR);
+    core.lose(5, 4);
+    let refused = core.acknowledge_loss(shown.mark ^ 1);
+    assert_eq!(refused, Err(AdminRefused::LostAgain));
+    let done = |is_lost_again| Ok(AdminReply::AuditLossAcknowledged { is_lost_again });
+    assert_eq!(core.acknowledge_loss(shown.mark), done(true));
+    let now = core.loss().expect("lost");
+    for (loss, entries_before, seen_at) in
+        [(&shown, 9, noon()), (&now, 5, after(noon(), HOUR_MILLIS))]
+    {
+        let expected = AuditLoss {
+            mark: loss.mark,
+            is_replaced: false,
+            entries_before: Some(entries_before),
+            entries_now: 4,
+            times: 1,
+            first_seen_at: seen_at,
+            last_seen_at: seen_at,
+        };
+        assert_eq!(*loss, expected);
+    }
+    core.writer.forget("audit.loss");
+    assert_eq!(core.acknowledge_loss(now.mark), done(false));
+    let entries = core.writer.entries();
+    let outcomes: Vec<_> = entries.iter().map(|entry| entry.outcome.clone()).collect();
+    let refused = |why: AdminRefused| AuditOutcome::Refused(why.code());
+    let expected = [
+        refused(AdminRefused::NothingLost),
+        refused(AdminRefused::LostAgain),
+        AuditOutcome::Done,
+        AuditOutcome::Done,
+    ];
+    assert_eq!(outcomes, expected);
+    for entry in &entries {
+        assert_eq!(entry.action.as_str(), "audit.acknowledge");
+        assert_eq!((entry.principal, entry.member), (Principal::Cli, None));
+        assert_eq!(entry.tier, Tier::HumanOnly);
+    }
+    assert_eq!(core.owed(), 0);
+    assert_eq!(core.loss(), None);
+    let read = core.writer.entries().pop().expect("an entry");
+    assert_eq!(
+        (read.action.as_str(), read.tier),
+        ("audit.loss", Tier::Read)
+    );
+}
+
+/// Without a record nothing is acknowledged, and one whose record is not known to be there says that it was done.
+#[test]
+fn a_loss_is_not_acknowledged_without_a_record() {
+    let mut core = Core::new("admin-loss-away");
+    core.lose(9, 4);
+    let mark = core.loss().expect("lost").mark;
+    core.wait_no_longer_than(SPOOLING);
+    core.writer.set(Mode::Leaves);
+    assert_eq!(core.acknowledge_loss(mark), Err(AdminRefused::NotRecorded));
+    core.writer.set(Mode::Records);
+    assert_eq!(core.loss().map(|loss| loss.mark), Some(mark));
+
+    let mut core = Core::new("admin-loss-unrecorded");
+    core.lose(9, 4);
+    core.wait_no_longer_than(SPOOLING);
+    let mark = core.loss().expect("lost").mark;
+    core.writer.set(Mode::Refuses(AuditError::NotRecorded));
+    let done = core.acknowledge_loss(mark);
+    assert_eq!(done, Err(AdminRefused::DoneUnrecorded));
+    core.writer.set(Mode::Records);
+    assert_eq!(core.loss(), None);
 }

@@ -286,6 +286,11 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "the clock of this host moved, or the Core was restarted, after it was shown. Nothing was \
              changed. Run the command again, and check the clock it then shows."
         }
+        "admin.nothing_lost" => "that loss was acknowledged meanwhile. Nothing was changed.",
+        "admin.lost_again" => {
+            "the audit log lost entries again after its loss was shown. Nothing was changed. Run the command \
+             again to see."
+        }
         "audit.no_key" => {
             "the audit writer has no audit key, so there is no log that it could check. Its journal says why: \
              `journalctl -u vilicus-audit`."

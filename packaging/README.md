@@ -135,7 +135,8 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
 ```
 
   The writer removes that file as it begins the log, and also when it finds an `audit.db`. `vilicus instance create`
-  leaves it for a new instance.
+  leaves it for a new instance. The Core tells the instance admin that another log took the place of the last one, which
+  is what to expect here, and tells it again each day until `vilicus audit acknowledge`, as below.
 - **The log does not open, or is not as the writer left it.** The writer leaves the files as they are and records
   nothing until it is started again. Copy the directory away before you change anything. While it runs, the writer
   takes any change by another process for damage, also of a mode, an owner or a hard link, and SQLite run by root
@@ -155,12 +156,28 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
 - **The disk is full.** An entry is refused until there is space again; nothing needs a restart.
 - **What the chain does not show.** Whoever can read the audit key, root on this host first, can write another log.
   Nor does the file show that its end was cut, or that an older copy was put back, while the writer was stopped. Only a
-  hash kept elsewhere shows it, and this version sends none by itself: note the entry count and the head hash that
+  hash kept elsewhere shows it. The Core keeps one in `core.db`, and tells the instance admin when the log has it no
+  more. That misses the entries of about the last minute before a crash of the Core, and `core.db` and the log put back
+  together. Nothing leaves this host by itself: note the entry count and the head hash that
   `vilicus audit verify` shows, off this host, and `vilicus audit compare` asks for them and checks that the log still
   has that entry. One that does not match may be mistyped: the command says that first, and what `vilicus audit verify`
   found last stays. A running writer sees a change of its files at the next
   entry or status, unless it falls within the moment an entry is written, or leaves the size and the change time as
   they were: root can do that through the clock or the disk.
+- **"It has not the last of them any more as it was"**: the end of the log was cut, an older copy put back, or the file
+  is damaged. Entries go on being recorded, after the end it has now. Copy the directory away as it is, and run
+  `vilicus audit verify`: it finds the entry of a damaged file that does not hold, and finds a log that was cut whole.
+  If nobody meant it, look in the backups for the last log that has the entries. To put that one back shows the same
+  alert again, for the entries that were added to the short one. The alert comes back each day, also after you received
+  it and after a restart, until `vilicus audit acknowledge` at a terminal: it shows how many entries there were and were
+  left, and when the Core saw it. Another lost end before that waits with the first one, and is told within the hour,
+  with the numbers of the largest; the journal of the Core has each. The largest is an older copy that grew since, of
+  which nobody knows how many entries are gone. A log that another one replaced has an alert of its own, and does not
+  hide a lost end: the command shows both. One after the acknowledgement is a new alert.
+- **"The audit writer does not say whether the audit log still has its last entries"**: for five minutes, no comparison of
+  the log with the place the Core keeps came to an end. Entries may be recorded all the same, and a log that was cut
+  meanwhile is not noticed. The journal of the Core has why the first attempt failed, and says when the log is
+  compared again.
 
 ## Removing
 
@@ -296,6 +313,12 @@ before you try again.
 suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
+`vilicus audit acknowledge` ends the alert that the audit log lost entries, or that another log took its place, which
+comes back until then. It shows first what waits, a lost end and a replaced log apart, and covers what it showed:
+when the log loses entries again while the question waits, the command says so, and that loss waits for an
+acknowledgement of its own. If the Core restarts meanwhile as well, nothing is acknowledged. Either way, run the
+command again.
+
 A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, a check that
 found the chain of the audit log broken, or not as it was noted, with 3, and one whose caller may not open the
 administration socket, which is root's, with 4. Anything else ends with 1, "there is nothing to acknowledge" included. So does a check of the log that
@@ -351,12 +374,26 @@ systemctl reload-or-restart vilicus-gateway
   These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
   `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
+- **HTTPS alone (HSTS).** Once a browser saw the instance under its name with a certificate it trusts, it goes to that
+  name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
+  - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
+    HTTP, `http://<the name>:8123` for example, is no longer reached from these browsers. Names below it are not
+    concerned, nor are addresses.
+  - *If the certificate expires or is lost,* the browser refuses the instance and offers no way past the warning. No data
+    is lost, the Core runs and the host's CLI works. Install a valid certificate for the same name, as above: nothing has
+    to be done on the devices. With a private authority, it has to be one they trust. Watch the expiry.
+  - *After a new installation* open the setup page at the address the Core prints, not at the name: the temporary
+    certificate is for the addresses, and these browsers would refuse it at the name.
+  - *To end it,* the name has to answer `Strict-Transport-Security: max-age=0` over HTTPS with a valid certificate, and
+    each browser has to come once meanwhile. The Gateway has no setting for it: have a reverse proxy put that header in the
+    place of its own. A browser can also forget one name in its own settings.
 - **Behind a reverse proxy of the same host**, which ends TLS, the Gateway speaks plain HTTP to it on the loopback. Any
   process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the setup of
   the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside
   meanwhile. It serves no certificate in this mode, that of the setup included: the setup goes through the proxy too.
   The proxy has to pass on the `Host` header of the browser, port included: the pages name the origin of external
   content after it. nginx does it with `proxy_set_header Host $http_host;`, Caddy by itself.
+  The answers hold browsers to HTTPS already (HSTS, above), so the proxy adds no such header of its own.
   In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
 
 ```

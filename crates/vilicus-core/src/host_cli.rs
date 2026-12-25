@@ -7,10 +7,12 @@
 //! and the Core decides (AD-8). The chain of the audit log is the audit writer's to check, which has its key.
 
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
-pub use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
+pub use vilicus_proto::admin::{
+    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, Suspension,
+};
 pub use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditFinding, AuditHash,
-    AuditPosition,
+    AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
+    AuditFinding, AuditHash, AuditPosition,
 };
 pub use vilicus_types::{AuditFlaw, DeadlineKind, Id, SuspensionCause, UtcMillis};
 

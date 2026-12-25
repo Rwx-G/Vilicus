@@ -344,7 +344,7 @@ impl Service for GatewayService {
             }
             GatewayRequest::ExternalContent { session, id } => {
                 // No module has a record with external content to show yet: the first one is looked for here.
-                let content = external::content_of(&access, &session, id, async |_| None).await;
+                let content = external::content_of(&access, &session, id, async |_, _| None).await;
                 content
                     .map(GatewayReply::ExternalContent)
                     .map_err(|refused| refused.to_client_error())

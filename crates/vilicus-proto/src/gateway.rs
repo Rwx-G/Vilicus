@@ -10,8 +10,8 @@ use std::net::IpAddr;
 use vilicus_types::{Id, InstanceName};
 
 use crate::client::{
-    DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, SessionProof,
-    SessionState, StepUp, StepUpResult, base64url, from_base64url,
+    DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, SessionId,
+    SessionProof, SessionState, StepUp, StepUpResult, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -68,6 +68,8 @@ pub enum GatewayRequest {
 pub enum SessionRequest {
     /// Who is logged in. It is no use of the session: its end does not move.
     State,
+    /// The id that the device signs. It is no use of the session.
+    SessionId,
     /// A challenge for [`Self::Prove`]. The Core keeps nothing of it, and it is no use of the session either.
     ProofChallenge,
     /// That the member is still there.
@@ -84,7 +86,9 @@ pub enum SessionRequest {
 impl RequestBody for SessionRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::State | Self::ProofChallenge | Self::ExternalContent(_) => false,
+            Self::State | Self::SessionId | Self::ProofChallenge | Self::ExternalContent(_) => {
+                false
+            }
             Self::Prove(_) | Self::Logout(_) | Self::StepUp(_) => true,
         }
     }
@@ -94,6 +98,7 @@ impl Wire for SessionRequest {
     fn to_cbor(&self) -> Cbor {
         match self {
             Self::State => Cbor::from("state"),
+            Self::SessionId => Cbor::from("session_id"),
             Self::ProofChallenge => Cbor::from("proof_challenge"),
             Self::Prove(proof) => wire::tagged("prove", proof.to_cbor()),
             Self::Logout(scope) => wire::tagged("logout", scope.to_cbor()),
@@ -107,6 +112,7 @@ impl Wire for SessionRequest {
         let read = wire::variant(value, TYPE)?;
         match read.name {
             "state" => read.no_payload(TYPE).map(|()| Self::State),
+            "session_id" => read.no_payload(TYPE).map(|()| Self::SessionId),
             "proof_challenge" => read.no_payload(TYPE).map(|()| Self::ProofChallenge),
             "prove" => SessionProof::from_cbor(read.payload(TYPE)?).map(Self::Prove),
             "logout" => LogoutScope::from_cbor(read.payload(TYPE)?).map(Self::Logout),
@@ -315,6 +321,8 @@ pub enum GatewayReply {
     LoggedIn(NewSession),
     /// To [`SessionRequest::State`].
     Session(SessionState),
+    /// To [`SessionRequest::SessionId`].
+    SessionId(SessionId),
     /// To [`SessionRequest::ProofChallenge`].
     ProofChallenge(LoginChallenge),
     /// To [`SessionRequest::Prove`]: the session goes on.
@@ -379,6 +387,7 @@ impl GatewayReply {
             | Self::LoginChallenge(_)
             | Self::DeviceNonce(_)
             | Self::Session(_)
+            | Self::SessionId(_)
             | Self::ProofChallenge(_)
             | Self::Proven(_)
             | Self::StepUp(_)
@@ -400,6 +409,7 @@ impl Wire for GatewayReply {
             Self::Proven(state) => wire::tagged("proven", state.to_cbor()),
             Self::TicketedContent(content) => wire::tagged("ticketed_content", content.to_cbor()),
             Self::Session(state) => wire::tagged("session", state.to_cbor()),
+            Self::SessionId(id) => wire::tagged("session_id", id.to_cbor()),
             Self::LoggedOut(scope) => wire::tagged("logged_out", scope.to_cbor()),
             Self::StepUp(result) => wire::tagged("step_up", result.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
@@ -420,6 +430,7 @@ impl Wire for GatewayReply {
             "proven" => SessionState::from_cbor(payload).map(Self::Proven),
             "ticketed_content" => TicketedContent::from_cbor(payload).map(Self::TicketedContent),
             "session" => SessionState::from_cbor(payload).map(Self::Session),
+            "session_id" => SessionId::from_cbor(payload).map(Self::SessionId),
             "logged_out" => LogoutScope::from_cbor(payload).map(Self::LoggedOut),
             "step_up" => StepUpResult::from_cbor(payload).map(Self::StepUp),
             "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
@@ -652,6 +663,7 @@ mod tests {
         ];
         let in_session = [
             SessionRequest::State,
+            SessionRequest::SessionId,
             SessionRequest::ProofChallenge,
             SessionRequest::Prove(sample::session_proof()),
             SessionRequest::Logout(LogoutScope::ThisSession),
@@ -676,6 +688,7 @@ mod tests {
                 GatewayRequest::Login(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
                     SessionRequest::State
+                    | SessionRequest::SessionId
                     | SessionRequest::ProofChallenge
                     | SessionRequest::ExternalContent(_) => false,
                     SessionRequest::Prove(_)
@@ -805,6 +818,9 @@ mod tests {
                 },
             }),
             GatewayReply::Session(state.clone()),
+            GatewayReply::SessionId(SessionId {
+                session: ByteString(vec![5; 16]),
+            }),
             GatewayReply::ProofChallenge(challenge),
             GatewayReply::Proven(state),
             GatewayReply::TicketedContent(TicketedContent {

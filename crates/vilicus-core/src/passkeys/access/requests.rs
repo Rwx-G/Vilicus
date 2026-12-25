@@ -10,20 +10,22 @@
 //!    its member showed who they are not too long ago ([`SESSION_PROOF`]).
 //!
 //! Only then the counter moves. A request that is refused leaves it where it is, so nobody makes the requests of a
-//! member old by sending others. One that was refused because the member had to show who they are can come again with
-//! its own counter, until another is taken: the proof itself is one.
+//! member old by sending others.
+//!
+//! A request that is signed for the id the session had before its member last used a passkey is refused, so that nothing
+//! signed ahead outlives a passkey. It may ask for the new id alone ([`Access::session_id`]).
 //!
 //! What is wrong with a signature or with a counter, and a ticket that nobody was given, is in the audit log, and
 //! closes nothing: whoever has the cookie alone would otherwise log its member out.
 
-use vilicus_proto::client::{SessionProof, read_signed};
+use vilicus_proto::client::{SessionId, SessionProof, read_signed};
 use vilicus_proto::gateway::{ContentTicket, SessionRequest};
 use vilicus_proto::signed::SignedRequest;
 use vilicus_types::ErrorCode;
 
 use super::*;
 use crate::passkeys::ceremony::Proving;
-use crate::passkeys::sessions::{Need, NotTaken};
+use crate::passkeys::sessions::{Need, NotTaken, Numbered};
 use crate::passkeys::tickets::Taken;
 
 /// A request of a session that was let in: who asks, and in which session. [`Access::admit`] alone gives one, and all
@@ -48,7 +50,8 @@ impl Admitted {
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
         SessionRequest::State => (Need::Proof, false),
-        SessionRequest::ProofChallenge
+        SessionRequest::SessionId
+        | SessionRequest::ProofChallenge
         | SessionRequest::Prove(_)
         | SessionRequest::Logout(_)
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
@@ -70,25 +73,32 @@ impl Access {
         let session = self.state().sessions.look(handle, now);
         let session = session.ok_or(ApiError::SessionEnded)?;
         let member = session.member;
-        if !device::has_signed(&session.device.key, &session.id, signed) {
+        let mut ids = session.ids();
+        let Some(id) = ids.find(|id| device::has_signed(&session.device.key, id, signed)) else {
             let why = const { ErrorCode::from_static("request.signature") };
             return Err(self.request_refused(member, ApiError::RequestRefused, why));
-        }
+        };
         let read = read_signed(&signed.method, &signed.path, &signed.body);
         if !read.is_ok_and(|(own, own_id)| own == *request && own_id == call_id) {
             let why = const { ErrorCode::from_static("request.mismatch") };
             return Err(self.request_refused(member, ApiError::RequestRefused, why));
         }
         let (need, is_use) = terms(request);
+        let numbered = Numbered {
+            id,
+            counter: signed.counter,
+            is_for_id: matches!(request, SessionRequest::SessionId),
+            need,
+            is_use,
+        };
         let now = self.now();
-        let taken = self
-            .state()
-            .sessions
-            .advance(handle, signed.counter, need, is_use, now);
+        let taken = self.state().sessions.advance(handle, numbered, now);
         match taken {
             Ok(()) => Ok(Admitted { handle, member }),
             Err(NotTaken::Ended) => Err(ApiError::SessionEnded),
             Err(NotTaken::Unproven) => Err(ApiError::SessionUnproven),
+            // A client whose answer was lost sends one too. That is no attack.
+            Err(NotTaken::Renewed) => Err(ApiError::SessionRenewed),
             Err(NotTaken::Replayed) => {
                 let told = ApiError::RequestReplayed;
                 Err(self.request_refused(member, told, told.code()))
@@ -117,6 +127,16 @@ impl Access {
     /// Who is logged in.
     pub(crate) fn session(&self, by: &Admitted) -> Result<SessionState, ApiError> {
         self.lasting(by).map(state_of)
+    }
+
+    /// What the device signs in the requests of the session from now on.
+    pub(crate) fn session_id(&self, by: &Admitted) -> Result<SessionId, ApiError> {
+        let now = self.now();
+        let session = self.state().sessions.look(by.handle, now);
+        let id = session.ok_or(ApiError::SessionEnded)?.id;
+        Ok(SessionId {
+            session: ByteString(id.to_vec()),
+        })
     }
 
     /// Begins the proof that the member of the session is still there.
@@ -169,10 +189,11 @@ impl Access {
         if !state.spend(&nonce, at, now) {
             return Err(Failed::new(ApiError::LoginExpired));
         }
-        if !state.sessions.prove(session, &stored, now) {
-            return Err(Failed::new(ApiError::SessionEnded));
+        match state.sessions.prove(session, &stored, now) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Failed::new(ApiError::SessionEnded)),
+            Err(_) => Err(Failed::new(ApiError::StorageUnavailable)),
         }
-        Ok(())
     }
 
     /// Gives the session a ticket for the frame of the content of the record `id`, which its member may see.

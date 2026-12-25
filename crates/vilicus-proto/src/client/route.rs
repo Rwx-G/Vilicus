@@ -7,7 +7,8 @@ use vilicus_types::{CallId, Id};
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
     ApiError, Call, ClientJson, DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login,
-    LoginChallenge, LogoutScope, SessionProof, SessionState, StepUp, StepUpResult, to_json,
+    LoginChallenge, LogoutScope, SessionId, SessionProof, SessionState, StepUp, StepUpResult,
+    to_json,
 };
 use crate::gateway::{GatewayReply, GatewayRequest, NewSession, SessionRequest, TicketedContent};
 use crate::signed::SignedRequest;
@@ -382,6 +383,16 @@ client_routes! {
         scope: in_session,
         reads: SessionRequest::State,
         answer: Session(SessionState),
+    }
+
+    /// The id that the device signs in each request of the session. It is another after each passkey the member uses in
+    /// it, and the one before is good for this question alone, until the new one is used.
+    sessionId {
+        method: Get,
+        path: "session/id",
+        scope: in_session,
+        reads: SessionRequest::SessionId,
+        answer: SessionId(SessionId),
     }
 
     /// Begins the proof that the member of the session is still there. The server keeps nothing of it.

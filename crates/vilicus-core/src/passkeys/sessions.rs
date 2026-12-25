@@ -8,6 +8,11 @@
 //! device signs in each request, and the counter of the last request that was accepted: [`Sessions::advance`] alone
 //! moves it. [`SESSION_PROOF`] after its member last used a passkey in it, it takes nothing but another passkey.
 //!
+//! Each passkey that is accepted in a session gives it another id, with a counter from the start
+//! ([`Sessions::prove`]). So a request that a page was made to sign ahead, for the id before, is worth nothing from
+//! then on. A client whose answer was lost asks for the new id with the one before, which is good for nothing else,
+//! and only until a request with the new one is taken.
+//!
 //! A session says who asks, and opens no partition: what a member unlocked has an end of its own, and neither ends
 //! the other. It ends when its member logs out, [`SESSION_IDLE`] after its last use, [`SESSION_LIFETIME`] after its
 //! start, and when the Core ends those of a member ([`Sessions::end_all_of`]). Its times are of the monotonic clock
@@ -57,6 +62,8 @@ pub(crate) struct Session {
     pub(super) device: Device,
     /// That of the last request that was accepted.
     counter: u64,
+    /// The id before, and its counter, until this one is used.
+    before: Option<([u8; SESSION_ID_LEN], u64)>,
     opened: Duration,
     last_used: Duration,
     /// When its member has to use a passkey in it again.
@@ -67,6 +74,13 @@ impl Session {
     fn is_over(&self, now: Duration) -> bool {
         now.saturating_sub(self.last_used) >= SESSION_IDLE
             || now.saturating_sub(self.opened) >= SESSION_LIFETIME
+    }
+
+    /// The ids that a signature may be for: this one, and the one before.
+    pub(super) fn ids(&self) -> impl Iterator<Item = [u8; SESSION_ID_LEN]> {
+        [Some(self.id), self.before.map(|(id, _)| id)]
+            .into_iter()
+            .flatten()
     }
 
     /// Whether its member has to show again that it is them.
@@ -84,6 +98,21 @@ pub(super) enum Need {
     Nothing,
 }
 
+/// A request whose signature was verified, as the table of sessions looks at it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Numbered {
+    /// The id its device signed.
+    pub(super) id: [u8; SESSION_ID_LEN],
+    /// Its counter.
+    pub(super) counter: u64,
+    /// Whether it asks for the id of the session, which the one before is still good for.
+    pub(super) is_for_id: bool,
+    /// Whether it is taken when a passkey is due.
+    pub(super) need: Need,
+    /// Whether it is something the member does: the idle time starts again.
+    pub(super) is_use: bool,
+}
+
 /// Why a request was not taken. It changed nothing, and the counter stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NotTaken {
@@ -93,6 +122,14 @@ pub(super) enum NotTaken {
     Replayed,
     /// Its member shows first that it is them.
     Unproven,
+    /// It is signed for the id before.
+    Renewed,
+}
+
+fn new_id() -> Result<[u8; SESSION_ID_LEN], CryptoError> {
+    let mut id = [0; SESSION_ID_LEN];
+    os_random(&mut id)?;
+    Ok(id)
 }
 
 /// Every session. `now` is always of one monotonic clock.
@@ -111,9 +148,9 @@ impl Sessions {
     ) -> Result<(SessionSecret, [u8; SESSION_ID_LEN]), CryptoError> {
         let device = *bound.device();
         let member = device.member;
-        let (mut secret, mut id) = ([0; SESSION_SECRET_LEN], [0; SESSION_ID_LEN]);
+        let mut secret = [0; SESSION_SECRET_LEN];
         os_random(&mut secret)?;
-        os_random(&mut id)?;
+        let id = new_id()?;
         let secret = SessionSecret::from_bytes(secret);
         self.0
             .retain(|session| !session.is_over(now) && session.device.id != device.id);
@@ -130,6 +167,7 @@ impl Sessions {
             member,
             device,
             counter: 0,
+            before: None,
             opened: now,
             last_used: now,
             proof_ends: now + SESSION_PROOF,
@@ -150,45 +188,60 @@ impl Sessions {
         self.0.iter_mut().find(|session| session.handle == handle)
     }
 
-    /// Takes the request number `counter` of the session of `handle`, whose signature its caller verified. It is the
-    /// one place where a counter moves, and it moves for a request that is taken alone. One that `is_use` is something
-    /// the member does: the idle time starts again.
+    /// Takes `request` in the session of `handle`, whose signature its caller verified. It is the one place where a
+    /// counter moves, and it moves for a request that is taken alone.
     pub(super) fn advance(
         &mut self,
         handle: SessionHandle,
-        counter: u64,
-        need: Need,
-        is_use: bool,
+        request: Numbered,
         now: Duration,
     ) -> Result<(), NotTaken> {
         let session = self.find(handle, now).ok_or(NotTaken::Ended)?;
-        if counter <= session.counter {
+        let is_unproven = request.need == Need::Proof && session.is_unproven(now);
+        if request.id != session.id {
+            let before = session.before.as_mut().filter(|(id, _)| *id == request.id);
+            let (_, last) = before.ok_or(NotTaken::Renewed)?;
+            if request.counter <= *last {
+                return Err(NotTaken::Replayed);
+            }
+            if !request.is_for_id {
+                return Err(NotTaken::Renewed);
+            }
+            *last = request.counter;
+            return Ok(());
+        }
+        if request.counter <= session.counter {
             return Err(NotTaken::Replayed);
         }
-        if need == Need::Proof && session.is_unproven(now) {
+        if is_unproven {
             return Err(NotTaken::Unproven);
         }
-        session.counter = counter;
-        if is_use {
+        session.counter = request.counter;
+        session.before = None;
+        if request.is_use {
             session.last_used = now;
         }
         Ok(())
     }
 
-    /// The member of the session of `handle` just used the passkey of `_shown` in it, which is a use of the session.
-    /// False when it is over.
+    /// The member of the session of `handle` just used the passkey of `_shown` in it, which is a use of the session,
+    /// and gives it another id (the module documentation). False when it is over.
     pub(super) fn prove<P>(
         &mut self,
         handle: SessionHandle,
         _shown: &Stored<P>,
         now: Duration,
-    ) -> bool {
+    ) -> Result<bool, CryptoError> {
         let Some(session) = self.find(handle, now) else {
-            return false;
+            return Ok(false);
         };
+        let before = (session.id, session.counter);
+        session.id = new_id()?;
+        session.counter = 0;
+        session.before = Some(before);
         session.proof_ends = now + SESSION_PROOF;
         session.last_used = now;
-        true
+        Ok(true)
     }
 
     /// Every session has to be proven from now on, as if its time had passed.
@@ -248,11 +301,17 @@ mod tests {
 
     /// The next request of the session, something its member does.
     fn used(sessions: &mut Sessions, handle: SessionHandle, now: Duration) -> bool {
-        let next = sessions
-            .look(handle, now)
-            .map_or(0, |session| session.counter + 1);
-        let taken = sessions.advance(handle, next, Need::Nothing, true, now);
-        taken.is_ok()
+        let Some(session) = sessions.look(handle, now) else {
+            return false;
+        };
+        let request = Numbered {
+            id: session.id,
+            counter: session.counter + 1,
+            is_for_id: false,
+            need: Need::Nothing,
+            is_use: true,
+        };
+        sessions.advance(handle, request, now).is_ok()
     }
 
     /// Pinned against SHA-256 computed with Python's `hashlib`.

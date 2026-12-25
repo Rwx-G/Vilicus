@@ -81,6 +81,7 @@ export type ErrorCode =
   | "request.refused"
   | "request.replayed"
   | "session.unproven"
+  | "session.renewed"
   | "device.not_paired"
   | "device.other_member"
   | "device.refused"
@@ -126,6 +127,7 @@ export type ErrorMessageKey =
   | "error.request.refused"
   | "error.request.replayed"
   | "error.session.unproven"
+  | "error.session.renewed"
   | "error.device.not_paired"
   | "error.device.other_member"
   | "error.device.refused"
@@ -257,6 +259,12 @@ export interface Login {
   readonly device: DeviceProof;
 }
 
+/** The id of a session, for the device that signed for the one it had before. */
+export interface SessionId {
+  /** What the device signs from now on. The counter begins again. */
+  readonly session: Base64Url;
+}
+
 /** That the member of a session is still there. */
 export interface SessionProof {
   /** The token of the challenge. */
@@ -329,6 +337,11 @@ export const routes = {
   login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true, inSession: false },
   /** Who is logged in. It does not make the session last longer. */
   session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false, inSession: true },
+  /**
+   * The id that the device signs in each request of the session. It is another after each passkey the member uses in
+   * it, and the one before is good for this question alone, until the new one is used.
+   */
+  sessionId: { method: "GET", path: "/api/v1/session/id", takesId: false, changesState: false, inSession: true },
   /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
   proofChallenge: { method: "POST", path: "/api/v1/session/proof/challenge", takesId: false, changesState: false, inSession: true },
   /** Proves it, and the session goes on. */
@@ -368,6 +381,11 @@ export interface Answers {
   readonly login: LoggedIn;
   /** Who is logged in. It does not make the session last longer. */
   readonly session: SessionState;
+  /**
+   * The id that the device signs in each request of the session. It is another after each passkey the member uses in
+   * it, and the one before is good for this question alone, until the new one is used.
+   */
+  readonly sessionId: SessionId;
   /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
   readonly proofChallenge: LoginChallenge;
   /** Proves it, and the session goes on. */

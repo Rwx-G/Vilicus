@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::client::{
     Asked, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made,
-    Method as RouteMethod, StepUpResult,
+    Method as RouteMethod, SessionId, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -556,6 +556,9 @@ fn a_reply_to_another_request_is_none() {
         }),
         GatewayReply::Proven(state()),
         GatewayReply::Session(state()),
+        GatewayReply::SessionId(SessionId {
+            session: ByteString(Vec::new()),
+        }),
         GatewayReply::LoggedOut(LogoutScope::ThisSession),
         GatewayReply::StepUp(StepUpResult::Done),
         GatewayReply::TicketedContent(TicketedContent {

@@ -810,10 +810,12 @@ impl Access {
         {
             Err(failed) => refused(failed),
             // It may have ended while the assertion was looked at; if not, the passkey proves it too.
-            Ok(stored) if !self.is_proven_by(&stored, handle) => {
-                refused(Failed::new(ApiError::SessionEnded))
-            }
             Ok(stored) => {
+                if let Err(error) = self.proven_by(&stored, handle) {
+                    let ended = refused(Failed::new(error));
+                    self.state().requests.ended(id, ended);
+                    return ended;
+                }
                 let audited = taken.audited();
                 let (outcome, ended) = match taken.run(stored).await {
                     Ok(()) => (AuditOutcome::Done, Ok(())),
@@ -837,10 +839,14 @@ impl Access {
         ended
     }
 
-    /// Has `stored` prove the session of `handle`, and says whether it lasts.
-    fn is_proven_by<P>(&self, stored: &Stored<P>, handle: SessionHandle) -> bool {
+    /// Has `stored` prove the session of `handle`, if it lasts.
+    fn proven_by<P>(&self, stored: &Stored<P>, handle: SessionHandle) -> Result<(), ApiError> {
         let now = self.now();
-        self.state().sessions.prove(handle, stored, now)
+        match self.state().sessions.prove(handle, stored, now) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ApiError::SessionEnded),
+            Err(_) => Err(ApiError::StorageUnavailable),
+        }
     }
 
     /// That `assertion` is of a passkey of `member`, which `verify` verifies by their user handle. A refusal is told

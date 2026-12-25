@@ -332,6 +332,14 @@ client_type! {
 }
 
 client_type! {
+    /// The id of a session, for the device that signed for the one it had before.
+    SessionId {
+        /// What the device signs from now on. The counter begins again.
+        session: ByteString,
+    }
+}
+
+client_type! {
     /// That the member of a session is still there.
     SessionProof {
         /// The token of the challenge.

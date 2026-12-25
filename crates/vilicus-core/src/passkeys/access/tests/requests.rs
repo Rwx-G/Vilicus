@@ -91,7 +91,18 @@ impl Core {
     fn prove(&self, page: &mut Page, proof: &SessionProof) -> Result<(), ApiError> {
         let by = self.admit(&page.post("/api/v1/session/proof", proof));
         let proven = self.wait(self.access.prove(&by?, proof));
-        proven.map(|state| assert_eq!(state.member, ella()))
+        proven.map(|state| {
+            assert_eq!(state.member, ella());
+            self.renew(page);
+        })
+    }
+
+    /// The page asks for the id that its session has now, with the one it knew.
+    fn renew(&self, page: &mut Page) {
+        let by = self.admit(&page.get(ID)).expect("let in");
+        let told = self.access.session_id(&by).expect("told");
+        page.id = told.session.0.try_into().expect("an id");
+        page.counter = 0;
     }
 }
 
@@ -103,6 +114,7 @@ fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
 }
 
 const STATE: &str = "/api/v1/session";
+const ID: &str = "/api/v1/session/id";
 const CHALLENGE: &str = "/api/v1/session/proof/challenge";
 const RECORD: &str = "/api/v1/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
@@ -448,7 +460,17 @@ fn a_session_does_not_last_by_passkeys_that_are_refused() {
     let by = by.expect("let in");
     let answer = core.wait(core.access.step_up(&by, &step_up, call()));
     assert_eq!(answer, Err(ApiError::StepUpUnknown));
-    core.clocks.pass(SESSION_IDLE / 2 - MOMENT);
+    let asked = core.pay(&page.secret, 1).expect("asked");
+    let mut step_up = confirm(&asked, &soft);
+    step_up.assertion.signature.0[10] ^= 1;
+    let answer = core.step_up(&page.secret, &step_up);
+    assert_eq!(answer, Err(ApiError::StepUpRefused));
+    core.clocks.pass(SESSION_IDLE / 2);
+    let answer = core.admit(&page.get(STATE)).map(drop);
+    assert_eq!(answer, Err(ApiError::SessionEnded));
+
+    let mut page = core.page(&soft);
+    core.clocks.pass(SESSION_IDLE - MOMENT);
     let good = core.proof_by(&mut page, &soft);
     assert_eq!(core.prove(&mut page, &good), Ok(()));
     core.clocks.pass(SESSION_IDLE - MOMENT);
@@ -458,7 +480,8 @@ fn a_session_does_not_last_by_passkeys_that_are_refused() {
     assert_eq!(answer, Err(ApiError::SessionEnded));
 }
 
-/// AC2: a request that waits for a proof is no use of its number, and one whose number is used is told so first.
+/// AC2: a request that is refused for want of a proof is no use of its number, and one whose number is used is told so
+/// first.
 #[test]
 fn a_request_refused_as_unproven_keeps_its_number() {
     let (core, soft, mut page) = signed_in("requests-unproven");
@@ -475,7 +498,67 @@ fn a_request_refused_as_unproven_keeps_its_number() {
     page.counter -= 11;
     let proof = core.proof_by(&mut page, &soft);
     assert_eq!(core.prove(&mut page, &proof), Ok(()));
-    assert!(core.admit(&waits).is_ok());
+}
+
+/// D184: what was signed ahead is worth nothing once the member used a passkey, whichever it was for.
+#[test]
+fn a_request_signed_ahead_ends_with_the_next_passkey() {
+    let (core, soft, mut page) = signed_in("requests-ahead");
+    for is_step_up in [false, true] {
+        let first = page.counter;
+        page.counter = 1_000_000;
+        let ahead = [page.get(RECORD), page.get(STATE), page.logout()];
+        page.counter = first;
+        if is_step_up {
+            let asked = core.pay(&page.secret, 1).expect("asked");
+            assert_eq!(core.step_up(&page.secret, &confirm(&asked, &soft)), Ok(()));
+        } else {
+            let proof = core.proof_by(&mut page, &soft);
+            let by = core.admit(&page.post("/api/v1/session/proof", &proof));
+            let proven = core.wait(core.access.prove(&by.expect("let in"), &proof));
+            assert!(proven.is_ok());
+        }
+        let refused = |told| {
+            for request in &ahead {
+                assert_eq!(core.admit(request).map(drop), Err(told));
+            }
+        };
+        refused(ApiError::SessionRenewed);
+        core.renew(&mut page);
+        refused(ApiError::SessionRenewed);
+        // The page used its new id: the one before is good for nothing any more.
+        assert!(core.admit(&page.get(RECORD)).is_ok());
+        refused(ApiError::RequestRefused);
+    }
+}
+
+/// D184: a client whose answer was lost asks for the id with the one before, in the order of its own numbers, and goes
+/// on.
+#[test]
+fn a_lost_answer_shuts_nobody_out() {
+    let (core, soft, mut page) = signed_in("requests-lost");
+    let proof = core.proof_by(&mut page, &soft);
+    let sent = page.post("/api/v1/session/proof", &proof);
+    let by = core.admit(&sent).expect("let in");
+    assert!(core.wait(core.access.prove(&by, &proof)).is_ok());
+    // The browser sends it again by itself.
+    let told = |request: &SignedRequest| core.admit(request).map(drop);
+    assert_eq!(told(&sent), Err(ApiError::RequestReplayed));
+    assert_eq!(told(&page.get(STATE)), Err(ApiError::SessionRenewed));
+    let asks = page.get(ID);
+    assert!(core.admit(&asks).is_ok());
+    assert_eq!(told(&asks), Err(ApiError::RequestReplayed));
+    // That answer was lost too, and a passkey fell due meanwhile.
+    core.access.end_proofs_for_tests();
+    core.renew(&mut page);
+    assert_eq!(told(&page.get(STATE)), Err(ApiError::SessionUnproven));
+    let proof = core.proof_by(&mut page, &soft);
+    assert_eq!(core.prove(&mut page, &proof), Ok(()));
+    assert!(core.admit(&page.get(STATE)).is_ok());
+    // Who has not the key gets no id.
+    let mut asks = page.get(ID);
+    asks.signature = RequestSignature::from_bytes([1; REQUEST_SIGNATURE_LEN]);
+    assert_eq!(told(&asks), Err(ApiError::RequestRefused));
 }
 
 /// AC3: whatever its member does and proves, a session ends in the end.
@@ -514,7 +597,7 @@ fn a_member_shows_again_that_it_is_them() {
     assert!(core.admit(&page.get(STATE)).is_ok());
     for request in &refused {
         let answer = core.admit(request).map(drop);
-        assert_eq!(answer, Err(ApiError::RequestReplayed));
+        assert_eq!(answer, Err(ApiError::RequestRefused));
     }
     let entries = core.entries(4);
     assert_eq!(entries[1].action.as_str(), "member.prove_session");
@@ -584,6 +667,7 @@ fn a_step_up_proves_the_session() {
     wrong.assertion.signature.0[10] ^= 1;
     assert!(core.step_up(&page.secret, &wrong).is_err());
     assert_eq!(core.step_up(&page.secret, &confirm(&good, &soft)), Ok(()));
+    core.renew(&mut page);
     let since = SESSION_IDLE / 2 + CEREMONY_LIFETIME - MOMENT;
     assert!(core.admit(&page.get(RECORD)).is_ok());
     core.go_on(&mut page, SESSION_PROOF - since);
@@ -729,5 +813,6 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             taken.push(route.name);
         }
     }
-    assert_eq!(taken, ["proofChallenge", "prove", "logout", "stepUp"]);
+    let free = ["sessionId", "proofChallenge", "prove", "logout", "stepUp"];
+    assert_eq!(taken, free);
 }

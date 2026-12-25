@@ -18,7 +18,8 @@ use rustls::{
 };
 use vilicus_proto::SocketKind;
 use vilicus_proto::client::{
-    ApiError, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, SessionState, StepUpResult,
+    ApiError, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, SessionId, SessionState,
+    StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -327,6 +328,9 @@ impl FakeCore {
                 }),
                 GatewayRequest::InSession { request, .. } => match request {
                     SessionRequest::State => GatewayReply::Session(self::state()),
+                    SessionRequest::SessionId => GatewayReply::SessionId(SessionId {
+                        session: ByteString(vec![5; SESSION_ID_LEN]),
+                    }),
                     SessionRequest::ProofChallenge => {
                         GatewayReply::ProofChallenge(login_challenge())
                     }

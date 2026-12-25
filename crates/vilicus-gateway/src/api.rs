@@ -52,6 +52,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         ApiError::NoInstanceName
         | ApiError::LoginExpired
         | ApiError::RequestReplayed
+        | ApiError::SessionRenewed
         | ApiError::RegistrationExpired
         | ApiError::StepUpAltered
         | ApiError::StepUpUsed

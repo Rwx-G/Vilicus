@@ -303,6 +303,10 @@ impl GatewayService {
                 .session(&by)
                 .map(GatewayReply::Session)
                 .map_err(|refused| refused.to_client_error()),
+            SessionRequest::SessionId => access
+                .session_id(&by)
+                .map(GatewayReply::SessionId)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::ProofChallenge => access
                 .begin_proof(&by)
                 .await

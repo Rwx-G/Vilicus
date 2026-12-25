@@ -154,6 +154,9 @@ client_errors! {
         RequestReplayed: "request.replayed", NotRetryable;
         /// The member shows with a passkey that it is still them before the session goes on. Nothing ran.
         SessionUnproven: "session.unproven", NotRetryable;
+        /// The session has another id since its member last used a passkey, and the device signed for the one before.
+        /// Nothing ran: the client asks for the id and signs again.
+        SessionRenewed: "session.renewed", NotRetryable;
         /// The device is not paired, or no more.
         DeviceNotPaired: "device.not_paired", NotRetryable;
         /// The device is paired with another member than the one of the passkey.

@@ -34,6 +34,7 @@ use crate::hierarchy::{HouseholdKey, Key, MemberDek, NewCredentialKey};
 use crate::household_wrap::{AuthenticatedRecipient, MemberPrivateKey, PublicKeyWrapper};
 use crate::hpke_profile::{self, FixedSeed, TryCryptoRng, TryRng};
 use crate::key::{KEY_LEN, SymmetricKey};
+use crate::login_challenge::LoginChallengeKey;
 use crate::member_auth::{EnrollmentToken, MemberPublicKeys, PermanentMac, PreparedEnrollment};
 use crate::setup_certificate::SetupCertificate;
 use crate::written_secret::NewRecoverySecret;
@@ -245,6 +246,11 @@ pub fn setup_certificate(
     now: UtcMillis,
 ) -> Result<SetupCertificate, CryptoError> {
     SetupCertificate::planted(key, addresses, now)
+}
+
+/// The key of the challenges of logins that is `key`: the harness plants the key whose copies it then looks for.
+pub fn login_challenge_key(key: SymmetricKey) -> LoginChallengeKey {
+    LoginChallengeKey::from_key(key)
 }
 
 /// The address and length of the pool's locked pages, once it is locked.

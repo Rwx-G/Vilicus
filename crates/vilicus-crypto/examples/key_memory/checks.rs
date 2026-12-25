@@ -666,6 +666,19 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                 varying: &[],
             }
         }
+        "login-challenge" => {
+            let (ipad, opad) = material::hmac_states(&m.get(material::LOGIN_KEY));
+            PathPatterns {
+                held: vec!["login-key"],
+                all: vec![
+                    secret_pattern(m, "login-key", material::LOGIN_KEY),
+                    pattern("login-key-hmac-ipad", ipad),
+                    pattern("login-key-hmac-opad", opad),
+                ],
+                no_control: &[],
+                varying: &[],
+            }
+        }
         "set-mac" => {
             let set_key = m.set_key(path)?;
             let (ipad, opad) = material::hmac_states(&set_key);
@@ -843,6 +856,7 @@ fn main_group(m: &Material, path: &Path, report: &mut Report) -> io::Result<()> 
         "audit-spool",
         "audit-chain",
         "setup-certificate",
+        "login-challenge",
         "set-mac",
         "hpke-wrap",
         "hpke-open",

@@ -21,7 +21,7 @@
 //!   record set ([`WrapperSetKey`]) and the tags that authenticate a member's public keys and the
 //!   household key they receive ([`HouseholdKey::admit`]), compared in constant time, and for the
 //!   hash chain of the audit log ([`AuditChainKey`]) and what stands for parameters in its entries
-//!   ([`AuditParametersKey`]).
+//!   ([`AuditParametersKey`]), and for the challenges of logins ([`LoginChallengeKey`]).
 //! - **Hashing**: SHA-256 from aws-lc-rs ([`sha256`]).
 //! - **Signature**: ECDSA with P-256 and SHA-256 from aws-lc-rs. The Core signs the temporary certificate of an
 //!   instance that is not set up yet, and nothing else ([`SetupCertificate`]); it verifies the signatures of
@@ -144,6 +144,7 @@
 //! | commitment key | none outside the crate | the member DEK, `vilicus/v1/dek/hk-commitment-key/` |
 //! | member wrapping key | none outside the crate | the member DEK, `vilicus/v1/dek/wrap-key/` |
 //! | temporary certificate's key | [`SetupCertificate`] | the CSPRNG, for one run of the Core |
+//! | login challenge key | [`LoginChallengeKey`] | the CSPRNG, for one run of the Core |
 //!
 //! A module file key's context is the module, the partition and the key epoch (the root's
 //! version, the file's generation), so one file's key opens no other file, and the partition comes
@@ -214,6 +215,7 @@ mod hierarchy;
 mod household_wrap;
 mod hpke_profile;
 mod key;
+mod login_challenge;
 mod member_auth;
 mod memory;
 mod passkey_signature;
@@ -252,6 +254,7 @@ pub use household_wrap::{
     MemberPublicKey, PUBLIC_KEY_WRAPPER_VERSION, PublicKeyWrapper, UnconfirmedHouseholdKey,
 };
 pub use key::{KEY_LEN, SymmetricKey};
+pub use login_challenge::{LOGIN_NONCE_LEN, LoginChallengeKey};
 pub use member_auth::{
     AdmittedMember, ENROLLMENT_TOKEN_LEN, EnrollmentKeyWrap, EnrollmentTag, EnrollmentToken,
     FoundedHousehold, HouseholdKeyCommitment, InboxPrivateKey, InboxPublicKey, MEMBER_AUTH_VERSION,

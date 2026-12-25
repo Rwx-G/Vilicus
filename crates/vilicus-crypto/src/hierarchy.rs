@@ -82,6 +82,8 @@ pub enum Role {
     AuditSpoolKey,
     /// The private key of the temporary certificate, drawn at random (D138, D177).
     SetupCertificateKey,
+    /// The key of the challenges of logins, drawn at random (D183).
+    LoginChallengeKey,
     /// The SQLCipher key of `audit.db`, derived from the audit key (D114).
     AuditDatabaseKey,
     /// The key of the audit log's hash chain, derived from the audit key (D22).
@@ -130,6 +132,7 @@ impl Role {
             | (Self::AuditParametersKey, Self::AuditParametersKey)
             | (Self::AuditSpoolKey, Self::AuditSpoolKey)
             | (Self::SetupCertificateKey, Self::SetupCertificateKey)
+            | (Self::LoginChallengeKey, Self::LoginChallengeKey)
             | (Self::AuditDatabaseKey, Self::AuditDatabaseKey)
             | (Self::AuditChainKey, Self::AuditChainKey)
             | (Self::WrapperSetKey, Self::WrapperSetKey)

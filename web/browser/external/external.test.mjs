@@ -283,6 +283,10 @@ for (const name of BROWSERS) {
         if (mode === "product" && through === "direct") {
           test("AC1, AC3: links are told beside the frame, and none can be followed", async () => {
             await show(LINKS_NAME);
+            // Chrome leaves the frame out of a picture that is larger than the window, or taken after a scroll.
+            await page.setViewportSize({ width: 1280, height: 2000 });
+            await quiet();
+            await page.screenshot({ path: `${SHOTS}/${name}-external-links.png` });
             const frame = page.locator("iframe");
             assert.equal(await frame.getAttribute("sandbox"), "");
             assert.equal(await frame.getAttribute("src"), ORIGIN + pathOf(LINKS_NAME));
@@ -313,10 +317,6 @@ for (const name of BROWSERS) {
             assert.equal(popups.length, 0);
             const isScriptGone = await frameOf().locator("body").textContent();
             assert.notEqual(isScriptGone, "ran");
-            // Chrome paints no frame of another site into a picture larger than the window.
-            await page.setViewportSize({ width: 1280, height: 1400 });
-            await quiet();
-            await page.screenshot({ path: `${SHOTS}/${name}-external-links.png` });
           });
 
           test("AC5: the browser reads what was written, and nothing else", async () => {

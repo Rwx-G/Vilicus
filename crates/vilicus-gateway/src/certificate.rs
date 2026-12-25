@@ -111,7 +111,6 @@ fn examine(
         .all;
     let verify =
         |at| verify_server_cert_signed_by_trust_anchor(&leaf, &authorities, rest, at, algorithms);
-    verify(now)?;
     // The one that is trusted has no dates for `webpki`, so each is looked at by itself. Whatever else is refused of a
     // certificate that is asked alone says nothing.
     let of_dates = |one: &CertificateDer<'static>, at| {
@@ -123,12 +122,21 @@ fn examine(
             _ => Ok(()),
         }
     };
-    of_dates(authority, now)?;
+    let check = |at| verify(at).and_then(|()| of_dates(authority, at));
+    check(now)?;
+    // A file may have a certificate that nothing needs, whose end changes nothing: the end is the first one after which
+    // the others no longer lead to the authority.
     let after_all = UnixTime::since_unix_epoch(AFTER_ALL);
-    let end = |one| of_dates(one, after_all).err().as_ref().and_then(end_of);
-    let first_end = chain.iter().filter_map(end).min();
+    let last_second = |one| of_dates(one, after_all).err().as_ref().and_then(over_after);
+    let mut ends: Vec<_> = chain.iter().filter_map(last_second).collect();
+    ends.sort_unstable();
+    let is_the_end = |end: &u64| {
+        let next = UnixTime::since_unix_epoch(Duration::from_secs(end.saturating_add(1)));
+        *end >= now.as_secs() && check(next).is_err()
+    };
+    let end = ends.into_iter().find(is_the_end);
     Ok(ReadyCertificate {
-        valid_until: first_end.ok_or(none)?,
+        valid_until: end.and_then(instant).ok_or(none)?,
         has_own_authority: authorities
             .roots
             .first()
@@ -145,10 +153,19 @@ fn is_of_dates(error: &Error) -> bool {
 
 /// The end of the certificate that `error` says is over.
 fn end_of(error: &Error) -> Option<UtcMillis> {
+    over_after(error).and_then(instant)
+}
+
+/// The last second of the certificate that `error` says is over.
+fn over_after(error: &Error) -> Option<u64> {
     let Error::InvalidCertificate(Refusal::ExpiredContext { not_after, .. }) = error else {
         return None;
     };
-    let millis = i64::try_from(not_after.as_secs().saturating_mul(1000)).ok()?;
+    Some(not_after.as_secs())
+}
+
+fn instant(seconds: u64) -> Option<UtcMillis> {
+    let millis = i64::try_from(seconds.saturating_mul(1000)).ok()?;
     UtcMillis::from_millis(millis).ok()
 }
 

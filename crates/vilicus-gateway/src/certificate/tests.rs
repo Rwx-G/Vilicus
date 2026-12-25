@@ -81,7 +81,7 @@ fn a_whole_chain_is_ready() {
         ..Says::default()
     });
     assert_eq!(finding(&[&wide, &root]), ready(true));
-    // The end that comes first is told, whichever certificate has it.
+    // The end that comes first is told, whichever certificate that is needed has it.
     let early = Certificate::that(&Says {
         subject: "an authority",
         is_authority: true,
@@ -89,6 +89,36 @@ fn a_whole_chain_is_ready() {
         ..Says::default()
     });
     let CertificateFinding::Ready(told) = finding(&[&leaf(&early), &early]) else {
+        panic!("it is good");
+    };
+    let expected = UtcMillis::parse_rfc3339("2031-01-01T00:00:00Z").expect("valid");
+    assert_eq!(told.valid_until, expected);
+}
+
+/// A certificate that nothing needs says nothing of the end: one that is over, or that ends before the others. One that
+/// is needed does.
+#[test]
+fn the_end_is_of_what_the_chain_needs() {
+    let root = authority();
+    let ending = |subject, end| {
+        Certificate::that(&Says {
+            subject,
+            is_authority: true,
+            valid: [b"100101000000Z", end],
+            by: Some(&root),
+            ..Says::default()
+        })
+    };
+    let own = leaf(&root);
+    // The first is over since before the others began.
+    for end in [b"150101000000Z", b"291231235959Z", b"310101000000Z"] {
+        let unneeded = ending("between", end);
+        assert_eq!(finding(&[&own, &unneeded, &root]), ready(true));
+    }
+    let between = ending("between", b"310101000000Z");
+    let over = ending("another", b"291231235959Z");
+    let CertificateFinding::Ready(told) = finding(&[&leaf(&between), &over, &between, &root])
+    else {
         panic!("it is good");
     };
     let expected = UtcMillis::parse_rfc3339("2031-01-01T00:00:00Z").expect("valid");

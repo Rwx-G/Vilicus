@@ -36,7 +36,8 @@ use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
 use crate::audit::tests::{
-    Mode, PATIENT, SHORT, SPOOLING, Writer, audited, hash_of, hash_of_none, instance_key, owed,
+    Mode, PATIENT, SHORT, SPOOLING, STALLED, Writer, audited, hash_of, hash_of_none, instance_key,
+    owed,
 };
 use crate::audit::{Audited, Bounds, OwedEntry, Standing, Unrecorded};
 use crate::availability::{Fault, MonotonicClock};
@@ -2495,13 +2496,19 @@ fn a_refused_write_commits_nothing() {
 /// D173, point 8: the end of the Core has what waits in memory recorded, the last refusal of an action included.
 #[test]
 fn a_core_that_stops_has_what_waits_in_memory_recorded() {
-    let instance = Instance::with_a_spool_within("held-at-the-stop", SHORT);
+    let instance = Instance::with_a_spool_within("held-at-the-stop", STALLED);
     let (writers, _) = instance.open();
     let act = || {
         let acting = instance.act_of(&writers, Tier::HumanOnly, ("add", "once"));
         instance.runtime.block_on(acting)
     };
-    until(|| act().is_ok());
+    until(|| {
+        let ready = instance
+            .execution
+            .trail()
+            .ready(Tier::HumanOnly, Standing::Ordinary);
+        instance.runtime.block_on(ready).is_ok()
+    });
     let done = instance.writer.entries().len();
     instance.writer.set(Mode::Leaves);
     instance.writer.hang_up();

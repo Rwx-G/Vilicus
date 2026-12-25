@@ -115,6 +115,13 @@ impl Core {
         assert_eq!(self.append(0), Ok(Kept::Spooled));
     }
 
+    /// Returns once the link has nothing to do before the next entry: `core.db` has what the comparison found, which it
+    /// may be slow to write.
+    pub(super) fn settled(&self) {
+        self.writer.wait_compared(0);
+        until(|| self.kept().is_some() && self.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    }
+
     /// How many times the instance admin was told of `alert`.
     pub(super) fn told(&self, alert: InstanceAdminAlert) -> u32 {
         self.alerts.times_of(&Alert::from(alert))
@@ -971,7 +978,7 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
         ..PATIENT
     };
     let core = Core::of_size(paths, Writer::new(), bounds, size);
-    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    core.settled();
     let taken = core.writer.connections().1;
     // The first is with the writer until nobody waits for any of them.
     core.writer.set(Mode::Holds);

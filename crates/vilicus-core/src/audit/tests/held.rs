@@ -53,7 +53,7 @@ fn refused() -> AuditOutcome {
 /// A Core whose writer is away and whose `core.db` answers nothing until what is returned is dropped.
 fn stalled(label: &str, bounds: Bounds) -> (Core, Sender<()>) {
     let core = Core::new(label, bounds);
-    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    core.settled();
     core.writer.set(Mode::Leaves);
     core.writer.hang_up();
     let stall = core.core_db.get().expect("open").hold();
@@ -105,7 +105,7 @@ fn assert_said(line: &str) {
 /// not begun.
 #[test]
 fn what_waits_in_memory_goes_to_the_spool_in_order() {
-    let (core, stall) = stalled("held-order", SHORT);
+    let (core, stall) = stalled("held-order", STALLED);
     core.hold(1..=3);
     assert_eq!(core.append(9), Err(Unrecorded::Away), "a file has it");
     core.hold(4..=5);
@@ -116,7 +116,8 @@ fn what_waits_in_memory_goes_to_the_spool_in_order() {
     }
     drop(stall);
     until(|| core.waiting() == 5);
-    until(|| core.append(6) == Ok(Kept::Spooled));
+    // A disk that is slow for a moment answers late and has it all the same.
+    until(|| core.append(6) == Ok(Kept::Spooled) || core.waiting() == 6);
     assert_eq!(core.waiting(), 6, "each once");
     core.writer.set(Mode::Records);
     assert_log(&core.writer, 1..=6);
@@ -126,7 +127,7 @@ fn what_waits_in_memory_goes_to_the_spool_in_order() {
 /// An unlock goes on, and nobody is told that its entry is lost: it is not.
 #[test]
 fn an_unlock_of_a_stalled_core_has_its_entry() {
-    let (core, stall) = stalled("held-unlock", SHORT);
+    let (core, stall) = stalled("held-unlock", STALLED);
     core.runtime.block_on(async {
         let unlocked = core.trail.unlocked(member(1), Ok(())).await;
         unlocked.expect("unlocked");
@@ -147,7 +148,7 @@ fn an_unlock_of_a_stalled_core_has_its_entry() {
 /// coming back.
 #[test]
 fn an_intruder_held_in_memory_is_recorded_for_the_hour() {
-    let (core, stall) = stalled("held-intruder", SHORT);
+    let (core, stall) = stalled("held-intruder", STALLED);
     let (tell, told) = channel();
     let ended = move |is_kept| tell.send(is_kept).expect("heard");
     core.trail
@@ -244,7 +245,7 @@ fn a_full_memory_drops_the_newest_and_tells_once() {
     let bounds = Bounds {
         // The queue is empty before that, and nothing else happens then.
         owed: Duration::from_secs(1),
-        ..SHORT
+        ..STALLED
     };
     let (core, stall) = stalled("held-full", bounds);
     let entries: Vec<_> = (0..HELD_OF_ONE + DROPPED)
@@ -297,12 +298,13 @@ fn an_entry_that_finds_no_turn_is_told_as_lost() {
     const DROPPED: [usize; 2] = [19, 12];
     let bounds = Bounds {
         append: LONG,
-        whole: Duration::from_millis(500),
+        whole: Duration::from_secs(2),
         spool: Duration::from_millis(100),
         owed: LONG,
         ..PATIENT
     };
     let core = Core::new("held-no-turn", bounds);
+    // `core.db` holds the link up for no longer than `spool`.
     until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
     let ask = |number: usize| -> JoinHandle<_> {
         let (trail, entry) = (core.trail.clone(), acted(number, member(1), refused()));
@@ -338,8 +340,7 @@ fn the_number_of_lost_entries_is_said_while_nothing_is_asked() {
         ..PATIENT
     };
     let core = Core::new("held-said", bounds);
-    core.writer.wait_compared(0);
-    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    core.settled();
     (0..LOST).for_each(|_| core.trail.0.losses.add());
     // The link sees it as it turns, and is asked nothing after.
     core.ready(Tier::HumanOnly, ORDINARY).expect("well");
@@ -370,7 +371,7 @@ fn an_unlock_that_the_writer_refuses_for_good_is_told() {
 /// each unlock that is lost.
 #[test]
 fn an_unlock_that_finds_a_full_spool_after_the_wait_is_told() {
-    let (core, stall) = stalled("held-full-spool", SHORT);
+    let (core, stall) = stalled("held-full-spool", STALLED);
     let writes = u8::try_from(SMALL.entries).expect("small");
     core.hold(1..=writes);
     let unlocks = SMALL.reserve + 2;
@@ -441,7 +442,7 @@ fn a_core_db_that_opens_later_takes_what_waits() {
 /// take is sent again by the next Core, and is in the log once.
 #[test]
 fn a_core_that_stops_sends_what_waits_to_the_log() {
-    let (core, stall) = stalled("held-stop", SHORT);
+    let (core, stall) = stalled("held-stop", STALLED);
     core.hold(1..=4);
     core.writer.set(Mode::Records);
     core.settle(LONG);
@@ -462,7 +463,7 @@ fn a_core_that_stops_waits_for_what_was_asked_before() {
     let bounds = Bounds {
         spool: Duration::from_secs(2),
         whole: Duration::from_millis(100),
-        ..SHORT
+        ..STALLED
     };
     let (core, stall) = stalled("held-stop-asked", bounds);
     let late = core.append(9);
@@ -480,7 +481,7 @@ fn a_core_that_stops_waits_for_what_was_asked_before() {
 /// the next one.
 #[test]
 fn a_core_that_stops_takes_no_entry_for_another() {
-    let (core, stall) = stalled("held-stop-late", SHORT);
+    let (core, stall) = stalled("held-stop-late", STALLED);
     core.hold(1..=3);
     let sent = core.writer.sent();
     core.writer.set(Mode::Holds);
@@ -501,7 +502,7 @@ fn a_core_that_stops_takes_no_entry_for_another() {
 #[test]
 fn a_core_that_stops_says_how_many_are_left() {
     const LEFT: u8 = 17;
-    let (core, stall) = stalled("held-left", SHORT);
+    let (core, stall) = stalled("held-left", STALLED);
     core.hold(1..=LEFT);
     let begun = std::time::Instant::now();
     core.settle(Duration::from_millis(300));

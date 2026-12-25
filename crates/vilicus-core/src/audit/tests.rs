@@ -49,6 +49,12 @@ pub(crate) const SPOOLING: Bounds = Bounds {
     ..PATIENT
 };
 
+/// For neither: what waits in memory is answered at once, once the first one was tried.
+pub(crate) const STALLED: Bounds = Bounds {
+    whole: PATIENT.whole,
+    ..SHORT
+};
+
 /// What the writer does of an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {

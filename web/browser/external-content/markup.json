@@ -36,7 +36,7 @@
       "shown": "<b>after</b>"
     },
     {
-      "html": "<svg><svg></svg><img src=\"{A}\"></svg>after",
+      "html": "<svg><svg></svg>gone<img src=\"{A}\"></svg>after",
       "name": "svg-nested",
       "shown": "after"
     },
@@ -76,7 +76,7 @@
       "shown": "<i>a</i>&lt;/plaintext&gt;&lt;img src=&quot;{A}&quot;&gt;"
     },
     {
-      "html": "<template><template></template><img src=\"{A}\"></template>after",
+      "html": "<template>a<template>b</template>c<img src=\"{A}\"></template>after",
       "name": "template-nested",
       "shown": "after"
     },

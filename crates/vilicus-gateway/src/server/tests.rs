@@ -180,13 +180,14 @@ const RECORD: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 const LEFT_OUT: &str = "and more";
 
 /// A Core that has external content, and an answer to nothing else but whom to serve.
-fn core_with_content(html: &'static str) -> FakeCore {
+fn core_with_content(html: &str) -> FakeCore {
+    let html = html.to_owned();
     FakeCore::answering(move |request| {
         Some(match request {
             GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(NOT_SET_UP)),
             GatewayRequest::ExternalContent { id, .. } if id.to_string() == RECORD => {
                 Ok(GatewayReply::ExternalContent(ExternalContent {
-                    html: html.to_owned(),
+                    html: html.clone(),
                     is_cut: html.contains(LEFT_OUT),
                 }))
             }
@@ -299,12 +300,17 @@ fn the_links_of_external_content_are_told_to_the_client() {
 /// What the Core left out is told as what the reader leaves out.
 #[test]
 fn what_the_core_left_out_is_told() {
-    for (html, is_whole) in [("a", true), (LEFT_OUT, false)] {
+    let links = "<a href=\"/a\">b</a>".repeat(501);
+    for (html, is_whole, has_all_links) in [
+        ("a", true, true),
+        (LEFT_OUT, false, true),
+        (links.as_str(), true, false),
+    ] {
         let core = core_with_content(html);
         let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
         let got = get(&mut gateway.tcp(), &links_path()).expect("answered");
-        let told = format!("\"is_whole\":{is_whole}");
-        assert!(got.body.contains(&told), "{html}: {}", got.body);
+        let told = format!("\"is_whole\":{is_whole},\"has_all_links\":{has_all_links}");
+        assert!(got.body.contains(&told), "{told}: {}", got.body);
     }
 }
 

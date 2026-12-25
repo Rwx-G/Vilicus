@@ -381,6 +381,17 @@ fn an_address_is_told_as_a_browser_reads_it() {
     }
 }
 
+/// A browser keeps the first of an attribute that is given twice, however it is written.
+#[test]
+fn of_two_addresses_of_a_link_the_first_is_told() {
+    for html in [
+        "<a href=\"https://evil.example/\" href=\"https://good.example/\">x</a>",
+        "<a href=https://evil.example/ HREF='https://good.example/'>x</a>",
+    ] {
+        assert_eq!(addresses(html), ["https://evil.example/"], "{html}");
+    }
+}
+
 #[test]
 fn an_address_that_is_too_long_is_told_as_such() {
     let long = |len: usize| {

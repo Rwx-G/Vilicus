@@ -22,7 +22,7 @@ fn of(html: &str) -> Answer {
 }
 
 fn asked(core: &FakeCore, host: Option<&str>, method: &Method, target: &str) -> Response<Document> {
-    asked_with(core, host, method, target, &session_cookie())
+    asked_with(core, host, method, target, &session_cookie(), false)
 }
 
 fn asked_with(
@@ -31,6 +31,7 @@ fn asked_with(
     method: &Method,
     target: &str,
     cookie: &str,
+    has_body: bool,
 ) -> Response<Document> {
     let headers = HeaderMap::from_iter([(COOKIE, cookie.parse().expect("a value"))]);
     let host = host.map(|host| host.parse().expect("a host"));
@@ -38,7 +39,7 @@ fn asked_with(
     let runtime = Builder::new_current_thread().enable_all().build();
     runtime.expect("runtime").block_on(async {
         let core = Core::at(core.socket.clone(), SOON);
-        answer(&core, None, host.as_ref(), method, &uri, &headers, false).await
+        answer(&core, None, host.as_ref(), method, &uri, &headers, has_body).await
     })
 }
 
@@ -180,6 +181,25 @@ fn no_content_and_no_refusal_adds_a_header() {
     }
 }
 
+/// A phone makes links of numbers and addresses by itself, which nobody was told of.
+#[test]
+fn a_browser_is_asked_to_make_no_links_of_its_own() {
+    let core = FakeCore::answering(|_| Some(of("+15550100")));
+    let document = text(asked(&core, Some(HOST), &Method::GET, RECORD));
+    let (head, body) = document.split_once("</head>").expect("a head");
+    assert!(body.contains("+15550100"));
+    let (_, content) = head
+        .split_once("<meta name=\"format-detection\" content=\"")
+        .expect("asked");
+    let (content, _) = content.split_once('"').expect("ended");
+    for what in ["telephone", "date", "address", "email"] {
+        assert!(
+            content.split(", ").any(|one| one == format!("{what}=no")),
+            "{what}"
+        );
+    }
+}
+
 /// D182: an id is no proof of a right. Who shows no session is answered as if there were no such record, and the Core
 /// hears of it only with the session, which it decides by.
 #[test]
@@ -187,9 +207,11 @@ fn content_is_asked_for_in_a_session_alone() {
     let core = FakeCore::answering(|_| Some(of("a")));
     let own = session_cookie();
     for cookie in ["", "a=b", &own[..own.len() - 1], &format!("{own}; {own}")] {
-        let response = asked_with(&core, Some(HOST), &Method::GET, RECORD, cookie);
+        let response = asked_with(&core, Some(HOST), &Method::GET, RECORD, cookie, false);
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{cookie}");
     }
+    let with_body = asked_with(&core, Some(HOST), &Method::GET, RECORD, &own, true);
+    assert_eq!(with_body.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert!(core.asked().is_empty());
     let response = asked(&core, Some(HOST), &Method::GET, RECORD);
     assert_eq!(response.status(), StatusCode::OK);

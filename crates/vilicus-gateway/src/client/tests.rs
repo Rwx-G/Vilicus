@@ -140,7 +140,8 @@ fn code(answer: Result<GatewayReply, AskError>) -> String {
 /// The Core may answer the second request before the first, over the same connection.
 #[test]
 fn each_request_gets_its_own_answer_whatever_the_order() {
-    let count = AtomicUsize::new(0);
+    let begun = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&begun);
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let fake = FakeCore::answering(move |_| {
@@ -154,7 +155,7 @@ fn each_request_gets_its_own_answer_whatever_the_order() {
     runtime().block_on(async {
         let slow = Arc::clone(&core);
         let first = tokio::spawn(async move { slow.ask(None, LOOK).await });
-        asked(&fake, 1).await;
+        reached(&begun, 1).await;
         for expected in ["test.second", "test.third"] {
             assert_eq!(code(core.ask(None, LOOK).await), expected);
         }
@@ -163,6 +164,17 @@ fn each_request_gets_its_own_answer_whatever_the_order() {
         assert_eq!(code(first.await.expect("ran")), "test.first");
     });
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
+}
+
+/// Waits until the Core began `count` answers. A request is known as asked before its answer begins, so one that is
+/// asked later could begin first.
+async fn reached(begun: &AtomicUsize, count: usize) {
+    let all = async {
+        while begun.load(Ordering::SeqCst) < count {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    timeout(SOON, all).await.expect("begun");
 }
 
 /// Waits until the Core was asked `count` times.
@@ -243,7 +255,8 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
 /// meanwhile.
 #[test]
 fn one_address_has_its_share_of_the_places() {
-    let count = AtomicUsize::new(0);
+    let begun = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&begun);
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let fake = FakeCore::answering(move |_| {
@@ -262,7 +275,7 @@ fn one_address_has_its_share_of_the_places() {
                 tokio::spawn(async move { core.ask(one, LOOK).await })
             })
             .collect();
-        asked(&fake, REQUESTS_OF_ONE_PEER).await;
+        reached(&begun, REQUESTS_OF_ONE_PEER).await;
         for left in &of_one {
             left.abort();
         }

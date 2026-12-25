@@ -8,7 +8,7 @@
 use hyper::body::Bytes;
 use hyper::header::{
     ACCEPT, ACCEPT_LANGUAGE, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap,
-    HeaderName, HeaderValue, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+    HeaderName, HeaderValue, REFERRER_POLICY, VARY, X_CONTENT_TYPE_OPTIONS,
 };
 use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
@@ -132,31 +132,54 @@ fn file(asset: &Asset) -> Response<Content> {
 }
 
 /// The document in the language the browser prefers of those there are (RFC 9110, 12.5.4), whatever the country, and
-/// in the first of them when it names none (Story 7.4, AC2). What cannot be read is no preference.
+/// in the first of them when it names none (Story 7.4, AC2). A `*` is each language the browser does not name. What
+/// cannot be read is no preference.
 fn preferred_document(headers: &HeaderMap) -> &'static str {
-    let (_, mut preferred) = DOCUMENTS[0];
-    let mut most = 0.0;
     let values = headers.get_all(ACCEPT_LANGUAGE).iter();
-    for range in values
+    let ranges: Vec<_> = values
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-    {
-        let (tag, weight) = range.split_once(';').unwrap_or((range, "q=1"));
-        let language = tag.trim().split('-').next().unwrap_or_default();
-        let weight = weight.trim().strip_prefix("q=").and_then(|weight| {
-            let weight = weight.parse::<f32>().ok()?;
-            (weight <= 1.0).then_some(weight)
-        });
-        let document = DOCUMENTS
+        .filter_map(|range| {
+            let (tag, weight) = range.split_once(';').unwrap_or((range, "q=1"));
+            let language = tag.trim().split('-').next()?;
+            Some((language, weight_of(weight.trim())?))
+        })
+        .collect();
+    let document_in = |language: &str| {
+        DOCUMENTS
             .iter()
-            .find(|(each, _)| each.eq_ignore_ascii_case(language));
-        if let (Some(weight), Some((_, document))) = (weight, document)
-            && weight > most
+            .find(|(each, _)| each.eq_ignore_ascii_case(language))
+    };
+    let unnamed = DOCUMENTS.iter().find(|(each, _)| {
+        ranges
+            .iter()
+            .all(|(language, _)| !each.eq_ignore_ascii_case(language))
+    });
+    let (_, mut preferred) = DOCUMENTS[0];
+    let mut most = 0.0;
+    for (language, weight) in &ranges {
+        let document = match *language {
+            "*" => unnamed,
+            language => document_in(language),
+        };
+        if let Some((_, document)) = document
+            && *weight > most
         {
-            (most, preferred) = (weight, document);
+            (most, preferred) = (*weight, document);
         }
     }
     preferred
+}
+
+/// The weight that `parameter` gives, `q=` and a number from 0 to 1 with no sign or exponent (RFC 9110, 12.4.2).
+fn weight_of(parameter: &str) -> Option<f32> {
+    let number = parameter.strip_prefix(['q', 'Q'])?.strip_prefix('=')?;
+    let is_plain = number.starts_with(['0', '1'])
+        && number
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.');
+    let weight = number.parse().ok()?;
+    (is_plain && weight <= 1.0).then_some(weight)
 }
 
 fn document(
@@ -170,7 +193,11 @@ fn document(
     let policy = HeaderValue::from_str(&policy(content.as_deref()))
         .unwrap_or(HeaderValue::from_static(ASSET_POLICY));
     let body = Bytes::from_static(preferred_document(headers).as_bytes());
-    written(status, DOCUMENT_TYPE, "no-store", policy, body)
+    let mut response = written(status, DOCUMENT_TYPE, "no-store", policy, body);
+    // For a proxy that is set to keep what it was told not to.
+    let headers = response.headers_mut();
+    headers.insert(VARY, HeaderValue::from_name(ACCEPT_LANGUAGE));
+    response
 }
 
 /// The policy of a document (AD-19): scripts, styles, images and requests of its own origin alone, one Trusted

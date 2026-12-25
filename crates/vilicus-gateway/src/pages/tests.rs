@@ -172,6 +172,15 @@ fn a_page_is_in_the_language_the_browser_prefers() {
         (&["*"], "en"),
         (&["fr;q=0"], "en"),
         (&["fr;q=0, en;q=0"], "en"),
+        (&["fr, en"], "fr"),
+        (&["fr;Q=0.9,en;q=0.1"], "fr"),
+        // `*` is the languages the browser does not name.
+        (&["en;q=0,*"], "fr"),
+        (&["en;q=0", "*;q=0.1"], "fr"),
+        (&["de,*;q=0.5"], "en"),
+        (&["fr,*;q=0.5"], "fr"),
+        (&["fr;q=0.5,*;q=0.8"], "en"),
+        (&["en;q=0.5,*;q=0"], "en"),
         // As many letters, or more, are another language.
         (&["fro"], "en"),
         (&["frr-DE"], "en"),
@@ -181,6 +190,10 @@ fn a_page_is_in_the_language_the_browser_prefers() {
         (&["fr;q=-1"], "en"),
         (&["fr;q="], "en"),
         (&["fr;level=1"], "en"),
+        (&["fr;q=1e0"], "en"),
+        (&["fr;q=+1"], "en"),
+        (&["fr;q=.5"], "en"),
+        (&["fr;q=0.5.5"], "en"),
         (&["", ";;,,q=1", "fr;q=0.1"], "fr"),
     ] {
         for kind in [Kind::Https, Kind::Overlay, Kind::Proxy, Kind::Setup] {
@@ -262,6 +275,9 @@ fn every_file_of_the_client_has_the_same_guards() {
             !target.starts_with("/assets/"),
             "{target}"
         );
+        let varies = response.headers().get("vary").map(HeaderValue::as_bytes);
+        let expected = (!target.starts_with("/assets/")).then_some(&b"accept-language"[..]);
+        assert_eq!(varies, expected, "{target}");
     }
 }
 

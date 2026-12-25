@@ -1,9 +1,13 @@
-//! The challenges of logins (Story 7.6; D183): anybody may ask the Core for one, so it keeps nothing of them.
+//! The challenges of logins (Story 7.6; D183): anybody may ask the Core for one, so it keeps nothing of them. The
+//! nonces of devices and the challenges by which a session is proven again (Story 7.7; D184) are made the same way.
 //!
 //! A challenge is the HMAC-SHA-256, under a key drawn for one run of the Core, of a number drawn at random and of
 //! the moment it was given. The browser brings back that number and that moment beside the assertion, and the Core
 //! makes the challenge again. Whoever brings others has the challenge of nobody: to have it signed they would
-//! need its value, which only the holder of the key can tell.
+//! need its value, which only the holder of the key can tell. Each kind has a domain of its own, so that one is never
+//! another, and those that are for a device or a session are made of it too.
+
+use vilicus_types::SHA256_LEN;
 
 use crate::aws_lc::{self, HMAC_SHA256_LEN};
 use crate::derive::Label;
@@ -14,6 +18,12 @@ use crate::key::SymmetricKey;
 
 /// The domain of the MAC input, which starts with it and its end byte.
 pub(crate) const LOGIN_CHALLENGE_DOMAIN: Label = crate::label!("vilicus/v1/login-challenge");
+
+/// The same for the nonce a device signs to have a session bound to it.
+pub(crate) const DEVICE_NONCE_DOMAIN: Label = crate::label!("vilicus/v1/device-nonce");
+
+/// The same for the challenge by which the member of a session shows again who they are.
+pub(crate) const SESSION_PROOF_DOMAIN: Label = crate::label!("vilicus/v1/session-proof");
 
 /// Bytes of the random number of a login.
 pub const LOGIN_NONCE_LEN: usize = 16;
@@ -57,8 +67,39 @@ impl LoginChallengeKey {
         nonce: &[u8; LOGIN_NONCE_LEN],
         at: u64,
     ) -> Result<[u8; HMAC_SHA256_LEN], CryptoError> {
-        let [label, end] = LOGIN_CHALLENGE_DOMAIN.encoded();
-        let input: [&[u8]; 4] = [label, end, nonce, &at.to_be_bytes()];
+        self.made_of(&LOGIN_CHALLENGE_DOMAIN, &[], nonce, at)
+    }
+
+    /// The nonce for the device `device`, of this number and this moment.
+    pub fn device_nonce(
+        &self,
+        device: &[u8; 16],
+        nonce: &[u8; LOGIN_NONCE_LEN],
+        at: u64,
+    ) -> Result<[u8; HMAC_SHA256_LEN], CryptoError> {
+        self.made_of(&DEVICE_NONCE_DOMAIN, device, nonce, at)
+    }
+
+    /// The challenge that proves again the session of the handle `session`, of this number and this moment.
+    pub fn session_proof(
+        &self,
+        session: &[u8; SHA256_LEN],
+        nonce: &[u8; LOGIN_NONCE_LEN],
+        at: u64,
+    ) -> Result<[u8; HMAC_SHA256_LEN], CryptoError> {
+        self.made_of(&SESSION_PROOF_DOMAIN, session, nonce, at)
+    }
+
+    /// `of` has one length in each domain, so no two inputs are the same bytes.
+    fn made_of(
+        &self,
+        domain: &Label,
+        of: &[u8],
+        nonce: &[u8; LOGIN_NONCE_LEN],
+        at: u64,
+    ) -> Result<[u8; HMAC_SHA256_LEN], CryptoError> {
+        let [label, end] = domain.encoded();
+        let input: [&[u8]; 5] = [label, end, of, nonce, &at.to_be_bytes()];
         let challenge = self
             .key
             .slot()

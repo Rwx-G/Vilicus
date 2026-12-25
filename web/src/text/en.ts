@@ -82,7 +82,48 @@ export const en = {
     "If the server does not ask for a number, or refuses this one, do not go on: run the command again there. Give this number to nobody.",
   "setup.destination": "Choose where Vilicus alerts you",
   "setup.destination.explanation":
-    "The admin recovery code is good. Vilicus now needs a way to alert you when no page is open. This version cannot set one up yet, so the setup stops here, and is not finished. You will go on from here with a later version.",
+    "The admin recovery code is good. Vilicus now needs a way to alert you when no page is open, for example before its certificate ends.",
+  "alerts.app": "Get the alerts on your phone",
+  "alerts.app.install": "Install the app ntfy on your phone. It is free, and it is in the app stores.",
+  "alerts.app.subscribe": "In the app, add a subscription to this topic:",
+  "alerts.app.subscribe.own": "In the app, add a subscription to this topic, and choose your own server there:",
+  "alerts.app.allow": "Let the app show notifications when the phone asks.",
+  "alerts.topic": "Topic",
+  "alerts.topic.words": "{topic:text}",
+  "alerts.topic.secret":
+    "Vilicus made this topic up for you. Keep it to yourself: whoever knows it sees when Vilicus alerts you. The notifications do not say what about.",
+  "alerts.server": "Which server carries the notifications?",
+  "alerts.server.explanation": "It carries them from Vilicus to your phone. It sees when Vilicus alerts you, and not what about.",
+  "alerts.server.app": "ntfy.sh, the server of the app",
+  "alerts.server.app.explanation":
+    "A server on the internet: it also learns the address of your internet connection. Nothing to install at home.",
+  "alerts.server.own": "A server of my own, the better choice if you have one",
+  "alerts.server.own.explanation": "It has to understand what ntfy understands, over HTTPS with TLS 1.3.",
+  "alerts.host": "Name of the server",
+  "alerts.token": "Access token, if the server asks for one",
+  "alerts.home": "Is it on the network of the household? Then name it first, or Vilicus does not reach it.",
+  "alerts.home.name": "Name a server on my network",
+  "alerts.send": "Send a test",
+  "alerts.trying": "One moment. This can take half a minute.",
+  "alerts.sent_in_doubt":
+    "Vilicus did not answer. If the notification arrives, go on here. Otherwise go back and send another test.",
+  "alerts.arrived": "What does the notification show?",
+  "alerts.arrived.explanation":
+    "A test is on its way to your phone. It ends with 8 letters and digits in brackets. They are good for 10 minutes.",
+  "alerts.reference": "The 8 letters and digits",
+  "alerts.check": "Check",
+  "alerts.nothing": "Nothing arrived?",
+  "alerts.nothing.explanation":
+    "Compare the topic in the app with the one of Vilicus, letter by letter. Look whether the phone lets the app show notifications. Then send another test.",
+  "alerts.nothing.back": "Go back and send another",
+  "alerts.kept_in_doubt": "Vilicus did not answer. Reload this page: it says whether this step is done.",
+  "alerts.back": "Go back",
+  "alerts.confirm":
+    "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
+  "alerts.confirm.token": "With the access token you typed.",
+  "alerts.change": "Change where Vilicus alerts you",
+  "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
+  "alerts.keep": "Change nothing",
   "setup.secret": "Write down the backup secret",
   "setup.secret.explanation":
     "Backups of Vilicus are encrypted. This secret alone opens them if the server is lost, so it has to be somewhere else than on the server.",
@@ -411,6 +452,22 @@ export const en = {
   "error.step_up.in_doubt":
     "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
   "error.instance.admin_only": "Only the person who administers Vilicus can do this.",
+  "error.push.host":
+    "This is not the name of a server, or not a port. A name looks like push.example.org, and a port is a number from 1 to 65535.",
+  "error.push.topic":
+    "Vilicus cannot use this topic. Reload this page to get another one.",
+  "error.push.token":
+    "This is not an access token. Copy it again, without spaces.",
+  "error.push.guessable":
+    "Somebody could guess this topic. Reload this page to get another one.",
+  "error.push.too_many":
+    "Vilicus sent many tests in the last hour. Wait a while, then send another.",
+  "error.push.not_sent":
+    "The server did not take the test. Check its name, and whether it is on the network of the household. Then send another.",
+  "error.push.over":
+    "This test is over. Send another one.",
+  "error.push.reference":
+    "These are not the letters and digits of the last test. Look at the newest notification.",
   "error.private_destination.host":
     "This is not the name of a server. Write a name such as push.home.arpa, without https:// and not an address.",
   "error.private_destination.port": "This is not a port. It is a number from 1 to 65535.",

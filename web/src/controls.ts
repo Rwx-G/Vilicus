@@ -37,6 +37,12 @@ export const controls = css`
   button:hover {
     background: var(--accent-hover);
   }
+  /* What a member can do instead of what the page is there for. */
+  button.other {
+    border-color: var(--quiet);
+    background: transparent;
+    color: var(--ink);
+  }
   h1:focus {
     outline: none;
   }

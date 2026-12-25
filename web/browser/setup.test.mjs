@@ -45,10 +45,12 @@ before(async () => {
   assert.equal(launched.version(), browser.version);
   context = await launched.newContext({ locale: language });
   page = await context.newPage();
-  page.on("pageerror", (error) => faults.push(String(error)));
+  // Firefox tells what a policy refuses as an error of the page.
+  const isFault = (told) => !told.includes(OF_PLAYWRIGHT);
+  page.on("pageerror", (error) => faults.push(...[String(error)].filter(isFault)));
   page.on("console", (message) => {
-    if (/content.security|trusted/i.test(message.text()) && !message.text().includes(OF_PLAYWRIGHT)) {
-      faults.push(message.text());
+    if (/content.security|trusted/i.test(message.text())) {
+      faults.push(...[message.text()].filter(isFault));
     }
   });
   page.on("response", async (response) => {
@@ -88,6 +90,14 @@ const lose = (path) =>
       throw new TypeError("lost");
     };
   }, path);
+
+/** The reference of the last of `count` notifications, which came to `topic`. */
+async function arrivedAt(topic, count) {
+  const pushed = await host({ pushed: {} });
+  assert.equal(pushed.length, count);
+  assert.equal(pushed.at(-1).topic, topic);
+  return pushed.at(-1).text.match(/\((\w{8})\)$/)[1];
+}
 
 /** What the page of another browser shows first. */
 async function elsewhere(key) {
@@ -151,10 +161,27 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   await title("setup.destination").waitFor(BY_ITSELF);
   await shoot("destination");
 
-  // This version has no page for the destination (Story 8.1).
-  const { member } = JSON.parse(answers.findLast((answer) => answer.includes("proof_minutes") && !answer.includes("session\"")));
-  await host({ destination_confirmed: { member } });
+  // AC3: where the alerts go. The answer to the first test is lost, and the test arrives all the same.
+  await page.getByRole("radio", { name: text("alerts.server.app"), exact: true }).check();
+  const topic = await page.locator("code").textContent();
+  await shoot("destination-app");
+  await lose(routes.testDestination.path);
+  await button("alerts.send").click();
+  await says("alerts.sent_in_doubt");
+  await shoot("destination-sent");
+  // The phone dropped the page while the operator was in the app.
   await page.reload();
+  const reference = page.getByRole("textbox", { name: text("alerts.reference"), exact: true });
+  await reference.fill("22222222");
+  await button("alerts.check").click();
+  await says("error.push.reference");
+  await button("alerts.nothing.back").click();
+  await page.getByRole("radio", { name: text("alerts.server.app"), exact: true }).check();
+  assert.equal(await page.locator("code").textContent(), topic, "the one they subscribed to");
+  await button("alerts.send").click();
+  await reference.waitFor();
+  await reference.fill(await arrivedAt(topic, 2));
+  await button("alerts.check").click();
   await title("setup.secret").waitFor();
   await shoot("secret-before");
   await button("setup.secret.show").click();
@@ -187,6 +214,26 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   await title("setup.finished").waitFor();
   await says("setup.second_passkey");
   await shoot("finished");
+
+  // AC7: another destination is confirmed with the passkey first, and takes the place once its test arrived.
+  await button("alerts.change").click();
+  await page.getByRole("radio", { name: text("alerts.server.own"), exact: true }).check();
+  await page.getByRole("textbox", { name: text("alerts.host"), exact: true }).fill("push.example.org");
+  await page.getByRole("textbox", { name: text("alerts.token"), exact: true }).fill("tk_1");
+  const other_topic = await page.locator("code").textContent();
+  assert.notEqual(other_topic, topic);
+  await shoot("destination-own");
+  await button("alerts.send").click();
+  await title("confirm.waiting").waitFor();
+  for (const what of ["push.example.org", other_topic]) {
+    await page.getByText(what, { exact: true }).waitFor();
+  }
+  await shoot("destination-confirm");
+  await button("action.confirm").click();
+  await reference.waitFor();
+  await reference.fill(await arrivedAt(other_topic, 3));
+  await button("alerts.check").click();
+  await title("setup.finished").waitFor();
 
   // AC5: the admin recovery code went to root alone, and nothing of either is in the log.
   const log = String(await host({ audited: {} }));

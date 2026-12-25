@@ -36,9 +36,9 @@ function stepView(step: SetupStep, proofMinutes: number): InstanceView {
       return {
         title: "setup.destination",
         explanation: "setup.destination.explanation",
-        again: "when_seen",
-        offer: "sign_out",
-        proofMinutes,
+        // What is typed does not go when the member comes back from the app.
+        again: "never",
+        offer: "setup_destination",
       };
     case "backup_secret":
       // What is on paper by halves does not go when the page is seen again.
@@ -48,12 +48,20 @@ function stepView(step: SetupStep, proofMinutes: number): InstanceView {
         title: "setup.finished",
         explanation: "setup.finished.explanation",
         again: "when_seen",
-        offer: "sign_out",
+        offer: "finished",
         proofMinutes,
         advice: "setup.second_passkey",
       };
   }
 }
+
+/** The administrator wants to be alerted elsewhere. Until the test arrived there, nothing changes. */
+export const otherDestination: InstanceView = {
+  title: "setup.destination",
+  explanation: "alerts.change.explanation",
+  again: "never",
+  offer: "change_destination",
+};
 
 /** The member has to show that it is still them. */
 export const unproven: InstanceView = {

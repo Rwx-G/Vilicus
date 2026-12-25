@@ -1029,6 +1029,10 @@ for (const browser of BROWSERS) {
               await page.goto(`${inSetup.get(state) === AT_NAME ? GATEWAY : ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");
               await page.getByRole("heading", { level: 1 }).filter({ hasNotText: asking }).waitFor();
+              if (ofSession.get(state)?.kind === "destination") {
+                // With a server of one's own there is the most to say.
+                await page.getByRole("radio", { name: textIn(language, "alerts.server.own"), exact: true }).check();
+              }
               // The browser's own larger letters: every length of the client is in `rem`.
               const outside = await page.evaluate(() => {
                 const { shadowRoot } = document.querySelector("vilicus-shell");

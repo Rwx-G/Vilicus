@@ -145,6 +145,26 @@ export type AdministratorFailure = Failure | NoAssertion;
 /** What the administrator is told when a step of the secret was refused. */
 export const secretErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
 
+/** So many that a random byte gives each as often, and none that is read as another. */
+const SYMBOLS = "abcdefghijkmnpqrstuvwxyz23456789";
+const GROUPS = 5;
+const GROUP = 5;
+
+/** A topic that nobody guesses: whoever knows it reads the alerts. It is typed on a phone, so it is in groups. */
+export function newTopic(): string {
+  const groups = Array.from({ length: GROUPS }, () => {
+    const random = crypto.getRandomValues(new Uint8Array(GROUP));
+    return Array.from(random, (byte) => {
+      const place = byte % SYMBOLS.length;
+      return SYMBOLS.slice(place, place + 1);
+    }).join("");
+  });
+  return groups.join("-");
+}
+
+/** What the administrator is told when nothing goes to where they want to be alerted. */
+export const alertsErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
 /** What the operator is told of it. */
 export function administratorErrorKey(failure: AdministratorFailure): TextKey {
   switch (failure.kind) {

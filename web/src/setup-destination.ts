@@ -1,0 +1,324 @@
+import { html, nothing, type TemplateResult } from "lit";
+
+import { type Cbor, fieldsOf, type Foreign, textOf } from "./api/cbor.ts";
+import { type PushDestination, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
+import { change, isDestinationNext, isSessionState } from "./api/request.ts";
+import { Component } from "./component.ts";
+import { Confirm } from "./confirm.ts";
+import { controls } from "./controls.ts";
+import "./foreign.ts";
+import { language } from "./language.ts";
+import "./private-destinations.ts";
+import { alertsErrorKey, isInDoubt, newTopic, understood } from "./setup.ts";
+import { steps } from "./setup-style.ts";
+import { type TextKey, text } from "./text.ts";
+
+/** The server that the app asks unless it is told another. */
+const HOST = "ntfy.sh";
+const PORT = 443;
+
+/**
+ * What this tab keeps until the test arrived. A phone may drop the page while its owner is in the app, and the topic
+ * they subscribed to there has to be the same when they are back.
+ */
+const TOPIC = "vilicus-topic";
+const SENT = "vilicus-test-sent";
+
+function keptTopic(): string {
+  const kept = sessionStorage.getItem(TOPIC);
+  if (kept !== null) {
+    return kept;
+  }
+  const topic = newTopic();
+  sessionStorage.setItem(TOPIC, topic);
+  return topic;
+}
+
+/** Where the alerts would go, as the Core has it. */
+interface Where {
+  readonly host: Foreign;
+  readonly port: string;
+  readonly topic: Foreign;
+  readonly hasToken: boolean;
+}
+
+/** Asks the administrator to confirm that the alerts go to another place. */
+class ConfirmDestination extends Confirm<Where> {
+  protected override readonly actionName: string = "administrator.change_destination";
+
+  protected override understand(parameters: Cbor): Where {
+    const hasToken = parameters instanceof Map && parameters.has("token");
+    const field = fieldsOf(parameters, ["host", "port", "topic", "language", ...(hasToken ? ["token"] : [])]);
+    const port = field("port");
+    if (typeof port !== "bigint") {
+      throw new RangeError("no port");
+    }
+    textOf(field("language"));
+    return { host: textOf(field("host")), port: port.toString(), topic: textOf(field("topic")), hasToken };
+  }
+
+  protected override describe({ host, port, topic, hasToken }: Where): TemplateResult {
+    return html`
+      <p>${text("alerts.confirm")}</p>
+      <p>${text("alerts.host")}</p>
+      <vilicus-foreign-text .foreign=${host}></vilicus-foreign-text>
+      <p>${text("private.port.is", { port })}</p>
+      <p>${text("alerts.topic")}</p>
+      <vilicus-foreign-text .foreign=${topic}></vilicus-foreign-text>
+      ${hasToken ? html`<p>${text("alerts.confirm.token")}</p>` : nothing}
+    `;
+  }
+}
+customElements.define("vilicus-confirm-destination", ConfirmDestination);
+
+/**
+ * Has the administrator say where Vilicus alerts them when no page is open, and type what a test showed there. It
+ * sends `kept` once Vilicus has it.
+ */
+class SetupDestination extends Component {
+  static override properties = {
+    isSent: { state: true },
+    asked: { state: true },
+    isNaming: { state: true },
+    isOwn: { state: true },
+    error: { state: true },
+    isTrying: { state: true },
+  };
+
+  static override styles = [controls, steps];
+
+  private topic: string;
+  /** A test went, or may have. */
+  declare private isSent: boolean;
+  /** What is to be confirmed before a test goes: there is a destination already. */
+  declare private asked: StepUpPrompt | null;
+  /** The administrator names the servers of their own network. */
+  declare private isNaming: boolean;
+  /** Whether their server is their own, once they said it: that one of the internet carries the alerts is their choice. */
+  declare private isOwn: boolean | null;
+  declare private error: TextKey | null;
+  declare private isTrying: boolean;
+
+  constructor() {
+    super();
+    this.topic = keptTopic();
+    this.isSent = sessionStorage.getItem(SENT) !== null;
+    this.asked = null;
+    this.isNaming = false;
+    this.isOwn = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+
+  private typed(id: string): string {
+    return this.renderRoot.querySelector<HTMLInputElement>(`#${id}`)?.value.trim() ?? "";
+  }
+
+  /** What is typed, or that of the app. A port that is none is refused as one that there is not. */
+  private place(): PushDestination {
+    const common = { topic: this.topic, language: language() };
+    if (this.isOwn !== true) {
+      return { host: HOST, port: PORT, ...common };
+    }
+    const host = understood(this.typed("host"));
+    const port = Number(this.typed("port") || PORT);
+    const token = this.typed("token");
+    return {
+      // What is no name goes as it is typed, and the Core says so.
+      host: host.kind === "name" ? host.host : this.typed("host"),
+      port: Number.isInteger(port) && port > 0 && port <= 65_535 ? port : 0,
+      ...common,
+      ...(token === "" ? {} : { token }),
+    };
+  }
+
+  private readonly sendTest = async (submit: Event): Promise<void> => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const outcome = await change(routes.testDestination, this.place(), isDestinationNext);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      if (outcome.answer.kind === "confirmed") {
+        this.asked = outcome.answer.value;
+      } else {
+        await this.testWent();
+      }
+      return;
+    }
+    if (isInDoubt(outcome)) {
+      // It may have arrived all the same, and then its reference is good.
+      this.error = "alerts.sent_in_doubt";
+      await this.testWent();
+      return;
+    }
+    this.error = alertsErrorKey(outcome);
+  };
+
+  private readonly testWent = async (): Promise<void> => {
+    sessionStorage.setItem(SENT, "");
+    this.asked = null;
+    this.isSent = true;
+    await this.showFrom("input");
+  };
+
+  private readonly startAgain = async (): Promise<void> => {
+    sessionStorage.removeItem(SENT);
+    this.asked = null;
+    this.isNaming = false;
+    this.isSent = false;
+    this.error = null;
+    await this.showFrom("h2");
+  };
+
+  private readonly nameServers = (): void => {
+    this.isNaming = true;
+  };
+
+  private readonly takeApp = (): void => {
+    this.isOwn = false;
+  };
+
+  private readonly takeOwn = (): void => {
+    this.isOwn = true;
+  };
+
+  private async showFrom(selector: string): Promise<void> {
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>(selector)?.focus();
+  }
+
+  private readonly giveReference = async (submit: Event): Promise<void> => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const outcome = await change(routes.confirmDestination, { reference: this.typed("reference") }, isSessionState);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      sessionStorage.removeItem(TOPIC);
+      sessionStorage.removeItem(SENT);
+      this.dispatchEvent(new Event("kept"));
+      return;
+    }
+    if (outcome.kind === "refused" && outcome.error.code === "push.over") {
+      await this.startAgain();
+    }
+    this.error = isInDoubt(outcome) ? "alerts.kept_in_doubt" : alertsErrorKey(outcome);
+    await this.showFrom("input");
+  };
+
+  protected override render(): TemplateResult {
+    if (this.isNaming) {
+      return html`
+        <vilicus-private-destinations></vilicus-private-destinations>
+        <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
+      `;
+    }
+    if (this.asked !== null) {
+      return html`
+        <vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>
+        <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
+      `;
+    }
+    return html`
+      ${this.isSent ? this.received() : this.given()}
+      <div class="said" role="status">${this.said()}</div>
+      ${this.isSent ? this.nothingCame() : nothing}
+    `;
+  }
+
+  private given(): TemplateResult {
+    return html`
+      <form @submit=${this.sendTest}>
+        <h2 tabindex="-1">${text("alerts.server")}</h2>
+        <fieldset>
+          <legend>${text("alerts.server.explanation")}</legend>
+          <label class="choice" for="own">
+            <input id="own" type="radio" name="server" ?checked=${this.isOwn === true} @change=${this.takeOwn} />
+            <span>${text("alerts.server.own")}</span>
+          </label>
+          <p class="quiet">${text("alerts.server.own.explanation")}</p>
+          <label class="choice" for="app">
+            <input id="app" type="radio" name="server" ?checked=${this.isOwn === false} @change=${this.takeApp} />
+            <span>${text("alerts.server.app")}</span>
+          </label>
+          <p class="quiet">${text("alerts.server.app.explanation")}</p>
+        </fieldset>
+        ${this.isOwn === null ? nothing : this.onPhone(this.isOwn)}
+      </form>
+    `;
+  }
+
+  private onPhone(isOwn: boolean): TemplateResult {
+    return html`
+      ${isOwn ? this.own() : nothing}
+      <h2>${text("alerts.app")}</h2>
+      <ol>
+        <li>${text("alerts.app.install")}</li>
+        <li>
+          ${text(isOwn ? "alerts.app.subscribe.own" : "alerts.app.subscribe")}
+          <code translate="no">${text("alerts.topic.words", { topic: this.topic })}</code>
+        </li>
+        <li>${text("alerts.app.allow")}</li>
+      </ol>
+      <p>${text("alerts.topic.secret")}</p>
+      <button ?disabled=${this.isTrying}>${text("alerts.send")}</button>
+    `;
+  }
+
+  private own(): TemplateResult {
+    return html`
+      <p>
+        <label for="host">${text("alerts.host")}</label>
+        <input id="host" type="text" required autocomplete="off" autocapitalize="none" spellcheck="false" />
+      </p>
+      <p>
+        <label for="port">${text("private.port")}</label>
+        <input id="port" type="text" autocomplete="off" aria-describedby="port-hint" />
+      </p>
+      <p id="port-hint" class="quiet">${text("private.port.hint")}</p>
+      <p>
+        <label for="token">${text("alerts.token")}</label>
+        <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
+      </p>
+      <p>${text("alerts.home")}</p>
+      <button type="button" class="other" @click=${this.nameServers}>${text("alerts.home.name")}</button>
+    `;
+  }
+
+  private received(): TemplateResult {
+    return html`
+      <form @submit=${this.giveReference}>
+        <h2>${text("alerts.arrived")}</h2>
+        <p>${text("alerts.arrived.explanation")}</p>
+        <p>
+          <label for="reference">${text("alerts.reference")}</label>
+          <input id="reference" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
+        </p>
+        <button ?disabled=${this.isTrying}>${text("alerts.check")}</button>
+      </form>
+    `;
+  }
+
+  private nothingCame(): TemplateResult {
+    return html`
+      <h2>${text("alerts.nothing")}</h2>
+      <p>${text("alerts.nothing.explanation")}</p>
+      <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
+    `;
+  }
+
+  private said(): TemplateResult {
+    if (this.isTrying) {
+      return html`<p class="quiet">${text("alerts.trying")}</p>`;
+    }
+    return this.error === null ? html`` : html`<p class="wrong">${text(this.error)}</p>`;
+  }
+}
+customElements.define("vilicus-setup-destination", SetupDestination);

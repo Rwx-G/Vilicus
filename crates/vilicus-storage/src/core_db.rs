@@ -4,8 +4,8 @@
 //! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
 //! acknowledged, the id of the log that has the others, what the last check of its chain found, which
-//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, whether its bootstrap
-//! ended, and the passkeys and the device keys of its members.
+//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, what its operator chose for
+//! it, whether its bootstrap ended, and the passkeys and the device keys of its members.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -36,8 +36,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use vilicus_types::{
-    AlertAudience, AlertDeliveryState, AuditFlaw, DeadlineKind, Id, InstanceName, RuntimePolicyKey,
-    SuspensionCause, TimeZoneName, UtcMillis,
+    AlertAudience, AlertDeliveryState, AuditFlaw, CertificateSource, DeadlineKind, Id,
+    InstanceName, RuntimePolicyKey, SuspensionCause, TimeZoneName, UtcMillis,
 };
 
 use crate::audit_db::AuditHead;
@@ -63,8 +63,9 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// from it (D178), as with an older check what the last one found (D174). Without the losses that nobody acknowledged,
 /// their alerts would not come back. With older numbers of the audit spool, entries that were taken out of it would be
 /// hidden (D173). An older passkey has an older signature counter, and may be one that was removed since; it is bound
-/// to the name of the instance (D183). Without the row that says that the bootstrap ended, whoever comes first could
-/// make themselves the administrator (D185). An older device key may be one that was removed since (D184).
+/// to the name of the instance (D183), and an older choice of the setup would have the setup listener open again
+/// (D186). Without the row that says that the bootstrap ended, whoever comes first could make themselves the
+/// administrator (D185). An older device key may be one that was removed since (D184).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -80,6 +81,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_check", "SELECT * FROM audit_check"),
     ("audit_loss", "SELECT * FROM audit_loss"),
     ("instance", "SELECT * FROM instance"),
+    ("setup_choice", "SELECT * FROM setup_choice"),
     ("bootstrap", "SELECT * FROM bootstrap"),
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
@@ -204,6 +206,12 @@ const SCHEMA: &str = "
     CREATE TABLE instance (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         name TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE setup_choice (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        name TEXT NOT NULL,
+        certificate_source TEXT NOT NULL,
+        confirmed_at INTEGER
     ) STRICT;
     CREATE TABLE bootstrap (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -492,6 +500,18 @@ pub struct DeviceRow {
     pub public_key: [u8; 65],
     /// When it was paired, on the wall clock.
     pub registered_at: UtcMillis,
+}
+
+/// What the operator chose for the instance in its setup (Story 8.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupChoiceRow {
+    /// The name it is to have. It has it once the choice is confirmed.
+    pub name: InstanceName,
+    /// Where the certificate of that name comes from.
+    pub certificate_source: CertificateSource,
+    /// When a browser of the operator reached the instance under that name, with a certificate it trusts, on the
+    /// wall clock; `None` until then.
+    pub confirmed_at: Option<UtcMillis>,
 }
 
 /// What computes and checks the MAC of the rows that must agree, under a key this crate never holds.
@@ -900,6 +920,23 @@ fn device_of(row: &Row<'_>) -> Result<DeviceRow> {
     })
 }
 
+fn setup_choice_of(row: &Row<'_>) -> Result<SetupChoiceRow> {
+    let column = |column| malformed("setup_choice", column);
+    let confirmed_at: Option<i64> = row.get(2)?;
+    Ok(SetupChoiceRow {
+        name: InstanceName::new(&row.get::<_, String>(0)?).ok_or(column("name"))?,
+        certificate_source: member_of(
+            CertificateSource::ALL,
+            CertificateSource::as_str,
+            &row.get::<_, String>(1)?,
+            column("certificate_source"),
+        )?,
+        confirmed_at: confirmed_at
+            .map(|at| instant(at, column("confirmed_at")))
+            .transpose()?,
+    })
+}
+
 /// The tables of `core.db` inside one transaction.
 #[derive(Debug)]
 pub struct CoreTables<'a>(Transaction<'a>);
@@ -970,6 +1007,43 @@ impl CoreTables<'_> {
             [name.as_str()],
         )
         .map(drop)
+    }
+
+    /// What was chosen for the instance in its setup.
+    pub fn setup_choice(&self) -> Result<Option<SetupChoiceRow>> {
+        let rows = self.rows(
+            "SELECT name, certificate_source, confirmed_at FROM setup_choice",
+            [],
+            setup_choice_of,
+        )?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Stores a choice, not confirmed, in place of any other. The instance is named by none of it.
+    pub fn set_setup_choice(&self, name: &InstanceName, source: CertificateSource) -> Result<()> {
+        self.change(
+            "INSERT OR REPLACE INTO setup_choice (id, name, certificate_source) VALUES (1, ?1, ?2)",
+            [name.as_str(), source.as_str()],
+        )
+        .map(drop)
+    }
+
+    /// Confirms the choice at `at`, and gives the instance its name; fails when there is no choice.
+    pub fn confirm_setup_choice(&self, at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE setup_choice SET confirmed_at = ?1",
+            [at.as_millis()],
+        )?;
+        self.change_one(
+            "INSERT OR REPLACE INTO instance (id, name) SELECT 1, name FROM setup_choice",
+            [],
+        )
+    }
+
+    /// Forgets the choice, and with it the name of the instance.
+    pub fn forget_setup_choice(&self) -> Result<()> {
+        self.change("DELETE FROM setup_choice", [])?;
+        self.change("DELETE FROM instance", []).map(drop)
     }
 
     /// Whether the bootstrap of the instance ended.

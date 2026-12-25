@@ -596,8 +596,8 @@ impl<T: Transport> Stage<T> {
             // The member sees whether it came.
             Sent::Taken | Sent::Unknown => Ok(()),
             Sent::Refused => {
-                self.tests()
-                    .end(destination.recipient, destination.is_second);
+                // A newer one of the same place goes on.
+                self.tests().end_that(reference);
                 Err(NotConfirmed::NotSent)
             }
         }

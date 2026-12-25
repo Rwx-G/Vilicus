@@ -476,7 +476,7 @@ struct Servers(Arc<Mutex<State>>);
 struct State {
     /// How each host answers, when it takes nothing.
     ill: HashMap<String, Sent>,
-    /// Hosts that never answer.
+    /// Hosts that do not answer for as long as they are here.
     stuck: Vec<String>,
     /// The hosts that were last allowed.
     allowed: Vec<String>,
@@ -508,16 +508,11 @@ impl Transport for Servers {
     }
 
     async fn send(&self, destination: &PushDestinationRow, body: &str) -> Sent {
-        let (sent, is_stuck) = {
+        let host = &destination.host;
+        {
             let mut state = self.state();
-            assert!(state.allowed.contains(&destination.host), "it is allowed");
-            let asked = (destination.host.clone(), body.to_owned());
-            state.asked.push(asked);
-            let sent = state.ill.get(&destination.host).copied();
-            (sent, state.stuck.contains(&destination.host))
-        };
-        if is_stuck {
-            std::future::pending::<()>().await;
+            assert!(state.allowed.contains(host), "it is allowed");
+            state.asked.push((host.clone(), body.to_owned()));
         }
         sent.unwrap_or(Sent::Taken)
     }
@@ -607,6 +602,10 @@ impl Core {
     /// As a crash of the process.
     fn end(self) {
         self.runtime.shutdown_background();
+        while self.state().stuck.contains(host) {
+            sleep(Duration::from_millis(2)).await;
+        }
+        let sent = self.state().ill.get(host).copied();
         self.core_db.stop();
         let deadline = Instant::now() + LONG;
         runtime().block_on(self.threads.ended(deadline));
@@ -740,6 +739,31 @@ fn what_the_cap_holds_is_told_and_recorded_once() {
         .runtime
         .block_on(core.core_db.get().expect("open").alerts());
     let expected = InstanceAdminAlert::NotificationsHeld {
+/// A person who mistyped a host begins again before the first server is given up: that it failed ends its own test.
+#[test]
+fn a_test_that_fails_late_does_not_end_the_next_one() {
+    let servers = Servers::default();
+    let core = Core::start(&files(&[]), &servers);
+    let wrong = destination(ADMIN, false);
+    let right = PushDestinationRow {
+        host: "right.example.org".to_owned(),
+        ..wrong.clone()
+    };
+    servers.set(&wrong.host, Sent::Refused);
+    servers.state().stuck.push(wrong.host.clone());
+    let stage = Arc::clone(&core.stage);
+    let first = core.runtime.spawn(async move { stage.test(wrong).await });
+    until(|| servers.asked("one.example.org").len() == 1);
+    assert_eq!(core.runtime.block_on(core.stage.test(right)), Ok(()));
+    servers.state().stuck.clear();
+    let first = core.runtime.block_on(first).expect("no panic");
+    assert_eq!(first, Err(NotConfirmed::NotSent));
+    let body = servers.asked("right.example.org").remove(0);
+    let reference = body.split(['(', ')']).nth(1).expect("a reference");
+    let confirmed = core.stage.confirm(ADMIN, false, reference);
+    assert_eq!(core.runtime.block_on(confirmed), Ok(()));
+}
+
         member: Some(ella()),
     };
     let queued = queued.expect("read");

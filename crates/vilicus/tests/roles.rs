@@ -400,7 +400,8 @@ fn shipped_sources() -> Vec<(PathBuf, String)> {
 
 /// Story 7.4, AC4: the operator reads English, whatever the language of the session. What the CLI prints is written
 /// in the shipped crates, whose words are English; the C library translates its own only after `setlocale`, which
-/// nothing calls; and a program of systemd is given no locale (`cli/program.rs`).
+/// nothing calls; and a program of systemd is given no locale (`cli/program.rs`). A message may be too short for the
+/// words below, or in a third language: a letter that English has not gives most of those away.
 #[test]
 fn the_cli_prints_english_alone() {
     /// Words that a sentence of French can hardly do without. English and the code may have one, and not two in a
@@ -419,6 +420,17 @@ fn the_cli_prints_english_alone() {
                 .collect();
             let french = FRENCH.iter().filter(|word| words.contains(word)).count();
             assert!(french < 2, "{path}:{}: {line}", index + 1);
+            // A letter alone between two apostrophes is no text: the strength of a passphrase knows some.
+            let is_foreign = |part: &str| {
+                let is_letter = |each: char| each.is_alphabetic() && !each.is_ascii();
+                part.chars().count() > 1 && part.contains(is_letter)
+            };
+            let is_comment = line.trim_start().starts_with("//");
+            assert!(
+                is_comment || !line.split('\'').any(is_foreign),
+                "{path}:{}: {line}",
+                index + 1
+            );
         }
     }
     for arguments in [

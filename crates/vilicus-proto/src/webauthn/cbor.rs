@@ -3,7 +3,8 @@
 //! does not widen.
 //!
 //! Every head is the shortest, no length is indefinite, the keys of a map are integers or texts in strictly
-//! increasing order, and nothing is a tag or a float. Containers nest [`MAX_NESTING`] deep at most.
+//! increasing order, and nothing is a tag. Containers nest [`MAX_NESTING`] deep at most. The canonical form has
+//! floats as well: that they are refused is a choice of this reader.
 
 use super::Unreadable;
 use crate::profile;

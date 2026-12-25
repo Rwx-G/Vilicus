@@ -123,6 +123,25 @@ fn the_vectors_of_level_3_are_read_or_refused_for_a_reason() {
             assert_eq!(data.origin, vectors["origin"], "{title}");
             let mut challenge = of(ceremony, "challenge");
             assert!(data.has_challenge(&challenge), "{title}");
+            // The whole of it, and in the one text it has.
+            assert!(
+                !data.has_challenge(&challenge[..challenge.len() - 1]),
+                "{title}"
+            );
+            assert!(
+                !data.has_challenge(&[&challenge[..], &[0]].concat()),
+                "{title}"
+            );
+            for other in [
+                format!("{}=", data.challenge),
+                format!("{}A", data.challenge),
+            ] {
+                let other = ClientData {
+                    challenge: other,
+                    ..data.clone()
+                };
+                assert!(!other.has_challenge(&challenge), "{title}");
+            }
             challenge[0] ^= 1;
             assert!(!data.has_challenge(&challenge), "{title}");
             assert_eq!(data.is_cross_origin, title.contains("rigin"), "{title}");
@@ -305,6 +324,8 @@ fn a_key_has_the_parameters_of_its_algorithm_and_no_other() {
         (0, integer(2)),
         (2, bytes(&modulus[1..])),
         (2, bytes(&[0x81; MAX_MODULUS_LEN + 1])),
+        // Of the right length, and a bit short.
+        (2, bytes(&[&[0x7f][..], &modulus[1..]].concat())),
         // An even modulus.
         (2, bytes(&[0x80; MIN_MODULUS_LEN])),
         // A leading zero, which hides a shorter modulus.

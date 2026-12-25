@@ -214,6 +214,15 @@ mod tests {
         assert_eq!(own_message.verify(MESSAGE, &forged), Err(InvalidSignature));
     }
 
+    #[test]
+    fn numbers_that_are_none_of_rsa_are_no_key() {
+        let modulus = hex(include_str!("passkey_signature/rsa-2048-modulus.hex").trim());
+        let none: [(&[u8], &[u8]); 3] = [(&[], &[1, 0, 1]), (&modulus, &[]), (&[0], &[1, 0, 1])];
+        for (modulus, exponent) in none {
+            assert!(!PasskeyPublicKey::Rsa { modulus, exponent }.is_a_key());
+        }
+    }
+
     /// Of the same library, with a key that is too short and a signature that is right.
     #[test]
     fn an_rsa_key_of_1024_bits_signs_nothing() {

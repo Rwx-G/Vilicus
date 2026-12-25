@@ -41,8 +41,11 @@ pub const MIN_CREDENTIAL_ID_LEN: usize = 16;
 /// Longest credential id Level 3 allows (section 6.5.1).
 pub const MAX_CREDENTIAL_ID_LEN: usize = 1023;
 
-/// Bytes of the smallest RSA modulus accepted: 2048 bits.
-const MIN_MODULUS_LEN: usize = 256;
+/// Bits of the smallest RSA modulus accepted: the library verifies nothing with a smaller one.
+const MIN_MODULUS_BITS: usize = 2048;
+
+/// Bytes of it.
+const MIN_MODULUS_LEN: usize = MIN_MODULUS_BITS / 8;
 
 /// Bytes of the largest RSA modulus accepted: 4096 bits.
 const MAX_MODULUS_LEN: usize = 512;
@@ -414,6 +417,7 @@ fn key_parameters(key: &Item<'_>) -> Result<KeyParameters, Unreadable> {
                 Some(Item::Bytes(exponent)),
             ) if (MIN_MODULUS_LEN..=MAX_MODULUS_LEN).contains(&modulus.len())
                 && modulus[0] != 0
+                && modulus.len() * 8 - modulus[0].leading_zeros() as usize >= MIN_MODULUS_BITS
                 // A product of two odd primes is odd.
                 && modulus[modulus.len() - 1] % 2 == 1
                 && *exponent == RSA_EXPONENT.as_slice() =>

@@ -1286,7 +1286,7 @@ Proposed by Story 8.3 on 2026-12-25. Completes D51, D76 and D138 on how the inst
 
 Open: whether the Gateway refuses a client that a reverse proxy says is public (R137), for Story 8.4.
 
-Open: the alert before a certificate expires (Story 8.3, AC4) waits for the notifications of Story 8.1. The Gateway tells the Core the end of the certificate once a day (an assumption), and the Core writes to its log once per certificate that this is within the lead time. A proxy's certificate is not watched.
+**10. The alert before the certificate ends.** Decision: once the bootstrap ended, the Gateway tells the Core the end of the certificate as it starts and once a day (an assumption). When that is within the lead time of the settings, the instance admin and every adult have one alert of that certificate (D188). Before the bootstrap ended nobody could have it, and the page says what is wrong. The queue in `core.db` says whether a certificate was told, so a start of the Core or of the Gateway tells it no second time and takes nothing back; a queue that cannot be read counts as not told. A certificate with a later end ends the alert. The alert says when the certificate ends and never that it did or how long is left: a clock that is wrong makes it early or late, and not false. A proxy's certificate is not watched. Gives up: a crossing of the lead time is seen up to a day late, and an alert of a file stays as not over when the instance goes behind a proxy.
 
 ## D187. The change stream
 

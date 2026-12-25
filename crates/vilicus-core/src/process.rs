@@ -260,11 +260,11 @@ fn listen_gateway(
     cgroups: Arc<dyn UnitCgroups>,
     names: &NameSetup,
     trail: &Trail,
-    alerts: &Alerts,
+    alerts: &Arc<Alerts>,
 ) {
     let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
     let clocks = Arc::new(HostClocks::default());
-    let service = GatewayService::new(names.clone(), trail.clone(), clocks);
+    let service = GatewayService::new(names.clone(), Arc::clone(alerts), trail.clone(), clocks);
     tell_listening(
         sockets.listen_peer(unit, cgroups, Arc::new(service)),
         alerts,

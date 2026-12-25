@@ -6,6 +6,7 @@ use vilicus_proto::message::{Message, Response};
 use vilicus_types::{Id, UtcMillis, sha256_hex};
 
 use super::*;
+use crate::alert::Alert;
 use crate::passkeys::access::tests::Core as AccessCore;
 use crate::record::tests_call::ella;
 use crate::sockets::PeerUnit;
@@ -37,13 +38,31 @@ fn service_of(setup: Setup, core: &AccessCore) -> GatewayService {
     let (access, trail) = (core.access.clone(), core.trail.clone());
     let bootstrap = crate::bootstrap::tests::pending(&trail);
     let names = NameSetup::new(bootstrap, access, Arc::new(setup));
-    GatewayService::new(names, trail, clocks)
+    GatewayService::new(names, Arc::default(), trail, clocks)
+}
+
+impl GatewayService {
+    /// Has the Gateway say that its certificate for `name` ends at `ends`.
+    pub(crate) async fn hears(&self, name: &InstanceName, ends: Option<UtcMillis>) {
+        let certificate = CertificateReport {
+            name: name.clone(),
+            finding: CertificateFinding::BehindProxy,
+            ends,
+        };
+        self.listeners(&[], Some(certificate))
+            .await
+            .expect("answered");
+    }
 }
 
 impl Setup {
     /// Has the Gateway say `report`.
     pub(crate) fn say(&self, report: CertificateReport) {
         self.state().report = Some(report);
+    }
+
+    pub(crate) fn lead_time(&self) -> Duration {
+        self.lead_time
     }
 
     /// Whether the setup listener `at` has a certificate.
@@ -323,10 +342,11 @@ type Kept = (
         bool,
         Option<(Vec<IpAddr>, Duration, Vec<u8>)>,
         Option<CertificateReport>,
-        Option<UtcMillis>,
+        Option<Watched>,
     ),
     crate::bootstrap::tests::Kept,
     crate::passkeys::access::tests::Kept,
+    (Vec<Alert>, bool),
 );
 
 /// All that the service of the Gateway can change. A field added to either type does not compile here until it
@@ -334,6 +354,7 @@ type Kept = (
 fn kept(service: &GatewayService) -> Kept {
     let GatewayService {
         names,
+        alerts,
         trail: _,
         clocks: _,
     } = service;
@@ -351,14 +372,15 @@ fn kept(service: &GatewayService) -> Kept {
         certificate_installed,
         temporary,
         report,
-        told,
+        watched,
     } = &*state;
     let temporary = temporary.as_ref().map(|temporary| {
         let certificate = temporary.certificate.certificate().to_vec();
         (temporary.addresses.clone(), temporary.issued, certificate)
     });
-    let setup = (*certificate_installed, temporary, report.clone(), *told);
-    (setup, bootstrap.kept(), access.kept())
+    let setup = (*certificate_installed, temporary, report.clone(), *watched);
+    let alerts = (alerts.raised(), alerts.is_waiting());
+    (setup, bootstrap.kept(), access.kept(), alerts)
 }
 
 /// Story 7.2, AC4: every GET of the client API, called on the socket of the Gateway, leaves the service of the
@@ -515,8 +537,8 @@ fn a_named_instance_gets_no_temporary_certificate() {
     assert!(of(Naming::Unnamed));
 }
 
-/// AC4 of Story 8.3: the end of the instance certificate is told from the lead time on, once for each certificate, also
-/// when it is over already. What the Gateway has for another name, or behind a proxy, is no end of it.
+/// AC4 of Story 8.3: the end of the instance certificate is to be told from the lead time on, once for each certificate,
+/// also when it is over already. What the Gateway has for another name, or behind a proxy, is no end of it.
 #[test]
 fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
     const DAY: u64 = 24 * 60 * 60;
@@ -530,14 +552,17 @@ fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
             ends,
         });
     };
-    let near = |seconds| setup.end_is_near(&name, reading(seconds).wall);
+    let near = |seconds| {
+        let seen = setup.watch(&name, reading(seconds).wall, |_| false);
+        seen.filter(|seen| seen.is_to_tell).map(|seen| seen.ends)
+    };
     assert_eq!(near(0), None);
     say(None);
     assert_eq!(near(40 * DAY), None);
     say(Some(ends));
     assert_eq!(near(16 * DAY - 1), None);
     let other = InstanceName::new("other.example.org").expect("a name");
-    assert_eq!(setup.end_is_near(&other, reading(16 * DAY).wall), None);
+    assert_eq!(setup.watch(&other, reading(16 * DAY).wall, |_| false), None);
     assert_eq!(near(16 * DAY), Some(ends));
     say(Some(ends));
     assert_eq!(near(17 * DAY), None);
@@ -546,4 +571,27 @@ fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
     say(Some(renewed));
     assert_eq!(near(30 * DAY), None);
     assert_eq!(near(121 * DAY), Some(renewed));
+    // A clock that was wrong and is right again tells it no second time.
+    assert_eq!(near(0), None);
+    assert_eq!(near(121 * DAY), None);
+}
+
+/// What an earlier Core has told is not told again, until another certificate was there: the end of the alert may not be
+/// in `core.db` yet as the former certificate comes back.
+#[test]
+fn what_is_stored_counts_for_the_first_certificate_alone() {
+    let name = InstanceName::new("home.example.org").expect("a name");
+    let setup = Setup::telling(Duration::from_secs(100));
+    let is_to_tell = |ends| {
+        setup.say(CertificateReport {
+            name: name.clone(),
+            finding: CertificateFinding::BehindProxy,
+            ends: Some(reading(ends).wall),
+        });
+        let seen = setup.watch(&name, reading(0).wall, |_| true);
+        seen.expect("it has an end").is_to_tell
+    };
+    assert!(!is_to_tell(50));
+    assert!(!is_to_tell(5000));
+    assert!(is_to_tell(50));
 }

@@ -11,6 +11,7 @@ use vilicus_types::Principal;
 
 use super::name::NameSetup;
 use super::*;
+use crate::alert::Alerts;
 use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, hash_of_none, trail_to};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
@@ -108,6 +109,7 @@ pub(crate) struct Host {
 
 struct Run {
     names: NameSetup,
+    alerts: Arc<Alerts>,
     core_db: Arc<Opening>,
     _threads: Joined,
 }
@@ -132,10 +134,10 @@ impl Host {
     /// Starts the Core, which ended.
     fn start(&mut self) {
         let core_db = Arc::new(Opening::default());
-        let threads = Joined::new();
+        let (threads, alerts) = (Joined::new(), Arc::default());
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&self.clocks);
         core_db
-            .open(&self.paths, Arc::clone(&on), &Arc::default(), &threads)
+            .open(&self.paths, Arc::clone(&on), &alerts, &threads)
             .expect("opened");
         let (trail, _) = trail_to(
             self.runtime.handle(),
@@ -150,6 +152,7 @@ impl Host {
         self.wait(names.settle()).expect("it can be read");
         self.run = Some(Run {
             names,
+            alerts,
             core_db,
             _threads: threads,
         });
@@ -183,6 +186,10 @@ impl Host {
 
     pub(crate) fn names(&self) -> &NameSetup {
         &self.run.as_ref().expect("it runs").names
+    }
+
+    pub(crate) fn alerts(&self) -> &Arc<Alerts> {
+        &self.run.as_ref().expect("it runs").alerts
     }
 
     pub(crate) fn bootstrap(&self) -> &Bootstrap {
@@ -240,7 +247,7 @@ impl Host {
     }
 
     /// Ends the bootstrap, and has the Core see it.
-    fn end(&self) {
+    pub(crate) fn end(&self) {
         self.end_unseen();
         self.runtime
             .block_on(self.bootstrap().look())

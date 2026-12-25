@@ -7,10 +7,25 @@ use super::*;
 
 const NAMED: &str = "vilicus.example.org";
 
-fn asked(kind: Kind, host: &str, target: &str, accept: Option<&str>) -> Option<Response<Content>> {
+fn asked(
+    kind: Kind,
+    host: &str,
+    target: &str,
+    accept: Option<&'static str>,
+) -> Option<Response<Content>> {
+    let accept = accept.map(|accept| (ACCEPT, accept));
+    asked_with(kind, host, target, accept)
+}
+
+fn asked_with(
+    kind: Kind,
+    host: &str,
+    target: &str,
+    given: impl IntoIterator<Item = (HeaderName, &'static str)>,
+) -> Option<Response<Content>> {
     let mut headers = HeaderMap::new();
-    if let Some(accept) = accept {
-        headers.insert(ACCEPT, accept.parse().expect("a value"));
+    for (name, value) in given {
+        headers.append(name, HeaderValue::from_static(value));
     }
     let host = host.parse().expect("a host");
     let uri = target.parse().expect("a target");
@@ -127,6 +142,68 @@ fn a_name_has_the_lengths_of_the_dns() {
         let response = page(Kind::Https, &host, "/");
         let frames = directives(&response)["frame-src"].clone();
         assert_eq!(frames != ["'none'"], is_name, "{}", host.len());
+    }
+}
+
+/// Story 7.4, AC2: the page is in the language the browser prefers before the client runs, on each listener and where
+/// there is no page too. The client takes it from there, so this is the one place that compares the preferences.
+#[test]
+fn a_page_is_in_the_language_the_browser_prefers() {
+    let language = |kind, target, preferred: &[&'static str]| {
+        let given = preferred.iter().map(|value| (ACCEPT_LANGUAGE, *value));
+        let given = given.chain([(ACCEPT, BROWSER.expect("a value"))]);
+        let document = text(asked_with(kind, NAMED, target, given).expect("a page"));
+        let (_, rest) = document.split_once("<html lang=\"").expect("a language");
+        rest.split_once('"').expect("an end").0.to_owned()
+    };
+    for (preferred, expected) in [
+        (&[][..], "en"),
+        (&["fr"], "fr"),
+        (&["fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7"], "fr"),
+        (&["fr-CA"], "fr"),
+        (&["FR-be"], "fr"),
+        (&["en-GB,en;q=0.9,fr;q=0.8"], "en"),
+        (&["en;q=0.7, fr;q=0.8"], "fr"),
+        (&["en;q=0.7 , fr ; q=0.8"], "fr"),
+        // Neither comes first, so the one that is preferred to the other.
+        (&["de-DE,de;q=0.9,fr;q=0.5,en;q=0.3"], "fr"),
+        (&["de", "fr;q=0.5"], "fr"),
+        (&["de-DE,de;q=0.9"], "en"),
+        (&["*"], "en"),
+        (&["fr;q=0"], "en"),
+        (&["fr;q=0, en;q=0"], "en"),
+        // As many letters, or more, are another language.
+        (&["fro"], "en"),
+        (&["frr-DE"], "en"),
+        // What nobody can read is no preference, and does no harm to the others.
+        (&["fr;q=2"], "en"),
+        (&["fr;q=NaN"], "en"),
+        (&["fr;q=-1"], "en"),
+        (&["fr;q="], "en"),
+        (&["fr;level=1"], "en"),
+        (&["", ";;,,q=1", "fr;q=0.1"], "fr"),
+    ] {
+        for kind in [Kind::Https, Kind::Overlay, Kind::Proxy, Kind::Setup] {
+            for target in ["/", "/nothing"] {
+                assert_eq!(language(kind, target, preferred), expected, "{preferred:?}");
+            }
+        }
+    }
+    let first = language(Kind::Https, "/", &[]);
+    assert_eq!(first, DOCUMENTS[0].0);
+}
+
+/// Each document says its own language, and they ask for the same files.
+#[test]
+fn the_documents_differ_in_their_language_alone() {
+    let files = |document: &str| {
+        let parts = document.split('"').filter(|part| part.starts_with('/'));
+        parts.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert!(DOCUMENTS.len() > 1);
+    for (language, document) in DOCUMENTS {
+        assert!(document.contains(&format!("<html lang=\"{language}\">")));
+        assert_eq!(files(document), files(DOCUMENTS[0].1), "{language}");
     }
 }
 
@@ -284,8 +361,12 @@ fn every_built_file_is_embedded() {
         .map(|path| format!("/{}", path.strip_prefix(dist).expect("below").display()))
         .collect();
     found.sort();
-    let mut expected: Vec<&str> = ASSETS.iter().map(|asset| asset.path).collect();
-    expected.extend(["/files.rs", "/index.html"]);
-    expected.sort_unstable();
+    let assets = ASSETS.iter().map(|asset| asset.path.to_owned());
+    let documents = DOCUMENTS
+        .iter()
+        .map(|(language, _)| format!("/index.{language}.html"));
+    let mut expected: Vec<String> = assets.chain(documents).collect();
+    expected.push("/files.rs".to_owned());
+    expected.sort();
     assert_eq!(found, expected);
 }

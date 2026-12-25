@@ -51,15 +51,25 @@ class Shell extends LitElement {
       margin-inline: auto;
       padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
     }
+    /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
+       begins with a capital, so titles and buttons are sized to hold theirs. */
+    h1,
+    p,
+    a,
+    button {
+      overflow-wrap: anywhere;
+    }
+    p {
+      hyphens: auto;
+    }
     h1 {
       margin: 0 0 0.75rem;
-      font-size: clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem);
+      font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
       line-height: 1.2;
       text-wrap: balance;
     }
     p {
       margin: 0 0 0.75rem;
-      overflow-wrap: break-word;
     }
     .quiet {
       color: var(--quiet);
@@ -70,7 +80,7 @@ class Shell extends LitElement {
     button {
       min-height: 2.75rem;
       margin-top: 0.75rem;
-      padding: 0.5rem 1.25rem;
+      padding: 0.5rem min(1.25rem, 6vw);
       border: 1px solid transparent;
       border-radius: 0.375rem;
       background: var(--accent);
@@ -98,6 +108,10 @@ class Shell extends LitElement {
   declare private isTrying: boolean;
   private isAsking = false;
   private next: number | undefined;
+  /** Writes each text again when the language of the document is another. */
+  private readonly relabel = new MutationObserver(() => {
+    this.requestUpdate();
+  });
 
   constructor() {
     super();
@@ -111,6 +125,7 @@ class Shell extends LitElement {
     addEventListener("popstate", this.arrive);
     addEventListener("online", this.wake);
     addEventListener("visibilitychange", this.wake);
+    this.relabel.observe(document.documentElement, { attributeFilter: ["lang"] });
     this.wake();
   }
 
@@ -120,6 +135,7 @@ class Shell extends LitElement {
     removeEventListener("online", this.wake);
     removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
+    this.relabel.disconnect();
   }
 
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
@@ -185,7 +201,7 @@ class Shell extends LitElement {
 
   protected override updated(): void {
     const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = `${text(title)} - ${text("name")}`;
+    document.title = text("page.title", { page: text(title) });
   }
 
   protected override render(): TemplateResult {
@@ -205,12 +221,11 @@ class Shell extends LitElement {
 
   private home(): TemplateResult {
     const { title, explanation, again } = this.instance;
-    const next = this.isTrying ? "action.again.busy" : again === "by_itself" ? "instance.asks_again" : null;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
-        ${next === null ? nothing : html`<p class="quiet">${text(next)}</p>`}
+        ${this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
       ${again === "never"
         ? nothing
@@ -218,6 +233,13 @@ class Shell extends LitElement {
             ${text("action.again")}
           </button>`}
     `;
+  }
+
+  /** What happens next without the member. */
+  private following(): TemplateResult {
+    return html`<p class="quiet">
+      ${this.isTrying ? text("action.again.busy") : text("instance.asks_again", { seconds: AGAIN_MS / 1000 })}
+    </p>`;
   }
 
   private notFound(): TemplateResult {

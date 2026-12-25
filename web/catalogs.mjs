@@ -1,0 +1,132 @@
+// Says in plain words what is wrong with the catalogs of the client (Story 7.4, AC3; D181): a text that one language
+// has and another has not, a place or a form of a number that was forgotten, an error of the API without a text, a
+// text that nothing shows, and writing that is not that of the language. The compiler refuses the first of these too,
+// from the types of web/src/text/message.ts.
+//
+// Usage: node catalogs.mjs, in web/
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { en } from "./src/text/en.ts";
+import { fr } from "./src/text/fr.ts";
+
+export const catalogs = { en, fr };
+
+const PLACE = /\{(\w+:\w+)\}/g;
+/** Narrow no-break space, which French has inside its marks. A catalog writes it as an escape, to be seen. */
+const NARROW = "\u202f";
+
+/** What no text has, whatever its language: a mark of a keyboard in the place of the one of a book, or a slip. */
+const SLIPS = [
+  [/[{}]/, "a brace that is part of no place"],
+  [/"/, "straight quotation marks"],
+  [/\.\.\./, "three full stops for an ellipsis"],
+  [/^\s|\s$|\s{2}/, "a space too many"],
+  [/\u2014/, "an em dash"],
+];
+/** What a language writes in its own way. */
+const WRITING = {
+  en: [[/\s[;:!?]/, "a space before a mark"]],
+  fr: [
+    [/'/, "a straight apostrophe"],
+    [new RegExp(`[^${NARROW}][;:!?»]`), "a mark without its narrow no-break space"],
+    [new RegExp(`«(?!${NARROW})`), "a quotation mark without its narrow no-break space"],
+    [/[“”]/, "quotation marks of English"],
+  ],
+};
+
+/** The forms of a message, by their names. A text that does not count has one. */
+const casesOf = (message) => (typeof message === "string" ? { text: message } : message.cases);
+const placesOf = (text) => new Set([...text.matchAll(PLACE)].map(([, place]) => place));
+const everyPlace = (message) => new Set(Object.values(casesOf(message)).flatMap((text) => [...placesOf(text)]));
+
+/** What is wrong with `given`, the catalogs by their languages, when the API has the messages `errors`. */
+export function faults(given, errors) {
+  const languages = Object.keys(given);
+  const found = [];
+  for (const key of new Set([...errors, ...languages.flatMap((language) => Object.keys(given[language]))])) {
+    const having = languages.filter((language) => Object.hasOwn(given[language], key));
+    for (const language of languages) {
+      const say = (what) => found.push(`${language}: "${key}" ${what}`);
+      if (!having.includes(language)) {
+        say(`has no text; ${having.length > 0 ? `it is in ${having.join(", ")}` : "it is an error of the API"}`);
+        continue;
+      }
+      const message = given[language][key];
+      const places = new Set(having.flatMap((language) => [...everyPlace(given[language][key])]));
+      if (key.startsWith("error.") && (typeof message !== "string" || places.size > 0)) {
+        say("has a place, and an error gives nothing to put there");
+      }
+      if (having.some((other) => typeof given[other][key] !== typeof message)) {
+        say("follows from a number in one language and not in another");
+      }
+      if (typeof message !== "string") {
+        const { pluralCategories } = new Intl.PluralRules(language).resolvedOptions();
+        for (const form of pluralCategories.filter((form) => !Object.hasOwn(message.cases, form))) {
+          say(`has no form for the numbers of "${form}"`);
+        }
+        for (const form of Object.keys(message.cases).filter((form) => !pluralCategories.includes(form))) {
+          say(`has the form "${form}", which the language has not`);
+        }
+        if (!places.has(`${message.by}:number`)) {
+          say(`follows from "${message.by}", which is no place for a number`);
+        }
+      }
+      for (const [form, text] of Object.entries(casesOf(message))) {
+        const where = typeof message === "string" ? "" : ` for the numbers of "${form}"`;
+        for (const place of places.difference(placesOf(text))) {
+          say(`has no place {${place}}${where}, and another of its texts has`);
+        }
+        const words = text.replaceAll(PLACE, "0");
+        for (const [slip, name] of [...SLIPS, ...WRITING[language]]) {
+          if (slip.test(words)) {
+            say(`has ${name}: ${text}`);
+          }
+        }
+        if (!/\S/.test(words)) {
+          say("is empty");
+        }
+      }
+    }
+  }
+  return found;
+}
+
+/** The keys of `catalog` that no module of `sources` names. An error is named by the API, and looked up. */
+export function unused(catalog, sources) {
+  return Object.keys(catalog)
+    .filter((key) => !key.startsWith("error.") && !sources.some((source) => source.includes(`"${key}"`)))
+    .map((key) => `"${key}" is a text that nothing shows`);
+}
+
+/** The keys that vilicus-proto prints for the errors of the API. */
+export function errorsOf(generated) {
+  const [, union] = /^export type ErrorMessageKey =((?:\s*\| "[^"]+")+);/m.exec(generated) ?? [];
+  if (union === undefined) {
+    throw new Error("the generated types have no ErrorMessageKey");
+  }
+  return [...union.matchAll(/"([^"]+)"/g)].map(([, key]) => key);
+}
+
+const WEB = fileURLToPath(new URL(".", import.meta.url));
+
+export const errorsOfApi = () => errorsOf(readFileSync(join(WEB, "src/api/client-api.generated.ts"), "utf8"));
+
+/** What is wrong with the catalogs of the client. */
+export function faultsOfClient() {
+  const users = readdirSync(join(WEB, "src"), { recursive: true })
+    .map((path) => path.replaceAll("\\", "/"))
+    .filter((path) => path.endsWith(".ts") && !path.startsWith("text/"))
+    .map((path) => join(WEB, "src", path));
+  const sources = [...users, join(WEB, "build.mjs")].map((path) => readFileSync(path, "utf8"));
+  return [...faults(catalogs, errorsOfApi()), ...unused(en, sources)];
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const found = faultsOfClient();
+  for (const fault of found) {
+    console.error(`web/src/text: ${fault}`);
+  }
+  process.exitCode = found.length > 0 ? 1 : 0;
+}

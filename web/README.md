@@ -11,20 +11,24 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/main.ts`, `src/shell.ts` | What the page loads, and the frame around each page |
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
-| `src/text.ts` | Every text |
+| `src/language.ts` | The languages there are, and the one the page is in |
+| `src/text.ts` | `text`, which gives a text by its key, in the language of the page |
+| `src/text/en.ts`, `src/text/fr.ts` | The catalogs: every text, in English and in French |
+| `src/text/message.ts` | What the compiler asks of a catalog |
 | `src/client.css`, `src/index.html` | The colours and the document |
 | `src/api/request.ts` | A request, and the check of its answer |
 | `src/api/client-api.generated.ts` | The requests, answers and errors, printed by `vilicus-proto`. Never edited or formatted by hand |
 | `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
 | `build.mjs` | Writes the bundle, `crates/vilicus-gateway/client/`, which is committed as it is built and never edited. It is in that crate because a shipped crate compiles its own files alone (D102) |
 | `lint.mjs` | What the client may use of the platform and of Lit. The rest is refused, above all the ways from a string to HTML |
+| `catalogs.mjs` | Says what a catalog lacks: a text, a place in it, a form of a number, a mark of French |
 | `words.mjs` | What a script is made of, to hold the bundle to its sources without the word of esbuild |
 | `LICENSE-LIT.txt` | The licence of Lit, which the package ships |
 | `test/` | The tests that need no browser |
 | `test/samples.generated.ts` | Vectors printed by the tests of `vilicus-proto`, which replay them too |
 | `test/older-client.ts` | How a client handles an error it does not know, and what the compiler refuses when it does not |
 | `browser/` | The tests in Chrome and Firefox, against the executable itself |
-| `check.sh` | The packages, the types, the lint, the tests and the bundle, in the pinned Node image |
+| `check.sh` | The packages, the catalogs, the types, the lint, the tests and the bundle, in the pinned Node image |
 
 After a change of the client, the bundle is written again and committed with it. No Rust build runs Node.
 
@@ -32,6 +36,29 @@ After a change of the client, the bundle is written again and committed with it.
 bash web/check.sh --write
 bash web/browser/run.sh <path of vilicus, built for Debian 13>
 ```
+
+## Texts
+
+Whatever a person reads or hears comes from `text("a.key")`, and the lint refuses it otherwise. A new text goes into both catalogs, under the same key; English is written first, and says what places the text has:
+
+```ts
+"list.shared": "{who:text} shared this list on {when:instant}.",
+"list.lines": { by: "count", cases: { one: "{count:number} line", other: "{count:number} lines" } },
+```
+
+A place is a `text`, a `number` or an `instant`, and the browser's `Intl` writes the last two as the language does. The forms of a number are those of the language: French has a third, `many`, for whole millions. `text("list.lines", { count: 3 })` picks one. A place that is forgotten, in a catalog or in a call, does not compile, and `catalogs.mjs` names it.
+
+An error of the API has its text under its message key. `web/check.sh`, which CI runs, fails as soon as `vilicus-proto` declares one that a catalog does not have.
+
+How they are written:
+
+- Plain words, short sentences, no exclamation. Say what happened, then what the person can do. The same words for the same thing, those of the glossary (`doc/README.md`).
+- French says *vous*, to children too. It does not make a word agree with the reader, whose gender it does not know: *Aucune session ouverte*, and not *Vous n'êtes pas connecté*.
+- French terms: household, *foyer*; member, *membre*; instance, *instance*; passphrase, *phrase secrète*; to sign in, *se connecter*; session, *session*; setup, *configuration*; server, *serveur*.
+- Titles and buttons have a capital on their first word alone, in both languages, and no full stop. A button is a verb, in French in the infinitive.
+- French has a narrow no-break space (`\u202f`) before `;`, `:`, `!` and `?` and inside « », the apostrophe ’, and a no-break space (`\u00a0`) between a number and its noun. The two spaces are written as escapes, so that they are seen in a review.
+
+## Tests in browsers, types and packages
 
 The browsers are pinned in `browser/Dockerfile`, by version and hash. The tests name the versions too, and fail when the two differ.
 

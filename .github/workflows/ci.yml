@@ -271,6 +271,7 @@ jobs:
   # signatures, then the generated types and the helpers in the pinned Node image, without a network. That
   # the generated files are current is a test of vilicus-proto, in build-and-test. Story 7.3 (AD-19, D180): the
   # lint of the client, and its bundle, which vilicus-gateway embeds, built again and compared byte for byte.
+  # Story 7.4 (UX-DR6, D181): the catalogs of French and English have the same texts, and every text is from them.
   web:
     name: Web - types, lint, bundle and tests
     runs-on: ubuntu-24.04

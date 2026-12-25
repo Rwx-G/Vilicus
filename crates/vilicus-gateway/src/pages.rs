@@ -7,8 +7,8 @@
 
 use hyper::body::Bytes;
 use hyper::header::{
-    ACCEPT, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
-    HeaderValue, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+    ACCEPT, ACCEPT_LANGUAGE, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap,
+    HeaderName, HeaderValue, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
 };
 use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
@@ -85,10 +85,10 @@ pub(crate) fn answer(
         return Some(file(asset));
     }
     if PAGES.contains(&uri.path()) {
-        return Some(document(StatusCode::OK, kind, host));
+        return Some(document(StatusCode::OK, kind, host, headers));
     }
     let is_page = !NOT_PAGES.iter().any(|start| target.starts_with(start));
-    (is_page && wants_page(headers)).then(|| document(StatusCode::NOT_FOUND, kind, host))
+    (is_page && wants_page(headers)).then(|| document(StatusCode::NOT_FOUND, kind, host, headers))
 }
 
 /// Why a request for a page or a file of the client, which [`answer`] has nothing for, is refused.
@@ -131,12 +131,45 @@ fn file(asset: &Asset) -> Response<Content> {
     )
 }
 
-fn document(status: StatusCode, kind: Kind, host: &Authority) -> Response<Content> {
+/// The document in the language the browser prefers of those there are (RFC 9110, 12.5.4), whatever the country, and
+/// in the first of them when it names none (Story 7.4, AC2). What cannot be read is no preference.
+fn preferred_document(headers: &HeaderMap) -> &'static str {
+    let (_, mut preferred) = DOCUMENTS[0];
+    let mut most = 0.0;
+    let values = headers.get_all(ACCEPT_LANGUAGE).iter();
+    for range in values
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+    {
+        let (tag, weight) = range.split_once(';').unwrap_or((range, "q=1"));
+        let language = tag.trim().split('-').next().unwrap_or_default();
+        let weight = weight.trim().strip_prefix("q=").and_then(|weight| {
+            let weight = weight.parse::<f32>().ok()?;
+            (weight <= 1.0).then_some(weight)
+        });
+        let document = DOCUMENTS
+            .iter()
+            .find(|(each, _)| each.eq_ignore_ascii_case(language));
+        if let (Some(weight), Some((_, document))) = (weight, document)
+            && weight > most
+        {
+            (most, preferred) = (weight, document);
+        }
+    }
+    preferred
+}
+
+fn document(
+    status: StatusCode,
+    kind: Kind,
+    host: &Authority,
+    headers: &HeaderMap,
+) -> Response<Content> {
     let content = content_origin(kind, host);
     // Never without a policy: that of a file allows nothing at all.
     let policy = HeaderValue::from_str(&policy(content.as_deref()))
         .unwrap_or(HeaderValue::from_static(ASSET_POLICY));
-    let body = Bytes::from_static(DOCUMENT.as_bytes());
+    let body = Bytes::from_static(preferred_document(headers).as_bytes());
     written(status, DOCUMENT_TYPE, "no-store", policy, body)
 }
 

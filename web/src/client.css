@@ -12,7 +12,7 @@
   --accent-text: light-dark(#a8322a, #ef6a55);
   --on-accent: light-dark(#ffffff, #15181f);
   --focus: light-dark(#1c2130, #ffffff);
-  --margin: max(1.25rem, env(safe-area-inset-left), env(safe-area-inset-right));
+  --margin: max(min(1.25rem, 5vw), env(safe-area-inset-left), env(safe-area-inset-right));
 }
 
 body {

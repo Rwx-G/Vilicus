@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { API } from "typescript/sync";
 
-import { ALLOWED, platformMembers, violations, violationsOf } from "../lint.mjs";
+import { ALLOWED, platformMembers, violations, violationsOf, wordsOutside } from "../lint.mjs";
 
 const api = new API();
 after(() => {
@@ -134,7 +134,7 @@ test("what the client is written with passes", () => {
     import logo from "../../doc/assets/logo.svg";
     const run = () => {}, value = 1, key = 1, id = 1;
     // element.innerHTML = value; is a comment
-    const shown = html\`<p class="a > b" @click=\${run}>\${text("name")}, once, on = off, innerHTML</p>\`;
+    const shown = html\`<p class="a > b" @click=\${run}>\${text("name")}</p>\`;
     const styles = css\`p { color: red; }\`;
     const table = { a: 1 } as const satisfies Record<string, number>;
     const { ofOurs, title: ours } = value;
@@ -146,6 +146,92 @@ test("what the client is written with passes", () => {
     interface Strings { innerHTML: string; raw: string }
   `;
   assert.deepEqual(found(source), []);
+});
+
+/** What a module that shows something has. */
+const SHOWS = `import { html, nothing } from "lit"; import { text } from "./text.ts";
+  const element = 1, isIn = 1, link = 1, shown = 1;`;
+const ofTexts = (source) => found(SHOWS + source).filter((violation) => /catalog/.test(violation));
+
+const UNTRANSLATED = {
+  "words in a template": "html`<p>Sign in</p>`;",
+  "one word": "html`<p>Retry</p>`;",
+  "a mark between two texts": 'html`<p>${text("name")} - ${text("name")}</p>`;',
+  "an entity": "html`<p>&copy;</p>`;",
+  "a literal in a template": 'html`<p>${"retry"}</p>`;',
+  "one of two": 'html`<p>${isIn ? text("name") : "retry"}</p>`;',
+  "a name that holds one": 'const label = "retry"; html`<p>${label}</p>`;',
+  "a member that holds one": "html`<p>${this.label}</p>`;",
+  "a function that gives one": "html`<p>${this.label()}</p>`;",
+  "a method that gives a string": 'class A { label(): string { return "retry"; } shown() { return html`<p>${this.label()}</p>`; } }',
+  "a template of texts": 'html`<p>${`${text("name")}!`}</p>`;',
+  "an attribute": 'html`<img alt="Logo" />`;',
+  "an attribute without quotes": "html`<img alt=Logo />`;",
+  "an attribute in other letters": 'html`<img ALT="Logo" />`;',
+  "an attribute that is given a literal": 'html`<img alt=${"logo"} />`;',
+  "a part of an attribute": 'html`<img alt="Logo ${text("name")}" />`;',
+  "a label that is read out": 'html`<p aria-label="retry"></p>`;',
+  "a property of an element": 'html`<p .title=${"retry"}></p>`;',
+  "a member that is shown": 'document.title = "retry";',
+  "a member by its text": 'document["title"] = "retry";',
+  "a member that is read out": 'element.ariaLabel = "retry";',
+  "the content of an element": "element.textContent = shown;",
+  "words given to a text": 'html`<p>${text("page.title", { page: "retry" })}</p>`;',
+  "words given to a text within a sum": 'document.title = text("page.title", { page: isIn + "retry" });',
+  "a sentence anywhere else": 'const label = "Sign in";',
+  "a sentence in a template of strings": "const label = `Sign in ${shown}`;",
+  "a text of a style sheet": "import { css } from \"lit\"; css`p::before { content: \"New\"; }`;",
+};
+for (const [name, source] of Object.entries(UNTRANSLATED)) {
+  test(`Story 7.4, AC1: refused outside the catalogs: ${name}`, () => {
+    assert.notDeepEqual(ofTexts(source), []);
+  });
+}
+
+test("Story 7.4, AC1: another text() than that of the catalogs is none", () => {
+  const shown = 'html`<p>${text("name")}</p>`;';
+  const own = `import { html } from "lit"; const text = (key) => key; ${shown}`;
+  const other = `import { html } from "lit"; import { text } from "./other.ts"; ${shown}`;
+  const renamed = `import { html } from "lit"; import { textIn as text } from "./text.ts"; ${shown}`;
+  for (const source of [own, other, renamed]) {
+    assert.match(found(source).join(), /no text of the catalogs/, source);
+  }
+  assert.deepEqual(violations(api, "pages/one.ts", `import { html } from "lit"; import { text } from "../text.ts"; ${shown}`), []);
+});
+
+test("Story 7.4, AC1: what comes from the catalogs passes, and so does a literal nobody is shown", () => {
+  const source = `
+    class A {
+      part(): TemplateResult {
+        return html\`<p class="quiet \${isIn ? "one two" : "three"}">\${isIn ? text("name") : nothing}</p>\`;
+      }
+      whole(): TemplateResult {
+        document.title = text("page.title", { page: text("name") });
+        return html\`
+          <img alt="" title=\${text("name")} />
+          \${isIn === "a" ? this.part() : html\`<p>\${text("instance.asks_again", { seconds: 10 })}</p>\`}
+        \`;
+      }
+    }
+    if (isIn) { throw new RangeError("not the digits of an integer"); }
+    const kinds = { kind: "no_answer", title: "instance.failed", type: "text/html" };
+  `;
+  assert.deepEqual(ofTexts(source), []);
+});
+
+test("Story 7.4, AC1: a sentence belongs in a catalog, and only there", () => {
+  const source = 'export const texts = { "name": "Sign in" };';
+  assert.deepEqual(violations(api, "text/fr.ts", source), []);
+  assert.notDeepEqual(violations(api, "text/other.ts", source), []);
+});
+
+test("Story 7.4, AC1: the document and the style sheet have no words of their own", () => {
+  assert.deepEqual(wordsOutside("index.html", '<html lang="{{language}}"><title>{{name}}</title><img alt="" /></html>'), []);
+  assert.deepEqual(wordsOutside("client.css", '/* content: "x" */ p::after { content: ""; }'), []);
+  for (const html of ["<title>Vilicus</title>", '<img alt="Logo" />', "<p>{{name}}!</p>"]) {
+    assert.equal(wordsOutside("index.html", html).length, 1, html);
+  }
+  assert.equal(wordsOutside("client.css", "p::after { content: 'New'; }").length, 1);
 });
 
 test("a violation says where it is", () => {

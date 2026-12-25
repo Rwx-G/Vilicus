@@ -2,6 +2,11 @@
 // syntax tree of the TypeScript compiler. No way from a string to HTML or script is among it, nor a store that a
 // script of the page could read. What a new part of the client needs is added here, once somebody read what it does.
 //
+// It also refuses a text shown to a person that does not come from the catalogs (Story 7.4, AC1; FR-110, D181): in a
+// template, in an attribute or a member that is shown or read out, in a style sheet or in the document. What stands
+// there is a call of `text`, or a template that is held to the same. Other literals are left alone, but for a
+// sentence, which no module but a catalog has a use for. An error that is thrown is for developers, and may have one.
+//
 // Held here alone: a template of Lit is written as a template. One made by hand would have its text passed through
 // Lit's own Trusted Types policy, so the browser would not refuse it. Stores and cookies: no policy covers them.
 //
@@ -17,6 +22,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { NodeFlags, SyntaxKind } from "typescript/ast";
 import { API } from "typescript/sync";
 
+import { languages } from "./src/language.ts";
+
 /** What the client may use. An entry that nothing uses is refused too. */
 export const ALLOWED = {
   /** Names of `lit`, the one package it imports from. */
@@ -26,16 +33,17 @@ export const ALLOWED = {
   /** Names that no module of the client declares. */
   globals: [
     "AbortSignal", "addEventListener", "BigInt", "clearTimeout", "crypto", "customElements", "Date", "document",
-    "fetch", "history", "HTMLAnchorElement", "location", "Object", "RangeError", "removeEventListener",
-    "setTimeout", "Uint8Array",
+    "fetch", "history", "HTMLAnchorElement", "Intl", "location", "Map", "MutationObserver", "Object",
+    "RangeError", "removeEventListener", "setTimeout", "Uint8Array",
   ],
   /** Members that the platform has on any of its objects: whose member one is, is not known here. */
   members: [
-    "activeElement", "altKey", "button", "code", "composedPath", "ctrlKey", "define", "error", "find", "focus",
-    "fromBase64", "hasOwn", "hidden", "href", "instance", "isConnected", "json", "kind", "metaKey", "method",
-    "next", "ok", "origin", "page", "path", "pathname", "preventDefault", "pushState", "querySelector",
-    "randomUUID", "shadowRoot", "shiftKey", "startsWith", "target", "test", "timeout", "title", "toBase64",
-    "toISOString", "toString",
+    "activeElement", "altKey", "button", "code", "composedPath", "ctrlKey", "define", "disconnect",
+    "documentElement", "entries", "error", "find", "focus", "format", "fromBase64", "get", "hasOwn", "hidden",
+    "href", "instance", "isConnected", "json", "kind", "lang", "metaKey", "method", "next", "observe", "ok",
+    "origin", "page", "path", "pathname", "preventDefault", "pushState", "querySelector", "randomUUID",
+    "replaceAll", "select", "shadowRoot", "shiftKey", "startsWith", "target", "test", "timeout", "title",
+    "toBase64", "toISOString", "toString",
   ],
   /** In a template of Lit. */
   elements: [
@@ -49,6 +57,19 @@ export const ALLOWED = {
 /** Lit's templates are safe as templates: called as functions, they take any array that looks like one. */
 const TAGS = ["html", "svg", "mathml", "css"];
 const TIMERS = ["setTimeout", "setInterval"];
+
+/** What a person sees or hears of an element besides its content: attributes and members, without hyphens or capitals. */
+const SHOWN = new Set([
+  "alt", "ariabraillelabel", "ariabrailleroledescription", "ariadescription", "arialabel", "ariaplaceholder",
+  "ariaroledescription", "ariavaluetext", "innertext", "label", "outertext", "placeholder", "textcontent", "title",
+]);
+const isShown = (name) => SHOWN.has(name?.replaceAll(/[-.?@]/g, "").toLowerCase());
+/** The modules of web/src that hold texts. */
+const CATALOGS = languages.map((language) => `text/${language}.ts`);
+const TEXTS_MODULE = "text.ts";
+const SENTENCE = /\p{L}\s+\p{L}/u;
+/** Text that a style sheet shows. */
+const STYLED_TEXT = /\bcontent\s*:[^;}]*?(?:"[^"]*[^"\s][^"]*"|'[^']*[^'\s][^']*')/;
 
 const DECLARATIONS = new Set([
   SyntaxKind.VariableDeclaration,
@@ -114,6 +135,7 @@ export const { platformMembers, platformGlobals } = (() => {
  */
 export function violations(api, path, source, allowed = ALLOWED, used = new Set()) {
   const { sourceFile: file } = api.createSourceFile(path, source);
+  const place = path.replaceAll("\\", "/");
   const found = [];
   const refuse = (node, what) => {
     const line = source.slice(0, node.getStart(file)).split("\n").length;
@@ -131,9 +153,20 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
   const declared = new Map();
   /** The constant tables written in the module: their members may be looked up by a name that is not written out. */
   const tables = new Set();
+  const isTextsModule = (from) => posix.join(posix.dirname(place), from) === TEXTS_MODULE;
+  /** What the module has of its own that is shown: `text` of the catalogs, and methods that give a template. */
+  const shows = { text: false, methods: new Set() };
   const gather = (node) => {
     if (isAmbient(node)) {
       return;
+    }
+    if (node.kind === SyntaxKind.ImportDeclaration && isTextsModule(node.moduleSpecifier.text)) {
+      const names = node.importClause?.namedBindings?.elements ?? [];
+      shows.text ||= names.some(({ name, propertyName }) => name.text === "text" && !propertyName);
+    }
+    // The compiler holds the method to the type it says.
+    if (node.kind === SyntaxKind.MethodDeclaration && isName(node.name) && node.type?.typeName?.text === "TemplateResult") {
+      shows.methods.add(node.name.text);
     }
     if (DECLARATIONS.has(node.kind) && node.name && isName(node.name)) {
       const name = node.name.text;
@@ -156,6 +189,42 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     node.forEachChild(gather);
   };
   file.forEachChild(gather);
+
+  /** A call of `text`, the one of the catalogs. */
+  const isText = ({ kind, expression }) =>
+    kind === SyntaxKind.CallExpression &&
+    isName(expression) &&
+    expression.text === "text" &&
+    shows.text &&
+    declared.get("text") === 1;
+  /** Refuses what is shown to a person and is neither a text of the catalogs nor a template. */
+  const shown = (node) => {
+    const { kind } = node;
+    if (kind === SyntaxKind.ParenthesizedExpression) {
+      shown(node.expression);
+    } else if (kind === SyntaxKind.ConditionalExpression) {
+      shown(node.whenTrue);
+      shown(node.whenFalse);
+    } else if (!isText(node) && !isTemplate(node) && !(isName(node) && node.text === "nothing")) {
+      refuse(node, "what is shown here is no text of the catalogs: use text() of web/src/text.ts, or a template");
+    }
+  };
+  /** A template, or a call of a method that gives one. */
+  const isTemplate = ({ kind, tag, expression }) =>
+    (kind === SyntaxKind.TaggedTemplateExpression && tag.text === "html") ||
+    (kind === SyntaxKind.CallExpression &&
+      expression.kind === SyntaxKind.PropertyAccessExpression &&
+      expression.expression.kind === SyntaxKind.ThisKeyword &&
+      shows.methods.has(expression.name.text));
+  /** What stands at the places of a text is a value or another text, and no word written there. */
+  const given = (node) => {
+    if (TEXTS.has(node.kind) && /\p{L}/u.test(node.text)) {
+      refuse(node, "a text is given words that are in no catalog");
+    }
+    if (!isText(node)) {
+      node.forEachChild(given);
+    }
+  };
 
   /** A name after a dot, in brackets or taken out of an object. */
   const member = (node, name) => {
@@ -208,7 +277,7 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
   const importFrom = (node) => {
     const from = node.moduleSpecifier.text;
     if (from.startsWith("./") || from.startsWith("../")) {
-      const target = posix.join(posix.dirname(path.replaceAll("\\", "/")), from);
+      const target = posix.join(posix.dirname(place), from);
       if (target.startsWith("../") && !/^\.\.\/\.\.\/doc\/assets\/[\w-]+\.svg$/.test(target)) {
         refuse(node, `${from} is neither a module of web/src nor an image of doc/assets`);
       }
@@ -242,6 +311,9 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
       if (/javascript:/i.test(node.text.replaceAll(/[\0-\x20]/g, ""))) {
         refuse(node, "an address holds a script");
       }
+      if (SENTENCE.test(node.text) && !CATALOGS.includes(place) && !isInTemplate(node) && !isOfError(parent)) {
+        refuse(node, "a sentence is written outside the catalogs (web/src/text/)");
+      }
     }
     if (KEYED.has(node.kind) && !isName(node.name)) {
       key(node.name);
@@ -268,6 +340,10 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
       case SyntaxKind.BinaryExpression:
         if (node.operatorToken.kind === SyntaxKind.EqualsToken) {
           pattern(node.left);
+          const { name, argumentExpression } = node.left;
+          if (isShown((name ?? argumentExpression)?.text)) {
+            shown(node.right);
+          }
         }
         break;
       case SyntaxKind.ForOfStatement:
@@ -275,6 +351,9 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
         pattern(node.initializer);
         break;
       case SyntaxKind.CallExpression:
+        if (isText(node)) {
+          node.arguments.slice(1).forEach(given);
+        }
         if (node.expression.kind === SyntaxKind.ImportKeyword) {
           refuse(node, "a module is imported as the program runs");
         }
@@ -285,6 +364,8 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
       case SyntaxKind.TaggedTemplateExpression:
         if (["html", "svg", "mathml"].includes(node.tag.text)) {
           markup(node.template);
+        } else if (node.tag.text === "css" && STYLED_TEXT.test(node.template.getText(file))) {
+          refuse(node, "a style sheet shows a text that is in no catalog");
         }
         break;
       case SyntaxKind.ImportDeclaration:
@@ -308,13 +389,29 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     }
   };
 
-  /** Each element and attribute of a template. */
+  /** Each element and attribute of a template, and what it shows. */
   const markup = (template) => {
     const spans = template.templateSpans ?? [];
-    const whole = [template.head ?? template, ...spans.map((span) => span.literal)].map(({ text }) => text).join("\0");
+    const texts = [template.head ?? template, ...spans.map((span) => span.literal)].map(({ text }) => text);
+    // An expression becomes its number between two characters that no source has.
+    const whole = texts.map((text, index) => (index === 0 ? text : `\0${index - 1}\0${text}`)).join("");
+    const shownAt = (text) => {
+      const words = text.replaceAll(/\0(\d+)\0/g, (_, index) => {
+        shown(spans[index].expression);
+        return "";
+      });
+      if (/\S/.test(words)) {
+        refuse(template, `"${words.trim()}" is written in a template, and in no catalog`);
+      }
+    };
     const rest = whole.replaceAll(/<\/?([^\s/>]+)((?:"[^"]*"|'[^']*'|[^"'>])*)>/g, (_, element, attributes) => {
       take(template, "elements", element, "element");
-      const names = attributes.replaceAll(/=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/g, " ");
+      const names = attributes.replaceAll(/([^\s/=]*)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/g, (_, name, value) => {
+        if (isShown(name)) {
+          shownAt(value.replace(/^(["'])(.*)\1$/s, "$2"));
+        }
+        return `${name} `;
+      });
       for (const name of names.split(/[\s/]+/).filter((name) => name !== "")) {
         take(template, "attributes", name, "attribute");
       }
@@ -322,6 +419,8 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     });
     if (rest.includes("<")) {
       refuse(template, "a template holds something else than elements that end");
+    } else {
+      shownAt(rest);
     }
   };
 
@@ -340,6 +439,26 @@ const isRunnable = (given) =>
   given?.kind === SyntaxKind.FunctionExpression ||
   (given?.kind === SyntaxKind.PropertyAccessExpression && given.expression.kind === SyntaxKind.ThisKeyword);
 
+/** What stands in a template is judged by where it stands: a list of classes is no sentence. */
+const isInTemplate = ({ parent }) =>
+  parent !== undefined && (parent.kind === SyntaxKind.TaggedTemplateExpression || isInTemplate(parent));
+
+/** The message of an error that is thrown, which developers read. */
+const isOfError = ({ kind, expression }) =>
+  kind === SyntaxKind.NewExpression && isName(expression) && /^\w*Error$/.test(expression.text);
+
+/** What the document `path`, or the style sheet, says by itself. A `{{name}}` is filled in from the catalogs. */
+export function wordsOutside(path, source) {
+  const refused = [`${path}: it shows a text that is in no catalog`];
+  if (path.endsWith(".css")) {
+    return STYLED_TEXT.test(source.replaceAll(/\/\*.*?\*\//gs, "")) ? refused : [];
+  }
+  const own = source.replaceAll(/\{\{\w+\}\}/g, "");
+  const attributes = [...own.matchAll(/([\w-]+)\s*=\s*"\s*[^"\s][^"]*"/g)];
+  const hasWords = /\S/.test(own.replaceAll(/<[^>]*>/g, "")) || attributes.some(([, name]) => isShown(name));
+  return hasWords ? refused : [];
+}
+
 /** The violations of every module of `directory`, and what is allowed without need. */
 export function violationsOf(directory, allowed = ALLOWED) {
   const api = new API();
@@ -352,6 +471,9 @@ export function violationsOf(directory, allowed = ALLOWED) {
     const found = modules.sort().flatMap((path) => {
       return violations(api, path, readFileSync(join(directory, path), "utf8"), allowed, used);
     });
+    for (const path of readdirSync(directory, { recursive: true }).filter((path) => /\.(html|css)$/.test(path))) {
+      found.push(...wordsOutside(path, readFileSync(join(directory, path), "utf8")));
+    }
     for (const [table, names] of Object.entries(allowed)) {
       for (const name of names.filter((name) => !used.has(`${table} ${name}`))) {
         found.push(`the lint allows ${name} (${table}), which nothing uses`);

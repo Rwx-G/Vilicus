@@ -616,48 +616,149 @@ function hasFields(value) {
   return typeof value === "object" && value !== null;
 }
 
-// src/text.ts
-var texts = {
+// src/language.ts
+var languages = ["en", "fr"];
+function language() {
+  return languages.find((each) => each === document.documentElement.lang) ?? languages[0];
+}
+
+// src/text/en.ts
+var en = {
   "name": "Vilicus",
-  "page.loading": "Vilicus is loading. If nothing else appears, load the page again. It needs JavaScript and a current browser.",
-  "page.home": "Home",
+  "page.title": "{page:text} - Vilicus",
+  "page.loading": "Vilicus is loading. If nothing else appears, reload the page. Vilicus needs JavaScript and an up-to-date browser.",
   "page.not_found": "Page not found",
-  "not_found.explanation": "Nothing is at this address.",
+  "not_found.explanation": "There is nothing at this address.",
   "not_found.home": "Go to the home page",
-  "instance.asking": "Connecting",
-  "instance.asking.explanation": "Waiting for an answer from Vilicus.",
-  "instance.not_set_up": "Not set up yet",
-  "instance.not_set_up.explanation": "This Vilicus has no administrator yet. The person who installed it finishes the setup.",
+  "instance.asking": "One moment",
+  "instance.asking.explanation": "Waiting for Vilicus to answer.",
+  "instance.not_set_up": "Setup is not finished",
+  "instance.not_set_up.explanation": "This Vilicus instance has no administrator yet. The person who installed it has to finish the setup.",
   "instance.signed_out": "You are not signed in",
-  "instance.signed_out.explanation": "Vilicus is running. This version has no sign-in yet.",
-  "instance.unreachable": "No answer from Vilicus",
-  "instance.unreachable.explanation": "Check that this device is on the household network, and that the server is on.",
+  "instance.signed_out.explanation": "Vilicus is running. Signing in is not possible in this version yet.",
+  "instance.unreachable": "Vilicus is not answering",
+  "instance.unreachable.explanation": "Check that this device is on the household network and that the server is on.",
   "instance.unavailable": "Vilicus is not available",
   "instance.failed": "Something went wrong",
-  "instance.asks_again": "This page tries again by itself.",
+  "instance.asks_again": {
+    by: "seconds",
+    cases: {
+      one: "This page tries again by itself after {seconds:number} second.",
+      other: "This page tries again by itself after {seconds:number} seconds."
+    }
+  },
   "action.again": "Try again",
-  "action.again.busy": "Trying",
-  "error.retryable": "Vilicus could not do this now. Try again in a moment.",
-  "error.not_retryable": "Vilicus refused this. Trying again will not help.",
-  "error.unknown_outcome": "It is not known whether this was done. Check before you try again.",
-  "error.gateway.bad_host": "The address of this page is not one Vilicus accepts.",
-  "error.gateway.not_found": "Vilicus does not have what this page asked for. Load the page again.",
-  "error.gateway.method_not_allowed": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.query_refused": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.body_refused": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.body_invalid": "Vilicus could not read what this page sent. Load the page again.",
+  "action.again.busy": "Trying again",
+  "error.retryable": "Vilicus could not do this just now. Try again in a moment.",
+  "error.not_retryable": "Vilicus refused this request. Trying again will not help.",
+  "error.unknown_outcome": "Vilicus cannot tell whether this was done. Check before you try again.",
+  "error.gateway.bad_host": "Vilicus does not accept the address of this page.",
+  "error.gateway.not_found": "Vilicus did not find what this page asked for. Reload the page.",
+  "error.gateway.method_not_allowed": "Vilicus does not accept this request. Reload the page.",
+  "error.gateway.query_refused": "Vilicus does not accept this request. Reload the page.",
+  "error.gateway.body_refused": "Vilicus does not accept this request. Reload the page.",
+  "error.gateway.body_invalid": "Vilicus could not read what this page sent. Reload the page.",
   "error.gateway.body_too_large": "This is too large for Vilicus.",
   "error.gateway.core_unavailable": "It is starting, or it has stopped.",
-  "error.gateway.outcome_unknown": "It is not known whether this was done. Check before you try again.",
-  "error.gateway.unexpected_reply": "Vilicus has a fault. Its operator finds more in the journal of the server.",
-  "error.core.stopping": "It is stopping, or starting again.",
-  "error.core.busy": "It has too much to do. Try again in a moment.",
-  "error.core.no_answer": "It is not known whether this was done. Check before you try again.",
-  "error.core.unsendable": "Vilicus has an answer it cannot send. Its operator finds more in the journal of the server.",
-  "error.core.unsupported": "This version of Vilicus cannot do this."
+  "error.gateway.outcome_unknown": "Vilicus cannot tell whether this was done. Check before you try again.",
+  "error.gateway.unexpected_reply": "A fault keeps Vilicus from answering. The server's journal has the details.",
+  "error.core.stopping": "It is stopping or restarting.",
+  "error.core.busy": "It has too many requests to handle. Try again in a moment.",
+  "error.core.no_answer": "Vilicus cannot tell whether this was done. Check before you try again.",
+  "error.core.unsendable": "Vilicus cannot send its answer. The server's journal has the details.",
+  "error.core.unsupported": "This version of Vilicus cannot do this.",
+  "error.passphrase.too_long": "This passphrase is too long.",
+  "error.passphrase.character": "This passphrase contains a character that might be impossible to type again. Remove it.",
+  "error.passphrase.combining_marks": "This passphrase has too many accents on one letter. Remove some.",
+  "error.passphrase.too_short": "This passphrase is too short.",
+  "error.passphrase.too_guessable": "This passphrase is too easy to guess. Use five words picked at random, or 16 random characters."
 };
-function text(key) {
-  return texts[key];
+
+// src/text/fr.ts
+var fr = {
+  "name": "Vilicus",
+  "page.title": "{page:text} - Vilicus",
+  "page.loading": "Chargement de Vilicus. Si rien d’autre n’apparaît, rechargez la page. Vilicus a besoin de JavaScript et d’un navigateur à jour.",
+  "page.not_found": "Page introuvable",
+  "not_found.explanation": "Il n’y a rien à cette adresse.",
+  "not_found.home": "Aller à l’accueil",
+  "instance.asking": "Un instant",
+  "instance.asking.explanation": "La page attend la réponse de Vilicus.",
+  "instance.not_set_up": "Configuration à terminer",
+  "instance.not_set_up.explanation": "Cette instance de Vilicus n’a pas encore d’administrateur. La personne qui l’a installée doit terminer la configuration.",
+  "instance.signed_out": "Aucune session ouverte",
+  "instance.signed_out.explanation": "Vilicus fonctionne. Cette version ne permet pas encore de se connecter.",
+  "instance.unreachable": "Vilicus ne répond pas",
+  "instance.unreachable.explanation": "Vérifiez que cet appareil est sur le réseau du foyer et que le serveur est allumé.",
+  "instance.unavailable": "Vilicus n’est pas disponible",
+  "instance.failed": "Un problème est survenu",
+  "instance.asks_again": {
+    by: "seconds",
+    cases: {
+      one: "La page réessaie d’elle-même au bout de {seconds:number} seconde.",
+      many: "La page réessaie d’elle-même au bout de {seconds:number} de secondes.",
+      other: "La page réessaie d’elle-même au bout de {seconds:number} secondes."
+    }
+  },
+  "action.again": "Réessayer",
+  "action.again.busy": "Nouvel essai en cours",
+  "error.retryable": "Vilicus n’a pas pu le faire pour le moment. Réessayez dans un instant.",
+  "error.not_retryable": "Vilicus a refusé cette demande. Réessayer n’y changera rien.",
+  "error.unknown_outcome": "Vilicus ne sait pas si l’action a été effectuée. Vérifiez avant de réessayer.",
+  "error.gateway.bad_host": "Vilicus n’accepte pas l’adresse de cette page.",
+  "error.gateway.not_found": "Vilicus n’a pas trouvé ce que cette page demande. Rechargez la page.",
+  "error.gateway.method_not_allowed": "Vilicus n’accepte pas cette demande. Rechargez la page.",
+  "error.gateway.query_refused": "Vilicus n’accepte pas cette demande. Rechargez la page.",
+  "error.gateway.body_refused": "Vilicus n’accepte pas cette demande. Rechargez la page.",
+  "error.gateway.body_invalid": "Vilicus n’a pas pu lire ce que cette page a envoyé. Rechargez la page.",
+  "error.gateway.body_too_large": "C’est trop volumineux pour Vilicus.",
+  "error.gateway.core_unavailable": "Il démarre, ou il est arrêté.",
+  "error.gateway.outcome_unknown": "Vilicus ne sait pas si l’action a été effectuée. Vérifiez avant de réessayer.",
+  "error.gateway.unexpected_reply": "Une erreur empêche Vilicus de répondre. Le journal du serveur en donne les détails.",
+  "error.core.stopping": "Il s’arrête ou redémarre.",
+  "error.core.busy": "Il a trop de demandes à traiter. Réessayez dans un instant.",
+  "error.core.no_answer": "Vilicus ne sait pas si l’action a été effectuée. Vérifiez avant de réessayer.",
+  "error.core.unsendable": "Vilicus ne peut pas envoyer sa réponse. Le journal du serveur en donne les détails.",
+  "error.core.unsupported": "Cette version de Vilicus ne peut pas faire cela.",
+  "error.passphrase.too_long": "Cette phrase secrète est trop longue.",
+  "error.passphrase.character": "Cette phrase secrète contient un caractère que vous pourriez ne pas réussir à retaper. Retirez-le.",
+  "error.passphrase.combining_marks": "Une lettre de cette phrase secrète porte trop d’accents. Retirez-en.",
+  "error.passphrase.too_short": "Cette phrase secrète est trop courte.",
+  "error.passphrase.too_guessable": "Cette phrase secrète est trop facile à deviner. Prenez cinq mots tirés au hasard, ou 16 caractères aléatoires."
+};
+
+// src/text.ts
+var catalogs = {
+  en: byName(en),
+  fr: byName(fr)
+};
+function text(key, ...given) {
+  return textIn(language(), key, ...given);
+}
+function textIn(language2, key, ...given) {
+  const message = catalogs[language2].get(key);
+  const values = byName(given[0] ?? {});
+  let form;
+  if (typeof message === "string") {
+    form = message;
+  } else {
+    const category = new Intl.PluralRules(language2).select(values.get(message.by));
+    form = byName(message.cases).get(category);
+  }
+  return form.replaceAll(/\{(\w+):\w+\}/g, (_2, place) => written(language2, values.get(place)));
+}
+function byName(table) {
+  return new Map(Object.entries(table));
+}
+function written(language2, value) {
+  switch (typeof value) {
+    case "string":
+      return value;
+    case "number":
+      return new Intl.NumberFormat(language2).format(value);
+    default:
+      return new Intl.DateTimeFormat(language2, { dateStyle: "long", timeStyle: "short" }).format(value);
+  }
 }
 function errorTextKey(error) {
   if (isErrorKey(error.message_key)) {
@@ -673,7 +774,7 @@ function errorTextKey(error) {
   }
 }
 function isErrorKey(key) {
-  return key.startsWith("error.") && Object.hasOwn(texts, key);
+  return key.startsWith("error.") && Object.hasOwn(en, key);
 }
 
 // src/instance.ts
@@ -764,15 +865,25 @@ var Shell = class extends i4 {
       margin-inline: auto;
       padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
     }
+    /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
+       begins with a capital, so titles and buttons are sized to hold theirs. */
+    h1,
+    p,
+    a,
+    button {
+      overflow-wrap: anywhere;
+    }
+    p {
+      hyphens: auto;
+    }
     h1 {
       margin: 0 0 0.75rem;
-      font-size: clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem);
+      font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
       line-height: 1.2;
       text-wrap: balance;
     }
     p {
       margin: 0 0 0.75rem;
-      overflow-wrap: break-word;
     }
     .quiet {
       color: var(--quiet);
@@ -783,7 +894,7 @@ var Shell = class extends i4 {
     button {
       min-height: 2.75rem;
       margin-top: 0.75rem;
-      padding: 0.5rem 1.25rem;
+      padding: 0.5rem min(1.25rem, 6vw);
       border: 1px solid transparent;
       border-radius: 0.375rem;
       background: var(--accent);
@@ -806,6 +917,10 @@ var Shell = class extends i4 {
   `;
   isAsking = false;
   next;
+  /** Writes each text again when the language of the document is another. */
+  relabel = new MutationObserver(() => {
+    this.requestUpdate();
+  });
   constructor() {
     super();
     this.page = pageAt(location.pathname);
@@ -817,6 +932,7 @@ var Shell = class extends i4 {
     addEventListener("popstate", this.arrive);
     addEventListener("online", this.wake);
     addEventListener("visibilitychange", this.wake);
+    this.relabel.observe(document.documentElement, { attributeFilter: ["lang"] });
     this.wake();
   }
   disconnectedCallback() {
@@ -825,6 +941,7 @@ var Shell = class extends i4 {
     removeEventListener("online", this.wake);
     removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
+    this.relabel.disconnect();
   }
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   wake = () => {
@@ -881,7 +998,7 @@ var Shell = class extends i4 {
   };
   updated() {
     const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = `${text(title)} - ${text("name")}`;
+    document.title = text("page.title", { page: text(title) });
   }
   render() {
     return b2`
@@ -899,17 +1016,22 @@ var Shell = class extends i4 {
   }
   home() {
     const { title, explanation, again } = this.instance;
-    const next = this.isTrying ? "action.again.busy" : again === "by_itself" ? "instance.asks_again" : null;
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
-        ${next === null ? A : b2`<p class="quiet">${text(next)}</p>`}
+        ${this.isTrying || again === "by_itself" ? this.following() : A}
       </div>
       ${again === "never" ? A : b2`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}
           </button>`}
     `;
+  }
+  /** What happens next without the member. */
+  following() {
+    return b2`<p class="quiet">
+      ${this.isTrying ? text("action.again.busy") : text("instance.asks_again", { seconds: AGAIN_MS / 1e3 })}
+    </p>`;
   }
   notFound() {
     return b2`

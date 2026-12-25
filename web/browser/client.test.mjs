@@ -1,13 +1,15 @@
-// Story 7.3, AC2 and AC4 to AC7, in real browsers (web/browser/run.sh).
+// Story 7.3, AC2 and AC4 to AC7, and Story 7.4, AC2, in real browsers (web/browser/run.sh).
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { chromium, firefox } from "playwright";
 
 import { bundle } from "../build.mjs";
+import { errorsOfApi } from "../catalogs.mjs";
 import { routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS } from "../src/instance.ts";
+import { languages } from "../src/language.ts";
 import { pages } from "../src/pages.ts";
-import { text } from "../src/text.ts";
+import { textIn } from "../src/text.ts";
 import { proxy, witness } from "./server.mjs";
 
 const NAME = process.env.NAME;
@@ -48,6 +50,16 @@ const json = (status, body) => ({
   headers: { "content-type": "application/json" },
   body: JSON.stringify(body),
 });
+/** The texts of a browser that prefers no language of the client but English, as each page here unless it says so. */
+const text = (key, ...given) => textIn("en", key, ...given);
+const WAITS = { seconds: AGAIN_MS / 1000 };
+/** Browsers by the languages they prefer, the first first, and the one the client then has. */
+const PREFERRED = [
+  { locale: "fr-FR", expected: "fr" },
+  { locale: "fr-CA", expected: "fr" },
+  { locale: "en-GB", expected: "en" },
+  { locale: "de-DE", expected: "en" },
+];
 const refusal = (code, retry_class) => json(503, { code, message_key: `error.${code}`, retry_class });
 
 let elsewhere;
@@ -140,7 +152,7 @@ for (const browser of BROWSERS) {
       after(() => context.close());
 
       const violations = () => page.evaluate(() => globalThis.violations);
-      const title = (key) => page.getByRole("heading", { level: 1, name: text(key), exact: true });
+      const title = (key, language = "en") => page.getByRole("heading", { level: 1, name: textIn(language, key), exact: true });
 
       async function assertClean() {
         assert.deepEqual(await violations(), []);
@@ -253,7 +265,7 @@ for (const browser of BROWSERS) {
           const status = page.getByRole("status");
           assert.equal(await status.getByText(text(explanation), { exact: true }).count(), 1, explanation);
           assert.equal(await page.getByRole("button").count(), hasButton ? 1 : 0, explanation);
-          assert.equal(await page.title(), `${text(heading)} - ${text("name")}`);
+          assert.equal(await page.title(), text("page.title", { page: text(heading) }));
           await assertNothingKept();
         }
         await assertClean();
@@ -276,7 +288,7 @@ for (const browser of BROWSERS) {
         answer = refusal("core.stopping", "retryable");
         await page.keyboard.press("Enter");
         await page.getByText(text("error.core.stopping")).waitFor();
-        await page.getByText(text("instance.asks_again")).waitFor();
+        await page.getByText(text("instance.asks_again", WAITS)).waitFor();
         assert.equal((await focused())[0], "button");
         answer = json(200, { bootstrap_complete: true });
         await page.keyboard.press("Enter");
@@ -357,6 +369,106 @@ for (const browser of BROWSERS) {
         };
       }
 
+      const documentLanguage = () => page.evaluate(() => document.documentElement.lang);
+
+      for (const { locale, expected } of PREFERRED) {
+        test(`Story 7.4, AC2: a browser in ${locale} gets the client in ${expected}`, async () => {
+          await open({ locale });
+          const response = await page.goto(`${GATEWAY}/`);
+          assert.ok((await response.text()).includes(`<html lang="${expected}">`));
+          await title("instance.unavailable", expected).waitFor();
+          assert.equal(await documentLanguage(), expected);
+          assert.equal(await page.title(), textIn(expected, "page.title", { page: textIn(expected, "instance.unavailable") }));
+          await page.getByText(textIn(expected, "instance.asks_again", WAITS)).waitFor();
+          await assertClean();
+          await assertNothingKept();
+          // What stands there before the client runs, or in its place.
+          isScriptGone = true;
+          try {
+            await page.goto(`${ANSWERED}/`);
+            await page.getByText(textIn(expected, "page.loading")).waitFor();
+            assert.equal(await documentLanguage(), expected);
+          } finally {
+            isScriptGone = false;
+          }
+        });
+      }
+
+      test("Story 7.4, AC2: another language of the document, as a setting gives it, wins over the browser's", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        await open({ locale: "fr-FR" });
+        await page.goto(`${ANSWERED}/`);
+        await title("instance.signed_out", "fr").waitFor();
+        for (const [set, shown] of [["en", "en"], ["fr", "fr"], ["de", "en"]]) {
+          await page.evaluate((language) => {
+            document.documentElement.lang = language;
+          }, set);
+          await title("instance.signed_out", shown).waitFor();
+          assert.equal(await page.title(), textIn(shown, "page.title", { page: textIn(shown, "instance.signed_out") }));
+        }
+        await assertClean();
+        await assertNothingKept();
+      });
+
+      test("Story 7.4: every state fits a small phone with letters twice as large, in each language", async () => {
+        const notSetUp = json(200, { bootstrap_complete: false });
+        const states = [
+          ...errorsOfApi().map((key) => refusal(key.replace("error.", ""), "retryable")),
+          ...["retryable", "not_retryable", "newer_class"].map((retry_class) => refusal("newer.code", retry_class)),
+          notSetUp,
+          json(200, { bootstrap_complete: true }),
+          null,
+        ];
+        for (const language of languages) {
+          await open({ locale: language, viewport: { width: 320, height: 568 } });
+          for (const path of ["/", "/nothing"]) {
+            for (const state of path === "/" ? states : [states[0]]) {
+              answer = state;
+              await page.goto(`${ANSWERED}${path}`);
+              const asking = textIn(language, "instance.asking");
+              await page.getByRole("heading", { level: 1 }).filter({ hasNotText: asking }).waitFor();
+              // The browser's own larger letters: every length of the client is in `rem`.
+              const outside = await page.evaluate(() => {
+                const { shadowRoot } = document.querySelector("vilicus-shell");
+                const sizeOfText = () => Number.parseFloat(getComputedStyle(shadowRoot.querySelector("p")).fontSize);
+                const usual = sizeOfText();
+                document.documentElement.style.fontSize = "200%";
+                if (sizeOfText() !== 2 * usual) {
+                  return ["the letters are not twice as large"];
+                }
+                const range = document.createRange();
+                const isOutside = (box) => box.left < 0 || box.right > innerWidth + 0.5;
+                const parts = [...shadowRoot.querySelectorAll("h1, p, a, button")].filter((element) => {
+                  range.selectNodeContents(element);
+                  const isCut = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0;
+                  return isCut || [element.getBoundingClientRect(), ...range.getClientRects()].some(isOutside);
+                });
+                const isSplit = (element) => {
+                  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+                  while (walker.nextNode()) {
+                    for (const word of walker.currentNode.data.matchAll(/\S+/g)) {
+                      range.setStart(walker.currentNode, word.index);
+                      range.setEnd(walker.currentNode, word.index + word[0].length);
+                      if (new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size > 1) {
+                        return true;
+                      }
+                    }
+                  }
+                  return false;
+                };
+                parts.push(...[...shadowRoot.querySelectorAll("h1, button")].filter(isSplit));
+                const isWider = document.documentElement.scrollWidth > innerWidth;
+                return [...(isWider ? ["the page"] : []), ...parts.map((element) => element.textContent.trim())];
+              });
+              assert.deepEqual(outside, [], `${language} ${path} ${JSON.stringify(state)}`);
+              if (state === notSetUp) {
+                await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-large-letters.png`, fullPage: true });
+              }
+            }
+          }
+        }
+      });
+
       test("AC6 and AC7: the policy stops what it is there to stop", async () => {
         const { policy, results, ...reached } = await probe(PROBED);
         const own = await context.request.get(`${GATEWAY}/`, { ignoreHTTPSErrors: true });
@@ -402,13 +514,15 @@ for (const browser of BROWSERS) {
           ["signed-out", json(200, { bootstrap_complete: true }), "instance.signed_out"],
           ["not-available", refusal("gateway.core_unavailable", "retryable"), "instance.unavailable"],
         ];
-        for (const colorScheme of ["light", "dark"]) {
-          for (const [state, given, heading] of states) {
-            answer = given;
-            await open({ colorScheme });
-            await page.goto(`${ANSWERED}/`);
-            await title(heading).waitFor();
-            await page.screenshot({ path: `${SHOTS}/${name}-${device}-${colorScheme}-${state}.png` });
+        for (const language of languages) {
+          for (const colorScheme of ["light", "dark"]) {
+            for (const [state, given, heading] of states) {
+              answer = given;
+              await open({ colorScheme, locale: language });
+              await page.goto(`${ANSWERED}/`);
+              await title(heading, language).waitFor();
+              await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-${colorScheme}-${state}.png` });
+            }
           }
         }
       });

@@ -6,29 +6,32 @@
 use std::convert::Infallible;
 use std::future::poll_fn;
 use std::io;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
-use hyper::header::{HOST, HeaderMap, HeaderValue, STRICT_TRANSPORT_SECURITY};
-use hyper::http::uri::Authority;
+use hyper::header::{HeaderValue, STRICT_TRANSPORT_SECURITY};
 use hyper::rt::{Read, ReadBufCursor, Sleep, Timer, Write};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::watch;
 use tokio::time::timeout;
 
 use vilicus_proto::client::{ApiError, CONTENT_PORT, ClientJson};
+use vilicus_proto::gateway::Naming;
 
 use crate::api;
 use crate::client::{Core, LargePlace};
 use crate::content;
+use crate::host::{self, Entrance};
 use crate::listener::Kind;
 use crate::pages;
+use crate::server::Known;
 
 /// What one connection may take. `[ASSUMPTION]`: no document fixes these values, and Story 7.8, whose streams
 /// last, revises them.
@@ -40,6 +43,8 @@ pub(crate) struct HttpLimits {
     pub(crate) headers: usize,
     /// Wait for a whole head, from the end of the answer before it: so also how long a connection may idle.
     pub(crate) head: Duration,
+    /// Wait for the whole body of a request.
+    pub(crate) body: Duration,
     /// How long a connection lasts, whatever it does.
     pub(crate) life: Duration,
     /// How long the answer in progress then has.
@@ -51,51 +56,78 @@ impl HttpLimits {
         head_len: 32 * 1024,
         headers: 64,
         head: Duration::from_secs(15),
+        body: Duration::from_secs(10),
         life: Duration::from_secs(10 * 60),
         end: Duration::from_secs(5),
     };
 }
 
-/// Serves the client and the API, or external content, over `stream`, taken by a listener of `kind` from a client at
-/// the address `from` ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes. The client is told
-/// whether it `has_frame`: whether external content is served to who comes this way.
+/// What the instance is called, as far as it is known. The first request waits until the Core was asked once.
+async fn naming(known: &mut watch::Receiver<Known>) -> Naming {
+    let known = known.wait_for(|known| known.naming.is_some()).await;
+    // The sender goes only with the runtime.
+    let naming = known.ok().and_then(|known| known.naming.clone());
+    naming.unwrap_or(Naming::Unread)
+}
+
+/// Serves the client and the API, or external content, over `stream`, which came in at `entrance` from a client at
+/// the address `from` ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes.
 pub(crate) async fn serve(
-    kind: Kind,
+    entrance: Entrance,
+    known: watch::Receiver<Known>,
     stream: impl AsyncRead + AsyncWrite + Unpin,
     from: Option<IpAddr>,
     core: Arc<Core>,
-    has_frame: bool,
     limits: HttpLimits,
     closed: impl Future<Output = ()>,
 ) {
     let service = service_fn(move |request: Request<Incoming>| {
-        let core = Arc::clone(&core);
+        let (core, mut known) = (Arc::clone(&core), known.clone());
         async move {
-            let has_body = !request.body().is_end_stream();
-            let (method, uri) = (request.method(), request.uri());
-            let headers = request.headers();
-            if kind.is_of_content() {
-                let host = one_host(headers);
+            let (head, body) = request.into_parts();
+            let has_body = !body.is_end_stream();
+            let (method, uri, headers) = (&head.method, &head.uri, &head.headers);
+            let host = host::one_host(uri, headers);
+            if entrance.kind.is_of_content() {
+                let naming = naming(&mut known).await;
+                let host = host.as_ref();
                 let answer =
-                    content::answer(&core, from, host.as_ref(), method, uri, headers, has_body);
-                return whole(kind, answer.await.map(Answer::External));
+                    content::answer(&core, from, &naming, entrance, host, &head, has_body).await;
+                return whole(entrance.kind, answer.map(Answer::External));
             }
             // The port of external content is no way to the client: a proxy that has it so mixes the two origins.
-            let host = one_host(headers).filter(|host| host.port_u16() != Some(CONTENT_PORT));
+            let host = host.filter(|host| host.port_u16() != Some(CONTENT_PORT));
             let Some(host) = host else {
-                return whole(kind, api::refusal(ApiError::BadHost).map(Answer::Json));
+                return whole(
+                    entrance.kind,
+                    api::refusal(ApiError::BadHost).map(Answer::Json),
+                );
             };
-            if let Some(page) = pages::answer(kind, &host, method, uri, headers, has_body) {
-                return whole(kind, page.map(Answer::Client));
+            let admitted = host::admit(&naming(&mut known).await, entrance, &host);
+            if admitted == Err(ApiError::OtherHost) {
+                return whole(
+                    entrance.kind,
+                    api::refusal(ApiError::OtherHost).map(Answer::Json),
+                );
+            }
+            // The client is the same for everybody and says nothing of the instance: it is there to say that the
+            // Core is not.
+            if let Some(page) = pages::answer(entrance.kind, &host, method, uri, headers, has_body)
+            {
+                return whole(entrance.kind, page.map(Answer::Client));
             }
             if let Some(error) = pages::refusal(method, uri, has_body) {
                 return whole(
-                    kind,
+                    entrance.kind,
                     api::refusal_of(error, pages::ALLOWED).map(Answer::Json),
                 );
             }
-            let answer = api::answer(&core, from, method, uri, headers, has_body, has_frame).await;
-            whole(kind, answer.map(Answer::Json))
+            if let Err(error) = admitted {
+                return whole(entrance.kind, api::refusal(error).map(Answer::Json));
+            }
+            let has_frame = entrance.has_frame;
+            let answer = api::answer(&core, from, &host, &head, body, limits.body, has_frame).await;
+            whole(entrance.kind, answer.map(Answer::Json))
         }
     });
     let connection = http1::Builder::new()
@@ -118,37 +150,6 @@ pub(crate) async fn serve(
         connection.as_mut().graceful_shutdown();
         let _ = timeout(limits.end, connection).await;
     }
-}
-
-/// The host a request is for, if it says so once and in the form of one (RFC 9112, 3.2). Which hosts are this
-/// one's is not looked at (Story 7.6, AC10).
-fn one_host(headers: &HeaderMap) -> Option<Authority> {
-    let mut hosts = headers.get_all(HOST).iter();
-    let (Some(host), None) = (hosts.next(), hosts.next()) else {
-        return None;
-    };
-    host.to_str().ok()?.parse().ok().filter(is_host)
-}
-
-/// A name or an address, alone or with a port: a browser sends nothing else, and the grammar of an authority has
-/// room for more.
-fn is_host(authority: &Authority) -> bool {
-    let host = authority.host();
-    let in_brackets = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'));
-    let is_known = match in_brackets {
-        Some(address) => address.parse::<Ipv6Addr>().is_ok(),
-        None => {
-            let is_of_name = |byte: u8| byte.is_ascii_alphanumeric() || b"-._".contains(&byte);
-            !host.is_empty() && host.bytes().all(is_of_name)
-        }
-    };
-    // What follows the host, or, with a user in front of it, something else.
-    let port = &authority.as_str()[host.len()..];
-    let is_port =
-        |port: &str| port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok();
-    is_known && (port.is_empty() || port.strip_prefix(':').is_some_and(is_port))
 }
 
 /// A stream of tokio as hyper reads and writes it.

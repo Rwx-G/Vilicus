@@ -10,8 +10,9 @@ use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
 /// The body of a request that may change something: what is asked, and an id. The client makes the id once, before
-/// it puts the call in any queue, and keeps it if it sends the call again. The Core is to recognise such a call by
-/// it (AD-28), and does not yet.
+/// it puts the call in any queue, and keeps it if it sends the call again. The Core recognises such a call by
+/// it (AD-28) where it matters whether it ran: a confirmation sent again is answered with what became of the first.
+/// Each action that a later story gives a route does the same.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Call<B> {
     /// The id of the call.

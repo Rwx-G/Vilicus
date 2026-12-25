@@ -3,8 +3,8 @@
 
 use vilicus_types::{CallId, Id, RetryClass, UtcMillis};
 
-use crate::client::Call;
 use crate::client::json::MAX_SAFE_INTEGER;
+use crate::client::{Call, Login, PasskeyAssertion, StepUp};
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::wire::ByteString;
 
@@ -116,6 +116,40 @@ pub fn accepted() -> Vec<Sample> {
         ..least.clone()
     };
     vec![least, most, between]
+}
+
+/// A member.
+pub fn member() -> vilicus_types::Id {
+    let at = vilicus_types::UtcMillis::UNIX_EPOCH;
+    vilicus_types::Id::new_v7(at, [0x6d; 10]).expect("in range")
+}
+
+/// What a passkey gives, by its form alone.
+pub fn assertion() -> PasskeyAssertion {
+    PasskeyAssertion {
+        credential_id: ByteString(vec![1; 32]),
+        client_data: ByteString(b"{}".to_vec()),
+        authenticator_data: ByteString(vec![2; 37]),
+        signature: ByteString(vec![3; 70]),
+        user_handle: ByteString(vec![4; 32]),
+    }
+}
+
+/// A login, by its form alone.
+pub fn login() -> Login {
+    Login {
+        token: ByteString(vec![5; 24]),
+        assertion: assertion(),
+    }
+}
+
+/// A confirmation, by its form alone.
+pub fn step_up() -> StepUp {
+    StepUp {
+        request_id: ByteString(vec![6; 16]),
+        request_hash: ByteString(vec![7; 32]),
+        assertion: assertion(),
+    }
 }
 
 /// A call of a sample.

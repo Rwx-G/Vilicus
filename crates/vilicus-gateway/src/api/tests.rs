@@ -2,31 +2,106 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use hyper::header::COOKIE;
+use hyper::Request;
+use hyper::body::{Frame, SizeHint};
+use hyper::header::{COOKIE, ORIGIN};
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
-use vilicus_proto::client::{Ask, InstanceState, Method as RouteMethod};
-use vilicus_proto::gateway::{ExternalContent, GatewayReply, GatewayRequest, ListenerState};
+use vilicus_proto::client::{
+    Ask, InstanceState, LoginChallenge, LogoutScope, Method as RouteMethod, SessionState,
+    StepUpResult,
+};
+use vilicus_proto::gateway::{
+    ExternalContent, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession, SessionChange,
+};
+use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
 
 use super::*;
 use crate::log;
-use crate::test_support::{Answer, FakeCore, NOT_SET_UP, scratch, session_cookie};
+use crate::test_support::{Answer, FakeCore, NOT_SET_UP, member, scratch, secret, session_cookie};
 
 /// What the paths of version 1 of the API begin with.
 const PREFIX: &str = "/api/v1/";
 
-/// The answer to `method` on `path`, which may have a query.
-fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Response<ClientJson> {
-    let uri: Uri = path.parse().expect("a target");
-    let headers = HeaderMap::from_iter([(COOKIE, session_cookie().parse().expect("a value"))]);
+/// The host every request of these tests is for.
+const HOST: &str = "10.0.0.10:8444";
+
+/// The body of a request as hyper reads it: a piece at a time, and then its end or nothing more.
+struct Sent {
+    pieces: Vec<Bytes>,
+    /// What the client said of its length.
+    declared: u64,
+    is_ended: bool,
+}
+
+impl Sent {
+    fn whole(text: &str) -> Self {
+        Self {
+            pieces: vec![Bytes::copy_from_slice(text.as_bytes())],
+            declared: text.len() as u64,
+            is_ended: true,
+        }
+    }
+
+    fn none() -> Self {
+        Self {
+            pieces: Vec::new(),
+            declared: 0,
+            is_ended: true,
+        }
+    }
+}
+
+impl Body for Sent {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        match self.pieces.pop() {
+            Some(piece) => Poll::Ready(Some(Ok(Frame::data(piece)))),
+            None if self.is_ended => Poll::Ready(None),
+            None => Poll::Pending,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.pieces.is_empty() && self.is_ended
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        let mut hint = SizeHint::new();
+        hint.set_lower(self.declared);
+        hint
+    }
+}
+
+/// The answer to `method` on `path`, which may have a query, with these headers.
+fn answer_with(
+    core: &Core,
+    method: &Method,
+    path: &str,
+    headers: &[(HeaderName, &str)],
+    body: Sent,
+) -> Response<ClientJson> {
+    let mut request = Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        request = request.header(name, *value);
+    }
+    let (head, ()) = request.body(()).expect("a request").into_parts();
+    let host = HOST.parse().expect("an authority");
+    let time = Duration::from_millis(200);
     let response = Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, None, method, &uri, &headers, has_body, true));
+        .block_on(answer(core, None, &host, &head, body, time, true));
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -40,12 +115,47 @@ fn response(core: &Core, method: &Method, path: &str, has_body: bool) -> Respons
     response
 }
 
-/// The answer to `method` on `path`, with its body read as JSON.
-fn ask(core: &Core, method: &Method, path: &str) -> (StatusCode, Value) {
-    let response = response(core, method, path, false);
+/// The answer to what a page of the instance asks, whose member is logged in.
+fn response(core: &Core, method: &Method, path: &str, body: Sent) -> Response<ClientJson> {
+    let (origin, cookie) = (format!("https://{HOST}"), session_cookie());
+    let headers = [
+        (ORIGIN, origin.as_str()),
+        (COOKIE, cookie.as_str()),
+        (CONTENT_TYPE, "application/json"),
+    ];
+    answer_with(core, method, path, &headers, body)
+}
+
+fn read(response: &Response<ClientJson>) -> (StatusCode, Value) {
     let body = serde_json::from_str(response.body().as_str()).expect("JSON");
     (response.status(), body)
 }
+
+/// The answer to `method` on `path`, with its body read as JSON.
+fn ask(core: &Core, method: &Method, path: &str) -> (StatusCode, Value) {
+    read(&response(core, method, path, Sent::none()))
+}
+
+/// A call of the login, by its form alone.
+fn login() -> String {
+    let bytes = "AQID";
+    json!({
+        "call_id": "5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a",
+        "body": {
+            "token": bytes,
+            "assertion": {
+                "credential_id": bytes,
+                "client_data": bytes,
+                "authenticator_data": bytes,
+                "signature": bytes,
+                "user_handle": bytes,
+            },
+        },
+    })
+    .to_string()
+}
+
+const LOGIN: &str = "/api/v1/login";
 
 fn core(socket: PathBuf) -> Core {
     Core::at(socket, Duration::from_millis(300))
@@ -98,10 +208,11 @@ fn target(route: &Route) -> String {
 /// I24, of each route: a message of MCP, which is a body sent with POST, reaches the Core by none.
 #[test]
 fn no_route_takes_a_message_of_mcp() {
+    const MCP: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     for route in ROUTES {
-        let response = response(&core, &Method::POST, &target(route), true);
+        let response = response(&core, &Method::POST, &target(route), Sent::whole(MCP));
         assert!(
             response.status().is_client_error(),
             "{}: {}",
@@ -147,6 +258,7 @@ fn a_request_becomes_one_of_the_core_and_its_answer_json() {
         fake.set(ListenerState {
             bootstrap_complete,
             temporary: None,
+            naming: Naming::Unnamed,
         });
         let (status, body) = ask(&core, &Method::GET, "/api/v1/instance");
         assert_eq!(status, StatusCode::OK);
@@ -161,10 +273,10 @@ fn a_request_becomes_one_of_the_core_and_its_answer_json() {
 #[test]
 fn a_method_no_route_has_is_refused_and_the_others_named() {
     let core = core(scratch().join("none.sock"));
-    let refused = response(&core, &Method::DELETE, "/api/v1/instance", false);
+    let refused = response(&core, &Method::DELETE, "/api/v1/instance", Sent::none());
     assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(refused.headers()[ALLOW], "GET");
-    let with_body = response(&core, &Method::GET, "/api/v1/instance", true);
+    let with_body = response(&core, &Method::GET, "/api/v1/instance", Sent::whole("{}"));
     assert_eq!(with_body.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
@@ -319,6 +431,7 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         path,
         takes_id: false,
         changes_state,
+        needs_session: false,
         reads_content: false,
         ask: |_, _, _| Ok(Ask::read(GatewayRequest::Instance)),
         answer: |_, _| None,
@@ -339,8 +452,10 @@ fn another_answer_leaves_a_change_in_doubt_and_is_told_seldom() {
         ] {
             for _ in 0..3 {
                 let headers = HeaderMap::new();
-                let answer = answer_of(&core, None, (&route, None), &headers, false, true).await;
-                assert_eq!(answer.map(|(json, _)| json), Err(expected));
+                let (found, body) = ((&route, None), Sent::none());
+                let answer =
+                    answer_of(&core, None, found, &headers, body, Duration::ZERO, true).await;
+                assert_eq!(answer.map(|told| told.json), Err(expected));
             }
         }
     });
@@ -382,7 +497,10 @@ fn a_status_goes_with_the_retry_class() {
     for error in ApiError::ALL {
         let status = status(*error);
         match error.retry_class() {
-            RetryClass::Retryable => assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE),
+            RetryClass::Retryable => assert!(
+                [StatusCode::SERVICE_UNAVAILABLE, StatusCode::REQUEST_TIMEOUT].contains(&status),
+                "{status}"
+            ),
             RetryClass::UnknownOutcome => assert_eq!(status, StatusCode::GATEWAY_TIMEOUT),
             RetryClass::NotRetryable => assert!(
                 status.is_client_error() || status == StatusCode::BAD_GATEWAY,
@@ -400,6 +518,19 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
         }),
+        GatewayReply::LoginChallenge(LoginChallenge {
+            token: ByteString(Vec::new()),
+            challenge: ByteString(Vec::new()),
+            rp_id: String::new(),
+            timeout_seconds: 1,
+        }),
+        GatewayReply::LoggedIn(NewSession {
+            secret: secret(),
+            state: SessionState { member: member() },
+        }),
+        GatewayReply::Session(SessionState { member: member() }),
+        GatewayReply::LoggedOut(LogoutScope::ThisSession),
+        GatewayReply::StepUp(StepUpResult::Done),
         GatewayReply::ExternalContent(ExternalContent {
             html: String::new(),
             is_cut: false,
@@ -412,4 +543,190 @@ fn a_reply_to_another_request_is_none() {
         });
         assert_eq!(taken.count(), 1, "{}", route.path);
     }
+}
+
+/// Story 7.6, AC1: the session of a login goes to the browser in the cookie, and nowhere else.
+#[test]
+fn a_login_gives_the_session_in_a_cookie_and_not_in_the_answer() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let response = response(&core, &Method::POST, LOGIN, Sent::whole(&login()));
+    let (status, body) = read(&response);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "member": member().to_string() }));
+    let told: Vec<_> = response.headers().get_all(SET_COOKIE).iter().collect();
+    let expected = cookie::told(SessionChange::Opens(&secret())).expect("told");
+    assert_eq!(told, [&expected]);
+    assert!(
+        matches!(&fake.asked()[..], [GatewayRequest::Login(login)] if login.token.0 == [1, 2, 3])
+    );
+}
+
+/// The session a browser shows goes to the Core with the request it came with, and a logout takes it back.
+#[test]
+fn a_request_of_who_is_logged_in_has_their_session() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let shown = response(&core, &Method::GET, "/api/v1/session", Sent::none());
+    assert_eq!(shown.status(), StatusCode::OK);
+    assert!(!shown.headers().contains_key(SET_COOKIE));
+    let logout =
+        r#"{"call_id":"5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a","body":{"kind":"this_session"}}"#;
+    let ended = response(&core, &Method::POST, "/api/v1/logout", Sent::whole(logout));
+    assert_eq!(read(&ended).0, StatusCode::OK);
+    let expected = cookie::told(SessionChange::Ends).expect("told");
+    assert_eq!(ended.headers()[SET_COOKIE], expected);
+    let logout = GatewayRequest::Logout {
+        session: secret(),
+        scope: LogoutScope::ThisSession,
+    };
+    assert_eq!(fake.asked(), [GatewayRequest::Session(secret()), logout]);
+}
+
+/// Without a cookie no route of a session asks the Core anything, nor waits for a body.
+#[test]
+fn who_is_not_logged_in_is_refused_before_the_core_is_asked() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let origin = format!("https://{HOST}");
+    let headers = [
+        (ORIGIN, origin.as_str()),
+        (CONTENT_TYPE, "application/json"),
+    ];
+    let mut of_session = 0;
+    for route in ROUTES.iter().filter(|route| route.needs_session) {
+        let never_sent = Sent {
+            is_ended: false,
+            ..Sent::none()
+        };
+        let answer = answer_with(
+            &core,
+            &method_of(route),
+            &target(route),
+            &headers,
+            never_sent,
+        );
+        let (status, body) = read(&answer);
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], "session.ended");
+        of_session += 1;
+    }
+    assert!(of_session > 0);
+    assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
+/// What a page of another site makes a browser send reaches no route, whatever cookies go with it.
+#[test]
+fn a_request_of_another_site_reaches_no_route() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let cookie = session_cookie();
+    for route in ROUTES {
+        let headers = [
+            (ORIGIN, "https://attacker.example"),
+            (COOKIE, cookie.as_str()),
+            (CONTENT_TYPE, "application/json"),
+        ];
+        let method = method_of(route);
+        let answer = answer_with(
+            &core,
+            &method,
+            &target(route),
+            &headers,
+            Sent::whole(&login()),
+        );
+        let (status, body) = read(&answer);
+        assert_eq!(status, StatusCode::FORBIDDEN, "{}", route.path);
+        assert_eq!(body["code"], "gateway.cross_site");
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
+/// AC4 of Story 7.6 (FR-10, D33): a step-up takes a passkey and nothing else. A code offered in its place, or beside
+/// it, reaches no Core.
+#[test]
+fn a_totp_code_is_refused_as_the_factor_of_a_step_up() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let path = "/api/v1/step-up";
+    let assertion =
+        &serde_json::from_str::<serde_json::Value>(&login()).expect("JSON")["body"]["assertion"];
+    let call = |body: serde_json::Value| {
+        json!({ "call_id": "5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a", "body": body }).to_string()
+    };
+    let passkey = json!({ "request_id": "AQID", "request_hash": "AQID", "assertion": assertion });
+    let mut both = passkey.clone();
+    both["totp"] = json!("123456");
+    let code = json!({ "request_id": "AQID", "request_hash": "AQID", "totp": "123456" });
+    for with_code in [code, both] {
+        let answer = response(&core, &Method::POST, path, Sent::whole(&call(with_code)));
+        let (status, body) = read(&answer);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "gateway.body_invalid");
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+    // The passkey alone does.
+    response(&core, &Method::POST, path, Sent::whole(&call(passkey)));
+    assert_eq!(fake.asked().len(), 1);
+}
+
+/// A body is JSON, short, whole and in time, or nothing of it counts.
+#[test]
+fn a_body_that_is_not_as_it_must_be_is_refused_and_the_core_not_asked() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let origin = format!("https://{HOST}");
+    let send = |content_type: Option<&str>, body: Sent| {
+        let mut headers = vec![(ORIGIN, origin.as_str())];
+        headers.extend(content_type.map(|one| (CONTENT_TYPE, one)));
+        let answer = answer_with(&core, &Method::POST, LOGIN, &headers, body);
+        let (status, body) = read(&answer);
+        (status, body["code"].as_str().unwrap_or_default().to_owned())
+    };
+    let refused = |status, code: &str| (status, code.to_owned());
+    let json = Some("application/json");
+    for other in [
+        None,
+        Some("text/plain"),
+        Some("application/jsonx"),
+        Some(""),
+    ] {
+        let expected = refused(StatusCode::UNSUPPORTED_MEDIA_TYPE, "gateway.body_not_json");
+        assert_eq!(send(other, Sent::whole(&login())), expected, "{other:?}");
+    }
+    let too_large = refused(StatusCode::PAYLOAD_TOO_LARGE, "gateway.body_too_large");
+    let declared = Sent {
+        declared: BODY_LEN as u64 + 1,
+        is_ended: false,
+        ..Sent::none()
+    };
+    assert_eq!(send(json, declared), too_large);
+    let undeclared = Sent {
+        pieces: vec![Bytes::from(vec![b' '; BODY_LEN / 2 + 1]); 2],
+        declared: 0,
+        is_ended: false,
+    };
+    assert_eq!(send(json, undeclared), too_large);
+    let slow = Sent {
+        is_ended: false,
+        ..Sent::whole("{")
+    };
+    let too_slow = refused(StatusCode::REQUEST_TIMEOUT, "gateway.body_too_slow");
+    assert_eq!(send(json, slow), too_slow);
+    let invalid = refused(StatusCode::BAD_REQUEST, "gateway.body_invalid");
+    for wrong in ["{}", "", &login()[1..], &login().replace("token", "totp")] {
+        assert_eq!(send(json, Sent::whole(wrong)), invalid, "{wrong}");
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+    // In pieces, with the parameter some clients add, it is as good.
+    let text = login();
+    let (first, second) = text.split_at(40);
+    let in_pieces = Sent {
+        pieces: [second, first]
+            .map(|piece| Bytes::copy_from_slice(piece.as_bytes()))
+            .to_vec(),
+        ..Sent::whole(&text)
+    };
+    let (status, _) = send(Some("Application/JSON; charset=utf-8"), in_pieces);
+    assert_eq!(status, StatusCode::OK);
 }

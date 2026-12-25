@@ -20,9 +20,9 @@ use crate::test_support::{key_memory, written_secrets};
 use crate::written_secret::{NewRecoverySecret, RecoverySecret};
 use crate::{
     AUDIT_SPOOL_ID_LEN, Argon2idParams, AuditKey, AuditSpoolPlace, BackupRun, BackupSecret,
-    EnrollmentToken, FoundedHousehold, InstanceKey, Kdf, KekDerivation, Label, MemberDek,
-    MemberKeyPairs, MemberPrivateKey, SetupCertificate, SymmetricKey, WrapParams, Wrapper,
-    derive_backup_private_key,
+    EnrollmentToken, FoundedHousehold, InstanceKey, Kdf, KekDerivation, LOGIN_NONCE_LEN, Label,
+    LoginChallengeKey, MemberDek, MemberKeyPairs, MemberPrivateKey, SetupCertificate, SymmetricKey,
+    WrapParams, Wrapper, derive_backup_private_key,
 };
 
 const LABEL: Label = crate::label!("vilicus/v1/test/");
@@ -75,7 +75,7 @@ fn the_pool_locks_its_stated_length_in_whole_pages() {
 
 /// Each key the instance key gives is planned once in the pool, for as long as the Core runs, or is said here to
 /// live no longer than one operation. A key that comes from no other is not found by this, and is named here:
-/// that of the temporary certificate is drawn at random.
+/// those of the temporary certificate and of the challenges of logins are drawn at random.
 #[test]
 fn each_key_of_the_instance_is_planned_or_transient() {
     // The key of `core.db` goes once the file is open, that of a backup's seals once it is sealed.
@@ -86,7 +86,7 @@ fn each_key_of_the_instance_is_planned_or_transient() {
         .map(|derivation| derivation.child);
     let expected: Vec<_> = std::iter::once(Role::InstanceKey)
         .chain(derived.filter(|child| !transient.contains(child)))
-        .chain([Role::SetupCertificateKey])
+        .chain([Role::SetupCertificateKey, Role::LoginChallengeKey])
         .collect();
     assert_eq!(INSTANCE_KEYS, expected);
 }
@@ -641,6 +641,11 @@ fn every_key_operation_is_within_the_scrub() {
     let key_len = setup.expect("issued").with_private_key(<[u8]>::len);
     let lend_certificate_key = canary::take_deepest();
     assert_eq!(key_len.ok(), Some(51));
+    let login_key = LoginChallengeKey::generate().expect("generate");
+    canary::take_deepest();
+    let given = login_key.challenge(&[1; LOGIN_NONCE_LEN], 1);
+    let login_challenge = canary::take_deepest();
+    given.expect("given");
     let public_key = backup_key.planted_public_key();
     canary::take_deepest();
     let (sealed_key, mut sealer) = instance_key
@@ -697,6 +702,7 @@ fn every_key_operation_is_within_the_scrub() {
         ("audit chain verify", verify_entry),
         ("issue a temporary certificate", issue_certificate),
         ("lend its key", lend_certificate_key),
+        ("login challenge", login_challenge),
         ("backup key pair", backup_key_pair),
         ("backup seal of a key", backup_seal_key),
         ("backup seal of data", backup_seal_data),

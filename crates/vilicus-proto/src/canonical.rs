@@ -48,6 +48,7 @@ mod tests {
     use super::*;
     use crate::message::tests::{SampleMessage, every_message_kind, handshake_replies, hello};
     use crate::profile::{self, MAX_DEPTH};
+    use crate::step_up;
     use crate::value::Cbor;
     use crate::vocabulary::tests::{every_source_kind, sample_id};
     use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass, UtcMillis};
@@ -85,9 +86,7 @@ mod tests {
     }
 
     /// AC4: every type of this crate that can be hashed, signed or sent encodes within the D130
-    /// limits and round-trips. No hashed or signed message type exists yet (light confirmations,
-    /// audit parameters and step-up challenges come with their stories); each of them is built
-    /// from these types and must join this test when it lands.
+    /// limits and round-trips. Each new type that is hashed or signed joins this test when it lands.
     #[test]
     fn every_wire_type_respects_the_profile_limits() {
         for message in every_message_kind() {
@@ -100,6 +99,7 @@ mod tests {
         for source in every_source_kind() {
             assert_canonical(&source);
         }
+        assert_canonical(&step_up::tests::sample());
         assert_canonical(&sample_id());
         assert_canonical(&UtcMillis::MIN);
         assert_canonical(&UtcMillis::MAX);

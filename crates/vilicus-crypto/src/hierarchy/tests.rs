@@ -236,6 +236,10 @@ fn every_label() -> Vec<(Label, Role)> {
         Role::AuditParametersKey,
     ));
     labels.push((crate::audit_spool::AUDIT_SPOOL_ENTRY, Role::AuditSpoolKey));
+    labels.push((
+        crate::login_challenge::LOGIN_CHALLENGE_DOMAIN,
+        Role::LoginChallengeKey,
+    ));
     labels.push((crate::audit_chain::AUDIT_CHAIN_DOMAIN, Role::AuditChainKey));
     labels.push((
         crate::household_wrap::HOUSEHOLD_KEY_WRAP,

@@ -6,26 +6,28 @@
 //!
 //! What is served is made of constants, of the name of the instance and of what [`external`] wrote. No header of the
 //! request or of the Core is in the answer, so none can set a cookie or loosen the policy. An id is no proof of a
-//! right: who shows no session is refused here, and whether the session may read the record is for the Core to find
-//! out, which refuses every record until there are sessions (Story 7.6).
+//! right: who shows no session is refused here, and whether the session lasts and its member may read the record is
+//! for the Core to find out (Story 7.6).
 
 use std::net::IpAddr;
 
+use hyper::Response;
 use hyper::body::Bytes;
 use hyper::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
-    HeaderValue, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_DNS_PREFETCH_CONTROL,
+    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, HeaderValue,
+    REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_DNS_PREFETCH_CONTROL,
 };
+use hyper::http::request::Parts;
 use hyper::http::uri::Authority;
-use hyper::{Method, Response, Uri};
 use vilicus_proto::client::{ApiError, Ask, CONTENT_PATH, CONTENT_PORT};
-use vilicus_proto::gateway::{GatewayReply, GatewayRequest};
+use vilicus_proto::gateway::{GatewayReply, GatewayRequest, Naming};
 use vilicus_types::Id;
 
 use crate::api::{status, told};
 use crate::client::{Core, LargePlace};
 use crate::cookie;
 use crate::external::{self, Shown};
+use crate::host::{self, Entrance};
 use crate::pages::{ALLOWED, is_read, name_of};
 
 /// The body of an answer: a document made here.
@@ -74,24 +76,28 @@ const POLICY: &str = "default-src 'none'; script-src 'none'; script-src-elem 'no
 /// A document that nothing may frame, for who has no name of the instance.
 const NO_ANCESTOR: &str = "'none'";
 
-/// The answer to a request, of a client at the address `from`, for the record that `uri` names on the origin `host`.
+/// The answer to a request with this `head`, of a client at the address `from` that came in at `entrance`, for the
+/// record its target names on the origin `host` of an instance with this `naming`.
 pub(crate) async fn answer(
     core: &Core,
     from: Option<IpAddr>,
+    naming: &Naming,
+    entrance: Entrance,
     host: Option<&Authority>,
-    method: &Method,
-    uri: &Uri,
-    headers: &HeaderMap,
+    head: &Parts,
     has_body: bool,
 ) -> Response<Document> {
     // The port as well: a proxy that leaves it out, or has the client's here, is told at the first request and not
     // when one origin shows what is the other's.
     let host = host.filter(|host| host.port_u16() == Some(CONTENT_PORT));
-    let Some(name) = host.and_then(name_of) else {
+    let Some((host, name)) = host.and_then(|host| Some((host, name_of(host)?))) else {
         return refusal(ApiError::BadHost, NO_ANCESTOR);
     };
+    if let Err(error) = host::admit(naming, entrance, host) {
+        return refusal(error, NO_ANCESTOR);
+    }
     let ancestor = format!("https://{name}");
-    match html_of(core, from, method, uri, headers, has_body).await {
+    match html_of(core, from, head, has_body).await {
         Ok((html, place)) => {
             let mut response = written(Document::of(&external::read(&html)), &ancestor);
             response.extensions_mut().insert(place);
@@ -101,29 +107,27 @@ pub(crate) async fn answer(
     }
 }
 
-/// The external HTML of the record that `uri` names, and the place of the answer.
+/// The external HTML of the record that the target of `head` names, and the place of the answer.
 async fn html_of(
     core: &Core,
     from: Option<IpAddr>,
-    method: &Method,
-    uri: &Uri,
-    headers: &HeaderMap,
+    head: &Parts,
     has_body: bool,
 ) -> Result<(String, LargePlace), ApiError> {
-    let id = uri.path().strip_prefix(CONTENT_PATH);
+    let id = head.uri.path().strip_prefix(CONTENT_PATH);
     let id = id.and_then(|rest| rest.strip_prefix('/'));
     let id = id.and_then(|id| Id::parse(id).ok());
     let id = id.ok_or(ApiError::NotFound)?;
-    if !is_read(method) {
+    if !is_read(&head.method) {
         return Err(ApiError::MethodNotAllowed);
     }
-    if uri.query().is_some() {
+    if head.uri.query().is_some() {
         return Err(ApiError::QueryRefused);
     }
     if has_body {
         return Err(ApiError::BodyRefused);
     }
-    let session = cookie::session(headers).ok_or(ApiError::NotFound)?;
+    let session = cookie::session(&head.headers).ok_or(ApiError::SessionEnded)?;
     let place = core.place_of_large(from).await.ok_or(ApiError::Busy)?;
     let ask = Ask::read(GatewayRequest::ExternalContent { session, id });
     match core.ask(from, ask).await {

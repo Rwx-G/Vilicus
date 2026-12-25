@@ -665,8 +665,8 @@ checksum = "aa"
 
     def test_the_repository_oracles_are_outside_the_workspace(self) -> None:
         """The repository's own oracles, read from disk: each its own workspace and lockfile, with
-        path dependencies on the crate it tests and on vilicus-types only."""
-        tested = {"argon2id": "crypto", "hpke": "crypto", "mcp": "proto"}
+        path dependencies on the crates it tests and on vilicus-types only."""
+        tested = {"argon2id": ["crypto"], "hpke": ["crypto"], "mcp": ["proto"], "webauthn": ["core", "crypto", "proto"]}
         self.assertEqual(set(CONFIG["oracle"]), set(tested))
         for oracle_id, table in CONFIG["oracle"].items():
             with self.subTest(oracle=oracle_id):
@@ -677,7 +677,7 @@ checksum = "aa"
                 paths = sorted(
                     spec["path"] for _, spec in cw._manifest_dependencies(manifest) if isinstance(spec, dict) and "path" in spec
                 )
-                self.assertEqual(paths, [f"../../crates/vilicus-{tested[oracle_id]}", "../../crates/vilicus-types"])
+                self.assertEqual(paths, [f"../../crates/vilicus-{crate}" for crate in [*tested[oracle_id], "types"]])
 
 
 class UnvendoredOracleTest(WorkspaceTestCase):
@@ -772,7 +772,7 @@ class UnvendoredOracleTest(WorkspaceTestCase):
         self.assert_single(self.check(), "names elsewhere as independent and does not depend on it")
 
     def test_the_unvendored_oracles_name_every_package_of_their_second_implementation(self) -> None:
-        prefixes = {"hpke": "hpke-rs", "mcp": "rmcp"}
+        prefixes = {"hpke": "hpke-rs", "mcp": "rmcp", "webauthn": "webauthn-rs"}
         self.assertEqual({name for name, table in CONFIG["oracle"].items() if "unvendored" in table}, set(prefixes))
         for oracle_id, prefix in prefixes.items():
             with self.subTest(oracle=oracle_id):

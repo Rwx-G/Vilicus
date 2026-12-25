@@ -16,6 +16,7 @@ mod client;
 mod content;
 mod cookie;
 mod external;
+mod host;
 mod http;
 mod listener;
 mod log;

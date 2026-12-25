@@ -106,15 +106,15 @@ describe("without a browser", () => {
     const page = await ask("127.0.1.1", 443, "/");
     const [script] = /\/assets\/client-[^"]+/.exec(page.body);
     for (const { address } of product) {
-      for (const path of ["/", script, routes.instance.path, `${routes.external_links.path}/${ids[LINKS_NAME]}`]) {
+      for (const path of ["/", script, routes.instance.path, `${routes.externalLinks.path}/${ids[LINKS_NAME]}`]) {
         assert.equal((await ask(address, 443, path, { cookie: COOKIE })).status, 200, path);
         assert.equal((await ask(address, externalContent.port, path, { cookie: COOKIE })).status, 404, path);
       }
       assert.equal((await ask(address, 443, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 404);
       assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 200);
-      // An id is no right to read.
-      assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME))).status, 404);
-      assert.equal((await ask(address, 443, `${routes.external_links.path}/${ids[LINKS_NAME]}`)).status, 404);
+      // An id is no right to read: who shows no session is told that alone.
+      assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME))).status, 403);
+      assert.equal((await ask(address, 443, `${routes.externalLinks.path}/${ids[LINKS_NAME]}`)).status, 403);
     }
   });
 });
@@ -336,7 +336,7 @@ for (const name of BROWSERS) {
           });
 
           test("AC1, AC3: what a member is told of the content and of its links", async () => {
-            const asked = `**${routes.external_links.path}/*`;
+            const asked = `**${routes.externalLinks.path}/*`;
             const plain = { links: [], is_whole: true, has_all_links: true, has_frame: true };
             const link = (address, shown = "x") => ({ ...plain, links: [{ shown, address }] });
             const given = async (answer, status = 200) => {
@@ -389,7 +389,7 @@ for (const name of BROWSERS) {
               context = await launched.newContext({ hasTouch, viewport: { width: 360, height: 800 } });
               page = await context.newPage();
               const links = addresses.map((address) => ({ shown: "x", address }));
-              await page.route(`**${routes.external_links.path}/*`, (route) =>
+              await page.route(`**${routes.externalLinks.path}/*`, (route) =>
                 route.fulfill({ json: { links, is_whole: true, has_all_links: true, has_frame: false } }),
               );
               await page.goto(`${APP}/#${ids[LINKS_NAME]}`);
@@ -439,7 +439,7 @@ for (const name of BROWSERS) {
               release = resolve;
             });
             const answer = (shown) => ({ links: [{ shown, address: "https://example.com/" }], is_whole: true, has_all_links: true, has_frame: true });
-            await page.route(`**${routes.external_links.path}/*`, async (route) => {
+            await page.route(`**${routes.externalLinks.path}/*`, async (route) => {
               const isFirst = route.request().url().endsWith(first);
               if (isFirst) {
                 await isReleased;
@@ -471,7 +471,7 @@ for (const name of BROWSERS) {
               // What a browser would show of the content as it came is there, or the member is told of a cut.
               const [raw, ours] = [await page.evaluate(visibleIn, htmlOf.get(ids[of])), await page.evaluate(visibleIn, body)];
               if (!isWithin(raw, ours)) {
-                const links = await ask(address, 443, `${routes.external_links.path}/${ids[of]}`, { cookie: COOKIE });
+                const links = await ask(address, 443, `${routes.externalLinks.path}/${ids[of]}`, { cookie: COOKIE });
                 if (JSON.parse(links.body).is_whole) {
                   differs.push(`${of}: ${raw} | ${ours}`);
                 }

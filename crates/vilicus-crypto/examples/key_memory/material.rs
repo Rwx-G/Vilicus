@@ -54,7 +54,9 @@ pub const TOKEN: Field = Field(384);
 /// The private key of a temporary certificate, a P-256 scalar (Story 7.1): random bytes, which are one but
 /// once in about 2^32.
 pub const SETUP_KEY: Field = Field(416);
-const FILE_LEN: usize = 448;
+/// The key of the challenges of logins (Story 7.6).
+pub const LOGIN_KEY: Field = Field(448);
+const FILE_LEN: usize = 480;
 const SECRET_LEN: usize = 32;
 
 /// The label and context of the derivation the subject runs.

@@ -302,9 +302,13 @@ impl Core {
         // Without a place nothing left.
         let all = match ask.request {
             GatewayRequest::Listeners { .. } => &self.peer.of_the_gateway,
-            GatewayRequest::Instance | GatewayRequest::ExternalContent { .. } => {
-                &self.peer.of_clients
-            }
+            GatewayRequest::Instance
+            | GatewayRequest::LoginChallenge
+            | GatewayRequest::Login(_)
+            | GatewayRequest::Session(_)
+            | GatewayRequest::Logout { .. }
+            | GatewayRequest::StepUp { .. }
+            | GatewayRequest::ExternalContent { .. } => &self.peer.of_clients,
         };
         let share = from.map(|peer| self.peer.of_peers.of(peer));
         let places = timeout(self.peer.place, places(share, all))

@@ -15,8 +15,6 @@ export const fr = {
   "instance.not_set_up": "La configuration n’est pas terminée",
   "instance.not_set_up.explanation":
     "Vilicus n’a pas encore d’administrateur. La personne qui l’a installé doit terminer la configuration.",
-  "instance.signed_out": "Aucune session ouverte",
-  "instance.signed_out.explanation": "Vilicus fonctionne, mais tu ne peux pas encore te connecter avec cette version.",
   "instance.unreachable": "Vilicus ne répond pas",
   "instance.unreachable.explanation":
     "Vérifie que cet appareil est connecté au réseau de la maison et que le serveur est allumé.",
@@ -30,6 +28,29 @@ export const fr = {
       other: "Nouvel essai automatique après {seconds:number}\u00a0secondes.",
     },
   },
+  "session.signed_out": "Aucune session ouverte",
+  "session.signed_out.explanation": "Connecte-toi avec ta clé d’accès pour Vilicus.",
+  "session.signed_in": "Ta session est ouverte",
+  "session.signed_in.explanation": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
+  "sign_in.failed": "La connexion n’a pas abouti",
+  "passkey.asking": "Suis les indications de ton appareil.",
+  "passkey.not_given":
+    "Ton appareil n’a pas donné de clé d’accès. Tu as annulé, cela a pris trop de temps, ou il n’a pas de clé d’accès pour Vilicus.",
+  "passkey.other_address":
+    "Les clés d’accès ne fonctionnent pas à cette adresse. Utilise celle que t’a donnée la personne qui a installé Vilicus.",
+  "passkey.none": "Ce navigateur ne gère pas les clés d’accès. Utilise un navigateur à jour.",
+  "confirm.waiting": "Confirme avec ta clé d’accès",
+  "confirm.waiting.explanation": "Rien n’est fait tant que tu n’as pas confirmé.",
+  "confirm.unreadable": "Vilicus ne peut pas montrer cette action",
+  "confirm.unreadable.explanation":
+    "Cette page ne sait pas dire ce qu’il y a à confirmer, donc rien n’a été fait. Recharge la page et recommence.",
+  "confirm.done": "C’est fait",
+  "confirm.done.explanation": "Tu as confirmé, et Vilicus l’a fait.",
+  "confirm.not_done": "Cela n’a pas été fait",
+  "confirm.in_doubt": "Vérifie si c’est fait",
+  "action.sign_in": "Se connecter avec une clé d’accès",
+  "action.sign_out": "Se déconnecter",
+  "action.confirm": "Confirmer avec une clé d’accès",
   "content.asking": "En attente du contenu.",
   "content.frame": "Contenu venu de l’extérieur du foyer",
   "content.stranger": "Une personne extérieure au foyer a écrit ce qui est dans ce cadre. Rien n’y vient de Vilicus.",
@@ -66,6 +87,9 @@ export const fr = {
     "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait\u202f: en recommençant, tu risques de le faire deux fois.",
   "error.gateway.bad_host":
     "Vilicus ne répond pas à cette adresse. Utilise celle que t’a donnée la personne qui l’a installé.",
+  "error.gateway.other_host":
+    "Vilicus ne répond pas à cette adresse. Utilise celle que t’a donnée la personne qui l’a installé.",
+  "error.gateway.cross_site": "Vilicus n’accepte cette demande que depuis ses propres pages. Recharge la page.",
   "error.gateway.not_found": "Vilicus n’a pas trouvé ce qu’il fallait pour cette page. Recharge-la.",
   "error.gateway.method_not_allowed": "Vilicus a refusé cette demande. Recharge la page.",
   "error.gateway.query_refused": "Vilicus a refusé cette demande. Recharge la page.",
@@ -73,6 +97,8 @@ export const fr = {
   "error.gateway.body_invalid":
     "Vilicus n’a pas pu lire ce que cette page a envoyé. Copie ce que tu as écrit, puis recharge la page.",
   "error.gateway.body_too_large": "C’est trop volumineux pour Vilicus. Essaie avec moins de contenu.",
+  "error.gateway.body_not_json": "Vilicus a refusé cette demande. Recharge la page.",
+  "error.gateway.body_too_slow": "Ta demande a mis trop de temps à arriver. Réessaie dans un instant.",
   "error.gateway.core_unavailable": "Vilicus est en train de démarrer, ou il est arrêté.",
   "error.gateway.outcome_unknown":
     "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait\u202f: en recommençant, tu risques de le faire deux fois.",
@@ -85,6 +111,32 @@ export const fr = {
   "error.core.unsendable":
     "Une erreur empêche Vilicus de répondre. Préviens la personne qui s’occupe du serveur\u202f: le journal en donne les détails.",
   "error.core.unsupported": "Cette version de Vilicus ne permet pas cette action.",
+  "error.core.storage_unavailable":
+    "Vilicus ne peut pas lire ses données. Préviens la personne qui s’occupe du serveur\u202f: le journal en donne les détails.",
+  "error.core.not_recorded":
+    "Vilicus ne l’a pas fait, car il ne peut pas l’écrire dans son journal d’audit. Préviens la personne qui s’occupe du serveur.",
+  "error.instance.no_name":
+    "Vilicus n’a pas encore de nom, et il en faut un pour les clés d’accès. La personne qui l’a installé doit terminer la configuration.",
+  "error.login.refused":
+    "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
+  "error.passkey.changed":
+    "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
+  "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
+  "error.registration.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Recommence.",
+  "error.registration.refused": "Vilicus ne peut pas prendre cette clé d’accès. Essaie avec un autre appareil.",
+  "error.session.ended": "Ta session est terminée. Connecte-toi à nouveau.",
+  "error.step_up.unknown": "Il n’y a plus rien à confirmer ici. Repars de l’action que tu voulais faire.",
+  "error.step_up.altered":
+    "Ce que tu as confirmé n’est pas ce qui était demandé à Vilicus. Recharge la page et recommence.",
+  "error.step_up.used": "Cette demande a déjà été confirmée ou tentée. Regarde si c’est fait avant de recommencer.",
+  "error.step_up.expired": "Cela a pris trop de temps. Recommence.",
+  "error.step_up.refused":
+    "Vilicus n’accepte pas cette clé d’accès pour cette demande. Recommence avec une des tiennes.",
+  "error.step_up.failed": "Tu as confirmé, mais Vilicus n’a pas pu le faire. Rien n’a changé.",
+  "error.step_up.unrecorded":
+    "Vilicus l’a fait, mais son journal d’audit ne l’a peut-être pas. Préviens la personne qui s’occupe du serveur.",
+  "error.step_up.in_doubt":
+    "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait\u202f: en recommençant, tu risques de le faire deux fois.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
   "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
   "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",

@@ -53,6 +53,7 @@ fn external_text_is_stored_as_such_and_served_by_its_id() {
     let mut core = Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
         .args(["core", "--external-content"])
         .args([&directory, &contents, &socket])
+        .arg("vilicus.example.org")
         .stdout(Stdio::piped())
         .spawn()
         .expect("started");

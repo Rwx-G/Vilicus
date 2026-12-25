@@ -122,14 +122,14 @@ impl fmt::Debug for Execution {
 impl Execution {
     /// The async runtime and the execution model over it, for `cores` cores: that many runtime
     /// workers and [`pool_permits`] of them for the pool. The audit writer listens on `audit`, and is waited
-    /// for as `bounds` says; the spool of its entries is of the size `spool`.
+    /// for as `bounds` says; the spool of its entries is that of `core_db`, which is not open yet.
     pub(crate) fn start(
         handlers: Handlers,
         states: Arc<ModuleStates>,
         cores: NonZeroUsize,
         audit: PathBuf,
         bounds: Bounds,
-        spool: SpoolSize,
+        core_db: Opening,
     ) -> io::Result<(Runtime, Self)> {
         let permits = pool_permits(cores);
         let runtime = Builder::new_multi_thread()
@@ -142,7 +142,7 @@ impl Execution {
             .build()?;
         let threads = Threads::new();
         let alerts = Arc::new(Alerts::default());
-        let core_db = Arc::new(Opening::new(spool));
+        let core_db = Arc::new(core_db);
         let trail = Trail::start(
             runtime.handle(),
             audit,
@@ -179,8 +179,8 @@ impl Execution {
         spool_entries: u32,
     ) -> io::Result<(Runtime, Self)> {
         let audit = audit.unwrap_or_else(|| APPEND_SOCKET.into());
-        let spool = SpoolSize::of(spool_entries);
-        Self::start(handlers, states, cores()?, audit, Bounds::CORE, spool)
+        let core_db = Opening::new(SpoolSize::of(spool_entries));
+        Self::start(handlers, states, cores()?, audit, Bounds::CORE, core_db)
     }
 
     /// How many threads the async runtime runs its tasks on.

@@ -43,7 +43,8 @@ use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
 use crate::clock::testing::SetClocks;
-use crate::core_db::tests::{SMALL, new_paths, utc};
+use crate::core_db::Opening;
+use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::keys::{HeldFileKey, create_file};
 use crate::record::tests::{KEY, create_sql, noon, scratch_dir};
@@ -403,7 +404,7 @@ impl Instance {
             permits(cores),
             writer.socket.clone(),
             bounds,
-            SMALL,
+            Opening::default(),
         )
         .expect("started");
         let hashes = execution.trail().parameter_hashes();
@@ -653,7 +654,7 @@ fn the_pool_has_a_permit_fewer_than_the_cores_and_at_least_one() {
             permits(cores),
             Writer::new().socket,
             PATIENT,
-            SMALL,
+            Opening::default(),
         )
         .expect("started");
         assert_eq!(execution.pool().size(), permits(expected));

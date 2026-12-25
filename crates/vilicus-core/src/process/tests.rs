@@ -13,7 +13,8 @@ use vilicus_types::{ModuleName, Partition};
 use super::*;
 use crate::audit::tests::{Mode, PATIENT, Writer, recording};
 use crate::clock::testing::SetClocks;
-use crate::core_db::tests::{SMALL, new_paths, utc};
+use crate::core_db::Opening;
+use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{self, BesideNewCoreDb};
 use crate::deadlines::StartDeadline;
 use crate::execution::threads::tests::Destructor;
@@ -40,7 +41,7 @@ fn started_with(writer: &Writer) -> (Runtime, Execution) {
         cores,
         writer.socket.clone(),
         PATIENT,
-        SMALL,
+        Opening::default(),
     )
     .expect("started")
 }

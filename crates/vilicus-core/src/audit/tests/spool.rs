@@ -432,7 +432,7 @@ fn what_may_begin_follows_the_tier() {
 }
 
 /// Nobody waits for the entries of the spool while a slow writer takes them: many who ask at once are all answered
-/// in their time, with a spool that has room and with a full one, and an unlock has its place there.
+/// between a few of them, with a spool that has room and with a full one, and an unlock has its place there.
 #[test]
 fn a_long_replay_holds_nobody_up() {
     const ASKED: u8 = 16;
@@ -445,16 +445,9 @@ fn a_long_replay_holds_nobody_up() {
             entries: if is_full { waiting } else { 2 * waiting },
             reserve: 2,
         };
-        // Many times what one entry takes with this writer and a write to a busy disk, and less than the writer
-        // takes for half as many entries as are asked.
+        // Longer than it takes to ask.
         let slow = Duration::from_secs(2);
-        let bounds = Bounds {
-            append: LONG,
-            spool: Duration::from_secs(10),
-            whole: 6 * slow,
-            ..PATIENT
-        };
-        let core = Core::of_size(paths, Writer::new(), bounds, size);
+        let core = Core::of_size(paths, Writer::new(), PATIENT, size);
         core.writer.set(Mode::Refuses(AuditError::NotRecorded));
         for number in 0..waiting {
             let kept = core.append(u8::try_from(number).expect("small"));
@@ -488,6 +481,8 @@ fn a_long_replay_holds_nobody_up() {
                 other => panic!("{is_full}: {other:?}"),
             }
         }
+        let taken = core.writer.sent() - sent;
+        assert!(taken < usize::from(ASKED / 2), "{taken} went before them");
         // One that comes after them, while the round that follows so many is under way.
         std::thread::sleep(Duration::from_millis(100));
         match core.append(250) {

@@ -60,7 +60,7 @@ export const en = {
   "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
   "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
   "error.passphrase.too_short":
-    "This passphrase is too short. Use five words picked at random, or 16 random characters.",
+    "This passphrase is too short. Let chance choose: five words drawn from a list, or 16 characters.",
   "error.passphrase.too_guessable":
     "This passphrase is too easy to guess. Let chance choose: five words drawn from a list, or 16 characters.",
 } as const satisfies Record<string, Message<"en">> & Record<ErrorMessageKey, string>;

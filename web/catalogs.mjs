@@ -29,6 +29,8 @@ const SLIPS = [
 const SAME = ["name", "page.title"];
 /** Between a number and its noun a line may not break. These words are no noun: "de 10 à 20". */
 const PLAIN_AFTER_NUMBER = "à|a|au|de|du|en|est|et|ou|par|pour|sur";
+/** French says *tu*. Its other words that end in `ez` are few. */
+const VOUS = /(?<!\p{L})(?:vous|votre|vos|(?!(?:assez|chez|nez|rez)(?!\p{L}))\p{L}+ez)(?!\p{L})/iu;
 /** What a language writes in its own way. */
 const WRITING = {
   en: [[/\s[;:!?]/, "a space before a mark"]],
@@ -39,6 +41,7 @@ const WRITING = {
     [new RegExp(`\\d (?!(?:${PLAIN_AFTER_NUMBER})(?!\\p{L}))[\\p{L}%€]`, "u"), "a number without its no-break space"],
     [new RegExp(`«(?!${NARROW})`), "a quotation mark without its narrow no-break space"],
     [/[“”]/, "quotation marks of English"],
+    [VOUS, "\"vous\", or a verb that goes with it"],
   ],
 };
 
@@ -82,7 +85,7 @@ export function faults(given, errors) {
       const before = having.slice(0, having.indexOf(language));
       const others = before.flatMap((other) => Object.values(casesOf(given[other][key])));
       if (!SAME.includes(key) && Object.values(casesOf(message)).some((text) => others.includes(text))) {
-        say("is the text of another language");
+        say("is the text of another language: translate it, or add its key to SAME (web/catalogs.mjs) if both say the same");
       }
       for (const [form, text] of Object.entries(casesOf(message))) {
         const where = typeof message === "string" ? "" : ` for the numbers of "${form}"`;

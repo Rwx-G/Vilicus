@@ -80,10 +80,21 @@ test("French is written with the marks of French", () => {
   }
 });
 
+test("French says tu", () => {
+  const isFine = (text) => withFrench({ "name": text }).length === 0;
+  for (const text of ["Réessaie chez toi, c’est assez", "Au rez de chaussée"]) {
+    assert.ok(isFine(text), text);
+  }
+  for (const text of ["Réessayez", "Rechargez-la", "Vous voilà", "À votre avis", "Vos listes"]) {
+    assert.ok(!isFine(text), text);
+  }
+});
+
 test("a text left in another language is named", () => {
   const { other } = catalogs.en[counted].cases;
   for (const [key, left] of [["action.again", catalogs.en["action.again"]], [counted, { by, cases: { ...cases, many: other } }]]) {
-    assert.ok(withFrench({ [key]: left }).includes(`fr: "${key}" is the text of another language`), key);
+    assert.ok(withFrench({ [key]: left }).some((fault) => fault.startsWith(`fr: "${key}" is the text of another language`)), key);
+    assert.match(withFrench({ [key]: left }).join(), /SAME \(web\/catalogs\.mjs\)/);
   }
 });
 

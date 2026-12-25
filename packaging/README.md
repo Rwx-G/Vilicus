@@ -72,14 +72,65 @@ It shows the addresses of the page, the SHA-256 fingerprint of its temporary cer
 
 Set the instance up soon after you installed it, in one go, and from a device on the host's own network. What the browser
 shows and what you type passes through the Gateway: if that process were taken over while the setup lasts, it could make
-itself the administrator, and comparing the fingerprint would not show it.
+itself the administrator, and comparing the fingerprint would not show it. The command of step 8 is there to find that out.
 
-This version goes no further: the first administrator comes with a later one.
+7. Have the browser make your passkey. It is the browser, and the device, you will administer Vilicus with, and no
+   private window: Vilicus knows this browser, and no other yet.
+8. On the host, at a terminal and with paper at hand, go on at once ("The administrator" below):
+
+```
+sudo vilicus bootstrap finish
+```
+
+9. Go on in the browser, which says what is next. This version cannot set up where Vilicus alerts you, so the setup stops
+   there, and a later version goes on with it.
+
+### The administrator
+
+From the passkey on there is no setup code any more, and nobody can go on with the setup but who signs in with that passkey.
+Nothing replaces the passkey before the admin recovery code exists, so make the code at once. `vilicus bootstrap finish`:
+
+- **starts the Gateway again,** so that one that was taken over while the passkey was made is gone;
+- **has you sign in, and type the number that your browser then shows.** Each session has another number. To have you
+  approve a passkey of theirs, somebody would need your browser to show the number of their session, which takes the Gateway
+  again after its restart. Type what you see there, and nothing that a message or a person gave you;
+- **shows the admin recovery code** on the terminal of root and nowhere else: not in the browser, a file, the journal or the
+  output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper;
+- **leaves the code on that terminal.** What it shows stays in the scrollback of the window, over SSH of the one on
+  the device you sit at. Clear it and close the window; the command does not do that for you.
+
+Without a terminal it does nothing, and says so. A second one that runs at the same time is refused. When it is cut short at any
+point, run it again: nothing is stored before its last question, and a code that you wrote down until then is good for nothing.
+
+`vilicus status` says at each call, until the setup is finished, that it is not, since when the instance has its administrator, and
+what is next. It also shows each passkey of the administrator, when it was registered and when it was last used to sign in, in
+the time of the host. Compare that with what you did.
+
+| What happened | What you have | What to do |
+|---|---|---|
+| The browser, the device or the network failed before the passkey was stored | No administrator; the setup is open | Another code with `vilicus bootstrap token`, and step 7 again. A passkey that stayed on the device is good for nothing: delete it there |
+| The answer was lost after the passkey was stored | An administrator, you | Sign in with the same browser, and step 8 |
+| The passkey is lost, or the data of the browser is, before the admin recovery code | An instance that nobody can sign in to | A new instance (below) |
+| You cannot sign in although you made a passkey, or `vilicus status` shows a passkey or a sign-in that is not yours | An instance that may be somebody else's | A new instance (below) |
+| `vilicus bootstrap finish` was cut short | No admin recovery code | The same command again |
+| The passkey is lost after the admin recovery code | The code on your paper | This version cannot take the code yet. Keep the paper; until a later version does, only a new instance |
+| The browser failed at a later step | The steps before it | Sign in: the page goes on at the first step that is open. A backup secret that you did not type back is good for nothing, and another one is made |
+
+**A new instance.** There is no household in it yet, so nothing is lost:
+
+```
+sudo apt purge vilicus
+sudo apt install ./vilicus_<version>.deb
+sudo vilicus status
+```
+
+Browsers that were at the name since the passkey was made go there over HTTPS alone. With the same name, the new instance needs a valid
+certificate again before they open it ("HTTPS alone" below).
 
 ### The name
 
 It is a whole name of the DNS, and no address: passkeys are bound to it, so it is hard to change once there are any. It has
-to be Vilicus's own, since browsers go to it over HTTPS alone once the setup is finished, on every port ("HTTPS alone" below). It leads the
+to be Vilicus's own, since browsers go to it over HTTPS alone once there is an administrator, on every port ("HTTPS alone" below). It leads the
 devices of the household to this host, and comes from one of three places:
 
 - **A dynamic DNS service.** Many give a name below their own for nothing. Your ACME client proves that it is yours
@@ -94,7 +145,7 @@ devices of the household to this host, and comes from one of three places:
 
 The browser that has the setup goes to the name and fetches a mark there, which it can only if the name leads to this
 Gateway and it takes the certificate. Nothing else is served at the name before. No browser is held to
-HTTPS at the name until the setup is finished, so a wrong name can be taken back.
+HTTPS at the name until the instance has its administrator, so a wrong name can be taken back.
 
 - Use a browser in which you never went past a warning for that name: it would take a wrong certificate as well.
 - Open `https://<the name>` on a second device too, before you confirm. An error of Vilicus is right there; a warning about the
@@ -135,7 +186,7 @@ The setup page is then at the address again, port 8444, with a new code from `vi
   good. Wait half a minute. Behind a NAT, a port forward or a reverse proxy, you have one address with everybody who
   comes that way, and somebody else there can use up your tries: open the page on a device that is on the same network as the
   host, or on the host itself, at `https://127.0.0.1:8444`. Once the instance has its
-  name that address is closed: close the proxy to the outside until the setup is finished, then wait half a minute.
+  name that address is closed: close the proxy to the outside until there is an administrator, then wait half a minute.
 - **Through a tunnel,** such as `ssh -L`, forward port 8444 to the same port 8444 of your device. From another port the
   page opens, and its check of the name always fails.
 
@@ -402,7 +453,7 @@ that the unit of whom it asks listens on the administration socket: when it refu
 before you try again.
 
 `vilicus status` says whether the instance is set up, and how to open its setup if it is not; `vilicus bootstrap token`
-makes another setup code ("Setting up a new instance" above).
+makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above).
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
 suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
@@ -473,7 +524,7 @@ systemctl reload-or-restart vilicus-gateway
   These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
   `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
-- **HTTPS alone (HSTS).** From when the setup is finished, once a browser saw it there with a certificate it trusts, it goes to that
+- **HTTPS alone (HSTS).** From when the instance has its administrator, once a browser saw it there with a certificate it trusts, it goes to that
   name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
     HTTP, `http://<the name>:8123` for example, is no longer reached from these browsers. Names below it are not
@@ -489,9 +540,8 @@ systemctl reload-or-restart vilicus-gateway
     each browser has to come once meanwhile. The Gateway has no setting for it: have a reverse proxy put that header in the
     place of its own. A browser can also forget one name in its own settings.
 - **Behind a reverse proxy of the same host**, which ends TLS, the Gateway speaks plain HTTP to it on the loopback. Any
-  process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the setup of
-  the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside
-  meanwhile. The setup begins at the address of the host, on port 8444, in this mode too, and goes on through the proxy once
+  process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the instance
+  has its administrator** ("Who comes through the proxy" below). The setup begins at the address of the host, on port 8444, in this mode too, and goes on through the proxy once
   the instance has its name.
   The proxy ends TLS on ports 443 and 8443, both and no other, and has a listener of the Gateway for each. It has to
   pass on the `Host` header of the browser, port included: the Gateway answers for no other host than the instance
@@ -504,6 +554,21 @@ systemctl reload-or-restart vilicus-gateway
   head of the answer on also has a request of the member wait, for 5 seconds at most, once in 5 minutes. By their documentation nginx goes by a
   header the Gateway sends, unless `proxy_ignore_headers` has `X-Accel-Buffering`, and Caddy passes such an answer on at
   once.
+  *Who comes through the proxy.* The Gateway sees the address of the proxy alone. Until the instance has its administrator it
+  goes by the last address of `X-Forwarded-For`, which the proxy adds: when that one is public, the page says so and
+  nothing of the setup is served. nginx sends the header with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`,
+  Caddy by itself. Know what this is worth:
+  - It stops a mistake, and proves nothing. A proxy that passes on the header of its client, instead of adding the address
+    it sees, can be lied to, and then so can Vilicus. It only ever refuses, and lets nobody in: the setup code is still
+    asked for.
+  - Without the header, or with one that cannot be read, everybody is served as far as the setup code goes. The setup page
+    then says that the proxy does not say who comes.
+  - Two proxies in a row: the last address is that of the first proxy, which is a private one, so nobody is refused.
+  - A device at home that is refused comes from outside in the eyes of the proxy: the router sends it out and back in. Have
+    the DNS at home lead the name to the private address of this host, which keeps the traffic at home afterwards too. If
+    that is no way out, close the proxy to the internet, leave the header out until the administrator exists, and then
+    put it back.
+
   The answers hold browsers to HTTPS already (HSTS, above), so the proxy adds no such header of its own.
   In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
 

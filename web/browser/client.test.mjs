@@ -256,7 +256,8 @@ for (const browser of BROWSERS) {
           [refusal("gateway.unexpected_reply", "not_retryable"), "instance.failed", "error.gateway.unexpected_reply", false],
           [refusal("newer.code", "retryable"), "instance.unavailable", "error.retryable", true],
           [refusal("newer.code", "not_retryable"), "instance.failed", "error.not_retryable", false],
-          [refusal("newer.code", "newer_class"), "instance.failed", "error.unknown_outcome", true],
+          [refusal("core.no_answer", "unknown_outcome"), "instance.failed", "error.retryable", true],
+          [refusal("newer.code", "newer_class"), "instance.failed", "error.retryable", true],
         ];
         for (const [given, heading, explanation, hasButton] of cases) {
           answer = given;

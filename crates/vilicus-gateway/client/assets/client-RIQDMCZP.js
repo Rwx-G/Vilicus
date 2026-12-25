@@ -626,14 +626,14 @@ function language() {
 var en = {
   "name": "Vilicus",
   "page.title": "{page:text} - Vilicus",
-  "page.loading": "Vilicus is loading. If nothing else appears, reload the page. Vilicus needs JavaScript and an up-to-date browser.",
+  "page.loading": "Vilicus is loading. If this page does not change, reload it. It needs JavaScript and an up-to-date browser.",
   "page.not_found": "Page not found",
   "not_found.explanation": "There is nothing at this address.",
   "not_found.home": "Go to the home page",
   "instance.asking": "One moment",
   "instance.asking.explanation": "Waiting for Vilicus to answer.",
   "instance.not_set_up": "Setup is not finished",
-  "instance.not_set_up.explanation": "This Vilicus instance has no administrator yet. The person who installed it has to finish the setup.",
+  "instance.not_set_up.explanation": "Vilicus has no administrator yet. The person who installed it has to finish the setup.",
   "instance.signed_out": "You are not signed in",
   "instance.signed_out.explanation": "Vilicus is running. Signing in is not possible in this version yet.",
   "instance.unreachable": "Vilicus is not answering",
@@ -649,82 +649,82 @@ var en = {
   },
   "action.again": "Try again",
   "action.again.busy": "Trying again",
-  "error.retryable": "Vilicus could not do this just now. Try again in a moment.",
+  "error.retryable": "Vilicus could not answer your request. Try again in a moment.",
   "error.not_retryable": "Vilicus refused this request. Trying again will not help.",
-  "error.unknown_outcome": "Vilicus cannot tell whether this was done. Check before you try again.",
-  "error.gateway.bad_host": "Vilicus does not accept the address of this page.",
-  "error.gateway.not_found": "Vilicus did not find what this page asked for. Reload the page.",
-  "error.gateway.method_not_allowed": "Vilicus does not accept this request. Reload the page.",
-  "error.gateway.query_refused": "Vilicus does not accept this request. Reload the page.",
-  "error.gateway.body_refused": "Vilicus does not accept this request. Reload the page.",
-  "error.gateway.body_invalid": "Vilicus could not read what this page sent. Reload the page.",
-  "error.gateway.body_too_large": "This is too large for Vilicus.",
-  "error.gateway.core_unavailable": "It is starting, or it has stopped.",
-  "error.gateway.outcome_unknown": "Vilicus cannot tell whether this was done. Check before you try again.",
-  "error.gateway.unexpected_reply": "A fault keeps Vilicus from answering. The server's journal has the details.",
-  "error.core.stopping": "It is stopping or restarting.",
-  "error.core.busy": "It has too many requests to handle. Try again in a moment.",
-  "error.core.no_answer": "Vilicus cannot tell whether this was done. Check before you try again.",
-  "error.core.unsendable": "Vilicus cannot send its answer. The server's journal has the details.",
+  "error.unknown_outcome": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.gateway.bad_host": "Vilicus does not answer at this address. Use the one you got from the person who installed it.",
+  "error.gateway.not_found": "Vilicus did not find what this page needs. Reload it.",
+  "error.gateway.method_not_allowed": "Vilicus refused this request. Reload the page.",
+  "error.gateway.query_refused": "Vilicus refused this request. Reload the page.",
+  "error.gateway.body_refused": "Vilicus refused this request. Reload the page.",
+  "error.gateway.body_invalid": "Vilicus could not read what this page sent. Copy what you typed, then reload the page.",
+  "error.gateway.body_too_large": "This is too large for Vilicus. Try with less content.",
+  "error.gateway.core_unavailable": "Vilicus is starting, or it has stopped.",
+  "error.gateway.outcome_unknown": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.gateway.unexpected_reply": "A fault keeps Vilicus from answering. Tell the person who looks after the server: its journal has the details.",
+  "error.core.stopping": "Vilicus is stopping or restarting.",
+  "error.core.busy": "Vilicus is handling too many requests. Try again in a moment.",
+  "error.core.no_answer": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.core.unsendable": "A fault keeps Vilicus from answering. Tell the person who looks after the server: its journal has the details.",
   "error.core.unsupported": "This version of Vilicus cannot do this.",
   "error.passphrase.too_long": "This passphrase is too long.",
-  "error.passphrase.character": "This passphrase contains a character that might be impossible to type again. Remove it.",
-  "error.passphrase.combining_marks": "This passphrase has too many accents on one letter. Remove some.",
-  "error.passphrase.too_short": "This passphrase is too short.",
-  "error.passphrase.too_guessable": "This passphrase is too easy to guess. Use five words picked at random, or 16 random characters."
+  "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
+  "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
+  "error.passphrase.too_short": "This passphrase is too short. Use five words picked at random, or 16 random characters.",
+  "error.passphrase.too_guessable": "This passphrase is too easy to guess. Let chance choose: five words drawn from a list, or 16 characters."
 };
 
 // src/text/fr.ts
 var fr = {
   "name": "Vilicus",
   "page.title": "{page:text} - Vilicus",
-  "page.loading": "Chargement de Vilicus. Si rien d’autre n’apparaît, rechargez la page. Vilicus a besoin de JavaScript et d’un navigateur à jour.",
+  "page.loading": "Vilicus se charge. Si cette page ne change pas, rechargez-la. Il faut JavaScript et un navigateur à jour.",
   "page.not_found": "Page introuvable",
   "not_found.explanation": "Il n’y a rien à cette adresse.",
   "not_found.home": "Aller à l’accueil",
   "instance.asking": "Un instant",
-  "instance.asking.explanation": "La page attend la réponse de Vilicus.",
-  "instance.not_set_up": "Configuration à terminer",
-  "instance.not_set_up.explanation": "Cette instance de Vilicus n’a pas encore d’administrateur. La personne qui l’a installée doit terminer la configuration.",
+  "instance.asking.explanation": "En attente d’une réponse de Vilicus.",
+  "instance.not_set_up": "La configuration n’est pas terminée",
+  "instance.not_set_up.explanation": "Vilicus n’a pas encore d’administrateur. La personne qui l’a installé doit terminer la configuration.",
   "instance.signed_out": "Aucune session ouverte",
   "instance.signed_out.explanation": "Vilicus fonctionne. Cette version ne permet pas encore de se connecter.",
   "instance.unreachable": "Vilicus ne répond pas",
-  "instance.unreachable.explanation": "Vérifiez que cet appareil est sur le réseau du foyer et que le serveur est allumé.",
+  "instance.unreachable.explanation": "Vérifiez que cet appareil est connecté au réseau de la maison et que le serveur est allumé.",
   "instance.unavailable": "Vilicus n’est pas disponible",
   "instance.failed": "Un problème est survenu",
   "instance.asks_again": {
     by: "seconds",
     cases: {
-      one: "La page réessaie d’elle-même au bout de {seconds:number} seconde.",
-      many: "La page réessaie d’elle-même au bout de {seconds:number} de secondes.",
-      other: "La page réessaie d’elle-même au bout de {seconds:number} secondes."
+      one: "Nouvel essai automatique après {seconds:number} seconde.",
+      many: "Nouvel essai automatique après {seconds:number} de secondes.",
+      other: "Nouvel essai automatique après {seconds:number} secondes."
     }
   },
   "action.again": "Réessayer",
   "action.again.busy": "Nouvel essai en cours",
-  "error.retryable": "Vilicus n’a pas pu le faire pour le moment. Réessayez dans un instant.",
-  "error.not_retryable": "Vilicus a refusé cette demande. Réessayer n’y changera rien.",
-  "error.unknown_outcome": "Vilicus ne sait pas si l’action a été effectuée. Vérifiez avant de réessayer.",
-  "error.gateway.bad_host": "Vilicus n’accepte pas l’adresse de cette page.",
-  "error.gateway.not_found": "Vilicus n’a pas trouvé ce que cette page demande. Rechargez la page.",
-  "error.gateway.method_not_allowed": "Vilicus n’accepte pas cette demande. Rechargez la page.",
-  "error.gateway.query_refused": "Vilicus n’accepte pas cette demande. Rechargez la page.",
-  "error.gateway.body_refused": "Vilicus n’accepte pas cette demande. Rechargez la page.",
-  "error.gateway.body_invalid": "Vilicus n’a pas pu lire ce que cette page a envoyé. Rechargez la page.",
-  "error.gateway.body_too_large": "C’est trop volumineux pour Vilicus.",
-  "error.gateway.core_unavailable": "Il démarre, ou il est arrêté.",
-  "error.gateway.outcome_unknown": "Vilicus ne sait pas si l’action a été effectuée. Vérifiez avant de réessayer.",
-  "error.gateway.unexpected_reply": "Une erreur empêche Vilicus de répondre. Le journal du serveur en donne les détails.",
-  "error.core.stopping": "Il s’arrête ou redémarre.",
-  "error.core.busy": "Il a trop de demandes à traiter. Réessayez dans un instant.",
-  "error.core.no_answer": "Vilicus ne sait pas si l’action a été effectuée. Vérifiez avant de réessayer.",
-  "error.core.unsendable": "Vilicus ne peut pas envoyer sa réponse. Le journal du serveur en donne les détails.",
-  "error.core.unsupported": "Cette version de Vilicus ne peut pas faire cela.",
+  "error.retryable": "Vilicus n’a pas pu répondre à votre demande. Réessayez dans un instant.",
+  "error.not_retryable": "Vilicus a refusé cette demande. Il est inutile de réessayer.",
+  "error.unknown_outcome": "Vilicus ne sait pas si votre demande a abouti. Regardez d’abord si c’est fait : recommencer pourrait le faire deux fois.",
+  "error.gateway.bad_host": "Vilicus ne répond pas à cette adresse. Utilisez celle que vous a donnée la personne qui l’a installé.",
+  "error.gateway.not_found": "Vilicus n’a pas trouvé ce qu’il fallait pour cette page. Rechargez-la.",
+  "error.gateway.method_not_allowed": "Vilicus a refusé cette demande. Rechargez la page.",
+  "error.gateway.query_refused": "Vilicus a refusé cette demande. Rechargez la page.",
+  "error.gateway.body_refused": "Vilicus a refusé cette demande. Rechargez la page.",
+  "error.gateway.body_invalid": "Vilicus n’a pas pu lire ce que cette page a envoyé. Copiez ce que vous avez saisi, puis rechargez la page.",
+  "error.gateway.body_too_large": "C’est trop volumineux pour Vilicus. Essayez avec moins de contenu.",
+  "error.gateway.core_unavailable": "Vilicus est en train de démarrer, ou il est arrêté.",
+  "error.gateway.outcome_unknown": "Vilicus ne sait pas si votre demande a abouti. Regardez d’abord si c’est fait : recommencer pourrait le faire deux fois.",
+  "error.gateway.unexpected_reply": "Une erreur empêche Vilicus de répondre. Prévenez la personne qui s’occupe du serveur : le journal en donne les détails.",
+  "error.core.stopping": "Vilicus est en train de s’arrêter ou de redémarrer.",
+  "error.core.busy": "Vilicus a trop de demandes en cours. Réessayez dans un instant.",
+  "error.core.no_answer": "Vilicus ne sait pas si votre demande a abouti. Regardez d’abord si c’est fait : recommencer pourrait le faire deux fois.",
+  "error.core.unsendable": "Une erreur empêche Vilicus de répondre. Prévenez la personne qui s’occupe du serveur : le journal en donne les détails.",
+  "error.core.unsupported": "Cette version de Vilicus ne permet pas cette action.",
   "error.passphrase.too_long": "Cette phrase secrète est trop longue.",
-  "error.passphrase.character": "Cette phrase secrète contient un caractère que vous pourriez ne pas réussir à retaper. Retirez-le.",
-  "error.passphrase.combining_marks": "Une lettre de cette phrase secrète porte trop d’accents. Retirez-en.",
-  "error.passphrase.too_short": "Cette phrase secrète est trop courte.",
-  "error.passphrase.too_guessable": "Cette phrase secrète est trop facile à deviner. Prenez cinq mots tirés au hasard, ou 16 caractères aléatoires."
+  "error.passphrase.character": "Cette phrase secrète contient un caractère difficile à saisir de nouveau. Retirez-le.",
+  "error.passphrase.combining_marks": "Une lettre de cette phrase secrète porte trop d’accents. Retirez-en quelques-uns.",
+  "error.passphrase.too_short": "Cette phrase secrète est trop courte. Prenez cinq mots tirés au hasard, ou 16 caractères aléatoires.",
+  "error.passphrase.too_guessable": "Cette phrase secrète est trop facile à deviner. Laissez le hasard choisir : cinq mots tirés d’une liste, ou 16 caractères."
 };
 
 // src/text.ts
@@ -799,11 +799,14 @@ function viewOf(outcome) {
     case "refused": {
       const { retry_class } = outcome.error;
       const explanation = errorTextKey(outcome.error);
-      if (retry_class === "retryable") {
-        return { title: "instance.unavailable", explanation, again: "by_itself" };
+      switch (retry_class) {
+        case "retryable":
+          return { title: "instance.unavailable", explanation, again: "by_itself" };
+        case "not_retryable":
+          return { title: "instance.failed", explanation, again: "never" };
+        default:
+          return { title: "instance.failed", explanation: "error.retryable", again: "on_demand" };
       }
-      const again = retry_class === "not_retryable" ? "never" : "on_demand";
-      return { title: "instance.failed", explanation, again };
     }
     case "no_answer":
       return {

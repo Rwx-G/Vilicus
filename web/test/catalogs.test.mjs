@@ -68,12 +68,22 @@ test("AC3: the forms of a number are those of the language", () => {
 
 test("French is written with the marks of French", () => {
   const isFine = (text) => withFrench({ "name": text }).length === 0;
-  for (const text of ["Oui\u202f: non\u202f; quoi\u202f? Ah\u202f!", "«\u202fd’accord\u202f»", "à 10,5\u00a0%…"]) {
+  const marks = ["Oui\u202f: non\u202f; quoi\u202f? Ah\u202f!", "«\u202fd’accord\u202f»", "Quoi\u202f?!", "«\u202fQuoi\u202f?\u202f»"];
+  const noMarks = ["Il est 10:30", "https://example.com/?a=1", "à 10,5\u00a0%…", "16\u00a0caractères", "de 10 à 20", "10:30 et 11:30"];
+  for (const text of [...marks, ...noMarks]) {
     assert.ok(isFine(text), text);
   }
   const slips = ["Oui : non", "Quoi?", "Quoi\u00a0?", "Ah!", "« oui\u202f»", "«\u202foui»", "l'eau", '"oui"', "“oui”", "oui...", " oui", "a  b", "{page", ""];
+  slips.push("Voir\u00a0:", "Quoi?\u202f»", "Oui»", "16 caractères", "16 octets", "10 %");
   for (const text of slips) {
     assert.ok(!isFine(text), text);
+  }
+});
+
+test("a text left in another language is named", () => {
+  const { other } = catalogs.en[counted].cases;
+  for (const [key, left] of [["action.again", catalogs.en["action.again"]], [counted, { by, cases: { ...cases, many: other } }]]) {
+    assert.ok(withFrench({ [key]: left }).includes(`fr: "${key}" is the text of another language`), key);
   }
 });
 
@@ -87,11 +97,11 @@ test("a number is written, and takes the form, as the language has it", () => {
   assert.match(after("en", 1), /after 1 second\.$/);
   assert.match(after("en", 0), /after 0 seconds\.$/);
   assert.match(after("en", 12_000), /after 12,000 seconds\.$/);
-  assert.match(after("fr", 0), /de 0\u00a0seconde\.$/);
-  assert.match(after("fr", 1.5), /de 1,5\u00a0seconde\.$/);
-  assert.match(after("fr", 2), /de 2\u00a0secondes\.$/);
-  assert.match(after("fr", 12_000), /de 12\u202f000\u00a0secondes\.$/);
-  assert.match(after("fr", 1_000_000), /de 1\u202f000\u202f000\u00a0de secondes\.$/);
+  assert.match(after("fr", 0), /après 0\u00a0seconde\.$/);
+  assert.match(after("fr", 1.5), /après 1,5\u00a0seconde\.$/);
+  assert.match(after("fr", 2), /après 2\u00a0secondes\.$/);
+  assert.match(after("fr", 12_000), /après 12\u202f000\u00a0secondes\.$/);
+  assert.match(after("fr", 1_000_000), /après 1\u202f000\u202f000\u00a0de secondes\.$/);
 });
 
 test("an instant is written as the language has it, where the browser is", () => {

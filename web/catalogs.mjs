@@ -1,6 +1,6 @@
 // Says in plain words what is wrong with the catalogs of the client (Story 7.4, AC3; D181): a text that one language
 // has and another has not, a place or a form of a number that was forgotten, an error of the API without a text, a
-// text that nothing shows, and writing that is not that of the language. The compiler refuses the first of these too,
+// text that nothing shows, a text left in another language, and writing that is not that of its own. The compiler refuses the first of these too,
 // from the types of web/src/text/message.ts.
 //
 // Usage: node catalogs.mjs, in web/
@@ -13,7 +13,7 @@ import { fr } from "./src/text/fr.ts";
 
 export const catalogs = { en, fr };
 
-const PLACE = /\{(\w+:\w+)\}/g;
+const PLACE = /\{(\w+:(\w+))\}/g;
 /** Narrow no-break space, which French has inside its marks. A catalog writes it as an escape, to be seen. */
 const NARROW = "\u202f";
 
@@ -25,12 +25,18 @@ const SLIPS = [
   [/^\s|\s$|\s{2}/, "a space too many"],
   [/\u2014/, "an em dash"],
 ];
+/** The only texts that are the same in every language. Another that is was not translated. */
+const SAME = ["name", "page.title"];
+/** Between a number and its noun a line may not break. These words are no noun: "de 10 à 20". */
+const PLAIN_AFTER_NUMBER = "à|a|au|de|du|en|est|et|ou|par|pour|sur";
 /** What a language writes in its own way. */
 const WRITING = {
   en: [[/\s[;:!?]/, "a space before a mark"]],
   fr: [
     [/'/, "a straight apostrophe"],
-    [new RegExp(`[^${NARROW}][;:!?»]`), "a mark without its narrow no-break space"],
+    // Within a time or an address they are no marks.
+    [new RegExp(`(?:[^${NARROW}?!][;:!?](?=[\\s».,…)]|$)|[^${NARROW}]»)`), "a mark without its narrow no-break space"],
+    [new RegExp(`\\d (?!(?:${PLAIN_AFTER_NUMBER})(?!\\p{L}))[\\p{L}%€]`, "u"), "a number without its no-break space"],
     [new RegExp(`«(?!${NARROW})`), "a quotation mark without its narrow no-break space"],
     [/[“”]/, "quotation marks of English"],
   ],
@@ -73,12 +79,17 @@ export function faults(given, errors) {
           say(`follows from "${message.by}", which is no place for a number`);
         }
       }
+      const before = having.slice(0, having.indexOf(language));
+      const others = before.flatMap((other) => Object.values(casesOf(given[other][key])));
+      if (!SAME.includes(key) && Object.values(casesOf(message)).some((text) => others.includes(text))) {
+        say("is the text of another language");
+      }
       for (const [form, text] of Object.entries(casesOf(message))) {
         const where = typeof message === "string" ? "" : ` for the numbers of "${form}"`;
         for (const place of places.difference(placesOf(text))) {
           say(`has no place {${place}}${where}, and another of its texts has`);
         }
-        const words = text.replaceAll(PLACE, "0");
+        const words = text.replaceAll(PLACE, (_, place, kind) => (kind === "number" ? "0" : "x"));
         for (const [slip, name] of [...SLIPS, ...WRITING[language]]) {
           if (slip.test(words)) {
             say(`has ${name}: ${text}`);

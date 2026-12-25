@@ -49,6 +49,12 @@ fn token(host: &mut dyn Host) -> Result<(), Failure> {
     })
 }
 
+/// The browsers do not agree on a form: Chrome shows small letters without colons and a second value, of the public
+/// key; Firefox shows what is printed here, cut short until it is clicked. A machine in between leaves such advice out
+/// of its page, so it is here.
+const HOW_TO_COMPARE: &str = "Compare all of it. Colons and capitals do not matter. If the browser shows two, take the \
+     one of the certificate, not of the public key. If it is cut short, click it.";
+
 /// What to do to set the instance up, from where its token stands.
 fn steps(setup: &PendingSetup) -> String {
     let code = match &setup.token {
@@ -87,7 +93,7 @@ fn steps(setup: &PendingSetup) -> String {
     format!(
         "On a device at home, open the setup page at one of these addresses:\n\n{places}\n\
          The browser warns you, because this host made the certificate of the page itself. Have the browser show \
-         that certificate, and go on only if its SHA-256 fingerprint is this one:\n\n  {}\n\n{code}",
+         that certificate, and go on only if its SHA-256 fingerprint is this one:\n\n  {}\n\n{HOW_TO_COMPARE}\n\n{code}",
         page.fingerprint
     )
 }
@@ -213,7 +219,11 @@ mod tests {
         let url = place("https://10.0.0.10:8444/");
         let fingerprint = place(&Fingerprint([0xa7; 32]).to_string());
         let code = place(&setup_token().to_text());
-        assert!(url < fingerprint && fingerprint < code, "{said}");
+        let how = place(HOW_TO_COMPARE);
+        assert!(
+            url < fingerprint && fingerprint < how && how < code,
+            "{said}"
+        );
         assert!(said.contains("for 14 more minutes"), "{said}");
     }
 

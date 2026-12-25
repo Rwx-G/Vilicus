@@ -25,7 +25,8 @@ use tokio::time::timeout;
 use vilicus_proto::client::{ApiError, CONTENT_PORT, ClientJson};
 use vilicus_proto::gateway::Naming;
 
-use crate::api;
+use crate::api::{self, Answered};
+use crate::changes::Events;
 use crate::client::{Core, LargePlace};
 use crate::content;
 use crate::host::{self, Entrance};
@@ -33,8 +34,9 @@ use crate::listener::Kind;
 use crate::pages;
 use crate::server::Known;
 
-/// What one connection may take. `[ASSUMPTION]`: no document fixes these values, and Story 7.8, whose streams
-/// last, revises them.
+/// What one connection may take. `[ASSUMPTION]`: no document fixes these values. A change stream (`changes`) ends with
+/// its connection like every answer, and its client opens another: a life without end for the connections that have one
+/// would be a life without end for whoever asks for one.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HttpLimits {
     /// Bytes of the line and the headers of a request, and of what is read ahead.
@@ -49,6 +51,9 @@ pub(crate) struct HttpLimits {
     pub(crate) life: Duration,
     /// How long the answer in progress then has.
     pub(crate) end: Duration,
+    /// The time after which a change stream that says nothing gives a sign of life: less than a reverse proxy waits by
+    /// default. Each stream has its own time, so nobody learns from it when another has something to say.
+    pub(crate) sign_of_life: Duration,
 }
 
 impl HttpLimits {
@@ -59,6 +64,7 @@ impl HttpLimits {
         body: Duration::from_secs(10),
         life: Duration::from_secs(10 * 60),
         end: Duration::from_secs(5),
+        sign_of_life: Duration::from_secs(20),
     };
 }
 
@@ -81,8 +87,10 @@ pub(crate) async fn serve(
     limits: HttpLimits,
     closed: impl Future<Output = ()>,
 ) {
+    let (close, closing) = watch::channel(false);
     let service = service_fn(move |request: Request<Incoming>| {
         let (core, mut known) = (Arc::clone(&core), known.clone());
+        let closing = closing.clone();
         async move {
             let (head, body) = request.into_parts();
             let has_body = !body.is_end_stream();
@@ -93,19 +101,19 @@ pub(crate) async fn serve(
                 let host = host.as_ref();
                 let answer =
                     content::answer(&core, from, &naming, entrance, host, &head, has_body).await;
-                return whole(entrance.kind, answer.map(Answer::External));
+                return outgoing(entrance.kind, answer.map(Answer::External));
             }
             // The port of external content is no way to the client: a proxy that has it so mixes the two origins.
             let host = host.filter(|host| host.port_u16() != Some(CONTENT_PORT));
             let Some(host) = host else {
-                return whole(
+                return outgoing(
                     entrance.kind,
                     api::refusal(ApiError::BadHost).map(Answer::Json),
                 );
             };
             let admitted = host::admit(&naming(&mut known).await, entrance, &host);
             if admitted == Err(ApiError::OtherHost) {
-                return whole(
+                return outgoing(
                     entrance.kind,
                     api::refusal(ApiError::OtherHost).map(Answer::Json),
                 );
@@ -114,20 +122,26 @@ pub(crate) async fn serve(
             // Core is not.
             if let Some(page) = pages::answer(entrance.kind, &host, method, uri, headers, has_body)
             {
-                return whole(entrance.kind, page.map(Answer::Client));
+                return outgoing(entrance.kind, page.map(Answer::Client));
             }
             if let Some(error) = pages::refusal(method, uri, has_body) {
-                return whole(
+                return outgoing(
                     entrance.kind,
                     api::refusal_of(error, pages::ALLOWED).map(Answer::Json),
                 );
             }
             if let Err(error) = admitted {
-                return whole(entrance.kind, api::refusal(error).map(Answer::Json));
+                return outgoing(entrance.kind, api::refusal(error).map(Answer::Json));
             }
             let has_frame = entrance.has_frame;
             let answer = api::answer(&core, from, &host, &head, body, limits.body, has_frame).await;
-            whole(entrance.kind, answer.map(Answer::Json))
+            let answer = answer.map(|body| match body {
+                Answered::Json(json) => Answer::Json(json),
+                Answered::Events(events) => {
+                    Answer::Events(events.until(closing, limits.sign_of_life))
+                }
+            });
+            outgoing(entrance.kind, answer)
         }
     });
     let connection = http1::Builder::new()
@@ -147,9 +161,25 @@ pub(crate) async fn serve(
     })
     .await;
     if !has_ended {
+        let _ = close.send(true);
         connection.as_mut().graceful_shutdown();
         let _ = timeout(limits.end, connection).await;
     }
+}
+
+/// What the first of `one` and `other` gives, if it is `one`. The other is dropped.
+pub(crate) async fn first<T>(
+    one: impl Future<Output = T>,
+    other: impl Future<Output = ()>,
+) -> Option<T> {
+    let (mut one, mut other) = (pin!(one), pin!(other));
+    poll_fn(|context| {
+        if let Poll::Ready(output) = one.as_mut().poll(context) {
+            return Poll::Ready(Some(output));
+        }
+        other.as_mut().poll(context).map(|()| None)
+    })
+    .await
 }
 
 /// A stream of tokio as hyper reads and writes it.
@@ -223,16 +253,25 @@ enum Answer {
     Json(ClientJson),
     Client(pages::Content),
     External(content::Document),
+    Events(Events),
 }
 
-impl Answer {
-    fn into_bytes(self) -> Bytes {
-        match self {
-            Self::Json(json) => json.into_bytes().into(),
-            Self::Client(content) => content.into_bytes(),
-            Self::External(document) => document.into_bytes(),
-        }
+impl From<Answer> for Outgoing {
+    fn from(answer: Answer) -> Self {
+        let rest = match answer {
+            Answer::Json(json) => json.into_bytes().into(),
+            Answer::Client(content) => content.into_bytes(),
+            Answer::External(document) => document.into_bytes(),
+            Answer::Events(events) => return Self::Events(events),
+        };
+        Self::Whole(Whole { rest, place: None })
     }
+}
+
+/// A body on its way out.
+enum Outgoing {
+    Whole(Whole),
+    Events(Events),
 }
 
 /// A body that is there as a whole, and leaves in pieces: hyper copies what it is given, and asks for more once that
@@ -252,12 +291,12 @@ const PIECE_LEN: usize = 16 * 1024;
 const HTTPS_ALONE: &str = "max-age=31536000";
 
 /// Every answer of this crate, on its way out through a listener of `kind`.
-fn whole(kind: Kind, answer: Response<Answer>) -> Result<Response<Whole>, Infallible> {
-    let mut answer = answer.map(|body| Whole {
-        rest: body.into_bytes(),
-        place: None,
-    });
-    answer.body_mut().place = answer.extensions_mut().remove();
+fn outgoing(kind: Kind, answer: Response<Answer>) -> Result<Response<Outgoing>, Infallible> {
+    let mut answer = answer.map(Outgoing::from);
+    let place = answer.extensions_mut().remove();
+    if let Outgoing::Whole(whole) = answer.body_mut() {
+        whole.place = place;
+    }
     if kind.has_instance_certificate() {
         let https_alone = HeaderValue::from_static(HTTPS_ALONE);
         answer
@@ -265,6 +304,35 @@ fn whole(kind: Kind, answer: Response<Answer>) -> Result<Response<Whole>, Infall
             .insert(STRICT_TRANSPORT_SECURITY, https_alone);
     }
     Ok(answer)
+}
+
+impl Body for Outgoing {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        match &mut *self {
+            Self::Whole(whole) => Pin::new(whole).poll_frame(context),
+            Self::Events(events) => Pin::new(events).poll_frame(context),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Whole(whole) => whole.is_end_stream(),
+            Self::Events(events) => events.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Self::Whole(whole) => whole.size_hint(),
+            Self::Events(events) => events.size_hint(),
+        }
+    }
 }
 
 impl Body for Whole {

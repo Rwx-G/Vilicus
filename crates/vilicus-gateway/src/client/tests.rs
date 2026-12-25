@@ -241,7 +241,7 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
                 tokio::spawn(async move { one.ask(None, LOOK).await })
             })
             .collect();
-        asked(&fake, REQUESTS_AT_ONCE - 1).await;
+        asked(&fake, REQUESTS_OF_CLIENTS).await;
         let question = GatewayRequest::Listeners { setup: Vec::new() };
         assert!(core.ask(None, Ask::read(question)).await.is_ok());
         assert!(clients.iter().filter(|client| client.is_finished()).count() < REQUESTS_AT_ONCE);
@@ -249,7 +249,7 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
             assert!(client.await.expect("ran").is_ok());
         }
     });
-    assert_eq!(most.load(Ordering::SeqCst), REQUESTS_AT_ONCE - 1);
+    assert_eq!(most.load(Ordering::SeqCst), REQUESTS_OF_CLIENTS);
 }
 
 /// One device that sends requests and leaves holds its own share of the places, and no more: another is served
@@ -307,7 +307,7 @@ fn a_request_without_a_place_was_not_sent() {
     runtime().block_on(async {
         for (places, count) in [
             (&share, REQUESTS_OF_ONE_PEER),
-            (&core.peer.of_clients, REQUESTS_AT_ONCE - 1),
+            (&core.peer.of_clients, REQUESTS_OF_CLIENTS),
         ] {
             let held = places.try_acquire_many(count.try_into().expect("few"));
             let held = held.expect("all are free");
@@ -318,6 +318,34 @@ fn a_request_without_a_place_was_not_sent() {
         }
     });
     assert_eq!(fake.asked().len(), 2);
+}
+
+/// Story 7.8: the question about the streams waits long, and in places that no client's request has or waits for.
+#[test]
+fn the_question_about_the_streams_has_its_places() {
+    let fake = FakeCore::answering(|request| {
+        Some(Ok(match request {
+            GatewayRequest::Changes { .. } => GatewayReply::Changes(Vec::new()),
+            _ => INSTANCE,
+        }))
+    });
+    let mut core = Core::at(fake.socket.clone(), ANSWER);
+    let peer = Arc::get_mut(&mut core.peer).expect("not shared yet");
+    peer.place = Duration::from_millis(50);
+    let question = || Ask::read(GatewayRequest::Changes { open: Vec::new() });
+    runtime().block_on(async {
+        let hold = |places: &Arc<Semaphore>, count: usize| {
+            let held = Arc::clone(places).try_acquire_many_owned(count.try_into().expect("few"));
+            held.expect("all are free")
+        };
+        let of_clients = hold(&core.peer.of_clients, REQUESTS_OF_CLIENTS);
+        assert!(core.ask(None, question()).await.is_ok());
+        drop(of_clients);
+        let _of_changes = hold(&core.peer.of_changes, CHANGES_AT_ONCE);
+        assert!(core.ask(None, LOOK).await.is_ok());
+        let error = core.ask(None, question()).await.expect_err("no place");
+        assert!(matches!(error, AskError::NotSent(_)), "{error}");
+    });
 }
 
 /// A request the Core never answers in time ends alone: those beside it get their answers, and the next ones go

@@ -3,12 +3,13 @@
 
 use vilicus_types::{CallId, Id};
 
+use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, ClientJson, DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login,
-    LoginChallenge, LogoutScope, SessionId, SessionProof, SessionState, StepUp, StepUpResult,
-    to_json,
+    ApiError, Call, Changed, ClientJson, DeviceNonce, ExternalLinks, InstanceState, LoggedIn,
+    Login, LoginChallenge, LogoutScope, SessionId, SessionProof, SessionState, StepUp,
+    StepUpResult, to_json,
 };
 use crate::gateway::{GatewayReply, GatewayRequest, NewSession, SessionRequest, TicketedContent};
 use crate::signed::SignedRequest;
@@ -118,29 +119,59 @@ pub type MadeOf = fn(Option<Id>, Option<&[u8]>) -> Result<Made, ApiError>;
 /// The links of external HTML, which the Gateway reads: it alone has a reader of HTML (D182).
 pub type LinksOf<'a> = &'a dyn Fn(&TicketedContent) -> ExternalLinks;
 
+/// The one query there is: the page asks by itself, and not because its member did something. Such a request does not
+/// make the session last (D187). It is signed with the path, so nobody on the way adds it or takes it away. A request
+/// that may change something has none.
+pub const BY_ITSELF: &str = "by-itself";
+
+/// What [`read_signed`] finds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadRequest {
+    /// What is asked.
+    pub request: SessionRequest,
+    /// The id of the call.
+    pub call_id: Option<CallId>,
+    /// Whether the page asks by itself ([`BY_ITSELF`]).
+    pub is_by_itself: bool,
+}
+
 /// Reads a request of a session as it came: the Core does, to compare it with what the Gateway made of it. It is the
 /// reading the Gateway does, by the same table, so a request it would refuse is refused here.
-pub fn read_signed(
-    method: &[u8],
-    path: &[u8],
-    body: &[u8],
-) -> Result<(SessionRequest, Option<CallId>), ApiError> {
-    // No route has a query, and none of their paths has its mark.
+pub fn read_signed(method: &[u8], path: &[u8], body: &[u8]) -> Result<ReadRequest, ApiError> {
     let path = str::from_utf8(path).map_err(|_| ApiError::NotFound)?;
+    let (path, query) = match path.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (path, None),
+    };
     let of_path = |route: &&Route| route.method.as_str().as_bytes() == method;
     let found = ROUTES
         .iter()
         .filter(of_path)
         .find_map(|route| Some((route, route.of(path)?)));
     let (route, id) = found.ok_or(ApiError::NotFound)?;
+    let is_by_itself = route.is_by_itself(query)?;
     let made = (route.make)(id, (!body.is_empty()).then_some(body))?;
     match made.asked {
-        Asked::InSession(request) => Ok((request, made.call_id)),
+        Asked::InSession(request) => Ok(ReadRequest {
+            request,
+            call_id: made.call_id,
+            is_by_itself,
+        }),
         Asked::OfAnybody(_) => Err(ApiError::NotFound),
     }
 }
 
 impl Route {
+    /// Whether a request with this query is one that the page makes by itself. Any other query is refused, and each on
+    /// a route that is no reading of a session.
+    pub fn is_by_itself(&self, query: Option<&str>) -> Result<bool, ApiError> {
+        match query {
+            None => Ok(false),
+            Some(BY_ITSELF) if self.needs_session && self.method == Method::Get => Ok(true),
+            Some(_) => Err(ApiError::QueryRefused),
+        }
+    }
+
     /// Whether `path` is one of this route, and with which id.
     pub fn of(&self, path: &str) -> Option<Option<Id>> {
         if !self.takes_id {
@@ -395,6 +426,16 @@ client_routes! {
         answer: SessionId(SessionId),
     }
 
+    /// Opens the stream of the changes that the member may read, as server-sent events: the data of each is one
+    /// answer. It is the one stream of the session, and does not make the session last longer.
+    changes {
+        method: Get,
+        path: "changes",
+        scope: in_session,
+        reads: SessionRequest::Changes,
+        answer: StreamOpened(Changed) of |opened: &OpenedStream| &opened.first,
+    }
+
     /// Begins the proof that the member of the session is still there. The server keeps nothing of it.
     proofChallenge {
         method: Post,
@@ -587,7 +628,22 @@ pub(super) mod tests {
                     call_id,
                 } => {
                     assert!(route.needs_session, "{}", route.path);
-                    assert_eq!(read, Ok((request, call_id)));
+                    let read_as = |is_by_itself| ReadRequest {
+                        request: request.clone(),
+                        call_id,
+                        is_by_itself,
+                    };
+                    assert_eq!(read, Ok(read_as(false)));
+                    // Nothing that changes something passes for what a page asks by itself.
+                    let marked = format!("{path}?{BY_ITSELF}");
+                    let expected = match route.method {
+                        Method::Post => Err(ApiError::QueryRefused),
+                        Method::Get => {
+                            assert!(!route.changes_state, "{}", route.path);
+                            Ok(read_as(true))
+                        }
+                    };
+                    assert_eq!(read_signed(method, marked.as_bytes(), &body), expected);
                 }
                 Made {
                     asked: Asked::OfAnybody(_),
@@ -595,16 +651,29 @@ pub(super) mod tests {
                 } => {
                     assert!(!route.needs_session, "{}", route.path);
                     assert_eq!(read, Err(ApiError::NotFound));
+                    let marked = route.is_by_itself(Some(BY_ITSELF));
+                    assert_eq!(marked, Err(ApiError::QueryRefused), "{}", route.path);
                 }
             }
             for (method, path) in [
                 (&b"PUT"[..], path.clone()),
-                (method, format!("{path}?")),
                 (method, format!("{path}/")),
                 (method, path.replacen("/api", "/API", 1)),
             ] {
                 let refused = read_signed(method, path.as_bytes(), &body);
                 assert_eq!(refused, Err(ApiError::NotFound), "{path}");
+            }
+            for query in [
+                "",
+                "by-itself=",
+                "by-itself&a",
+                "by-itself?",
+                "By-itself",
+                "a",
+            ] {
+                let path = format!("{path}?{query}");
+                let refused = read_signed(method, path.as_bytes(), &body);
+                assert_eq!(refused, Err(ApiError::QueryRefused), "{path}");
             }
             assert_eq!(read_signed(method, b"\xff", &body), Err(ApiError::NotFound));
         }

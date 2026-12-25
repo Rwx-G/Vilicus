@@ -112,9 +112,9 @@ describe("without a browser", () => {
       }
       assert.equal((await ask(address, 443, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 404);
       assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 200);
-      // An id is no right to read.
-      assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME))).status, 404);
-      assert.equal((await ask(address, 443, `${routes.externalLinks.path}/${ids[LINKS_NAME]}`)).status, 404);
+      // An id is no right to read: who shows no session is told that alone.
+      assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME))).status, 403);
+      assert.equal((await ask(address, 443, `${routes.externalLinks.path}/${ids[LINKS_NAME]}`)).status, 403);
     }
   });
 });

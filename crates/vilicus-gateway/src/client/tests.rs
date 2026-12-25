@@ -141,12 +141,12 @@ fn code(answer: Result<GatewayReply, AskError>) -> String {
 /// The Core may answer the second request before the first, over the same connection.
 #[test]
 fn each_request_gets_its_own_answer_whatever_the_order() {
-    let count = Arc::new(AtomicUsize::new(0));
-    let numbers = Arc::clone(&count);
+    let begun = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&begun);
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let fake = FakeCore::answering(move |_| {
-        let number = numbers.fetch_add(1, Ordering::SeqCst);
+        let number = count.fetch_add(1, Ordering::SeqCst);
         if number == 0 {
             let _ = wait.lock().expect("the wait").recv();
         }
@@ -156,13 +156,7 @@ fn each_request_gets_its_own_answer_whatever_the_order() {
     runtime().block_on(async {
         let slow = Arc::clone(&core);
         let first = tokio::spawn(async move { slow.ask(None, LOOK).await });
-        // Once it was asked is too soon: the next one could still have the number before its own.
-        let is_numbered = async {
-            while count.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-        };
-        timeout(SOON, is_numbered).await.expect("numbered");
+        reached(&begun, 1).await;
         for expected in ["test.second", "test.third"] {
             assert_eq!(code(core.ask(None, LOOK).await), expected);
         }
@@ -171,6 +165,17 @@ fn each_request_gets_its_own_answer_whatever_the_order() {
         assert_eq!(code(first.await.expect("ran")), "test.first");
     });
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
+}
+
+/// Waits until the Core began `count` answers. A request is known as asked before its answer begins, so one that is
+/// asked later could begin first.
+async fn reached(begun: &AtomicUsize, count: usize) {
+    let all = async {
+        while begun.load(Ordering::SeqCst) < count {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    timeout(SOON, all).await.expect("begun");
 }
 
 /// Waits until the Core was asked `count` times.
@@ -251,8 +256,8 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
 /// meanwhile.
 #[test]
 fn one_address_has_its_share_of_the_places() {
-    let count = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&count);
+    let begun = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&begun);
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let fake = FakeCore::answering(move |_| {
@@ -271,13 +276,7 @@ fn one_address_has_its_share_of_the_places() {
                 tokio::spawn(async move { core.ask(one, LOOK).await })
             })
             .collect();
-        // Asked is not enough: each has to wait in the Core, or the other device may take the turn of one.
-        let held = async {
-            while count.load(Ordering::SeqCst) < REQUESTS_OF_ONE_PEER {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-        };
-        timeout(SOON, held).await.expect("held");
+        reached(&begun, REQUESTS_OF_ONE_PEER).await;
         for left in &of_one {
             left.abort();
         }
@@ -292,7 +291,7 @@ fn one_address_has_its_share_of_the_places() {
         let again = timeout(SOON, core.ask(one, LOOK)).await;
         assert!(again.expect("a place is free again").is_ok());
     });
-    let shares = core.peer.of_peers.0.lock().expect("the shares");
+    let shares = core.peer.of_peers.of_peers.lock().expect("the shares");
     assert_eq!(shares.len(), 1, "who has no request is forgotten");
 }
 

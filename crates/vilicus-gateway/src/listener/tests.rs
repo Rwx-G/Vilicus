@@ -65,15 +65,35 @@ const RULES: [(Kind, &str, bool, bool, bool); 24] = [
     (Kind::Proxy, "100.64.0.7", false, false, false),
 ];
 
+/// The listener of external content beside one of `kind`, which has the same addresses and peers (Story 7.5). The
+/// setup has none.
+fn of_content(kind: Kind) -> Option<Kind> {
+    match kind {
+        Kind::Https => Some(Kind::Content),
+        Kind::Overlay => Some(Kind::OverlayContent),
+        Kind::Proxy => Some(Kind::ProxyContent),
+        _ => None,
+    }
+}
+
+#[test]
+fn each_listener_of_clients_has_one_of_content_beside_it() {
+    let beside: Vec<Kind> = Kind::ALL.into_iter().filter_map(of_content).collect();
+    let of_content = Kind::ALL.into_iter().filter(|kind| kind.is_of_content());
+    assert_eq!(beside, of_content.collect::<Vec<_>>());
+}
+
 /// AC4 and AC7: before the bootstrap completed a public peer is refused on every listener; an address of the
 /// shared space is refused on every one but the overlay's.
 #[test]
 fn each_kind_has_its_addresses_and_its_peers() {
     for (kind, address, listens, before, after) in RULES {
         let address = ip(address);
-        assert_eq!(kind.may_listen_on(address), listens, "{kind:?} {address}");
-        assert_eq!(kind.takes(address, false), before, "{kind:?} {address}");
-        assert_eq!(kind.takes(address, true), after, "{kind:?} {address}");
+        for kind in [Some(kind), of_content(kind)].into_iter().flatten() {
+            assert_eq!(kind.may_listen_on(address), listens, "{kind:?} {address}");
+            assert_eq!(kind.takes(address, false), before, "{kind:?} {address}");
+            assert_eq!(kind.takes(address, true), after, "{kind:?} {address}");
+        }
     }
 }
 
@@ -84,7 +104,7 @@ fn the_shared_address_space_is_for_the_overlay_alone() {
         for bootstrap_complete in [false, true] {
             assert_eq!(
                 kind.takes(ip("100.64.0.7"), bootstrap_complete),
-                kind == Kind::Overlay,
+                matches!(kind, Kind::Overlay | Kind::OverlayContent),
                 "{kind:?}"
             );
         }
@@ -94,7 +114,13 @@ fn the_shared_address_space_is_for_the_overlay_alone() {
 /// A setup or a proxy socket on every address of the host is refused as it is taken.
 #[test]
 fn a_listener_where_its_kind_never_is_is_refused() {
-    for kind in [Kind::Setup, Kind::Proxy, Kind::Overlay] {
+    for kind in [
+        Kind::Setup,
+        Kind::Proxy,
+        Kind::Overlay,
+        Kind::ProxyContent,
+        Kind::OverlayContent,
+    ] {
         let everywhere = TcpListener::bind("0.0.0.0:0").expect("bound");
         let refused = take(vec![(kind.name().to_owned(), everywhere.into())]).expect_err("refused");
         assert!(matches!(refused, Refused::Address(of, _) if of == kind));
@@ -124,6 +150,7 @@ fn the_units_of_the_package_name_their_kind() {
     for (kind, name) in [
         (Kind::Https, "vilicus-gateway.socket"),
         (Kind::Setup, "vilicus-gateway-setup.socket"),
+        (Kind::Content, "vilicus-gateway-content.socket"),
     ] {
         let line = format!("FileDescriptorName={}", kind.name());
         assert!(unit(name).lines().any(|one| one == line), "{line}");

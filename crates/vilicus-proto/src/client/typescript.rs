@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use super::shape::{Shape, Shaped, Variant};
-use super::{ApiError, Call, InstanceState, Route, StepUpPrompt};
+use super::{ApiError, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route, StepUpPrompt};
 
 /// What the types of every file rest on: the forms that TypeScript has no type of its own for. Each is a type of
 /// its own, so one is not taken for another, nor any text for one of them.
@@ -176,6 +176,14 @@ pub(super) fn module(routes: &[Route]) -> String {
     )
 }
 
+/// The module of the origin of external content: apart from the other, since what shows such content alone needs it.
+pub(super) fn external_content() -> String {
+    format!(
+        "{HEADER}\n/** The origin of external content: this port on the name of the page, and what comes before `/` and an id. */\n\
+         export const externalContent = {{ port: {CONTENT_PORT}, path: {CONTENT_PATH:?} }} as const;\n"
+    )
+}
+
 /// The table of `routes`, and what each is sent and answered, whose types are added to `declarations`.
 pub(super) fn tables(routes: &[Route], declarations: &mut Declarations) -> String {
     let [mut table, mut calls, mut answers] = [const { String::new() }; 3];
@@ -185,8 +193,8 @@ pub(super) fn tables(routes: &[Route], declarations: &mut Declarations) -> Strin
         let (name, method) = (route.name, route.method.as_str());
         writeln!(
             table,
-            "{doc}  {name}: {{ method: {method:?}, path: {:?}, changesState: {} }},",
-            route.path, route.changes_state
+            "{doc}  {name}: {{ method: {method:?}, path: {:?}, takesId: {}, changesState: {} }},",
+            route.path, route.takes_id, route.changes_state
         )
         .expect("text");
         if let Some(call) = route.call {
@@ -196,7 +204,7 @@ pub(super) fn tables(routes: &[Route], declarations: &mut Declarations) -> Strin
         writeln!(answers, "{doc}  readonly {name}: {answer};").expect("text");
     }
     format!(
-        "\n/** Every request a client can make. */\nexport const routes = {{\n{table}}} as const;\n\n\
+        "\n/** Every request a client can make. The path of one that takes an id goes on with `/` and the id. */\nexport const routes = {{\n{table}}} as const;\n\n\
          /** What is sent to each of those that change something. The others take no body. */\n\
          export interface Calls {{\n{calls}}}\n\n\
          /** What each of them is answered, when it is not an `ApiError`. */\n\

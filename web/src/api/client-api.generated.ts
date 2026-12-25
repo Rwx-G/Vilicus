@@ -233,20 +233,54 @@ export interface StepUp {
   readonly assertion: PasskeyAssertion;
 }
 
-/** Every request a client can make. */
+/** A link of external content. Both of its parts are what a stranger wrote. */
+export interface ExternalLink {
+  /**
+   * What the content shows for it, cut when it is long, without the characters that change the order of others
+   * or show nothing. It may be empty.
+   */
+  readonly shown: string;
+  /**
+   * Where it leads, as a browser reads it: whole, and in ASCII, what is not being percent-encoded. It may be no
+   * address of a page, or none at all. Absent when it is too long to be shown.
+   */
+  readonly address?: string;
+}
+
+/** Where the links of external content lead. Nothing in the frame of the content can be followed (D139). */
+export interface ExternalLinks {
+  /** The links that go somewhere, in the order of the content. */
+  readonly links: ReadonlyArray<ExternalLink>;
+  /**
+   * Whether the frame shows all of the text. It does not when the content is too long, or when something in it
+   * that is not shown takes the rest with it.
+   */
+  readonly is_whole: boolean;
+  /** Whether these are all the links there are in what the frame shows: no more than some are told. */
+  readonly has_all_links: boolean;
+  /**
+   * Whether the Gateway serves the frame at all. Where it does not, a browser would have a page of its own there,
+   * and a client shows no frame.
+   */
+  readonly has_frame: boolean;
+}
+
+/** Every request a client can make. The path of one that takes an id goes on with `/` and the id. */
 export const routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
-  instance: { method: "GET", path: "/api/v1/instance", changesState: false },
+  instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false },
   /** Begins a login. The server keeps nothing of it. */
-  loginChallenge: { method: "POST", path: "/api/v1/login/challenge", changesState: false },
+  loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false },
   /** Logs a member in. The session is in a cookie no script reads. */
-  login: { method: "POST", path: "/api/v1/login", changesState: true },
+  login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true },
   /** Who is logged in. It does not make the session last longer. */
-  session: { method: "GET", path: "/api/v1/session", changesState: false },
+  session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false },
   /** Logs out. */
-  logout: { method: "POST", path: "/api/v1/logout", changesState: true },
+  logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true },
   /** Confirms a request that waits for it, which the server then executes. */
-  stepUp: { method: "POST", path: "/api/v1/step-up", changesState: true },
+  stepUp: { method: "POST", path: "/api/v1/step-up", takesId: false, changesState: true },
+  /** Where the links of external content lead, which a client shows beside the frame of the content. */
+  externalLinks: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false },
 } as const;
 
 /** What is sent to each of those that change something. The others take no body. */
@@ -273,4 +307,6 @@ export interface Answers {
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */
   readonly stepUp: StepUpResult;
+  /** Where the links of external content lead, which a client shows beside the frame of the content. */
+  readonly externalLinks: ExternalLinks;
 }

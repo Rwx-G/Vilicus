@@ -11,6 +11,7 @@ fn at(kind: Kind) -> Entrance {
     Entrance {
         kind,
         address: REACHED.into(),
+        has_frame: false,
     }
 }
 
@@ -65,9 +66,32 @@ fn a_named_instance_answers_for_its_address_on_the_setup_listener_alone() {
         let answer = admitted(&named(), at(kind), "10.0.0.10:8444");
         let expected = match kind {
             Kind::Setup => Ok(()),
-            Kind::Https | Kind::Overlay | Kind::Proxy => Err(ApiError::OtherHost),
+            _ => Err(ApiError::OtherHost),
         };
         assert_eq!(answer, expected, "{kind:?}");
+    }
+}
+
+/// D182: the origin of external content is the name on a port of its own, which is no way to the client.
+#[test]
+fn external_content_is_of_the_name_on_its_port_alone() {
+    let refused = Err(ApiError::OtherHost);
+    for kind in [Kind::Content, Kind::OverlayContent, Kind::ProxyContent] {
+        let own = admitted(&named(), at(kind), "Home.example.org:8443");
+        assert_eq!(own, Ok(()), "{kind:?}");
+        for other in OTHERS.into_iter().chain([
+            "home.example.org",
+            "home.example.org:443",
+            "attacker.example:8443",
+            "10.0.0.10:8443",
+        ]) {
+            let answer = admitted(&named(), at(kind), other);
+            assert_eq!(answer, refused, "{kind:?} {other}");
+        }
+    }
+    for kind in KINDS {
+        let answer = admitted(&named(), at(kind), "home.example.org:8443");
+        assert_eq!(answer, refused, "{kind:?}");
     }
 }
 

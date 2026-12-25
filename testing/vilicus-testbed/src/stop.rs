@@ -113,12 +113,16 @@ const EPOCH: KeyEpoch = KeyEpoch {
     generation: 0,
 };
 
-fn modules() -> impl Iterator<Item = ModuleName> {
+pub(crate) fn modules() -> impl Iterator<Item = ModuleName> {
     let modules = REGISTRY.modules().iter();
     modules.map(|module| ModuleName::from_static(module.name))
 }
 
-async fn opened(execution: &Execution, member: Id, files: Vec<ScopeFile>) -> Arc<PartitionWriters> {
+pub(crate) async fn opened(
+    execution: &Execution,
+    member: Id,
+    files: Vec<ScopeFile>,
+) -> Arc<PartitionWriters> {
     let opening = PartitionOpening {
         partition: Partition::Member(member),
         files,
@@ -168,6 +172,28 @@ async fn act(
     + Send
     + 'static,
 ) {
+    let own_action = Call {
+        principal: Principal::Member,
+        source: Source::Member(member),
+        session: Taint::Trusted,
+        consumed: Consumed::NOTHING,
+        authority: Authority::OwnAction { member },
+        read: Vec::new(),
+        implicit_inputs: Vec::new(),
+    };
+    act_as(execution, writers, own_action, tier, job).await;
+}
+
+/// Runs `job` as `call`, an action on the reference module.
+pub(crate) async fn act_as(
+    execution: &Execution,
+    writers: &Arc<PartitionWriters>,
+    call: Call,
+    tier: Tier,
+    job: impl FnOnce(&OpenFile<'_>, &Call, &Invocation) -> Result<CallResult<()>, HandlerError>
+    + Send
+    + 'static,
+) {
     let mut stamps = Stamps(200);
     let action = ActionName::from_static("testbed.act");
     let invocation = Invocation {
@@ -178,17 +204,8 @@ async fn act(
         request_hash: None,
         delivery: None,
     };
-    let own_action = Call {
-        principal: Principal::Member,
-        source: Source::Member(member),
-        session: Taint::Trusted,
-        consumed: Consumed::NOTHING,
-        authority: Authority::OwnAction { member },
-        read: Vec::new(),
-        implicit_inputs: Vec::new(),
-    };
     let module = ModuleName::from_static(REFERENCE.name);
-    let asked = (own_action, invocation);
+    let asked = (call, invocation);
     let acting = execution.act(ActionTimer::start(), writers, &module, asked, job);
     match acting.await {
         Ok(_) => println!("answered"),
@@ -226,7 +243,14 @@ impl LinkTable for NoLinks {
     }
 }
 
-struct Stamps(u32);
+/// The clock of the host, and ids that differ by a number that begins after this one.
+pub(crate) struct Stamps(pub(crate) u32);
+
+impl Stamps {
+    pub(crate) fn id(&mut self) -> Id {
+        Id::new_v7(self.now(), self.id_random()).expect("after the epoch")
+    }
+}
 
 impl Stamper for Stamps {
     fn now(&mut self) -> UtcMillis {

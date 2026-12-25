@@ -333,21 +333,25 @@ brings it back.
 
 ## Where Vilicus listens
 
-The Gateway makes no socket. systemd opens those of `vilicus-gateway.socket` (port 443, for browsers and apps) and
-`vilicus-gateway-setup.socket` (port 8444, for the setup of a new instance) and hands them over; the Gateway does not
-run without the first.
+The Gateway makes no socket. systemd opens those of `vilicus-gateway.socket` (port 443, for browsers and apps),
+`vilicus-gateway-content.socket` (port 8443, for external content) and `vilicus-gateway-setup.socket` (port 8444, for the
+setup of a new instance) and hands them over; the Gateway does not run without the first.
 
 - **Addresses.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
-  host and has both listen on every private address the host then has: loopback, 10.0.0.0/8, 172.16.0.0/12,
+  host and has them listen on every private address the host then has: loopback, 10.0.0.0/8, 172.16.0.0/12,
   192.168.0.0/16, 169.254.0.0/16 and fc00::/7. A public address gets none, and the kernel drops what comes from one.
   After the host got another address: `systemctl restart vilicus.target`, which locks every member. A fixed address, or
   one the router reserves for this host (a DHCP reservation), avoids it. Of more than 256 addresses the last ones are
   left out, those of a container engine first, and `journalctl -u vilicus-gateway-addresses` has them.
+- **Port 8443 is for external content**, such as the body of a message: browsers keep apart what they load from two
+  ports, so that such content is never on the origin of the client (D139). Both ports are the instance's, under one
+  name and one certificate, and no other number will do. When another program of the host has port 8443, the client is
+  served without external content and says so: `systemctl status vilicus-gateway-content.socket` then shows a failure.
+  This version has no external content to show yet.
 - **An interface that is not the household's.** Private is what the source address says, not where it comes from: whoever
   is on the network of any interface of the host can take a private address. On a host with an interface towards the
   provider or another network, name those that may reach the Gateway, the loopback and `lan0` for example, in
-  `interfaces.conf` in both
-  `/etc/systemd/system/vilicus-gateway.socket.d/` and `/etc/systemd/system/vilicus-gateway-setup.socket.d/`, before
+  `interfaces.conf` in the directory `/etc/systemd/system/<unit>.d/` of each of the three sockets, before
   `systemctl daemon-reload` and `systemctl restart vilicus.target`:
 
 ```
@@ -392,8 +396,10 @@ systemctl reload-or-restart vilicus-gateway
   process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the setup of
   the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside
   meanwhile. It serves no certificate in this mode, that of the setup included: the setup goes through the proxy too.
-  The proxy has to pass on the `Host` header of the browser, port included: the pages name the origin of external
-  content after it, and the Gateway answers for no other host than the instance (below). nginx does it with
+  The proxy ends TLS on ports 443 and 8443, both and no other, and has a listener of the Gateway for each. It has to
+  pass on the `Host` header of the browser, port included: the Gateway answers for no other host than the instance
+  (below), and refuses external content that is not asked for on port 8443, and anything else that is, so a proxy that
+  drops the port or mixes the two shows no content rather than the wrong one. nginx passes it on with
   `proxy_set_header Host $http_host;`, Caddy by itself.
   The answers hold browsers to HTTPS already (HSTS, above), so the proxy adds no such header of its own.
   In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
@@ -406,6 +412,26 @@ FileDescriptorName=proxy
 IPAddressAllow=
 IPAddressAllow=localhost
 ```
+
+  In `/etc/systemd/system/vilicus-gateway-content.socket.d/addresses.conf`:
+
+```
+[Socket]
+ListenStream=
+ListenStream=127.0.0.1:8081
+FileDescriptorName=proxy-content
+IPAddressAllow=
+IPAddressAllow=localhost
+```
+
+  nginx then has `proxy_pass http://127.0.0.1:8080;` in the server on port 443 and `proxy_pass http://127.0.0.1:8081;`
+  in the one on port 8443. Neither may add a cookie or a policy to what comes from port 8081.
+
+  Two things the Gateway cannot see here. If the proxy does not serve port 8443, or not from port 8081, the client shows
+  a frame with the error of the browser or of the proxy in it: the Gateway knows its own listeners alone. And whichever
+  process of the host takes port 8080 or 8081 while the Gateway does not have it gets what the proxy sends there, the
+  session cookies included (R109). On a host that has other users, or programs you do not trust that far, write two
+  free ports below 1024 in the place of both: root alone opens those.
 
   Then, so that port 8444 is not opened at all:
 

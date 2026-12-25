@@ -6,14 +6,11 @@ use super::*;
 use crate::address::tests::{ip, tables};
 use crate::test_support::scratch;
 
-/// The one the VM gate on the Gateway installs.
-const OVERLAY: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../ci/vm/gates/vilicus-gateway-overlay.socket"
-);
+/// Where those are that the VM gate on the Gateway installs.
+const GATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/vm/gates");
 
 /// The socket units of the package.
-fn packaged() -> [String; 2] {
+fn packaged() -> [String; PRIVATE_SOCKETS.len()] {
     PRIVATE_SOCKETS.map(|socket| crate::test_support::unit(socket.unit))
 }
 
@@ -126,18 +123,22 @@ fn the_addresses_that_matter_least_are_left_out_and_told() {
     assert!(told[0].ends_with("192.168.7.7\n"), "{told:?}");
 }
 
-/// AC7: the unit of an overlay network, as the VM gate installs it.
+/// AC7: the units of an overlay network, as the VM gate installs them.
 #[test]
-fn the_unit_of_an_overlay_is_bound_to_its_interface() {
-    let unit = overlay_unit("tailscale0", ip("100.64.0.7")).expect("made");
-    let of_the_gate = fs::read_to_string(OVERLAY).expect("the unit of the gate");
-    assert_eq!(unit, of_the_gate.replace("\r\n", "\n"));
-    assert_eq!(values(&unit, "BindToDevice"), ["tailscale0"]);
-    assert_eq!(values(&unit, "ListenStream"), ["100.64.0.7:443"]);
-    assert_eq!(values(&unit, "FileDescriptorName"), ["overlay"]);
+fn the_units_of_an_overlay_are_bound_to_its_interface() {
     let (shared, len) = SHARED_ADDRESSES;
     let shared = format!("{shared}/{len}");
-    assert!(values(&unit, "IPAddressAllow").contains(&shared.as_str()));
+    let units = overlay_units("tailscale0", ip("100.64.0.7")).expect("made");
+    let listens = ["100.64.0.7:443", "100.64.0.7:8443"];
+    let kinds = [Kind::Overlay, Kind::OverlayContent];
+    for (((name, unit), listen), kind) in units.iter().zip(listens).zip(kinds) {
+        let of_the_gate = fs::read_to_string(Path::new(GATES).join(name)).expect("of the gate");
+        assert_eq!(*unit, of_the_gate.replace("\r\n", "\n"));
+        assert_eq!(values(unit, "BindToDevice"), ["tailscale0"]);
+        assert_eq!(values(unit, "ListenStream"), [listen]);
+        assert_eq!(values(unit, "FileDescriptorName"), [kind.name()]);
+        assert!(values(unit, "IPAddressAllow").contains(&shared.as_str()));
+    }
     for unit in packaged() {
         assert!(!unit.contains(&shared), "{shared}");
     }
@@ -155,12 +156,12 @@ fn an_overlay_of_another_name_or_address_is_refused() {
         "..",
         "a/b",
     ] {
-        let refused = overlay_unit(name, address);
+        let refused = overlay_units(name, address);
         assert_eq!(refused, Err(OverlayError::Interface), "{name:?}");
     }
     for address in ["192.0.2.10", "0.0.0.0", "100.128.0.1", "2001:db8::10"] {
-        let refused = overlay_unit("wg0", ip(address));
+        let refused = overlay_units("wg0", ip(address));
         assert_eq!(refused, Err(OverlayError::Address), "{address}");
     }
-    assert!(overlay_unit("wg0", ip("fd00::10")).is_ok());
+    assert!(overlay_units("wg0", ip("fd00::10")).is_ok());
 }

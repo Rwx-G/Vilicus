@@ -1,0 +1,33 @@
+# Caddy before the two listeners that the Gateway has for a reverse proxy (Story 7.5, AC8): it ends TLS on both ports
+# and hands each to its own, with the Host header the browser sent, port included, which is what it does by default.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		protocols h1 h2
+	}
+}
+
+(certificate) {
+	tls /run/tls/certificate.pem /run/tls/key.pem
+}
+
+https://:443 {
+	bind 127.0.1.2 127.0.2.2
+	import certificate
+	reverse_proxy 127.0.0.1:8082
+}
+
+https://:8443 {
+	bind 127.0.1.2
+	import certificate
+	reverse_proxy 127.0.0.1:8081
+}
+
+# The control: the same content, unsanitized.
+https://vilicus.test:8443 {
+	bind 127.0.2.2
+	import certificate
+	reverse_proxy 127.0.0.1:8083
+}

@@ -13,14 +13,14 @@ use std::net::{IpAddr, Ipv6Addr};
 use hyper::header::{HOST, HeaderMap, HeaderName, ORIGIN};
 use hyper::http::uri::Authority;
 use hyper::{Method, Uri};
-use vilicus_proto::client::ApiError;
+use vilicus_proto::client::{ApiError, CONTENT_PORT};
 use vilicus_proto::gateway::Naming;
 use vilicus_types::is_private_address;
 
 use crate::listener::Kind;
 
 /// The port a browser leaves out of an `https` origin.
-const HTTPS_PORT: &str = "443";
+const HTTPS_PORT: u16 = 443;
 
 /// Where a connection came in.
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +28,8 @@ pub(crate) struct Entrance {
     pub(crate) kind: Kind,
     /// The address of this host that the client reached.
     pub(crate) address: IpAddr,
+    /// Whether external content is served to who comes this way.
+    pub(crate) has_frame: bool,
 }
 
 /// The host a request is for, if it says so once and in the form of one (RFC 9112, 3.2). A target may name it again,
@@ -79,8 +81,13 @@ pub(crate) fn admit(naming: &Naming, entrance: Entrance, host: &Authority) -> Re
         // The one who sets the name does it on the setup listener, and is there until the certificate is.
         Naming::Named(_) if entrance.kind == Kind::Setup && is_address_of(entrance, host) => true,
         Naming::Named(name) => {
+            let own = if entrance.kind.is_of_content() {
+                CONTENT_PORT
+            } else {
+                HTTPS_PORT
+            };
             host.host().eq_ignore_ascii_case(name.as_str())
-                && port(host).is_none_or(|port| port == HTTPS_PORT)
+                && host.port_u16().unwrap_or(HTTPS_PORT) == own
         }
     };
     is_admitted.then_some(()).ok_or(ApiError::OtherHost)
@@ -92,8 +99,8 @@ fn is_address_of(entrance: Entrance, host: &Authority) -> bool {
     let host = host.host();
     let address: Option<IpAddr> = in_brackets(host).unwrap_or(host).parse().ok();
     address.is_some_and(|address| match entrance.kind {
-        Kind::Proxy => is_private_address(address),
-        Kind::Https | Kind::Setup | Kind::Overlay => {
+        Kind::Proxy | Kind::ProxyContent => is_private_address(address),
+        Kind::Https | Kind::Setup | Kind::Overlay | Kind::Content | Kind::OverlayContent => {
             address.to_canonical() == entrance.address.to_canonical()
         }
     })

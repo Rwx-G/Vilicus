@@ -17,7 +17,7 @@ use rustls::{
     SupportedProtocolVersion,
 };
 use vilicus_proto::SocketKind;
-use vilicus_proto::client::{InstanceState, LoginChallenge, SessionState, StepUpResult};
+use vilicus_proto::client::{ApiError, InstanceState, LoginChallenge, SessionState, StepUpResult};
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
     GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession,
@@ -26,7 +26,7 @@ use vilicus_proto::gateway::{
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_proto::wire::ByteString;
-use vilicus_types::{ClientError, Id, UtcMillis};
+use vilicus_types::{ClientError, ClientFacingError, Id, UtcMillis};
 
 /// How long a test waits for what must come.
 pub(crate) const SOON: Duration = Duration::from_secs(10);
@@ -218,6 +218,11 @@ pub(crate) fn secret() -> SessionSecret {
     SessionSecret::from_bytes([0xc9; SESSION_SECRET_LEN])
 }
 
+/// The cookie that shows it.
+pub(crate) fn session_cookie() -> String {
+    format!("__Host-vilicus-session={}", secret().to_text())
+}
+
 /// Who that is.
 pub(crate) fn member() -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
@@ -258,6 +263,9 @@ impl FakeCore {
                 }
                 GatewayRequest::Logout { scope, .. } => GatewayReply::LoggedOut(scope.clone()),
                 GatewayRequest::StepUp { .. } => GatewayReply::StepUp(StepUpResult::Done),
+                GatewayRequest::ExternalContent { .. } => {
+                    return Some(Err(ApiError::NotFound.to_client_error()));
+                }
             }))
         });
         core.state = state;
@@ -416,9 +424,17 @@ impl Got {
 
 /// Asks for `path` and reads until the server closes.
 pub(crate) fn get(stream: &mut (impl Read + Write), path: &str) -> io::Result<Got> {
+    get_of("127.0.0.1", stream, path)
+}
+
+/// The same for this `host`.
+pub(crate) fn get_of(host: &str, stream: &mut (impl Read + Write), path: &str) -> io::Result<Got> {
+    let cookie = session_cookie();
     exchange(
         stream,
-        &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        &format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
     )
 }
 

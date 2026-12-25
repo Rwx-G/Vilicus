@@ -16,10 +16,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 
+use vilicus_proto::client::CONTENT_PORT;
 use vilicus_proto::gateway::MAX_SETUP_ADDRESSES;
 use vilicus_types::{is_private_address, is_shared_address};
 
 use crate::address::KernelTables;
+use crate::listener::Kind;
 use crate::log;
 
 /// Where systemd reads units that last until the next boot.
@@ -34,11 +36,15 @@ struct PrivateSocket {
     port: u16,
 }
 
-/// The two of the package. `[ASSUMPTION]` for the port of the setup listener, which no document fixes.
-const PRIVATE_SOCKETS: [PrivateSocket; 2] = [
+/// Those of the package. `[ASSUMPTION]` for the port of the setup listener, which no document fixes.
+const PRIVATE_SOCKETS: [PrivateSocket; 3] = [
     PrivateSocket {
         unit: "vilicus-gateway.socket",
         port: 443,
+    },
+    PrivateSocket {
+        unit: "vilicus-gateway-content.socket",
+        port: CONTENT_PORT,
     },
     PrivateSocket {
         unit: "vilicus-gateway-setup.socket",
@@ -136,11 +142,14 @@ pub enum OverlayError {
 /// Longest name of an interface (`IFNAMSIZ`, less the byte that ends it).
 const MAX_INTERFACE_LEN: usize = 15;
 
-/// The socket unit that serves `address`, the one this host has on `interface`, an overlay network such as
+/// A socket unit: its name, and what it holds.
+pub type NamedUnit = (&'static str, String);
+
+/// The socket units that serve the client and external content on `address`, the one this host has on `interface`, an overlay network such as
 /// Tailscale's (D137). It is bound to that interface, so the kernel hands it nothing that came through another
-/// one: the shared address space is that of some providers as well. It has `vilicus-gateway-overlay.socket`
-/// for a name, in `/etc/systemd/system`, and the operator names the interface (Story 11.2).
-pub fn overlay_unit(interface: &str, address: IpAddr) -> Result<String, OverlayError> {
+/// one: the shared address space is that of some providers as well. They go to `/etc/systemd/system`, and the
+/// operator names the interface (Story 11.2).
+pub fn overlay_units(interface: &str, address: IpAddr) -> Result<[NamedUnit; 2], OverlayError> {
     // Narrower than the kernel, which lets a name have a `%` or a quote that systemd reads in its own way.
     let is_named = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
     let is_name = !interface.is_empty()
@@ -153,12 +162,30 @@ pub fn overlay_unit(interface: &str, address: IpAddr) -> Result<String, OverlayE
     if !is_shared_address(address) && !is_private_address(address) {
         return Err(OverlayError::Address);
     }
-    let listen = SocketAddr::new(address, PRIVATE_SOCKETS[0].port);
-    Ok(format!(
+    Ok([
+        (
+            "vilicus-gateway-overlay.socket",
+            overlay_unit(Kind::Overlay, "", interface, SocketAddr::new(address, 443)),
+        ),
+        (
+            "vilicus-gateway-overlay-content.socket",
+            overlay_unit(
+                Kind::OverlayContent,
+                " for external content",
+                interface,
+                SocketAddr::new(address, CONTENT_PORT),
+            ),
+        ),
+    ])
+}
+
+fn overlay_unit(kind: Kind, what_for: &str, interface: &str, listen: SocketAddr) -> String {
+    let name = kind.name();
+    format!(
         "\
 # The address of this host in an overlay network, for the clients that come through its interface alone.
 [Unit]
-Description=Vilicus Gateway socket on an overlay network
+Description=Vilicus Gateway socket on an overlay network{what_for}
 DefaultDependencies=no
 Requires=sysinit.target
 After=sysinit.target vilicus.target
@@ -169,7 +196,7 @@ StartLimitIntervalSec=0
 
 [Socket]
 Service=vilicus-gateway.service
-FileDescriptorName=overlay
+FileDescriptorName={name}
 ListenStream={listen}
 BindToDevice={interface}
 FreeBind=yes
@@ -179,7 +206,7 @@ IPAddressAllow=100.64.0.0/10 fc00::/7 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
 [Install]
 WantedBy=vilicus.target
 "
-    ))
+    )
 }
 
 #[cfg(test)]

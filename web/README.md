@@ -24,6 +24,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/api/cbor.ts` | Reads the canonical encoding of the Core, for these bytes alone |
 | `src/api/request.ts` | A request, and the check of its answer |
 | `src/api/client-api.generated.ts` | The requests, answers and errors, printed by `vilicus-proto`. Never edited or formatted by hand |
+| `src/api/external-content.generated.ts` | The origin of external content, printed in the same way |
 | `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
 | `build.mjs` | Writes the bundle, `crates/vilicus-gateway/client/`, which is committed as it is built and never edited. It is in that crate because a shipped crate compiles its own files alone (D102) |
 | `lint.mjs` | What the client may use of the platform and of Lit. The rest is refused, above all the ways from a string to HTML |
@@ -34,6 +35,9 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `test/samples.generated.ts` | Vectors printed by the tests of `vilicus-proto`, which replay them too |
 | `test/older-client.ts` | How a client handles an error it does not know, and what the compiler refuses when it does not |
 | `browser/` | The tests in Chrome and Firefox, against the executable itself. Those of passkeys have a Core of the testbed, which enrols members as no route of the product does, and an authenticator that each browser plays itself; `browser/firefox.mjs` reaches that of Firefox |
+| `browser/` | The tests in Chrome and Firefox, against the executable itself |
+| `browser/external/` | Those of external content: hostile records, their attacker, the reverse proxies, and what browsers are known to do |
+| `browser/external-content/` | The hostile content, which the tests of `vilicus-gateway` read too |
 | `check.sh` | The packages, the catalogs, the types, the lint, the tests and the bundle, in the pinned Node image |
 
 After a change of the client, the bundle is written again and committed with it. No Rust build runs Node.
@@ -41,6 +45,7 @@ After a change of the client, the bundle is written again and committed with it.
 ```bash
 bash web/check.sh --write
 bash web/browser/run.sh <path of vilicus> <path of vilicus-testbed>
+bash web/browser/external.sh <path of vilicus> <path of vilicus-testbed>
 ```
 
 Both are built for Debian 13. What the browsers sign in the tests of passkeys is left in `browsers.json`, beside the screenshots. The Core and its oracle replay a copy of it, `crates/vilicus-proto/tests/data/webauthn/browsers.json`, which is written again when a browser changes what it sends.

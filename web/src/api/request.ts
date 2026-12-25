@@ -1,6 +1,7 @@
 import type {
   ApiError,
   Call,
+  Id,
   InstanceState,
   LoginChallenge,
   LogoutScope,
@@ -20,6 +21,7 @@ export type Outcome<Answer> =
 export interface ReadingRoute {
   readonly method: "GET" | "POST";
   readonly path: string;
+  readonly takesId: boolean;
   readonly changesState: false;
 }
 
@@ -33,12 +35,14 @@ export interface ChangingRoute {
 /** How long an answer may take. `[ASSUMPTION]`: longer than the Gateway waits for the Core. */
 const ANSWER_MS = 30_000;
 
-/** Asks the Gateway. `isAnswer` is what makes the answer one of its type: the compiler has not seen it. */
-export function read<Answer>(
-  route: ReadingRoute,
+/** Asks the Gateway. `isAnswer` is what makes the answer one of its type: the compiler has not seen it. A route
+ * that takes an id is given it. */
+export function read<Route extends ReadingRoute, Answer>(
+  route: Route,
   isAnswer: (value: unknown) => value is Answer,
+  ...id: Route["takesId"] extends true ? [Id] : []
 ): Promise<Outcome<Answer>> {
-  return ask(route, {}, isAnswer);
+  return ask(route.method, [route.path, ...id].join("/"), {}, isAnswer);
 }
 
 /** Has the Gateway change something, once: it is never sent again by itself. */
@@ -49,18 +53,19 @@ export function change<Body, Answer>(
 ): Promise<Outcome<Answer>> {
   const call: Call<Body> = { call_id: newCallId(), body };
   const headers = { "content-type": "application/json" };
-  return ask(route, { headers, body: JSON.stringify(call) }, isAnswer);
+  return ask(route.method, route.path, { headers, body: JSON.stringify(call) }, isAnswer);
 }
 
 async function ask<Answer>(
-  route: ReadingRoute | ChangingRoute,
+  method: string,
+  path: string,
   sent: { readonly headers?: Record<string, string>; readonly body?: string },
   isAnswer: (value: unknown) => value is Answer,
 ): Promise<Outcome<Answer>> {
   try {
-    const response = await fetch(route.path, {
+    const response = await fetch(path, {
       ...sent,
-      method: route.method,
+      method,
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.timeout(ANSWER_MS),
@@ -110,6 +115,6 @@ function isApiError(value: unknown): value is ApiError {
   );
 }
 
-function hasFields(value: unknown): value is Record<string, unknown> {
+export function hasFields(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }

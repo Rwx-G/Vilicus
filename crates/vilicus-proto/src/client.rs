@@ -34,6 +34,7 @@
 //! [`UtcMillis`]: vilicus_types::UtcMillis
 //! [`ByteString`]: crate::wire::ByteString
 
+use unicode_normalization::UnicodeNormalization;
 use vilicus_types::Id;
 
 use crate::wire::ByteString;
@@ -50,7 +51,13 @@ pub use call::Call;
 pub use error::ApiError;
 pub use json::{ClientJson, ClientType, JsonRefused};
 pub(crate) use json::{base64url, bytes as from_base64url};
-pub use route::{Ask, Method, ROUTES, Route};
+pub use route::{Ask, AskOf, LinksOf, Method, ROUTES, Route};
+
+/// Port of the origin of external content, on the name of the instance (D139, D182).
+pub const CONTENT_PORT: u16 = 8443;
+
+/// What the paths of that origin begin with; `/` and the id of a record follow.
+pub const CONTENT_PATH: &str = "/external-content";
 
 /// Writes `value` as a client gets it.
 pub fn to_json<T: ClientType>(value: &T) -> ClientJson {
@@ -331,6 +338,39 @@ client_type! {
         /// It is done.
         Done => "done",
     ]
+}
+
+client_type! {
+    /// Where the links of external content lead. Nothing in the frame of the content can be followed (D139).
+    ExternalLinks {
+        /// The links that go somewhere, in the order of the content.
+        links: Vec<ExternalLink>,
+        /// Whether the frame shows all of the text. It does not when the content is too long, or when something in it
+        /// that is not shown takes the rest with it.
+        is_whole: bool,
+        /// Whether these are all the links there are in what the frame shows: no more than some are told.
+        has_all_links: bool,
+        /// Whether the Gateway serves the frame at all. Where it does not, a browser would have a page of its own there,
+        /// and a client shows no frame.
+        has_frame: bool,
+    }
+}
+
+client_type! {
+    /// A link of external content. Both of its parts are what a stranger wrote.
+    ExternalLink {
+        /// What the content shows for it, cut when it is long, without the characters that change the order of others
+        /// or show nothing. It may be empty.
+        shown: String,
+        /// Where it leads, as a browser reads it: whole, and in ASCII, what is not being percent-encoded. It may be no
+        /// address of a page, or none at all. Absent when it is too long to be shown.
+        address: Option<String>,
+    }
+}
+
+/// `text` in the one form that text of this API has.
+pub fn normalized(text: &str) -> String {
+    text.nfc().collect()
 }
 
 #[cfg(test)]

@@ -122,8 +122,8 @@ profile = "service"
 lines = '''
 [Unit]
 Requires=vilicus-gateway.socket
-Wants=vilicus-gateway-setup.socket vilicus-gateway-directory.service
-After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
+Wants=vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
+After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
@@ -162,6 +162,27 @@ StartLimitIntervalSec=0
 [Socket]
 ListenStream=127.0.0.1:443
 FileDescriptorName=https
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
+[Install]
+WantedBy=vilicus.target
+'''
+
+[unit."vilicus-gateway-content.socket"]
+lines = '''
+[Unit]
+DefaultDependencies=no
+Requires=sysinit.target
+Wants=vilicus-gateway-addresses.service
+After=sysinit.target vilicus.target vilicus-gateway-addresses.service
+Conflicts=shutdown.target
+Before=shutdown.target
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+[Socket]
+Service=vilicus-gateway.service
+ListenStream=127.0.0.1:8443
+FileDescriptorName=content
 IPAddressDeny=any
 IPAddressAllow=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
 [Install]

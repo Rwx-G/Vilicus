@@ -699,6 +699,10 @@ fn the_generated_files_are_current() {
             "src/api/client-api.generated.ts",
             typescript::module(ROUTES),
         ),
+        (
+            "src/api/external-content.generated.ts",
+            typescript::external_content(),
+        ),
         ("test/samples.generated.ts", samples()),
     ] {
         let path = web.join(name);

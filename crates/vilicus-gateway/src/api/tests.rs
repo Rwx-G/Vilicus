@@ -15,14 +15,14 @@ use vilicus_proto::client::{
     StepUpResult,
 };
 use vilicus_proto::gateway::{
-    GatewayReply, GatewayRequest, ListenerState, Naming, NewSession, SessionChange,
+    ExternalContent, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession, SessionChange,
 };
 use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
 
 use super::*;
 use crate::log;
-use crate::test_support::{Answer, FakeCore, NOT_SET_UP, member, scratch, secret};
+use crate::test_support::{Answer, FakeCore, NOT_SET_UP, member, scratch, secret, session_cookie};
 
 /// What the paths of version 1 of the API begin with.
 const PREFIX: &str = "/api/v1/";
@@ -101,7 +101,7 @@ fn answer_with(
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, None, &host, &head, body, time));
+        .block_on(answer(core, None, &host, &head, body, time, true));
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -113,13 +113,6 @@ fn answer_with(
     let resource_policy = HeaderName::from_static("cross-origin-resource-policy");
     assert_eq!(header(resource_policy), "same-origin");
     response
-}
-
-/// The cookie of who is logged in.
-fn session_cookie() -> String {
-    let told = cookie::told(SessionChange::Opens(&secret())).expect("told");
-    let told = told.to_str().expect("text");
-    told.split(';').next().expect("a pair").to_owned()
 }
 
 /// The answer to what a page of the instance asks, whose member is logged in.
@@ -204,6 +197,14 @@ fn no_route_serves_mcp_and_all_are_versioned() {
     assert!(fake.asked().is_empty(), "the Core was asked");
 }
 
+/// What a client asks for with `route`: its path, and an id where it takes one.
+fn target(route: &Route) -> String {
+    match route.takes_id {
+        true => format!("{}/017f22e2-79b0-7cc3-98c4-dc0c0c07398f", route.path),
+        false => route.path.to_owned(),
+    }
+}
+
 /// I24, of each route: a message of MCP, which is a body sent with POST, reaches the Core by none.
 #[test]
 fn no_route_takes_a_message_of_mcp() {
@@ -211,7 +212,7 @@ fn no_route_takes_a_message_of_mcp() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     for route in ROUTES {
-        let response = response(&core, &Method::POST, route.path, Sent::whole(MCP));
+        let response = response(&core, &Method::POST, &target(route), Sent::whole(MCP));
         assert!(
             response.status().is_client_error(),
             "{}: {}",
@@ -234,8 +235,13 @@ fn a_get_asks_the_core_for_nothing_that_writes() {
         .iter()
         .filter(|route| route.method == RouteMethod::Get)
     {
-        let (status, _) = ask(&core, &method_of(route), route.path);
-        assert_eq!(status, StatusCode::OK, "{}", route.path);
+        let (status, _) = ask(&core, &method_of(route), &target(route));
+        // The Core of this test has no record.
+        let expected = match route.takes_id {
+            true => StatusCode::NOT_FOUND,
+            false => StatusCode::OK,
+        };
+        assert_eq!(status, expected, "{}", route.path);
         called += 1;
     }
     let asked = fake.asked();
@@ -281,7 +287,7 @@ fn a_query_that_no_route_declares_is_refused() {
     let core = core(fake.socket.clone());
     for route in ROUTES {
         for query in ["?", "?a=1", "?a=1&a=2"] {
-            let target = format!("{}{query}", route.path);
+            let target = target(route) + query;
             let (status, body) = ask(&core, &method_of(route), &target);
             assert_eq!(status, StatusCode::BAD_REQUEST, "{target}");
             assert_eq!(body["code"], "gateway.query_refused");
@@ -376,8 +382,16 @@ fn the_outcome_is_unknown_only_of_a_change_that_may_have_been_served() {
             ApiError::BodyTooLarge,
         ),
     ] {
-        assert_eq!(told(&core, &error, &reading), of_a_reading, "{error}");
-        assert_eq!(told(&core, &error, &change), of_a_change, "{error}");
+        assert_eq!(
+            told(&core, &error, reading.path, false),
+            of_a_reading,
+            "{error}"
+        );
+        assert_eq!(
+            told(&core, &error, change.path, true),
+            of_a_change,
+            "{error}"
+        );
     }
 }
 
@@ -397,8 +411,8 @@ fn a_fault_that_lasts_is_not_told_as_retryable() {
     ] {
         let core = core(scratch().join("none.sock"));
         for _ in 0..3 {
-            assert_eq!(told(&core, &error, &unanswered(path, true)), of_a_change);
-            let of_a_reading = told(&core, &error, &unanswered(path, false));
+            assert_eq!(told(&core, &error, path, true), of_a_change);
+            let of_a_reading = told(&core, &error, path, false);
             assert_eq!(
                 of_a_reading.retry_class(),
                 RetryClass::NotRetryable,
@@ -415,10 +429,12 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         name: "unanswered",
         method: RouteMethod::Post,
         path,
+        takes_id: false,
         changes_state,
         needs_session: false,
-        ask: |_, _| Ok(Ask::read(GatewayRequest::Instance)),
-        answer: |_| None,
+        reads_content: false,
+        ask: |_, _, _| Ok(Ask::read(GatewayRequest::Instance)),
+        answer: |_, _| None,
     }
 }
 
@@ -435,18 +451,11 @@ fn another_answer_leaves_a_change_in_doubt_and_is_told_seldom() {
             (unanswered("/a/reading", false), ApiError::UnexpectedReply),
         ] {
             for _ in 0..3 {
-                assert_eq!(
-                    answer_of(
-                        &core,
-                        None,
-                        &route,
-                        &HeaderMap::new(),
-                        Sent::none(),
-                        Duration::ZERO
-                    )
-                    .await,
-                    Err(expected)
-                );
+                let headers = HeaderMap::new();
+                let (found, body) = ((&route, None), Sent::none());
+                let answer =
+                    answer_of(&core, None, found, &headers, body, Duration::ZERO, true).await;
+                assert_eq!(answer.map(|told| told.json), Err(expected));
             }
         }
     });
@@ -463,9 +472,19 @@ fn an_undeclared_refusal_is_told_seldom_and_a_declared_one_never() {
     for changes_state in [true, false, true] {
         let route = unanswered("/a/refused", changes_state);
         for error in ApiError::ALL {
-            told(&core, &AskError::Refused(error.to_client_error()), &route);
+            told(
+                &core,
+                &AskError::Refused(error.to_client_error()),
+                route.path,
+                route.changes_state,
+            );
         }
-        told(&core, &AskError::Refused(undeclared.clone()), &route);
+        told(
+            &core,
+            &AskError::Refused(undeclared.clone()),
+            route.path,
+            route.changes_state,
+        );
     }
     let lines = log::captured::with("test.told_seldom");
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -512,11 +531,16 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::Session(SessionState { member: member() }),
         GatewayReply::LoggedOut(LogoutScope::ThisSession),
         GatewayReply::StepUp(StepUpResult::Done),
+        GatewayReply::ExternalContent(ExternalContent {
+            html: String::new(),
+            is_cut: false,
+        }),
     ];
     for route in ROUTES {
-        let taken = replies
-            .iter()
-            .filter(|reply| (route.answer)(reply).is_some());
+        let taken = replies.iter().filter(|reply| {
+            let links_of = |content: &ExternalContent| external::links_of(content, true);
+            (route.answer)(reply, &links_of).is_some()
+        });
         assert_eq!(taken.count(), 1, "{}", route.path);
     }
 }
@@ -575,7 +599,13 @@ fn who_is_not_logged_in_is_refused_before_the_core_is_asked() {
             is_ended: false,
             ..Sent::none()
         };
-        let answer = answer_with(&core, &method_of(route), route.path, &headers, never_sent);
+        let answer = answer_with(
+            &core,
+            &method_of(route),
+            &target(route),
+            &headers,
+            never_sent,
+        );
         let (status, body) = read(&answer);
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["code"], "session.ended");
@@ -598,7 +628,13 @@ fn a_request_of_another_site_reaches_no_route() {
             (CONTENT_TYPE, "application/json"),
         ];
         let method = method_of(route);
-        let answer = answer_with(&core, &method, route.path, &headers, Sent::whole(&login()));
+        let answer = answer_with(
+            &core,
+            &method,
+            &target(route),
+            &headers,
+            Sent::whole(&login()),
+        );
         let (status, body) = read(&answer);
         assert_eq!(status, StatusCode::FORBIDDEN, "{}", route.path);
         assert_eq!(body["code"], "gateway.cross_site");

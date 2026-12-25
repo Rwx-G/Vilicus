@@ -1,0 +1,39 @@
+# Checks of external.test.mjs that fail, by name and with what they found: what a browser does with content that the
+# Gateway did not write anew. In the product none of it is left to do. A line whose check passes or is not made fails
+# the run: the browser changed, or the check went.
+chrome-current.direct.unsanitized.passive.blocked.iframe Chrome resolves the host of a frame that a policy forbids, and shakes hands with it, before it refuses the load
+chrome-current.direct.unsanitized.click-link.blocked Chrome does the same for a link clicked in the frame, which the client's frame-src refuses
+chrome-current.caddy.unsanitized.passive.blocked.iframe Chrome resolves the host of a frame that a policy forbids, and shakes hands with it, before it refuses the load
+chrome-current.caddy.unsanitized.click-link.blocked Chrome does the same for a link clicked in the frame, which the client's frame-src refuses
+chrome-current.nginx.unsanitized.passive.blocked.iframe Chrome resolves the host of a frame that a policy forbids, and shakes hands with it, before it refuses the load
+chrome-current.nginx.unsanitized.click-link.blocked Chrome does the same for a link clicked in the frame, which the client's frame-src refuses
+chrome-previous.direct.unsanitized.passive.blocked.iframe Chrome resolves the host of a frame that a policy forbids, and shakes hands with it, before it refuses the load
+chrome-previous.direct.unsanitized.click-link.blocked Chrome does the same for a link clicked in the frame, which the client's frame-src refuses
+chrome-previous.caddy.unsanitized.passive.blocked.iframe Chrome resolves the host of a frame that a policy forbids, and shakes hands with it, before it refuses the load
+chrome-previous.caddy.unsanitized.click-link.blocked Chrome does the same for a link clicked in the frame, which the client's frame-src refuses
+chrome-previous.nginx.unsanitized.passive.blocked.iframe Chrome resolves the host of a frame that a policy forbids, and shakes hands with it, before it refuses the load
+chrome-previous.nginx.unsanitized.click-link.blocked Chrome does the same for a link clicked in the frame, which the client's frame-src refuses
+firefox-current.direct.unsanitized.passive.blocked.preconnect Firefox resolves the host of a preconnect whatever the policy (Story 1.14, finding 2)
+firefox-current.direct.unsanitized.click-top.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-current.direct.unsanitized.click-blank.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-current.direct.unsanitized.click-link.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-current.caddy.unsanitized.passive.blocked.preconnect Firefox resolves the host of a preconnect whatever the policy (Story 1.14, finding 2)
+firefox-current.caddy.unsanitized.click-top.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-current.caddy.unsanitized.click-blank.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-current.caddy.unsanitized.click-link.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-current.nginx.unsanitized.passive.blocked.preconnect Firefox resolves the host of a preconnect whatever the policy (Story 1.14, finding 2)
+firefox-current.nginx.unsanitized.click-top.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-current.nginx.unsanitized.click-blank.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-current.nginx.unsanitized.click-link.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-previous.direct.unsanitized.passive.blocked.preconnect Firefox resolves the host of a preconnect whatever the policy (Story 1.14, finding 2)
+firefox-previous.direct.unsanitized.click-top.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-previous.direct.unsanitized.click-blank.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-previous.direct.unsanitized.click-link.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-previous.caddy.unsanitized.passive.blocked.preconnect Firefox resolves the host of a preconnect whatever the policy (Story 1.14, finding 2)
+firefox-previous.caddy.unsanitized.click-top.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-previous.caddy.unsanitized.click-blank.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-previous.caddy.unsanitized.click-link.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-previous.nginx.unsanitized.passive.blocked.preconnect Firefox resolves the host of a preconnect whatever the policy (Story 1.14, finding 2)
+firefox-previous.nginx.unsanitized.click-top.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-previous.nginx.unsanitized.click-blank.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it
+firefox-previous.nginx.unsanitized.click-link.blocked Firefox resolves the host of a link as it is clicked, whether the sandbox or the policy then refuses it

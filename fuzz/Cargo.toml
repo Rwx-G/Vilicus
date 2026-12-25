@@ -1,6 +1,6 @@
 [package]
 name = "vilicus-fuzz"
-description = "Coverage-guided fuzz targets of vilicus-proto and of the reader of DNS answers, and their stable regression replay; never a dependency of another crate"
+description = "Coverage-guided fuzz targets of vilicus-proto and of the readers of DNS answers and of external HTML, and their stable regression replay; never a dependency of another crate"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,6 +20,8 @@ serde.workspace = true
 serde_json.workspace = true
 # Its reader of DNS answers (Story 5.5, D168), which only this feature shows.
 vilicus-egress = { workspace = true, features = ["testing"] }
+# Its reader of external HTML (Story 7.5, D182), which only this feature shows.
+vilicus-gateway = { workspace = true, features = ["testing"] }
 libfuzzer-sys = { workspace = true, optional = true }
 
 # `libfuzzer` links the libFuzzer runtime into each target of src/bin/, which then fuzzes; only

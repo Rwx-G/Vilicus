@@ -21,15 +21,16 @@ use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
 use tokio::time::timeout;
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
-use vilicus_types::ClientFacingError;
+use vilicus_proto::gateway::ExternalContent;
+use vilicus_types::{ClientFacingError, Id};
 
-use crate::client::{AskError, Core};
-use crate::{cookie, host};
+use crate::client::{AskError, Core, LargePlace};
+use crate::{cookie, external, host};
 
 const JSON: &str = "application/json";
 
 /// The status that goes with an error. A client reads the error.
-const fn status(error: ApiError) -> StatusCode {
+pub(crate) const fn status(error: ApiError) -> StatusCode {
     match error {
         ApiError::BadHost | ApiError::QueryRefused | ApiError::BodyInvalid => {
             StatusCode::BAD_REQUEST
@@ -68,18 +69,22 @@ const fn status(error: ApiError) -> StatusCode {
     }
 }
 
+/// A route, and the id in the path of a request for it.
+type Found = (&'static Route, Option<Id>);
+
 /// The route of `uri` for `method`, or the answer that there is none. No route has a query yet.
-fn route(method: &Method, uri: &Uri) -> Result<&'static Route, Box<Response<ClientJson>>> {
-    let on_path = ROUTES.iter().filter(|route| route.path == uri.path());
-    let on_path: Vec<&'static Route> = on_path.collect();
+fn route(method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
+    let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
+    let on_path: Vec<Found> = ROUTES.iter().filter_map(of_path).collect();
     if on_path.is_empty() {
         return Err(Box::new(refusal(ApiError::NotFound)));
     }
-    let Some(route) = on_path
+    let Some(found) = on_path
         .iter()
-        .find(|route| route.method.as_str() == method.as_str())
+        .find(|(route, _)| route.method.as_str() == method.as_str())
     else {
-        let allowed: Vec<&str> = on_path.iter().map(|route| route.method.as_str()).collect();
+        let allowed = on_path.iter().map(|(route, _)| route.method.as_str());
+        let allowed: Vec<&str> = allowed.collect();
         return Err(Box::new(refusal_of(
             ApiError::MethodNotAllowed,
             &allowed.join(", "),
@@ -88,11 +93,11 @@ fn route(method: &Method, uri: &Uri) -> Result<&'static Route, Box<Response<Clie
     if uri.query().is_some() {
         return Err(Box::new(refusal(ApiError::QueryRefused)));
     }
-    Ok(route)
+    Ok(*found)
 }
 
-/// Answers a request with this `head`, for `host`, of a client at the address `from` ([`Core::ask`]). `body` is what
-/// hyper reads of it, and comes within `time`, or does not count.
+/// Answers a request with this `head`, for `host`, of a client at the address `from` ([`Core::ask`]) that `has_frame`
+/// for external content or not. `body` is what hyper reads of it, and comes within `time`, or does not count.
 pub(crate) async fn answer(
     core: &Core,
     from: Option<IpAddr>,
@@ -100,19 +105,24 @@ pub(crate) async fn answer(
     head: &Parts,
     body: impl Body<Data = Bytes> + Unpin,
     time: Duration,
+    has_frame: bool,
 ) -> Response<ClientJson> {
-    let route = match route(&head.method, &head.uri) {
-        Ok(route) => route,
+    let (route, id) = match route(&head.method, &head.uri) {
+        Ok(found) => found,
         Err(refusal) => return *refusal,
     };
     if !host::is_own_page(&head.method, &head.headers, host) {
         return refusal(ApiError::CrossSite);
     }
-    match answer_of(core, from, route, &head.headers, body, time).await {
-        Ok((answer, cookie)) => {
-            let mut response = written(StatusCode::OK, answer);
-            if let Some(cookie) = cookie {
+    let found = (route, id);
+    match answer_of(core, from, found, &head.headers, body, time, has_frame).await {
+        Ok(told) => {
+            let mut response = written(StatusCode::OK, told.json);
+            if let Some(cookie) = told.cookie {
                 response.headers_mut().insert(SET_COOKIE, cookie);
+            }
+            if let Some(place) = told.place {
+                response.extensions_mut().insert(place);
             }
             response
         }
@@ -170,24 +180,45 @@ fn is_json(headers: &HeaderMap) -> bool {
     named.is_some_and(|named| named.trim().eq_ignore_ascii_case(JSON))
 }
 
+/// What a client is told.
+struct Told {
+    json: ClientJson,
+    /// What its browser holds from now on, if that changes.
+    cookie: Option<HeaderValue>,
+    /// The place of an answer that may be large.
+    place: Option<LargePlace>,
+}
+
+/// The answer to a request for a route.
 async fn answer_of(
     core: &Core,
     from: Option<IpAddr>,
-    route: &Route,
+    (route, id): (&Route, Option<Id>),
     headers: &HeaderMap,
     body: impl Body<Data = Bytes> + Unpin,
     time: Duration,
-) -> Result<(ClientJson, Option<HeaderValue>), ApiError> {
+    has_frame: bool,
+) -> Result<Told, ApiError> {
     // What is for who is logged in reads no body of another.
     let session = route.needs_session.then(|| cookie::session(headers));
     if session == Some(None) {
         return Err(ApiError::SessionEnded);
     }
     let body = body_of(route, headers, body, time).await?;
-    let ask = (route.ask)(body.as_deref(), session.flatten())?;
+    let ask = (route.ask)(id, body.as_deref(), session.flatten())?;
+    let place = if route.reads_content {
+        Some(core.place_of_large(from).await.ok_or(ApiError::Busy)?)
+    } else {
+        None
+    };
+    let links_of = |content: &ExternalContent| external::links_of(content, has_frame);
     match core.ask(from, ask).await {
-        Ok(reply) => match (route.answer)(&reply) {
-            Some(answer) => Ok((answer, cookie::told(reply.session_change()))),
+        Ok(reply) => match (route.answer)(&reply, &links_of) {
+            Some(json) => Ok(Told {
+                json,
+                cookie: cookie::told(reply.session_change()),
+                place,
+            }),
             None => Err({
                 core.other_answers.line(format_args!(
                     "the Core gave another answer than that to {}",
@@ -200,14 +231,13 @@ async fn answer_of(
                 }
             }),
         },
-        Err(error) => Err(told(core, &error, route)),
+        Err(error) => Err(told(core, &error, route.path, route.changes_state)),
     }
 }
 
-/// What a client is told of a request the Core did not serve. What would fail again is not told as worth another
-/// try, and the operator hears of it.
-fn told(core: &Core, error: &AskError, route: &Route) -> ApiError {
-    let (path, changes_state) = (route.path, route.changes_state);
+/// What a client is told of a request for `path`, which may have changed something, that the Core did not serve. What
+/// would fail again is not told as worth another try, and the operator hears of it.
+pub(crate) fn told(core: &Core, error: &AskError, path: &str, changes_state: bool) -> ApiError {
     match error {
         AskError::Refused(refused) => {
             // One that is declared stays what it is, for a request that may have had an effect.

@@ -133,6 +133,8 @@ impl Drop for Place {
 /// What every connection shares.
 struct Shared {
     core: Arc<Core>,
+    /// What there is a listener for.
+    kinds: Vec<Kind>,
     /// TLS with the instance certificate, once there is one.
     instance: Option<Arc<ServerConfig>>,
     known: watch::Receiver<Known>,
@@ -152,9 +154,7 @@ pub(crate) fn start(
 ) -> io::Result<()> {
     let _entered = runtime.enter();
     let core = Arc::new(core);
-    let has_proxy = listeners
-        .iter()
-        .any(|listener| listener.kind == Kind::Proxy);
+    let has_proxy = listeners.iter().any(|listener| listener.kind.is_of_proxy());
     let setup: Vec<ListenerAddress> = listeners
         .iter()
         .filter(|listener| listener.kind == Kind::Setup && !has_proxy)
@@ -169,6 +169,7 @@ pub(crate) fn start(
     });
     let shared = Arc::new(Shared {
         core: Arc::clone(&core),
+        kinds: listeners.iter().map(|listener| listener.kind).collect(),
         instance,
         known,
         places: Arc::new(Places {
@@ -282,7 +283,7 @@ fn let_in(
         return Err("it is not one this listener serves now");
     }
     let tls = match kind {
-        Kind::Https | Kind::Overlay => {
+        Kind::Https | Kind::Overlay | Kind::Content | Kind::OverlayContent => {
             let instance = shared.instance.clone();
             Some(instance.ok_or("the instance has no certificate yet")?)
         }
@@ -292,15 +293,22 @@ fn let_in(
                 .ok_or("the Core gave no temporary certificate yet")?;
             Some(setup)
         }
-        Kind::Proxy => None,
+        Kind::Proxy | Kind::ProxyContent => None,
     };
-    let counted = (kind != Kind::Proxy).then_some(peer);
+    let counted = (!kind.is_of_proxy()).then_some(peer);
     let place = shared.places.of(counted, one);
     let place = place.ok_or("it has as many connections as one address may")?;
     let from = place.peer;
     let local = stream.local_addr();
     let address = local.map_err(|_| "it is gone already")?.ip();
-    let entrance = Entrance { kind, address };
+    let has_frame = kind
+        .of_content()
+        .is_some_and(|kind| shared.kinds.contains(&kind));
+    let entrance = Entrance {
+        kind,
+        address,
+        has_frame,
+    };
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
         let _place = place;

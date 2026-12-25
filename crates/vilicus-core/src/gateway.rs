@@ -340,6 +340,8 @@ impl Service for GatewayService {
                     .await?;
                 Ok(GatewayReply::StepUp(StepUpResult::Done))
             }
+            // No record has external content to show yet, and nobody is told so.
+            GatewayRequest::ExternalContent { .. } => Err(ApiError::NotFound.to_client_error()),
         }
     }
 }

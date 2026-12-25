@@ -7,7 +7,7 @@
 use std::fmt;
 use std::net::IpAddr;
 
-use vilicus_types::InstanceName;
+use vilicus_types::{Id, InstanceName};
 
 use crate::client::{
     InstanceState, Login, LoginChallenge, LogoutScope, SessionState, StepUp, StepUpResult,
@@ -55,14 +55,24 @@ pub enum GatewayRequest {
         /// What was given.
         step_up: StepUp,
     },
+    /// The external content of the record `id`, for a client that asks to see it. The id says which record, and
+    /// never that the client may read it: that is for the Core to find out, by the session.
+    ExternalContent {
+        /// The session of the client.
+        session: SessionSecret,
+        /// The record.
+        id: Id,
+    },
 }
 
 impl RequestBody for GatewayRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Listeners { .. } | Self::Instance | Self::LoginChallenge | Self::Session(_) => {
-                false
-            }
+            Self::Listeners { .. }
+            | Self::Instance
+            | Self::LoginChallenge
+            | Self::Session(_)
+            | Self::ExternalContent { .. } => false,
             Self::Login(_) | Self::Logout { .. } | Self::StepUp { .. } => true,
         }
     }
@@ -88,6 +98,10 @@ impl Wire for GatewayRequest {
                     ("session", session.to_cbor()),
                     ("step_up", step_up.to_cbor()),
                 ]),
+            ),
+            Self::ExternalContent { session, id } => wire::tagged(
+                "external_content",
+                wire::record([("id", id.to_cbor()), ("session", session.to_cbor())]),
             ),
         }
     }
@@ -125,6 +139,14 @@ impl Wire for GatewayRequest {
                 let request = Self::StepUp {
                     session: fields.required("session")?,
                     step_up: fields.required("step_up")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "external_content" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::ExternalContent {
+                    session: fields.required("session")?,
+                    id: fields.required("id")?,
                 };
                 fields.finish().map(|()| request)
             }
@@ -199,6 +221,8 @@ pub enum GatewayReply {
     LoggedOut(LogoutScope),
     /// To [`GatewayRequest::StepUp`].
     StepUp(StepUpResult),
+    /// To [`GatewayRequest::ExternalContent`].
+    ExternalContent(ExternalContent),
 }
 
 /// A session that was just opened.
@@ -251,7 +275,8 @@ impl GatewayReply {
             | Self::Instance(_)
             | Self::LoginChallenge(_)
             | Self::Session(_)
-            | Self::StepUp(_) => SessionChange::None,
+            | Self::StepUp(_)
+            | Self::ExternalContent(_) => SessionChange::None,
         }
     }
 }
@@ -266,6 +291,7 @@ impl Wire for GatewayReply {
             Self::Session(state) => wire::tagged("session", state.to_cbor()),
             Self::LoggedOut(scope) => wire::tagged("logged_out", scope.to_cbor()),
             Self::StepUp(result) => wire::tagged("step_up", result.to_cbor()),
+            Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
         }
     }
 
@@ -281,8 +307,46 @@ impl Wire for GatewayReply {
             "session" => SessionState::from_cbor(payload).map(Self::Session),
             "logged_out" => LogoutScope::from_cbor(payload).map(Self::LoggedOut),
             "step_up" => StepUpResult::from_cbor(payload).map(Self::StepUp),
+            "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
             _ => Err(read.unknown(TYPE)),
         }
+    }
+}
+
+/// Content from outside the household as its record holds it, such as the body of a message: whoever wrote it may
+/// mean harm. The Gateway alone reads it as HTML, since the Core reads none (D182).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExternalContent {
+    /// The HTML, as it came but for NFC, the form that every text of the protocol has.
+    pub html: String,
+    /// Whether the record had more, which the Core left out: no message holds more than some.
+    pub is_cut: bool,
+}
+
+impl fmt::Debug for ExternalContent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ExternalContent")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Wire for ExternalContent {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("html", self.html.to_cbor()),
+            ("is_cut", self.is_cut.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "ExternalContent")?;
+        let content = Self {
+            html: fields.required("html")?,
+            is_cut: fields.required("is_cut")?,
+        };
+        fields.finish()?;
+        Ok(content)
     }
 }
 
@@ -441,6 +505,10 @@ mod tests {
                 session: secret(),
                 step_up: sample::step_up(),
             },
+            GatewayRequest::ExternalContent {
+                session: crate::client::sample::session(),
+                id: crate::client::sample::id(),
+            },
         ];
         for request in listeners.into_iter().chain(others) {
             let bytes = encode(&request).expect("in the profile");
@@ -448,7 +516,8 @@ mod tests {
                 GatewayRequest::Listeners { .. }
                 | GatewayRequest::Instance
                 | GatewayRequest::LoginChallenge
-                | GatewayRequest::Session(_) => false,
+                | GatewayRequest::Session(_)
+                | GatewayRequest::ExternalContent { .. } => false,
                 GatewayRequest::Login(_)
                 | GatewayRequest::Logout { .. }
                 | GatewayRequest::StepUp { .. } => true,
@@ -456,6 +525,18 @@ mod tests {
             assert_eq!(request.writes(), writes);
             assert_eq!(decode::<GatewayRequest>(&bytes), Ok(request));
         }
+    }
+
+    /// Story 7.6 gives the session: a request that shows none is no request.
+    #[test]
+    fn external_content_is_asked_for_in_a_session_alone() {
+        let id = crate::client::sample::id();
+        let request = wire::tagged("external_content", wire::record([("id", id.to_cbor())]));
+        let refused = GatewayRequest::from_cbor(&request);
+        assert!(
+            matches!(refused, Err(DecodeError::MissingField { .. })),
+            "{refused:?}"
+        );
     }
 
     #[test]
@@ -524,6 +605,12 @@ mod tests {
             GatewayReply::LoggedOut(LogoutScope::ThisSession),
             GatewayReply::StepUp(StepUpResult::Done),
         ]);
+        replies.extend([false, true].map(|is_cut| {
+            GatewayReply::ExternalContent(ExternalContent {
+                html: "<p>".to_owned(),
+                is_cut,
+            })
+        }));
         replies
     }
 
@@ -546,8 +633,14 @@ mod tests {
                 _ => SessionChange::None,
             };
             assert_eq!(reply.session_change(), expected);
+            let links_of = |content: &ExternalContent| crate::client::ExternalLinks {
+                links: Vec::new(),
+                is_whole: !content.is_cut,
+                has_all_links: true,
+                has_frame: true,
+            };
             for route in crate::client::ROUTES {
-                let told = (route.answer)(&reply).map(|told| told.as_str().to_owned());
+                let told = (route.answer)(&reply, &links_of).map(|told| told.as_str().to_owned());
                 assert!(!told.unwrap_or_default().contains(&secret().to_text()));
             }
         }

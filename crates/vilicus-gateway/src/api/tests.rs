@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::client::{
     Asked, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made,
-    Method as RouteMethod, SessionId, StepUpResult,
+    Method as RouteMethod, SessionId, SetupCode, SetupState, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
-    ListenerState, Naming, NewSession, SessionChange, SessionRequest,
+    ListenerState, Naming, NewSession, NewSetupSession, SessionChange, SessionRequest,
 };
 use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
@@ -94,6 +94,27 @@ fn answer_with(
     headers: &[(HeaderName, &str)],
     body: Sent,
 ) -> Response<ClientJson> {
+    answer_at(at(Kind::Setup, 1), core, method, path, headers, body)
+}
+
+/// Where the client with this last byte in its address comes in. The setup listener has every route.
+fn at(kind: Kind, client: u8) -> Entrance {
+    Entrance {
+        kind,
+        address: [10, 0, 0, 10].into(),
+        peer: [10, 0, 0, client].into(),
+        has_frame: true,
+    }
+}
+
+fn answer_at(
+    entrance: Entrance,
+    core: &Core,
+    method: &Method,
+    path: &str,
+    headers: &[(HeaderName, &str)],
+    body: Sent,
+) -> Response<ClientJson> {
     let mut request = Request::builder().method(method).uri(path);
     for (name, value) in headers {
         request = request.header(name, *value);
@@ -105,7 +126,7 @@ fn answer_with(
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, None, &host, &head, body, time, true));
+        .block_on(answer(core, None, entrance, &host, &head, body, time));
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -447,6 +468,7 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         takes_id: false,
         changes_state,
         needs_session: false,
+        of_setup: false,
         make: |_, _| Ok(Made::read(Asked::OfAnybody(GatewayRequest::Instance))),
         answer: |_, _| None,
     }
@@ -467,7 +489,16 @@ fn another_answer_leaves_a_change_in_doubt_and_is_told_seldom() {
             for _ in 0..3 {
                 let (head, ()) = Request::new(()).into_parts();
                 let (found, body) = ((&route, None), Sent::none());
-                let answer = answer_of(&core, None, found, &head, body, Duration::ZERO, true).await;
+                let answer = answer_of(
+                    &core,
+                    None,
+                    at(Kind::Setup, 1),
+                    found,
+                    &head,
+                    body,
+                    Duration::ZERO,
+                )
+                .await;
                 assert_eq!(answer.map(|told| told.json), Err(expected));
             }
         }
@@ -511,7 +542,12 @@ fn a_status_goes_with_the_retry_class() {
         let status = status(*error);
         match error.retry_class() {
             RetryClass::Retryable => assert!(
-                [StatusCode::SERVICE_UNAVAILABLE, StatusCode::REQUEST_TIMEOUT].contains(&status),
+                [
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    StatusCode::REQUEST_TIMEOUT,
+                    StatusCode::TOO_MANY_REQUESTS,
+                ]
+                .contains(&status),
                 "{status}"
             ),
             RetryClass::UnknownOutcome => assert_eq!(status, StatusCode::GATEWAY_TIMEOUT),
@@ -530,6 +566,11 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::Listeners(NOT_SET_UP),
         GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
+        }),
+        GatewayReply::Setup(SetupState::Open),
+        GatewayReply::SetupOpened(NewSetupSession {
+            secret: secret(),
+            state: SetupState::Open,
         }),
         GatewayReply::LoginChallenge(LoginChallenge {
             token: ByteString(Vec::new()),
@@ -806,4 +847,104 @@ fn a_body_that_is_not_as_it_must_be_is_refused_and_the_core_not_asked() {
     };
     let (status, _) = send(Some("Application/JSON; charset=utf-8"), in_pieces);
     assert_eq!(status, StatusCode::OK);
+}
+
+const OPEN_SETUP: &str = "/api/v1/setup/open";
+
+/// A call with a setup code, by its form alone.
+fn setup_code() -> String {
+    json!({
+        "call_id": "5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a",
+        "body": { "code": "0000" },
+    })
+    .to_string()
+}
+
+/// The answer to a page of the instance that asks at `entrance`, whose browser has these cookies.
+fn from_page(
+    entrance: Entrance,
+    core: &Core,
+    method: &Method,
+    path: &str,
+    cookie: &str,
+    body: Sent,
+) -> Response<ClientJson> {
+    let origin = format!("https://{HOST}");
+    let headers = [
+        (ORIGIN, origin.as_str()),
+        (COOKIE, cookie),
+        (CONTENT_TYPE, "application/json"),
+    ];
+    answer_at(entrance, core, method, path, &headers, body)
+}
+
+/// Story 8.2, AC3: the setup is on its own listener alone. Every other one answers as for a path that is none.
+#[test]
+fn the_setup_is_on_the_setup_listener_alone() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let mut called = 0;
+    for route in ROUTES.iter().filter(|route| route.of_setup) {
+        for kind in Kind::ALL.into_iter().filter(|kind| *kind != Kind::Setup) {
+            let body = Sent::whole(&setup_code());
+            let answer = from_page(at(kind, 1), &core, &method_of(route), route.path, "", body);
+            let (status, body) = read(&answer);
+            assert_eq!(status, StatusCode::NOT_FOUND, "{kind:?} {}", route.path);
+            assert_eq!(body["code"], "gateway.not_found");
+            called += 1;
+        }
+    }
+    assert!(called > 0);
+    assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
+/// Story 8.2: the session of the setup goes to the browser in a cookie of its own and comes back from that one alone.
+#[test]
+fn the_setup_has_a_cookie_of_its_own() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let entrance = at(Kind::Setup, 1);
+    let code = Sent::whole(&setup_code());
+    let opened = from_page(entrance, &core, &Method::POST, OPEN_SETUP, "", code);
+    assert_eq!(read(&opened), (StatusCode::OK, json!({ "kind": "open" })));
+    let told = opened.headers()[SET_COOKIE].to_str().expect("text");
+    let own = told.split(';').next().expect("a pair").to_owned();
+    assert!(own.starts_with("__Host-vilicus-setup="), "{own}");
+
+    let of_member = session_cookie();
+    for (cookie, shown) in [("", None), (&*of_member, None), (&*own, Some(secret()))] {
+        let path = "/api/v1/setup";
+        let state = from_page(entrance, &core, &Method::GET, path, cookie, Sent::none());
+        assert_eq!(state.status(), StatusCode::OK);
+        assert_eq!(fake.asked().last(), Some(&GatewayRequest::Setup(shown)));
+    }
+    // And it is no session of a member.
+    let path = "/api/v1/session";
+    let refused = from_page(entrance, &core, &Method::GET, path, &own, Sent::none());
+    assert_eq!(read(&refused).1["code"], "session.ended");
+}
+
+/// Story 8.2, AC5: past so many tries, an address is refused without the Core, and no other address is.
+#[test]
+fn the_tries_of_an_address_are_limited() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let send = |client, path: &str, body: &str| {
+        let (entrance, body) = (at(Kind::Setup, client), Sent::whole(body));
+        from_page(entrance, &core, &Method::POST, path, "", body).status()
+    };
+    let mut taken = 0;
+    while send(1, OPEN_SETUP, &setup_code()) == StatusCode::OK {
+        taken += 1;
+        assert!(taken < 100, "there is no limit");
+    }
+    let refused = send(1, OPEN_SETUP, &setup_code());
+    assert_eq!(refused, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(fake.asked().len(), taken);
+    let code = SetupCode {
+        code: "0000".to_owned(),
+    };
+    assert_eq!(fake.asked()[0], GatewayRequest::OpenSetup(code));
+    assert_eq!(send(1, LOGIN, &login()), StatusCode::OK);
+    assert_eq!(send(2, OPEN_SETUP, &setup_code()), StatusCode::OK);
 }

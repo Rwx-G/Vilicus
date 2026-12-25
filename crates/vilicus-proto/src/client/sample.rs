@@ -4,7 +4,7 @@
 use vilicus_types::{CallId, Id, RetryClass, UtcMillis};
 
 use crate::client::json::MAX_SAFE_INTEGER;
-use crate::client::{Call, DeviceProof, Login, PasskeyAssertion, SessionProof, StepUp};
+use crate::client::{Call, DeviceProof, Login, PasskeyAssertion, SessionProof, SetupCode, StepUp};
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
 use crate::wire::ByteString;
@@ -68,6 +68,13 @@ pub fn id() -> Id {
 /// The session of a sample.
 pub fn session() -> SessionSecret {
     SessionSecret::from_bytes([0xfb; SESSION_SECRET_LEN])
+}
+
+/// A setup code of a sample.
+pub fn setup_code() -> SetupCode {
+    SetupCode {
+        code: "0000-0000-0000-0000-0000-0000-0000".to_owned(),
+    }
 }
 
 /// The id of a call that is no UUIDv7: one a client got at random.

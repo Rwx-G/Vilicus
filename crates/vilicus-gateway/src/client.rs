@@ -34,6 +34,7 @@ use vilicus_proto::{SocketKind, Wire, wire};
 use vilicus_types::{CallId, ClientError, Id, UtcMillis};
 
 use crate::log::Seldom;
+use crate::tries::Tries;
 
 /// The Gateway's unit, as the Core knows it.
 const UNIT: &str = "vilicus-gateway.service";
@@ -254,6 +255,8 @@ pub(crate) struct Core {
     large: Arc<Semaphore>,
     large_of_peers: Shares<IpAddr>,
     large_of_members: Shares<Id>,
+    /// The setup codes that each address may still try.
+    pub(crate) setup_tries: Tries,
     /// What the operator is told of answers to another request, and of refusals the client API does not
     /// declare: a client can have either happen as often as it likes.
     pub(crate) other_answers: Seldom,
@@ -295,6 +298,7 @@ impl Core {
             large: Arc::new(Semaphore::new(LARGE_ANSWERS)),
             large_of_peers: Shares::new(LARGE_ANSWERS_OF_ONE_PEER),
             large_of_members: Shares::new(LARGE_ANSWERS_OF_ONE_MEMBER),
+            setup_tries: Tries::default(),
             other_answers: Seldom::default(),
             undeclared_refusals: Seldom::default(),
             lasting_faults: Seldom::default(),
@@ -313,6 +317,8 @@ impl Core {
         let all = match ask.request {
             GatewayRequest::Listeners { .. } => &self.peer.of_the_gateway,
             GatewayRequest::Instance
+            | GatewayRequest::Setup(_)
+            | GatewayRequest::OpenSetup(_)
             | GatewayRequest::LoginChallenge
             | GatewayRequest::DeviceNonce(_)
             | GatewayRequest::Login(_)

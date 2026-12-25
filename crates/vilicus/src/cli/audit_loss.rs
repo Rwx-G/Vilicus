@@ -8,7 +8,7 @@ use super::host::{Failure, Host};
 
 pub(crate) const ACKNOWLEDGE: HostCommand = HostCommand {
     noun: "audit",
-    verb: "acknowledge",
+    verb: Some("acknowledge"),
     summary: "end the alert that the audit log lost entries, once you know why",
     run: acknowledge,
 };

@@ -298,6 +298,9 @@ sudo test -s $data/core.db || failed "no core.db"
 sudo find $data -name wrappers.db -delete
 opens "the new core.db under the key that was there"
 sudo systemctl stop vilicus.target
+# Its household has members, so nobody sets it up again (Story 8.2).
+sudo test -f $data/bootstrap-ended || failed "the setup of a household that lost its core.db is open"
+sudo find $data -name bootstrap-ended -delete
 sudo mv /root/gate-kept $data/core.db
 unchanged "the first one is back" "$whole" "${alike[@]}"
 

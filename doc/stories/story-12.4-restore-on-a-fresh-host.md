@@ -62,6 +62,12 @@ So that the household gets its data back after losing the host, without an old b
 **And** each member unlocks with their own secrets and finds their data, and every adult is told
 **And** an audit key that is missing is made too, and one that does not open is replaced only once confirmed, since its audit log opens no more
 
+**AC9 (D185, R127)**
+**Given** a backup of an instance, from whatever moment
+**When** `vilicus restore` writes the data directory
+**Then** it creates the empty file `bootstrap-ended` there, of the user of the Core and with mode 0600, before the Core can start on that directory, and syncs the file and the directory
+**And** the restored instance has no setup to open: `vilicus status` says that it is set up, `vilicus bootstrap token` is refused, and the routes of the setup are not found, also when the restored `core.db` is of before the first passkey
+
 **Dependencies:**
 - Story 12.3 (verified backups)
 - Story 9.12 (re-enrollment after a restore)
@@ -70,4 +76,4 @@ So that the household gets its data back after losing the host, without an old b
 - `doc/prd.md` FR-53, FR-54
 - `doc/architecture-spine.md` AD-31, AD-34
 - `doc/architecture.md` sections 17, 18
-- `doc/decisions.md` D52, D106, D120, D170
+- `doc/decisions.md` D52, D106, D120, D170, D185

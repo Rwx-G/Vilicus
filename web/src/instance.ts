@@ -12,7 +12,7 @@ export interface InstanceView {
    */
   readonly again: "by_itself" | "when_seen" | "on_demand" | "never";
   /** What the member can do here, beside asking again. */
-  readonly offer?: "sign_in" | "sign_out" | "prove";
+  readonly offer?: "sign_in" | "sign_out" | "prove" | "setup_code";
   /** How often a member who is signed in is asked for their passkey again. */
   readonly proofMinutes?: number;
 }
@@ -21,6 +21,13 @@ export const asking: InstanceView = {
   title: "instance.asking",
   explanation: "instance.asking.explanation",
   again: "never",
+};
+
+/** The instance has no administrator, and the setup is not at this address. */
+export const notSetUp: InstanceView = {
+  title: "instance.not_set_up",
+  explanation: "instance.not_set_up.explanation",
+  again: "by_itself",
 };
 
 /** Time between two questions. `[ASSUMPTION]`: no document fixes it. */
@@ -34,13 +41,7 @@ export function viewOf(outcome: Outcome<InstanceState>): InstanceView | null {
   if (outcome.kind !== "answered") {
     return unavailable(outcome);
   }
-  return outcome.answer.bootstrap_complete
-    ? null
-    : {
-        title: "instance.not_set_up",
-        explanation: "instance.not_set_up.explanation",
-        again: "by_itself",
-      };
+  return outcome.answer.bootstrap_complete ? null : notSetUp;
 }
 
 /** What a member is told when an answer they need did not come. */

@@ -9,7 +9,7 @@
 use std::future::poll_fn;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyper::body::{Body, Bytes};
 use hyper::header::{
@@ -25,6 +25,8 @@ use vilicus_proto::gateway::{GatewayReply, TicketedContent};
 use vilicus_types::{ClientFacingError, Id};
 
 use crate::client::{AskError, Core, LargePlace};
+use crate::host::Entrance;
+use crate::listener::Kind;
 use crate::{cookie, external, host, signature};
 
 const JSON: &str = "application/json";
@@ -32,12 +34,14 @@ const JSON: &str = "application/json";
 /// The status that goes with an error. A client reads the error.
 pub(crate) const fn status(error: ApiError) -> StatusCode {
     match error {
-        ApiError::BadHost | ApiError::QueryRefused | ApiError::BodyInvalid => {
-            StatusCode::BAD_REQUEST
-        }
+        ApiError::BadHost
+        | ApiError::QueryRefused
+        | ApiError::BodyInvalid
+        | ApiError::SetupCodeMistyped => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
         | ApiError::SessionEnded
+        | ApiError::SetupCodeRefused
         | ApiError::SessionUnproven
         | ApiError::RequestUnsigned
         | ApiError::RequestRefused
@@ -50,6 +54,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
         ApiError::NotFound | ApiError::StepUpUnknown => StatusCode::NOT_FOUND,
         ApiError::NoInstanceName
+        | ApiError::SetupCodeExpired
+        | ApiError::SetupCodeUsed
         | ApiError::LoginExpired
         | ApiError::RequestReplayed
         | ApiError::SessionRenewed
@@ -58,6 +64,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpUsed
         | ApiError::StepUpExpired
         | ApiError::StepUpFailed => StatusCode::CONFLICT,
+        ApiError::SetupTooManyTries => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
         ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ApiError::BodyTooSlow => StatusCode::REQUEST_TIMEOUT,
@@ -80,10 +87,13 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
 /// A route, and the id in the path of a request for it.
 type Found = (&'static Route, Option<Id>);
 
-/// The route of `uri` for `method`, or the answer that there is none. No route has a query yet.
-fn route(method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
+/// The route of `uri` for `method` on a listener of `kind`, or the answer that there is none. No route has a query
+/// yet. The setup is on its own listener alone, where nothing but its temporary certificate is.
+fn route(kind: Kind, method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
     let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
-    let on_path: Vec<Found> = ROUTES.iter().filter_map(of_path).collect();
+    let is_here = |route: &&Route| kind == Kind::Setup || !route.of_setup;
+    let here = ROUTES.iter().filter(is_here);
+    let on_path: Vec<Found> = here.filter_map(of_path).collect();
     if on_path.is_empty() {
         return Err(Box::new(refusal(ApiError::NotFound)));
     }
@@ -104,18 +114,18 @@ fn route(method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>>
     Ok(*found)
 }
 
-/// Answers a request with this `head`, for `host`, of a client at the address `from` ([`Core::ask`]) that `has_frame`
-/// for external content or not. `body` is what hyper reads of it, and comes within `time`, or does not count.
+/// Answers a request with this `head`, for `host`, that came in at `entrance` from a client at the address `from`
+/// ([`Core::ask`]). `body` is what hyper reads of it, and comes within `time`, or does not count.
 pub(crate) async fn answer(
     core: &Core,
     from: Option<IpAddr>,
+    entrance: Entrance,
     host: &Authority,
     head: &Parts,
     body: impl Body<Data = Bytes> + Unpin,
     time: Duration,
-    has_frame: bool,
 ) -> Response<ClientJson> {
-    let (route, id) = match route(&head.method, &head.uri) {
+    let (route, id) = match route(entrance.kind, &head.method, &head.uri) {
         Ok(found) => found,
         Err(refusal) => return *refusal,
     };
@@ -123,7 +133,7 @@ pub(crate) async fn answer(
         return refusal(ApiError::CrossSite);
     }
     let found = (route, id);
-    match answer_of(core, from, found, head, body, time, has_frame).await {
+    match answer_of(core, from, entrance, found, head, body, time).await {
         Ok(told) => {
             let mut response = written(StatusCode::OK, told.json);
             if let Some(cookie) = told.cookie {
@@ -201,21 +211,31 @@ struct Told {
 async fn answer_of(
     core: &Core,
     from: Option<IpAddr>,
+    entrance: Entrance,
     (route, id): (&Route, Option<Id>),
     head: &Parts,
     body: impl Body<Data = Bytes> + Unpin,
     time: Duration,
-    has_frame: bool,
 ) -> Result<Told, ApiError> {
     // What is for who is logged in reads no body of another.
     let shown = match route.needs_session {
         true => Some(signature::shown(&head.headers)?),
         false => None,
     };
+    if route.of_setup
+        && route.changes_state
+        && !core.setup_tries.take(entrance.peer, Instant::now())
+    {
+        return Err(ApiError::SetupTooManyTries);
+    }
     let body = body_of(route, &head.headers, body, time).await?;
-    let signed = shown.map(|shown| shown.of(head, body.as_deref()));
-    let ask = route.ask(id, body.as_deref(), signed)?;
-    let links_of = |given: &TicketedContent| external::links_of(given, has_frame);
+    let ask = if route.of_setup {
+        route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?
+    } else {
+        let signed = shown.map(|shown| shown.of(head, body.as_deref()));
+        route.ask(id, body.as_deref(), signed)?
+    };
+    let links_of = |given: &TicketedContent| external::links_of(given, entrance.has_frame);
     match core.ask(from, ask).await {
         Ok(reply) => {
             let place = match &reply {

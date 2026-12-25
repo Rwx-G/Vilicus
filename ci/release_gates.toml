@@ -176,6 +176,12 @@ checks = "the shipped sockets listen on the private addresses of the host alone;
 timeout = 420
 command = 'bash ../files/ci/gates/gateway.sh'
 
+# Story 8.2.
+[gate.package-setup-is-opened-with-a-code]
+target = "package"
+checks = "a new instance has one setup code, in the journal of the Core and in what root is shown with the fingerprint of the temporary certificate; the browser that brings it has the setup, alone, and the code is good for nothing more; another code that root has made ends both and is not in the journal; a restart leaves neither; once the bootstrap ended, core.db and the file beside it each keep it so"
+command = 'bash ../files/ci/gates/bootstrap.sh'
+
 # Story 5.7, AC2. It leaves PCR 7 of the guest extended until the next boot, so it is the last of the package.
 [gate.package-keys-are-sealed-to-the-tpm]
 target = "package"

@@ -26,6 +26,7 @@ mod server;
 mod signature;
 pub mod socket_units;
 mod tls;
+mod tries;
 
 #[cfg(test)]
 mod test_support;

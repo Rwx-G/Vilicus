@@ -4,7 +4,8 @@
 //! It is the one way out for the Core's messages until the owner decides on structured logging
 //! (`doc/architecture-spine.md`, Consistency Conventions, Logging). A message carries identifiers,
 //! names from declarations, versions and durations; never a key, a passphrase, a written secret, a
-//! token or the content of a record.
+//! token or the content of a record. One token is an exception, that of [`crate::bootstrap`], which the operator of
+//! a new instance reads here (PRD FR-4).
 
 use std::fmt;
 use std::io::Write;

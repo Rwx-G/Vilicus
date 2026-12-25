@@ -39,6 +39,8 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::DoneUnrecorded
         | AdminRefused::NothingLost
         | AdminRefused::LostAgain
+        | AdminRefused::SetupDone
+        | AdminRefused::NoToken
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
     }
 }

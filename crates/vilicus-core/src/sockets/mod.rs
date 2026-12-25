@@ -476,7 +476,12 @@ async fn client<P: Protocol>(stream: ClientStream, listening: Arc<Listening<P>>)
         let evidence = evidence.map_err(Refused::from)?;
         let peer = match (&listening.entry, &evidence) {
             (Entry::Unit(expected), Some(evidence)) => {
-                expected.verify(evidence, &listening.limits.waits()).await?;
+                let waits = listening.limits.waits();
+                // Who is not known yet when the Core stops is closed, as those in the queue are.
+                match first(listening.stop.begun(), expected.verify(evidence, &waits)).await {
+                    First::A(()) => return Ok(()),
+                    First::B(verified) => verified?,
+                }
                 Peer::Unit(expected.unit().clone())
             }
             (Entry::User(user), _) => {

@@ -9,6 +9,7 @@ import type {
   LogoutScope,
   SessionId,
   SessionState,
+  SetupState,
   StepUpResult,
 } from "./client-api.generated.ts";
 import { routes } from "./client-api.generated.ts";
@@ -201,6 +202,10 @@ export function isLoggedIn(value: unknown): value is LoggedIn {
 
 export function isSessionId(value: unknown): value is SessionId {
   return hasFields(value) && typeof value["session"] === "string";
+}
+
+export function isSetupState(value: unknown): value is SetupState {
+  return hasFields(value) && (value["kind"] === "code_needed" || value["kind"] === "open");
 }
 
 export function isLogoutScope(value: unknown): value is LogoutScope {

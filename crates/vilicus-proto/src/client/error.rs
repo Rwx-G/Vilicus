@@ -133,6 +133,16 @@ client_errors! {
         NotRecorded: "core.not_recorded", Retryable;
         /// The instance has no name yet, and no passkey can be used before it has.
         NoInstanceName: "instance.no_name", NotRetryable;
+        /// What was typed is no setup code: something in it was misread.
+        SetupCodeMistyped: "setup.code_mistyped", NotRetryable;
+        /// It is a setup code, and not the one that waits.
+        SetupCodeRefused: "setup.code_refused", NotRetryable;
+        /// The setup code is over, or root had another one made.
+        SetupCodeExpired: "setup.code_expired", NotRetryable;
+        /// The setup code was used. Each is good once.
+        SetupCodeUsed: "setup.code_used", NotRetryable;
+        /// Too many setup codes came from this address. The next one is looked at in a while.
+        SetupTooManyTries: "setup.too_many_tries", Retryable;
         /// The passkey is refused. Which check refused it is in the audit log.
         LoginRefused: "login.refused", NotRetryable;
         /// The passkey signed, and can be copied where it could not when it was registered, or the other way round:

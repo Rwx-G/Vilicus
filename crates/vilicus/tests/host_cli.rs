@@ -31,19 +31,19 @@ const IS_CLI: &str = "VILICUS_TEST_CLI";
 const DOUBLES: &[HostCommand] = &[
     HostCommand {
         noun: "double",
-        verb: "unlock",
+        verb: Some("unlock"),
         summary: "ask for a secret",
         run: unlock,
     },
     HostCommand {
         noun: "double",
-        verb: "send",
+        verb: Some("send"),
         summary: "send a secret with a request that carries none",
         run: send,
     },
     HostCommand {
         noun: "double",
-        verb: "confirm",
+        verb: Some("confirm"),
         summary: "ask for a confirmation",
         run: confirm,
     },

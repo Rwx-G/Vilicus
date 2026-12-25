@@ -3,13 +3,15 @@ import { css, html, nothing, type TemplateResult } from "lit";
 import logoDark from "../../doc/assets/logo-dark.svg";
 import logo from "../../doc/assets/logo.svg";
 import { routes } from "./api/client-api.generated.ts";
-import { change, isInstanceState, isLogoutScope, isSessionState, read } from "./api/request.ts";
+import { change, isInstanceState, isLogoutScope, isSessionState, isSetupState, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
-import { AGAIN_MS, asking, type InstanceView, SILENCE_MS, viewOf } from "./instance.ts";
+import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
 import { proofView, sessionView, signedOut, signInView } from "./session.ts";
+import { setupOpen, setupView } from "./setup.ts";
+import "./setup-code.ts";
 import { text } from "./text.ts";
 
 /** What the button says for each thing a member can do. */
@@ -87,7 +89,7 @@ class Shell extends Component {
    * there, and is not silent after it.
    */
   declare private isSilent: boolean;
-  /** How often the member began to sign in or out, or to show who they are. */
+  /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
   private isAsking = false;
   private next: number | undefined;
@@ -144,9 +146,7 @@ class Shell extends Component {
       setTimeout(this.endSilence, SILENCE_MS);
     }
     const { signings } = this;
-    const view =
-      viewOf(await read(routes.instance, isInstanceState)) ??
-      sessionView(await read(routes.session, isSessionState));
+    const view = await this.look();
     // What the member did meanwhile says more than an answer from before it.
     if (signings === this.signings) {
       this.instance = view;
@@ -164,6 +164,15 @@ class Shell extends Component {
         this.focusTitle();
       }
     }
+  }
+
+  /** What there is to show: of the instance, or once it is known, of the setup or of the session. */
+  private async look(): Promise<InstanceView> {
+    const view = viewOf(await read(routes.instance, isInstanceState));
+    if (view === notSetUp) {
+      return setupView(await read(routes.setup, isSetupState));
+    }
+    return view ?? sessionView(await read(routes.session, isSessionState));
   }
 
   private readonly tryAgain = (): void => {
@@ -197,6 +206,14 @@ class Shell extends Component {
       const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
       return ended.kind === "answered" ? signedOut : sessionView(ended);
     });
+
+  /** Vilicus took the setup code. */
+  private readonly setupOpened = async (): Promise<void> => {
+    this.signings += 1;
+    this.instance = setupOpen;
+    await this.updateComplete;
+    this.focusTitle();
+  };
 
   private readonly runOffer = (): Promise<void> => {
     switch (this.instance.offer) {
@@ -274,15 +291,20 @@ class Shell extends Component {
               : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
-      ${offer
-        ? html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`
-        : nothing}
+      ${offer ? this.offered(offer) : nothing}
       ${again === "never" || again === "when_seen"
         ? nothing
         : html`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}
           </button>`}
     `;
+  }
+
+  private offered(offer: NonNullable<InstanceView["offer"]>): TemplateResult {
+    if (offer === "setup_code") {
+      return html`<vilicus-setup-code @opened=${this.setupOpened}></vilicus-setup-code>`;
+    }
+    return html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
   }
 
   /** What the page waits for, or does next without the member. */

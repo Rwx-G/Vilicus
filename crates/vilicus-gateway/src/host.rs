@@ -28,6 +28,8 @@ pub(crate) struct Entrance {
     pub(crate) kind: Kind,
     /// The address of this host that the client reached.
     pub(crate) address: IpAddr,
+    /// That of the client, or of the reverse proxy it comes through.
+    pub(crate) peer: IpAddr,
     /// Whether external content is served to who comes this way.
     pub(crate) has_frame: bool,
 }

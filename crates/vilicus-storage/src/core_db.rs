@@ -4,8 +4,8 @@
 //! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
 //! acknowledged, the id of the log that has the others, what the last check of its chain found, which
-//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, the passkeys and the
-//! device keys of its members, and where the notifications of each recipient are pushed.
+//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, whether its bootstrap
+//! ended, the passkeys and the device keys of its members, and where the notifications of each recipient are pushed.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -63,7 +63,8 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// from it (D178), as with an older check what the last one found (D174). Without the losses that nobody acknowledged,
 /// their alerts would not come back. With older numbers of the audit spool, entries that were taken out of it would be
 /// hidden (D173). An older passkey has an older signature counter, and may be one that was removed since; it is bound
-/// to the name of the instance (D183). An older device key may be one that was removed since (D184).
+/// to the name of the instance (D183). Without the row that says that the bootstrap ended, whoever comes first could
+/// make themselves the administrator (D185). An older device key may be one that was removed since (D184).
 /// An older destination would have the alerts pushed where nobody reads them any more (D188).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
@@ -80,6 +81,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_check", "SELECT * FROM audit_check"),
     ("audit_loss", "SELECT * FROM audit_loss"),
     ("instance", "SELECT * FROM instance"),
+    ("bootstrap", "SELECT * FROM bootstrap"),
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
     ("push_destinations", "SELECT * FROM push_destinations"),
@@ -204,6 +206,10 @@ const SCHEMA: &str = "
     CREATE TABLE instance (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         name TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE bootstrap (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        ended_at INTEGER NOT NULL
     ) STRICT;
     CREATE TABLE passkeys (
         seq INTEGER PRIMARY KEY,
@@ -1068,6 +1074,23 @@ impl CoreTables<'_> {
         self.change(
             "INSERT OR REPLACE INTO instance (id, name) VALUES (1, ?1)",
             [name.as_str()],
+        )
+        .map(drop)
+    }
+
+    /// Whether the bootstrap of the instance ended.
+    pub fn has_bootstrap_ended(&self) -> Result<bool> {
+        let rows = self.rows("SELECT ended_at FROM bootstrap", [], |row| {
+            instant(row.get(0)?, malformed("bootstrap", "ended_at"))
+        })?;
+        Ok(!rows.is_empty())
+    }
+
+    /// Ends the bootstrap of the instance, at `at`. Nothing takes that back, and one that ended stays as it did.
+    pub fn end_bootstrap(&self, at: UtcMillis) -> Result<()> {
+        self.change(
+            "INSERT OR IGNORE INTO bootstrap (id, ended_at) VALUES (1, ?1)",
+            [at.as_millis()],
         )
         .map(drop)
     }

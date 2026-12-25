@@ -19,12 +19,12 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::client::{
     ApiError, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, SessionId, SessionState,
-    StepUpResult,
+    SetupState, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
     GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession,
-    SessionRequest, TemporaryCertificate,
+    NewSetupSession, SessionRequest, TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
@@ -313,6 +313,11 @@ impl FakeCore {
                 GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state),
                 GatewayRequest::Instance => GatewayReply::Instance(InstanceState {
                     bootstrap_complete: state.bootstrap_complete,
+                }),
+                GatewayRequest::Setup(_) => GatewayReply::Setup(SetupState::CodeNeeded),
+                GatewayRequest::OpenSetup(_) => GatewayReply::SetupOpened(NewSetupSession {
+                    secret: secret(),
+                    state: SetupState::Open,
                 }),
                 GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(login_challenge()),
                 GatewayRequest::Login(_) => GatewayReply::LoggedIn(NewSession {

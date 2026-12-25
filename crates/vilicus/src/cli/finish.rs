@@ -9,8 +9,9 @@
 //! Until the last answer nothing is stored, so a command that was cut short is run again.
 
 use vilicus_core::host_cli::{
-    AdminReply, AdminRequest, AdministratorStatus, AskError, FINISH_COMMAND, InstanceName,
-    OpenStep, RetypedGroups, Server, SetupStatus, ShownSecret, UtcMillis,
+    AdminReply, AdminRequest, AdminTokenState, AdministratorStatus, AskError, FINISH_COMMAND,
+    InstanceName, OpenStep, RECOVER_COMMAND, RetypedGroups, Server, SetupStatus, ShownSecret,
+    UtcMillis,
 };
 
 use super::HostCommand;
@@ -88,6 +89,14 @@ fn to_finish(host: &mut dyn Host) -> Result<AdministratorStatus, Failure> {
 /// That somebody else is the administrator, as far as the operator can tell.
 fn not_yours(host: &mut dyn Host, administrator: &AdministratorStatus) -> Failure {
     let passkeys = passkeys(host, administrator);
+    if administrator.recovered_at.is_some() {
+        return Failure::NotYours(format!(
+            "NO CODE WAS MADE. If you could not sign in with the passkey you just made, or see a time here that is not \
+             yours, take it that somebody else has that passkey. It opens nothing before you finish here.\n\n{passkeys}\n\
+             If you mistyped, or were not ready, run the command again. Otherwise bring the administrator back once more, \
+             with the same recovery code, which is still good:\n  sudo {RECOVER_COMMAND}\n"
+        ));
+    }
     Failure::NotYours(format!(
         "NO CODE WAS MADE. If you could not sign in with the passkey you made, or see a passkey here that you did not \
          make, take it that somebody else made themselves the administrator of this instance.\n\n{passkeys}\n\
@@ -102,9 +111,15 @@ fn finish(host: &mut dyn Host) -> Result<(), Failure> {
     let administrator = to_finish(host)?;
     host.hold_finish()?;
     let shown = passkeys(host, &administrator);
+    let came_back = administrator.recovered_at.is_some();
+    let what = if came_back {
+        "This checks the new passkey of the administrator, and makes the next recovery code."
+    } else {
+        "This finishes the setup of this instance at the host."
+    };
     host.confirm(&format!(
         "\
-This finishes the setup of this instance at the host. It takes a few minutes, and you need:
+{what} It takes a few minutes, and you need:
   - the browser you made the passkey with, and that passkey;
   - paper and a pen, for a code that is shown here once.
 
@@ -118,15 +133,26 @@ Vilicus starts its Gateway again now, and every browser is signed out.
     };
     let code = code_for_the_operator(host, &administrator)?;
     copied(host, &code)?;
-    host.say(
-        "The admin recovery code is good from now on, and is not shown again. Keep the paper where you keep papers \
-         that matter, away from this host. This version of Vilicus cannot take the code yet, and a later one will: \
-         until then, a passkey that is lost means a new instance.\n\n\
+    let (before, next) = if came_back {
+        (
+            "The one before is good for nothing any more: destroy its paper, so that nobody takes it for this one. ",
+            "The administrator can use this instance again, in the browser where you are signed in.",
+        )
+    } else {
+        (
+            "",
+            "The setup goes on in the browser, where you are signed in.",
+        )
+    };
+    host.say(&format!(
+        "The admin recovery code is good from now on, and is not shown again. {before}Keep the paper where you keep \
+         papers that matter, away from this host. If you lose your passkey, this command takes the code, on this \
+         host:\n  sudo {RECOVER_COMMAND}\n\n\
          This terminal still has the code, and so has the window you see it in, above what it shows. Clear both now:\n  \
          clear\n\
          and then close the window. Over SSH, it is the window of the device you sit at.\n\n\
-         The setup goes on in the browser, where you are signed in.\n",
-    )
+         {next}\n"
+    ))
     .map_err(|failure| match failure {
         Failure::Output(error) => {
             Failure::OutputAfter("the admin recovery code is good from now on", error)
@@ -136,7 +162,7 @@ Vilicus starts its Gateway again now, and every browser is signed out.
 }
 
 /// Whether the Core refused with `code`.
-fn is_refused(failure: &Failure, code: &str) -> bool {
+pub(super) fn is_refused(failure: &Failure, code: &str) -> bool {
     matches!(failure, Failure::Asked(Server::Core, AskError::Refused(refused)) if refused.code.as_str() == code)
 }
 
@@ -221,11 +247,43 @@ fn time_since(then: UtcMillis, now: UtcMillis) -> String {
     format!("{count} {unit}{plural}")
 }
 
+/// That somebody had an admin token, and no passkey came of it: whoever did not ask for one has somebody else with their
+/// recovery code on this host.
+fn token_status(host: &mut dyn Host, administrator: &AdministratorStatus) -> String {
+    let Some(token) = &administrator.token else {
+        return String::new();
+    };
+    let made_at = host.local_time(token.made_at);
+    let state = match token.state {
+        AdminTokenState::Waiting => "It waits for a browser.",
+        AdminTokenState::InUse => "A browser brought it, and may store a passkey still.",
+        AdminTokenState::Over => "It is over.",
+    };
+    format!(
+        "\nSomebody typed the admin recovery code on this host, {made_at}, and no passkey came of it. {state} If it was \
+         none of you, somebody is root on this host and has the code.\n"
+    )
+}
+
 /// What `vilicus status` says of an instance that has its administrator.
 pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -> String {
     let passkeys = passkeys(host, administrator);
     let compare = "Compare these times with what you did. A passkey that is not yours, or a sign-in that was not you, \
                    says that somebody else has this instance.";
+    let token = token_status(host, administrator);
+    if let (Some(at), Some(OpenStep::RecoveryCode)) =
+        (administrator.recovered_at, administrator.open)
+    {
+        let at = host.local_time(at);
+        return format!(
+            "THE ADMINISTRATOR CAME BACK WITH THEIR RECOVERY CODE, AND IS NOT CHECKED YET. Their new passkey was stored \
+             {at}, and opens nothing before.\n\n{passkeys}{compare}\n{token}\n\
+             Next: the check that the passkey is yours, and the next recovery code. At a terminal of this host:\n  \
+             sudo {FINISH_COMMAND}\n\n\
+             If the passkey is not yours, or is lost already, the code before is still good:\n  \
+             sudo {RECOVER_COMMAND}\n"
+        );
+    }
     let since = time_since(administrator.made_at, administrator.now);
     let place = administrator
         .name
@@ -235,7 +293,7 @@ pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -
         });
     let open = match administrator.open {
         None => {
-            return format!("This instance is set up.\n\n{passkeys}{compare}\n");
+            return format!("This instance is set up.\n\n{passkeys}{compare}\n{token}");
         }
         Some(OpenStep::RecoveryCode) => format!(
             "Next: the check that the passkey is yours, and the admin recovery code. Until then nothing brings you back \
@@ -252,10 +310,10 @@ pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -
     };
     format!(
         "THE SETUP OF THIS INSTANCE IS NOT FINISHED. It has had its administrator for {since}.\n\n\
-         {passkeys}{compare}\n\n{open}"
+         {passkeys}{compare}\n{token}\n{open}"
     )
 }
 
 #[cfg(test)]
 #[path = "finish_tests.rs"]
-mod tests;
+pub(super) mod tests;

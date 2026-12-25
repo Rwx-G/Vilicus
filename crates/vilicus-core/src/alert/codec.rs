@@ -226,6 +226,7 @@ stored! {
         CertificateExpiring = "certificate_expiring" { not_after },
         PrivateDestinationNamed = "private_destination_named" { host, port, range },
         PrivateDestinationRemoved = "private_destination_removed" { host, port },
+        AdministratorRecovered = "administrator_recovered" { at },
     }
 }
 

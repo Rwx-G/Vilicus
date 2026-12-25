@@ -9,6 +9,7 @@
 //! entry of a [`HostCommand`] table and a function over a [`Host`], which asks the operator, the Core and the
 //! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off.
 
+mod admin_recover;
 mod audit;
 mod audit_loss;
 mod bootstrap;
@@ -97,6 +98,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     bootstrap::TOKEN,
     bootstrap::RESTART,
     finish::FINISH,
+    admin_recover::RECOVER,
     clock::ACKNOWLEDGE,
     instance::CREATE,
     audit::VERIFY,

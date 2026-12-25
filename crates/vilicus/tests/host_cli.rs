@@ -1,4 +1,4 @@
-//! Story 5.6 on a command that takes a secret, which no command of this version does: a double of one,
+//! Story 5.6 on a command that takes a secret, as `vilicus admin recover` does: a double of one,
 //! run by the framework of the executable itself on a pseudo-terminal, with `ci/vm/gates/pty_driver.py` for
 //! the operator. The secret comes from the prompt and from nowhere else (AC2).
 //!

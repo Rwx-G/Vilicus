@@ -445,6 +445,25 @@ impl GatewayService {
         call_id: Option<CallId>,
     ) -> Result<GatewayReply, ClientError> {
         let access = self.names.access.clone();
+        let is_of_the_session = match request {
+            SessionRequest::State
+            | SessionRequest::SessionId
+            | SessionRequest::Changes
+            | SessionRequest::ProofChallenge
+            | SessionRequest::Prove(_)
+            | SessionRequest::Logout(_) => true,
+            SessionRequest::StepUp(_)
+            | SessionRequest::BeginBackupSecret
+            | SessionRequest::ConfirmBackupSecret(_)
+            | SessionRequest::PrivateDestinations
+            | SessionRequest::NameDestination(_)
+            | SessionRequest::RemoveDestination(_)
+            | SessionRequest::ExternalContent(_) => false,
+        };
+        if !is_of_the_session {
+            let is_checked = access.is_checked(&by).await;
+            is_checked.map_err(|refused| refused.to_client_error())?;
+        }
         match request {
             SessionRequest::State => access
                 .session(&by)
@@ -575,6 +594,19 @@ impl Service for GatewayService {
                 .to_its_end(async move { names.make_administrator(&session, made).await })
                 .await
                 .map(GatewayReply::AdministratorMade),
+            GatewayRequest::OpenRecovery(token) => self
+                .to_its_end(async move { access.open_recovery(&token).await })
+                .await
+                .map(GatewayReply::RecoveryOpened),
+            GatewayRequest::BeginRecovery(session) => access
+                .begin_recovery(&session)
+                .await
+                .map(GatewayReply::RecoveryBegun)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Recover { session, made } => self
+                .to_its_end(async move { access.finish_recovery(&session, made).await })
+                .await
+                .map(GatewayReply::Recovered),
             GatewayRequest::LoginChallenge => access
                 .begin_login()
                 .await

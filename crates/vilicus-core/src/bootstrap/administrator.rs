@@ -16,6 +16,7 @@ use vilicus_proto::wire::ByteString;
 use vilicus_types::{Id, PASSKEY_PROMPT_TIMEOUT, UtcMillis};
 
 use super::name::NameSetup;
+use crate::passkeys::access::RegistrationPrompt;
 
 /// The command with which root finishes the setup, once the instance has its administrator.
 pub const FINISH_COMMAND: &str = "vilicus bootstrap finish";
@@ -25,6 +26,23 @@ pub(crate) fn new_id(at: UtcMillis) -> Result<Id, ApiError> {
     let mut random = [0; 10];
     os_random(&mut random).map_err(|_| ApiError::StorageUnavailable)?;
     Id::new_v7(at, random).map_err(|_| ApiError::StorageUnavailable)
+}
+
+/// What the browser is asked for with `prompt`, which has the id `device` as a device once its passkey is stored.
+pub(crate) fn new_passkey(prompt: RegistrationPrompt, device: Id) -> NewPasskey {
+    let named = |algorithm: &Algorithm| match algorithm {
+        Algorithm::Es256 => PasskeyAlgorithm::Es256,
+        Algorithm::Rs256 => PasskeyAlgorithm::Rs256,
+    };
+    NewPasskey {
+        registration: ByteString(prompt.id.to_vec()),
+        challenge: ByteString(prompt.challenge.as_bytes().to_vec()),
+        rp_id: prompt.rp_id,
+        user_handle: ByteString(prompt.user_handle.to_vec()),
+        algorithms: Algorithm::ALL.iter().map(named).collect(),
+        device,
+        timeout_seconds: u16::try_from(PASSKEY_PROMPT_TIMEOUT.as_secs()).unwrap_or(u16::MAX),
+    }
 }
 
 impl NameSetup {
@@ -38,19 +56,7 @@ impl NameSetup {
             .access
             .begin_first_registration(&self.bootstrap, secret, member);
         let (prompt, device) = begun.await?;
-        let named = |algorithm: &Algorithm| match algorithm {
-            Algorithm::Es256 => PasskeyAlgorithm::Es256,
-            Algorithm::Rs256 => PasskeyAlgorithm::Rs256,
-        };
-        Ok(NewPasskey {
-            registration: ByteString(prompt.id.to_vec()),
-            challenge: ByteString(prompt.challenge.as_bytes().to_vec()),
-            rp_id: prompt.rp_id,
-            user_handle: ByteString(prompt.user_handle.to_vec()),
-            algorithms: Algorithm::ALL.iter().map(named).collect(),
-            device,
-            timeout_seconds: u16::try_from(PASSKEY_PROMPT_TIMEOUT.as_secs()).unwrap_or(u16::MAX),
-        })
+        Ok(new_passkey(prompt, device))
     }
 
     /// Stores what the browser that shows `secret` made, and ends the setup.

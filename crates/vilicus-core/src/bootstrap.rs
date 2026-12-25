@@ -71,6 +71,7 @@ use crate::passkeys::access::{Entries, Entry};
 
 pub(crate) mod administrator;
 pub(crate) mod name;
+pub(crate) mod redemption;
 
 /// The command that has another token made, as the Core's log names it.
 pub const TOKEN_COMMAND: &str = "vilicus bootstrap token";
@@ -122,6 +123,13 @@ fn draw_mark() -> Option<[u8; MARK_LEN]> {
 /// The session of a setup, by what stands for its secret.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SetupSession(Hash);
+
+impl SetupSession {
+    /// That of the browser that shows `secret`.
+    pub(crate) fn of(secret: &SessionSecret) -> Self {
+        Self(hash(SESSION_DOMAIN, secret.as_bytes()))
+    }
+}
 
 /// The setup as one browser had it when it asked for a step.
 pub(crate) struct Hold {
@@ -234,9 +242,13 @@ impl Pending {
     fn check(&mut self, typed: Option<&OneTimeToken>, now: Duration) -> Result<(), ApiError> {
         let typed = typed.ok_or(ApiError::SetupCodeMistyped)?;
         let typed = hash(TOKEN_DOMAIN, typed.as_bytes());
-        if let Holder::Bearer(waiting) = self.holder(now)
-            && hash(TOKEN_DOMAIN, waiting.token.as_bytes()) == typed
-        {
+        // As much work when none waits, so that how long it takes does not say so.
+        let (waits, token) = match self.holder(now) {
+            Holder::Bearer(waiting) => (true, *waiting.token.as_bytes()),
+            Holder::Nobody | Holder::Browser(_) => (false, [0; ONE_TIME_TOKEN_LEN]),
+        };
+        let is_it = hash(TOKEN_DOMAIN, &token) == typed;
+        if is_it && waits {
             return Ok(());
         }
         let known = self.over.iter().find(|(token, _)| *token == typed);
@@ -538,7 +550,7 @@ impl Bootstrap {
         }
         let hold = Hold {
             bootstrap: self.clone(),
-            session: SetupSession(hash(SESSION_DOMAIN, secret.as_bytes())),
+            session: SetupSession::of(secret),
         };
         Ok(hold.stands().then_some(hold))
     }

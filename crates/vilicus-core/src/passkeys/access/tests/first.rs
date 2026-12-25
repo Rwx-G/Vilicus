@@ -77,7 +77,7 @@ impl First {
     fn finish_held(&self, hold: Hold, made: NewAdministrator) -> Result<(), ApiError> {
         let id = made.registration.0.as_slice().try_into().expect("an id");
         let first = super::First {
-            hold,
+            by: super::By::Setup(hold),
             device_key: made.device_key.0,
             device_proof: made.device_proof.0,
         };
@@ -113,7 +113,11 @@ impl First {
 }
 
 /// What the browser of `device` brings with `soft`, made for `prompt`.
-fn made(prompt: &RegistrationPrompt, soft: &SoftPasskey, device: &SoftDevice) -> NewAdministrator {
+pub(super) fn made(
+    prompt: &RegistrationPrompt,
+    soft: &SoftPasskey,
+    device: &SoftDevice,
+) -> NewAdministrator {
     let created = soft.create(prompt.challenge.as_bytes());
     let key = device.public_key().to_vec();
     NewAdministrator {
@@ -126,7 +130,7 @@ fn made(prompt: &RegistrationPrompt, soft: &SoftPasskey, device: &SoftDevice) ->
 }
 
 /// The passkey `number` for what `prompt` asks.
-fn soft_for(prompt: &RegistrationPrompt, number: u8) -> SoftPasskey {
+pub(super) fn soft_for(prompt: &RegistrationPrompt, number: u8) -> SoftPasskey {
     let mut soft = SoftPasskey::new(INSTANCE, number);
     soft.user_handle = prompt.user_handle;
     soft

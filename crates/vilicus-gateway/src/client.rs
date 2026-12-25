@@ -267,6 +267,8 @@ pub(crate) struct Core {
     large_of_members: Shares<Id>,
     /// The setup codes that each address may still try.
     pub(crate) setup_tries: Tries,
+    /// Those of the admin token, which has no part in them: a browser that brought it goes on whoever else tries.
+    pub(crate) recovery_tries: Tries,
     /// Told when a step of the setup may have changed whom to serve.
     pub(crate) setup_changed: Notify,
     /// The change streams that its clients read.
@@ -316,6 +318,7 @@ impl Core {
             large_of_peers: Shares::new(LARGE_ANSWERS_OF_ONE_PEER),
             large_of_members: Shares::new(LARGE_ANSWERS_OF_ONE_MEMBER),
             setup_tries: Tries::default(),
+            recovery_tries: Tries::default(),
             setup_changed: Notify::new(),
             streams: Streams::new(),
             other_answers: Seldom::default(),
@@ -344,6 +347,9 @@ impl Core {
             | GatewayRequest::ConfirmName { .. }
             | GatewayRequest::BeginAdministrator(_)
             | GatewayRequest::MakeAdministrator { .. }
+            | GatewayRequest::OpenRecovery(_)
+            | GatewayRequest::BeginRecovery(_)
+            | GatewayRequest::Recover { .. }
             | GatewayRequest::LoginChallenge
             | GatewayRequest::DeviceNonce(_)
             | GatewayRequest::Login(_)

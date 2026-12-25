@@ -608,6 +608,18 @@ var routes = {
    * the setup goes on.
    */
   makeAdministrator: { method: "POST", path: "/api/v1/setup/administrator", takesId: false, changesState: true, inSession: false },
+  /**
+   * Gives the admin token, which root is given for the admin recovery code, and lets this browser alone make the
+   * administrator another passkey. The recovery code itself is taken by no route.
+   */
+  openRecovery: { method: "POST", path: "/api/v1/admin/recovery/open", takesId: false, changesState: true, inSession: false },
+  /** Begins the registration of that passkey, for this browser alone. */
+  beginRecovery: { method: "POST", path: "/api/v1/admin/recovery/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Stores that passkey with the key of this browser, in the place of every passkey and device of the administrator,
+   * whose sessions end. All of it is done, or nothing is.
+   */
+  recover: { method: "POST", path: "/api/v1/admin/recovery", takesId: false, changesState: true, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */

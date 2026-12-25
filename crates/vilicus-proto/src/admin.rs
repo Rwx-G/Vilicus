@@ -37,6 +37,8 @@ pub enum AdminRequest {
         /// The groups that were asked for.
         groups: RetypedGroups,
     },
+    /// Make an admin token, for who has the admin recovery code, which comes with this as its secret (Story 8.5).
+    Recover,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -71,10 +73,15 @@ impl RequestBody for AdminRequest {
             | Self::FinishNumber { .. }
             | Self::FinishCopied { .. }
             | Self::BootstrapRestart
+            | Self::Recover
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. } => true,
         }
+    }
+
+    fn carries_secret(&self) -> bool {
+        matches!(self, Self::Recover)
     }
 }
 
@@ -90,6 +97,7 @@ impl Wire for AdminRequest {
                 wire::record([("number", number.to_cbor())]),
             ),
             Self::FinishCopied { groups } => wire::tagged("finish_copied", groups.to_cbor()),
+            Self::Recover => Cbor::from("recover"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -129,6 +137,7 @@ impl Wire for AdminRequest {
             }
             "finish_copied" => RetypedGroups::from_cbor(read.payload(TYPE)?)
                 .map(|groups| Self::FinishCopied { groups }),
+            "recover" => read.no_payload(TYPE).map(|()| Self::Recover),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -173,6 +182,10 @@ pub enum AdminReply {
     AdminCode(ShownSecret),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
+    /// To [`AdminRequest::Recover`]: the code is right, and the token waits.
+    AdminToken(AdminToken),
+    /// To [`AdminRequest::Recover`]: it is not, or was not looked at.
+    AdminCodeRefused(WrongCodes),
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -204,6 +217,8 @@ impl Wire for AdminReply {
             Self::FinishBegun => Cbor::from("finish_begun"),
             Self::AdminCode(code) => wire::tagged("admin_code", code.to_cbor()),
             Self::AdminCodeKept => Cbor::from("admin_code_kept"),
+            Self::AdminToken(token) => wire::tagged("admin_token", token.to_cbor()),
+            Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -233,6 +248,10 @@ impl Wire for AdminReply {
             "finish_begun" => read.no_payload(TYPE).map(|()| Self::FinishBegun),
             "admin_code" => ShownSecret::from_cbor(read.payload(TYPE)?).map(Self::AdminCode),
             "admin_code_kept" => read.no_payload(TYPE).map(|()| Self::AdminCodeKept),
+            "admin_token" => AdminToken::from_cbor(read.payload(TYPE)?).map(Self::AdminToken),
+            "admin_code_refused" => {
+                WrongCodes::from_cbor(read.payload(TYPE)?).map(Self::AdminCodeRefused)
+            }
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -255,6 +274,127 @@ impl Wire for AdminReply {
             }
             _ => Err(read.unknown(TYPE)),
         }
+    }
+}
+
+/// A token that lets one browser make the administrator another passkey, for root on this host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminToken {
+    /// What is typed into the page.
+    pub token: OneTimeToken,
+    /// How long it is good for.
+    pub seconds_left: u64,
+}
+
+impl Wire for AdminToken {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("token", self.token.to_cbor()),
+            ("seconds_left", self.seconds_left.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AdminToken")?;
+        let token = Self {
+            token: fields.required("token")?,
+            seconds_left: fields.required("seconds_left")?,
+        };
+        fields.finish()?;
+        Ok(token)
+    }
+}
+
+/// How often the admin recovery code was typed wrong, one after the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrongCodes {
+    /// Whether this one was looked at. If not, it came too soon after the last one, and may be right.
+    pub was_checked: bool,
+    /// How many were wrong since a right one, or since the Core started.
+    pub count: u64,
+    /// How long no other one is looked at.
+    pub seconds_to_wait: u64,
+}
+
+impl Wire for WrongCodes {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("was_checked", self.was_checked.to_cbor()),
+            ("count", self.count.to_cbor()),
+            ("seconds_to_wait", self.seconds_to_wait.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "WrongCodes")?;
+        let wrong = Self {
+            was_checked: fields.required("was_checked")?,
+            count: fields.required("count")?,
+            seconds_to_wait: fields.required("seconds_to_wait")?,
+        };
+        fields.finish()?;
+        Ok(wrong)
+    }
+}
+
+/// The admin token that was made last, of which nothing came yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdminTokenStatus {
+    /// When it was made.
+    pub made_at: UtcMillis,
+    /// Where it stands.
+    pub state: AdminTokenState,
+}
+
+impl Wire for AdminTokenStatus {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("made_at", self.made_at.to_cbor()),
+            ("state", self.state.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AdminTokenStatus")?;
+        let status = Self {
+            made_at: fields.required("made_at")?,
+            state: fields.required("state")?,
+        };
+        fields.finish()?;
+        Ok(status)
+    }
+}
+
+/// Where an admin token stands that made no passkey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdminTokenState {
+    /// No browser took it yet.
+    Waiting,
+    /// A browser took it, and may make a passkey still.
+    InUse,
+    /// It is good for nothing any more.
+    Over,
+}
+
+impl Wire for AdminTokenState {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::from(match self {
+            Self::Waiting => "waiting",
+            Self::InUse => "in_use",
+            Self::Over => "over",
+        })
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AdminTokenState";
+        let read = wire::variant(value, TYPE)?;
+        let state = match read.name {
+            "waiting" => Self::Waiting,
+            "in_use" => Self::InUse,
+            "over" => Self::Over,
+            _ => return Err(read.unknown(TYPE)),
+        };
+        read.no_payload(TYPE).map(|()| state)
     }
 }
 
@@ -303,6 +443,10 @@ pub struct AdministratorStatus {
     pub open: Option<OpenStep>,
     /// Their passkeys, in the order they were registered in.
     pub passkeys: Vec<PasskeyStatus>,
+    /// When they came back with their recovery code, until the next code is made. The one before is good until then.
+    pub recovered_at: Option<UtcMillis>,
+    /// The admin token that was made since the Core started, if no passkey came of it.
+    pub token: Option<AdminTokenStatus>,
 }
 
 impl Wire for AdministratorStatus {
@@ -314,7 +458,15 @@ impl Wire for AdministratorStatus {
             ("passkeys", self.passkeys.to_cbor()),
         ];
         let name = self.name.as_ref().map(|name| ("name", name.to_cbor()));
-        wire::record(fields.into_iter().chain(open).chain(name))
+        let recovered_at = self.recovered_at.as_ref();
+        let recovered_at = recovered_at.map(|at| ("recovered_at", at.to_cbor()));
+        let token = self.token.as_ref().map(|token| ("token", token.to_cbor()));
+        let when_there = open
+            .into_iter()
+            .chain(name)
+            .chain(recovered_at)
+            .chain(token);
+        wire::record(fields.into_iter().chain(when_there))
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
@@ -325,6 +477,8 @@ impl Wire for AdministratorStatus {
             name: fields.optional("name")?,
             open: fields.optional("open")?,
             passkeys: fields.required("passkeys")?,
+            recovered_at: fields.optional("recovered_at")?,
+            token: fields.optional("token")?,
         };
         fields.finish()?;
         Ok(status)
@@ -742,6 +896,7 @@ mod tests {
                 },
                 true,
             ),
+            (AdminRequest::Recover, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -756,7 +911,7 @@ mod tests {
             let bytes = encode(&request).expect("in the profile");
             assert_eq!(decode::<AdminRequest>(&bytes), Ok(request.clone()));
             assert_eq!(request.writes(), writes);
-            assert!(!request.carries_secret());
+            assert_eq!(request.carries_secret(), request == AdminRequest::Recover);
         }
     }
 
@@ -861,6 +1016,22 @@ mod tests {
                     signed_in_at,
                 })
                 .to_vec(),
+            recovered_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            token: open.map(|step| AdminTokenStatus {
+                made_at: UtcMillis::UNIX_EPOCH,
+                state: match step {
+                    OpenStep::RecoveryCode => AdminTokenState::Waiting,
+                    OpenStep::Destination => AdminTokenState::InUse,
+                    OpenStep::BackupSecret => AdminTokenState::Over,
+                },
+            }),
+        });
+        let refused = [true, false].map(|was_checked| {
+            AdminReply::AdminCodeRefused(WrongCodes {
+                was_checked,
+                count: 3,
+                seconds_to_wait: 4,
+            })
         });
         let setups: Vec<AdminReply> = setups
             .flat_map(|setup| {
@@ -876,7 +1047,12 @@ mod tests {
                 AdminReply::FinishBegun,
                 AdminReply::AdminCode(sample::shown_secret()),
                 AdminReply::AdminCodeKept,
+                AdminReply::AdminToken(AdminToken {
+                    token: OneTimeToken::from_bytes([3; 16]),
+                    seconds_left: 900,
+                }),
             ])
+            .chain(refused)
             .collect();
         for reply in states.chain(acknowledged).chain(kept).chain(setups) {
             let bytes = encode(&reply).expect("in the profile");

@@ -217,6 +217,12 @@ pub enum AdultsAlert {
         /// The port.
         port: u16,
     },
+    /// The administrator has another passkey, made with their recovery code (Story 8.5). None of those they had is good
+    /// any more.
+    AdministratorRecovered {
+        /// When it was stored.
+        at: UtcMillis,
+    },
 }
 
 impl fmt::Display for AdultsAlert {
@@ -274,6 +280,12 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "the instance admin no longer lets the Core reach {host}, port {port}: a push server there \
                  gets nothing any more"
+            ),
+            Self::AdministratorRecovered { at } => write!(
+                formatter,
+                "the administrator of this instance got another passkey at {at}, with the admin recovery code: every \
+                 passkey and device they had is over. It opens nothing of yours. If none of you did it, somebody has the \
+                 code and is root on the host: take the host off the network, and see its log before it is used again"
             ),
         }
     }

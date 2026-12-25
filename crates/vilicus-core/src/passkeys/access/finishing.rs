@@ -108,7 +108,7 @@ impl Finishing {
 
 /// What the setup of the instance of `administrator` waits for.
 pub(crate) fn open_step(administrator: &AdministratorRow) -> Option<OpenStep> {
-    if administrator.recovery_code.is_none() {
+    if administrator.recovery_code.is_none() || administrator.recovered_at.is_some() {
         Some(OpenStep::RecoveryCode)
     } else if administrator.destination_at.is_none() {
         Some(OpenStep::Destination)
@@ -181,7 +181,9 @@ impl Access {
             Ok(administrator.zip(Some(others)))
         });
         let read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
-        let now = self.0.clocks.read().wall;
+        let read_at = self.0.clocks.read();
+        let now = read_at.wall;
+        let token = self.state().redemption.status(read_at.monotonic);
         Ok(
             read.map(|(administrator, (passkeys, name))| AdministratorStatus {
                 made_at: administrator.made_at,
@@ -196,6 +198,8 @@ impl Access {
                         signed_in_at: passkey.signed_in_at,
                     })
                     .collect(),
+                recovered_at: administrator.recovered_at,
+                token,
             }),
         )
     }
@@ -207,7 +211,7 @@ impl Access {
         let known = self.known().await?;
         let administrator = known.administrator.as_ref();
         let administrator = administrator.ok_or(CannotFinish::NoAdministrator)?;
-        if administrator.recovery_code.is_some() {
+        if open_step(administrator) != Some(OpenStep::RecoveryCode) {
             return Err(CannotFinish::HasCode);
         }
         let now = self.now();

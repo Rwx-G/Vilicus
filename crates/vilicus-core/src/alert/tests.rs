@@ -84,6 +84,7 @@ fn samples() -> Vec<Alert> {
             range: PrivateRange::parse("fd00:1::/64").expect("a range"),
         }
         .into(),
+        AdultsAlert::AdministratorRecovered { at: noon() }.into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,

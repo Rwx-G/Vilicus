@@ -48,7 +48,7 @@ impl Host {
 
     /// Has the Core do `request` as it would for the host's CLI, with its entry in the audit log.
     pub async fn ask(&self, request: AdminRequest) -> Result<AdminReply, ErrorCode> {
-        let answered = self.service.answer(request).await;
+        let answered = self.service.answer_to(request, None).await;
         answered.map_err(|refused| refused.code())
     }
 }

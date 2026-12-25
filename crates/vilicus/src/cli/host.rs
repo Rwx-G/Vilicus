@@ -61,6 +61,8 @@ pub(crate) enum Failure {
     NoInstance(String),
     /// The administrator of this instance is not known to be its operator; what to do is said.
     NotYours(String),
+    /// The administrator has no other passkey; why, and what to do, is said.
+    NotRecovered(String),
     /// The Gateway could not be started again.
     Gateway,
     /// It is not known whether another process does the same.
@@ -106,7 +108,9 @@ impl fmt::Display for Failure {
             Self::NotKept(None, unkept) => write!(formatter, "the chain is as shown. {NOT_KEPT} {unkept}"),
             Self::Nothing(why) => formatter.write_str(why),
             Self::Instance(error) => write!(formatter, "{error}. Nothing that was there was changed."),
-            Self::NoInstance(why) | Self::NotYours(why) => formatter.write_str(why),
+            Self::NoInstance(why) | Self::NotYours(why) | Self::NotRecovered(why) => {
+                formatter.write_str(why)
+            }
             Self::Lock(error) => write!(
                 formatter,
                 "the lock {FINISH_LOCK} could not be taken: {error}. Nothing was changed. Only root may do this."
@@ -231,10 +235,6 @@ pub(crate) trait Host {
 
     /// Asks the operator for a secret at the terminal, with the echo off. There is no other way to give
     /// one to a command.
-    #[allow(
-        dead_code,
-        reason = "the first command with a secret comes in Epic 9; tests/host_cli.rs has a double of one"
-    )]
     fn secret(&mut self, prompt: &str) -> Result<SecretText, Failure>;
 
     /// Has the Core that runs answer `request`.
@@ -244,14 +244,13 @@ pub(crate) trait Host {
     fn ask_audit_writer(&mut self, request: AuditAdminRequest) -> Result<AuditAdminReply, Failure>;
 
     /// Has the Core that runs answer `request`, which carries `secret`: the Core says what it is worth.
-    #[allow(dead_code, reason = "as `secret`")]
     fn ask_with_secret(
         &mut self,
         request: AdminRequest,
         secret: &SecretText,
     ) -> Result<AdminReply, Failure>;
 
-    /// Has no other process finish the setup beside this one, until this one ends however it does.
+    /// Has no other process finish the setup, or bring the administrator back, beside this one, until this one ends however it does.
     fn hold_finish(&mut self) -> Result<(), Failure>;
 
     /// Starts the Gateway again, which is another process then.
@@ -276,7 +275,7 @@ fn only_one(path: &Path) -> Result<File, Failure> {
     match opened.try_lock() {
         Ok(()) => Ok(opened),
         Err(TryLockError::WouldBlock) => Err(Failure::Nothing(
-            "the setup is being finished at another terminal. Go on there, or end the command there with Ctrl-C and run \
+            "the setup is being finished, or the administrator brought back, at another terminal. Go on there, or end the command there with Ctrl-C and run \
              this one again.",
         )),
         Err(TryLockError::Error(error)) => Err(Failure::Lock(error)),

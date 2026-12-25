@@ -351,6 +351,13 @@ export interface NewAdministrator {
   readonly device_proof: Base64Url;
 }
 
+/** How far an administrator is who comes back with their recovery code. */
+export type RecoveryStep =
+  /** The admin token was good, and this browser may make them a passkey. */
+  | { readonly kind: "passkey_next" }
+  /** They have it, and nothing of what they had before is good any more. */
+  | { readonly kind: "recovered" };
+
 /** What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them. */
 export interface LoginChallenge {
   /** Comes back with the assertion. */
@@ -625,6 +632,18 @@ export const routes = {
    * the setup goes on.
    */
   makeAdministrator: { method: "POST", path: "/api/v1/setup/administrator", takesId: false, changesState: true, inSession: false },
+  /**
+   * Gives the admin token, which root is given for the admin recovery code, and lets this browser alone make the
+   * administrator another passkey. The recovery code itself is taken by no route.
+   */
+  openRecovery: { method: "POST", path: "/api/v1/admin/recovery/open", takesId: false, changesState: true, inSession: false },
+  /** Begins the registration of that passkey, for this browser alone. */
+  beginRecovery: { method: "POST", path: "/api/v1/admin/recovery/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Stores that passkey with the key of this browser, in the place of every passkey and device of the administrator,
+   * whose sessions end. All of it is done, or nothing is.
+   */
+  recover: { method: "POST", path: "/api/v1/admin/recovery", takesId: false, changesState: true, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -690,6 +709,16 @@ export interface Calls {
    * the setup goes on.
    */
   readonly makeAdministrator: Call<NewAdministrator>;
+  /**
+   * Gives the admin token, which root is given for the admin recovery code, and lets this browser alone make the
+   * administrator another passkey. The recovery code itself is taken by no route.
+   */
+  readonly openRecovery: Call<SetupCode>;
+  /**
+   * Stores that passkey with the key of this browser, in the place of every passkey and device of the administrator,
+   * whose sessions end. All of it is done, or nothing is.
+   */
+  readonly recover: Call<NewAdministrator>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
   /** Proves it, and the session goes on. */
@@ -736,6 +765,18 @@ export interface Answers {
    * the setup goes on.
    */
   readonly makeAdministrator: SetupEnd;
+  /**
+   * Gives the admin token, which root is given for the admin recovery code, and lets this browser alone make the
+   * administrator another passkey. The recovery code itself is taken by no route.
+   */
+  readonly openRecovery: RecoveryStep;
+  /** Begins the registration of that passkey, for this browser alone. */
+  readonly beginRecovery: NewPasskey;
+  /**
+   * Stores that passkey with the key of this browser, in the place of every passkey and device of the administrator,
+   * whose sessions end. All of it is done, or nothing is.
+   */
+  readonly recover: RecoveryStep;
   /** Begins a login. The server keeps nothing of it. */
   readonly loginChallenge: LoginChallenge;
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -796,3 +837,6 @@ export const signing = {
 
 /** The query of a request that the page makes by itself, and not because its member did something: it does not make the session last. It is signed with the path. */
 export const byItself = "by-itself";
+
+/** How many characters a one-time token has, without its hyphens. */
+export const oneTimeTokenLength = 28;

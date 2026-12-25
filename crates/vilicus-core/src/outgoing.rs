@@ -50,11 +50,7 @@ impl Outgoing {
     ) -> io::Result<Self> {
         let place = timeout(answer, Arc::clone(places).acquire_owned()).await?;
         let place = place.map_err(io::Error::other)?;
-        let owner = owner_of(socket)?;
-        let stream = timeout(answer, UnixStream::connect(socket)).await??;
-        if stream.peer_cred()?.uid() != owner {
-            return Err(io::Error::other("another user listens there"));
-        }
+        let stream = timeout(answer, connect_to_owner(socket)).await??;
         let connection = Self {
             stream: ClientStream::new(stream, place, Arc::clone(thread)),
             answer,
@@ -130,8 +126,18 @@ impl Outgoing {
     }
 }
 
+/// Connects to `socket` if the user who alone can have made it is the one who listens there.
+pub(crate) async fn connect_to_owner(socket: &Path) -> io::Result<UnixStream> {
+    let owner = owner_of(socket)?;
+    let stream = UnixStream::connect(socket).await?;
+    if stream.peer_cred()?.uid() != owner {
+        return Err(io::Error::other("another user listens there"));
+    }
+    Ok(stream)
+}
+
 /// The user who alone can have made `socket`, by its directory. Reads the memory of `/run`, never a disk.
-pub(crate) fn owner_of(socket: &Path) -> io::Result<u32> {
+fn owner_of(socket: &Path) -> io::Result<u32> {
     let directory = fs::symlink_metadata(socket.parent().unwrap_or(Path::new("/")))?;
     let is_private = |found: &Metadata| found.is_dir() && found.mode() & WRITABLE_BY_OTHERS == 0;
     if !is_private(&directory) || !fs::symlink_metadata(socket)?.file_type().is_socket() {

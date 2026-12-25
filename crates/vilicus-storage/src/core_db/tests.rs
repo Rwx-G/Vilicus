@@ -482,6 +482,7 @@ fn an_alert_keeps_its_count_and_its_deliveries() {
                 raised_at: at(10),
                 last_raised_at: at(20),
                 times: 2,
+                over_at: None,
                 deliveries: vec![
                     delivery(
                         AlertRecipient::InstanceAdmin,
@@ -613,6 +614,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_instance_name(&instance_name("one.example.org"))?;
         assert!(tables.insert_passkey(&passkey(1))?);
         assert!(tables.insert_device(&device(1))?);
+        tables.set_push_destination(&push_destination(1))?;
         Ok(id)
     });
     store.close().expect("closed");
@@ -645,6 +647,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.insert_administrator(&administrator(1))?);
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
+        tables.set_push_destination(&push_destination(2))?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -1024,6 +1027,154 @@ fn device(number: u8) -> DeviceRow {
     }
 }
 
+fn push_destination(number: u8) -> PushDestinationRow {
+    PushDestinationRow {
+        recipient: AlertRecipient::InstanceAdmin,
+        is_second: false,
+        host: "push.example.org".to_owned(),
+        port: 443,
+        private_range: None,
+        topic: format!("topic-{number}"),
+        token: Some(WipedText::new(format!("token-{number}"))),
+        language: Language::French,
+        confirmed_at: at(i64::from(number)),
+        failing_since: None,
+    }
+}
+
+/// Story 8.1: each recipient has one destination in each place, read back as it was stored.
+#[test]
+fn a_destination_takes_the_place_of_the_one_before() {
+    let (dir, mut store) = created("core-destinations");
+    let member = PushDestinationRow {
+        recipient: AlertRecipient::Member(subject(1)),
+        private_range: Some("10.0.0.0/24".to_owned()),
+        token: None,
+        language: Language::English,
+        failing_since: Some(at(7)),
+        ..push_destination(3)
+    };
+    let second = PushDestinationRow {
+        is_second: true,
+        ..push_destination(4)
+    };
+    within(&mut store, |tables| {
+        for one in [&push_destination(1), &member, &second, &push_destination(2)] {
+            tables.set_push_destination(one)?;
+        }
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        let kept = [member.clone(), second, push_destination(2)];
+        assert_eq!(tables.push_destinations()?, kept);
+        assert!(tables.remove_push_destination(member.recipient, false)?);
+        assert!(!tables.remove_push_destination(member.recipient, false)?);
+        assert_eq!(tables.push_destinations()?, kept[1..]);
+        Ok(())
+    });
+}
+
+#[test]
+fn what_is_dropped_is_written_over() {
+    let mut bytes = *b"tk_1";
+    write_over(&mut bytes);
+    assert_eq!(bytes, [0; 4]);
+}
+
+/// What an alert is about is over once, until it is raised again.
+#[test]
+fn an_alert_is_over_until_it_is_raised_again() {
+    let (_dir, mut store) = created("core-alert-over");
+    let alert = NewAlert {
+        audience: AlertAudience::InstanceAdmin,
+        kind: "a_kind",
+        parameters: "",
+        cause: "",
+        is_security: false,
+    };
+    within(&mut store, |tables| {
+        let id = tables.insert_alert(&alert, 1, at(1))?;
+        let over_at = || Ok::<_, Error>(tables.alert(id)?.expect("kept").over_at);
+        assert_eq!(over_at()?, None);
+        tables.end_alert(id, at(2))?;
+        tables.end_alert(id, at(3))?;
+        assert_eq!(over_at()?, Some(at(2)));
+        tables.repeat_alert(id, "", 1, at(4))?;
+        assert_eq!(over_at()?, None);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_destination_shows_neither_its_topic_nor_its_token() {
+    let shown = format!("{:?}", push_destination(1));
+    for hidden in ["topic-1", "token-1", "example"] {
+        assert!(!shown.contains(hidden), "{shown}");
+    }
+}
+
+/// Story 8.1: the last push of an alert goes with the alert, and the pushes of a recipient are its own.
+#[test]
+fn the_pushes_are_kept_for_each_recipient() {
+    let (_, mut store) = created("core-pushes");
+    let (admin, member) = (
+        AlertRecipient::InstanceAdmin,
+        AlertRecipient::Member(subject(1)),
+    );
+    within(&mut store, |tables| {
+        let alert = NewAlert {
+            audience: AlertAudience::InstanceAdmin,
+            kind: "kind",
+            parameters: "",
+            cause: "",
+            is_security: false,
+        };
+        let id = tables.insert_alert(&alert, 1, at(1))?;
+        let push = |time, unanswered| AlertPushRow {
+            pushed_at: at(time),
+            unanswered,
+        };
+        tables.set_alert_push(id, admin, push(2, 0))?;
+        tables.set_alert_push(id, admin, push(3, 1))?;
+        assert_eq!(tables.alert_push(id, admin)?, Some(push(3, 1)));
+        assert_eq!(tables.alert_push(id, member)?, None);
+        // What is being sent counts from when it began, and nothing else does.
+        let delivery = |recipient, state, time| AlertDeliveryRow {
+            recipient,
+            state,
+            attempts: 1,
+            told: 1,
+            changed_at: at(time),
+        };
+        tables.put_delivery(id, &delivery(admin, AlertDeliveryState::Sending, 4))?;
+        tables.put_delivery(id, &delivery(member, AlertDeliveryState::Pending, 4))?;
+        tables.count_unanswered_deliveries()?;
+        assert_eq!(tables.alert_push(id, admin)?, Some(push(4, 2)));
+        assert_eq!(tables.alert_push(id, member)?, None);
+        tables.put_delivery(id, &delivery(member, AlertDeliveryState::Sending, 5))?;
+        tables.remove_delivery(id, admin)?;
+        tables.count_unanswered_deliveries()?;
+        assert_eq!(tables.alert_push(id, admin)?, Some(push(4, 2)));
+        assert_eq!(tables.alert_push(id, member)?, Some(push(5, 1)));
+        tables.remove_alert(id)?;
+        assert_eq!(tables.alert_push(id, admin)?, None);
+        let first = tables.begin_push(admin, true, at(4))?;
+        tables.begin_push(member, false, at(5))?;
+        let last = tables.begin_push(admin, false, at(6))?;
+        tables.forget_push(first)?;
+        let kept = PushTimeRow {
+            id: last,
+            is_security: false,
+            pushed_at: at(6),
+        };
+        assert_eq!(tables.pushes(admin)?, [kept]);
+        assert_eq!(tables.pushes(member)?.len(), 1);
+        Ok(())
+    });
+}
+
 /// Story 7.7: a device is read back as it was stored, its id and its key once, until it is removed.
 #[test]
 fn the_devices_are_kept_until_they_are_removed() {
@@ -1077,11 +1228,13 @@ fn who_acknowledged_a_suspension_is_kept() {
 /// Every table is covered by the MAC, but those whose rows decide no deadline and no cross-check.
 #[test]
 fn a_table_the_mac_does_not_cover_is_named_here() {
-    const NOT_COVERED: [&str; 6] = [
+    const NOT_COVERED: [&str; 8] = [
         "_meta",
         "alert_deliveries",
+        "alert_pushes",
         "alerts",
         "household",
+        "push_times",
         "rows_mac",
         "runtime_policy",
     ];

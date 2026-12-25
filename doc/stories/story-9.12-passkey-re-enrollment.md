@@ -47,6 +47,11 @@ So that I regain access without the waiting period of a recovery.
 **When** they try `vilicus member reenroll` for the admin role
 **Then** it is refused; the instance admin re-enrolls with the admin recovery code (FR-5)
 
+**AC7 (FR-56, D188)**
+**Given** alerts that wait for the member while their passkeys are replaced
+**When** the re-enrollment completes, or stops half way
+**Then** every one of them is still in their list and still goes out: no look of the push stage finds the member without a passkey, or the alerts are addressed to them again, since the stage forgets what waits for somebody who has none (`queue::forget_gone`)
+
 **Dependencies:**
 - Story 9.9 (passkey management and destination)
 
@@ -54,4 +59,4 @@ So that I regain access without the waiting period of a recovery.
 - `doc/prd.md` FR-3, FR-56, FR-108
 - `doc/key-management.md` section 3
 - `doc/capability-matrix.md` section 1
-- `doc/decisions.md` D77, D105, D135
+- `doc/decisions.md` D77, D105, D135, D188 (point 5: the adults are those who have a passkey)

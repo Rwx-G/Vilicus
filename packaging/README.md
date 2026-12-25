@@ -17,10 +17,10 @@ On a Debian 13 host, amd64, as root at a terminal:
 apt install ./vilicus_<version>.deb
 ```
 
-It installs chrony, which takes the place of `systemd-timesyncd`, makes the users, the data directory
-`/var/lib/vilicus` and the settings file `/etc/vilicus/vilicus.toml`, and asks for the time zone of the
-household to make its instance: the instance key, the audit key and `core.db`. Then it starts Vilicus. Read what it
-says of the clock and of the users of the host.
+It installs `ca-certificates`, whose list says which push servers the Core trusts, and chrony, which takes the place
+of `systemd-timesyncd`, makes the users, the data directory `/var/lib/vilicus` and the settings file
+`/etc/vilicus/vilicus.toml`, and asks for the time zone of the household to make its instance: the instance key, the
+audit key and `core.db`. Then it starts Vilicus. Read what it says of the clock and of the users of the host.
 
 Where the system sees no TPM, or one it cannot use, the command first asks whether to go on without it ("The two
 keys" below).
@@ -655,6 +655,13 @@ Core alone.
   /usr/lib/tmpfiles.d/vilicus.conf` brings it back. Add no user to that group: it opens the sockets of the instances.
 - No user of the host may be named `va-*` or `vp-*`: systemd would run an instance under it. The installation
   names those it finds.
+
+## The certificate of a push server
+
+The Core gives a notification only to a server with a certificate that this host trusts, one on your own network
+included. If yours has a certificate of an authority of your own, put that authority, in PEM, in
+`/usr/local/share/ca-certificates/` with a name that ends in `.crt`, and run `update-ca-certificates` as root. The
+Core reads the list at each notification, so nothing is restarted. The server must speak TLS 1.3.
 
 ## chrony is required
 

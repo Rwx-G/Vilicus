@@ -412,7 +412,11 @@ fn the_cli_prints_english_alone() {
         "le", "la", "les", "un", "une", "du", "des", "de", "est", "sont", "ne", "pas", "vous",
         "votre", "dans", "pour", "avec", "cette", "ce", "il",
     ];
-    for (path, shipped) in &shipped_sources() {
+    // What a push says is for a member, in their language: no command prints it.
+    let is_of_a_push = |path: &std::path::Path| path.ends_with("vilicus-core/src/push/text.rs");
+    let sources = shipped_sources();
+    assert!(sources.iter().any(|(path, _)| is_of_a_push(path)));
+    for (path, shipped) in sources.iter().filter(|(path, _)| !is_of_a_push(path)) {
         let path = path.display();
         assert!(!shipped.contains("setlocale"), "{path}");
         for (index, line) in shipped.lines().enumerate() {

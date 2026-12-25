@@ -272,12 +272,31 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
         let stop = Stop::default();
         let sockets = prepare(runtime, &execution, &paths, &directory, &stop, &names)?;
         let sockets = sockets.as_ref().expect("open");
-        listen_gateway(sockets, Arc::new(units_helper()), &names, execution.trail());
+        listen_gateway(
+            sockets,
+            Arc::new(units_helper()),
+            &names,
+            execution.trail(),
+            execution.alerts(),
+        );
         Ok(())
     };
     until_ended(runtime, &execution, started).expect("started");
     let lines = crate::log::captured::lines().concat();
     assert!(lines.contains("the Gateway has no socket"), "{lines}");
+    let stored = core_db::store_of(&paths).transaction(crate::alert::queue::all);
+    let missing = crate::alert::InstanceAdminAlert::GatewaySocketMissing.into();
+    let told = stored.expect("read").into_iter();
+    let told: Vec<_> = told.filter(|one| one.alert == missing).collect();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].over_at, None);
+
+    // A Core of a later start, which has it.
+    let alerts = Alerts::default();
+    tell_listening(Ok(()), &alerts);
+    assert!(alerts.raised().is_empty());
+    let given: Result<Vec<Over>, ()> = alerts.drain(|_, over| Ok(over.to_vec()));
+    assert_eq!(given.expect("given"), [Over::GatewaySocketMissing]);
 }
 
 /// The next Core has the data as soon as the last one ended.

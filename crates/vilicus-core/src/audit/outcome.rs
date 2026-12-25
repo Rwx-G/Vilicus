@@ -24,6 +24,9 @@ const fn failed(code: &'static str) -> AuditOutcome {
 /// Of a delivery whose event does not decode.
 pub(crate) const MALFORMED_EVENT: AuditOutcome = failed("event.malformed");
 
+/// Of a notification that waits for the next one.
+pub(crate) const NOTIFICATION_CAP: AuditOutcome = refused("notification.cap");
+
 /// Of a command of the CLI that gave no result.
 pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
     match error {

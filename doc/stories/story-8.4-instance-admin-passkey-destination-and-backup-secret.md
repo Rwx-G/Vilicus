@@ -29,7 +29,7 @@ So that the instance has an administrator, a way to be alerted, and backups that
 **AC3 (FR-56, D105, D135)**
 **Given** the admin is authenticated on a setup route
 **When** the admin configures an out-of-browser destination
-**Then** the step completes only after a test notification sent to it is confirmed by the receipt check of Story 8.1 AC4 (open until settled there; the push payload carries no token, D135)
+**Then** the step completes only after a test notification sent to it is confirmed by the receipt check of Story 8.1 AC4 (D188: the reference of the notification, typed in the client; the push payload carries no token, D135)
 
 **AC4 (FR-53, AD-52)**
 **Given** the destination is confirmed
@@ -100,4 +100,4 @@ The key stays in the storage of the page's origin, port included. The passkey is
 - `doc/prd.md` FR-4, FR-5, FR-53, FR-56, UJ-1
 - `doc/architecture-spine.md` AD-31, AD-52
 - `doc/architecture.md` section 7.1
-- `doc/decisions.md` D76, D101, D105, D106, D128, D135, D184 (no session without a paired device: the browser of the instance admin is registered with the passkey, AC12)
+- `doc/decisions.md` D76, D101, D105, D106, D128, D135, D184 (no session without a paired device: the browser of the instance admin is registered with the passkey, AC12), D188 (`Stage::test` and `Stage::confirm` of the Core)

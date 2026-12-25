@@ -90,7 +90,7 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::time::Instant;
 use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
-use crate::alert::Alerts;
+use crate::alert::{Alerts, InstanceAdminAlert, Over};
 use crate::audit::Trail;
 use crate::availability::ModuleStates;
 use crate::bootstrap::Bootstrap;
@@ -105,6 +105,8 @@ use crate::handlers::Handlers;
 use crate::instance::CREATE_COMMAND;
 use crate::log;
 use crate::passkeys::access::Access;
+use crate::push::Stage;
+use crate::push::server::PushServers;
 use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 use crate::sockets::admin::AdminService;
 use crate::sockets::{
@@ -219,7 +221,8 @@ pub fn run(handlers: Handlers) -> Result<(), StartError> {
         initialise,
         |sockets, execution, names| {
             let cgroups = Arc::new(units_helper());
-            listen_gateway(sockets, cgroups, names, execution.trail());
+            let (trail, alerts) = (execution.trail(), execution.alerts());
+            listen_gateway(sockets, cgroups, names, trail, alerts);
         },
         |_, _, _| {},
     )
@@ -250,21 +253,34 @@ fn access_of(execution: &Execution) -> Access {
 }
 
 /// Makes the Gateway's socket, in the directory `packaging/systemd/vilicus-gateway-directory.service` has systemd
-/// make before the Core starts. Without it the Core serves its CLI all the same, and says so.
+/// make before the Core starts. Without it the Core serves its CLI all the same, says so and alerts the instance
+/// admin.
 fn listen_gateway(
     sockets: &Sockets,
     cgroups: Arc<dyn UnitCgroups>,
     names: &NameSetup,
     trail: &Trail,
+    alerts: &Alerts,
 ) {
     let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
     let clocks = Arc::new(HostClocks::default());
     let service = GatewayService::new(names.clone(), trail.clone(), clocks);
-    if let Err(error) = sockets.listen_peer(unit, cgroups, Arc::new(service)) {
+    tell_listening(
+        sockets.listen_peer(unit, cgroups, Arc::new(service)),
+        alerts,
+    );
+}
+
+/// Says that the Gateway has no socket, or that this is over.
+fn tell_listening(listened: Result<(), SocketError>, alerts: &Alerts) {
+    if let Err(error) = listened {
         log::line(format_args!(
             "the Gateway has no socket, and nobody is served over the network: {error}. Once that is settled, \
              restart vilicus.target"
         ));
+        alerts.raise(InstanceAdminAlert::GatewaySocketMissing);
+    } else {
+        alerts.end(Over::GatewaySocketMissing);
     }
 }
 
@@ -395,7 +411,8 @@ fn run_with_gateway<F: Future<Output = ()>>(
                 names.bootstrap.skip();
             }
             names.setup.certificate_installed();
-            listen_gateway(sockets, cgroups, names, execution.trail());
+            let (trail, alerts) = (execution.trail(), execution.alerts());
+            listen_gateway(sockets, cgroups, names, trail, alerts);
         },
         move |_, _, _| {
             if let (Some(work), Ok((host, bootstrap))) = (work.take(), taken.try_recv()) {
@@ -562,6 +579,11 @@ fn serve(
             )
         });
         let egress = egress.transpose().map_err(StartError::Runtime)?;
+        if let Some(egress) = egress {
+            let servers = PushServers::through(Arc::new(egress)).map_err(StartError::Runtime)?;
+            let stage = Stage::of(&execution, servers, sockets_stop.clone());
+            runtime.spawn(Arc::new(stage).run());
+        }
         // What a gate makes the loop do starts tasks.
         let _entered = runtime.enter();
         main_loop(
@@ -572,7 +594,7 @@ fn serve(
             &mut tell_systemd,
             |turn| at_turn(turn, &execution, sockets.as_ref()),
         );
-        Ok((sockets, egress))
+        Ok(sockets)
     };
     until_ended(runtime, &execution, started)?;
     log::line(format_args!("stopped"));

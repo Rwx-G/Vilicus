@@ -44,10 +44,15 @@ So that I get a new passphrase, passkey and recovery secret, and older wrappers 
 **When** the alerts are sent
 **Then** the member and every adult receive an out-of-browser alert listing what was revoked and the new passkey and device counts, and completion is audited
 
+**AC6 (FR-56, D188)**
+**Given** alerts that wait for the member while their passkeys are replaced
+**When** the recovery completes, or stops half way
+**Then** every one of them is still in their list and still goes out: no look of the push stage finds the member without a passkey, or the alerts are addressed to them again, since the stage forgets what waits for somebody who has none (`queue::forget_gone`)
+
 **Dependencies:**
 - Story 9.13 (recovery start and waiting period)
 
 **References:**
 - `doc/prd.md` FR-14, FR-56, FR-110
 - `doc/key-management.md` sections 6 and 8
-- `doc/decisions.md` D39, D106, D121, D135
+- `doc/decisions.md` D39, D106, D121, D135, D188 (point 5: the adults are those who have a passkey)

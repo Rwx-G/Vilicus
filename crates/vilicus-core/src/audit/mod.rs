@@ -409,6 +409,20 @@ impl Trail {
         });
     }
 
+    /// Records that a notification to `member`, or to the instance admin, was held back by the cap on them.
+    pub(crate) async fn notification_held(&self, member: Option<Id>) {
+        const NOTIFY: ActionName = ActionName::from_static("notification.send");
+        let whose = member.map_or_else(|| "instance_admin".to_owned(), |member| member.to_string());
+        // Short text, which has an encoding.
+        if let Ok(audited) = Audited::new(NOTIFY, Tier::Read, &whose) {
+            let audited = &audited;
+            // Said by the log when it fails.
+            let _ = self
+                .record(Event::NotificationHeld { member, audited })
+                .await;
+        }
+    }
+
     /// Records an attempt to come in or to go out, and returns once its entry is where it will stay.
     pub(crate) async fn authenticated(
         &self,

@@ -466,7 +466,7 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | OpenSSL (system, for SQLCipher) | Debian 13 libssl3, 3.5 LTS line |
 | tokio | 1.53.3, features `rt-multi-thread`, `net`, `sync`, `time` |
 | hyper, features `server` and `http1`, with no framework above it (D177) | 1.13.1 |
-| rustls (aws-lc-rs provider, without `tls12`) / tokio-rustls | 0.23.49 / 0.26.6 |
+| rustls (aws-lc-rs provider, without `tls12`), of the Gateway and of the Core's push stage (D188) / tokio-rustls, of the Gateway | 0.23.49 / 0.26.6 |
 | serde_json (the JSON of the client API) | 1.0.157 |
 | typescript (checks the types of the web client, never shipped, D179) | 7.1.2, pinned exactly |
 | Node (checks and tests of the web client, never shipped, D179) | 26.15.1, by the digest of its image |

@@ -27,10 +27,12 @@ use crate::sockets::PeerUnit;
 
 pub mod acknowledge;
 mod codec;
+mod over;
 pub(crate) mod queue;
 mod waiting;
 
 pub use codec::Alert;
+pub use over::Over;
 pub use waiting::Alerts;
 
 /// A topic or a consumer, named as the declaration of a registered module names it. It is made from

@@ -114,6 +114,11 @@ impl Tests {
             .retain(|test| !test.is_of(recipient, is_second));
     }
 
+    /// Ends the test that has `reference`.
+    pub(super) fn end_that(&mut self, reference: Reference) {
+        self.waiting.retain(|test| test.reference != reference);
+    }
+
     /// Where the tests that wait are sent.
     pub(super) fn destinations(&mut self, now: Instant) -> Vec<PushDestinationRow> {
         self.forget_over(now);

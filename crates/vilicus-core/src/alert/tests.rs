@@ -687,6 +687,24 @@ fn a_full_queue_makes_room_from_what_was_delivered() {
     );
 }
 
+/// What was sent about security may not have been seen, so the others that were sent go first, however old it is.
+#[test]
+fn a_full_queue_makes_room_from_what_is_not_about_security_first() {
+    let mut store = filled("alerts-delivered-security", |number| match number {
+        0 => refused(ella()),
+        _ => not_served(number),
+    });
+    let ids: Vec<AlertId> = all(&mut store)[..2].iter().map(|one| one.id).collect();
+    deliver(&mut store, ids[0], AlertRecipient::Member(ella()));
+    deliver(&mut store, ids[1], ADMIN);
+    raise(&mut store, &faulted("tasks"));
+    let queued = all(&mut store);
+    assert_eq!(find(&queued, &refused(ella())), Some(1));
+    assert_eq!(find(&queued, &not_served(1)), None);
+    raise(&mut store, &faulted("notes"));
+    assert_eq!(find(&all(&mut store), &refused(ella())), None);
+}
+
 /// With no room, an alert to the instance admin is dropped and the loss is counted; one about
 /// security takes the place of the oldest that is not.
 #[test]
@@ -731,6 +749,51 @@ fn a_queue_full_of_security_alerts_loses_none() {
         find(&queued, &InstanceAdminAlert::AlertsDropped.into()),
         Some(1)
     );
+}
+
+/// Review of Story 8.1, L-7: an alert whose cause is over stays, and says so until it is raised again.
+#[test]
+fn an_alert_whose_cause_is_over_says_so() {
+    let (_, mut store) = new_store("alerts-over");
+    let at = |number| UtcMillis::from_millis(noon().as_millis() + number).expect("a time");
+    let to_admin = |not_after| InstanceAdminAlert::CertificateExpiring { not_after }.into();
+    let to_adults = |not_after| AdultsAlert::CertificateExpiring { not_after }.into();
+    let missing = InstanceAdminAlert::GatewaySocketMissing.into();
+    let old: [Alert; 2] = [to_admin(at(1)), to_adults(at(1))];
+    let new: Alert = to_admin(at(2));
+    for alert in old.iter().chain([&new, &missing]) {
+        raise(&mut store, alert);
+    }
+    let over = |store: &mut CoreStore| -> Vec<Alert> {
+        let over = all(store).into_iter().filter(|one| one.over_at.is_some());
+        over.map(|one| one.alert).collect()
+    };
+    let end = |store: &mut CoreStore, what| {
+        within(store, |tables| queue::end(tables, what, noon()));
+    };
+    assert!(over(&mut store).is_empty());
+    end(&mut store, Over::Certificates { before: at(2) });
+    assert_eq!(over(&mut store), old);
+    end(&mut store, Over::GatewaySocketMissing);
+    assert_eq!(over(&mut store).last(), Some(&missing));
+    raise(&mut store, &missing);
+    assert_eq!(over(&mut store), old);
+    assert_eq!(all(&mut store).len(), 4);
+}
+
+/// What is over waits for `core.db` as an alert does.
+#[test]
+fn what_is_over_waits_until_it_is_stored() {
+    let alerts = Alerts::default();
+    alerts.end(Over::GatewaySocketMissing);
+    alerts.end(Over::GatewaySocketMissing);
+    assert!(alerts.is_waiting());
+    let taken = alerts.over();
+    assert_eq!(taken, [Over::GatewaySocketMissing]);
+    let before = noon();
+    alerts.end(Over::Certificates { before });
+    alerts.over_is_stored(&taken);
+    assert_eq!(alerts.over(), [Over::Certificates { before }]);
 }
 
 /// AC5: what cannot be written waits, in order, and is in the log from the start.

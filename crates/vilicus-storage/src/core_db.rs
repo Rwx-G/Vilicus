@@ -143,6 +143,7 @@ const SCHEMA: &str = "
         raised_at INTEGER NOT NULL,
         last_raised_at INTEGER NOT NULL,
         times INTEGER NOT NULL CHECK (times >= 1),
+        over_at INTEGER,
         UNIQUE (cause, kind, audience)
     ) STRICT;
     CREATE TABLE alert_deliveries (
@@ -260,6 +261,7 @@ const SCHEMA: &str = "
         alert INTEGER NOT NULL,
         recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
         pushed_at INTEGER NOT NULL,
+        unanswered INTEGER NOT NULL,
         PRIMARY KEY (alert, recipient)
     ) STRICT, WITHOUT ROWID;
     CREATE TABLE push_times (
@@ -424,6 +426,8 @@ pub struct AlertRow {
     pub last_raised_at: UtcMillis,
     /// How many times it was raised.
     pub times: u32,
+    /// Since when what it is about is over, where the Core knows it.
+    pub over_at: Option<UtcMillis>,
     /// Its deliveries, by recipient; empty until it is addressed.
     pub deliveries: Vec<AlertDeliveryRow>,
 }
@@ -539,6 +543,40 @@ pub struct DeviceRow {
     pub registered_at: UtcMillis,
 }
 
+/// A text whose bytes are written over once it is dropped, such as an access token. It is for what gives access and is no
+/// key: those are of `vilicus-crypto`, which wipes and locks their memory. Here nothing holds the compiler to it, and
+/// what SQLite, TLS or the kernel copied is not reached.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WipedText(String);
+
+impl WipedText {
+    /// Takes `text`, which has no spare part that an earlier text was in.
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl std::ops::Deref for WipedText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for WipedText {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        write_over(&mut bytes);
+    }
+}
+
+fn write_over(bytes: &mut [u8]) {
+    bytes.fill(0);
+    // Without a reader the compiler may leave the writing out.
+    std::hint::black_box(bytes);
+}
+
 /// Where the notifications of a recipient are pushed: a topic of an ntfy-type server (D188). Whoever knows the topic
 /// and the token reads them, so neither is shown by `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -554,7 +592,7 @@ pub struct PushDestinationRow {
     /// The topic.
     pub topic: String,
     /// The access token, where the server asks for one.
-    pub token: Option<String>,
+    pub token: Option<WipedText>,
     /// The language of what is pushed there.
     pub language: Language,
     /// When a test notification was confirmed, on the wall clock.
@@ -585,6 +623,15 @@ pub struct PrivateDestinationRow {
     pub range: String,
     /// When it was named, on the wall clock.
     pub named_at: UtcMillis,
+}
+
+/// The last push of an alert to a recipient that arrived, or may have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlertPushRow {
+    /// When it ended, on the wall clock.
+    pub pushed_at: UtcMillis,
+    /// How many pushes in a row had no answer, up to this one; zero when it arrived.
+    pub unanswered: u32,
 }
 
 /// A push that was begun, by which it can be [forgotten](CoreTables::forget_push).
@@ -939,10 +986,11 @@ fn suspension_of(row: &Row<'_>) -> Result<SuspensionRow> {
 }
 
 const ALERT_COLUMNS: &str =
-    "id, audience, kind, parameters, is_security, raised_at, last_raised_at, times";
+    "id, audience, kind, parameters, is_security, raised_at, last_raised_at, times, over_at";
 
 fn alert_of(row: &Row<'_>) -> Result<AlertRow> {
     let column = |column| malformed("alerts", column);
+    let over_at: Option<i64> = row.get(8)?;
     Ok(AlertRow {
         id: AlertId(row.get(0)?),
         audience: member_of(
@@ -957,6 +1005,9 @@ fn alert_of(row: &Row<'_>) -> Result<AlertRow> {
         raised_at: instant(row.get(5)?, column("raised_at"))?,
         last_raised_at: instant(row.get(6)?, column("last_raised_at"))?,
         times: row.get(7)?,
+        over_at: over_at
+            .map(|over| instant(over, column("over_at")))
+            .transpose()?,
         deliveries: Vec::new(),
     })
 }
@@ -1016,7 +1067,7 @@ fn push_destination_of(row: &Row<'_>) -> Result<PushDestinationRow> {
         host: row.get(2)?,
         port: row.get(3)?,
         topic: row.get(4)?,
-        token: row.get(5)?,
+        token: row.get::<_, Option<String>>(5)?.map(WipedText::new),
         language: member_of(
             Language::ALL,
             Language::as_str,
@@ -1232,7 +1283,7 @@ impl CoreTables<'_> {
                 destination.host,
                 destination.port,
                 destination.topic,
-                destination.token,
+                destination.token.as_deref(),
                 destination.language.as_str(),
                 destination.confirmed_at.as_millis(),
                 destination.failing_since.map(UtcMillis::as_millis),
@@ -1314,30 +1365,53 @@ impl CoreTables<'_> {
         Ok(true)
     }
 
-    /// When the alert `id` was last pushed to `recipient`, on the wall clock.
-    pub fn alert_pushed_at(
+    /// The last push of the alert `id` to `recipient` that arrived, or may have.
+    pub fn alert_push(
         &self,
         id: AlertId,
         recipient: AlertRecipient,
-    ) -> Result<Option<UtcMillis>> {
+    ) -> Result<Option<AlertPushRow>> {
         let pushed = self.rows(
-            "SELECT pushed_at FROM alert_pushes WHERE alert = ?1 AND recipient = ?2",
+            "SELECT pushed_at, unanswered FROM alert_pushes WHERE alert = ?1 AND recipient = ?2",
             rusqlite::params![id.0, recipient_bytes(recipient)],
-            |row| instant(row.get(0)?, malformed("alert_pushes", "pushed_at")),
+            |row| {
+                Ok(AlertPushRow {
+                    pushed_at: instant(row.get(0)?, malformed("alert_pushes", "pushed_at"))?,
+                    unanswered: row.get(1)?,
+                })
+            },
         )?;
         Ok(pushed.into_iter().next())
     }
 
-    /// Stores that the alert `id` was pushed to `recipient`.
-    pub fn set_alert_pushed(
+    /// Stores a push of the alert `id` to `recipient`, in place of the last one.
+    pub fn set_alert_push(
         &self,
         id: AlertId,
         recipient: AlertRecipient,
-        at: UtcMillis,
+        push: AlertPushRow,
     ) -> Result<()> {
         self.change(
-            "INSERT OR REPLACE INTO alert_pushes (alert, recipient, pushed_at) VALUES (?1, ?2, ?3)",
-            rusqlite::params![id.0, recipient_bytes(recipient), at.as_millis()],
+            "INSERT OR REPLACE INTO alert_pushes (alert, recipient, pushed_at, unanswered) \
+             VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                id.0,
+                recipient_bytes(recipient),
+                push.pushed_at.as_millis(),
+                push.unanswered
+            ],
+        )
+        .map(drop)
+    }
+
+    /// Counts a push without an answer for each delivery that is being sent, as of when it began.
+    pub fn count_unanswered_deliveries(&self) -> Result<()> {
+        self.change(
+            "INSERT INTO alert_pushes (alert, recipient, pushed_at, unanswered) \
+             SELECT alert, recipient, changed_at, 1 FROM alert_deliveries WHERE state = ?1 \
+             ON CONFLICT (alert, recipient) DO UPDATE SET \
+             pushed_at = excluded.pushed_at, unanswered = min(unanswered + 1, ?2)",
+            rusqlite::params![AlertDeliveryState::Sending.as_str(), u32::MAX],
         )
         .map(drop)
     }
@@ -1570,13 +1644,14 @@ impl CoreTables<'_> {
         Ok(self.with_deliveries(alerts)?.pop())
     }
 
-    /// The alert that was raised last the longest ago among those every recipient has.
+    /// The alert that was raised last the longest ago among those every recipient has, one about security only when
+    /// there is no other.
     pub fn oldest_delivered_alert(&self) -> Result<Option<AlertId>> {
         self.oldest_alert(
             "SELECT id, times FROM alerts \
              WHERE id IN (SELECT alert FROM alert_deliveries) \
              AND id NOT IN (SELECT alert FROM alert_deliveries WHERE state <> ?1) \
-             ORDER BY last_raised_at, id LIMIT 1",
+             ORDER BY is_security, last_raised_at, id LIMIT 1",
             [AlertDeliveryState::Delivered.as_str()],
         )
         .map(|oldest| oldest.map(|(id, _)| id))
@@ -1642,8 +1717,8 @@ impl CoreTables<'_> {
         at: UtcMillis,
     ) -> Result<()> {
         self.change(
-            "UPDATE alerts SET times = min(times + ?4, ?5), last_raised_at = ?2, parameters = ?3 \
-             WHERE id = ?1",
+            "UPDATE alerts SET times = min(times + ?4, ?5), last_raised_at = ?2, parameters = ?3, \
+             over_at = NULL WHERE id = ?1",
             rusqlite::params![id.0, at.as_millis(), parameters, times, u32::MAX],
         )
         .map(drop)
@@ -1653,6 +1728,24 @@ impl CoreTables<'_> {
     pub fn remove_deliveries(&self, id: AlertId) -> Result<()> {
         self.change("DELETE FROM alert_deliveries WHERE alert = ?1", [id.0])
             .map(drop)
+    }
+
+    /// Removes the delivery of the alert `id` to `recipient`.
+    pub fn remove_delivery(&self, id: AlertId, recipient: AlertRecipient) -> Result<()> {
+        self.change(
+            "DELETE FROM alert_deliveries WHERE alert = ?1 AND recipient = ?2",
+            rusqlite::params![id.0, recipient_bytes(recipient)],
+        )
+        .map(drop)
+    }
+
+    /// What the alert `id` is about is over at `at`, unless it is so already.
+    pub fn end_alert(&self, id: AlertId, at: UtcMillis) -> Result<()> {
+        self.change(
+            "UPDATE alerts SET over_at = ?2 WHERE id = ?1 AND over_at IS NULL",
+            rusqlite::params![id.0, at.as_millis()],
+        )
+        .map(drop)
     }
 
     /// Removes an alert and its deliveries.

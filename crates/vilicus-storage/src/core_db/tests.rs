@@ -482,6 +482,7 @@ fn an_alert_keeps_its_count_and_its_deliveries() {
                 raised_at: at(10),
                 last_raised_at: at(20),
                 times: 2,
+                over_at: None,
                 deliveries: vec![
                     delivery(
                         AlertRecipient::InstanceAdmin,
@@ -951,7 +952,7 @@ fn push_destination(number: u8) -> PushDestinationRow {
         host: "push.example.org".to_owned(),
         port: 443,
         topic: format!("topic-{number}"),
-        token: Some(format!("token-{number}")),
+        token: Some(WipedText::new(format!("token-{number}"))),
         language: Language::French,
         confirmed_at: at(i64::from(number)),
         failing_since: None,
@@ -1040,6 +1041,37 @@ fn the_first_instance_admin_stays() {
 }
 
 #[test]
+fn what_is_dropped_is_written_over() {
+    let mut bytes = *b"tk_1";
+    write_over(&mut bytes);
+    assert_eq!(bytes, [0; 4]);
+}
+
+/// What an alert is about is over once, until it is raised again.
+#[test]
+fn an_alert_is_over_until_it_is_raised_again() {
+    let (_dir, mut store) = created("core-alert-over");
+    let alert = NewAlert {
+        audience: AlertAudience::InstanceAdmin,
+        kind: "a_kind",
+        parameters: "",
+        cause: "",
+        is_security: false,
+    };
+    within(&mut store, |tables| {
+        let id = tables.insert_alert(&alert, 1, at(1))?;
+        let over_at = || Ok::<_, Error>(tables.alert(id)?.expect("kept").over_at);
+        assert_eq!(over_at()?, None);
+        tables.end_alert(id, at(2))?;
+        tables.end_alert(id, at(3))?;
+        assert_eq!(over_at()?, Some(at(2)));
+        tables.repeat_alert(id, "", 1, at(4))?;
+        assert_eq!(over_at()?, None);
+        Ok(())
+    });
+}
+
+#[test]
 fn a_destination_shows_neither_its_topic_nor_its_token() {
     let shown = format!("{:?}", push_destination(1));
     for hidden in ["topic-1", "token-1", "example"] {
@@ -1064,12 +1096,34 @@ fn the_pushes_are_kept_for_each_recipient() {
             is_security: false,
         };
         let id = tables.insert_alert(&alert, 1, at(1))?;
-        tables.set_alert_pushed(id, admin, at(2))?;
-        tables.set_alert_pushed(id, admin, at(3))?;
-        assert_eq!(tables.alert_pushed_at(id, admin)?, Some(at(3)));
-        assert_eq!(tables.alert_pushed_at(id, member)?, None);
+        let push = |time, unanswered| AlertPushRow {
+            pushed_at: at(time),
+            unanswered,
+        };
+        tables.set_alert_push(id, admin, push(2, 0))?;
+        tables.set_alert_push(id, admin, push(3, 1))?;
+        assert_eq!(tables.alert_push(id, admin)?, Some(push(3, 1)));
+        assert_eq!(tables.alert_push(id, member)?, None);
+        // What is being sent counts from when it began, and nothing else does.
+        let delivery = |recipient, state, time| AlertDeliveryRow {
+            recipient,
+            state,
+            attempts: 1,
+            told: 1,
+            changed_at: at(time),
+        };
+        tables.put_delivery(id, &delivery(admin, AlertDeliveryState::Sending, 4))?;
+        tables.put_delivery(id, &delivery(member, AlertDeliveryState::Pending, 4))?;
+        tables.count_unanswered_deliveries()?;
+        assert_eq!(tables.alert_push(id, admin)?, Some(push(4, 2)));
+        assert_eq!(tables.alert_push(id, member)?, None);
+        tables.put_delivery(id, &delivery(member, AlertDeliveryState::Sending, 5))?;
+        tables.remove_delivery(id, admin)?;
+        tables.count_unanswered_deliveries()?;
+        assert_eq!(tables.alert_push(id, admin)?, Some(push(4, 2)));
+        assert_eq!(tables.alert_push(id, member)?, Some(push(5, 1)));
         tables.remove_alert(id)?;
-        assert_eq!(tables.alert_pushed_at(id, admin)?, None);
+        assert_eq!(tables.alert_push(id, admin)?, None);
         let first = tables.begin_push(admin, true, at(4))?;
         tables.begin_push(member, false, at(5))?;
         let last = tables.begin_push(admin, false, at(6))?;

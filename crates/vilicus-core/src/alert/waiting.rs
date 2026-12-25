@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use vilicus_types::UtcMillis;
 
 use super::queue::ALERT_QUEUE_MAX;
-use super::{AdultsAlert, Alert, InstanceAdminAlert};
+use super::{AdultsAlert, Alert, InstanceAdminAlert, Over};
 use crate::log;
 
 type Wake = Box<dyn Fn() + Send + Sync>;
@@ -38,6 +38,8 @@ struct Waiting {
     alerts: Vec<WaitingAlert>,
     /// How many the bound refused.
     dropped: u32,
+    /// What is over, each once.
+    over: Vec<Over>,
 }
 
 /// The alerts raised and not in the queue yet.
@@ -93,10 +95,33 @@ impl Alerts {
 
     /// Raises that the certificate of the instance, which ends at `not_after`, is within the lead time of its end:
     /// to the instance admin and to every adult (FR-65). Each certificate is one cause, however often this is
-    /// called for it.
+    /// called for it. [`Over::Certificates`] ends them.
     pub fn certificate_expiring(&self, not_after: UtcMillis) {
         self.raise(InstanceAdminAlert::CertificateExpiring { not_after });
         self.raise(AdultsAlert::CertificateExpiring { not_after });
+    }
+
+    /// What `over` names is over: its alerts say so once `core.db` has it.
+    pub fn end(&self, over: Over) {
+        {
+            let mut waiting = self.waiting();
+            if !waiting.over.contains(&over) {
+                waiting.over.push(over);
+            }
+        }
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
+    }
+
+    /// What is over and not in `core.db` yet.
+    pub(crate) fn over(&self) -> Vec<Over> {
+        self.waiting().over.clone()
+    }
+
+    /// `core.db` has that `over` is over.
+    pub(crate) fn over_is_stored(&self, over: &[Over]) {
+        self.waiting().over.retain(|one| !over.contains(one));
     }
 
     /// The writer of `core.db` is woken by `wake` from now on.
@@ -134,10 +159,10 @@ impl Alerts {
         Ok(stored)
     }
 
-    /// True while an alert waits.
+    /// True while an alert waits, or what is over.
     pub(crate) fn is_waiting(&self) -> bool {
         let waiting = self.waiting();
-        !waiting.alerts.is_empty() || waiting.dropped > 0
+        !waiting.alerts.is_empty() || waiting.dropped > 0 || !waiting.over.is_empty()
     }
 
     /// The waiting alerts, which go on waiting.

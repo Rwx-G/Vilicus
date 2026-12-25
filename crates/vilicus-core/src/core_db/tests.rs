@@ -13,7 +13,7 @@ use vilicus_types::{
 
 pub(crate) use super::spool::tests::SMALL;
 use super::*;
-use crate::alert::InstanceAdminAlert;
+use crate::alert::{InstanceAdminAlert, Over};
 use crate::audit::ParameterHashes;
 use crate::audit::tests::{LONG, owed};
 use crate::clock::testing::SetClocks;
@@ -1560,6 +1560,19 @@ fn an_acknowledged_loss_owes_its_entry() {
     assert_eq!(owed_now(), before);
     core.acknowledge_loss(mark).expect("acknowledged");
     assert_eq!(owed_now(), before + 1);
+}
+
+/// What is over reaches the queue, after the alerts it ends that waited with it.
+#[test]
+fn what_is_over_is_stored_with_the_alerts() {
+    let core = Core::new("core-over", BesideNewCoreDb::NewWrappers);
+    core.alerts.raise(InstanceAdminAlert::GatewaySocketMissing);
+    core.alerts.end(Over::GatewaySocketMissing);
+    core.db.tick();
+    let queued = core.queued();
+    assert_eq!(queued.len(), 1);
+    assert!(queued[0].over_at.is_some());
+    assert!(!core.alerts.is_waiting());
 }
 
 /// A reminder that cannot be written is not said, and comes once it can be.

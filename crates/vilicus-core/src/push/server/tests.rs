@@ -17,6 +17,7 @@ use crate::audit::tests::LONG;
 use crate::keys::tests::key_memory;
 use crate::push::tests::destination;
 use crate::record::tests::scratch_dir;
+use crate::record::tests_call::ella;
 use crate::sockets::tests::runtime;
 
 const ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
@@ -197,7 +198,7 @@ fn a_push_goes_to_a_server_with_a_certificate_the_host_trusts() {
         assert!(tunnel.starts_with("CONNECT one.example.org:443 HTTP/1.1\r\n"));
         let request = asked.recv_timeout(LONG).expect("asked");
         let to = destination(AlertRecipient::InstanceAdmin, false);
-        assert_eq!(request, ntfy::publish_request(&to, "text"));
+        assert_eq!(request, *ntfy::publish_request(&to, "text"));
     }
 }
 
@@ -348,32 +349,97 @@ fn a_server_that_speaks_an_older_tls_is_refused() {
     assert_eq!(way.push_to_address(), Sent::Refused);
 }
 
-/// A failure is said once, without where the destination is.
+/// The log says what is wrong, in words of its own.
+#[test]
+fn a_failure_says_what_is_wrong() {
+    let right = certificate();
+    let failure =
+        |trusted: &str, name: ServerName<'static>, serve: Box<dyn Fn(Blocking) + Send>| {
+            let way = Way::new(trusted, PATIENT, serve);
+            let to = destination(AlertRecipient::InstanceAdmin, false);
+            let opened = way.servers.open(name, &to);
+            let opened = way.runtime.block_on(async { timeout(LONG, opened).await });
+            opened.expect("in time").map(drop)
+        };
+    let address = || ServerName::IpAddress(ADDRESS.into());
+    let behind = |greeting: &'static [u8]| -> Box<dyn Fn(Blocking) + Send> {
+        Box::new(server_behind(greeting, &right, b"").0)
+    };
+    let says = |answer: &'static [u8]| -> Box<dyn Fn(Blocking) + Send> {
+        Box::new(move |mut client: Blocking| {
+            let _ = head(&mut client);
+            let _ = client.write_all(answer);
+            // Until the Core leaves, but where the end is what is looked at.
+            while !answer.is_empty() && matches!(client.read(&mut [0; 4096]), Ok(1..)) {}
+        })
+    };
+    let trusted = pem(&right);
+    let name = ServerName::try_from("one.example.org").expect("a name");
+    let another = pem(&certificate());
+    for (trusted, name, serve, expected) in [
+        (&trusted, name, behind(OPEN), Failure::OtherName),
+        (&another, address(), behind(OPEN), Failure::NotTrusted),
+        (
+            &String::new(),
+            address(),
+            behind(OPEN),
+            Failure::NoAuthority,
+        ),
+        (
+            &trusted,
+            address(),
+            behind(b"HTTP/1.1 403 Forbidden\r\n\r\n"),
+            Failure::NoTunnel,
+        ),
+        (
+            &trusted,
+            address(),
+            says(b"HTTP/1.1 200 OK\r\n\r\nSSH-2.0-OpenSSH\r\n"),
+            Failure::NotTls,
+        ),
+        (
+            &trusted,
+            address(),
+            says(&[b'a'; 8 * 1024]),
+            Failure::NoProxy,
+        ),
+        (&trusted, address(), says(b""), Failure::Ended),
+    ] {
+        assert_eq!(failure(trusted, name, serve), Err(expected));
+    }
+}
+
+/// A failure is said once, without where the destination is, nor a name in the certificate that its server shows.
 #[test]
 fn a_failure_is_said_once_and_says_no_place() {
-    let way = Way::new("", PATIENT, |_| ());
+    let other = certificate();
+    let (serve, _asked) = server(&other, b"");
+    let way = Way::new(&pem(&other), PATIENT, serve);
     let host = "said-once.example.org";
     let mut to = PushDestinationRow {
         host: host.to_owned(),
         topic: "said-once-topic".to_owned(),
-        ..destination(AlertRecipient::InstanceAdmin, false)
+        // No other test has the server of a member fail.
+        ..destination(AlertRecipient::Member(ella()), false)
     };
     let said = || {
         let lines = log::captured::lines();
-        assert!(!lines.iter().any(|line| line.contains("said-once")));
-        lines
-            .iter()
-            .filter(|line| line.contains("push: the server of a destination of the instance admin"))
-            .count()
+        for place in ["said-once", &ADDRESS.to_string()] {
+            assert!(!lines.iter().any(|line| line.contains(place)), "{place}");
+        }
+        let expected = "push: the server of a destination of a member cannot be reached, and is tried again: \
+                        its certificate is for another name";
+        lines.iter().filter(|line| line.contains(expected)).count()
     };
     assert_eq!(
         way.runtime.block_on(way.servers.send(&to, "text")),
         Sent::Refused
     );
-    assert!(said() > 0);
+    assert_eq!(said(), 1);
     to.failing_since = Some(to.confirmed_at);
     assert_eq!(
         way.runtime.block_on(way.servers.send(&to, "text")),
         Sent::Refused
     );
+    assert_eq!(said(), 1);
 }

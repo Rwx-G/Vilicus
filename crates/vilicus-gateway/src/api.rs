@@ -20,10 +20,12 @@ use hyper::http::request::Parts;
 use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
 use tokio::time::timeout;
+use vilicus_proto::changes::StreamId;
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
-use vilicus_proto::gateway::{GatewayReply, TicketedContent};
+use vilicus_proto::gateway::{GatewayReply, GatewayRequest, SessionRequest, TicketedContent};
 use vilicus_types::{ClientFacingError, Id};
 
+use crate::changes::{self, Begun};
 use crate::client::{AskError, Core, LargePlace};
 use crate::{cookie, external, host, signature};
 
@@ -80,7 +82,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
 /// A route, and the id in the path of a request for it.
 type Found = (&'static Route, Option<Id>);
 
-/// The route of `uri` for `method`, or the answer that there is none. No route has a query yet.
+/// The route of `uri` for `method`, or the answer that there is none.
 fn route(method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
     let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
     let on_path: Vec<Found> = ROUTES.iter().filter_map(of_path).collect();
@@ -98,10 +100,18 @@ fn route(method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>>
             &allowed.join(", "),
         )));
     };
-    if uri.query().is_some() {
-        return Err(Box::new(refusal(ApiError::QueryRefused)));
-    }
+    // What the query says is for the Core, which reads it where it is signed.
+    found
+        .0
+        .is_by_itself(uri.query())
+        .map_err(|refused| Box::new(refusal(refused)))?;
     Ok(*found)
+}
+
+/// The body of an answer.
+pub(crate) enum Answered {
+    Json(ClientJson),
+    Events(Begun),
 }
 
 /// Answers a request with this `head`, for `host`, of a client at the address `from` ([`Core::ask`]) that `has_frame`
@@ -114,18 +124,27 @@ pub(crate) async fn answer(
     body: impl Body<Data = Bytes> + Unpin,
     time: Duration,
     has_frame: bool,
-) -> Response<ClientJson> {
+) -> Response<Answered> {
     let (route, id) = match route(&head.method, &head.uri) {
         Ok(found) => found,
-        Err(refusal) => return *refusal,
+        Err(refusal) => return refusal.map(Answered::Json),
     };
     if !host::is_own_page(&head.method, &head.headers, host) {
-        return refusal(ApiError::CrossSite);
+        return refusal(ApiError::CrossSite).map(Answered::Json);
     }
     let found = (route, id);
     match answer_of(core, from, found, head, body, time, has_frame).await {
         Ok(told) => {
-            let mut response = written(StatusCode::OK, told.json);
+            let mut response = written(StatusCode::OK, told.json).map(Answered::Json);
+            if let Some((stream, place)) = told.stream {
+                Begun::describe(response.headers_mut());
+                response = response.map(|body| match body {
+                    Answered::Json(first) => {
+                        Answered::Events(core.streams.begin(stream, first, place))
+                    }
+                    events => events,
+                });
+            }
             if let Some(cookie) = told.cookie {
                 response.headers_mut().insert(SET_COOKIE, cookie);
             }
@@ -134,7 +153,7 @@ pub(crate) async fn answer(
             }
             response
         }
-        Err(error) => refusal(error),
+        Err(error) => refusal(error).map(Answered::Json),
     }
 }
 
@@ -195,6 +214,8 @@ struct Told {
     cookie: Option<HeaderValue>,
     /// The place of an answer that may be large.
     place: Option<LargePlace>,
+    /// The stream whose first event it is, and its place.
+    stream: Option<(StreamId, changes::Place)>,
 }
 
 /// The answer to a request for a route.
@@ -216,6 +237,14 @@ async fn answer_of(
     let signed = shown.map(|shown| shown.of(head, body.as_deref()));
     let ask = route.ask(id, body.as_deref(), signed)?;
     let links_of = |given: &TicketedContent| external::links_of(given, has_frame);
+    // Before the Core has another stream.
+    let mut of_stream = match ask.request {
+        GatewayRequest::InSession {
+            request: SessionRequest::Changes,
+            ..
+        } => Some(core.streams.place(from).ok_or(ApiError::Busy)?),
+        _ => None,
+    };
     match core.ask(from, ask).await {
         Ok(reply) => {
             let place = match &reply {
@@ -240,6 +269,12 @@ async fn answer_of(
                 json,
                 cookie: cookie::told(reply.session_change()),
                 place,
+                stream: match &reply {
+                    GatewayReply::StreamOpened(opened) => {
+                        of_stream.take().map(|place| (opened.stream, place))
+                    }
+                    _ => None,
+                },
             })
         }
         Err(error) => Err(told(core, &error, route.path, route.changes_state)),

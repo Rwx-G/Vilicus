@@ -9,6 +9,7 @@ use std::net::IpAddr;
 
 use vilicus_types::{Id, InstanceName};
 
+use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
     DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, SessionId,
     SessionProof, SessionState, StepUp, StepUpResult, base64url, from_base64url,
@@ -51,6 +52,13 @@ pub enum GatewayRequest {
         /// What the Gateway read in it, which the Core compares with its own reading.
         request: SessionRequest,
     },
+    /// What there is to say on the change streams, asked for all of them at once. The Core answers when there is
+    /// something, or with nothing after a while, or when it is asked again. A stream that was here and is not any
+    /// more is forgotten, and one that the Core does not know is over.
+    Changes {
+        /// The streams that clients read, at most [`MAX_STREAMS`].
+        open: Vec<HeldStream>,
+    },
     /// The external content of the record `id` for its frame, whose request a browser makes: nothing can sign it. The
     /// ticket was given to a request that was signed (D184).
     FramedContent {
@@ -70,6 +78,8 @@ pub enum SessionRequest {
     State,
     /// The id that the device signs. It is no use of the session.
     SessionId,
+    /// The change stream of the session, in the place of the one it had. It is no use of the session.
+    Changes,
     /// A challenge for [`Self::Prove`]. The Core keeps nothing of it, and it is no use of the session either.
     ProofChallenge,
     /// That the member is still there.
@@ -86,9 +96,11 @@ pub enum SessionRequest {
 impl RequestBody for SessionRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::State | Self::SessionId | Self::ProofChallenge | Self::ExternalContent(_) => {
-                false
-            }
+            Self::State
+            | Self::SessionId
+            | Self::Changes
+            | Self::ProofChallenge
+            | Self::ExternalContent(_) => false,
             Self::Prove(_) | Self::Logout(_) | Self::StepUp(_) => true,
         }
     }
@@ -99,6 +111,7 @@ impl Wire for SessionRequest {
         match self {
             Self::State => Cbor::from("state"),
             Self::SessionId => Cbor::from("session_id"),
+            Self::Changes => Cbor::from("changes"),
             Self::ProofChallenge => Cbor::from("proof_challenge"),
             Self::Prove(proof) => wire::tagged("prove", proof.to_cbor()),
             Self::Logout(scope) => wire::tagged("logout", scope.to_cbor()),
@@ -113,6 +126,7 @@ impl Wire for SessionRequest {
         match read.name {
             "state" => read.no_payload(TYPE).map(|()| Self::State),
             "session_id" => read.no_payload(TYPE).map(|()| Self::SessionId),
+            "changes" => read.no_payload(TYPE).map(|()| Self::Changes),
             "proof_challenge" => read.no_payload(TYPE).map(|()| Self::ProofChallenge),
             "prove" => SessionProof::from_cbor(read.payload(TYPE)?).map(Self::Prove),
             "logout" => LogoutScope::from_cbor(read.payload(TYPE)?).map(Self::Logout),
@@ -179,6 +193,7 @@ impl RequestBody for GatewayRequest {
             | Self::Instance
             | Self::LoginChallenge
             | Self::DeviceNonce(_)
+            | Self::Changes { .. }
             | Self::FramedContent { .. } => false,
             Self::Login(_) => true,
             Self::InSession { request, .. } => request.writes(),
@@ -191,6 +206,9 @@ impl Wire for GatewayRequest {
         match self {
             Self::Listeners { setup } => {
                 wire::tagged("listeners", wire::record([("setup", setup.to_cbor())]))
+            }
+            Self::Changes { open } => {
+                wire::tagged("changes", wire::record([("open", open.to_cbor())]))
             }
             Self::Instance => Cbor::from("instance"),
             Self::LoginChallenge => Cbor::from("login_challenge"),
@@ -230,6 +248,18 @@ impl Wire for GatewayRequest {
                     });
                 }
                 Ok(Self::Listeners { setup })
+            }
+            "changes" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let open: Vec<HeldStream> = fields.required("open")?;
+                fields.finish()?;
+                if open.len() > MAX_STREAMS {
+                    return Err(DecodeError::Invalid {
+                        type_name: TYPE,
+                        reason: "too many streams",
+                    });
+                }
+                Ok(Self::Changes { open })
             }
             "instance" => read.no_payload(TYPE).map(|()| Self::Instance),
             "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
@@ -323,6 +353,10 @@ pub enum GatewayReply {
     Session(SessionState),
     /// To [`SessionRequest::SessionId`].
     SessionId(SessionId),
+    /// To [`SessionRequest::Changes`].
+    StreamOpened(OpenedStream),
+    /// To [`GatewayRequest::Changes`]: what each stream that has something to say says.
+    Changes(Vec<StreamNews>),
     /// To [`SessionRequest::ProofChallenge`].
     ProofChallenge(LoginChallenge),
     /// To [`SessionRequest::Prove`]: the session goes on.
@@ -388,6 +422,8 @@ impl GatewayReply {
             | Self::DeviceNonce(_)
             | Self::Session(_)
             | Self::SessionId(_)
+            | Self::StreamOpened(_)
+            | Self::Changes(_)
             | Self::ProofChallenge(_)
             | Self::Proven(_)
             | Self::StepUp(_)
@@ -410,6 +446,8 @@ impl Wire for GatewayReply {
             Self::TicketedContent(content) => wire::tagged("ticketed_content", content.to_cbor()),
             Self::Session(state) => wire::tagged("session", state.to_cbor()),
             Self::SessionId(id) => wire::tagged("session_id", id.to_cbor()),
+            Self::StreamOpened(opened) => wire::tagged("stream_opened", opened.to_cbor()),
+            Self::Changes(news) => wire::tagged("changes", news.to_cbor()),
             Self::LoggedOut(scope) => wire::tagged("logged_out", scope.to_cbor()),
             Self::StepUp(result) => wire::tagged("step_up", result.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
@@ -431,6 +469,8 @@ impl Wire for GatewayReply {
             "ticketed_content" => TicketedContent::from_cbor(payload).map(Self::TicketedContent),
             "session" => SessionState::from_cbor(payload).map(Self::Session),
             "session_id" => SessionId::from_cbor(payload).map(Self::SessionId),
+            "stream_opened" => OpenedStream::from_cbor(payload).map(Self::StreamOpened),
+            "changes" => Vec::from_cbor(payload).map(Self::Changes),
             "logged_out" => LogoutScope::from_cbor(payload).map(Self::LoggedOut),
             "step_up" => StepUpResult::from_cbor(payload).map(Self::StepUp),
             "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
@@ -625,7 +665,8 @@ impl Wire for TemporaryCertificate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::sample;
+    use crate::changes::{STREAM_ID_LEN, StreamId};
+    use crate::client::{Changed, ChangedRecord, sample};
     use crate::wire::{ByteString, decode, encode};
 
     fn addresses(count: usize) -> Vec<ListenerAddress> {
@@ -655,6 +696,10 @@ mod tests {
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
             GatewayRequest::DeviceNonce(sample::id()),
+            GatewayRequest::Changes { open: Vec::new() },
+            GatewayRequest::Changes {
+                open: vec![HELD; MAX_STREAMS],
+            },
             GatewayRequest::FramedContent {
                 session: secret(),
                 id: sample::id(),
@@ -664,6 +709,7 @@ mod tests {
         let in_session = [
             SessionRequest::State,
             SessionRequest::SessionId,
+            SessionRequest::Changes,
             SessionRequest::ProofChallenge,
             SessionRequest::Prove(sample::session_proof()),
             SessionRequest::Logout(LogoutScope::ThisSession),
@@ -684,11 +730,13 @@ mod tests {
                 | GatewayRequest::Instance
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::DeviceNonce(_)
+                | GatewayRequest::Changes { .. }
                 | GatewayRequest::FramedContent { .. } => false,
                 GatewayRequest::Login(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
                     SessionRequest::State
                     | SessionRequest::SessionId
+                    | SessionRequest::Changes
                     | SessionRequest::ProofChallenge
                     | SessionRequest::ExternalContent(_) => false,
                     SessionRequest::Prove(_)
@@ -741,16 +789,29 @@ mod tests {
         assert_eq!(format!("{ticket:?}"), "ContentTicket");
     }
 
+    const STREAM: StreamId = StreamId::from_bytes([7; STREAM_ID_LEN]);
+
+    const HELD: HeldStream = HeldStream {
+        stream: STREAM,
+        told: 3,
+    };
+
     #[test]
-    fn more_addresses_than_the_bound_are_refused() {
-        let request = GatewayRequest::Listeners {
-            setup: addresses(MAX_SETUP_ADDRESSES + 1),
-        };
-        let bytes = encode(&request).expect("in the profile");
-        assert!(matches!(
-            decode::<GatewayRequest>(&bytes),
-            Err(DecodeError::Invalid { .. })
-        ));
+    fn more_addresses_or_streams_than_the_bound_are_refused() {
+        for request in [
+            GatewayRequest::Listeners {
+                setup: addresses(MAX_SETUP_ADDRESSES + 1),
+            },
+            GatewayRequest::Changes {
+                open: vec![HELD; MAX_STREAMS + 1],
+            },
+        ] {
+            let bytes = encode(&request).expect("in the profile");
+            assert!(matches!(
+                decode::<GatewayRequest>(&bytes),
+                Err(DecodeError::Invalid { .. })
+            ));
+        }
     }
 
     #[test]
@@ -769,6 +830,16 @@ mod tests {
         TemporaryCertificate {
             certificate: vec![0x30, 0x01],
             private_key: vec![0xc9, 0xaf],
+        }
+    }
+
+    fn changed() -> Changed {
+        Changed {
+            everything: false,
+            records: vec![ChangedRecord {
+                id: sample::id(),
+                version: u64::MAX,
+            }],
         }
     }
 
@@ -821,6 +892,22 @@ mod tests {
             GatewayReply::SessionId(SessionId {
                 session: ByteString(vec![5; 16]),
             }),
+            GatewayReply::StreamOpened(OpenedStream {
+                stream: STREAM,
+                first: changed(),
+            }),
+            GatewayReply::Changes(vec![
+                StreamNews {
+                    stream: STREAM,
+                    number: 4,
+                    changed: Some(changed()),
+                },
+                StreamNews {
+                    stream: STREAM,
+                    number: 0,
+                    changed: None,
+                },
+            ]),
             GatewayReply::ProofChallenge(challenge),
             GatewayReply::Proven(state),
             GatewayReply::TicketedContent(TicketedContent {

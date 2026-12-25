@@ -265,6 +265,28 @@ export interface SessionId {
   readonly session: Base64Url;
 }
 
+/** A record that changed. */
+export interface ChangedRecord {
+  /** Its id. */
+  readonly id: Id;
+  /** A number that goes up with each change told on this stream, and means nothing on another. */
+  readonly version: Uint64;
+}
+
+/**
+ * That something changed which the member may read. It says which record, and nothing of what is in it: the
+ * client reads that with a request it signs.
+ */
+export interface Changed {
+  /**
+   * Whether to read everything again that is shown. It is so for the first notice of a stream: what changed
+   * before it was told nowhere.
+   */
+  readonly everything: boolean;
+  /** The records that changed. */
+  readonly records: ReadonlyArray<ChangedRecord>;
+}
+
 /** That the member of a session is still there. */
 export interface SessionProof {
   /** The token of the challenge. */
@@ -342,6 +364,11 @@ export const routes = {
    * it, and the one before is good for this question alone, until the new one is used.
    */
   sessionId: { method: "GET", path: "/api/v1/session/id", takesId: false, changesState: false, inSession: true },
+  /**
+   * Opens the stream of the changes that the member may read, as server-sent events: the data of each is one
+   * answer. It is the one stream of the session, and does not make the session last longer.
+   */
+  changes: { method: "GET", path: "/api/v1/changes", takesId: false, changesState: false, inSession: true },
   /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
   proofChallenge: { method: "POST", path: "/api/v1/session/proof/challenge", takesId: false, changesState: false, inSession: true },
   /** Proves it, and the session goes on. */
@@ -386,6 +413,11 @@ export interface Answers {
    * it, and the one before is good for this question alone, until the new one is used.
    */
   readonly sessionId: SessionId;
+  /**
+   * Opens the stream of the changes that the member may read, as server-sent events: the data of each is one
+   * answer. It is the one stream of the session, and does not make the session last longer.
+   */
+  readonly changes: Changed;
   /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
   readonly proofChallenge: LoginChallenge;
   /** Proves it, and the session goes on. */
@@ -409,3 +441,6 @@ export const signing = {
   possessionDomain: "vilicus/v1/device-pop",
   sessionDomain: "vilicus/v1/session",
 } as const;
+
+/** The query of a request that the page makes by itself, and not because its member did something: it does not make the session last. It is signed with the path. */
+export const byItself = "by-itself";

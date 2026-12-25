@@ -241,7 +241,7 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
                 tokio::spawn(async move { one.ask(None, LOOK).await })
             })
             .collect();
-        asked(&fake, REQUESTS_AT_ONCE - 1).await;
+        asked(&fake, REQUESTS_OF_CLIENTS).await;
         let question = GatewayRequest::Listeners { setup: Vec::new() };
         assert!(core.ask(None, Ask::read(question)).await.is_ok());
         assert!(clients.iter().filter(|client| client.is_finished()).count() < REQUESTS_AT_ONCE);
@@ -249,7 +249,7 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
             assert!(client.await.expect("ran").is_ok());
         }
     });
-    assert_eq!(most.load(Ordering::SeqCst), REQUESTS_AT_ONCE - 1);
+    assert_eq!(most.load(Ordering::SeqCst), REQUESTS_OF_CLIENTS);
 }
 
 /// One device that sends requests and leaves holds its own share of the places, and no more: another is served
@@ -307,7 +307,7 @@ fn a_request_without_a_place_was_not_sent() {
     runtime().block_on(async {
         for (places, count) in [
             (&share, REQUESTS_OF_ONE_PEER),
-            (&core.peer.of_clients, REQUESTS_AT_ONCE - 1),
+            (&core.peer.of_clients, REQUESTS_OF_CLIENTS),
         ] {
             let held = places.try_acquire_many(count.try_into().expect("few"));
             let held = held.expect("all are free");

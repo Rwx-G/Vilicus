@@ -10,9 +10,10 @@ use hyper::body::{Frame, SizeHint};
 use hyper::header::{COOKIE, ORIGIN};
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
+use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    Asked, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made,
-    Method as RouteMethod, SessionId, StepUpResult,
+    Asked, BY_ITSELF, Changed, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope,
+    Made, Method as RouteMethod, SessionId, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -105,7 +106,11 @@ fn answer_with(
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(answer(core, None, &host, &head, body, time, true));
+        .block_on(answer(core, None, &host, &head, body, time, true))
+        .map(|body| match body {
+            Answered::Json(json) => json,
+            Answered::Events(_) => panic!("a stream"),
+        });
     let header = |name| response.headers().get(name).expect("there");
     assert_eq!(header(CONTENT_TYPE), "application/json");
     assert_eq!(header(CACHE_CONTROL), "no-store");
@@ -171,6 +176,7 @@ fn login() -> String {
 }
 
 const LOGIN: &str = "/api/v1/login";
+const CHANGES: &str = "/api/v1/changes";
 
 fn core(socket: PathBuf) -> Core {
     Core::at(socket, Duration::from_millis(300))
@@ -246,10 +252,9 @@ fn a_get_asks_the_core_for_nothing_that_writes() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     let mut called = 0;
-    for route in ROUTES
-        .iter()
-        .filter(|route| route.method == RouteMethod::Get)
-    {
+    // The answer of a stream is no JSON: `server/tests/streams.rs` has it.
+    let is_read = |route: &&Route| route.method == RouteMethod::Get && route.path != CHANGES;
+    for route in ROUTES.iter().filter(is_read) {
         let (status, _) = ask(&core, &method_of(route), &target(route));
         // The Core of this test has no record.
         let expected = match route.takes_id && route.needs_session {
@@ -309,6 +314,29 @@ fn a_query_that_no_route_declares_is_refused() {
         }
     }
     assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
+/// Story 7.8: that a page asks by itself is for the Core to know, which reads it in the path that is signed. A route
+/// that changes something does not take it.
+#[test]
+fn a_read_that_a_page_makes_by_itself_reaches_the_core_as_one() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let marked = |route: &Route| format!("{}?{BY_ITSELF}", target(route));
+    for route in ROUTES {
+        if route.needs_session && route.method == RouteMethod::Get {
+            continue;
+        }
+        let (status, body) = ask(&core, &method_of(route), &marked(route));
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{}", route.path);
+        assert_eq!(body["code"], "gateway.query_refused");
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+
+    let path = format!("/api/v1/session?{BY_ITSELF}");
+    assert_eq!(ask(&core, &Method::GET, &path).0, StatusCode::OK);
+    let expected = in_session(SessionRequest::State, "GET", &path, "");
+    assert_eq!(fake.asked(), [expected]);
 }
 
 fn refused(code: &'static str, key: &'static str, retry_class: RetryClass) -> ClientError {
@@ -569,6 +597,15 @@ fn a_reply_to_another_request_is_none() {
             },
             ticket: ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]),
         }),
+        GatewayReply::StreamOpened(OpenedStream {
+            stream: StreamId::from_bytes([0; STREAM_ID_LEN]),
+            first: Changed {
+                everything: true,
+                records: Vec::new(),
+            },
+        }),
+        // For the streams that are open, and no answer of a route.
+        GatewayReply::Changes(Vec::new()),
         // What goes to the origin of external content alone.
         GatewayReply::ExternalContent(ExternalContent {
             member: member(),

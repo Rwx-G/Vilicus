@@ -51,7 +51,9 @@ pub use call::Call;
 pub use error::ApiError;
 pub use json::{ClientJson, ClientType, JsonRefused};
 pub(crate) use json::{base64url, bytes as from_base64url};
-pub use route::{Ask, Asked, LinksOf, Made, MadeOf, Method, ROUTES, Route, read_signed};
+pub use route::{
+    Ask, Asked, BY_ITSELF, LinksOf, Made, MadeOf, Method, ROUTES, ReadRequest, Route, read_signed,
+};
 
 /// Port of the origin of external content, on the name of the instance (D139, D182).
 pub const CONTENT_PORT: u16 = 8443;
@@ -336,6 +338,28 @@ client_type! {
     SessionId {
         /// What the device signs from now on. The counter begins again.
         session: ByteString,
+    }
+}
+
+client_type! {
+    /// That something changed which the member may read. It says which record, and nothing of what is in it: the
+    /// client reads that with a request it signs.
+    Changed {
+        /// Whether to read everything again that is shown. It is so for the first notice of a stream: what changed
+        /// before it was told nowhere.
+        everything: bool,
+        /// The records that changed.
+        records: Vec<ChangedRecord>,
+    }
+}
+
+client_type! {
+    /// A record that changed.
+    ChangedRecord {
+        /// Its id.
+        id: Id,
+        /// A number that goes up with each change told on this stream, and means nothing on another.
+        version: u64,
     }
 }
 

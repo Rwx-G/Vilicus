@@ -62,6 +62,7 @@ use super::ceremony::{
     Accepted, Assertion, Challenge, Passkey, Refusal, Registering, Registration, RelyingParty,
     SignIn, Stored, USER_HANDLE_LEN, UserHandle,
 };
+use super::changes::Streams;
 use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
 use super::step_up::{NotTaken, Requests, StepUpAction};
@@ -74,6 +75,7 @@ use crate::log;
 
 mod devices;
 mod requests;
+mod streams;
 
 pub use requests::Admitted;
 
@@ -212,6 +214,7 @@ struct State {
     endings: u64,
     requests: Requests,
     tickets: Tickets,
+    streams: Streams,
     registering: VecDeque<Begun>,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
@@ -235,11 +238,12 @@ impl State {
         true
     }
 
-    /// Forgets what waits in sessions that are over.
+    /// Forgets what waits in sessions that are over, and ends their streams.
     fn forget_ended(&mut self, now: Duration) {
         let lasting = self.sessions.handles(now);
         self.requests.keep_of(|session| lasting.contains(session));
         self.tickets.keep_of(|session| lasting.contains(session));
+        self.streams.keep_of(|session| lasting.contains(session));
     }
 }
 
@@ -412,6 +416,7 @@ impl Access {
                 endings: 0,
                 requests: Requests::default(),
                 tickets: Tickets::default(),
+                streams: Streams::default(),
                 registering: VecDeque::new(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),

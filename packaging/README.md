@@ -378,7 +378,8 @@ systemctl reload-or-restart vilicus-gateway
   name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
     HTTP, `http://<the name>:8123` for example, is no longer reached from these browsers. Names below it are not
-    concerned, nor are addresses.
+    concerned, nor are addresses. There is a second reason: browsers send the cookie of a session to every port of its
+    name, so another service at `https://<the name>:8123` would get the session of each member who opens it.
   - *If the certificate expires or is lost,* the browser refuses the instance and offers no way past the warning. No data
     is lost, the Core runs and the host's CLI works. Install a valid certificate for the same name, as above: nothing has
     to be done on the devices. With a private authority, it has to be one they trust. Watch the expiry.

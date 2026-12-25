@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, chown};
 use std::os::unix::net::{UnixListener, UnixStream as Blocking};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
@@ -18,7 +18,7 @@ use crate::keys::tests::key_memory;
 use crate::push::tests::destination;
 use crate::record::tests::scratch_dir;
 use crate::record::tests_call::ella;
-use crate::sockets::tests::runtime;
+use crate::sockets::tests::{own_user, runtime};
 
 const ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
 const OPEN: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
@@ -194,6 +194,32 @@ fn a_push_goes_to_a_server_with_a_certificate_the_host_trusts() {
         let to = destination(AlertRecipient::InstanceAdmin, false);
         assert_eq!(request, *ntfy::publish_request(&to, "text"));
     }
+}
+
+/// The Core takes a way out from the user alone whom systemd made the directory for.
+#[test]
+fn a_proxy_that_is_not_the_one_of_its_directory_is_told_nothing() {
+    let certificate = certificate();
+    let (serve, asked) = server(&certificate, b"HTTP/1.1 200 OK\r\n\r\n");
+    let way = Way::new(&pem(&certificate), PATIENT, serve);
+    let directory = way.servers.socket.parent().expect("a parent");
+    let refuses = || {
+        assert_eq!(way.push_to_address(), Sent::Refused);
+        assert!(asked.try_recv().is_err());
+    };
+    // One others may write in.
+    for mode in [0o775, 0o757] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(mode)).expect("set");
+        refuses();
+    }
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o755)).expect("set");
+    // One of another user than who listens there: only root can set it up.
+    if own_user() == 0 {
+        chown(directory, Some(1), None).expect("given");
+        refuses();
+        chown(directory, Some(0), None).expect("taken back");
+    }
+    assert_eq!(way.push_to_address(), Sent::Taken);
 }
 
 /// Neither the topic nor the token is seen by a server that is not the one that is meant.

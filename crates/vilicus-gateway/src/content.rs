@@ -130,14 +130,16 @@ async fn html_of(
         return Err(ApiError::BodyRefused);
     }
     let session = cookie::session(&head.headers).ok_or(ApiError::SessionEnded)?;
-    let place = core.place_of_large(from).await.ok_or(ApiError::Busy)?;
     let ask = Ask::read(GatewayRequest::FramedContent {
         session,
         id,
         ticket,
     });
     match core.ask(from, ask).await {
-        Ok(GatewayReply::ExternalContent(content)) => Ok((content.html, place)),
+        Ok(GatewayReply::ExternalContent(content)) => {
+            let place = core.place_of_large(from, content.member);
+            Ok((content.html, place.ok_or(ApiError::Busy)?))
+        }
         Ok(_) => {
             core.other_answers.line(format_args!(
                 "the Core gave another answer than that to {CONTENT_PATH}"

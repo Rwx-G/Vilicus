@@ -226,7 +226,11 @@ pub(crate) fn secret() -> SessionSecret {
 
 /// The cookie that shows it.
 pub(crate) fn session_cookie() -> String {
-    format!("__Host-vilicus-session={}", secret().to_text())
+    cookie_of(&secret())
+}
+
+fn cookie_of(secret: &SessionSecret) -> String {
+    format!("__Host-vilicus-session={}", secret.to_text())
 }
 
 /// What a device sends with a request, by its form alone: no Core of these tests looks at it.
@@ -240,8 +244,13 @@ pub(crate) const SIGNED: [(&str, &str); 2] = [
 
 /// The lines of the head that show the session, and that a request is signed.
 pub(crate) fn session_lines() -> String {
+    session_lines_of(&secret())
+}
+
+/// The same for another session.
+pub(crate) fn session_lines_of(secret: &SessionSecret) -> String {
     let signed = SIGNED.map(|(name, value)| format!("\r\n{name}: {value}"));
-    format!("Cookie: {}{}", session_cookie(), signed.concat())
+    format!("Cookie: {}{}", cookie_of(secret), signed.concat())
 }
 
 /// `request` of the session, as the Gateway makes it of one with these parts.

@@ -321,7 +321,7 @@ fn no_get_of_the_client_api_changes_anything() {
         else {
             panic!("no response to {}", route.path);
         };
-        let is_of_a_record = route.reads_content;
+        let is_of_a_record = route.takes_id && route.needs_session;
         match result {
             // There is no record with external content yet.
             Err(refused) if is_of_a_record => {

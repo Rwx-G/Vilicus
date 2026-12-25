@@ -48,6 +48,7 @@ impl Held {
         let html = self.contents.get(&id).filter(|_| *session == SESSION);
         let html = html.map(|html| normalized(html));
         Ok(ExternalContent {
+            member: Id::from_bytes(MEMBER).expect("an id"),
             html: html.ok_or(ApiError::NotFound.to_client_error())?,
             is_cut: false,
         })
@@ -62,6 +63,9 @@ fn ticket_of(id: Id) -> ContentTicket {
 
 /// The one session that may read them, which the browsers of the tests show.
 const SESSION: SessionSecret = SessionSecret::from_bytes([0x75; SESSION_SECRET_LEN]);
+
+/// Whose it is: an id of version 7.
+const MEMBER: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x75];
 
 /// Runs the Core over new files in `directory`, beside the `core.db` that `--create-core-db` made there, with one
 /// record for each member of the JSON object in the file

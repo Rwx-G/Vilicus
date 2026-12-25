@@ -21,7 +21,7 @@ use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
 use tokio::time::timeout;
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
-use vilicus_proto::gateway::TicketedContent;
+use vilicus_proto::gateway::{GatewayReply, TicketedContent};
 use vilicus_types::{ClientFacingError, Id};
 
 use crate::client::{AskError, Core, LargePlace};
@@ -214,20 +214,17 @@ async fn answer_of(
     let body = body_of(route, &head.headers, body, time).await?;
     let signed = shown.map(|shown| shown.of(head, body.as_deref()));
     let ask = route.ask(id, body.as_deref(), signed)?;
-    let place = if route.reads_content {
-        Some(core.place_of_large(from).await.ok_or(ApiError::Busy)?)
-    } else {
-        None
-    };
     let links_of = |given: &TicketedContent| external::links_of(given, has_frame);
     match core.ask(from, ask).await {
-        Ok(reply) => match (route.answer)(&reply, &links_of) {
-            Some(json) => Ok(Told {
-                json,
-                cookie: cookie::told(reply.session_change()),
-                place,
-            }),
-            None => Err({
+        Ok(reply) => {
+            let place = match &reply {
+                GatewayReply::TicketedContent(given) => {
+                    let place = core.place_of_large(from, given.content.member);
+                    Some(place.ok_or(ApiError::Busy)?)
+                }
+                _ => None,
+            };
+            let json = (route.answer)(&reply, &links_of).ok_or_else(|| {
                 core.other_answers.line(format_args!(
                     "the Core gave another answer than that to {}",
                     route.path
@@ -237,8 +234,13 @@ async fn answer_of(
                 } else {
                     ApiError::UnexpectedReply
                 }
-            }),
-        },
+            })?;
+            Ok(Told {
+                json,
+                cookie: cookie::told(reply.session_change()),
+                place,
+            })
+        }
         Err(error) => Err(told(core, &error, route.path, route.changes_state)),
     }
 }

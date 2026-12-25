@@ -94,8 +94,6 @@ pub struct Route {
     pub changes_state: bool,
     /// Whether it is for who is logged in alone, and so signed by their device. The others cannot use a session.
     pub needs_session: bool,
-    /// Whether its answer is made of external content, and so may be large.
-    pub reads_content: bool,
     /// What a request with the id of its path, for a route that takes one, and this body, or none, is made into.
     pub make: MadeOf,
     /// What the client gets of the reply; `None` for the reply to another request.
@@ -257,16 +255,6 @@ macro_rules! of_route {
     };
 }
 
-/// Whether an answer is made of external content.
-macro_rules! reads_content {
-    (by links) => {
-        true
-    };
-    ($($other:tt)*) => {
-        false
-    };
-}
-
 /// What the client gets of a reply: what it holds as it is, the links of the external HTML in it, or the `$part` of
 /// it that is for a client.
 macro_rules! of_reply {
@@ -325,7 +313,6 @@ macro_rules! client_routes {
                     changes_state $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
                 ),
                 needs_session: of_route!(needs_session $($scope)?),
-                reads_content: reads_content!($(by $by)?),
                 make: of_route!(
                     make $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
                 ),
@@ -558,11 +545,6 @@ pub(super) mod tests {
             }
         }
         assert!(of_session > 0);
-        assert!(
-            ROUTES
-                .iter()
-                .all(|route| route.needs_session || !route.reads_content)
-        );
     }
 
     /// What a client sends for `route`, by its form alone.

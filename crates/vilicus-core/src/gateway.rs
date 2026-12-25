@@ -21,8 +21,8 @@ use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
 use vilicus_proto::client::{ApiError, InstanceState, LogoutScope, StepUpResult};
 use vilicus_proto::gateway::{
-    ExternalContent, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
-    SessionRequest, TemporaryCertificate,
+    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming, SessionRequest,
+    TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_types::{
@@ -401,7 +401,7 @@ impl Service for GatewayService {
 }
 
 /// No module has a record with external content to show yet: the first one is looked for here.
-async fn no_content(_: Partition, _: Id) -> Option<ExternalContent> {
+async fn no_content(_: Partition, _: Id) -> Option<external::Found> {
     None
 }
 

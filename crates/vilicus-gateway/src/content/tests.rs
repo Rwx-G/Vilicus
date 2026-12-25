@@ -10,7 +10,9 @@ use vilicus_types::{ClientFacingError, InstanceName};
 
 use super::*;
 use crate::listener::Kind;
-use crate::test_support::{Answer, FakeCore, NOT_SET_UP, SOON, scratch, secret, session_cookie};
+use crate::test_support::{
+    Answer, FakeCore, NOT_SET_UP, SOON, member, scratch, secret, session_cookie,
+};
 
 const NAME: &str = "vilicus.example.org";
 const HOST: &str = "vilicus.example.org:8443";
@@ -27,6 +29,7 @@ fn ending(last: &str) -> String {
 
 fn of(html: &str) -> Answer {
     Ok(GatewayReply::ExternalContent(ExternalContent {
+        member: member(),
         html: html.to_owned(),
         is_cut: false,
     }))
@@ -285,6 +288,7 @@ fn large_answers_fit_in_the_memory_of_the_unit() {
     for html in [quotes, links] {
         let given = TicketedContent {
             content: ExternalContent {
+                member: member(),
                 html,
                 is_cut: false,
             },

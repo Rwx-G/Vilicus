@@ -252,7 +252,7 @@ fn a_get_asks_the_core_for_nothing_that_writes() {
     {
         let (status, _) = ask(&core, &method_of(route), &target(route));
         // The Core of this test has no record.
-        let expected = match route.reads_content {
+        let expected = match route.takes_id && route.needs_session {
             true => StatusCode::NOT_FOUND,
             false => StatusCode::OK,
         };
@@ -447,7 +447,6 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         takes_id: false,
         changes_state,
         needs_session: false,
-        reads_content: false,
         make: |_, _| Ok(Made::read(Asked::OfAnybody(GatewayRequest::Instance))),
         answer: |_, _| None,
     }
@@ -561,6 +560,7 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::StepUp(StepUpResult::Done),
         GatewayReply::TicketedContent(TicketedContent {
             content: ExternalContent {
+                member: member(),
                 html: String::new(),
                 is_cut: false,
             },
@@ -568,6 +568,7 @@ fn a_reply_to_another_request_is_none() {
         }),
         // What goes to the origin of external content alone.
         GatewayReply::ExternalContent(ExternalContent {
+            member: member(),
             html: String::new(),
             is_cut: false,
         }),

@@ -432,6 +432,8 @@ impl Wire for GatewayReply {
 /// mean harm. The Gateway alone reads it as HTML, since the Core reads none (D182).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ExternalContent {
+    /// The member whose session asked, for the Gateway to give each a share of what such answers take.
+    pub member: Id,
     /// The HTML, as it came but for NFC, the form that every text of the protocol has.
     pub html: String,
     /// Whether the record had more, which the Core left out: no message holds more than some.
@@ -449,6 +451,7 @@ impl fmt::Debug for ExternalContent {
 impl Wire for ExternalContent {
     fn to_cbor(&self) -> Cbor {
         wire::record([
+            ("member", self.member.to_cbor()),
             ("html", self.html.to_cbor()),
             ("is_cut", self.is_cut.to_cbor()),
         ])
@@ -457,6 +460,7 @@ impl Wire for ExternalContent {
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let mut fields = Fields::open(value, "ExternalContent")?;
         let content = Self {
+            member: fields.required("member")?,
             html: fields.required("html")?,
             is_cut: fields.required("is_cut")?,
         };
@@ -774,6 +778,7 @@ mod tests {
             proof_minutes: 15,
         };
         let content = |is_cut| ExternalContent {
+            member: sample::member(),
             html: "<p>".to_owned(),
             is_cut,
         };

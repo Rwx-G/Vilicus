@@ -32,14 +32,17 @@ impl Language {
     }
 }
 
-/// An element that decides how what is in it is read. The others are not kept.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Open {
-    /// `svg` or `math`.
-    Root(Language),
-    /// One whose content is HTML, by its name.
-    Html(Vec<u8>),
+/// An element that is open.
+struct Open {
+    /// As a tag names it: in lowercase.
+    name: Vec<u8>,
+    language: Language,
+    /// Whether its content is HTML, and if so, whether an element of HTML began in it.
+    html: Option<HoldsElement>,
 }
+
+/// Whether HTML holds an element. Which of them are open is not kept, so all is said to be, once one was.
+type HoldsElement = bool;
 
 /// What a tag does to what is left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,26 +52,62 @@ pub(super) enum Goes {
     EndsWithTag,
     /// The tag is HTML that follows it.
     EndsBeforeTag,
+    /// The end tag is for an element around it, if one of that name is open there.
+    AsAround,
 }
 
 /// An element of another language that is left out with its content.
 pub(super) struct Foreign {
-    /// The outermost first, and no more than [`MAX_DEPTH`]: what is deeper ends early, and its text is shown.
+    /// The outermost first, and no more than [`MAX_DEPTH`].
     open: Vec<Open>,
     was_in_html: bool,
+    has_lost: bool,
 }
 
 impl Foreign {
-    pub(super) fn new(language: Language) -> Self {
-        Self {
-            open: vec![Open::Root(language)],
+    pub(super) fn new(language: Language, name: &[u8]) -> Self {
+        let mut foreign = Self {
+            open: Vec::new(),
             was_in_html: false,
-        }
+            has_lost: false,
+        };
+        foreign.push(name, language, None);
+        foreign
     }
 
-    /// Whether the last tag was read as one of HTML.
+    /// Whether the last start tag was read as one of HTML.
     pub(super) fn was_in_html(&self) -> bool {
         self.was_in_html
+    }
+
+    /// Whether a browser may show something of what was left out, as text or by ending it sooner.
+    pub(super) fn has_lost(&self) -> bool {
+        self.has_lost
+    }
+
+    /// Whether what follows is right in an element of HTML.
+    pub(super) fn is_in_element_of_html(&self) -> bool {
+        self.open.last().is_some_and(|open| open.html == Some(true))
+    }
+
+    /// Whether an element with HTML in it is open.
+    pub(super) fn has_html(&self) -> bool {
+        self.open.iter().any(|open| open.html.is_some())
+    }
+
+    /// Takes text, which is shown in some elements and not in others.
+    pub(super) fn text(&mut self, text: &[u8]) {
+        let is_in = |names: &[&[u8]]| {
+            let mut open = self.open.iter();
+            open.any(|open| names.contains(&open.name.as_slice()))
+        };
+        let is_math = |open: &Open| open.language == Language::MathMl;
+        let is_shown = !is_in(&[b"title", b"desc", b"metadata", b"style", b"script"])
+            && !is_in(&[b"annotation", b"annotation-xml"])
+            && (is_in(&[b"text", b"foreignobject"]) || self.open.iter().any(is_math));
+        if is_shown && !text.trim_ascii().is_empty() {
+            self.has_lost = true;
+        }
     }
 
     pub(super) fn start(
@@ -77,43 +116,39 @@ impl Foreign {
         attributes: &Attributes,
         is_self_closing: bool,
     ) -> Goes {
-        let Some(Open::Root(language)) = self.open.last() else {
-            self.was_in_html = true;
-            if let Some(inner) = Language::of(name)
-                && !is_self_closing
-            {
-                self.push(Open::Root(inner));
-            }
-            return Goes::On;
+        let Some(last) = self.open.last_mut() else {
+            return Goes::EndsBeforeTag;
         };
-        self.was_in_html = false;
-        if ends_foreign(name, attributes) {
+        self.was_in_html = last.html.is_some();
+        let language = if let Some(holds_element) = &mut last.html {
+            let Some(inner) = Language::of(name) else {
+                *holds_element = true;
+                self.has_lost = true;
+                return Goes::On;
+            };
+            inner
+        } else if ends_foreign(name, attributes) {
             return self.leave_for_html();
-        }
-        if is_self_closing {
-            return Goes::On;
-        }
-        let language = *language;
-        if Language::of(name) == Some(language) {
-            self.push(Open::Root(language));
-        } else if language.has_html_in(name, attributes) {
-            self.push(Open::Html(name.to_vec()));
+        } else if last.name == b"annotation-xml" && name == b"svg" {
+            Language::Svg
+        } else {
+            last.language
+        };
+        if !is_self_closing {
+            let html = language.has_html_in(name, attributes).then_some(false);
+            self.push(name, language, html);
         }
         Goes::On
     }
 
     pub(super) fn end(&mut self, name: &[u8]) -> Goes {
-        let is_in_html = matches!(self.open.last(), Some(Open::Html(_)));
-        if !is_in_html && matches!(name, b"br" | b"p") {
+        if matches!(name, b"br" | b"p") {
             return self.leave_for_html();
         }
-        let is_it = |open: &Open| match open {
-            Open::Root(language) => Language::of(name) == Some(*language),
-            Open::Html(of) => of == name,
+        let Some(index) = self.open.iter().rposition(|open| open.name == name) else {
+            return Goes::AsAround;
         };
-        if let Some(index) = self.open.iter().rposition(is_it) {
-            self.open.truncate(index);
-        }
+        self.open.truncate(index);
         if self.open.is_empty() {
             Goes::EndsWithTag
         } else {
@@ -121,23 +156,28 @@ impl Foreign {
         }
     }
 
-    /// Goes back to the last element with HTML in it, or ends.
+    /// Goes back to the last element with HTML in it, for an element of HTML, or ends.
     fn leave_for_html(&mut self) -> Goes {
-        let last = self
-            .open
-            .iter()
-            .rposition(|open| matches!(open, Open::Html(_)));
-        self.open.truncate(last.map_or(0, |index| index + 1));
-        if self.open.is_empty() {
-            Goes::EndsBeforeTag
-        } else {
-            Goes::On
+        while let Some(last) = self.open.last_mut() {
+            if let Some(holds_element) = &mut last.html {
+                *holds_element = true;
+                self.has_lost = true;
+                return Goes::On;
+            }
+            self.open.pop();
         }
+        Goes::EndsBeforeTag
     }
 
-    fn push(&mut self, open: Open) {
+    fn push(&mut self, name: &[u8], language: Language, html: Option<HoldsElement>) {
         if self.open.len() < MAX_DEPTH {
-            self.open.push(open);
+            self.open.push(Open {
+                name: name.to_vec(),
+                language,
+                html,
+            });
+        } else {
+            self.has_lost = true;
         }
     }
 }

@@ -13,10 +13,11 @@ fn id() -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [9; 10]).expect("an id")
 }
 
-fn content() -> ExternalContent {
-    ExternalContent {
+/// What a record has, of which the module left something out.
+fn found() -> Found {
+    Found {
         html: "<p>".to_owned(),
-        is_cut: false,
+        is_cut: true,
     }
 }
 
@@ -30,7 +31,7 @@ fn asked(
     let find = async |place, asked| {
         looked_in.set(Some(place));
         assert_eq!(asked, id());
-        (partition == Some(place)).then(content)
+        (partition == Some(place)).then(found)
     };
     let given = core.wait(async {
         let by = core.access.admitted_for_tests(session)?;
@@ -44,7 +45,12 @@ fn asked(
 fn a_member_sees_what_is_in_their_own_partition_and_nothing_else() {
     let (core, session) = Core::with_a_session("external-own");
     let own = Some(Partition::Member(ella()));
-    assert_eq!(asked(&core, &session, own), (Ok(content()), own));
+    let content = ExternalContent {
+        member: ella(),
+        html: "<p>".to_owned(),
+        is_cut: true,
+    };
+    assert_eq!(asked(&core, &session, own), (Ok(content), own));
     // Another member's is told as one that does not exist.
     for partition in [
         None,
@@ -63,12 +69,15 @@ fn a_ticket_goes_with_what_the_member_may_see() {
     let (core, session) = Core::with_a_session("external-ticket");
     let by = core.access.admitted_for_tests(&session).expect("lasts");
     let given = |partition| {
-        let find = async |place, _| (partition == place).then(content);
+        let find = async |place, _| (partition == place).then(found);
         core.wait(ticketed(&core.access, &by, id(), find))
     };
     assert_eq!(given(Partition::Member(noe())), Err(ApiError::NotFound));
     let given = given(Partition::Member(ella())).expect("their own");
-    assert_eq!(given.content, content());
+    assert_eq!(
+        (given.content.member, given.content.html),
+        (ella(), found().html)
+    );
     let frame = core.access.admit_frame(&session, id(), &given.ticket);
     assert_eq!(frame.expect("let in").member(), ella());
 }
@@ -89,7 +98,7 @@ fn a_session_that_ends_while_the_record_is_read_gets_nothing() {
     let (core, session) = Core::with_a_session("external-meanwhile");
     let find = async |_, _| {
         assert_eq!(core.access.end_sessions_of(ella()), 1);
-        Some(content())
+        Some(found())
     };
     let by = core.access.admitted_for_tests(&session).expect("lasts");
     let given = core.wait(content_of(&core.access, &by, id(), find));

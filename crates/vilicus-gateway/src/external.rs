@@ -16,8 +16,10 @@
 //! ends them ([`foreign`]). Any other element that is not kept leaves its text: that of `noscript` too, since it is
 //! what a browser shows where no script runs.
 //!
-//! An element that goes with its content and never ends takes all that follows. A stranger may want that, so it is
-//! told as a cut. What a browser too reads as one comment, or as one tag, is not.
+//! No text that a browser shows is lost without being told as a cut: a stranger may want that. So an element that goes
+//! with its content and never ends, and so takes all that follows, is told; and so is one of which this reader cannot
+//! say for sure where a browser ends it ([`Reader::ends_around`]). What a browser too reads as one comment, or as one
+//! tag, is not.
 //!
 //! # What it may cost
 //!
@@ -42,7 +44,7 @@ use vilicus_proto::wire::ByteString;
 pub use self::check::check;
 use self::foreign::Foreign;
 use self::tags::{Attributes, Name};
-use self::tree::Tree;
+use self::tree::{MAX_DEPTH, Tree};
 
 /// The most bytes of HTML that are read. `[ASSUMPTION]`: no document fixes it. It is half of what the Core can send.
 pub const MAX_HTML_LEN: usize = 512 * 1024;
@@ -102,6 +104,45 @@ struct Reader {
     value: Vec<u8>,
     attributes: Attributes,
     dropped: Option<Dropped>,
+    others: Others,
+}
+
+/// The elements that are open and not written ([`Name::Other`]), whose end tags end what is in them all the same.
+#[derive(Default)]
+struct Others {
+    /// By their names, each with how many are written around it; no more than [`MAX_DEPTH`].
+    open: Vec<(Vec<u8>, usize)>,
+    /// Whether a browser may have others open, or have ended some that are written.
+    may_differ: bool,
+}
+
+impl Others {
+    fn start(&mut self, name: &[u8], depth: usize) {
+        if self.open.len() < MAX_DEPTH {
+            self.open.push((name.to_vec(), depth));
+        } else {
+            self.may_differ = true;
+        }
+    }
+
+    fn end(&mut self, name: &[u8], depth: usize) {
+        let Some(index) = self.open.iter().rposition(|(open, _)| open == name) else {
+            return;
+        };
+        // An end tag that crosses others may end them too, or nothing.
+        self.may_differ |= index + 1 != self.open.len() || self.open[index].1 != depth;
+        self.open.remove(index);
+    }
+
+    /// Takes a tag that left `kept` of the elements open that are written.
+    fn stay_in(&mut self, kept: usize) {
+        // Where one of these stands between, a browser may not have ended the others.
+        self.may_differ |= self.open.iter().any(|(_, depth)| *depth > kept);
+    }
+
+    fn has(&self, name: &[u8]) -> bool {
+        self.open.iter().any(|(open, _)| open == name)
+    }
 }
 
 /// What is left out with its content.
@@ -116,8 +157,15 @@ impl Reader {
     /// Hands over the characters before a tag, a comment or the end.
     fn flush(&mut self) {
         if !self.text.is_empty() {
-            if self.dropped.is_none() {
-                self.tree.text(&String::from_utf8_lossy(&self.text));
+            match &mut self.dropped {
+                None => self.tree.text(&String::from_utf8_lossy(&self.text)),
+                Some(Dropped::Foreign(foreign)) => {
+                    foreign.text(&self.text);
+                    if foreign.has_lost() {
+                        self.tree.cut();
+                    }
+                }
+                Some(Dropped::Html(..)) => {}
             }
             self.text.clear();
         }
@@ -144,16 +192,30 @@ impl Reader {
                     } else {
                         self.dropped = None;
                     }
+                } else if matches!(Name::of(&self.name), Name::Foreign(_)) {
+                    // Of the elements that go, only `template` has tags in it. In SVG or MathML some would mean
+                    // something else, which is not looked for.
+                    self.tree.cut();
                 }
                 return true;
             }
-            Some(Dropped::Foreign(foreign)) if self.is_end_tag => foreign.end(&self.name),
             Some(Dropped::Foreign(foreign)) => {
-                foreign.start(&self.name, &self.attributes, self.is_self_closing)
+                let goes = if self.is_end_tag {
+                    foreign.end(&self.name)
+                } else {
+                    foreign.start(&self.name, &self.attributes, self.is_self_closing)
+                };
+                if foreign.has_lost() {
+                    self.tree.cut();
+                }
+                match goes {
+                    foreign::Goes::AsAround if self.ends_around() => foreign::Goes::EndsBeforeTag,
+                    goes => goes,
+                }
             }
         };
         match has_ended {
-            foreign::Goes::On => true,
+            foreign::Goes::On | foreign::Goes::AsAround => true,
             foreign::Goes::EndsWithTag => {
                 self.dropped = None;
                 true
@@ -165,28 +227,70 @@ impl Reader {
         }
     }
 
+    /// Whether the end tag, of no element of the other language that is open, ends one around it, and so all in it.
+    fn ends_around(&mut self) -> bool {
+        let has_html =
+            matches!(&self.dropped, Some(Dropped::Foreign(foreign)) if foreign.has_html());
+        let (is_written, is_known) = match Name::of(&self.name) {
+            Name::Shown(element) => (
+                self.tree.would_end(element, has_html),
+                self.tree.is_sure_of(element),
+            ),
+            _ => (false, !self.tree.may_differ()),
+        };
+        let is_other = self.others.has(&self.name);
+        // Elements that are not written may stand in the way of one that is.
+        let is_sure = is_known
+            && !self.others.may_differ
+            && !is_other
+            && (self.others.open.is_empty() || !is_written);
+        if !is_sure {
+            self.tree.cut();
+        }
+        is_written || (is_other && !has_html)
+    }
+
     fn start(&mut self) {
-        match Name::of(&self.name) {
-            Name::Shown(element) => self.tree.start(element, &self.attributes),
+        let name = Name::of(&self.name);
+        if matches!(name, Name::Dropped | Name::Foreign(_)) && self.others.has(b"select") {
+            // Some browsers leave out its start tag there, and show the text.
+            self.tree.cut();
+        }
+        match name {
+            Name::Shown(element) => {
+                self.tree.start(element, &self.attributes);
+                self.others.stay_in(self.tree.kept());
+            }
             Name::Area => self.tree.area(&self.attributes),
             Name::Dropped => {
                 self.tree.other();
                 self.dropped = Some(Dropped::Html(self.name.clone(), 1));
             }
             Name::Foreign(language) => {
-                self.tree.other();
+                self.tree.foreign();
                 if !self.is_self_closing {
-                    self.dropped = Some(Dropped::Foreign(Foreign::new(language)));
+                    let foreign = Foreign::new(language, &self.name);
+                    self.dropped = Some(Dropped::Foreign(foreign));
                 }
             }
-            Name::Other => self.tree.other(),
+            Name::Other => {
+                self.tree.other_begins();
+                self.others.start(&self.name, self.tree.depth());
+            }
+            Name::OtherVoid => self.tree.other(),
         }
     }
 
     fn end(&mut self) {
         match Name::of(&self.name) {
-            Name::Shown(element) => self.tree.end(element),
-            _ => self.tree.other(),
+            Name::Shown(element) => {
+                self.tree.end(element);
+                self.others.stay_in(self.tree.kept());
+            }
+            _ => {
+                self.tree.other();
+                self.others.end(&self.name, self.tree.depth());
+            }
         }
     }
 }
@@ -229,7 +333,8 @@ impl Emitter for Reader {
     }
 
     fn adjusted_current_node_present_but_not_in_html_namespace(&mut self) -> bool {
-        matches!(self.dropped, Some(Dropped::Foreign(_)))
+        // Where it is, `<![CDATA[` begins text, and elsewhere a comment that ends sooner.
+        matches!(&self.dropped, Some(Dropped::Foreign(foreign)) if !foreign.is_in_element_of_html())
     }
 
     fn pop_token(&mut self) -> Option<Tree> {

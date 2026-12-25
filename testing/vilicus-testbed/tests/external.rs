@@ -1,5 +1,6 @@
 //! Story 7.5, AC1: what the browser tests are served is the external text of records, as it was stored.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
@@ -9,9 +10,7 @@ use serde_json::{Value, json};
 use vilicus_proto::SocketKind;
 use vilicus_proto::client::ApiError;
 use vilicus_proto::frame::{read_message, write_message};
-use vilicus_proto::gateway::{
-    ContentTicket, ExternalContent, GatewayMessage, GatewayReply, GatewayRequest,
-};
+use vilicus_proto::gateway::{ContentTicket, GatewayMessage, GatewayReply, GatewayRequest};
 use vilicus_proto::message::{
     FIRST_VERSION, Hello, HelloReply, Message, PEER_PROTOCOL, Request, Response,
 };
@@ -73,17 +72,20 @@ fn external_text_is_stored_as_such_and_served_by_its_id() {
     write_message(&mut stream, KIND, &hello).expect("a hello");
     let reply: HelloReply = read_message(&mut stream, KIND).expect("greeted");
     assert_eq!(reply, HelloReply::Accepted(FIRST_VERSION));
+    // One member has the session, whatever is asked for.
+    let mut members = HashSet::new();
     for name in ["a", "b"] {
         let id = Id::parse(ids[name].as_str().expect("text")).expect("an id");
         let html = texts[name].as_str().expect("text").to_owned();
-        let expected = GatewayReply::ExternalContent(ExternalContent {
-            html,
-            is_cut: false,
-        });
-        assert_eq!(ask(&mut stream, OWN, id), Ok(expected), "{name}");
+        let Ok(GatewayReply::ExternalContent(given)) = ask(&mut stream, OWN, id) else {
+            panic!("no content of {name}");
+        };
+        assert_eq!((given.html, given.is_cut), (html, false), "{name}");
+        members.insert(given.member);
         let refused = ApiError::NotFound.to_client_error();
         assert_eq!(ask(&mut stream, [1; 16], id), Err(refused), "{name}");
     }
+    assert_eq!(members.len(), 1);
     let other = Id::new_v7(UtcMillis::UNIX_EPOCH, [1; 10]).expect("an id");
     let refused = ApiError::NotFound.to_client_error();
     assert_eq!(ask(&mut stream, OWN, other), Err(refused));

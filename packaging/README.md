@@ -79,7 +79,7 @@ This version goes no further: the first administrator comes with a later one.
 ### The name
 
 It is a whole name of the DNS, and no address: passkeys are bound to it, so it is hard to change once there are any. It has
-to be Vilicus's own, since browsers go to it over HTTPS alone afterwards, on every port ("HTTPS alone" below). It leads the
+to be Vilicus's own, since browsers go to it over HTTPS alone once the setup is finished, on every port ("HTTPS alone" below). It leads the
 devices of the household to this host, and comes from one of three places:
 
 - **A dynamic DNS service.** Many give a name below their own for nothing. Your ACME client proves that it is yours
@@ -93,8 +93,8 @@ devices of the household to this host, and comes from one of three places:
 ### The check
 
 The browser that has the setup goes to the name and fetches a mark there, which it can only if the name leads to this
-Gateway and it takes the certificate. Nothing else is served at the name before. The name is held to HTTPS once the check
-succeeded, and not by the check, so a wrong name can be taken back until then.
+Gateway and it takes the certificate. Nothing else is served at the name before. No browser is held to
+HTTPS at the name until the setup is finished, so a wrong name can be taken back.
 
 - Use a browser in which you never went past a warning for that name: it would take a wrong certificate as well.
 - Open `https://<the name>` on a second device too, before you confirm. An error of Vilicus is right there; a warning about the
@@ -115,12 +115,11 @@ vilicus bootstrap restart
 systemctl restart vilicus.target
 ```
 
-The setup page is then at the address again, port 8444, with a new code from `vilicus status`. Browsers that already
-went to the former name keep going there over HTTPS alone.
+The setup page is then at the address again, port 8444, with a new code from `vilicus status`.
 
 ### The code, and a setup that stops
 
-- **The code** is good once, and for 15 minutes. The Core makes one each time it starts until the instance is set up,
+- **The code** is good once, and for 15 minutes. The Core makes one each time it starts until the instance has its name,
   and writes that one to its journal, which the groups `adm` and `systemd-journal` can read, and whatever the journal is
   forwarded to. If that is more people than should set up the instance, use the next command instead.
 - **Another code:** `vilicus bootstrap token`. It is shown on your terminal alone, and it ends the code before it and
@@ -135,7 +134,10 @@ went to the former name keep going there over HTTPS alone.
 - **A setup page that says that too many tries came from your address** limits that address alone, and the code stays
   good. Wait half a minute. Behind a NAT, a port forward or a reverse proxy, you have one address with everybody who
   comes that way, and somebody else there can use up your tries: open the page on a device that is on the same network as the
-  host, or on the host itself, at `https://127.0.0.1:8444`.
+  host, or on the host itself, at `https://127.0.0.1:8444`. Once the instance has its
+  name that address is closed: close the proxy to the outside until the setup is finished, then wait half a minute.
+- **Through a tunnel,** such as `ssh -L`, forward port 8444 to the same port 8444 of your device. From another port the
+  page opens, and its check of the name always fails.
 
 ## The two keys
 
@@ -471,7 +473,7 @@ systemctl reload-or-restart vilicus-gateway
   These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
   `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
-- **HTTPS alone (HSTS).** From when the instance has its name, once a browser saw it there with a certificate it trusts, it goes to that
+- **HTTPS alone (HSTS).** From when the setup is finished, once a browser saw it there with a certificate it trusts, it goes to that
   name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
     HTTP, `http://<the name>:8123` for example, is no longer reached from these browsers. Names below it are not

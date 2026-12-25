@@ -131,7 +131,10 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::AuditSpoolAltered.into(),
         InstanceAdminAlert::AuditEntryLost.into(),
         InstanceAdminAlert::AuditEntryRefused.into(),
-        InstanceAdminAlert::AuditLogReplaced.into(),
+        replaced(None),
+        replaced(Some(9)),
+        end_lost(9, 4),
+        InstanceAdminAlert::AuditEndUnchecked.into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
     let unit = PeerUnit::parse("vilicus-ai@assistant-1-local.service").expect("a unit");
@@ -266,7 +269,9 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_and_a_loss_are_about_secur
                     | InstanceAdminAlert::AuditSpoolAltered
                     | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
-                    | InstanceAdminAlert::AuditLogReplaced
+                    | InstanceAdminAlert::AuditLogReplaced { .. }
+                    | InstanceAdminAlert::AuditEndLost { .. }
+                    | InstanceAdminAlert::AuditEndUnchecked
             )
         );
         let is_security = told_to_adults || counts_losses || of_a_socket || of_the_audit_log;
@@ -350,6 +355,36 @@ fn an_alert_raised_again_is_counted_until_it_is_sent() {
     assert_eq!(queued.len(), 3, "the same place, after a delivery too");
     assert_eq!((queued[0].times, &queued[0].alert), (3, &short_of(3)));
     assert!(queued[0].deliveries.is_empty(), "to be addressed anew");
+}
+
+fn end_lost(entries_before: u64, entries_now: u64) -> Alert {
+    let lost = InstanceAdminAlert::AuditEndLost {
+        entries_before,
+        entries_now,
+    };
+    lost.into()
+}
+
+fn replaced(entries_before: Option<u64>) -> Alert {
+    InstanceAdminAlert::AuditLogReplaced { entries_before }.into()
+}
+
+/// However often an audit log loses its end or is replaced, that is one row, which stays within the bound. Which of
+/// the losses it tells is for `core.db` to say.
+#[test]
+fn losses_of_the_audit_log_take_one_place() {
+    for (label, first, last) in [
+        ("alerts-audit-losses", end_lost(500, 3), end_lost(4, 3)),
+        ("alerts-audit-logs", replaced(Some(5)), replaced(None)),
+    ] {
+        let (_, mut store) = new_store(label);
+        for alert in [&first, &last] {
+            raise(&mut store, alert);
+        }
+        let queued = all(&mut store);
+        assert_eq!(queued.len(), 1);
+        assert_eq!((&queued[0].alert, queued[0].times), (&last, 2));
+    }
 }
 
 /// Review M4: an alert raised again is sent again to whoever has it, or is being sent it, and stays to be

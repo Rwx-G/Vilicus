@@ -39,6 +39,7 @@ use vilicus_types::{
     SuspensionCause, TimeZoneName, UtcMillis,
 };
 
+use crate::audit_db::AuditHead;
 use crate::authorizer::{self, Policy};
 use crate::connection;
 use crate::error::{Error, Result};
@@ -57,8 +58,10 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// together, `sqlite_sequence` keeps the id of a settled deadline from being given again, and the copy
 /// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
 /// household key is (D162). Without its audit entry a change made here would be hidden, and with an older
-/// id of the log so would be the log that took its place (D172), as with an older check what the last one
-/// found (D174). With older numbers of the audit spool, so would be entries that were taken out of it (D173).
+/// id of the log so would be the log that took its place (D172), with an older place of its end what was cut
+/// from it (D178), as with an older check what the last one found (D174). Without the loss that nobody acknowledged,
+/// its alert would not come back. With older numbers of the audit spool, entries that were taken out of it would be
+/// hidden (D173).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -72,6 +75,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_log", "SELECT * FROM audit_log"),
     ("audit_spool", "SELECT * FROM audit_spool"),
     ("audit_check", "SELECT * FROM audit_check"),
+    ("audit_loss", "SELECT * FROM audit_loss"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -157,7 +161,10 @@ const SCHEMA: &str = "
     ) STRICT;
     CREATE TABLE audit_log (
         id INTEGER PRIMARY KEY CHECK (id = 1),
-        log BLOB NOT NULL CHECK (length(log) = 16)
+        log BLOB NOT NULL CHECK (length(log) = 16),
+        sequence INTEGER CHECK (sequence >= 0),
+        hash BLOB,
+        CHECK ((sequence IS NULL) = (hash IS NULL))
     ) STRICT;
     CREATE TABLE audit_spool (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -174,6 +181,18 @@ const SCHEMA: &str = "
         hash BLOB,
         flaw TEXT,
         CHECK ((log IS NULL) = (hash IS NULL) AND (log IS NULL) = (flaw IS NOT NULL))
+    ) STRICT;
+    CREATE TABLE audit_loss (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        mark INTEGER NOT NULL CHECK (mark >= 0),
+        is_replaced INTEGER NOT NULL CHECK (is_replaced IN (0, 1)),
+        entries_before INTEGER CHECK (entries_before >= 0),
+        entries_now INTEGER NOT NULL CHECK (entries_now >= 0),
+        times INTEGER NOT NULL CHECK (times >= 1),
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        told_at INTEGER NOT NULL,
+        told_times INTEGER NOT NULL CHECK (told_times BETWEEN 0 AND times)
     ) STRICT;
 ";
 
@@ -383,6 +402,29 @@ pub enum AuditCheckResult {
         /// Why.
         flaw: AuditFlaw,
     },
+}
+
+/// Entries that the audit log lost, which nobody acknowledged yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditLossRow {
+    /// A random number that each further loss changes: an acknowledgement names it, and covers what was shown alone.
+    pub mark: u64,
+    /// The largest of these losses is that of a whole log, whose place another one took.
+    pub is_replaced: bool,
+    /// How many entries the log had at that loss; `None` when that is not known.
+    pub entries_before: Option<u64>,
+    /// How many of its own it had after it.
+    pub entries_now: u64,
+    /// How many losses were seen since the last acknowledgement.
+    pub times: u32,
+    /// When the first of them was seen, on the wall clock.
+    pub first_seen_at: UtcMillis,
+    /// When the last one was.
+    pub last_seen_at: UtcMillis,
+    /// When the instance admin was last told of them.
+    pub told_at: UtcMillis,
+    /// How many of them there were then; 0 when that is still to come.
+    pub told_times: u32,
 }
 
 /// What computes and checks the MAC of the rows that must agree, under a key this crate never holds.
@@ -1234,7 +1276,8 @@ impl CoreTables<'_> {
             .map(drop)
     }
 
-    /// Stores `log` as the id of the audit log that acknowledges entries, and gives the one before.
+    /// Stores `log` as the id of the audit log that acknowledges entries, and gives the one before. Of another
+    /// one than before no place is known.
     pub fn replace_audit_log(&self, log: Id) -> Result<Option<Id>> {
         let before = self
             .rows("SELECT log FROM audit_log", [], |row| {
@@ -1248,6 +1291,47 @@ impl CoreTables<'_> {
             )?;
         }
         Ok(before)
+    }
+
+    /// The audit log that acknowledges entries and the last place known of it; `None` when none is.
+    pub fn audit_end(&self) -> Result<Option<(Id, AuditHead)>> {
+        let column = |column| malformed("audit_log", column);
+        let mut found = self.rows(
+            "SELECT log, sequence, hash FROM audit_log WHERE sequence IS NOT NULL",
+            [],
+            |row| {
+                let place = AuditHead {
+                    sequence: unsigned(row.get(1)?, column("sequence"))?,
+                    hash: row.get(2)?,
+                };
+                Ok((id_of(row.get(0)?, || column("log"))?, place))
+            },
+        )?;
+        Ok(found.pop())
+    }
+
+    /// Stores `end` as the last place known of `log`, wherever the one before was. Nothing changes when another
+    /// log acknowledges entries.
+    pub fn set_audit_end(&self, log: Id, end: &AuditHead) -> Result<()> {
+        self.write_audit_end(log, end, None)
+    }
+
+    /// As [`set_audit_end`](Self::set_audit_end), when `end` is after the last place known: an entry sent again
+    /// is acknowledged at the place it has.
+    pub fn advance_audit_end(&self, log: Id, end: &AuditHead) -> Result<()> {
+        let sequence = signed(end.sequence, malformed("audit_log", "sequence"))?;
+        self.write_audit_end(log, end, Some(sequence))
+    }
+
+    /// Stores `end`, when the last place known of `log` is before `before` if there is one.
+    fn write_audit_end(&self, log: Id, end: &AuditHead, before: Option<i64>) -> Result<()> {
+        let sequence = signed(end.sequence, malformed("audit_log", "sequence"))?;
+        self.change(
+            "UPDATE audit_log SET sequence = ?2, hash = ?3
+             WHERE log = ?1 AND (sequence IS NULL OR ?4 IS NULL OR sequence < ?4)",
+            rusqlite::params![log.to_bytes(), sequence, end.hash, before],
+        )
+        .map(drop)
     }
 
     /// What is known of the audit spool; `None` when there never was one.
@@ -1279,6 +1363,63 @@ impl CoreTables<'_> {
                 signed(row.next, column("next"))?
             ],
         )
+    }
+
+    /// The loss of the audit log that nobody acknowledged; `None` when there is none.
+    pub fn audit_loss(&self) -> Result<Option<AuditLossRow>> {
+        let column = |column| malformed("audit_loss", column);
+        let mut found = self.rows(
+            "SELECT mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at,
+                    told_at, told_times
+             FROM audit_loss",
+            [],
+            |row| {
+                Ok(AuditLossRow {
+                    mark: unsigned(row.get(0)?, column("mark"))?,
+                    is_replaced: row.get(1)?,
+                    entries_before: row
+                        .get::<_, Option<i64>>(2)?
+                        .map(|count| unsigned(count, column("entries_before")))
+                        .transpose()?,
+                    entries_now: unsigned(row.get(3)?, column("entries_now"))?,
+                    times: row.get(4)?,
+                    first_seen_at: instant(row.get(5)?, column("first_seen_at"))?,
+                    last_seen_at: instant(row.get(6)?, column("last_seen_at"))?,
+                    told_at: instant(row.get(7)?, column("told_at"))?,
+                    told_times: row.get(8)?,
+                })
+            },
+        )?;
+        Ok(found.pop())
+    }
+
+    /// Stores `loss` in the place of the one there is, if any.
+    pub fn set_audit_loss(&self, loss: &AuditLossRow) -> Result<()> {
+        let column = |column| malformed("audit_loss", column);
+        self.change_one(
+            "INSERT OR REPLACE INTO audit_loss
+             (id, mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at,
+              told_at, told_times)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                signed(loss.mark, column("mark"))?,
+                loss.is_replaced,
+                loss.entries_before
+                    .map(|count| signed(count, column("entries_before")))
+                    .transpose()?,
+                signed(loss.entries_now, column("entries_now"))?,
+                loss.times,
+                loss.first_seen_at.as_millis(),
+                loss.last_seen_at.as_millis(),
+                loss.told_at.as_millis(),
+                loss.told_times,
+            ],
+        )
+    }
+
+    /// Removes the loss there is, which was acknowledged.
+    pub fn remove_audit_loss(&self) -> Result<()> {
+        self.change_one("DELETE FROM audit_loss", [])
     }
 
     /// Stores `check` in the place of the last one.

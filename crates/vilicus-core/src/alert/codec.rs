@@ -126,7 +126,7 @@ impl Parameter for SocketName {
     }
 }
 
-impl Parameter for Option<ModuleName> {
+impl<T: Parameter> Parameter for Option<T> {
     fn write(&self) -> String {
         self.as_ref().map(Parameter::write).unwrap_or_default()
     }
@@ -135,7 +135,7 @@ impl Parameter for Option<ModuleName> {
         if text.is_empty() {
             Some(None)
         } else {
-            ModuleName::read(text).map(Some)
+            T::read(text).map(Some)
         }
     }
 }
@@ -163,13 +163,15 @@ impl<'a> Reader<'a> {
 
 /// Parameters of one occurrence, its measures and the rows it is about: two alerts that differ by them
 /// alone are the same one, raised twice.
-const OF_OCCURRENCE: [&str; 6] = [
+const OF_OCCURRENCE: [&str; 8] = [
     "available",
     "required",
     "dead_letter",
     "event",
     "seq",
     "link",
+    "entries_before",
+    "entries_now",
 ];
 
 /// The stored form of the alerts of one audience, read and written from one list of their kinds and
@@ -238,7 +240,9 @@ stored! {
         AuditSpoolAltered = "audit_spool_altered" {},
         AuditEntryLost = "audit_entry_lost" {},
         AuditEntryRefused = "audit_entry_refused" {},
-        AuditLogReplaced = "audit_log_replaced" {},
+        AuditLogReplaced = "audit_log_replaced" { entries_before },
+        AuditEndLost = "audit_end_lost" { entries_before, entries_now },
+        AuditEndUnchecked = "audit_end_unchecked" {},
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -305,7 +309,9 @@ impl Alert {
                     | InstanceAdminAlert::AuditSpoolAltered
                     | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
-                    | InstanceAdminAlert::AuditLogReplaced
+                    | InstanceAdminAlert::AuditLogReplaced { .. }
+                    | InstanceAdminAlert::AuditEndLost { .. }
+                    | InstanceAdminAlert::AuditEndUnchecked
             ),
         }
     }

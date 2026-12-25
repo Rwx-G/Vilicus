@@ -17,7 +17,8 @@
 //!   tells, and only as far back as the last one kept.
 //!
 //! While it runs, the writer knows where its log ends and refuses one that ends elsewhere. When it starts
-//! it takes the end it finds: an end that was cut meanwhile is not visible in the file.
+//! it takes the end it finds: an end that was cut meanwhile is not visible in the file. The Core, which keeps the
+//! last place it knows, asks on each connection whether the log still has it (D178).
 
 mod log;
 mod process;

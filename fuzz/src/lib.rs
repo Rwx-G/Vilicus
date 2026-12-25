@@ -17,11 +17,13 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
+use vilicus_proto::admin::{
+    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, Suspension,
+};
 use vilicus_proto::audit::{
-    AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditEntry, AuditFinding, AuditHash,
-    AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt, AuditRecord,
-    AuditReply, AuditRequest, ParametersHash,
+    AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditEntry, AuditFinding,
+    AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt,
+    AuditRecord, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -822,6 +824,7 @@ closed_types!(
     ClockState,
     Suspension,
     PendingDelay,
+    AuditLoss,
     EgressRequest,
     EgressReply,
     EgressRules,
@@ -840,6 +843,7 @@ closed_types!(
     AuditRequest,
     AuditPosition,
     AuditReceipt,
+    AuditCompared,
     AuditReply,
     AuditAdminRequest,
     AuditAdminReply,

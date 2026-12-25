@@ -1079,3 +1079,362 @@ fn wrappers_refused_or_missing_at_the_start_are_told() {
         assert_eq!(told(core_db), refused);
     }
 }
+
+pub(crate) fn end_of_a_log(sequence: u64) -> AuditReceipt {
+    AuditReceipt {
+        log: ella(),
+        position: AuditPosition {
+            sequence,
+            hash: AuditHash([7; vilicus_proto::audit::AUDIT_HASH_LEN]),
+        },
+    }
+}
+
+/// The place that the audit writer gave goes with the save of everything else. One that has no place in `core.db`,
+/// which the socket refuses already, takes nothing with it.
+#[test]
+fn a_place_that_cannot_be_kept_fails_no_save() {
+    let core = Core::new("core-huge-place", BesideNewCoreDb::NewWrappers);
+    core.wait(core.db.note_audit_end(end_of_a_log(4), None))
+        .expect("kept");
+    core.db.audit_end_moved(end_of_a_log(u64::MAX));
+    core.alerts.raise(faulted());
+    core.pass(crate::deadlines::SAVE_INTERVAL);
+    assert_eq!(core.queued().len(), 1);
+    assert!(core.db.clock_trust().is_trusted());
+    core.db.audit_end_moved(end_of_a_log(u64::MAX));
+    core.wait(core.db.entry_recorded(noe())).expect("written");
+    let kept = core.wait(core.db.audit_end()).expect("read");
+    assert_eq!(kept, Some(end_of_a_log(4)));
+    core.db.audit_end_moved(end_of_a_log(5));
+    core.pass(crate::deadlines::SAVE_INTERVAL);
+    let kept = core.wait(core.db.audit_end()).expect("read");
+    assert_eq!(kept, Some(end_of_a_log(5)));
+}
+
+fn end_lost(entries_before: u64, entries_now: u64) -> Alert {
+    let lost = InstanceAdminAlert::AuditEndLost {
+        entries_before,
+        entries_now,
+    };
+    lost.into()
+}
+
+impl Core {
+    fn lose(&self, before: u64, now: u64) {
+        self.wait(self.db.note_audit_end(end_of_a_log(now), Some(before)))
+            .expect("kept");
+    }
+
+    fn loss(&self) -> Option<AuditLossRow> {
+        self.wait(self.db.show_audit_loss()).expect("read")
+    }
+
+    fn acknowledge_loss(&self, mark: u64) -> Result<bool, CoreDbError> {
+        self.wait(self.db.acknowledge_audit_loss(mark, owed(1)))
+    }
+
+    /// What the one alert there is tells, and how many times it was raised.
+    fn told_lost(&self) -> (Alert, u32) {
+        let queued = self.queued();
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        (queued[0].alert.clone(), queued[0].times)
+    }
+
+    /// The instance admin has every alert there is.
+    fn deliver_all(&self) {
+        let admin = AlertRecipient::InstanceAdmin;
+        for queued in self.queued() {
+            self.wait(self.db.address_alert(queued.id, vec![admin]))
+                .expect("addressed");
+            self.wait(self.db.begin_delivery(queued.id, admin))
+                .expect("begun");
+            let done = AttemptOutcome::Delivered;
+            self.wait(self.db.finish_delivery(queued.id, admin, done))
+                .expect("ended");
+        }
+    }
+}
+
+const MOMENT: Duration = Duration::from_millis(1);
+
+/// D178: whether anybody had it or not, the alert of a lost end comes back once in the interval, on its one row,
+/// until it is acknowledged.
+#[test]
+fn a_lost_end_is_told_again_until_it_is_acknowledged() {
+    let core = Core::new("core-loss-again", BesideNewCoreDb::NewWrappers);
+    core.lose(9, 4);
+    assert_eq!(core.told_lost(), (end_lost(9, 4), 1));
+    core.deliver_all();
+    core.pass(LOSS_TOLD_AGAIN - MOMENT);
+    assert_eq!(core.told_lost().1, 1, "a moment is missing");
+    for times in 2..=4 {
+        core.pass(if times == 2 { MOMENT } else { LOSS_TOLD_AGAIN });
+        assert_eq!(core.told_lost(), (end_lost(9, 4), times));
+        core.pass(HOUR);
+        assert_eq!(core.told_lost().1, times);
+        let deliveries = &core.queued()[0].deliveries;
+        assert!(deliveries.is_empty(), "to be sent once more");
+        core.deliver_all();
+    }
+    let loss = core.loss().expect("not acknowledged");
+    assert_eq!((loss.times, loss.first_seen_at), (1, noon()));
+    core.acknowledge_loss(loss.mark).expect("acknowledged");
+    assert_eq!(core.loss(), None);
+    core.pass(3 * LOSS_TOLD_AGAIN);
+    assert_eq!(core.told_lost().1, 4, "no more");
+}
+
+/// A Core that starts tells it when it is due and not at each start, however long it was stopped.
+#[test]
+fn a_lost_end_outlives_the_core_and_is_told_once_in_the_interval_by_its_starts() {
+    let mut core = Core::new("core-loss-starts", BesideNewCoreDb::NewWrappers);
+    core.lose(9, 4);
+    let loss = core.loss();
+    for _ in 0..3 {
+        core = core.restart();
+        assert_eq!(core.told_lost().1, 1);
+        assert_eq!(core.loss(), loss);
+    }
+    for times in 2..=3 {
+        core.stop();
+        core.clocks.pass(5 * LOSS_TOLD_AGAIN);
+        core = Core::on(core.paths, core.clocks, Arc::new(Alerts::default()));
+        assert_eq!(core.told_lost(), (end_lost(9, 4), times));
+        core = core.restart();
+        assert_eq!(core.told_lost().1, times);
+    }
+    core.acknowledge_loss(loss.expect("kept").mark)
+        .expect("the same loss");
+    core.clocks.pass(LOSS_TOLD_AGAIN);
+    core = core.restart();
+    assert_eq!((core.loss(), core.told_lost().1), (None, 3));
+}
+
+/// A clock that was years ahead as the loss was told does not silence it for years once it is right.
+#[test]
+fn a_clock_that_was_wrong_does_not_silence_a_lost_end() {
+    let core = Core::new("core-loss-clock", BesideNewCoreDb::NewWrappers);
+    let year = 365 * 24 * HOUR_MILLIS;
+    core.clocks.move_wall(year);
+    core.db.tick();
+    core.lose(9, 4);
+    let times = || {
+        let mut queued = core.queued();
+        queued.retain(|queued| queued.alert == end_lost(9, 4));
+        queued[0].times
+    };
+    assert_eq!(times(), 1);
+    core.clocks.move_wall(-year);
+    core.db.tick();
+    assert_eq!(times(), 2);
+    core.db.tick();
+    assert_eq!(times(), 2);
+    core.pass(LOSS_TOLD_AGAIN);
+    assert_eq!(times(), 3);
+}
+
+/// What is lost after it was shown waits in its place, as a loss of its own that is told at once. Where the Core does
+/// not know the two apart, as after a restart, nothing is acknowledged.
+#[test]
+fn an_acknowledgement_covers_what_was_shown_alone() {
+    let core = Core::new("core-loss-more", BesideNewCoreDb::NewWrappers);
+    let nothing = core.acknowledge_loss(1);
+    assert!(matches!(nothing, Err(CoreDbError::NothingLost)));
+    core.lose(500, 3);
+    let shown = core.loss().expect("lost");
+    core.pass(MOMENT);
+    core.lose(9, 8);
+    let first_since = core.clocks.read().wall;
+    core.pass(MOMENT);
+    core.lose(7, 5);
+    assert_eq!(core.told_lost(), (end_lost(500, 3), 1));
+    assert!(core.acknowledge_loss(shown.mark).expect("as shown"));
+    let again = core.acknowledge_loss(shown.mark);
+    assert!(matches!(again, Err(CoreDbError::LostAgain)), "once");
+    assert_eq!(core.told_lost(), (end_lost(7, 5), 2));
+    let since = core.loss().expect("lost since");
+    assert_eq!((since.entries_before, since.entries_now), (Some(7), 5));
+    assert_eq!((since.times, since.first_seen_at), (2, first_since));
+    assert_eq!(since.last_seen_at, core.clocks.read().wall);
+    core.lose(4, 3);
+    let since = core.loss().expect("lost since");
+    assert_eq!((since.times, since.first_seen_at), (3, first_since));
+
+    let core = core.restart();
+    assert!(!core.acknowledge_loss(since.mark).expect("nothing since"));
+    assert_eq!(core.loss(), None);
+
+    core.lose(6, 5);
+    let shown = core.loss().expect("a new one");
+    assert_eq!(shown.times, 1);
+    let core = core.restart();
+    core.lose(5, 4);
+    let refused = core.acknowledge_loss(shown.mark);
+    assert!(matches!(refused, Err(CoreDbError::LostAgain)));
+    assert_eq!(core.loss().map(|loss| loss.times), Some(2));
+}
+
+/// The review of D178, R2-2: a writer that loses its end again and again has the alert delivered once an hour at
+/// most, and root can end it all the same.
+#[test]
+fn a_flapping_log_is_told_once_an_hour_and_can_be_acknowledged() {
+    let core = Core::new("core-loss-flapping", BesideNewCoreDb::NewWrappers);
+    let flap = || (0..20).for_each(|_| core.lose(5, 4));
+    flap();
+    core.lose(500, 3);
+    assert_eq!(core.told_lost(), (end_lost(5, 4), 1));
+    core.pass(FURTHER_LOSS_TOLD - MOMENT);
+    flap();
+    assert_eq!(core.told_lost().1, 1, "a moment is missing");
+    core.pass(MOMENT);
+    assert_eq!(core.told_lost(), (end_lost(500, 3), 2), "the largest");
+    core.pass(LOSS_TOLD_AGAIN - MOMENT);
+    assert_eq!(core.told_lost().1, 2, "there was none since");
+    core.pass(MOMENT);
+    assert_eq!(core.told_lost().1, 3);
+
+    for shown in [41, 20, 20] {
+        let loss = core.loss().expect("lost");
+        assert_eq!(loss.times, shown);
+        flap();
+        assert!(core.acknowledge_loss(loss.mark).expect("as shown"));
+    }
+    core.loss().expect("shown before the others came");
+    flap();
+    let last = core.loss().expect("lost");
+    assert_eq!(last.times, 40);
+    assert!(!core.acknowledge_loss(last.mark).expect("as shown"));
+    assert_eq!(core.loss(), None);
+}
+
+/// A log that another one replaced waits as a lost end does, and is the largest loss there is. After it comes an
+/// older copy that grew: how many of its entries are gone is not known (R2-3, R2-5).
+#[test]
+fn the_largest_loss_is_the_one_that_is_kept() {
+    let core = Core::new("core-loss-largest", BesideNewCoreDb::NewWrappers);
+    let kept = || {
+        let loss = core.loss().expect("lost");
+        (loss.is_replaced, loss.entries_before, loss.entries_now)
+    };
+    for ((before, now), expected) in [
+        ((500, 3), (500, 3)),
+        ((400, 3), (500, 3)),
+        ((50, 63), (50, 63)),
+        ((900, 1), (50, 63)),
+        ((60, 60), (60, 60)),
+    ] {
+        core.lose(before, now);
+        assert_eq!(kept(), (false, Some(expected.0), expected.1));
+    }
+    assert_eq!(core.told_lost(), (end_lost(500, 3), 1), "one in the hour");
+    core.wait(core.db.note_audit_log(noe())).expect("kept");
+    assert_eq!(kept(), (true, Some(60), 0));
+    let told = || {
+        let queued = core.queued();
+        queued.iter().map(|one| one.times).collect::<Vec<_>>()
+    };
+    assert_eq!(told(), [1, 1], "a whole log does not wait for it");
+    let of_the_new_one = AuditReceipt {
+        log: noe(),
+        ..end_of_a_log(1)
+    };
+    core.wait(core.db.note_audit_end(of_the_new_one, Some(1_000)))
+        .expect("kept");
+    core.wait(core.db.note_audit_log(ella())).expect("kept");
+    assert_eq!(kept(), (true, Some(60), 0));
+    assert_eq!(core.loss().map(|loss| loss.times), Some(8));
+    assert_eq!(told(), [1, 1], "and is told once in the hour as well");
+}
+
+#[test]
+fn a_log_that_was_replaced_is_told_again_until_it_is_acknowledged() {
+    let core = Core::new("core-loss-replaced", BesideNewCoreDb::NewWrappers);
+    core.wait(core.db.note_audit_end(end_of_a_log(9), None))
+        .expect("kept");
+    assert_eq!(core.loss(), None, "the first log replaces none");
+    core.wait(core.db.note_audit_log(noe())).expect("kept");
+    let replaced = InstanceAdminAlert::AuditLogReplaced {
+        entries_before: Some(9),
+    };
+    for times in 1..=3 {
+        assert_eq!(core.told_lost(), (replaced.clone().into(), times));
+        core.deliver_all();
+        core.pass(LOSS_TOLD_AGAIN);
+    }
+    let text = replaced.to_string();
+    for part in ["what to expect", "`new-log`", "`vilicus audit acknowledge`"] {
+        assert!(text.contains(part), "{text}");
+    }
+    let mark = core.loss().expect("lost").mark;
+    assert!(!core.acknowledge_loss(mark).expect("as shown"));
+    core.pass(2 * LOSS_TOLD_AGAIN);
+    assert_eq!(core.told_lost().1, 4, "no more");
+}
+
+/// The acknowledgement and its audit entry are one commit.
+#[test]
+fn an_acknowledged_loss_owes_its_entry() {
+    let core = Core::new("core-loss-entry", BesideNewCoreDb::NewWrappers);
+    core.lose(9, 4);
+    let owed_now = || core.wait(core.db.owed_entries()).expect("read").0.len();
+    let before = owed_now();
+    let mark = core.loss().expect("lost").mark;
+    assert!(core.acknowledge_loss(mark ^ 1).is_err());
+    assert_eq!(owed_now(), before);
+    core.acknowledge_loss(mark).expect("acknowledged");
+    assert_eq!(owed_now(), before + 1);
+}
+
+/// A reminder that cannot be written is not said, and comes once it can be.
+#[test]
+fn a_reminder_is_in_the_journal_once_it_is_written() {
+    const ENTRIES: u64 = 52_377;
+    let core = Core::new("core-loss-journal", BesideNewCoreDb::NewWrappers);
+    core.lose(ENTRIES, 4);
+    let said = || {
+        let lines = log::captured::lines();
+        let text = format!(
+            "not acknowledged yet: alert to the instance admin: the audit log had {ENTRIES} entries"
+        );
+        lines.iter().filter(|line| line.contains(&text)).count()
+    };
+    let mut other = store_of(&core.paths);
+    other
+        .transaction(|_| {
+            core.pass(LOSS_TOLD_AGAIN);
+            assert!(core.wait(core.db.clock_state()).is_err(), "locked");
+            Ok::<_, Error>(())
+        })
+        .expect("released");
+    drop(other);
+    assert_eq!(said(), 0);
+    core.db.tick();
+    assert_eq!(core.told_lost().1, 2);
+    assert_eq!(said(), 1);
+}
+
+/// The log of the operator has the loss once it is committed, not at each attempt.
+#[test]
+fn a_lost_end_is_in_the_journal_once_it_is_written() {
+    const ENTRIES: u64 = 41_178;
+    let core = Core::new("core-lost-journal", BesideNewCoreDb::NewWrappers);
+    let note = |lost| core.wait(core.db.note_audit_end(end_of_a_log(4), lost));
+    note(None).expect("kept");
+    let said = || {
+        let lines = log::captured::lines();
+        let text = format!("had {ENTRIES} entries");
+        lines.iter().filter(|line| line.contains(&text)).count()
+    };
+    let mut other = store_of(&core.paths);
+    other
+        .transaction(|_| {
+            assert!(note(Some(ENTRIES)).is_err(), "locked");
+            Ok::<_, Error>(())
+        })
+        .expect("released");
+    drop(other);
+    assert_eq!(said(), 0);
+    note(Some(ENTRIES)).expect("written");
+    assert_eq!(said(), 1);
+}

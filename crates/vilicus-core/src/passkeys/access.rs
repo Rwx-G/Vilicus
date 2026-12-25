@@ -55,7 +55,8 @@ use crate::clock::Clocks;
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::log;
 
-/// Entries of failures in the audit log before they are spaced. `[ASSUMPTION]`.
+/// Entries of failures in the audit log before they are spaced: of the logins together, whoever makes them, and of
+/// what each member confirms or registers. A stranger then takes no room from a member. `[ASSUMPTION]`.
 const ENTRIES_AT_ONCE: u32 = 30;
 
 /// The time between two of them from then on. `[ASSUMPTION]`.
@@ -127,6 +128,14 @@ enum Entry {
 }
 
 impl Entries {
+    fn new(now: Duration) -> Self {
+        Self {
+            left: ENTRIES_AT_ONCE,
+            since: now,
+            without: 0,
+        }
+    }
+
     /// Whether a failure at `now` has an entry.
     fn next(&mut self, now: Duration) -> Entry {
         while self.left < ENTRIES_AT_ONCE && now.saturating_sub(self.since) >= ENTRY_EVERY {
@@ -161,7 +170,8 @@ struct State {
     endings: u64,
     requests: Requests,
     registering: VecDeque<Begun>,
-    entries: Entries,
+    /// Those of the logins under `None`, and those of each member apart.
+    entries: HashMap<Option<Id>, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
 }
@@ -302,7 +312,6 @@ impl Access {
         alerts: Arc<Alerts>,
         clocks: Arc<dyn Clocks>,
     ) -> Self {
-        let since = clocks.read().monotonic;
         Self(Arc::new(Shared {
             core_db,
             trail,
@@ -316,11 +325,7 @@ impl Access {
                 endings: 0,
                 requests: Requests::default(),
                 registering: VecDeque::new(),
-                entries: Entries {
-                    left: ENTRIES_AT_ONCE,
-                    since,
-                    without: 0,
-                },
+                entries: HashMap::new(),
                 counters_told: HashMap::new(),
             }),
         }))
@@ -510,20 +515,30 @@ impl Access {
     /// Records a failure, and gives what the client is told of it, which does not wait for the entry.
     fn failed(&self, how: Authentication, failed: Failed) -> ApiError {
         let now = self.now();
-        let entry = self.state().entries.next(now);
+        // A login has no member yet, whomever its passkey is of: anybody may send the id of one.
+        let of = match how {
+            Authentication::Login => None,
+            _ => failed.member,
+        };
+        let entry = {
+            let mut state = self.state();
+            let entries = state.entries.entry(of);
+            entries.or_insert_with(|| Entries::new(now)).next(now)
+        };
         match entry {
             Entry::Recorded { without } => {
                 if without > 0 {
                     log::line(format_args!(
-                        "{without} failed logins and confirmations have no entry in the audit log: there were too \
-                         many"
+                        "{without} failed logins, or confirmations of one member, have no entry in the audit \
+                         log: there were too many"
                     ));
                 }
                 let trail = &self.0.trail;
                 drop(trail.authenticating(failed.member, how, failed.outcome));
             }
             Entry::FirstWithout => log::line(format_args!(
-                "too many logins or confirmations fail for each to have its entry in the audit log"
+                "too many logins, or confirmations of one member, fail for each to have its entry in the audit \
+                 log"
             )),
             Entry::Without => {}
         }

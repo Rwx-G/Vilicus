@@ -741,15 +741,51 @@ fn many_failed_logins_lock_nobody_out_and_have_few_entries() {
     assert_eq!(core.entries(most).iter().filter(done).count(), 1);
 }
 
+/// Nor does it keep what a member could not confirm out of the log (the second review, L9): whoever holds the session
+/// of one is not hidden by strangers, nor by another member.
+#[test]
+fn many_failed_logins_hide_no_failure_of_a_member() {
+    let core = Core::new("flood-step-up");
+    let sessions = [(ella(), 1), (noe(), 2)].map(|(member, number)| {
+        let mut soft = core.register(member, number);
+        soft.sign_count = 5;
+        let secret = core.login(&soft);
+        (member, soft, secret)
+    });
+    let mut wrong = core.login_of(&sessions[0].1);
+    wrong.assertion.signature.0[8] ^= 1;
+    for _ in 0..=ENTRIES_AT_ONCE {
+        assert!(core.wait(core.access.login(&wrong)).is_err());
+    }
+    // The counter of each does not go up.
+    let fail = |(_, soft, secret): &(Id, SoftPasskey, SessionSecret)| {
+        let prompt = core.pay(secret, 1).expect("asked");
+        let answer = core.step_up(secret, &confirm(&prompt, soft));
+        assert_eq!(answer, Err(ApiError::StepUpRefused));
+    };
+    let most = ENTRIES_AT_ONCE as usize;
+    for _ in 0..=most {
+        fail(&sessions[0]);
+    }
+    fail(&sessions[1]);
+    let entries = core.entries(sessions.len() + 2 * most + 1);
+    let of = |member| {
+        let is_of = |entry: &&AuditEntry| {
+            entry.action.as_str() == "member.step_up" && entry.member == Some(member)
+        };
+        entries.iter().filter(is_of).count()
+    };
+    assert_eq!(
+        sessions.each_ref().map(|(member, ..)| of(*member)),
+        [most, 1]
+    );
+}
+
 /// Of the entries of failures: so many at once, then one each time, and how many had none.
 #[test]
 fn the_entries_of_failures_are_spaced() {
     let start = Duration::from_secs(10);
-    let mut entries = Entries {
-        left: ENTRIES_AT_ONCE,
-        since: Duration::ZERO,
-        without: 0,
-    };
+    let mut entries = Entries::new(Duration::ZERO);
     let recorded = |without| Entry::Recorded { without };
     for _ in 0..ENTRIES_AT_ONCE {
         assert_eq!(entries.next(start), recorded(0));

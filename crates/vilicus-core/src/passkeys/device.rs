@@ -98,7 +98,11 @@ mod tests {
 
     /// The members of the vectors for the clients of other languages, in their order. The file has one on each line.
     fn vectors() -> Vec<(String, String)> {
-        let file = include_str!("../../../vilicus-proto/tests/data/device/signatures.json");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../vilicus-proto/tests/data/device/signatures.json"
+        );
+        let file = std::fs::read_to_string(path).expect("the vectors");
         let member = |line: &str| {
             let (name, value) = line.trim().split_once("\": ")?;
             let value = value.trim_end_matches(',').trim_matches('"');

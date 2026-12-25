@@ -14,8 +14,7 @@
 //! its own counter, until another is taken: the proof itself is one.
 //!
 //! What is wrong with a signature or with a counter, and a ticket that nobody was given, is in the audit log, and
-//! closes nothing: whoever
-//! has the cookie alone would otherwise log its member out.
+//! closes nothing: whoever has the cookie alone would otherwise log its member out.
 
 use vilicus_proto::client::{SessionProof, read_signed};
 use vilicus_proto::gateway::{ContentTicket, SessionRequest};

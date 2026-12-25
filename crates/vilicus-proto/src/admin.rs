@@ -6,6 +6,7 @@ use core::fmt;
 use vilicus_types::{DeadlineKind, InstanceName, SHA256_LEN, SuspensionCause, UtcMillis};
 
 use crate::audit::AuditFinding;
+use crate::client::{RetypedGroups, ShownSecret};
 use crate::gateway::ListenerAddress;
 use crate::message::RequestBody;
 use crate::one_time_token::OneTimeToken;
@@ -23,6 +24,19 @@ pub enum AdminRequest {
     /// Begin the setup again at the address of the host: the instance forgets the name that was given to it and where
     /// its certificate comes from (Story 8.3).
     BootstrapRestart,
+    /// Begin to finish the setup, once the instance has its administrator and the Gateway was started again: whoever is
+    /// signed in signs in again, and is shown a number (Story 8.4).
+    FinishBegin,
+    /// Make the admin recovery code: the browser of the operator shows this number.
+    FinishNumber {
+        /// Its digits.
+        number: String,
+    },
+    /// The operator wrote the code down. It is good from then on.
+    FinishCopied {
+        /// The groups that were asked for.
+        groups: RetypedGroups,
+    },
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -53,6 +67,9 @@ impl RequestBody for AdminRequest {
         match self {
             Self::Status | Self::ClockState | Self::AuditLossState => false,
             Self::BootstrapToken
+            | Self::FinishBegin
+            | Self::FinishNumber { .. }
+            | Self::FinishCopied { .. }
             | Self::BootstrapRestart
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
@@ -67,6 +84,12 @@ impl Wire for AdminRequest {
             Self::Status => Cbor::from("status"),
             Self::BootstrapToken => Cbor::from("bootstrap_token"),
             Self::BootstrapRestart => Cbor::from("bootstrap_restart"),
+            Self::FinishBegin => Cbor::from("finish_begin"),
+            Self::FinishNumber { number } => wire::tagged(
+                "finish_number",
+                wire::record([("number", number.to_cbor())]),
+            ),
+            Self::FinishCopied { groups } => wire::tagged("finish_copied", groups.to_cbor()),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -97,6 +120,15 @@ impl Wire for AdminRequest {
             "status" => read.no_payload(TYPE).map(|()| Self::Status),
             "bootstrap_token" => read.no_payload(TYPE).map(|()| Self::BootstrapToken),
             "bootstrap_restart" => read.no_payload(TYPE).map(|()| Self::BootstrapRestart),
+            "finish_begin" => read.no_payload(TYPE).map(|()| Self::FinishBegin),
+            "finish_number" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let number = fields.required("number")?;
+                fields.finish()?;
+                Ok(Self::FinishNumber { number })
+            }
+            "finish_copied" => RetypedGroups::from_cbor(read.payload(TYPE)?)
+                .map(|groups| Self::FinishCopied { groups }),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -135,6 +167,12 @@ pub enum AdminReply {
     /// To [`AdminRequest::BootstrapRestart`]: the name is forgotten. The setup page at the address is there again once
     /// the units of Vilicus are started again.
     BootstrapRestarted,
+    /// To [`AdminRequest::FinishBegin`].
+    FinishBegun,
+    /// To [`AdminRequest::FinishNumber`]: the one message that carries the code, to root on this host.
+    AdminCode(ShownSecret),
+    /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
+    AdminCodeKept,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -163,6 +201,9 @@ impl Wire for AdminReply {
             Self::Status(status) => wire::tagged("status", status.to_cbor()),
             Self::BootstrapToken(setup) => wire::tagged("bootstrap_token", setup.to_cbor()),
             Self::BootstrapRestarted => Cbor::from("bootstrap_restarted"),
+            Self::FinishBegun => Cbor::from("finish_begun"),
+            Self::AdminCode(code) => wire::tagged("admin_code", code.to_cbor()),
+            Self::AdminCodeKept => Cbor::from("admin_code_kept"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -189,6 +230,9 @@ impl Wire for AdminReply {
                 PendingSetup::from_cbor(read.payload(TYPE)?).map(Self::BootstrapToken)
             }
             "bootstrap_restarted" => read.no_payload(TYPE).map(|()| Self::BootstrapRestarted),
+            "finish_begun" => read.no_payload(TYPE).map(|()| Self::FinishBegun),
+            "admin_code" => ShownSecret::from_cbor(read.payload(TYPE)?).map(Self::AdminCode),
+            "admin_code_kept" => read.no_payload(TYPE).map(|()| Self::AdminCodeKept),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -217,8 +261,10 @@ impl Wire for AdminReply {
 /// Whether the instance has its first administrator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetupStatus {
-    /// It has: the setup is over, for good.
-    Done,
+    /// It has: nobody takes the setup any more.
+    Done(AdministratorStatus),
+    /// Its bootstrap ended, and it has none: its data was not made by a setup.
+    Closed,
     /// It has none yet.
     Pending(PendingSetup),
 }
@@ -226,7 +272,8 @@ pub enum SetupStatus {
 impl Wire for SetupStatus {
     fn to_cbor(&self) -> Cbor {
         match self {
-            Self::Done => Cbor::from("done"),
+            Self::Done(administrator) => wire::tagged("done", administrator.to_cbor()),
+            Self::Closed => Cbor::from("closed"),
             Self::Pending(setup) => wire::tagged("pending", setup.to_cbor()),
         }
     }
@@ -235,10 +282,113 @@ impl Wire for SetupStatus {
         const TYPE: &str = "SetupStatus";
         let read = wire::variant(value, TYPE)?;
         match read.name {
-            "done" => read.no_payload(TYPE).map(|()| Self::Done),
+            "done" => AdministratorStatus::from_cbor(read.payload(TYPE)?).map(Self::Done),
+            "closed" => read.no_payload(TYPE).map(|()| Self::Closed),
             "pending" => PendingSetup::from_cbor(read.payload(TYPE)?).map(Self::Pending),
             _ => Err(read.unknown(TYPE)),
         }
+    }
+}
+
+/// The administrator of the instance, for whoever is at the host to compare with what they did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdministratorStatus {
+    /// When their first passkey was stored.
+    pub made_at: UtcMillis,
+    /// The wall clock of the host, as the Core reads it.
+    pub now: UtcMillis,
+    /// The name of the instance.
+    pub name: Option<InstanceName>,
+    /// What the setup still waits for; `None` once it is finished.
+    pub open: Option<OpenStep>,
+    /// Their passkeys, in the order they were registered in.
+    pub passkeys: Vec<PasskeyStatus>,
+}
+
+impl Wire for AdministratorStatus {
+    fn to_cbor(&self) -> Cbor {
+        let open = self.open.as_ref().map(|open| ("open", open.to_cbor()));
+        let fields = [
+            ("made_at", self.made_at.to_cbor()),
+            ("now", self.now.to_cbor()),
+            ("passkeys", self.passkeys.to_cbor()),
+        ];
+        let name = self.name.as_ref().map(|name| ("name", name.to_cbor()));
+        wire::record(fields.into_iter().chain(open).chain(name))
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AdministratorStatus")?;
+        let status = Self {
+            made_at: fields.required("made_at")?,
+            now: fields.required("now")?,
+            name: fields.optional("name")?,
+            open: fields.optional("open")?,
+            passkeys: fields.required("passkeys")?,
+        };
+        fields.finish()?;
+        Ok(status)
+    }
+}
+
+/// What a setup waits for once the instance has its administrator, in the order of the steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenStep {
+    /// The admin recovery code, which root has made at the host.
+    RecoveryCode,
+    /// The out-of-browser destination, in the browser.
+    Destination,
+    /// The backup secret, in the browser.
+    BackupSecret,
+}
+
+impl Wire for OpenStep {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::from(match self {
+            Self::RecoveryCode => "recovery_code",
+            Self::Destination => "destination",
+            Self::BackupSecret => "backup_secret",
+        })
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "OpenStep";
+        let read = wire::variant(value, TYPE)?;
+        let step = match read.name {
+            "recovery_code" => Self::RecoveryCode,
+            "destination" => Self::Destination,
+            "backup_secret" => Self::BackupSecret,
+            _ => return Err(read.unknown(TYPE)),
+        };
+        read.no_payload(TYPE).map(|()| step)
+    }
+}
+
+/// A passkey, by what its holder can remember.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PasskeyStatus {
+    /// When it was registered.
+    pub registered_at: UtcMillis,
+    /// When it was last used to sign in.
+    pub signed_in_at: Option<UtcMillis>,
+}
+
+impl Wire for PasskeyStatus {
+    fn to_cbor(&self) -> Cbor {
+        let signed_in_at = self.signed_in_at.as_ref();
+        let signed_in_at = signed_in_at.map(|at| ("signed_in_at", at.to_cbor()));
+        let registered_at = [("registered_at", self.registered_at.to_cbor())];
+        wire::record(registered_at.into_iter().chain(signed_in_at))
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "PasskeyStatus")?;
+        let status = Self {
+            registered_at: fields.required("registered_at")?,
+            signed_in_at: fields.optional("signed_in_at")?,
+        };
+        fields.finish()?;
+        Ok(status)
     }
 }
 
@@ -549,6 +699,7 @@ impl Wire for AuditLoss {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::sample;
     use crate::wire::{decode, encode};
 
     fn delays() -> Vec<PendingDelay> {
@@ -578,6 +729,19 @@ mod tests {
             (AdminRequest::Status, false),
             (AdminRequest::BootstrapToken, true),
             (AdminRequest::BootstrapRestart, true),
+            (AdminRequest::FinishBegin, true),
+            (
+                AdminRequest::FinishNumber {
+                    number: "004217".to_owned(),
+                },
+                true,
+            ),
+            (
+                AdminRequest::FinishCopied {
+                    groups: sample::retyped_groups(),
+                },
+                true,
+            ),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -594,6 +758,17 @@ mod tests {
             assert_eq!(request.writes(), writes);
             assert!(!request.carries_secret());
         }
+    }
+
+    /// What the operator types of the code is in no log.
+    #[test]
+    fn the_groups_of_a_code_are_in_no_debug_form() {
+        let groups = sample::retyped_groups();
+        let first = groups.groups[0].clone();
+        let shown = format!("{:?}", AdminRequest::FinishCopied { groups });
+        assert!(!shown.contains(&first), "{shown}");
+        let shown = format!("{:?}", AdminReply::AdminCode(sample::shown_secret()));
+        assert!(!shown.contains(&first), "{shown}");
     }
 
     #[test]
@@ -669,6 +844,24 @@ mod tests {
                 page,
             })
         });
+        let open = [
+            None,
+            Some(OpenStep::RecoveryCode),
+            Some(OpenStep::Destination),
+            Some(OpenStep::BackupSecret),
+        ];
+        let administrators = open.into_iter().map(|open| AdministratorStatus {
+            made_at: UtcMillis::UNIX_EPOCH,
+            now: UtcMillis::from_millis(9).expect("in range"),
+            name: open.and_then(|_| InstanceName::new("home.example.org")),
+            open,
+            passkeys: [None, UtcMillis::from_millis(7).ok()]
+                .map(|signed_in_at| PasskeyStatus {
+                    registered_at: UtcMillis::UNIX_EPOCH,
+                    signed_in_at,
+                })
+                .to_vec(),
+        });
         let setups: Vec<AdminReply> = setups
             .flat_map(|setup| {
                 [
@@ -676,9 +869,13 @@ mod tests {
                     AdminReply::BootstrapToken(setup),
                 ]
             })
+            .chain(administrators.map(|status| AdminReply::Status(SetupStatus::Done(status))))
             .chain([
-                AdminReply::Status(SetupStatus::Done),
+                AdminReply::Status(SetupStatus::Closed),
                 AdminReply::BootstrapRestarted,
+                AdminReply::FinishBegun,
+                AdminReply::AdminCode(sample::shown_secret()),
+                AdminReply::AdminCodeKept,
             ])
             .collect();
         for reply in states.chain(acknowledged).chain(kept).chain(setups) {

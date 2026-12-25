@@ -5,8 +5,9 @@ use vilicus_types::{CallId, CertificateSource, Id, RetryClass, UtcMillis};
 
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
-    Call, CertificateFinding, ChosenName, DeviceProof, Login, NewName, PasskeyAssertion,
-    ReachedName, ReadyCertificate, SessionProof, SetupCode, StepUp,
+    Call, CertificateFinding, ChosenName, DeviceProof, Login, NewAdministrator, NewName,
+    NewPasskey, PasskeyAlgorithm, PasskeyAssertion, ReachedName, ReadyCertificate, RetypedGroups,
+    SessionProof, SetupCode, ShownSecret, StepUp,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -106,6 +107,45 @@ pub fn reached_name() -> ReachedName {
     ReachedName {
         name: new_name().name,
         mark: ByteString(vec![8; 32]),
+    }
+}
+
+/// Groups of a secret, by their form alone.
+pub fn retyped_groups() -> RetypedGroups {
+    RetypedGroups {
+        groups: ["K0000", "00001", "00002"].map(str::to_owned).to_vec(),
+    }
+}
+
+/// A secret to be written down, by its form alone.
+pub fn shown_secret() -> ShownSecret {
+    ShownSecret {
+        secret: "K0000-00000-00000".to_owned(),
+        groups: vec![1, 2, 3],
+    }
+}
+
+/// What the first passkey is made for, by its form alone.
+pub fn new_passkey() -> NewPasskey {
+    NewPasskey {
+        registration: new_administrator().registration,
+        challenge: ByteString(vec![3; 32]),
+        rp_id: new_name().name,
+        user_handle: ByteString(vec![4; 32]),
+        algorithms: vec![PasskeyAlgorithm::Es256, PasskeyAlgorithm::Rs256],
+        device: id(),
+        timeout_seconds: 300,
+    }
+}
+
+/// The first passkey and the key of its browser, by their form alone.
+pub fn new_administrator() -> NewAdministrator {
+    NewAdministrator {
+        registration: ByteString(vec![1; 16]),
+        client_data: ByteString(b"{}".to_vec()),
+        attestation_object: ByteString(vec![2; 200]),
+        device_key: ByteString(vec![4; 65]),
+        device_proof: ByteString(vec![9; 64]),
     }
 }
 

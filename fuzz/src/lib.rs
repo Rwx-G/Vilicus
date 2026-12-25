@@ -34,9 +34,10 @@ use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
     Call, CertificateFinding, Changed, ChangedRecord, ChosenName, ClientType, DeviceNonce,
     DeviceProof, ExternalLink, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge,
-    LogoutScope, Method, NewName, PasskeyAssertion, ROUTES, ReachedName, ReadyCertificate,
-    SessionId, SessionProof, SessionState, SetupCode, SetupMark, SetupName, SetupState, StepUp,
-    StepUpPrompt, StepUpResult, from_json, read_signed, to_json,
+    LogoutScope, Method, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion,
+    ROUTES, ReachedName, ReadyCertificate, SessionId, SessionProof, SessionState, SetupCode,
+    SetupEnd, SetupMark, SetupName, SetupState, StepUp, StepUpPrompt, StepUpResult, from_json,
+    read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -1017,6 +1018,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
     let records = samples.iter().map(to_json);
     let state = to_json(&InstanceState {
         bootstrap_complete: true,
+        is_proxy_silent: None,
     });
     records
         .chain(choices)
@@ -1025,6 +1027,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::setup_code())),
             to_json(&call_of(sample::new_name())),
             to_json(&call_of(sample::reached_name())),
+            to_json(&call_of(sample::new_administrator())),
             to_json(&call_of(sample::login())),
             to_json(&call_of(sample::step_up())),
             to_json(&call_of(LogoutScope::ThisSession)),
@@ -1067,6 +1070,7 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SetupCode>>(data);
     json_as::<Call<NewName>>(data);
     json_as::<Call<ReachedName>>(data);
+    json_as::<Call<NewAdministrator>>(data);
     json_as::<Call<Login>>(data);
     json_as::<Call<StepUp>>(data);
     json_as::<Call<LogoutScope>>(data);
@@ -1326,6 +1330,10 @@ closed_types!(
     SetupMark,
     ReachedName,
     NewSetupSession,
+    NewPasskey,
+    PasskeyAlgorithm,
+    NewAdministrator,
+    SetupEnd,
     Naming,
     NewSession,
     SessionSecret,
@@ -1469,6 +1477,7 @@ mod tests {
             read::<Call<SetupCode>>(&seeds),
             read::<Call<NewName>>(&seeds),
             read::<Call<ReachedName>>(&seeds),
+            read::<Call<NewAdministrator>>(&seeds),
             read::<Call<Login>>(&seeds),
             read::<Call<StepUp>>(&seeds),
             read::<Call<LogoutScope>>(&seeds),

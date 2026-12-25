@@ -8,8 +8,9 @@ use crate::changes::OpenedStream;
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
     ApiError, Call, Changed, ClientJson, DeviceNonce, ExternalLinks, InstanceState, LoggedIn,
-    Login, LoginChallenge, LogoutScope, NewName, ReachedName, SessionId, SessionProof,
-    SessionState, SetupCode, SetupMark, SetupState, StepUp, StepUpResult, to_json,
+    Login, LoginChallenge, LogoutScope, NewAdministrator, NewName, NewPasskey, ReachedName,
+    RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
+    SetupState, ShownSecret, StepUp, StepUpResult, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -86,6 +87,10 @@ pub enum SetupRequest {
     ChooseName(NewName),
     /// That a browser reached it under that name.
     ConfirmName(ReachedName),
+    /// What the first passkey is made for.
+    BeginAdministrator,
+    /// That passkey, which ends the setup.
+    MakeAdministrator(NewAdministrator),
 }
 
 impl SetupRequest {
@@ -102,6 +107,11 @@ impl SetupRequest {
             Self::ConfirmName(reached) => GatewayRequest::ConfirmName {
                 session: of_step(session)?,
                 reached,
+            },
+            Self::BeginAdministrator => GatewayRequest::BeginAdministrator(of_step(session)?),
+            Self::MakeAdministrator(made) => GatewayRequest::MakeAdministrator {
+                session: of_step(session)?,
+                made,
             },
         })
     }
@@ -547,6 +557,26 @@ client_routes! {
         answer: Setup(SetupState),
     }
 
+    /// Begins the registration of the first passkey, for this browser alone.
+    beginAdministrator {
+        method: Post,
+        path: "setup/administrator/challenge",
+        scope: in_setup,
+        reads: SetupRequest::BeginAdministrator,
+        answer: AdministratorBegun(NewPasskey),
+    }
+
+    /// Stores that passkey with the key of this browser, and ends the setup. Both are stored, or neither is, and then
+    /// the setup goes on.
+    makeAdministrator {
+        method: Post,
+        path: "setup/administrator",
+        scope: in_setup,
+        changes: NewAdministrator => SetupRequest::MakeAdministrator,
+        sample: crate::client::sample::new_administrator(),
+        answer: AdministratorMade(SetupEnd),
+    }
+
     /// Begins a login. The server keeps nothing of it.
     loginChallenge {
         method: Post,
@@ -618,6 +648,26 @@ client_routes! {
         changes: SessionProof => SessionRequest::Prove,
         sample: crate::client::sample::session_proof(),
         answer: Proven(SessionState),
+    }
+
+    /// Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
+    /// before and not confirmed is over.
+    beginBackupSecret {
+        method: Post,
+        path: "admin/setup/backup-secret",
+        scope: in_session,
+        reads: SessionRequest::BeginBackupSecret,
+        answer: SecretShown(ShownSecret),
+    }
+
+    /// Shows that it was written down. Only then backups are made for it.
+    confirmBackupSecret {
+        method: Post,
+        path: "admin/setup/backup-secret/confirm",
+        scope: in_session,
+        changes: RetypedGroups => SessionRequest::ConfirmBackupSecret,
+        sample: crate::client::sample::retyped_groups(),
+        answer: BackupSecretKept(SessionState),
     }
 
     /// Logs out.
@@ -849,11 +899,11 @@ pub(super) mod tests {
         }
     }
 
-    /// AC4 of Story 8.2: a route of the setup leads to no ceremony of the passkeys, and asks for no member. One added to
-    /// the table is refused here until it is known not to.
+    /// AC4 of Story 8.2, AC9 of Story 8.4: a route of the setup leads to no other ceremony than that of the first
+    /// passkey, and without the session of the setup to none. One added to the table is refused here until it is known.
     #[test]
-    fn no_route_of_the_setup_leads_to_a_ceremony() {
-        let mut of_setup = 0;
+    fn a_route_of_the_setup_leads_to_no_ceremony_but_the_first() {
+        let (mut of_setup, mut of_ceremony) = (0, Vec::new());
         for route in ROUTES.iter().filter(|route| route.of_setup) {
             of_setup += 1;
             assert!(!route.needs_session, "{}", route.path);
@@ -868,8 +918,18 @@ pub(super) mod tests {
                     | GatewayRequest::ChooseName { .. }
                     | GatewayRequest::ConfirmName { .. }
             );
-            assert!(is_known, "{}", route.path);
+            let is_ceremony = matches!(
+                ask.request,
+                GatewayRequest::BeginAdministrator(_) | GatewayRequest::MakeAdministrator { .. }
+            );
+            assert!(is_known || is_ceremony, "{}", route.path);
+            if is_ceremony {
+                of_ceremony.push(route.name);
+                let without = route.ask_in_setup(None, body, None);
+                assert_eq!(without, Err(ApiError::SetupSessionEnded), "{}", route.path);
+            }
         }
+        assert_eq!(of_ceremony, ["beginAdministrator", "makeAdministrator"]);
         assert!(of_setup > 0);
     }
 
@@ -881,7 +941,14 @@ pub(super) mod tests {
         const OF_ANYBODY: [&str; 4] = ["instance", "loginChallenge", "deviceNonce", "login"];
         // For anybody too, under a name that is not that of the instance yet.
         const AT_CHOSEN_NAME: [&str; 1] = ["setupMark"];
-        const IN_SETUP: [&str; 4] = ["setup", "openSetup", "chooseName", "confirmName"];
+        const IN_SETUP: [&str; 6] = [
+            "setup",
+            "openSetup",
+            "chooseName",
+            "confirmName",
+            "beginAdministrator",
+            "makeAdministrator",
+        ];
         let (mut of_anybody, mut in_setup) = (Vec::new(), Vec::new());
         let mut at_chosen_name = Vec::new();
         for route in ROUTES {

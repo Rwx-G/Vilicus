@@ -5,7 +5,7 @@ use std::task::{Context, Poll, Waker};
 
 use tokio::runtime::Runtime;
 use vilicus_crypto::sha256;
-use vilicus_proto::audit::AuditEntry;
+use vilicus_proto::audit::{AuditEntry, AuditError};
 use vilicus_proto::{CanonicalBytes, wire};
 use vilicus_types::{ActionName, Principal, SESSION_IDLE};
 
@@ -961,6 +961,22 @@ fn an_action_that_cannot_be_recorded_does_not_run_and_can_be_confirmed_later() {
     }
     assert_eq!(answer, Ok(()));
     assert_eq!(core.ran(), [(ella(), 1)]);
+}
+
+/// An action that ran and whose entry the log refused is not told as one that went well.
+#[test]
+fn an_action_that_ran_without_its_entry_is_told_as_such() {
+    let core = Core::new("step-up-entry-refused");
+    let soft = core.register(ella(), 1);
+    let secret = core.login(&soft);
+    let prompt = core.pay(&secret, 1).expect("asked");
+    core.writer.set(Mode::Refuses(AuditError::Conflict));
+    let (step_up, made) = (confirm(&prompt, &soft), call());
+    for _ in 0..2 {
+        let answer = core.wait(core.access.step_up(&secret, &step_up, made));
+        assert_eq!(answer, Err(ApiError::StepUpUnrecorded));
+        assert_eq!(core.ran(), [(ella(), 1)]);
+    }
 }
 
 #[test]

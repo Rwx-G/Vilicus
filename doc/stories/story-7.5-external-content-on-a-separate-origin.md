@@ -138,9 +138,9 @@ They are recorded as D182, Proposed. That no click opens a link, and that a memb
 | The content socket is wanted, not required | Required | When port 8443 is taken, the household has the client without external content, and has to look in the journal for why |
 | A refusal is an empty document with its status | A text in the frame | The client has to say what happened, which it does by the route of the links |
 | Port 8443 without a listener of the Gateway is told by the API, in the answer of the links | The client asks port 8443 itself, which its policy forbids; a word from the frame, which the content could feign | A proxy that does not serve port 8443 is not known: the frame then has the error of the browser |
-| 32 answers made of external content on their way at once, 8 for one address | A limit for each session, which there is none of yet; none | The ninth of a device waits, and is told that Vilicus is busy. Clients of a proxy share the 32 |
+| 32 answers made of external content on their way at once, 8 for one address and 4 for one session, given after the Core judged and not waited for | A place before the Core is asked, which any cookie then takes; a wait, during which each request holds the content | The fifth of a session is told at once that Vilicus is busy. A member with eight sessions, behind a proxy, can still hold all 32: the Gateway does not know whose a session is (Story 7.6) |
 | Of a long host the last three parts stand out | A list of public suffixes, which is a dependency | One part more than the registered name may stand out |
-| SVG and MathML go with their content | Their text stays | A formula in a mail is gone. Their rules are others than those of HTML |
+| SVG and MathML go with their content, and the member is told of a cut when it had text | Their text stays | A formula in a mail is gone. Their rules are others than those of HTML |
 | A host with letters of another alphabet always has a warning, in its `xn--` form | Only when it resembles a known name | An honest name of another alphabet has it too |
 | The reader runs on the threads of the server | A thread of its own | A request can wait as long as one reading: see Result |
 
@@ -201,11 +201,30 @@ An independent review of `61eb3b46` found no way for content to run, load, navig
 
 **Copying,** the only way to follow a link, was made easy: a button copies the whole address, by keyboard, mouse or touch, and says whether it did; one click on the address selects all of it. The browser tests paste what was copied. An address that can run something, or that is not complete, has no button.
 
+### Second round
+
+On `ad709b53`: nothing breaks the isolation; one finding of the first round remained in a narrower form, with lesser ones. All are settled, after the merge, on `fix/external-content`.
+
+| Finding | What was done | Test |
+|---|---|---|
+| R2-M1. An end tag of HTML around an `svg` or `math` ends it in a browser, and here it did not: what followed was lost, told as whole | It ends it here too, elements that are not written included, `noscript` among them. Where the reader cannot be sure of what a browser does, and where a picture, a formula or the HTML in them has text, the member is told of a cut | 22 more vectors of `markup.json`; `what_goes_with_another_language_is_told_where_a_browser_shows_it`; in the browsers, 198 combinations of an element around, a root and what is in it, whose text and links are there or told as cut |
+| R2-L1. CDATA in the HTML in an `svg` | Read as a comment there, as a browser does | `svg-html-cdata` of `markup.json`, and the combinations |
+| R2-L2. Addresses that start a program were offered for copying | A button for a website, a mail address and a phone number alone. Every other scheme has the warning | `links.test.mjs`; the component with faked answers |
+| R2-L3. A place for a large answer was taken before the Core judged the session | It is taken after, and one session has 4 of them at most | `large_answers_have_so_many_places` |
+| R2-L4. Four tests missing | Written | `an_area_is_told_as_a_link`, `the_tag_of_a_language_is_no_longer_than_one_may_be`, vectors `table-end-of-*` and `svg-empty-*` |
+| R2-L5. Spaces of an address, a renamed check, a wait too short | `pre-wrap`; `page_stays` again; the check that the content shows waits up to 15 s. Why `form-get.is_shown` failed once was not found, and it was not seen again | The browser tests |
+| Texts | The sentences of the review, in both languages. That on an address not to use speaks of programs too. `www` alone before a name gives no warning, so `www.example.co.uk` has none; `mail.example.co.uk` has one, whose sentence is true for it | `links.test.mjs` |
+
+**A larger comparison,** not kept in the repository: 355,300 random texts, 55,300 by the generator of the review with another seed and 300,000 heavy in elements around an `svg`, read by the reader, by Chrome 159 and by Firefox 162, each as a body and as a whole document. The first runs showed three more ways to lose text, all settled above. In the last, no text and no link that a browser shows was missing from a content told as whole, and all that was written came back the same.
+
 ## Decision
 
 **D182** is recorded in `doc/decisions.md`, with the edits it asked of D139, of the spine and of the PRD. The risks R106 to R109 are in `doc/architecture.md`, the threats T115 to T118 in `doc/threat-model.md`, and the new findings on Chrome in E26 of `doc/research-notes.md`. The story stays in `review` until the owner has read it.
 
 ## Result
+
+**After the second round,** at `11613bd3`: the gates below, all exit 0, 2007 tests passed and 8 ignored (the whole workspace at `fe9bc52b`, before a last commit of tests alone; the Gateway again after it); `web/check.sh` 229; `web/browser/external.sh` 199 of 199; `external_html` 600 s, 1,584,559 inputs, no finding, and `check_fuzz_coverage.py`. 38 mutations of what is new: 35 refused at first, the other three after a test for each. The longest of 15 hostile readings took 31 ms in a release build, while the browser tests ran. No VM: nothing of the packaging changed. What follows is of the first round.
+
 
 | Criterion | Status | Evidence |
 |---|---|---|

@@ -2,7 +2,7 @@
 title: 'Server-sent change stream'
 epic: 7
 story: 8
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [AD-56, AD-19, FR-50, UX-DR7, D187]

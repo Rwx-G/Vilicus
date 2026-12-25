@@ -1,5 +1,6 @@
 import { css, html, nothing, type TemplateResult } from "lit";
 
+import type { Foreign } from "./api/cbor.ts";
 import { Component } from "./component.ts";
 import { text } from "./text.ts";
 
@@ -80,16 +81,17 @@ class ForeignText extends Component {
     }
   `;
 
-  declare foreign: string | undefined;
+  declare foreign: Foreign | undefined;
 
   protected override render(): TemplateResult | typeof nothing {
     if (this.foreign === undefined) {
       return nothing;
     }
-    if (this.foreign === "") {
+    const { foreign } = this.foreign;
+    if (foreign === "") {
       return html`<span class="quiet">${text("text.empty")}</span>`;
     }
-    return html`<bdi>${piecesOf(this.foreign).map(({ shown, isMark }) =>
+    return html`<bdi>${piecesOf(foreign).map(({ shown, isMark }) =>
       isMark
         ? html`<span class="mark">${text("text.foreign", { words: shown })}</span>`
         : text("text.foreign", { words: shown }),

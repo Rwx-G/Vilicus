@@ -1,4 +1,5 @@
 /** What the compiler refuses of a catalog and of a call (Story 7.4). It fails where a line below is no error. */
+import { textOf } from "../src/api/cbor.ts";
 import { type TextKey, text } from "../src/text.ts";
 import type { Message, Translation } from "../src/text/message.ts";
 
@@ -49,5 +50,7 @@ export const ofNoKey = text("nothing.has.it");
 export const givenTooMuch = text("name", { page: "x" });
 // @ts-expect-error: a word for a number
 export const givenAnother = text("instance.asks_again", { seconds: "1" });
+// @ts-expect-error: a text that somebody else wrote, which `<vilicus-foreign-text>` shows (Story 7.7)
+export const givenForeign = text("page.title", { page: textOf("x") });
 // @ts-expect-error: a key whose text needs a value is not shown as it is
 export const asItIs: TextKey = "page.title";

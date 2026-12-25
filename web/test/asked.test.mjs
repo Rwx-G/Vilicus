@@ -106,7 +106,7 @@ test("a value of another type is no text and no bytes", () => {
     const isText = typeof value === "string";
     const isBytes = value instanceof Uint8Array;
     if (isText) {
-      assert.equal(textOf(value), value);
+      assert.deepEqual(textOf(value), { foreign: value });
     } else {
       assert.throws(() => textOf(value), String(value));
     }
@@ -123,7 +123,7 @@ const prompt = { request_id: "a", request: stepUp.request, challenge: "a", rp_id
 
 test("a confirmation shows what the bytes of its request say", () => {
   const reading = readingOf(prompt, stepUp.action, understand);
-  assert.equal(reading.what, stepUp.text);
+  assert.deepEqual(reading.what, { foreign: stepUp.text });
   assert.deepEqual(reading.given, prompt);
 });
 

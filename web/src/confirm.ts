@@ -60,8 +60,8 @@ export abstract class Confirm<What> extends Component {
   protected abstract understand(parameters: Cbor): What;
 
   /**
-   * Says what the action does: whatever a member would want to know before it is done. A text that somebody else wrote
-   * is given to `<vilicus-foreign-text .foreign=…>`.
+   * Says what the action does: whatever a member would want to know before it is done. A text of the
+   * parameters is a `Foreign`, which no text of the catalogs takes: it is given to `<vilicus-foreign-text .foreign=…>`.
    */
   protected abstract describe(what: What): TemplateResult;
 

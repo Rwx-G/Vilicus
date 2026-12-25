@@ -474,6 +474,28 @@ fn one_of_two_logins_at_once_with_one_challenge_succeeds() {
     assert!(answers.contains(&Err(ApiError::LoginExpired)));
 }
 
+/// Whoever sends passkeys the Core does not know keeps its writer from nobody: they are refused while it is held.
+#[test]
+fn a_passkey_nobody_registered_is_refused_without_the_writer() {
+    let core = Core::new("login-unknown");
+    let known = core.register(ella(), 1);
+    let stranger = SoftPasskey::new(INSTANCE, 2);
+    let login = |soft: &SoftPasskey| {
+        let (access, login) = (core.access.clone(), core.login_of(soft));
+        Box::pin(async move { access.login(&login).await.map(drop) })
+    };
+    let (mut of_stranger, mut of_known) = (login(&stranger), login(&known));
+    let release = core.hold_the_writer();
+    let _runtime = core.runtime.enter();
+    let answer = of_stranger
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()));
+    assert_eq!(answer, Poll::Ready(Err(ApiError::LoginRefused)));
+    assert!(is_waiting(of_known.as_mut()));
+    drop(release);
+    assert_eq!(core.runtime.block_on(of_known), Ok(()));
+}
+
 fn is_waiting(work: std::pin::Pin<&mut impl Future>) -> bool {
     let polled = work.poll(&mut Context::from_waker(Waker::noop()));
     matches!(polled, Poll::Pending)

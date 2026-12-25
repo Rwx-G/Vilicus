@@ -214,4 +214,11 @@ impl Access {
         let member = session.ok_or(ApiError::SessionEnded)?.member;
         Ok(Admitted { handle, member })
     }
+
+    /// Every member who is signed in has to show again that it is them, for the tests that cannot wait for it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn end_proofs_for_tests(&self) {
+        let now = self.now();
+        self.state().sessions.end_proofs(now);
+    }
 }

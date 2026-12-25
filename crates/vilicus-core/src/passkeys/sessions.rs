@@ -59,8 +59,8 @@ pub(crate) struct Session {
     counter: u64,
     opened: Duration,
     last_used: Duration,
-    /// When its member last used a passkey in it.
-    proven: Duration,
+    /// When its member has to use a passkey in it again.
+    proof_ends: Duration,
 }
 
 impl Session {
@@ -71,7 +71,7 @@ impl Session {
 
     /// Whether its member has to show again that it is them.
     pub(super) fn is_unproven(&self, now: Duration) -> bool {
-        now.saturating_sub(self.proven) >= SESSION_PROOF
+        now >= self.proof_ends
     }
 }
 
@@ -130,7 +130,7 @@ impl Sessions {
             counter: 0,
             opened: now,
             last_used: now,
-            proven: now,
+            proof_ends: now + SESSION_PROOF,
         });
         Ok((secret, id))
     }
@@ -183,8 +183,16 @@ impl Sessions {
         let Some(session) = self.find(handle, now) else {
             return false;
         };
-        session.proven = now;
+        session.proof_ends = now + SESSION_PROOF;
         true
+    }
+
+    /// Every session has to be proven from now on, as if its time had passed.
+    #[cfg(any(test, feature = "testing"))]
+    pub(super) fn end_proofs(&mut self, now: Duration) {
+        for session in &mut self.0 {
+            session.proof_ends = now;
+        }
     }
 
     /// Ends the session of `handle`, and gives it if it lasted.

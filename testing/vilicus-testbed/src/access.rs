@@ -102,6 +102,8 @@ enum Asked {
     RemoveDevice {
         device: Id,
     },
+    /// Each member who is signed in has to show their passkey again.
+    EndProofs {},
     Executed {},
     /// The action and the outcome of each entry.
     Audited {},
@@ -204,6 +206,10 @@ impl Test {
                 paired.await?.to_string().into()
             }
             Asked::RemoveDevice { device } => self.access.remove_device(device).await?.into(),
+            Asked::EndProofs {} => {
+                self.access.end_proofs_for_tests();
+                Value::Null
+            }
             Asked::Executed {} => held(&self.executed).clone().into(),
             Asked::Audited {} => {
                 let log = held(&self.log);

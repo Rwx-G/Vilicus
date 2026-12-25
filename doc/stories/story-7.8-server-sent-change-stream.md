@@ -71,9 +71,20 @@ The tests of the Core are in `crates/vilicus-core/src/passkeys/access/tests/stre
 |---|---|---|
 | AC1 | **Pass** | `a_stream_says_what_the_core_says_until_it_is_over` (the head and the first event come at once), `streams_have_so_many_places`, `a_passkey_leaves_the_stream_as_it_is`; "the tabs of a browser share one stream, and read again what changed" |
 | AC2 | **Pass** in the testbed (Deviations) | `a_change_is_told_to_who_may_read_it`, `a_right_that_is_lost_is_told_nothing_more`, `what_the_gateway_had_is_not_told_again_and_what_it_had_not_is`, `too_many_changes_are_everything`; the same test in browsers |
-| AC3 | **Pass** | Polls: "without a stream a page reads every 30 seconds, until there is one". No activity: `what_a_page_asks_by_itself_is_no_use_of_the_session`, `the_mark_is_signed`, `a_read_that_a_page_makes_by_itself_reaches_the_core_as_one`, `a_signed_request_is_read_as_its_route_makes_it`. Ends: `a_stream_ends_with_its_session`, `a_stream_ends_when_the_time_of_its_session_does`, `the_first_end_of_several_is_told_as_it_comes`; "the end of a session ends its stream, and every tab says so". Hidden and closed tabs: "a page that nobody sees has no stream, and reads everything once it is seen". Limits: `streams_take_no_place_of_a_request`, `the_question_about_the_streams_has_its_places`, `a_client_that_takes_nothing_loses_its_stream_and_no_other_does`, `a_stream_gives_signs_of_life_and_ends_with_its_connection` |
+| AC3 | **Pass** | Polls: `web/test/changes.test.mjs`, whose clock the test moves, for each time of the client; "without a stream a page reads every 30 seconds, until there is one" in browsers. No activity: `what_a_page_asks_by_itself_is_no_use_of_the_session`, `the_mark_is_signed`, `a_read_that_a_page_makes_by_itself_reaches_the_core_as_one`, `a_signed_request_is_read_as_its_route_makes_it`. Ends: `a_stream_ends_with_its_session`, `a_stream_ends_when_the_time_of_its_session_does`, `the_first_end_of_several_is_told_as_it_comes`; "the end of a session ends its stream, and every tab says so". Hidden and closed tabs: "a page that nobody sees has no stream, and reads everything once it is seen". Limits: `streams_take_no_place_of_a_request`, `the_question_about_the_streams_has_its_places`, `a_client_that_takes_nothing_loses_its_stream_and_no_other_does`, `a_stream_gives_signs_of_life_and_ends_with_its_connection` |
 | AC4 | **Pass** | The policy as served is held by the tests of `crates/vilicus-gateway/src/pages/tests.rs`, and in browsers by `web/browser/client.test.mjs` |
+
+**Proven by the testbed alone:** AC2, since nothing in the product announces a change. In the browser tests of AC1 and AC3 the members and their devices are of the testbed too, since no route of the product makes either; the Gateway, the client and the code of the Core are those that ship. AC4 needs no Core.
 
 Between the Core and the Gateway: `a_core_that_leaves_ends_every_stream`, `a_stream_is_asked_about_as_it_opens`, `the_next_question_ends_the_one_that_waits`, `a_question_holds_nobody_up`.
 
 The branch begins with what the third round of the review of Story 7.7 asked for: a browser uses the new id of its session right after each passkey, an answer has longer than the Gateway waits for the Core, and R18, R120 and R121.
+
+The review of this story found nothing High or Medium. Its Lows:
+
+| Finding | What was done | Evidence |
+|---|---|---|
+| L1: a proxy that ends answers early had a page read every few seconds | A stream that ends soon again counts as none | "streams that end soon have a page read every 30 seconds, and one that lasts ends that" |
+| L2: an opening without a head held the turn of the member's requests, 10 seconds out of 30 | 5 seconds, and no other opening for 5 minutes | "after an opening without a head there is no other for minutes, and the readings go on"; "a stream without a head, and an id that does not come, hold nobody up for long" |
+| L3: the times of the client and the guards of the shell had no test | They have | `web/test/changes.test.mjs`; "what a page reads by itself takes nothing from the screen that is still so" |
+| L4: a browser test counted against the host | The times are tested with a clock that the test moves, and the browser test counts readings alone | the same |

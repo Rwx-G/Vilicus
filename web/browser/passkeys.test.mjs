@@ -249,7 +249,7 @@ for (const browser of BROWSERS) {
 
     /** Follows the requests of the context: what is sent besides the stream, and the pages that have one open. */
     function watchRequests() {
-      const [open, sent] = [new Set(), []];
+      const [open, sent, readings] = [new Set(), [], new Set()];
       let hasRead = false;
       const pathOf = (request) => {
         const { pathname, search } = new URL(request.url());
@@ -260,15 +260,19 @@ for (const browser of BROWSERS) {
         const path = pathOf(request);
         if (isStream(path)) {
           hasRead = false;
+          readings.clear();
           open.add(request);
         } else if (path.startsWith("/api/")) {
           sent.push(path);
+          if (path === AGAIN) {
+            readings.add(request);
+          }
         }
       });
       for (const end of ["requestfinished", "requestfailed"]) {
         context.on(end, (request) => {
           open.delete(request);
-          hasRead ||= open.size > 0 && [AGAIN, routes.session.path].includes(pathOf(request));
+          hasRead ||= readings.has(request);
         });
       }
       const streams = () => [...open].map((request) => request.frame().page()).filter((where) => !where.isClosed());
@@ -1089,10 +1093,9 @@ for (const browser of BROWSERS) {
         assert.equal(polls(), count);
         await passUntil("the next reading", () => polls() === count + 1);
       }
+      await until("the last that fails", () => refusals === 5 && streams().length === 0);
       await page.unroute(stream);
-      await passUntil("a stream", () => streams().length === 1);
-      await until("its first event", () => polls() >= 5);
-      await pause(200);
+      await passUntil("a stream", requests.isSettled);
       const count = polls();
       // Less than the time after which it is lost.
       await page.clock.runFor(45_000);

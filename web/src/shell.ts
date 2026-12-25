@@ -188,12 +188,12 @@ class Shell extends Component {
    * that is away for a moment takes nothing from the screen.
    */
   private readonly lookAgain = async ({ everything }: Changed): Promise<void> => {
-    if (!everything || this.isSigning || this.isAsking) {
+    if (!everything || this.isSigning) {
       return;
     }
     const { signings } = this;
     const view = sessionView(await this.readSessionAgain());
-    if (signings === this.signings && !this.isAsking && view.again === "when_seen") {
+    if (signings === this.signings && view.again === "when_seen") {
       this.instance = view;
     }
   };

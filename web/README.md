@@ -12,6 +12,8 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
+| `src/device.ts` | The key of this browser and the counter of its session, in IndexedDB. Nothing else touches either, which the lint holds |
+| `src/signed.ts` | Signs each request of a session, one at a time across all tabs |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it. No page uses one yet, so the bundle does not have it: the first story with such an action does |
 | `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |
@@ -36,7 +38,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `test/samples.generated.ts` | Vectors printed by the tests of `vilicus-proto`, which replay them too |
 | `test/older-client.ts` | How a client handles an error it does not know, and what the compiler refuses when it does not |
 | `browser/` | The tests in Chrome and Firefox, against the executable itself. Those of passkeys have a Core of the testbed, which enrols members as no route of the product does, and an authenticator that each browser plays itself; `browser/firefox.mjs` reaches that of Firefox |
-| `browser/` | The tests in Chrome and Firefox, against the executable itself |
+| `browser/pairing.ts` | Pairs a browser for the tests, with the client's own module |
 | `browser/external/` | Those of external content: hostile records, their attacker, the reverse proxies, and what browsers are known to do |
 | `browser/external-content/` | The hostile content, which the tests of `vilicus-gateway` read too |
 | `check.sh` | The packages, the catalogs, the types, the lint, the tests and the bundle, in the pinned Node image |
@@ -76,11 +78,19 @@ How they are written:
 - Titles and buttons have a capital on their first word alone, in both languages, and no full stop. A button is a verb, in French in the infinitive.
 - French has a narrow no-break space (`\u202f`) before `;`, `:`, `!` and `?` and inside « », the apostrophe ’, and a no-break space (`\u00a0`) between a number and its noun. `catalogs.mjs` asks for them, and leaves alone a time (10:30), an address and "de 10 à 20". The two spaces are written as escapes, so that they are seen in a review.
 
+## Requests of a session
+
+The Core takes a request of a session only with a signature of this browser's key and a counter above the last one (D184). `request.ts` signs whatever the table of routes says needs a session, so a page has nothing to do for it. What a page has to know:
+
+- The requests of a session go one after the other, in all the tabs of a browser, because the counter would refuse one that is overtaken. Each waits until the headers of the answer before it are there, not its body, so a stream that stays open holds nobody up. A page that needs several things at once asks for them in one route rather than in several.
+- A frame cannot sign. Its address has a ticket that is good once, so an element that shows external content asks for a new one each time.
+- A browser without a key, without a session it can sign for, or that keeps no data gets a page that says so (`session.ts`).
+
 ## An action to confirm
 
 An action that needs a passkey has an element made from `Confirm`: the name the Core has for it, what reads its parameters, and what says them. The page gives the element the prompt that the route answered, and nothing else. What a member reads comes from the bytes they sign, which are those the Core executes, and it stays on the screen until the dialog of the browser has ended: a page that gives another prompt meanwhile, or takes the element away, ends the dialog, and nothing is sent. If it was sent already, the element says what became of it before it shows the other. So a mistake of a page does not show one thing and have another confirmed. Bytes that the element does not know to the last field offer nothing to confirm. `browser/confirming.ts` has an example.
 
-`describe` says all that the action decides, in texts of the catalogs. What somebody else wrote, such as the name of a file, goes to a `<vilicus-foreign-text>` (`src/foreign.ts`): it is in a block of its own, all of it, with a mark in the place of each character that nobody sees or that turns the text around. It is still not relied on alone, since letters of two alphabets can look the same.
+`describe` says all that the action decides, in texts of the catalogs. What somebody else wrote, such as the name of a file, is of the type `Foreign`, which no text of the catalogs takes. It goes to a `<vilicus-foreign-text>` (`src/foreign.ts`): it is in a block of its own, all of it, with a mark in the place of each character that nobody sees or that turns the text around. It is still not relied on alone, since letters of two alphabets can look the same.
 
 ## Tests in browsers, types and packages
 

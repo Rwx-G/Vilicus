@@ -2,10 +2,10 @@
 title: 'Device key signed requests and session hardening'
 epic: 7
 story: 7
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
-implements: [FR-15, FR-17, AD-21, D35, D90, E22, D122]
+implements: [FR-15, FR-17, AD-21, D35, D90, E22, D122, D184]
 ---
 
 # Story 7.7: Device key signed requests and session hardening
@@ -24,7 +24,7 @@ So that a stolen session cookie alone is useless.
 **AC2 (AD-21, D122)**
 **Given** a paired browser with a web session
 **When** it sends a request
-**Then** it signs, with ECDSA P-256 and SHA-256 (WebCrypto `sign`, a 64-byte `r || s` signature), SHA-256 of the byte string fixed by D122: `vilicus/v1/req` (14 bytes), the 16-byte session id, the counter as 8 bytes big-endian, the length of the method as 4 bytes big-endian and the method, the length of the path with its query as 4 bytes big-endian and the path with its query, and SHA-256 of the raw body; the public key is the 65-byte uncompressed point of `exportKey('raw')`
+**Then** it signs, with ECDSA P-256 and SHA-256 (WebCrypto `sign`, a 64-byte `r || s` signature), the byte string fixed by D122, which that algorithm hashes once (D184; the spike hashed it twice): `vilicus/v1/req` (14 bytes), the 16-byte session id, the counter as 8 bytes big-endian, the length of the method as 4 bytes big-endian and the method, the length of the path with its query as 4 bytes big-endian and the path with its query, and SHA-256 of the raw body; the public key is the 65-byte uncompressed point of `exportKey('raw')`
 **And** the Core verifies the signature (`ECDSA_P256_SHA256_FIXED`) and accepts a counter only above the last accepted one, a refused request not advancing it, and checks that the CBOR request equals its own decoding of the raw body, refusing any mismatch or replayed counter
 **And** the client sends the signed requests of a session one at a time, in counter order, because two requests in flight can arrive out of order and the later counter then refuses the earlier one (tests as `ac1.concurrent_signed_requests_serialized` and its out-of-order control in `spikes/browser-device-key/`)
 
@@ -44,10 +44,10 @@ So that a stolen session cookie alone is useless.
 **When** it returns to the instance
 **Then** it is treated as unpaired
 
-**AC6 (E22)**
-**Given** E22 took its first fallback (its desktop part passed without one, D122; Android is still to run, gate E22-1)
+**AC6 (E22, D184)**
+**Given** the owner's decision of 2026-12-25 (4 hours in the place of the 15 minutes of E22's fallback, which its desktop part did not need; back to 15 minutes on Android if E22 fails there, gate E22-1)
 **When** a session stays active
-**Then** it is re-proven by a passkey assertion every 15 minutes of activity, and the member is told so
+**Then** it is re-proven by a passkey assertion after 4 hours of activity, and the member is told so
 
 **AC7 (FR-17, D90)**
 **Given** a web session that ended after 15 minutes without activity or after 12 hours

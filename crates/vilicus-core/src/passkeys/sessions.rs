@@ -101,7 +101,8 @@ pub(super) struct Sessions(Vec<Session>);
 
 impl Sessions {
     /// Opens a session of the member of the device of `bound`, who just signed in with the passkey of `_shown`, and
-    /// gives what their browser is to show, and what its device is to sign.
+    /// gives what their browser is to show, and what its device is to sign. It takes the place of the one that the
+    /// device had: a browser has one cookie, and one that lost its counter cannot end its session by itself.
     pub(super) fn open(
         &mut self,
         bound: &Bound,
@@ -114,7 +115,8 @@ impl Sessions {
         os_random(&mut secret)?;
         os_random(&mut id)?;
         let secret = SessionSecret::from_bytes(secret);
-        self.0.retain(|session| !session.is_over(now));
+        self.0
+            .retain(|session| !session.is_over(now) && session.device.id != device.id);
         let of_member = self.0.iter().filter(|session| session.member == member);
         if of_member.clone().count() >= SESSIONS_OF_ONE_MEMBER
             && let Some(oldest) = of_member.min_by_key(|session| session.last_used)
@@ -173,7 +175,8 @@ impl Sessions {
         Ok(())
     }
 
-    /// The member of the session of `handle` just used the passkey of `_shown` in it. False when it is over.
+    /// The member of the session of `handle` just used the passkey of `_shown` in it, which is a use of the session.
+    /// False when it is over.
     pub(super) fn prove<P>(
         &mut self,
         handle: SessionHandle,
@@ -184,6 +187,7 @@ impl Sessions {
             return false;
         };
         session.proof_ends = now + SESSION_PROOF;
+        session.last_used = now;
         true
     }
 

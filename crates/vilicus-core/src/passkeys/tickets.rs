@@ -13,8 +13,9 @@ use vilicus_types::{CONTENT_TICKET_LIFETIME, Id, SHA256_LEN};
 
 use super::sessions::SessionHandle;
 
-/// The most tickets of one session. The oldest goes for another. `[ASSUMPTION]`: a member looks at fewer at once.
-pub(super) const TICKETS_OF_ONE_SESSION: usize = 8;
+/// The most tickets of one session that are remembered, those that are used or over with them. The oldest goes for
+/// another. `[ASSUMPTION]`: a member looks at fewer at once, and goes back to fewer.
+pub(super) const TICKETS_OF_ONE_SESSION: usize = 64;
 
 /// The domain of the hash of a ticket, which the digest starts with.
 const TICKET_DOMAIN: &[u8] = b"vilicus/v1/content-ticket";
@@ -24,13 +25,25 @@ struct Given {
     session: SessionHandle,
     id: Id,
     at: Duration,
+    is_used: bool,
+}
+
+/// What a ticket is worth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Taken {
+    /// It was good, and is used up.
+    Good,
+    /// This session had it for this record, and it is used, or too old.
+    Over,
+    /// It is none that this session had for this record, or one that was forgotten.
+    Unknown,
 }
 
 fn hash_of(ticket: &ContentTicket) -> [u8; SHA256_LEN] {
     sha256(&[TICKET_DOMAIN, ticket.as_bytes()].concat())
 }
 
-/// Every ticket that was not used. `now` is always of the monotonic clock of the sessions.
+/// The tickets that were given in the sessions that last. `now` is always of the monotonic clock of the sessions.
 #[derive(Default)]
 pub(super) struct Tickets(Vec<Given>);
 
@@ -45,7 +58,6 @@ impl Tickets {
         let mut ticket = [0; CONTENT_TICKET_LEN];
         os_random(&mut ticket)?;
         let ticket = ContentTicket::from_bytes(ticket);
-        self.forget_old(now);
         let of_session = |given: &Given| given.session == session;
         if self.0.iter().filter(|given| of_session(given)).count() >= TICKETS_OF_ONE_SESSION
             && let Some(oldest) = self.0.iter().position(of_session)
@@ -57,30 +69,31 @@ impl Tickets {
             session,
             id,
             at: now,
+            is_used: false,
         });
         Ok(ticket)
     }
 
-    /// Whether `ticket` is good for the record `id` in `session`, for which it is used up.
+    /// What `ticket` is worth for the record `id` in `session`. If it is good, it is used up.
     pub(super) fn take(
         &mut self,
         ticket: &ContentTicket,
         session: SessionHandle,
         id: Id,
         now: Duration,
-    ) -> bool {
-        self.forget_old(now);
+    ) -> Taken {
         // A hash of the ticket: how long a comparison takes says nothing of one that would match.
         let hash = hash_of(ticket);
         let is_it =
             |given: &Given| given.hash == hash && given.session == session && given.id == id;
-        let place = self.0.iter().position(is_it);
-        place.map(|place| self.0.remove(place)).is_some()
-    }
-
-    fn forget_old(&mut self, now: Duration) {
-        self.0
-            .retain(|given| now.saturating_sub(given.at) < CONTENT_TICKET_LIFETIME);
+        let Some(given) = self.0.iter_mut().find(|given| is_it(given)) else {
+            return Taken::Unknown;
+        };
+        if given.is_used || now.saturating_sub(given.at) >= CONTENT_TICKET_LIFETIME {
+            return Taken::Over;
+        }
+        given.is_used = true;
+        Taken::Good
     }
 
     /// Forgets those of the sessions that `lasts` does not hold for.

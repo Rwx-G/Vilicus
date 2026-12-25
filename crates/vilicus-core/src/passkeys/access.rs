@@ -523,7 +523,8 @@ impl Access {
         self.begin_ceremony(Challenge::<SignIn>::of).await
     }
 
-    /// Gives the device `device` what it signs in a login. Nothing says whether there is such a device.
+    /// Gives the device `device` what it signs in a login. Nothing says here whether there is such a device. The login
+    /// does, since a browser has to know that it is paired no more; the id of a device is no secret, and hard to guess.
     pub(crate) fn begin_device_login(&self, device: Id) -> Result<DeviceNonce, ApiError> {
         let id = device.to_bytes();
         let (token, nonce) = self.begin(|key, nonce, at| key.device_nonce(&id, nonce, at))?;
@@ -635,6 +636,8 @@ impl Access {
         }
         let opened = state.sessions.open(&bound, stored, now);
         let (secret, id) = opened.map_err(|_| Failed::new(ApiError::StorageUnavailable))?;
+        // What waited in the session that this one takes the place of, and in those that ended by themselves.
+        state.forget_ended(now);
         Ok((member, secret, id))
     }
 

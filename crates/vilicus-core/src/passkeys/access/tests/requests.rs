@@ -6,7 +6,7 @@ use vilicus_proto::gateway::{CONTENT_TICKET_LEN, ContentTicket, SessionRequest};
 use vilicus_proto::signed::{
     REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest, request_bytes,
 };
-use vilicus_types::{CONTENT_TICKET_LIFETIME, SESSION_LIFETIME, SESSION_PROOF};
+use vilicus_types::{CONTENT_TICKET_LIFETIME, SESSION_LIFETIME, SESSION_PROOF, SHA256_LEN};
 
 use super::*;
 use crate::passkeys::tickets::TICKETS_OF_ONE_SESSION;
@@ -22,10 +22,20 @@ pub(crate) struct Page {
 impl Core {
     /// The page of whoever logs in with `soft`.
     pub(super) fn page(&self, soft: &SoftPasskey) -> Page {
-        let opened = self.wait(self.access.login(&self.login_of(soft)));
+        self.page_on(self.device_of(soft), soft)
+    }
+
+    /// The same in another browser of ella's.
+    fn page_elsewhere(&self, soft: &SoftPasskey) -> Page {
+        self.page_on(self.pair(ella()).expect("paired"), soft)
+    }
+
+    fn page_on(&self, device: SoftDevice, soft: &SoftPasskey) -> Page {
+        let login = login_for(&self.begin_login(), soft, self.proof_of(&device));
+        let opened = self.wait(self.access.login(&login));
         let NewSession { secret, told } = opened.expect("logged in");
         Page {
-            device: self.device_of(soft),
+            device,
             secret,
             id: told.session.0.try_into().expect("an id"),
             counter: 0,
@@ -198,7 +208,7 @@ fn a_signed_request_is_let_in_for_the_member_of_its_session() {
 #[test]
 fn a_request_that_its_device_did_not_sign_so_is_refused() {
     let (core, soft, mut page) = signed_in("requests-altered");
-    let mut other = core.page(&soft);
+    let mut other = core.page_elsewhere(&soft);
     let stranger = SoftDevice::new();
     let honest = page.logout();
     let altered = |alter: &dyn Fn(&mut SignedRequest)| {
@@ -223,7 +233,7 @@ fn a_request_that_its_device_did_not_sign_so_is_refused() {
         ),
         ("a body", altered(&|one| one.body.push(b' '))),
         ("no body", altered(&|one| one.body.clear())),
-        // The same device, in another session of its member.
+        // Another session of the member.
         (
             "another session",
             altered(&|one| one.session = other.secret.clone()),
@@ -416,6 +426,54 @@ fn a_session_lasts_by_what_its_member_does() {
     assert_eq!(answer, Err(ApiError::SessionEnded));
 }
 
+/// AC3: a passkey that is refused is nothing a member does, and one that is accepted is.
+#[test]
+fn a_session_does_not_last_by_passkeys_that_are_refused() {
+    let (core, soft, mut page) = signed_in("requests-idle-refused");
+    core.clocks.pass(SESSION_IDLE / 2);
+    let mut wrong = core.proof_by(&mut page, &soft);
+    wrong.assertion.signature.0[10] ^= 1;
+    let refused = Err(ApiError::LoginRefused);
+    assert_eq!(core.prove(&mut page, &wrong), refused);
+    let step_up = StepUp {
+        request_id: ByteString(vec![0; 16]),
+        request_hash: ByteString(vec![0; SHA256_LEN]),
+        assertion: wrong.assertion,
+    };
+    let by = core.admit(&page.post("/api/v1/step-up", &step_up));
+    let by = by.expect("let in");
+    let answer = core.wait(core.access.step_up(&by, &step_up, call()));
+    assert_eq!(answer, Err(ApiError::StepUpUnknown));
+    core.clocks.pass(SESSION_IDLE / 2 - MOMENT);
+    let good = core.proof_by(&mut page, &soft);
+    assert_eq!(core.prove(&mut page, &good), Ok(()));
+    core.clocks.pass(SESSION_IDLE - MOMENT);
+    assert!(core.admit(&page.get(STATE)).is_ok());
+    core.clocks.pass(MOMENT);
+    let answer = core.admit(&page.get(STATE)).map(drop);
+    assert_eq!(answer, Err(ApiError::SessionEnded));
+}
+
+/// AC2: a request that waits for a proof is no use of its number, and one whose number is used is told so first.
+#[test]
+fn a_request_refused_as_unproven_keeps_its_number() {
+    let (core, soft, mut page) = signed_in("requests-unproven");
+    core.go_on(&mut page, SESSION_PROOF - MOMENT);
+    let used = page.get(STATE);
+    assert!(core.admit(&used).is_ok());
+    core.clocks.pass(MOMENT);
+    let answer = core.admit(&used).map(drop);
+    assert_eq!(answer, Err(ApiError::RequestReplayed));
+    page.counter += 10;
+    let waits = page.get(STATE);
+    let answer = core.admit(&waits).map(drop);
+    assert_eq!(answer, Err(ApiError::SessionUnproven));
+    page.counter -= 11;
+    let proof = core.proof_by(&mut page, &soft);
+    assert_eq!(core.prove(&mut page, &proof), Ok(()));
+    assert!(core.admit(&waits).is_ok());
+}
+
 /// AC3: whatever its member does and proves, a session ends in the end.
 #[test]
 fn a_session_that_is_proven_ends_at_its_time() {
@@ -469,7 +527,7 @@ fn a_member_shows_again_that_it_is_them() {
 fn a_proof_is_of_the_member_for_this_session_and_good_once() {
     let (core, soft, mut page) = signed_in("requests-proof-refused");
     let of_noe = core.register(noe(), 2);
-    let mut other = core.page(&soft);
+    let mut other = core.page_elsewhere(&soft);
     let refused = Err(ApiError::LoginRefused);
     let proof = core.proof_by(&mut page, &of_noe);
     assert_eq!(core.prove(&mut page, &proof), refused);
@@ -538,7 +596,7 @@ fn a_session_that_is_over_is_not_opened_again_by_its_device() {
 #[test]
 fn a_ticket_is_good_once_for_its_record_and_its_session() {
     let (core, soft, mut page) = signed_in("requests-tickets");
-    let other = core.page(&soft);
+    let other = core.page_elsewhere(&soft);
     let id = record();
     let give = |page: &mut Page| {
         let by = core.admit(&page.get(RECORD)).expect("let in");
@@ -568,16 +626,54 @@ fn a_ticket_is_good_once_for_its_record_and_its_session() {
     assert_eq!(frame(&page, id, &tickets[0]), refused);
     assert_eq!(frame(&page, id, &tickets[1]), Ok(ella()));
     assert_eq!(frame(&other, id, &of_other), Ok(ella()));
-    // A logout takes them along.
+    // A logout takes them along, and no other's.
     core.logout(&page.secret);
-    assert_eq!(core.access.state().tickets.len(), 0);
+    assert_eq!(core.access.state().tickets.len(), 1);
     let ended = Err(ApiError::SessionEnded);
     assert_eq!(frame(&page, id, &tickets[2]), ended);
-    let entry = core
-        .entries(8)
-        .into_iter()
-        .find(|entry| entry.outcome == super::refused("request.ticket"));
-    assert_eq!(entry.expect("recorded").member, Some(ella()));
+}
+
+/// A browser asks for a frame that it had when its member goes back, or reloads: that is refused and is no entry. A
+/// ticket that the session never had for the record is one.
+#[test]
+fn a_ticket_that_is_over_is_no_sign_of_an_attack() {
+    let (core, _, mut page) = signed_in("requests-tickets-over");
+    let refused = Err(ApiError::RequestRefused);
+    let [used, late] = [(); 2].map(|()| {
+        let by = core.admit(&page.get(RECORD)).expect("let in");
+        core.access.ticket(&by, record()).expect("a ticket")
+    });
+    assert_eq!(core.frame(&page, record(), &used), Ok(ella()));
+    assert_eq!(core.frame(&page, record(), &used), refused);
+    core.clocks.pass(CONTENT_TICKET_LIFETIME);
+    for ticket in [&used, &late] {
+        assert_eq!(core.frame(&page, record(), ticket), refused);
+    }
+    assert_eq!(core.frame(&page, record(), &NO_TICKET), refused);
+    let entries = core.entries(2);
+    assert_eq!(entries.len(), 2, "the login, and the one that is unknown");
+    assert_eq!(entries[1].outcome, super::refused("request.ticket"));
+    assert_eq!(entries[1].member, Some(ella()));
+}
+
+/// Whoever made a page use its last counter, or a page that lost it, leaves no session behind that nobody can end: the
+/// next login of the browser takes its place, with what waited in it.
+#[test]
+fn a_login_ends_the_session_that_its_device_had() {
+    let (core, soft, mut page) = signed_in("requests-one-session");
+    let mut elsewhere = core.page_elsewhere(&soft);
+    core.pay(&page.secret, 1).expect("asked");
+    page.counter = u64::MAX - 1;
+    assert!(core.admit(&page.get(STATE)).is_ok());
+    page.counter = 0;
+    let answer = core.admit(&page.logout()).map(drop);
+    assert_eq!(answer, Err(ApiError::RequestReplayed));
+    let mut next = core.page(&soft);
+    assert!(core.admit(&next.get(STATE)).is_ok());
+    let answer = core.admit(&page.get(STATE)).map(drop);
+    assert_eq!(answer, Err(ApiError::SessionEnded));
+    assert_eq!(core.access.state().requests.len(), 0);
+    assert!(core.admit(&elsewhere.get(STATE)).is_ok());
 }
 
 /// Every route of a session says here what it needs: a new one that only looks must be told apart.

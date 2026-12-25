@@ -353,7 +353,8 @@ fn a_device_is_not_paired_for_who_is_thrown_out_nor_without_its_entry() {
 
     core.again(SPOOLING);
     core.fill_the_spool(&soft);
+    let known = || core.wait(core.access.known()).expect("read").devices.len();
+    let before = known();
     assert_eq!(core.pair(ella()).map(|_| ()), Err(ApiError::NotRecorded));
-    let known = core.wait(core.access.known()).expect("read").devices.len();
-    assert_eq!(known, 1);
+    assert_eq!(known(), before);
 }

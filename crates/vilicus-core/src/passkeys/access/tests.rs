@@ -317,6 +317,13 @@ impl Core {
         opened.expect("logged in").secret
     }
 
+    /// The same in another browser of the member. One browser has one session.
+    fn login_on(&self, device: &SoftDevice, soft: &SoftPasskey) -> SessionSecret {
+        let login = login_for(&self.begin_login(), soft, self.proof_of(device));
+        let opened = self.wait(self.access.login(&login));
+        opened.expect("logged in").secret
+    }
+
     fn pay(&self, secret: &SessionSecret, amount: u64) -> Result<StepUpPrompt, ApiError> {
         let ran = Arc::clone(&self.ran);
         let by = self.admitted(secret)?;
@@ -348,13 +355,15 @@ impl Core {
         self.writer.wait_for(count)
     }
 
-    /// Has the audit writer gone, and the spool full but for its reserve.
+    /// Has the audit writer gone, and the spool full but for its reserve. The sessions there are stay.
     fn fill_the_spool(&self, soft: &SoftPasskey) {
+        let owner = self.owners.lock().expect("the owners")[&soft.credential_id];
+        let device = self.pair(owner).expect("paired");
         self.writer.set(Mode::Leaves);
         self.writer.hang_up();
         // Each takes a place of the spool, until only its reserve is left.
         for _ in 0..SMALL.entries {
-            self.logout(&self.login(soft));
+            self.logout(&self.login_on(&device, soft));
         }
     }
 
@@ -410,7 +419,7 @@ impl Access {
     }
 }
 
-fn new_id() -> Id {
+pub(in crate::passkeys) fn new_id() -> Id {
     let mut random = [0; 10];
     os_random(&mut random).expect("random");
     Id::new_v7(noon(), random).expect("in range")
@@ -921,7 +930,8 @@ fn a_login_under_way_when_the_sessions_of_its_member_end_opens_none() {
 fn a_logout_ends_the_session_and_what_waited_in_it() {
     let core = Core::new("logout");
     let soft = core.register(ella(), 1);
-    let [secret, other] = [0, 1].map(|_| core.login(&soft));
+    let elsewhere = core.pair(ella()).expect("paired");
+    let [secret, other] = [core.login(&soft), core.login_on(&elsewhere, &soft)];
     let prompt = core.pay(&secret, 1).expect("asked");
     core.pay(&other, 2).expect("asked");
     for _ in 0..2 {
@@ -944,7 +954,8 @@ fn a_logout_ends_the_session_and_what_waited_in_it() {
 fn the_sessions_of_a_member_end_together_with_their_requests() {
     let core = Core::new("end-all");
     let [of_ella, of_noe] = [(ella(), 1), (noe(), 2)].map(|(who, id)| core.register(who, id));
-    let ended = [0, 1].map(|_| core.login(&of_ella));
+    let elsewhere = core.pair(ella()).expect("paired");
+    let ended = [core.login(&of_ella), core.login_on(&elsewhere, &of_ella)];
     let lasts = core.login(&of_noe);
     for secret in ended.iter().chain([&lasts]) {
         core.pay(secret, 1).expect("asked");
@@ -1100,7 +1111,12 @@ fn a_confirmed_request_runs_once_as_its_bytes_say() {
 fn each_check_of_a_confirmation_refuses() {
     let core = Core::new("step-up-refused");
     let [of_ella, of_noe] = [(ella(), 1), (noe(), 2)].map(|(who, id)| core.register(who, id));
-    let sessions = [&of_ella, &of_ella, &of_noe].map(|soft| core.login(soft));
+    let elsewhere = core.pair(ella()).expect("paired");
+    let sessions = [
+        core.login(&of_ella),
+        core.login_on(&elsewhere, &of_ella),
+        core.login(&of_noe),
+    ];
     let [secret, second, other] = [0, 1, 2];
     type Confirm<'a> = Box<dyn Fn(&StepUpPrompt) -> (usize, StepUp) + 'a>;
     let changed = |change: fn(&mut StepUp)| -> Confirm<'_> {
@@ -1325,11 +1341,12 @@ fn a_property_of_every_sequence_of_confirmations() {
         at: Duration,
         is_spent: bool,
     }
+    let elsewhere = core.pair(ella()).expect("paired");
     let (mut runs, mut refusals, mut amount) = (0, 0, 0);
     for _ in 0..60 {
         let sessions = [
             (core.login(&of_ella), &of_ella, ella()),
-            (core.login(&of_ella), &of_ella, ella()),
+            (core.login_on(&elsewhere, &of_ella), &of_ella, ella()),
             (core.login(&of_noe), &of_noe, noe()),
         ];
         let mut asked: Vec<Asked> = Vec::new();

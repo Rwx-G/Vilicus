@@ -13,7 +13,8 @@
 //! member old by sending others. One that was refused because the member had to show who they are can come again with
 //! its own counter, until another is taken: the proof itself is one.
 //!
-//! What is wrong with a signature, with a counter or with a ticket is in the audit log, and closes nothing: whoever
+//! What is wrong with a signature or with a counter, and a ticket that nobody was given, is in the audit log, and
+//! closes nothing: whoever
 //! has the cookie alone would otherwise log its member out.
 
 use vilicus_proto::client::{SessionProof, read_signed};
@@ -24,6 +25,7 @@ use vilicus_types::ErrorCode;
 use super::*;
 use crate::passkeys::ceremony::Proving;
 use crate::passkeys::sessions::{Need, NotTaken};
+use crate::passkeys::tickets::Taken;
 
 /// A request of a session that was let in: who asks, and in which session. [`Access::admit`] alone gives one, and all
 /// that a session does takes one, so nothing is done for a cookie by itself.
@@ -42,14 +44,15 @@ impl Admitted {
 }
 
 /// What a request needs, and whether it is something its member does. The page asks who is logged in by itself, and
-/// for a challenge as it asks the member.
+/// for a challenge as it asks the member. What brings a passkey is a use once the passkey is accepted
+/// ([`Sessions::prove`](crate::passkeys::sessions::Sessions::prove)), and not for being sent.
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
         SessionRequest::State => (Need::Proof, false),
-        SessionRequest::ProofChallenge => (Need::Nothing, false),
-        SessionRequest::Prove(_) | SessionRequest::Logout(_) | SessionRequest::StepUp(_) => {
-            (Need::Nothing, true)
-        }
+        SessionRequest::ProofChallenge
+        | SessionRequest::Prove(_)
+        | SessionRequest::Logout(_)
+        | SessionRequest::StepUp(_) => (Need::Nothing, false),
         SessionRequest::ExternalContent(_) => (Need::Proof, true),
     }
 }
@@ -189,21 +192,25 @@ impl Access {
         ticket: &ContentTicket,
     ) -> Result<Admitted, ApiError> {
         let (handle, now) = (SessionHandle::of(secret), self.now());
-        let (member, is_good) = {
+        let (member, taken) = {
             let mut state = self.state();
             let session = state.sessions.look(handle, now);
             let session = session.ok_or(ApiError::SessionEnded)?;
             if session.is_unproven(now) {
                 return Err(ApiError::SessionUnproven);
             }
-            let is_good = state.tickets.take(ticket, handle, id, now);
-            (session.member, is_good)
+            let taken = state.tickets.take(ticket, handle, id, now);
+            (session.member, taken)
         };
-        if !is_good {
-            let why = const { ErrorCode::from_static("request.ticket") };
-            return Err(self.request_refused(member, ApiError::RequestRefused, why));
+        match taken {
+            Taken::Good => Ok(Admitted { handle, member }),
+            // A browser asks again for a frame that it had, when its member goes back for example. That is no attack.
+            Taken::Over => Err(ApiError::RequestRefused),
+            Taken::Unknown => {
+                let why = const { ErrorCode::from_static("request.ticket") };
+                Err(self.request_refused(member, ApiError::RequestRefused, why))
+            }
         }
-        Ok(Admitted { handle, member })
     }
 
     /// The request of a test in the session `secret`, which no device signed.

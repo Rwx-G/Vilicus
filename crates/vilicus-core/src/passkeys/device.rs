@@ -39,7 +39,7 @@ impl Device {
         let pair = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("a key");
         let key = DevicePublicKey::read(pair.public_key().as_ref()).expect("a key");
         Self {
-            id: member,
+            id: crate::passkeys::access::tests::new_id(),
             member,
             key,
         }

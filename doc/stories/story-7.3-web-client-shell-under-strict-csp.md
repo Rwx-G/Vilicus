@@ -73,14 +73,15 @@ So that injected markup or script cannot run in the primary channel.
 |---|---|
 | `web/src/` | The client: `shell.ts`, `instance.ts`, `text.ts`, `pages.ts`, `api/request.ts`, `client.css`, `index.html` |
 | `web/build.mjs` | Writes the bundle, and the table of its files in Rust, to `crates/vilicus-gateway/client/` |
-| `web/lint.mjs` | The lint of AC3 |
+| `web/lint.mjs` | The lint of AC3, a list of what the client may use |
+| `web/words.mjs` | What a script is made of, to hold the bundle to its sources |
 | `web/check.sh` | Types, lint, tests, and the bundle built again and compared |
 | `crates/vilicus-gateway/src/pages.rs` | The files in the executable, the headers and the policy |
 | `web/browser/` | The tests in Chrome and Firefox |
 
-**The bundle is committed.** cargo embeds it with `include_bytes!`, so no build of the executable or of the package needs Node or a network. It is in the crate of the Gateway, since a shipped crate compiles its own files alone (`ci/check_workspace.py`, D102). It is not minified: a change of it can be read. The build refuses an input that is not the client, its logo or Lit, and a source with a carriage return, which a checkout on Windows can leave and which would give another bundle.
+**The bundle is committed.** cargo embeds it with `include_bytes!`, so no build of the executable or of the package needs Node or a network. It is in the crate of the Gateway, since a shipped crate compiles its own files alone (`ci/check_workspace.py`, D102). The client's part is not minified, so a change of it can be read; Lit comes minified, as it is published. A test holds the bundle to its sources without the word of esbuild (R102). The build refuses a source with a carriage return, which a checkout on Windows can leave and which would give another bundle.
 
-**What is served.** The path and the query of a request are compared whole with the table. A document is made for each answer, with its nonce in the header and in the page, and is never stored. The other files have the hash of their content in their name. Every listener serves the client: the one of the setup is where an instance that is not set up is seen.
+**What is served.** A page is found by its path, another file by its path and query. The policy of a document is made for each answer, with a nonce that the page does not have (Review), and the document is never stored. The other files have the hash of their content in their name. Every listener serves the client: the one of the setup is where an instance that is not set up is seen.
 
 **The policy** is one function, `policy`. The content origin is the host name of the request on port 8443.
 
@@ -95,6 +96,7 @@ So that injected markup or script cannot run in the primary channel.
 - *AC4, Android.* Emulated, as the criterion says: the desktop builds with the screen, the touch (Chrome alone) and the name of a phone.
 - *AC5, "after login".* There is no login. The storage is inspected after each state of the shell, and all of it is empty: `localStorage`, `sessionStorage`, cookies, IndexedDB and caches. Story 7.6 has to run it again with a session.
 - *AC7, "the instance name".* The Gateway does not know that name before Story 8.3. It takes the name the request gave (R103).
+- *AC2, "with a nonce".* The policy has one for each answer. The page does not have it, since its script would hand it to modules of any origin (Review).
 - *AC2, "its change stream".* `connect-src 'self'` is the whole origin of the client, which serves nothing but the client, the API and later the stream.
 
 ## Choices made without the owner
@@ -109,7 +111,10 @@ They are drafted as D180, Proposed.
 | An unknown address gives a page with 404 to a browser, and JSON to others | The page with 200; JSON for all | It rests on `Accept` naming HTML |
 | `form-action 'none'`, and `same-origin` for the opener and resource policies | The criterion's list alone | A story that needs a form post has to amend it |
 | No HSTS | HSTS | A first visit over HTTP is not protected, though nothing listens there. With HSTS, a lost certificate locks the household out |
-| The lint also refuses `localStorage`, `sessionStorage` and packages other than `lit` | AC3's list alone | A story that needs one adds it, in the open |
+| The lint lists what the client may use, and refuses the rest | A list of what is refused, as AC3 has it | Each story adds what it needs, in the open. A list of refusals missed ways to HTML (Review) |
+| The nonce is in the policy and not in the page | The nonce on the script, which is what AC2 has in mind | It allows nothing. On the script, it would allow modules of any origin |
+| The state is asked for on the home page alone, and not while the page is hidden | On every page | None seen |
+| The bundle is `linguist-vendored` | `linguist-generated`, folded in a pull request | Left out of the language statistics, and its changes are shown |
 | The state is asked again every 10 seconds, only while the instance is not ready; an answer may take 30 seconds | Other values | Assumptions, marked in the code |
 | Stock browsers, pinned by version and hash | The builds of Playwright | Somebody moves the pins with each release |
 
@@ -117,11 +122,33 @@ They are drafted as D180, Proposed.
 
 - **For the owner:** D180, R102 and R103.
 - **The browsers age.** "Current and previous" was true on 2026-12-24. The versions are in `web/browser/Dockerfile` and in the tests, which fail when the two differ, but nothing says that a newer release is out.
-- **7.4:** the texts are in `web/src/text.ts`. The language of the document, its title and the text for a browser without JavaScript are written into `index.html` by the build, in English.
+- **7.4:** the texts are in `web/src/text.ts`. The language of the document, its title and the text shown until the client runs are written into `index.html` by the build, in English.
 - **7.5:** nothing listens on 8443 yet.
 - **7.6:** the names a request may give, and AC5 with a session.
 - **7.8:** a `Worker` is refused by Trusted Types under this policy.
-- **13.6:** the notices of Lit are in the bundle as Lit writes them. The full text of its licence has to go with the package.
+- **CI:** the job of the browsers has never run on GitHub. It downloads several gigabytes and builds `vilicus` without a cache; its limit of 30 minutes is an estimate.
+
+## Review
+
+An independent review of `5c77449c` found the client sound as it is served, with two findings to settle before the merge. All thirteen are settled.
+
+| Finding | What was done | Test |
+|---|---|---|
+| 1. The lint missed ways to HTML and script. One, a template of Lit made by hand, passes Trusted Types too | The lint allows what the client uses and refuses the rest. T112 and D180 say what it alone holds and what it does not see | Each way of the review is a case of `lint.test.mjs`; "what is allowed and used by nothing is refused" |
+| 2. The changes of the bundle were folded in a pull request, and its check rested on esbuild | `linguist-vendored` in the place of `linguist-generated`. The files are found, and the names and texts counted, with the TypeScript compiler. The development build of Lit is not meant to be served, so R102 states that limit | `test_its_changes_are_shown_in_a_pull_request`; `bundle.test.mjs` |
+| 3. `/?a=1` was a 404 that showed the home page | A page is found by its path | `nothing_but_a_plain_read_is_for_the_client`; the page `/?a=1` in the browsers |
+| 4. HEAD got a 404 | As GET. Another method on a page or a file gets 405 | `a_page_is_there_for_a_head_and_refuses_what_does_not_read` |
+| 5. The focus was lost when "Try again" succeeds | It goes to the title, as it does after going back | The keyboard test, and "forth and back" |
+| 6. Three sentences said too much | D180 and T112 corrected | |
+| 7. The answers of the API had no policy | `default-src 'none'; frame-ancestors 'none'`, and `same-origin` for resources | Each answer of `api/tests.rs` |
+| 8. An unknown address asked for the state for ever | Asked on the home page alone, and not while hidden | "the state is asked for where somebody sees it, and nowhere else" |
+| 9. A blank page when the script does not load | A sentence stands in for the client until it runs | "a client that does not load says so" |
+| 10. Lit without its licence | `LICENSE.Lit.txt` in the package | "the licence of Lit that the package ships..." |
+| 11. No probe for a WebSocket or a module of `blob:` | Both, with `data:` and another origin | The probes |
+| 12. Names that are none in the policy | The lengths of the DNS, no hyphen at an end of a label, no number at the end. The README says that a proxy passes on `Host` | `a_name_has_the_lengths_of_the_dns`, `frames_come_from_the_content_origin_alone` |
+| 13. A heavy job | No debug information, and a limit of 30 minutes | |
+
+**Found while settling 11:** the page gave its script the nonce, and such a script hands it to each module it imports as it runs. The probes loaded modules from another origin, from `blob:` and from `data:` under the policy, in all four browsers. The page has no nonce any more, and they are refused.
 
 ## Decision
 
@@ -131,26 +158,26 @@ They are drafted as D180, Proposed.
 
 | Criterion | Status | Evidence |
 |---|---|---|
-| AC1 | **Pass** | `every_built_file_is_embedded`, `what_the_document_asks_for_is_served`, `every_listener_serves_the_client`, `a_path_is_looked_up_and_never_opened`; `web/check.sh` fails on one byte of difference |
-| AC2 | **Pass** | `a_page_has_the_policy_of_the_client`, `a_nonce_is_used_once`, `every_file_of_the_client_has_the_same_guards`; in browsers, the probes and "no page of another origin holds the client in a frame" |
+| AC1 | **Pass** | `every_built_file_is_embedded`, `what_the_document_asks_for_is_served`, `every_listener_serves_the_client`, `a_path_is_looked_up_and_never_opened`, `bundle.test.mjs`; `web/check.sh` fails on one byte of difference |
+| AC2 | **Pass**, the nonce being in the policy alone (Review) | `a_page_has_the_policy_of_the_client`, `a_nonce_is_used_once`, `every_file_of_the_client_has_the_same_guards`; in browsers, the probes and "no page of another origin holds the client in a frame" |
 | AC3 | **Pass** | `web/lint.mjs` in `web/check.sh`; `web/test/lint.test.mjs`, a case for each refusal |
 | AC4 | **Pass**, Android emulated | Each page of the Gateway in the four browsers, twice, without a violation, a console message of the policy or a request elsewhere. The same watcher sees the violations of the probes |
 | AC5 | **Pass** without a login (Deviations) | `assertNothingKept`, after each page and each state |
 | AC6 | **Pass** | The probes in the module of the page; the control page, where all of them succeed; "Lit makes its policy before a line of the client runs"; the probe `second_lit_policy` |
 | AC7 | **Pass** for the policy | `frames_come_from_the_content_origin_alone`; in browsers, a frame from elsewhere and one that sends itself elsewhere reach nothing, by the log of that origin |
 
-**Merged** with the epic at `31b218ef`, as `5b0ed1e7`, without a conflict.
+**Merged** with the epic at `31b218ef`, as `5b0ed1e7`, and at `1186b9ec`, which has Story 10.1, as `c3c40ff4`. The second had conflicts in `ci.yml` and `release_gates.toml`; both sides are kept. `ca0078de` then took one more fix of a test of the Core. The gates in the build image below ran on `7b3cb220`, the last commit before this file; the browsers, `web/check.sh`, the oracles and the key memory on `c3c40ff4`, from which only a test of the Core and a line of a gate of the VM differ.
 
-**Gates,** on that merge, from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1842 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`. Also `web/check.sh` (no advisory, registry signatures verified), the argon2id and HPKE oracles, and `ci/key_memory.py` (182 checks passed; the one of `coredumpctl` skipped, for want of it on this host). This story changes no Cargo manifest or lockfile, so `cargo deny`, `vet` and `audit` were not run.
+**Gates,** from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1896 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`. Also `web/check.sh`, the argon2id, HPKE and MCP oracles, and `ci/key_memory.py`. This story changes no Cargo manifest or lockfile, so `cargo deny`, `vet` and `audit` were not run.
 
-**Browsers,** by `web/browser/run.sh` on the same merge: Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1, each as a desktop and as an Android phone: 96 tests, all pass.
+**Browsers,** by `web/browser/run.sh`: Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1, each as a desktop and as an Android phone: 120 tests, all pass.
 
-**Each commit** was linted and checked alone, with the tests of `vilicus-gateway` and `vilicus` on the first two. The third and the fourth change no Rust code, and the workspace was tested on the fourth, `51e8e6ea` (1835 passed).
+**Each commit** of the review was checked alone, by `web/check.sh`, the lint and the checks above, and the tests of `vilicus-gateway` and `vilicus`. The browser tests ran on the last one, and on the merge.
 
-**Mutations,** all refused. In the executable, against the browsers: remote images, styles and requests with inline styles; frames and forms to anywhere; no Trusted Types; a second policy; no styles; no `frame-ancestors`; a client that writes to `localStorage`; one that sets an inline style. In `web/`: a line more in the bundle, a source changed without it, a logo with other line ends, `innerHTML`, a colour too pale, a module before Lit.
+**Mutations,** all refused. In the executable, against the browsers: remote images, styles and requests with inline styles; frames and forms to anywhere; no Trusted Types; a second policy; no styles; no `frame-ancestors`; a client that writes to `localStorage`; one that sets an inline style; since the review, `connect-src` with `wss:`, `script-src` with `blob:` and `data:`, a client that asks on every page, one that asks while hidden, and one that leaves the focus where it was, after "Try again" and after going back. In `web/`: a line more in the bundle, a source changed without it, a logo with other line ends, `innerHTML`, a colour too pale, a module before Lit; the tests of the lint and of the bundle hold their own.
 
 **Found by the checks on the way:** the first bundle came from logos with the line ends of Windows, so CI would have built another; the build refuses that now. The first place of the bundle, `web/dist/`, is one that no shipped crate may include from (D102), so it moved into the crate.
 
-**In the Debian 13 VM,** with the package built from `51e8e6ea`, before the merge, all pass: `package-executables-start`, `package-installs-upgrades-and-goes`, `package-purge-erases-once-confirmed`, `package-units-hold-their-profile`, `package-core-ready-and-stopped`, `package-units-are-confined`, and `package-gateway`, which now asks the setup listener for the client, its policy, two nonces and each file it names.
+**In the Debian 13 VM,** with the package built from `c3c40ff4`: `package-executables-start`, `package-installs-upgrades-and-goes`, `package-purge-erases-once-confirmed`, `package-core-ready-and-stopped`, `package-units-are-confined` and `package-gateway` pass. The last asks the setup listener for the client, its policy, two nonces and each file it names. `package-units-hold-their-profile` failed: it connected to the Gateway right after a start of the target, before its sockets listened. The gate waits for the socket now (`7b3cb220`), and passed twice.
 
-**Not run:** the other release gates; those above on the merge, which changes the Core and nothing of the Gateway; the jobs on GitHub's runners, since nothing was pushed; a real Android phone.
+**Not run:** the other release gates; the jobs on GitHub's runners, since nothing was pushed; a real Android phone.

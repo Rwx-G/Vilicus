@@ -50,7 +50,7 @@ does() {
 }
 # Gives the code `2` as the browser `1`.
 gives() { does "$1" setup/open "{\"code\":\"$2\"}"; }
-state_of() { asks "$1" setup >/dev/null; sed -n 's/.*"kind":"\([a-z_]*\)".*/\1/p' "$work/body"; }
+state_of() { asks "$1" setup >/dev/null; sed -n 's/^{"kind":"\([a-z_]*\)".*/\1/p' "$work/body"; }
 refused_with() { is "$1" "$(sed -n 's/.*"code":"\([a-z_.]*\)".*/\1/p' "$work/body")" "$2"; }
 serves() { openssl s_client -connect 127.0.0.1:8444 </dev/null 2>/dev/null | openssl x509 >"$work/temporary.pem" 2>/dev/null; }
 starts() {
@@ -191,7 +191,7 @@ sudo test -e $data/setup-ended || failed "nothing says that the page at the addr
 at_the_name
 is "the setup is at the name, and asks for a code" "$(state_of four)" code_needed
 at_name / https://$name "${trusted[@]}" >/dev/null
-grep -qi '^strict-transport-security: max-age=31536000' "$work/head" || failed "the name is not held to HTTPS"
+if grep -qi '^strict-transport-security' "$work/head"; then failed "a name that can still be taken back is held to HTTPS"; fi
 root_runs "vilicus status" 0 status
 shows "https://$name/"
 opens four
@@ -199,6 +199,9 @@ is "it goes on where it was" "$(state_of four)" named
 sudo systemctl restart vilicus.target
 wait_for "the name answers" name_answers
 stays_closed "after a restart of the target"
+root_runs "vilicus status" 0 status
+shows "No setup code works now. For a new one:"
+is "the instance made no code by itself" "$(code)" ""
 sudo systemctl kill --signal=KILL vilicus-gateway
 wait_for "the name answers again" name_answers
 stays_closed "after the Gateway was killed"
@@ -233,8 +236,6 @@ through() { curl -s --max-time 5 -D "$work/head" -o "$work/body" -w '%{http_code
 is "the mark comes through the proxy" "$(through $mark)" 200
 is "and names the instance" "$(confirms "$(mark_in_body)")" 200
 wait_for "the port of the setup closes" port_is_closed
-through / >/dev/null
-grep -qi '^strict-transport-security: max-age=31536000' "$work/head" || failed "the name is not held to HTTPS behind the proxy"
 root_runs "the audit log is whole" 0 audit verify
 
 # --- The end, by the file that says so: nothing brings the setup back
@@ -242,6 +243,8 @@ sudo systemctl stop vilicus.target
 sudo install -m 0600 -o vilicus-core -g vilicus-core /dev/null $data/bootstrap-ended
 sudo systemctl start vilicus.target
 wait_for "the instance is set up" is_pending "This instance is set up"
+is_held() { through / >/dev/null; grep -qi '^strict-transport-security: max-age=31536000' "$work/head"; }
+wait_for "the name is held to HTTPS from now on" is_held
 sudo systemctl stop vilicus.target
 sudo find $data -name bootstrap-ended -delete
 sudo systemctl start vilicus.target

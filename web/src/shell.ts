@@ -1,19 +1,21 @@
-import { css, html, LitElement, nothing, type TemplateResult } from "lit";
+import { css, html, nothing, type TemplateResult } from "lit";
 
 import logoDark from "../../doc/assets/logo-dark.svg";
 import logo from "../../doc/assets/logo.svg";
 import { routes } from "./api/client-api.generated.ts";
 import { isInstanceState, read } from "./api/request.ts";
-import { AGAIN_MS, asking, type InstanceView, viewOf } from "./instance.ts";
+import { Component } from "./component.ts";
+import { AGAIN_MS, asking, type InstanceView, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
 import { text } from "./text.ts";
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
-class Shell extends LitElement {
+class Shell extends Component {
   static override properties = {
     page: { state: true },
     instance: { state: true },
     isTrying: { state: true },
+    isSilent: { state: true },
   };
 
   static override styles = css`
@@ -106,18 +108,21 @@ class Shell extends LitElement {
   declare private instance: InstanceView;
   /** The member asked, and waits for the answer. */
   declare private isTrying: boolean;
+  /**
+   * No answer came yet, and it may bring the language of the member. Words of the browser's language would only flash
+   * before those, so there are none for a while.
+   */
+  declare private isSilent: boolean;
   private isAsking = false;
   private next: number | undefined;
-  /** Writes each text again when the language of the document is another. */
-  private readonly relabel = new MutationObserver(() => {
-    this.requestUpdate();
-  });
+  private silence: number | undefined;
 
   constructor() {
     super();
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
+    this.isSilent = this.page === "home";
   }
 
   override connectedCallback(): void {
@@ -125,7 +130,7 @@ class Shell extends LitElement {
     addEventListener("popstate", this.arrive);
     addEventListener("online", this.wake);
     addEventListener("visibilitychange", this.wake);
-    this.relabel.observe(document.documentElement, { attributeFilter: ["lang"] });
+    this.silence = setTimeout(this.endSilence, SILENCE_MS);
     this.wake();
   }
 
@@ -135,8 +140,12 @@ class Shell extends LitElement {
     removeEventListener("online", this.wake);
     removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
-    this.relabel.disconnect();
+    clearTimeout(this.silence);
   }
+
+  private readonly endSilence = (): void => {
+    this.isSilent = false;
+  };
 
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   private readonly wake = (): void => {
@@ -153,6 +162,7 @@ class Shell extends LitElement {
     clearTimeout(this.next);
     this.isAsking = true;
     this.instance = viewOf(await read(routes.instance, isInstanceState));
+    this.endSilence();
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wake, AGAIN_MS);
@@ -175,6 +185,7 @@ class Shell extends LitElement {
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   private readonly arrive = async (): Promise<void> => {
     this.page = pageAt(location.pathname);
+    this.endSilence();
     this.wake();
     await this.updateComplete;
     this.focusTitle();
@@ -201,7 +212,7 @@ class Shell extends LitElement {
 
   protected override updated(): void {
     const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = text("page.title", { page: text(title) });
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
   }
 
   protected override render(): TemplateResult {
@@ -220,6 +231,10 @@ class Shell extends LitElement {
   }
 
   private home(): TemplateResult {
+    // What comes into a region that is there already is read out.
+    if (this.isSilent) {
+      return html`<div role="status"></div>`;
+    }
     const { title, explanation, again } = this.instance;
     return html`
       <div role="status">

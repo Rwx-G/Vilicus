@@ -12,14 +12,14 @@ const DOCUMENTS: &[(&str, &str)] = &[
 /// What the document asks for.
 pub(crate) const ASSETS: &[Asset] = &[
     Asset {
-        path: "/assets/client-5E44MVXC.css",
+        path: "/assets/client-BGEBIOPN.css",
         content_type: "text/css; charset=utf-8",
-        bytes: include_bytes!("assets/client-5E44MVXC.css"),
+        bytes: include_bytes!("assets/client-BGEBIOPN.css"),
     },
     Asset {
-        path: "/assets/client-RIQDMCZP.js",
+        path: "/assets/client-Z67LMSNX.js",
         content_type: "text/javascript; charset=utf-8",
-        bytes: include_bytes!("assets/client-RIQDMCZP.js"),
+        bytes: include_bytes!("assets/client-Z67LMSNX.js"),
     },
     Asset {
         path: "/assets/icon-MIBFA6RL.svg",

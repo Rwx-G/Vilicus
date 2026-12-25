@@ -19,6 +19,9 @@ export const asking: InstanceView = {
 /** Time between two questions. `[ASSUMPTION]`: no document fixes it. */
 export const AGAIN_MS = 10_000;
 
+/** How long a page that waits for its first answer says nothing. `[ASSUMPTION]`; web/src/client.css has it too. */
+export const SILENCE_MS = 500;
+
 /** The state of the instance, for whoever has no session. */
 export function viewOf(outcome: Outcome<InstanceState>): InstanceView {
   switch (outcome.kind) {

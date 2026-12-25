@@ -6,7 +6,7 @@ import { chromium, firefox } from "playwright";
 import { bundle } from "../build.mjs";
 import { errorsOfApi } from "../catalogs.mjs";
 import { routes } from "../src/api/client-api.generated.ts";
-import { AGAIN_MS } from "../src/instance.ts";
+import { AGAIN_MS, SILENCE_MS } from "../src/instance.ts";
 import { languages } from "../src/language.ts";
 import { pages } from "../src/pages.ts";
 import { textIn } from "../src/text.ts";
@@ -17,6 +17,8 @@ const NAME = process.env.NAME;
 const GATEWAY = `https://${NAME}`;
 /** The Gateway behind a proxy: with the answers of a Core the test names, with the probes, and without policy. */
 const ANSWERED = `https://${NAME}:9443`;
+/** The same, with a client that the test can give the setting of a member. */
+const SET = `https://${NAME}:9447`;
 const PROBED = `https://${NAME}:9445`;
 const CONTROL = `https://${NAME}:9446`;
 const SHOTS = "/tmp/shots";
@@ -69,10 +71,16 @@ let answer;
 let asked = 0;
 /** Whether the script of the client does not come. */
 let isScriptGone = false;
+/** What the answer of the Core waits for. */
+let held = Promise.resolve();
 
 before(async () => {
-  const built = await bundle([{ in: "browser/probes.ts", out: "probes" }]);
-  const probes = built.outputFiles.find((file) => file.path.endsWith(".js")).contents;
+  const scriptOf = async (path) => {
+    const { outputFiles } = await bundle([{ in: path, out: "test" }]);
+    return outputFiles.find((file) => file.path.endsWith(".js")).contents;
+  };
+  const probes = await scriptOf("browser/probes.ts");
+  const setting = await scriptOf("browser/setting.ts");
   const isModule = (path) => /^\/assets\/client-.*\.js$/.test(path);
   const withProbes = (path, given) => (isModule(path) ? { ...given, body: probes } : given);
 
@@ -86,13 +94,16 @@ before(async () => {
     "/loaded-before": module,
   });
   content = await witness(8443, { "/leaves": html(`<script>location = "https://${NAME}:9444/left";</script>`) });
-  await proxy(9443, (path, given) => {
+  const answered = (script) => async (path, own) => {
     if (path !== routes.instance.path) {
-      return isScriptGone && isModule(path) ? null : given;
+      return isModule(path) ? script(own) : own;
     }
     asked += 1;
+    await held;
     return answer;
-  });
+  };
+  await proxy(9443, answered((own) => (isScriptGone ? null : own)));
+  await proxy(9447, answered((own) => ({ ...own, body: setting })));
   await proxy(9445, withProbes);
   await proxy(9446, (path, given) => {
     const { "content-security-policy": _, ...headers } = given.headers;
@@ -143,7 +154,7 @@ for (const browser of BROWSERS) {
         });
         page.on("request", (request) => {
           const { origin } = new URL(request.url());
-          if (![GATEWAY, ANSWERED, PROBED, CONTROL].includes(origin)) {
+          if (![GATEWAY, ANSWERED, SET, PROBED, CONTROL].includes(origin)) {
             faults.push(`asked ${request.url()}`);
           }
         });
@@ -395,20 +406,107 @@ for (const browser of BROWSERS) {
         });
       }
 
-      test("Story 7.4, AC2: another language of the document, as a setting gives it, wins over the browser's", async () => {
+      test("Story 7.4, AC2: the setting of a member wins over the browser's language, until the member signs out", async () => {
         answer = json(200, { bootstrap_complete: true });
         await open({ locale: "fr-FR" });
-        await page.goto(`${ANSWERED}/`);
+        await page.goto(`${SET}/`);
         await title("instance.signed_out", "fr").waitFor();
-        for (const [set, shown] of [["en", "en"], ["fr", "fr"], ["de", "en"]]) {
-          await page.evaluate((language) => {
-            document.documentElement.lang = language;
-          }, set);
+        for (const [chosen, shown] of [["en", "en"], ["fr", "fr"], ["en", "en"], [undefined, "fr"]]) {
+          await page.evaluate((language) => globalThis.setLanguage(language), chosen);
           await title("instance.signed_out", shown).waitFor();
+          assert.equal(await documentLanguage(), shown);
           assert.equal(await page.title(), textIn(shown, "page.title", { page: textIn(shown, "instance.signed_out") }));
         }
         await assertClean();
         await assertNothingKept();
+      });
+
+      /** Opens `address` with a clock that stands still. The answer of the Core comes once the function given is called. */
+      async function openHeld(address, more) {
+        const { promise, resolve } = Promise.withResolvers();
+        held = promise;
+        await open(more);
+        await page.clock.install({ time: 0 });
+        await page.clock.pauseAt(1000);
+        await page.goto(address);
+        await page.getByRole("banner").waitFor();
+        return resolve;
+      }
+
+      test("Story 7.4: a page says nothing until its first answer, and what it waits for once that takes long", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const release = await openHeld(`${ANSWERED}/`);
+        try {
+          const main = page.getByRole("main");
+          const isSilent = async () => {
+            assert.equal((await main.innerText()).trim(), "");
+            assert.equal(await page.title(), text("name"));
+            // It is there before the words that come into it, or no screen reader says them.
+            assert.equal(await main.getByRole("status").count(), 1);
+          };
+          await isSilent();
+          await page.clock.runFor(SILENCE_MS - 1);
+          await isSilent();
+          await page.clock.runFor(1);
+          await title("instance.asking").waitFor();
+          assert.equal(await main.getByRole("status").getByText(text("instance.asking.explanation")).count(), 1);
+          release();
+          await title("instance.signed_out").waitFor();
+          await assertClean();
+        } finally {
+          release();
+        }
+      });
+
+      test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const release = await openHeld(`${SET}/`, { locale: "en-GB" });
+        try {
+          await page.evaluate(() => {
+            const { shadowRoot } = document.querySelector("vilicus-shell");
+            const read = () => shadowRoot.querySelector("main").innerText.trim();
+            globalThis.said = [read()];
+            new MutationObserver(() => globalThis.said.push(read())).observe(shadowRoot, {
+              childList: true,
+              characterData: true,
+              subtree: true,
+            });
+            // As the first answer that tells who the member is would do.
+            globalThis.setLanguage("fr");
+          });
+          release();
+          await title("instance.signed_out", "fr").waitFor();
+          const said = (await page.evaluate(() => globalThis.said)).filter((words) => words !== "");
+          assert.ok(said.length > 0);
+          for (const words of said) {
+            assert.ok(words.startsWith(textIn("fr", "instance.signed_out")), words);
+          }
+          await assertClean();
+        } finally {
+          release();
+        }
+      });
+
+      test("Story 7.4: the document says that the client loads once that takes long, and not before", async () => {
+        isScriptGone = true;
+        try {
+          await page.goto(`${ANSWERED}/`);
+          const visibility = await page.evaluate((silence) => {
+            const shell = document.querySelector("vilicus-shell");
+            shell.style.animation = "none";
+            getComputedStyle(shell).visibility;
+            shell.style.animation = "";
+            const [animation] = shell.getAnimations();
+            animation.pause();
+            return [0, silence - 1, silence].map((time) => {
+              animation.currentTime = time;
+              return getComputedStyle(shell).visibility;
+            });
+          }, SILENCE_MS);
+          assert.deepEqual(visibility, ["hidden", "hidden", "visible"]);
+        } finally {
+          isScriptGone = false;
+        }
       });
 
       test("Story 7.4: every state fits a small phone with letters twice as large, in each language", async () => {

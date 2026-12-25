@@ -22,8 +22,16 @@ body {
   font: 1.0625rem / 1.55 system-ui, sans-serif;
 }
 
-/* The document says that the client loads: what the component shows then takes the place of it. */
+/* The document says that the client loads: what the component shows then takes the place of it. Most often that is
+   soon, so nothing is said for as long as the component would say nothing (SILENCE_MS of web/src/instance.ts). */
 vilicus-shell:not(:defined) {
   display: block;
   padding: 2rem var(--margin);
+  animation: silence 500ms step-end;
+}
+
+@keyframes silence {
+  from {
+    visibility: hidden;
+  }
 }

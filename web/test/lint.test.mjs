@@ -230,6 +230,20 @@ test("Story 7.4, AC1: nothing and html are those of Lit", () => {
   }
 });
 
+test("Story 7.4: nothing but its own modules reads or sets the language", () => {
+  const writes = 'document.documentElement.lang = "de";';
+  for (const source of [writes, writes.replace("=", "||="), 'document.documentElement["lang"] = "de";']) {
+    assert.match(found(source).join(), /language\.ts/, source);
+  }
+  assert.deepEqual(violations(api, "set-language.ts", writes), []);
+});
+
+test("Story 7.4: each component follows the language", () => {
+  const source = 'import { LitElement } from "lit"; class A extends LitElement {}';
+  assert.match(found(source).join(), /component\.ts/);
+  assert.deepEqual(violations(api, "component.ts", source), []);
+});
+
 test("Story 7.4, AC1: what comes from the catalogs passes, and so does a literal nobody is shown", () => {
   const source = `
     class A {

@@ -11,7 +11,9 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/main.ts`, `src/shell.ts` | What the page loads, and the frame around each page |
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
+| `src/component.ts` | What each component is made from: it follows the language of the page |
 | `src/language.ts` | The languages there are, and the one the page is in |
+| `src/set-language.ts` | Sets it, for the setting of a member. Nothing calls it before sessions exist |
 | `src/text.ts` | `text`, which gives a text by its key, in the language of the page |
 | `src/text/en.ts`, `src/text/fr.ts` | The catalogs: every text, in English and in French |
 | `src/text/message.ts` | What the compiler asks of a catalog |
@@ -51,6 +53,8 @@ A new text goes into both catalogs, under the same key; English is written first
 A place is a `text`, a `number` or an `instant`, and the browser's `Intl` writes the last two as the language does. The forms of a number are those of the language: French has a third, `many`, for whole millions. `text("list.lines", { count: 3 })` picks one. A place that is forgotten, in a catalog or in a call, does not compile, and `catalogs.mjs` names it.
 
 An error of the API has its text under its message key. `web/check.sh`, which CI runs, fails as soon as `vilicus-proto` declares one that a catalog does not have.
+
+A component extends `Component`, which writes it again when the language changes. `setLanguage` alone sets the language: `setLanguage("fr")` for the setting of a member, before anything of the same answer is shown, and `setLanguage()` for the browser's, once the member signs out. The page says nothing until its first answer, or for half a second when that takes longer, so that a member whose setting is not the browser's language does not see the other one flash.
 
 How they are written:
 

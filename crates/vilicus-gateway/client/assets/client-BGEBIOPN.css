@@ -22,4 +22,10 @@ body {
 vilicus-shell:not(:defined) {
   display: block;
   padding: 2rem var(--margin);
+  animation: silence 500ms step-end;
+}
+@keyframes silence {
+  from {
+    visibility: hidden;
+  }
 }

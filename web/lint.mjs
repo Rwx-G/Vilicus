@@ -70,6 +70,9 @@ const isShown = (name) => SHOWN.has(name?.replaceAll(/[-.?@]/g, "").toLowerCase(
 const CATALOGS = languages.map((language) => `text/${language}.ts`);
 const TEXTS_MODULE = "text.ts";
 const SENTENCE = /\p{L}\s+\p{L}/u;
+/** The one that reads the language of the page, and the one that sets it. */
+const LANGUAGE_MODULES = ["language.ts", "set-language.ts"];
+const COMPONENT_MODULE = "component.ts";
 /**
  * Whether the style sheet `source` could show a text. Many properties do, by way of others too, so it has no string
  * but an empty one. A selector or an address needs no quotation marks.
@@ -276,6 +279,8 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
   const member = (node, name) => {
     if (isOfLit(name)) {
       refuse(node, `${name} is Lit's own`);
+    } else if (name === "lang" && !LANGUAGE_MODULES.includes(place)) {
+      refuse(node, `the language of the page is read and set in ${LANGUAGE_MODULES.join(" and ")} alone`);
     } else if (platformMembers.has(name)) {
       take(node, "members", name, "member of the platform");
     }
@@ -343,6 +348,9 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
         refuse(specifier, "a name of Lit is changed as it is imported");
       }
       take(specifier, "lit", specifier.name.text, "name of Lit");
+      if (specifier.name.text === "LitElement" && place !== COMPONENT_MODULE) {
+        refuse(specifier, `a component is made from Component of ${COMPONENT_MODULE}, which follows the language`);
+      }
     }
   };
 

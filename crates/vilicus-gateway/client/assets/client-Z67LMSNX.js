@@ -616,6 +616,21 @@ function hasFields(value) {
   return typeof value === "object" && value !== null;
 }
 
+// src/component.ts
+var Component = class extends i4 {
+  relabel = new MutationObserver(() => {
+    this.requestUpdate();
+  });
+  connectedCallback() {
+    super.connectedCallback();
+    this.relabel.observe(document.documentElement, { attributeFilter: ["lang"] });
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.relabel.disconnect();
+  }
+};
+
 // src/language.ts
 var languages = ["en", "fr"];
 function language() {
@@ -784,6 +799,7 @@ var asking = {
   again: "never"
 };
 var AGAIN_MS = 1e4;
+var SILENCE_MS = 500;
 function viewOf(outcome) {
   switch (outcome.kind) {
     case "answered":
@@ -827,11 +843,12 @@ function isPath(path) {
 }
 
 // src/shell.ts
-var Shell = class extends i4 {
+var Shell = class extends Component {
   static properties = {
     page: { state: true },
     instance: { state: true },
-    isTrying: { state: true }
+    isTrying: { state: true },
+    isSilent: { state: true }
   };
   static styles = i`
     :host {
@@ -920,22 +937,20 @@ var Shell = class extends i4 {
   `;
   isAsking = false;
   next;
-  /** Writes each text again when the language of the document is another. */
-  relabel = new MutationObserver(() => {
-    this.requestUpdate();
-  });
+  silence;
   constructor() {
     super();
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
+    this.isSilent = this.page === "home";
   }
   connectedCallback() {
     super.connectedCallback();
     addEventListener("popstate", this.arrive);
     addEventListener("online", this.wake);
     addEventListener("visibilitychange", this.wake);
-    this.relabel.observe(document.documentElement, { attributeFilter: ["lang"] });
+    this.silence = setTimeout(this.endSilence, SILENCE_MS);
     this.wake();
   }
   disconnectedCallback() {
@@ -944,8 +959,11 @@ var Shell = class extends i4 {
     removeEventListener("online", this.wake);
     removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
-    this.relabel.disconnect();
+    clearTimeout(this.silence);
   }
+  endSilence = () => {
+    this.isSilent = false;
+  };
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   wake = () => {
     const isOpen = this.instance === asking || this.instance.again === "by_itself";
@@ -960,6 +978,7 @@ var Shell = class extends i4 {
     clearTimeout(this.next);
     this.isAsking = true;
     this.instance = viewOf(await read(routes.instance, isInstanceState));
+    this.endSilence();
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wake, AGAIN_MS);
@@ -979,6 +998,7 @@ var Shell = class extends i4 {
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   arrive = async () => {
     this.page = pageAt(location.pathname);
+    this.endSilence();
     this.wake();
     await this.updateComplete;
     this.focusTitle();
@@ -1001,7 +1021,7 @@ var Shell = class extends i4 {
   };
   updated() {
     const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = text("page.title", { page: text(title) });
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
   }
   render() {
     return b2`
@@ -1018,6 +1038,9 @@ var Shell = class extends i4 {
     `;
   }
   home() {
+    if (this.isSilent) {
+      return b2`<div role="status"></div>`;
+    }
     const { title, explanation, again } = this.instance;
     return b2`
       <div role="status">

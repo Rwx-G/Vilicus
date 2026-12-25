@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vilicus_crypto::{MemberDek, PartitionRoot};
-use vilicus_types::{Id, ModuleName, TimeZoneName};
+use vilicus_proto::admin::{AdminReply, AdminRequest};
+use vilicus_types::{ClientFacingError, ErrorCode, Id, ModuleName, TimeZoneName};
 
 use crate::alert::queue::{self, QueuedAlert};
 use crate::audit::ParameterHashes;
@@ -21,11 +22,36 @@ use crate::clock::HostClocks;
 use crate::core_db::{self, BesideNewCoreDb, CorePaths};
 use crate::execution::ScopeFile;
 use crate::keys::{HeldFileKey, KeyError, create_file};
+use crate::passkeys::access::Access;
+use crate::sockets::admin::AdminService;
 
 pub use vilicus_storage::{
     CORE_SCHEMA_VERSION, CallKey, DeliveryState, EffectState, Error as StorageError, FileKeying,
     KEY_TEXT_LEN, KeyEpoch, MigrationTrack, ModuleFile, OutboxState, Partition, SqlValue,
 };
+
+/// What root does at the host of a Core that a test runs, without the administration socket.
+pub struct Host {
+    service: AdminService,
+    access: Access,
+}
+
+impl Host {
+    pub(crate) fn new(service: AdminService, access: Access) -> Self {
+        Self { service, access }
+    }
+
+    /// The logins, sessions and step-ups of this Core.
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+
+    /// Has the Core do `request` as it would for the host's CLI, with its entry in the audit log.
+    pub async fn ask(&self, request: AdminRequest) -> Result<AdminReply, ErrorCode> {
+        let answered = self.service.answer(request).await;
+        answered.map_err(|refused| refused.code())
+    }
+}
 
 /// Creates `file`, a new module file whose Core track is at the Core's version and whose module
 /// track has run nothing, keyed with `key` at `epoch`, and closes it: what a partition's bring-up

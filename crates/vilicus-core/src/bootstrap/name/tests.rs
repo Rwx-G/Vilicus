@@ -6,15 +6,17 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use vilicus_proto::admin::TokenStatus;
+use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{CertificateFinding, ReadyCertificate};
 use vilicus_proto::gateway::{CertificateReport, ListenerAddress};
-use vilicus_types::{CertificateSource, Principal, SESSION_IDLE, SESSION_LIFETIME};
+use vilicus_types::{CertificateSource, Principal, SESSION_IDLE, SESSION_LIFETIME, Tier};
 
 use super::*;
 use crate::audit::Trail;
 use crate::audit::tests::Mode;
 use crate::bootstrap::TOKEN_COMMAND;
 use crate::bootstrap::tests::{Host, MOMENT, is_there as has_file};
+use crate::execution::BlockingPool;
 use crate::record::tests::noon;
 use crate::sockets::tests::until;
 
@@ -29,6 +31,7 @@ pub(crate) fn over(bootstrap: Bootstrap, trail: &Trail) -> NameSetup {
         trail.clone(),
         Arc::default(),
         Arc::clone(clocks),
+        BlockingPool::for_tests(),
     );
     NameSetup::new(bootstrap, access, Arc::default())
 }
@@ -144,7 +147,7 @@ impl Host {
     /// Has root begin the setup again, with an entry of a name.
     fn begin_again(&self) -> Result<(), NoToken> {
         let owed = self
-            .wait(self.names().entry(NAME, &name(OTHER)))
+            .wait(self.bootstrap().entry(NAME, &name(OTHER)))
             .expect("made");
         self.wait(self.names().restart(owed))
     }

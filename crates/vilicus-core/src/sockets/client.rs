@@ -292,10 +292,26 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              again to see."
         }
         "admin.setup_done" => {
-            "this instance is set up already: it takes no setup code any more, for good. Nothing was changed."
+            "this instance has its administrator: it takes no setup code any more, for good. Nothing was changed. \
+             `sudo vilicus status` says whether its setup is finished."
         }
         "admin.no_token" => {
             "the host gave no random number for a setup code. Nothing was changed. Try again."
+        }
+        "admin.no_administrator" => {
+            "this instance has no administrator yet. `sudo vilicus status` says how to go on."
+        }
+        "admin.has_code" => {
+            "the admin recovery code was made meanwhile. Nothing was changed. `sudo vilicus status` says what is left."
+        }
+        "admin.finish_not_begun" => {
+            "the Core was started again meanwhile, or the command was. No code was made, and one that was shown is good \
+             for nothing. Run the command again."
+        }
+        "admin.other_number" => "no browser that is signed in shows that number.",
+        "admin.code_not_copied" => "that is not what the code has there.",
+        "admin.no_code" => {
+            "the host could not make the code now. A code that was shown is good for nothing. Run the command again."
         }
         "audit.no_key" => {
             "the audit writer has no audit key, so there is no log that it could check. Its journal says why: \

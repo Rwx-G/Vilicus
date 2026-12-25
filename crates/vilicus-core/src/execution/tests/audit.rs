@@ -58,6 +58,9 @@ kinds!(
     Status,
     BootstrapToken,
     BootstrapRestart,
+    FinishBegin,
+    FinishNumber,
+    FinishCopied,
     SetupStep,
     RequestRefusal,
     SessionProof,
@@ -80,6 +83,9 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
+            Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
+            Some(AdminRequest::FinishNumber { .. }) => Kind::FinishNumber,
+            Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -276,9 +282,28 @@ impl Core {
                 self.wait(asked).expect("forgotten");
                 "bootstrap.restart"
             }
+            // One that is refused has an entry too. What each does is tested beside it.
+            Kind::FinishBegin => {
+                let asked = self.admin.answer(AdminRequest::FinishBegin);
+                self.wait(asked).expect_err("no administrator");
+                "bootstrap.finish"
+            }
+            Kind::FinishNumber => {
+                let number = "004217".to_owned();
+                let asked = self.admin.answer(AdminRequest::FinishNumber { number });
+                self.wait(asked).expect_err("not begun");
+                "administrator.code"
+            }
+            Kind::FinishCopied => {
+                let groups = vilicus_proto::client::RetypedGroups { groups: Vec::new() };
+                let asked = self.admin.answer(AdminRequest::FinishCopied { groups });
+                self.wait(asked).expect_err("not begun");
+                "administrator.code_kept"
+            }
             Kind::SetupStep => {
                 let audited = audited();
                 let recorded = trail.record(Recorded::SetupStep {
+                    member: None,
                     audited: &audited,
                     outcome: AuditOutcome::Done,
                 });
@@ -350,6 +375,9 @@ fn each_kind_of_event_has_one_entry() {
             Kind::Status
             | Kind::BootstrapToken
             | Kind::BootstrapRestart
+            | Kind::FinishBegin
+            | Kind::FinishNumber
+            | Kind::FinishCopied
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck

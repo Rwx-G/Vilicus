@@ -27,6 +27,7 @@ use crate::bootstrap::name::NameSetup;
 use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
+use crate::passkeys::access::finishing::CannotFinish;
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,18 @@ pub(crate) enum AdminRefused {
     SetupDone,
     /// The host gave no random number for a token.
     NoToken,
+    /// The instance has no administrator yet.
+    NoAdministrator,
+    /// The administrator has their recovery code already.
+    HasAdminCode,
+    /// The setup is not being finished: nobody began, or the Core was started again since.
+    FinishNotBegun,
+    /// No browser that is signed in shows that number.
+    OtherNumber,
+    /// What was typed is not what the code has there. Nothing is stored, and the code still waits.
+    CodeNotCopied,
+    /// No code could be made, or what stands for it. The one that was shown is good for nothing.
+    NoAdminCode,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -70,6 +83,20 @@ impl From<NoToken> for AdminRefused {
             NoToken::Unknown => Self::CoreDbNotOpen,
             NoToken::Ended => Self::SetupDone,
             NoToken::NotDrawn => Self::NoToken,
+        }
+    }
+}
+
+impl From<CannotFinish> for AdminRefused {
+    fn from(why: CannotFinish) -> Self {
+        match why {
+            CannotFinish::Unavailable => Self::CoreDbFailed,
+            CannotFinish::NoAdministrator => Self::NoAdministrator,
+            CannotFinish::HasCode => Self::HasAdminCode,
+            CannotFinish::NotBegun => Self::FinishNotBegun,
+            CannotFinish::OtherNumber => Self::OtherNumber,
+            CannotFinish::NotCopied => Self::CodeNotCopied,
+            CannotFinish::NoCode => Self::NoAdminCode,
         }
     }
 }
@@ -100,6 +127,12 @@ impl ClientFacingError for AdminRefused {
             Self::LostAgain => "admin.lost_again",
             Self::SetupDone => "admin.setup_done",
             Self::NoToken => "admin.no_token",
+            Self::NoAdministrator => "admin.no_administrator",
+            Self::HasAdminCode => "admin.has_code",
+            Self::FinishNotBegun => "admin.finish_not_begun",
+            Self::OtherNumber => "admin.other_number",
+            Self::CodeNotCopied => "admin.code_not_copied",
+            Self::NoAdminCode => "admin.no_code",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -117,6 +150,12 @@ impl ClientFacingError for AdminRefused {
             Self::LostAgain => "error.admin.lost_again",
             Self::SetupDone => "error.admin.setup_done",
             Self::NoToken => "error.admin.no_token",
+            Self::NoAdministrator => "error.admin.no_administrator",
+            Self::HasAdminCode => "error.admin.has_code",
+            Self::FinishNotBegun => "error.admin.finish_not_begun",
+            Self::OtherNumber => "error.admin.other_number",
+            Self::CodeNotCopied => "error.admin.code_not_copied",
+            Self::NoAdminCode => "error.admin.no_code",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -129,12 +168,18 @@ impl ClientFacingError for AdminRefused {
             | Self::Busy
             | Self::CoreDbFailed
             | Self::NoToken
+            | Self::NoAdminCode
             | Self::NotRecorded => RetryClass::Retryable,
             Self::NotSuspended
             | Self::DoubtedAgain
             | Self::NothingLost
             | Self::LostAgain
             | Self::SetupDone
+            | Self::NoAdministrator
+            | Self::HasAdminCode
+            | Self::FinishNotBegun
+            | Self::OtherNumber
+            | Self::CodeNotCopied
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -241,10 +286,15 @@ impl AdminService {
         match request {
             AdminRequest::Status => {
                 self.look_at_the_bootstrap().await?;
-                let status = self
-                    .pending_setup()
-                    .await?
-                    .map_or(SetupStatus::Done, SetupStatus::Pending);
+                let status = match self.pending_setup().await? {
+                    Some(setup) => SetupStatus::Pending(setup),
+                    None => {
+                        let administrator = self.names.access.administrator().await;
+                        let administrator =
+                            administrator.map_err(|_| AdminRefused::CoreDbFailed)?;
+                        administrator.map_or(SetupStatus::Closed, SetupStatus::Done)
+                    }
+                };
                 Ok((AdminReply::Status(status), None))
             }
             AdminRequest::BootstrapToken => {
@@ -272,6 +322,24 @@ impl AdminService {
                 })?;
                 self.names.restart(owed.clone()).await?;
                 Ok((AdminReply::BootstrapRestarted, Some(owed)))
+            }
+            AdminRequest::FinishBegin => {
+                self.names.access.begin_to_finish().await?;
+                Ok((AdminReply::FinishBegun, None))
+            }
+            AdminRequest::FinishNumber { number } => {
+                let code = self.names.access.admin_code(&number)?;
+                Ok((AdminReply::AdminCode(code), None))
+            }
+            AdminRequest::FinishCopied { groups } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let kept = self.names.access.keep_admin_code(&groups, owed.clone());
+                kept.await?;
+                Ok((AdminReply::AdminCodeKept, Some(owed)))
             }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
@@ -381,6 +449,9 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::Status => ("instance.status", Tier::Read, Ordinary),
         AdminRequest::BootstrapToken => ("bootstrap.token", Tier::HumanOnly, Ordinary),
         AdminRequest::BootstrapRestart => ("bootstrap.restart", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishBegin => ("bootstrap.finish", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishNumber { .. } => ("administrator.code", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishCopied { .. } => ("administrator.code_kept", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -389,7 +460,12 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
             ("audit.acknowledge", Tier::HumanOnly, Ordinary)
         }
     };
-    let audited = Audited::new(ActionName::from_static(action), tier, request).ok()?;
+    let action = ActionName::from_static(action);
+    let audited = match request {
+        AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
+        _ => Audited::new(action, tier, request),
+    };
+    let audited = audited.ok()?;
     Some((audited, standing))
 }
 
@@ -430,7 +506,13 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 12] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 18] = [
+    AdminRefused::NoAdministrator,
+    AdminRefused::HasAdminCode,
+    AdminRefused::FinishNotBegun,
+    AdminRefused::OtherNumber,
+    AdminRefused::CodeNotCopied,
+    AdminRefused::NoAdminCode,
     AdminRefused::CoreDbNotOpen,
     AdminRefused::Busy,
     AdminRefused::CoreDbFailed,

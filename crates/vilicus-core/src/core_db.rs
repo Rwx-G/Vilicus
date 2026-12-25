@@ -47,7 +47,7 @@ use vilicus_types::{
 
 use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
-use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing};
+use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing, Trail};
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
@@ -279,6 +279,15 @@ pub(crate) fn keep_entry(
         .to_stored()
         .map_err(|error| io::Error::other(error.to_string()))?;
     tables.append_audit_entry(owed.entry().id, stored.as_bytes())
+}
+
+/// Has the audit log take `owed`, the entry of something that is done, which `core_db` keeps until it did.
+pub(crate) async fn record_owed(trail: &Trail, core_db: &CoreDb, owed: &OwedEntry) {
+    let is_recorded = trail.append(owed, Standing::Ordinary).await.is_ok()
+        && core_db.entry_recorded(owed.entry().id).await.is_ok();
+    if !is_recorded {
+        trail.owes_core_entry();
+    }
 }
 
 /// Whether the `core.db` of `directory` opens under `instance`.

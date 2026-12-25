@@ -9,7 +9,7 @@ use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
 };
-use vilicus_proto::client::{ApiError, SetupCode};
+use vilicus_proto::client::{ApiError, RetypedGroups, SetupCode};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
 use vilicus_types::{
@@ -407,7 +407,9 @@ fn a_command_that_failed_is_recorded_as_failed() {
     for refused in ALL_REFUSED {
         let outcome = outcome::of_command(refused);
         let expected = match refused {
-            AdminRefused::CoreDbFailed => AuditOutcome::Failed(refused.code()),
+            AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
+                AuditOutcome::Failed(refused.code())
+            }
             _ => AuditOutcome::Refused(refused.code()),
         };
         assert_eq!(outcome, expected);
@@ -832,6 +834,20 @@ fn no_token_is_made_without_a_record() {
     assert_eq!(core.owed(), 1);
 }
 
+/// Story 8.4, AC5: what the operator typed of the code is not in the audit log, not even as what a guess of it could be
+/// compared with.
+#[test]
+fn the_entry_of_a_code_says_nothing_of_what_was_typed() {
+    let entry_of = |groups: &[&str]| {
+        let groups = groups.iter().map(|group| (*group).to_owned()).collect();
+        let request = AdminRequest::FinishCopied {
+            groups: RetypedGroups { groups },
+        };
+        audited(&request).expect("an entry").0
+    };
+    assert_eq!(entry_of(&["ABCDE"]), entry_of(&["FGHJK", "00000"]));
+}
+
 /// The end is read from `core.db` each time: another part of the Core wrote it.
 #[test]
 fn an_instance_that_is_set_up_has_no_token() {
@@ -840,6 +856,6 @@ fn an_instance_that_is_set_up_has_no_token() {
     let end = core.db().bootstrap(|tables| tables.end_bootstrap(noon()));
     core.runtime.block_on(end).expect("ended");
     assert_eq!(core.new_token(), Err(AdminRefused::SetupDone));
-    assert_eq!(core.setup(), SetupStatus::Done);
+    assert_eq!(core.setup(), SetupStatus::Closed);
     assert_eq!(core.open(&first), Err(ApiError::NotFound));
 }

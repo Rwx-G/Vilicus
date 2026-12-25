@@ -55,19 +55,21 @@ use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{ApiError, InstanceState, SetupCode};
 use vilicus_proto::one_time_token::{ONE_TIME_TOKEN_LEN, OneTimeToken};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
+use vilicus_proto::wire::Wire;
 use vilicus_storage::{CORE_FILE_NAME, CoreTables, WRAPPERS_FILE_NAME};
 use vilicus_types::{
-    ClientFacingError, ONE_TIME_TOKEN_LIFETIME, SESSION_IDLE, SESSION_LIFETIME, SHA256_LEN, Tier,
-    UtcMillis,
+    ActionName, ClientFacingError, ONE_TIME_TOKEN_LIFETIME, SESSION_IDLE, SESSION_LIFETIME,
+    SHA256_LEN, Tier, UtcMillis,
 };
 
 use self::name::SETUP_ENDED_FILE;
-use crate::audit::{Authentication, Standing, Trail};
+use crate::audit::{Audited, Authentication, Event, OwedEntry, Standing, Trail};
 use crate::clock::Clocks;
-use crate::core_db::Opening;
+use crate::core_db::{Opening, record_owed};
 use crate::log;
 use crate::passkeys::access::{Entries, Entry};
 
+pub(crate) mod administrator;
 pub(crate) mod name;
 
 /// The command that has another token made, as the Core's log names it.
@@ -136,6 +138,20 @@ impl Hold {
     /// takes the setup from nobody.
     pub(crate) fn stands(&self) -> bool {
         self.bootstrap.is_held_by(self.session)
+    }
+
+    /// The entry of the step `action` with `parameters` ([`Bootstrap::entry`]).
+    pub(crate) async fn entry(
+        &self,
+        action: ActionName,
+        parameters: &impl Wire,
+    ) -> Result<OwedEntry, ApiError> {
+        self.bootstrap.entry(action, parameters).await
+    }
+
+    /// Has the audit log take the entry of a step that is done ([`Bootstrap::record`]).
+    pub(crate) async fn record(&self, owed: &OwedEntry) {
+        self.bootstrap.record(owed).await;
     }
 
     /// Takes the setup from its browser: the first passkey is stored.
@@ -363,13 +379,16 @@ impl Bootstrap {
             // Root did not make the instance yet, so nobody set it up. Of one that is there it cannot be told.
             Stage::Unknown if has_nothing(&self.0.data) => Ok(InstanceState {
                 bootstrap_complete: false,
+                is_proxy_silent: None,
             }),
             Stage::Unknown => Err(ApiError::StorageUnavailable),
             Stage::Pending(_) => Ok(InstanceState {
                 bootstrap_complete: false,
+                is_proxy_silent: None,
             }),
             Stage::Ended => Ok(InstanceState {
                 bootstrap_complete: true,
+                is_proxy_silent: None,
             }),
         }
     }
@@ -464,6 +483,33 @@ impl Bootstrap {
         // By their hashes: how long it takes says nothing of a mark that would match.
         self.spend_mark(session)
             .is_some_and(|mark| hash(SESSION_DOMAIN, &mark) == hash(SESSION_DOMAIN, given))
+    }
+
+    /// The entry of a step with `parameters`, once the audit log has room for it.
+    async fn entry(
+        &self,
+        action: ActionName,
+        parameters: &impl Wire,
+    ) -> Result<OwedEntry, ApiError> {
+        let trail = &self.0.trail;
+        let ready = trail.ready(Tier::HumanOnly, Standing::Ordinary);
+        ready.await.map_err(|_| ApiError::NotRecorded)?;
+        let audited =
+            Audited::new(action, Tier::HumanOnly, parameters).map_err(|_| ApiError::NotRecorded)?;
+        let step = Event::SetupStep {
+            member: None,
+            audited: &audited,
+            outcome: AuditOutcome::Done,
+        };
+        trail.made(step).map_err(|_| ApiError::NotRecorded)
+    }
+
+    /// Has the audit log take the entry of a step that is done, which `core.db` keeps until it did.
+    async fn record(&self, owed: &OwedEntry) {
+        match self.0.core_db.get() {
+            Some(core_db) => record_owed(&self.0.trail, core_db, owed).await,
+            None => self.0.trail.owes_core_entry(),
+        }
     }
 
     /// Takes the setup from whoever has it, or could have it by a token.

@@ -371,6 +371,7 @@ impl GatewayService {
         match request {
             SessionRequest::State => access
                 .session(&by)
+                .await
                 .map(GatewayReply::Session)
                 .map_err(|refused| refused.to_client_error()),
             SessionRequest::SessionId => access
@@ -406,6 +407,15 @@ impl GatewayService {
                     .await?;
                 Ok(GatewayReply::StepUp(StepUpResult::Done))
             }
+            SessionRequest::BeginBackupSecret => access
+                .begin_backup_secret(&by)
+                .await
+                .map(GatewayReply::SecretShown)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::ConfirmBackupSecret(typed) => self
+                .to_its_end(async move { access.keep_backup_secret(&by, &typed).await })
+                .await
+                .map(GatewayReply::BackupSecretKept),
             SessionRequest::ExternalContent(id) => {
                 let content = external::ticketed(&access, &by, id, no_content).await;
                 content
@@ -463,6 +473,15 @@ impl Service for GatewayService {
                 .to_its_end(async move { names.confirm(&session, &reached).await })
                 .await
                 .map(GatewayReply::Setup),
+            GatewayRequest::BeginAdministrator(session) => names
+                .begin_administrator(&session)
+                .await
+                .map(GatewayReply::AdministratorBegun)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::MakeAdministrator { session, made } => self
+                .to_its_end(async move { names.make_administrator(&session, made).await })
+                .await
+                .map(GatewayReply::AdministratorMade),
             GatewayRequest::LoginChallenge => access
                 .begin_login()
                 .await

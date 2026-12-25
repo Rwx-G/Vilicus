@@ -8,17 +8,22 @@
 
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
 pub use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, Fingerprint, PendingDelay, PendingSetup,
-    SetupPage, SetupStatus, Suspension, TokenStatus,
+    AdminReply, AdminRequest, AdministratorStatus, AuditLoss, ClockState, Fingerprint, OpenStep,
+    PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus, Suspension, TokenStatus,
 };
 pub use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
     AuditFinding, AuditHash, AuditPosition,
 };
+pub use vilicus_proto::client::{RetypedGroups, ShownSecret};
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::one_time_token::OneTimeToken;
-pub use vilicus_types::{AuditFlaw, DeadlineKind, Id, InstanceName, SuspensionCause, UtcMillis};
+pub use vilicus_types::{
+    AuditFlaw, ClientError, DeadlineKind, ErrorCode, Id, InstanceName, MessageKey, RetryClass,
+    SuspensionCause, UtcMillis,
+};
 
 pub use crate::bootstrap::TOKEN_COMMAND;
+pub use crate::bootstrap::administrator::FINISH_COMMAND;
 pub use crate::bootstrap::name::RESTART_COMMAND;
 pub use crate::sockets::{AdminClient, AskError, ControlGroup, PeerUnit, Server, UnitCgroups};

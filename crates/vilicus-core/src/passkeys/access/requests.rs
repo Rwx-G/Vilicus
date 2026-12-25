@@ -56,7 +56,9 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::Prove(_)
         | SessionRequest::Logout(_)
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
-        SessionRequest::ExternalContent(_) => (Need::Proof, true),
+        SessionRequest::BeginBackupSecret
+        | SessionRequest::ConfirmBackupSecret(_)
+        | SessionRequest::ExternalContent(_) => (Need::Proof, true),
     }
 }
 
@@ -129,8 +131,9 @@ impl Access {
     }
 
     /// Who is logged in.
-    pub(crate) fn session(&self, by: &Admitted) -> Result<SessionState, ApiError> {
-        self.lasting(by).map(state_of)
+    pub(crate) async fn session(&self, by: &Admitted) -> Result<SessionState, ApiError> {
+        let member = self.lasting(by)?;
+        self.state_in(by.handle, member).await
     }
 
     /// What the device signs in the requests of the session from now on.
@@ -163,7 +166,7 @@ impl Access {
             Ok(()) => {
                 let done = AuditOutcome::Done;
                 self.0.trail.authenticated(Some(member), how, done).await;
-                Ok(state_of(member))
+                self.state_in(by.handle, member).await
             }
             Err(failed) => Err(self.failed(
                 how,

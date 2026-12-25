@@ -44,6 +44,7 @@ mod typescript;
 
 pub use call::Call;
 pub use error::ApiError;
+pub(crate) use json::base64url;
 pub use json::{ClientJson, ClientType, JsonRefused};
 pub use route::{Ask, Method, ROUTES, Route};
 

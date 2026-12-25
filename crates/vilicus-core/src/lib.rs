@@ -61,6 +61,7 @@ pub mod member_keys;
 mod outgoing;
 pub mod passkeys;
 pub mod process;
+pub mod push;
 pub mod record;
 pub mod recovery;
 pub mod registry;

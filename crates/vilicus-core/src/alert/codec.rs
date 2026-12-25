@@ -251,6 +251,7 @@ stored! {
         AuditEndUnchecked = "audit_end_unchecked" {},
         GatewaySocketMissing = "gateway_socket_missing" {},
         CertificateExpiring = "certificate_expiring" { not_after },
+        NotificationsHeld = "notifications_held" { member },
         AlertsDropped = "alerts_dropped" {},
     }
 }

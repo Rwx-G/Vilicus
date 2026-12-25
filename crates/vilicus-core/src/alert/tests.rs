@@ -139,6 +139,11 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::AuditEndUnchecked.into(),
         InstanceAdminAlert::GatewaySocketMissing.into(),
         InstanceAdminAlert::CertificateExpiring { not_after: noon() }.into(),
+        InstanceAdminAlert::NotificationsHeld { member: None }.into(),
+        InstanceAdminAlert::NotificationsHeld {
+            member: Some(ella()),
+        }
+        .into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
     let unit = PeerUnit::parse("vilicus-ai@assistant-1-local.service").expect("a unit");

@@ -65,6 +65,8 @@ pub enum AttemptOutcome {
     Delivered,
     /// It did not, for certain: the alert stays to be sent.
     Failed,
+    /// Nobody knows: the alert stays to be sent, and may be a repeat.
+    Unknown,
 }
 
 /// Why a step of a delivery was refused.
@@ -286,6 +288,7 @@ pub(crate) fn finish(
         AttemptOutcome::Delivered if found.told < times => AlertDeliveryState::Pending,
         AttemptOutcome::Delivered => AlertDeliveryState::Delivered,
         AttemptOutcome::Failed => AlertDeliveryState::Pending,
+        AttemptOutcome::Unknown => AlertDeliveryState::Interrupted,
     };
     tables.put_delivery(
         id,

@@ -286,6 +286,11 @@ pub(crate) enum Event<'a> {
         socket: &'a SocketName,
         intruder: Intruder,
     },
+    /// A notification to `member`, or to the instance admin, was held back by the cap on them (I11).
+    NotificationHeld {
+        member: Option<Id>,
+        audited: &'a Audited,
+    },
 }
 
 impl Event<'_> {
@@ -300,7 +305,7 @@ impl Event<'_> {
             Self::Confirmed { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
             // A refusal, which nothing waits for.
-            Self::Intrusion { .. } => return Standing::Ordinary,
+            Self::Intrusion { .. } | Self::NotificationHeld { .. } => return Standing::Ordinary,
         };
         match outcome {
             AuditOutcome::Done => standing,
@@ -377,6 +382,11 @@ impl Event<'_> {
                 principal: passed_for(socket),
                 taint: Taint::External,
                 ..plain(id, at, audited, outcome::of_intruder(intruder), hashes)?
+            },
+            Self::NotificationHeld { member, audited } => AuditEntry {
+                principal: Principal::Event,
+                member,
+                ..plain(id, at, audited, outcome::NOTIFICATION_CAP, hashes)?
             },
         };
         Ok(OwedEntry(Box::new(entry)))

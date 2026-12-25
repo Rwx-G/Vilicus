@@ -457,6 +457,12 @@ pub enum InstanceAdminAlert {
         /// When it ends.
         not_after: UtcMillis,
     },
+    /// More was to be told to somebody than the cap on their notifications allows: the next one tells of what
+    /// waits (I11). Each alert is in the queue all the same. Raised once in a while for each recipient.
+    NotificationsHeld {
+        /// The member; `None` for the instance admin.
+        member: Option<Id>,
+    },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -760,6 +766,16 @@ impl fmt::Display for InstanceAdminAlert {
                 "the certificate of the instance ends at {not_after}, and browsers refuse the instance after it: \
                  put a renewed one in its place"
             ),
+            Self::NotificationsHeld { member } => {
+                match member {
+                    Some(member) => write!(formatter, "member {member}")?,
+                    None => formatter.write_str("the instance admin")?,
+                }
+                formatter.write_str(
+                    " had too many notifications in an hour: the next one tells of all that waits, and \
+                     nothing is lost",
+                )
+            }
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),
         }

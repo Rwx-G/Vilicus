@@ -38,8 +38,8 @@ use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_rand
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead,
-    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal, SuspensionId,
-    SuspensionRow, WrapperCounterRow,
+    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, PushDestinationRow, RowSeal,
+    SuspensionId, SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
@@ -56,6 +56,7 @@ use crate::execution::Threads;
 use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
+use crate::push::{self, Push, Reached, Sent};
 
 mod opening;
 mod spool;
@@ -1528,6 +1529,66 @@ impl CoreDb {
     ) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
             keeper.delivery(|tables, at| queue::finish(tables, id, recipient, outcome, at))
+        })
+        .await
+    }
+
+    /// Stores where the notifications of a recipient are pushed, in place of the destination they have there, once a
+    /// test notification to it was confirmed ([`push::check`] comes before that).
+    pub async fn set_push_destination(
+        &self,
+        destination: PushDestinationRow,
+    ) -> Result<(), CoreDbError> {
+        self.read(move |tables| tables.set_push_destination(&destination))
+            .await
+    }
+
+    /// Removes a destination of `recipient`; false when there is none.
+    pub async fn remove_push_destination(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+    ) -> Result<bool, CoreDbError> {
+        self.read(move |tables| tables.remove_push_destination(recipient, is_second))
+            .await
+    }
+
+    /// Whether what is told to the instance admin and to each member arrives.
+    pub async fn reached(&self) -> Result<Vec<Reached>, CoreDbError> {
+        self.run(|keeper| {
+            let now = keeper.clocks.read().wall;
+            Ok(keeper
+                .store
+                .transaction(|tables| push::reached(tables, now))?)
+        })
+        .await
+    }
+
+    /// Begins what is to be pushed now, to nobody of `busy` ([`crate::push`]).
+    pub(crate) async fn begin_pushes(
+        &self,
+        busy: Vec<AlertRecipient>,
+    ) -> Result<push::Due, CoreDbError> {
+        self.run(move |keeper| {
+            let now = keeper.clocks.read().wall;
+            let due = keeper
+                .store
+                .transaction(|tables| push::begin(tables, &busy, now));
+            Ok(due?)
+        })
+        .await
+    }
+
+    /// Records how each destination that was tried for `push` answered, in their order.
+    pub(crate) async fn finish_push(
+        &self,
+        push: Arc<Push>,
+        tried: Vec<Sent>,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let now = keeper.clocks.read().wall;
+            let finish = |tables: &CoreTables<'_>| push::finish(tables, &push, &tried, now);
+            Ok(keeper.store.transaction(finish)?)
         })
         .await
     }

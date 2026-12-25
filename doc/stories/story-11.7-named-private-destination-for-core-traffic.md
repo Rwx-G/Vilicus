@@ -64,6 +64,8 @@ So that a push server, backup target or audit sink on the household's network wo
 
 **The page** is `<vilicus-private-destinations>` in `web/src/private-destinations.ts`: the list, a form, and the two confirmations, which show the parts of what is signed. No address of the client leads to it yet (Open points).
 
+**For Story 8.4**, `Access::recipient` says whose destination an account sets, and `Access::destinations` leads to the test and the receipt of the stage, which runs after the sockets listen (`a_destination_is_given_by_whoever_serves_a_member`). `process.rs` joins the two; no test covers that line yet.
+
 ## Deviations
 
 - *AC1, "pushed to the egress proxy's control socket".* At the next look of the push stage, which is within 5 seconds, and not before the answer to the instance admin (D189, point 5).

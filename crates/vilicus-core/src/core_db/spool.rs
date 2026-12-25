@@ -47,7 +47,7 @@ const EMERGENCY_RESERVE: u32 = 1_000;
 
 /// The part of the operator's setting that entries of what changed nothing take at most: a client that repeats
 /// reads, or requests that are refused, never stops a write. `[ASSUMPTION]`.
-const NO_EFFECT_SHARE: (u64, u64) = (4, 5);
+pub(crate) const NO_EFFECT_SHARE: (u64, u64) = (4, 5);
 
 /// Entries read at once, and passed over in one commit.
 const PAGE: u64 = 64;

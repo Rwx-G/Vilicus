@@ -6,7 +6,7 @@ use vilicus_types::sha256_hex;
 
 use super::*;
 use crate::passkeys::sessions::Sessions;
-use crate::record::tests_call::ella;
+use crate::record::tests_call::{ella, noe};
 
 const NOW: Duration = Duration::from_secs(100);
 
@@ -68,6 +68,22 @@ fn no_two_requests_have_one_challenge() {
         let derived = Challenge::<Confirming>::of(session.handle.as_bytes(), &prompt.request);
         assert_eq!(prompt.challenge, derived);
     }
+}
+
+/// What is confirmed names its member, and the session that confirms it has to be theirs, whatever its handle.
+#[test]
+fn a_request_is_taken_for_the_member_its_bytes_name() {
+    let (mut requests, own) = (Requests::default(), session());
+    let prompt = requests.make(&own, Nothing, (), NOW).expect("made");
+    let mut take = |session: &Session| {
+        let (hash, call) = (sha256(&prompt.request), CallId::from_bytes([0x87; 16]));
+        let taken = requests.take(session, &prompt.id, &hash, call.expect("an id"), NOW);
+        taken.map(drop)
+    };
+    let mut of_another = own;
+    of_another.member = noe();
+    assert_eq!(take(&of_another), Err(ApiError::StepUpUnknown.into()));
+    assert_eq!(take(&own), Ok(()));
 }
 
 /// Whoever asks over and over fills no memory, and takes no other session its requests.

@@ -21,7 +21,8 @@
 //! each member the Core authenticated, who confirms it before it is used (AD-36, D121); [`unlock`] opens a member's DEK with their passphrase,
 //! after their first factor and through the Argon2id limiter (FR-11, AD-9, D128); [`strength`]
 //! refuses a weak one when it is chosen (FR-7, FR-110); [`recovery`] writes and opens the wrapper of
-//! their recovery secret (FR-14, D6).
+//! their recovery secret (FR-14, D6). [`passkeys`] verifies what a browser hands back from a passkey ceremony
+//! (FR-10).
 //!
 //! [`process`] is the Core as a process: its start order, its main loop and its orderly end;
 //! [`execution`] is the threads it runs on, one writer per open file and a bounded pool (AD-9, D136);
@@ -58,6 +59,7 @@ pub mod keys;
 mod log;
 pub mod member_keys;
 mod outgoing;
+pub mod passkeys;
 pub mod process;
 pub mod record;
 pub mod recovery;

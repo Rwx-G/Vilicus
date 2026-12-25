@@ -9,7 +9,9 @@ use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{CertificateFinding, ReadyCertificate};
 use vilicus_proto::gateway::{CertificateReport, ListenerAddress};
-use vilicus_types::{CertificateSource, Principal, SESSION_IDLE, SESSION_LIFETIME, Tier, UtcMillis};
+use vilicus_types::{
+    CertificateSource, Principal, SESSION_IDLE, SESSION_LIFETIME, Tier, UtcMillis,
+};
 
 use super::*;
 use crate::alert::of_certificate;

@@ -1,5 +1,5 @@
-// Story 7.6 in real browsers, with virtual authenticators (web/browser/run.sh): the shipped Gateway before a Core of
-// the testbed, which enrols the members, as no route of the product does.
+// Stories 7.6 and 7.7 in real browsers, with virtual authenticators (web/browser/run.sh): the shipped Gateway before a
+// Core of the testbed, which enrols the members and pairs their browsers, as no route of the product does.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -77,11 +77,18 @@ const use = (page, challenge) =>
     };
   }, challenge);
 
+/** The browser module `name`, bundled. */
+async function moduleOf(name) {
+  const built = await bundle([{ in: `browser/${name}.ts`, out: name }]);
+  return Buffer.from(built.outputFiles.find((file) => file.path.endsWith(".js")).contents).toString();
+}
+
 let confirming;
+let pairing;
 let elsewhere;
 before(async () => {
-  const built = await bundle([{ in: "browser/confirming.ts", out: "confirming" }]);
-  confirming = Buffer.from(built.outputFiles.find((file) => file.path.endsWith(".js")).contents).toString();
+  confirming = await moduleOf("confirming");
+  pairing = await moduleOf("pairing");
   elsewhere = await witness(9444, { "/": { type: "text/html", body: "<title>another origin</title>" } });
 });
 after(() => {
@@ -126,13 +133,44 @@ for (const browser of BROWSERS) {
     const says = (key) => page.getByRole("status").getByText(text(key), { exact: true }).waitFor();
     const session = async () => (await context.cookies()).find(({ name }) => name === COOKIE);
 
-    async function open() {
-      await page.goto(`${ORIGIN}/`);
-      await title("session.signed_out").waitFor();
+    /** Opens the client in `where`, which was never paired, and adds what pairs it. */
+    async function open(where = page) {
+      await where.goto(`${ORIGIN}/`);
+      await where.getByRole("heading", { level: 1, name: text("device.not_paired"), exact: true }).waitFor();
+      assert.equal(await where.getByRole("button").count(), 0);
+      await addPairing(where);
     }
 
-    /** A member with a passkey in the authenticator. */
-    async function enrol(member = newMember()) {
+    async function addPairing(where = page) {
+      const path = "/assets/pairing.js";
+      await where.route(`**${path}`, (route) => route.fulfill({ contentType: "text/javascript", body: pairing }));
+      await where.evaluate((path) => import(path).then(() => null), path);
+    }
+
+    /** Pairs the browser of `where` with the member, and opens the client again. */
+    async function pair(member, where = page) {
+      const context = randomBytes(16).toString("hex");
+      const made = await where.evaluate((context) => globalThis.pairing.make(context), context);
+      const device = await answered({ register_device: { member, context, ...made } });
+      await where.evaluate((id) => globalThis.pairing.keep(id), device);
+      await where.reload();
+      await addPairing(where);
+      return device;
+    }
+
+    const read = (where = page, path = routes.session.path) =>
+      where.evaluate((path) => globalThis.pairing.read(path), path);
+    const codeOf = ({ status, body }) => [status, body.error?.code ?? body.code];
+
+    /** A member with a passkey in the authenticator, and this browser as their device. */
+    async function enrol() {
+      const member = await addPasskey();
+      await pair(member);
+      await title("session.signed_out").waitFor();
+      return member;
+    }
+
+    async function addPasskey(member = newMember()) {
       const begun = await answered({ begin_registration: { member } });
       const { client_data, attestation_object } = await make(page, begun);
       await answered({ finish_registration: { id: begun.id, client_data, attestation_object } });
@@ -156,9 +194,12 @@ for (const browser of BROWSERS) {
         cookies: document.cookie,
         local: { ...localStorage },
         session: { ...sessionStorage },
-        state: await (await fetch(path)).json(),
+        unsigned: (await fetch(path)).status,
       }), routes.session.path);
-      assert.deepEqual(seen, { cookies: "", local: {}, session: {}, state: { member } });
+      assert.deepEqual(seen, { cookies: "", local: {}, session: {}, unsigned: 403 });
+      const { body } = await read();
+      assert.equal(body.member, member);
+      await page.getByText(textIn("en", "session.proof_every", { minutes: body.proof_minutes })).waitFor();
       await page.reload();
       await title("session.signed_in").waitFor();
       await button("action.sign_out").click();
@@ -190,10 +231,12 @@ for (const browser of BROWSERS) {
 
     test("a device without a passkey, or that does not know its member, is told, and may try again", async () => {
       await open();
+      const member = newMember();
+      await pair(member);
       await button("action.sign_in").click();
       await title("sign_in.failed").waitFor();
       await says("passkey.not_given");
-      await enrol();
+      await addPasskey(member);
       await held.verifies(false);
       await button("action.sign_in").click();
       await page.getByText(text("passkey.asking")).waitFor({ state: "detached" });
@@ -367,7 +410,7 @@ for (const browser of BROWSERS) {
       await says("passkey.not_given");
       assert.equal(await button("action.confirm").count(), 1, "the request was not sent, and is still good");
       assert.equal(await answered({ end_sessions: { member } }), 1);
-      await enrol(member);
+      await addPasskey(member);
       await confirm();
       await says("error.session.ended");
       assert.deepEqual((await executed()).slice(before), ["first", "seen"]);
@@ -398,6 +441,177 @@ for (const browser of BROWSERS) {
       assert.match((await answer.request().allHeaders()).cookie ?? "", new RegExp(COOKIE));
       await page.reload();
       await title("session.signed_in").waitFor();
+    });
+
+    test("Story 7.7, AC1 and AC5: the key stays in the browser, and a browser without it says what to do", async () => {
+      await open();
+      const member = await enrol();
+      await signIn();
+      const taken = await page.evaluate(async () => {
+        const opening = indexedDB.open("vilicus");
+        await new Promise((resolve) => opening.addEventListener("success", resolve));
+        const asked = opening.result.transaction("kept").objectStore("kept").get("device");
+        await new Promise((resolve) => asked.addEventListener("success", resolve));
+        opening.result.close();
+        const { key } = asked.result;
+        const exports = ["pkcs8", "jwk"].map((format) => crypto.subtle.exportKey(format, key).then(() => format, () => null));
+        return { type: key.type, extractable: key.extractable, taken: await Promise.all(exports) };
+      });
+      assert.deepEqual(taken, { type: "private", extractable: false, taken: [null, null] });
+
+      // The cookie is still there, and is worth nothing.
+      await page.evaluate(() => new Promise((resolve, reject) => {
+        const gone = indexedDB.deleteDatabase("vilicus");
+        gone.addEventListener("success", resolve);
+        gone.addEventListener("error", reject);
+      }));
+      assert.notEqual(await session(), undefined);
+      await page.reload();
+      await title("device.not_paired").waitFor();
+      await page.getByText(text("device.not_paired.explanation")).waitFor();
+      assert.equal(await page.getByRole("button").count(), 0);
+      await addPairing();
+      const device = await pair(member);
+      await signIn();
+
+      // The Core removes a device with its sessions.
+      await answered({ remove_device: { device } });
+      await page.reload();
+      await title("session.signed_out").waitFor();
+      await button("action.sign_in").click();
+      await title("device.not_paired").waitFor();
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 7.7: a browser that keeps nothing says so", async () => {
+      await page.addInitScript(() => {
+        IDBFactory.prototype.open = () => {
+          throw new DOMException("no", "SecurityError");
+        };
+      });
+      await page.goto(`${ORIGIN}/`);
+      await title("device.no_storage").waitFor();
+      assert.equal(await page.getByRole("button").count(), 0);
+    });
+
+    test("Story 7.7, AC8: nobody signs in on the device of another member", async () => {
+      await open();
+      await addPasskey();
+      await pair(newMember());
+      await button("action.sign_in").click();
+      await title("sign_in.failed").waitFor();
+      await says("error.device.other_member");
+      assert.equal(await session(), undefined);
+    });
+
+    test("Story 7.7, AC4: a stolen cookie is worth nothing, and its member notices nothing", async () => {
+      await open();
+      await enrol();
+      await signIn();
+      const cookie = await session();
+      const thief = await launched.newContext();
+      try {
+        await thief.addCookies([cookie]);
+        const other = await thief.newPage();
+        await open(other);
+        const path = routes.session.path;
+        const plain = await other.evaluate(async (path) => {
+          const answer = await fetch(path);
+          return { status: answer.status, body: await answer.json() };
+        }, path);
+        assert.deepEqual(codeOf(plain), [403, "request.unsigned"]);
+        // With a device of their own, and even the id of the session, which is no secret.
+        await pair(newMember(), other);
+        const id = await page.evaluate(async () => {
+          const opening = indexedDB.open("vilicus");
+          await new Promise((resolve) => opening.addEventListener("success", resolve));
+          const asked = opening.result.transaction("kept").objectStore("kept").get("session");
+          await new Promise((resolve) => asked.addEventListener("success", resolve));
+          opening.result.close();
+          return asked.result.id;
+        });
+        assert.notEqual(id, cookie.value);
+        await other.evaluate((id) => globalThis.pairing.open(id), id);
+        assert.deepEqual(codeOf(await read(other)), [403, "request.refused"]);
+      } finally {
+        await thief.close();
+      }
+      await page.reload();
+      await title("session.signed_in").waitFor();
+    });
+
+    test("Story 7.7, AC2: requests at once from several tabs arrive in the order of their counters", async () => {
+      await open();
+      await enrol();
+      await signIn();
+      const tab = await context.newPage();
+      await tab.goto(`${ORIGIN}/`);
+      await tab.getByRole("heading", { level: 1, name: text("session.signed_in"), exact: true }).waitFor();
+      await addPairing(tab);
+      const many = (where) =>
+        where.evaluate(async (path) => {
+          const asked = Array.from({ length: 20 }, () => globalThis.pairing.read(path));
+          return (await Promise.all(asked)).map(({ status }) => status);
+        }, routes.session.path);
+      const statuses = (await Promise.all([many(page), many(tab)])).flat();
+      assert.deepEqual(statuses, Array(40).fill(200));
+
+      // The control: out of that order, the one that comes late is refused.
+      const outOfOrder = await page.evaluate(async (path) => {
+        const [first, second] = [await globalThis.pairing.sign(path), await globalThis.pairing.sign(path)];
+        const answers = [];
+        for (const headers of [second, first]) {
+          const answer = await fetch(path, { headers });
+          answers.push({ status: answer.status, body: await answer.json() });
+        }
+        return answers;
+      }, routes.session.path);
+      assert.equal(outOfOrder[0].status, 200);
+      assert.equal(codeOf(outOfOrder[1])[1], "request.replayed");
+      assert.equal((await read()).status, 200, "a refused request moves no counter");
+    });
+
+    test("Story 7.7: a browser whose counter went back is told, and signs in again", async () => {
+      await open();
+      await enrol();
+      await signIn();
+      await page.reload();
+      await title("session.signed_in").waitFor();
+      await page.evaluate(async () => {
+        const opening = indexedDB.open("vilicus");
+        await new Promise((resolve) => opening.addEventListener("success", resolve));
+        const transaction = opening.result.transaction("kept", "readwrite");
+        const store = transaction.objectStore("kept");
+        const asked = store.get("session");
+        asked.addEventListener("success", () => store.put({ ...asked.result, counter: 0n }, "session"));
+        await new Promise((resolve) => transaction.addEventListener("complete", resolve));
+        opening.result.close();
+      });
+      await page.reload();
+      await title("session.lost").waitFor();
+      await page.getByText(text("error.request.replayed")).waitFor();
+      await signIn();
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 7.7, AC6: a member shows now and then that it is still them, and the session goes on", async () => {
+      await open();
+      await enrol();
+      const cookie = await signIn();
+      await answered({ end_proofs: {} });
+      await page.reload();
+      await title("session.unproven").waitFor();
+      await held.verifies(false);
+      await button("action.prove").click();
+      await page.getByText(text("passkey.not_given")).waitFor();
+      await title("session.unproven").waitFor();
+      await held.verifies(true);
+      await button("action.prove").click();
+      await title("session.signed_in").waitFor();
+      assert.equal((await session()).value, cookie);
+      await page.reload();
+      await title("session.signed_in").waitFor();
+      assert.deepEqual(faults, []);
     });
 
     test("what the browser signs is recorded", async () => {

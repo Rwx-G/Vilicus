@@ -32,6 +32,24 @@ export const fr = {
   "session.signed_out.explanation": "Connecte-toi avec ta clé d’accès pour Vilicus.",
   "session.signed_in": "Ta session est ouverte",
   "session.signed_in.explanation": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
+  "session.proof_every": {
+    by: "minutes",
+    cases: {
+      one: "Vilicus te redemande ta clé d’accès toutes les {minutes:number}\u00a0minute.",
+      many: "Vilicus te redemande ta clé d’accès tous les {minutes:number}\u00a0de minutes.",
+      other: "Vilicus te redemande ta clé d’accès toutes les {minutes:number}\u00a0minutes.",
+    },
+  },
+  "session.unproven": "C’est toujours toi\u202f?",
+  "session.unproven.explanation":
+    "Vilicus te redemande ta clé d’accès de temps en temps, pour que personne ne continue à ta place.",
+  "session.lost": "Il faut te reconnecter",
+  "device.not_paired": "Vilicus ne connaît pas ce navigateur",
+  "device.not_paired.explanation":
+    "Vilicus ne s’ouvre que dans un navigateur associé. Si tu en as associé un, utilise-le dans sa fenêtre habituelle, pas en navigation privée. Si ses données ont été effacées, il faut l’associer de nouveau. Cette version de Vilicus ne sait pas encore le faire.",
+  "device.no_storage": "Ce navigateur ne garde rien pour Vilicus",
+  "device.no_storage.explanation":
+    "Vilicus doit garder une clé dans ce navigateur. Autorise ce site à enregistrer des données dans les réglages du navigateur, puis recharge la page.",
   "sign_in.failed": "La connexion n’a pas abouti",
   "passkey.asking": "Suis les indications de ton appareil.",
   "passkey.not_given":
@@ -50,6 +68,7 @@ export const fr = {
   "confirm.in_doubt": "Vérifie si c’est fait",
   "action.sign_in": "Se connecter avec une clé d’accès",
   "action.sign_out": "Se déconnecter",
+  "action.prove": "Continuer avec une clé d’accès",
   "action.confirm": "Confirmer avec une clé d’accès",
   "action.next": "Afficher l’action suivante",
   "text.foreign": "{words:text}",
@@ -128,6 +147,15 @@ export const fr = {
   "error.registration.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Recommence.",
   "error.registration.refused": "Vilicus ne peut pas prendre cette clé d’accès. Essaie avec un autre appareil.",
   "error.session.ended": "Ta session est terminée. Connecte-toi à nouveau.",
+  "error.session.unproven": "Vilicus te redemande ta clé d’accès. Va à l’accueil pour la donner.",
+  "error.request.unsigned": "Ce navigateur n’a pas signé ce qu’il a envoyé. Reconnecte-toi.",
+  "error.request.refused": "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi.",
+  "error.request.replayed":
+    "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
+  "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
+  "error.device.other_member":
+    "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
+  "error.device.refused": "Vilicus n’a pas reconnu la clé de ce navigateur. Il faut l’associer de nouveau.",
   "error.step_up.unknown": "Il n’y a plus rien à confirmer ici. Repars de l’action que tu voulais faire.",
   "error.step_up.altered":
     "Ce que tu as confirmé n’est pas ce qui était demandé à Vilicus. Recharge la page et recommence.",

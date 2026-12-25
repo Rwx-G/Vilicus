@@ -584,19 +584,35 @@ var logo_default = "/assets/logo-ZCW4GVCT.svg";
 // src/api/client-api.generated.ts
 var routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
-  instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false },
+  instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
-  loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false },
-  /** Logs a member in. The session is in a cookie no script reads. */
-  login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true },
+  loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
+  /** Gives a paired device, by its id, what it signs to log its member in. */
+  deviceNonce: { method: "GET", path: "/api/v1/login/device", takesId: true, changesState: false, inSession: false },
+  /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
+  login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true, inSession: false },
   /** Who is logged in. It does not make the session last longer. */
-  session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false },
+  session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false, inSession: true },
+  /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
+  proofChallenge: { method: "POST", path: "/api/v1/session/proof/challenge", takesId: false, changesState: false, inSession: true },
+  /** Proves it, and the session goes on. */
+  prove: { method: "POST", path: "/api/v1/session/proof", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
-  logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true },
+  logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
-  stepUp: { method: "POST", path: "/api/v1/step-up", takesId: false, changesState: true },
-  /** Where the links of external content lead, which a client shows beside the frame of the content. */
-  externalLinks: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false }
+  stepUp: { method: "POST", path: "/api/v1/step-up", takesId: false, changesState: true, inSession: true },
+  /**
+   * Where the links of external content lead, which a client shows beside the frame of the content, and what the
+   * frame is asked for with.
+   */
+  externalLinks: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false, inSession: true }
+};
+var signing = {
+  counterHeader: "x-vilicus-counter",
+  signatureHeader: "x-vilicus-signature",
+  requestDomain: "vilicus/v1/req",
+  possessionDomain: "vilicus/v1/device-pop",
+  sessionDomain: "vilicus/v1/session"
 };
 
 // src/api/values.ts
@@ -616,25 +632,158 @@ function bytesFromBase64Url(text2) {
   return bytes;
 }
 
+// src/signed.ts
+var encoder = new TextEncoder();
+function joined(...parts) {
+  let size = 0;
+  for (const part of parts) {
+    size += part.length;
+  }
+  const all = new Uint8Array(size);
+  let end = 0;
+  for (const part of parts) {
+    all.set(part, end);
+    end += part.length;
+  }
+  return all;
+}
+function sized(part) {
+  const size = new Uint8Array(4);
+  new DataView(size.buffer).setUint32(0, part.length);
+  return joined(size, part);
+}
+function requestBytes(session, counter, method, path, bodyHash) {
+  const count = new Uint8Array(8);
+  new DataView(count.buffer).setBigUint64(0, counter);
+  return joined(
+    encoder.encode(signing.requestDomain),
+    session,
+    count,
+    sized(encoder.encode(method)),
+    sized(encoder.encode(path)),
+    bodyHash
+  );
+}
+function openingBytes(device, nonce) {
+  const id = Uint8Array.fromHex(device.replaceAll("-", ""));
+  return joined(encoder.encode(signing.sessionDomain), id, nonce);
+}
+
+// src/device.ts
+var STORE = "kept";
+var ALGORITHM = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+function opened() {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open("vilicus", 1);
+    opening.addEventListener("upgradeneeded", () => {
+      opening.result.createObjectStore(STORE);
+    });
+    opening.addEventListener("success", () => {
+      resolve(opening.result);
+    });
+    opening.addEventListener("error", () => {
+      reject(opening.error);
+    });
+  });
+}
+async function inStore(mode, act) {
+  const database = await opened();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = database.transaction(STORE, mode);
+      const asked = act(transaction.objectStore(STORE));
+      transaction.addEventListener("complete", () => {
+        resolve(asked.result);
+      });
+      transaction.addEventListener("abort", () => {
+        reject(transaction.error);
+      });
+    });
+  } finally {
+    database.close();
+  }
+}
+var kept = {
+  device: () => inStore("readonly", (store) => store.get("device")),
+  session: () => inStore("readonly", (store) => store.get("session")),
+  keepDevice: (device) => inStore("readwrite", (store) => store.put(device, "device")),
+  keepSession: (session) => inStore("readwrite", (store) => store.put(session, "session"))
+};
+var digestOf = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+async function signatureOf(key, bytes) {
+  return base64UrlFromBytes(new Uint8Array(await crypto.subtle.sign(ALGORITHM, key, bytes)));
+}
+var alone = (act) => navigator.locks.request("vilicus-session", act);
+async function sendSigned(method, path, body, send) {
+  const bodyHash = await digestOf(new TextEncoder().encode(body));
+  let signature;
+  const next = async () => {
+    try {
+      const [device, session] = [await kept.device(), await kept.session()];
+      if (device === void 0 || session === void 0) {
+        return { kind: "unsigned", why: device === void 0 ? "not_paired" : "no_session" };
+      }
+      const counter = session.counter + 1n;
+      await kept.keepSession({ ...session, counter });
+      const bytes = requestBytes(bytesFromBase64Url(session.id), counter, method, path, bodyHash);
+      signature = [
+        [signing.counterHeader, counter.toString()],
+        [signing.signatureHeader, await signatureOf(device.key, bytes)]
+      ];
+    } catch {
+      return { kind: "unsigned", why: "no_storage" };
+    }
+    return { kind: "sent", response: await send(signature) };
+  };
+  return alone(next);
+}
+async function ownDevice() {
+  try {
+    const device = await kept.device();
+    return device === void 0 ? { kind: "unsigned", why: "not_paired" } : { kind: "paired", id: device.id };
+  } catch {
+    return { kind: "unsigned", why: "no_storage" };
+  }
+}
+async function proofFor({ token, nonce }) {
+  const { id, key } = await kept.device();
+  return { device: id, token, signature: await signatureOf(key, openingBytes(id, bytesFromBase64Url(nonce))) };
+}
+function openSession(login, idOf) {
+  return alone(async () => {
+    const result = await login();
+    const id = idOf(result);
+    if (id !== null) {
+      await kept.keepSession({ id, counter: 0n });
+    }
+    return result;
+  });
+}
+
 // src/api/request.ts
 var ANSWER_MS = 3e4;
 function read(route, isAnswer, ...id) {
-  return ask(route.method, [route.path, ...id].join("/"), {}, isAnswer);
+  return ask(route, [route.path, ...id].join("/"), null, isAnswer);
 }
 function change(route, body, isAnswer) {
   const call = { call_id: newCallId(), body };
-  const headers = { "content-type": "application/json" };
-  return ask(route.method, route.path, { headers, body: JSON.stringify(call) }, isAnswer);
+  return ask(route, route.path, JSON.stringify(call), isAnswer);
 }
-async function ask(method, path, sent, isAnswer) {
+async function ask({ method, inSession }, path, json, isAnswer) {
   try {
-    const response = await fetch(path, {
-      ...sent,
+    const send = (signature) => fetch(path, {
+      headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
+      body: json,
       method,
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.timeout(ANSWER_MS)
     });
+    const signed = inSession ? await sendSigned(method, path, json === null ? "" : json, send) : null;
+    if (signed !== null && signed.kind === "unsigned") {
+      return signed;
+    }
+    const response = signed === null ? await send([]) : signed.response;
     const body = await response.json();
     if (response.ok) {
       return isAnswer(body) ? { kind: "answered", answer: body } : { kind: "no_answer" };
@@ -651,7 +800,13 @@ function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
 }
 function isSessionState(value) {
-  return hasFields(value) && typeof value["member"] === "string";
+  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number";
+}
+function isDeviceNonce(value) {
+  return hasFields(value) && typeof value["token"] === "string" && typeof value["nonce"] === "string";
+}
+function isLoggedIn(value) {
+  return hasFields(value) && typeof value["session"] === "string" && isSessionState(value["state"]);
 }
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
@@ -762,6 +917,20 @@ var en = {
   "session.signed_out.explanation": "Sign in with the passkey you have for Vilicus.",
   "session.signed_in": "You are signed in",
   "session.signed_in.explanation": "This version of Vilicus has nothing more to show yet.",
+  "session.proof_every": {
+    by: "minutes",
+    cases: {
+      one: "Vilicus asks for your passkey again every {minutes:number} minute.",
+      other: "Vilicus asks for your passkey again every {minutes:number} minutes."
+    }
+  },
+  "session.unproven": "Is it still you?",
+  "session.unproven.explanation": "Vilicus asks for your passkey again from time to time, so that nobody else goes on in your place.",
+  "session.lost": "You have to sign in again",
+  "device.not_paired": "Vilicus does not know this browser",
+  "device.not_paired.explanation": "Vilicus opens only in a browser that is paired with it. If you have paired one, use it in its usual window, not a private one. If its data was cleared, it has to be paired again. This version of Vilicus cannot do that yet.",
+  "device.no_storage": "This browser keeps nothing for Vilicus",
+  "device.no_storage.explanation": "Vilicus needs to keep a key in this browser. Allow this site to store data in the settings of the browser, then reload the page.",
   "sign_in.failed": "Signing in did not work",
   "passkey.asking": "Follow what your device asks.",
   "passkey.not_given": "Your device gave no passkey. You cancelled, it took too long, or this device has no passkey for Vilicus.",
@@ -777,6 +946,7 @@ var en = {
   "confirm.in_doubt": "Check whether this was done",
   "action.sign_in": "Sign in with a passkey",
   "action.sign_out": "Sign out",
+  "action.prove": "Continue with a passkey",
   "action.confirm": "Confirm with a passkey",
   "action.next": "Show the next action",
   "text.foreign": "{words:text}",
@@ -839,6 +1009,13 @@ var en = {
   "error.registration.expired": "This took too long, or this attempt was already used. Start again.",
   "error.registration.refused": "Vilicus cannot take this passkey. Try with another device.",
   "error.session.ended": "Your session is over. Sign in again.",
+  "error.session.unproven": "Vilicus asks for your passkey again. Go to the home page to show it.",
+  "error.request.unsigned": "This browser did not sign what it sent. Sign in again.",
+  "error.request.refused": "Vilicus did not recognise this browser. Sign in again.",
+  "error.request.replayed": "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
+  "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
+  "error.device.other_member": "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
+  "error.device.refused": "Vilicus did not recognise the key of this browser. It has to be paired again.",
   "error.step_up.unknown": "There is nothing left to confirm here. Start again from the action you wanted.",
   "error.step_up.altered": "What you confirmed is not what Vilicus was asked to do. Reload the page and start again.",
   "error.step_up.used": "This request was already confirmed or tried. Check whether it is done before you start again.",
@@ -882,6 +1059,21 @@ var fr = {
   "session.signed_out.explanation": "Connecte-toi avec ta clé d’accès pour Vilicus.",
   "session.signed_in": "Ta session est ouverte",
   "session.signed_in.explanation": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
+  "session.proof_every": {
+    by: "minutes",
+    cases: {
+      one: "Vilicus te redemande ta clé d’accès toutes les {minutes:number} minute.",
+      many: "Vilicus te redemande ta clé d’accès tous les {minutes:number} de minutes.",
+      other: "Vilicus te redemande ta clé d’accès toutes les {minutes:number} minutes."
+    }
+  },
+  "session.unproven": "C’est toujours toi ?",
+  "session.unproven.explanation": "Vilicus te redemande ta clé d’accès de temps en temps, pour que personne ne continue à ta place.",
+  "session.lost": "Il faut te reconnecter",
+  "device.not_paired": "Vilicus ne connaît pas ce navigateur",
+  "device.not_paired.explanation": "Vilicus ne s’ouvre que dans un navigateur associé. Si tu en as associé un, utilise-le dans sa fenêtre habituelle, pas en navigation privée. Si ses données ont été effacées, il faut l’associer de nouveau. Cette version de Vilicus ne sait pas encore le faire.",
+  "device.no_storage": "Ce navigateur ne garde rien pour Vilicus",
+  "device.no_storage.explanation": "Vilicus doit garder une clé dans ce navigateur. Autorise ce site à enregistrer des données dans les réglages du navigateur, puis recharge la page.",
   "sign_in.failed": "La connexion n’a pas abouti",
   "passkey.asking": "Suis les indications de ton appareil.",
   "passkey.not_given": "Ton appareil n’a pas donné de clé d’accès. Tu as annulé, cela a pris trop de temps, ou il n’a pas de clé d’accès pour Vilicus.",
@@ -897,6 +1089,7 @@ var fr = {
   "confirm.in_doubt": "Vérifie si c’est fait",
   "action.sign_in": "Se connecter avec une clé d’accès",
   "action.sign_out": "Se déconnecter",
+  "action.prove": "Continuer avec une clé d’accès",
   "action.confirm": "Confirmer avec une clé d’accès",
   "action.next": "Afficher l’action suivante",
   "text.foreign": "{words:text}",
@@ -959,6 +1152,13 @@ var fr = {
   "error.registration.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Recommence.",
   "error.registration.refused": "Vilicus ne peut pas prendre cette clé d’accès. Essaie avec un autre appareil.",
   "error.session.ended": "Ta session est terminée. Connecte-toi à nouveau.",
+  "error.session.unproven": "Vilicus te redemande ta clé d’accès. Va à l’accueil pour la donner.",
+  "error.request.unsigned": "Ce navigateur n’a pas signé ce qu’il a envoyé. Reconnecte-toi.",
+  "error.request.refused": "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi.",
+  "error.request.replayed": "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
+  "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
+  "error.device.other_member": "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
+  "error.device.refused": "Vilicus n’a pas reconnu la clé de ce navigateur. Il faut l’associer de nouveau.",
   "error.step_up.unknown": "Il n’y a plus rien à confirmer ici. Repars de l’action que tu voulais faire.",
   "error.step_up.altered": "Ce que tu as confirmé n’est pas ce qui était demandé à Vilicus. Recharge la page et recommence.",
   "error.step_up.used": "Cette demande a déjà été confirmée ou tentée. Regarde si c’est fait avant de recommencer.",
@@ -1043,7 +1243,7 @@ function viewOf(outcome) {
   };
 }
 function unavailable(outcome) {
-  if (outcome.kind === "no_answer") {
+  if (outcome.kind !== "refused") {
     return {
       title: "instance.unreachable",
       explanation: "instance.unreachable.explanation",
@@ -1107,6 +1307,10 @@ async function assertionFor(asked, options = {}) {
   }
 }
 async function signIn() {
+  const device = await ownDevice();
+  if (device.kind === "unsigned") {
+    return device;
+  }
   const begun = await read(routes.loginChallenge, isLoginChallenge);
   if (begun.kind !== "answered") {
     return begun;
@@ -1115,8 +1319,32 @@ async function signIn() {
   if (given.kind !== "given") {
     return given;
   }
+  const nonce = await read(routes.deviceNonce, isDeviceNonce, device.id);
+  if (nonce.kind !== "answered") {
+    return nonce;
+  }
   const { token } = begun.answer;
-  return change(routes.login, { token, assertion: given.assertion }, isSessionState);
+  try {
+    const login = { token, assertion: given.assertion, device: await proofFor(nonce.answer) };
+    const opened2 = await openSession(
+      () => change(routes.login, login, isLoggedIn),
+      (outcome) => outcome.kind === "answered" ? outcome.answer.session : null
+    );
+    return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
+  } catch {
+    return { kind: "unsigned", why: "no_storage" };
+  }
+}
+async function proveSession() {
+  const begun = await read(routes.proofChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  return change(routes.prove, { token: begun.answer.token, assertion: given.assertion }, isSessionState);
 }
 
 // src/session.ts
@@ -1126,38 +1354,86 @@ var signedOut = {
   again: "when_seen",
   offer: "sign_in"
 };
-var signedIn = {
+var signedIn = ({ proof_minutes }) => ({
   title: "session.signed_in",
   explanation: "session.signed_in.explanation",
   again: "when_seen",
-  offer: "sign_out"
+  offer: "sign_out",
+  proofMinutes: proof_minutes
+});
+var unproven = {
+  title: "session.unproven",
+  explanation: "session.unproven.explanation",
+  again: "when_seen",
+  offer: "prove"
 };
-function sessionView(outcome) {
-  if (outcome.kind === "answered") {
-    return signedIn;
+function unsignedView({ why }) {
+  switch (why) {
+    case "not_paired":
+      return { title: "device.not_paired", explanation: "device.not_paired.explanation", again: "when_seen" };
+    case "no_storage":
+      return { title: "device.no_storage", explanation: "device.no_storage.explanation", again: "when_seen" };
+    case "no_session":
+      return signedOut;
   }
-  const isOver = outcome.kind === "refused" && outcome.error.code === "session.ended";
-  return isOver ? signedOut : unavailable(outcome);
+}
+var LOST = ["request.unsigned", "request.refused", "request.replayed"];
+function sessionView(outcome) {
+  switch (outcome.kind) {
+    case "answered":
+      return signedIn(outcome.answer);
+    case "unsigned":
+      return unsignedView(outcome);
+    case "no_answer":
+      return unavailable(outcome);
+    case "refused": {
+      const { code } = outcome.error;
+      if (code === "session.ended") {
+        return signedOut;
+      }
+      if (code === "session.unproven") {
+        return unproven;
+      }
+      return LOST.includes(code) ? { title: "session.lost", explanation: errorTextKey(outcome.error), again: "when_seen", offer: "sign_in" } : unavailable(outcome);
+    }
+  }
 }
 function signInView(outcome) {
   const failed = { title: "sign_in.failed", again: "never" };
   switch (outcome.kind) {
     case "answered":
-      return signedIn;
+      return signedIn(outcome.answer);
     case "refused":
-      return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
+      return outcome.error.code === "device.not_paired" ? unsignedView({ kind: "unsigned", why: "not_paired" }) : { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
     case "not_given":
       return { ...failed, explanation: "passkey.not_given", offer: "sign_in" };
     case "other_address":
       return { ...failed, explanation: "passkey.other_address" };
     case "no_passkeys":
       return { ...failed, explanation: "passkey.none" };
+    case "unsigned":
+      return unsignedView(outcome);
     case "no_answer":
       return unavailable(outcome);
   }
 }
+function proofView(outcome) {
+  switch (outcome.kind) {
+    case "not_given":
+      return { ...unproven, explanation: "passkey.not_given" };
+    case "other_address":
+      return { ...unproven, explanation: "passkey.other_address" };
+    case "no_passkeys":
+      return { ...unproven, explanation: "passkey.none" };
+    case "refused":
+      return outcome.error.code.startsWith("login.") || outcome.error.code === "passkey.changed" ? { ...unproven, explanation: errorTextKey(outcome.error) } : sessionView(outcome);
+    default:
+      return sessionView(outcome);
+  }
+}
 
 // src/shell.ts
+var OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" };
 var Shell = class extends Component {
   static properties = {
     page: { state: true },
@@ -1215,7 +1491,7 @@ var Shell = class extends Component {
       }
     `
   ];
-  /** How often the member began to sign in or out. */
+  /** How often the member began to sign in or out, or to show who they are. */
   signings = 0;
   isAsking = false;
   next;
@@ -1287,7 +1563,7 @@ var Shell = class extends Component {
     this.isTrying = true;
     void this.ask();
   };
-  /** Signs in or out, and shows what came of it, from its title. */
+  /** Signs in or out, or proves who is there, and shows what came of it, from its title. */
   async runSigning(act) {
     if (this.isSigning) {
       return;
@@ -1304,10 +1580,21 @@ var Shell = class extends Component {
     this.focusTitle();
   }
   signIn = () => this.runSigning(async () => signInView(await signIn()));
+  prove = () => this.runSigning(async () => proofView(await proveSession()));
   signOut = () => this.runSigning(async () => {
     const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
     return ended.kind === "answered" ? signedOut : sessionView(ended);
   });
+  runOffer = () => {
+    switch (this.instance.offer) {
+      case "sign_out":
+        return this.signOut();
+      case "prove":
+        return this.prove();
+      default:
+        return this.signIn();
+    }
+  };
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   arrive = async () => {
     this.page = pageAt(location.pathname);
@@ -1354,16 +1641,15 @@ var Shell = class extends Component {
     if (this.isSilent) {
       return b2`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer } = this.instance;
+    const { title, explanation, again, offer, proofMinutes } = this.instance;
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
+        ${proofMinutes === void 0 ? A : b2`<p class="quiet">${text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
       </div>
-      ${offer ? b2`<button type="button" @click=${offer === "sign_in" ? this.signIn : this.signOut}>
-            ${text(offer === "sign_in" ? "action.sign_in" : "action.sign_out")}
-          </button>` : A}
+      ${offer ? b2`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>` : A}
       ${again === "never" || again === "when_seen" ? A : b2`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}
           </button>`}

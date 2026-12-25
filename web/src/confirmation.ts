@@ -1,7 +1,7 @@
 import type { StepUpResult } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import type { NoAssertion } from "./passkey.ts";
-import { errorTextKey, type TextKey } from "./text.ts";
+import { errorTextKey, type TextKey, unsignedTextKey } from "./text.ts";
 
 /** What a member is told of a confirmation. */
 export interface ConfirmationView {
@@ -44,6 +44,8 @@ export function confirmationView(outcome: Outcome<StepUpResult> | NoAssertion): 
     }
     case "no_answer":
       return { title: "confirm.in_doubt", explanation: "error.unknown_outcome", isOpen: false };
+    case "unsigned":
+      return { title: "confirm.not_done", explanation: unsignedTextKey(outcome), isOpen: false };
     case "not_given":
       return { title: "confirm.not_done", explanation: "passkey.not_given", isOpen: true };
     case "other_address":

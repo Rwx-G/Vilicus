@@ -10,8 +10,18 @@ import {
   type StepUpPrompt,
   type StepUpResult,
 } from "./api/client-api.generated.ts";
-import { change, isLoginChallenge, isSessionState, isStepUpResult, type Outcome, read } from "./api/request.ts";
+import {
+  change,
+  isDeviceNonce,
+  isLoggedIn,
+  isLoginChallenge,
+  isSessionState,
+  isStepUpResult,
+  type Outcome,
+  read,
+} from "./api/request.ts";
 import { base64UrlFromBytes, bytesFromBase64Url } from "./api/values.ts";
+import { openSession, ownDevice, proofFor } from "./device.ts";
 
 /** Why there is nothing to send. */
 export type NoAssertion =
@@ -67,8 +77,15 @@ async function assertionFor(
   }
 }
 
-/** Logs a member in with the passkey they choose. The session is in a cookie that no script sees. */
+/**
+ * Logs a member in with the passkey they choose, on this device, which the session belongs to from then on. The
+ * session is in a cookie that no script sees.
+ */
 export async function signIn(): Promise<Outcome<SessionState> | NoAssertion> {
+  const device = await ownDevice();
+  if (device.kind === "unsigned") {
+    return device;
+  }
   const begun = await read(routes.loginChallenge, isLoginChallenge);
   if (begun.kind !== "answered") {
     return begun;
@@ -77,8 +94,36 @@ export async function signIn(): Promise<Outcome<SessionState> | NoAssertion> {
   if (given.kind !== "given") {
     return given;
   }
+  // After the passkey: what the device signs is good for a minute, and a member may take longer.
+  const nonce = await read(routes.deviceNonce, isDeviceNonce, device.id);
+  if (nonce.kind !== "answered") {
+    return nonce;
+  }
   const { token } = begun.answer;
-  return change(routes.login, { token, assertion: given.assertion }, isSessionState);
+  try {
+    const login = { token, assertion: given.assertion, device: await proofFor(nonce.answer) };
+    const opened = await openSession(
+      () => change(routes.login, login, isLoggedIn),
+      (outcome) => (outcome.kind === "answered" ? outcome.answer.session : null),
+    );
+    return opened.kind === "answered" ? { ...opened, answer: opened.answer.state } : opened;
+  } catch {
+    // The key went while the member signed in, or the session cannot be kept.
+    return { kind: "unsigned", why: "no_storage" };
+  }
+}
+
+/** Has the member of the session show with their passkey that it is still them: the session goes on. */
+export async function proveSession(): Promise<Outcome<SessionState> | NoAssertion> {
+  const begun = await read(routes.proofChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  return change(routes.prove, { token: begun.answer.token, assertion: given.assertion }, isSessionState);
 }
 
 /**

@@ -88,5 +88,8 @@ test("an error of a newer server is handled without a case of its own", () => {
 });
 
 test("the table of routes says how each is called", () => {
-  assert.deepEqual(routes.instance, { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false });
+  const { method, path } = routes.instance;
+  assert.deepEqual([method, path], ["GET", "/api/v1/instance"]);
+  assert.deepEqual(routes.instance, { method, path, takesId: false, changesState: false, inSession: false });
+  assert.equal(routes.session.inSession, true);
 });

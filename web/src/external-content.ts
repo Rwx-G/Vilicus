@@ -5,7 +5,7 @@ import { externalContent } from "./api/external-content.generated.ts";
 import { type Outcome, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { type Host, isExternalLinks, type LinkView, linkViewOf } from "./links.ts";
-import { errorTextKey, text } from "./text.ts";
+import { errorTextKey, text, unsignedTextKey } from "./text.ts";
 
 /**
  * Content from outside the household (AD-19, D182): in a frame of its own origin, where nothing runs and no link can
@@ -101,6 +101,15 @@ class ExternalContent extends Component {
   /** The address a member asked to copy last, by its place in the list, and whether it was. */
   declare private copied: { readonly inList: number; readonly isDone: boolean } | undefined;
 
+  override connectedCallback(): void {
+    super.connectedCallback();
+    // A frame that is put back into the page asks again, and its ticket was good once.
+    if (this.links !== undefined) {
+      this.links = undefined;
+      void this.ask(this.record);
+    }
+  }
+
   protected override willUpdate(changed: PropertyValues<this>): void {
     if (changed.has("record")) {
       this.links = undefined;
@@ -146,17 +155,20 @@ class ExternalContent extends Component {
         return this.frameAnd(this.record, this.links.answer);
       case "refused":
         return html`<p role="status">${text(errorTextKey(this.links.error))}</p>`;
+      case "unsigned":
+        return html`<p role="status">${text(unsignedTextKey(this.links))}</p>`;
       case "no_answer":
         return html`<p role="status">${text("instance.unreachable")}</p>`;
     }
   }
 
-  private frameAnd(record: Id, { links, is_whole, has_all_links, has_frame }: ExternalLinks): TemplateResult {
+  private frameAnd(record: Id, { links, is_whole, has_all_links, frame_ticket }: ExternalLinks): TemplateResult {
     const { port, path } = externalContent;
-    const address = `https://${location.hostname}:${port}${path}/${record}`;
+    // The browser makes the request of the frame, and signs nothing: the ticket stands for the request that was.
+    const address = `https://${location.hostname}:${port}${path}/${record}/${frame_ticket}`;
     return html`
       ${is_whole ? nothing : html`<p role="status">${text("content.cut")}</p>`}
-      ${has_frame
+      ${frame_ticket !== undefined
         ? html`
             <p class="stranger">${text("content.stranger")}</p>
             <iframe sandbox="" src=${address} title=${text("content.frame")}></iframe>

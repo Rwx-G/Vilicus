@@ -1295,7 +1295,6 @@ fn a_registration_is_good_once_and_for_a_time() {
     );
 }
 
-/// A passkey is of one member, and a member has one user handle.
 /// No passkey is added without room for its entry.
 #[test]
 fn a_passkey_that_cannot_be_recorded_is_not_added() {
@@ -1312,6 +1311,7 @@ fn a_passkey_that_cannot_be_recorded_is_not_added() {
     assert_eq!(answer.map(drop), Err(ApiError::LoginRefused));
 }
 
+/// A passkey is of one member, and a member has one user handle.
 #[test]
 fn a_registration_that_does_not_fit_what_is_stored_is_refused() {
     let core = Core::new("registration-refused");

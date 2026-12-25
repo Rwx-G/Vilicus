@@ -369,6 +369,10 @@ const MCP_SEEDS: &[&str] = &[
 pub const NOT_DECODERS: &[(&str, &str)] = &[
     ("frame::write_frame", "writes the message bytes it is given"),
     (
+        "changes::from_bytes",
+        "wraps the bytes of the id of a stream, all of which are one",
+    ),
+    (
         "canonical::from_stored",
         "wraps stored bytes without decoding them",
     ),

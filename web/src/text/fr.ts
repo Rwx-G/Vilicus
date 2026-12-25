@@ -77,7 +77,7 @@ export const fr = {
   "setup.name.keep":
     "Choisis un nom que tu garderas. Les clés d’accès sont liées à un nom\u202f: avec un autre, chacun devrait enregistrer les siennes à nouveau.",
   "setup.name.https":
-    "Une fois ce nom pris, les navigateurs ne l’ouvrent plus qu’en HTTPS, sur tous les ports, pendant un an après chaque visite.",
+    "Une fois la configuration terminée, les navigateurs n’ouvrent plus ce nom qu’en HTTPS, sur tous les ports, pendant un an après chaque visite.",
   "setup.name.others":
     "Il doit donc servir à Vilicus seul. Un autre service à ce nom ne s’ouvrirait plus en HTTP simple. Un service en HTTPS, sur un autre port, recevrait les sessions de Vilicus.",
   "setup.name.expiry":
@@ -133,6 +133,8 @@ export const fr = {
   "setup.not_reached":
     "Ce navigateur n’a pas joint Vilicus à son nom. Ouvre l’adresse dans un nouvel onglet pour voir pourquoi. S’il t’avertit, il n’accepte pas le certificat. S’il ne trouve rien, le nom ne mène pas au serveur.",
   "setup.address": "https://{host:text}",
+  "setup.too_many_tries.at_name":
+    "Trop d’essais ont été faits sur cette page. Si ton proxy inverse est ouvert sur internet, ferme-le jusqu’à la fin de la configuration. Attends ensuite une demi-minute, puis réessaie.",
   "setup.named": "Vilicus a son nom",
   "setup.named.explanation":
     "La configuration continue à ce nom, et cette page ne sert plus. Son certificat temporaire n’existe plus.",

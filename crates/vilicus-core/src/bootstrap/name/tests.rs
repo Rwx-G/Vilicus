@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
+use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::client::{CertificateFinding, ReadyCertificate};
 use vilicus_proto::gateway::{CertificateReport, ListenerAddress};
 use vilicus_types::{CertificateSource, Principal, SESSION_IDLE, SESSION_LIFETIME};
@@ -12,6 +13,7 @@ use vilicus_types::{CertificateSource, Principal, SESSION_IDLE, SESSION_LIFETIME
 use super::*;
 use crate::audit::Trail;
 use crate::audit::tests::Mode;
+use crate::bootstrap::TOKEN_COMMAND;
 use crate::bootstrap::tests::{Host, MOMENT, is_there as has_file};
 use crate::record::tests::noon;
 use crate::sockets::tests::until;
@@ -77,8 +79,17 @@ impl Host {
         self.wait(self.names().chosen())
     }
 
+    /// What the Gateway is told for a browser that reached it under the chosen name.
     fn mark(&self) -> Result<Vec<u8>, ApiError> {
-        self.wait(self.names().mark()).map(|told| told.mark.0)
+        match self.wait(self.names().chosen()) {
+            Some(name) => self.mark_at(name.as_str()),
+            None => self.mark_at(NAMED),
+        }
+    }
+
+    fn mark_at(&self, text: &str) -> Result<Vec<u8>, ApiError> {
+        let told = self.wait(self.names().mark(&name(text)));
+        told.map(|told| told.mark.0)
     }
 
     fn confirm(
@@ -263,6 +274,8 @@ fn a_mark_is_of_one_session_and_one_choice_and_good_once() {
     host.choose(&secret, OTHER).expect("chosen");
     host.report(OTHER, ready());
     assert_eq!(host.confirm(&secret, OTHER, &told), not_reached);
+    // A Gateway that has the name before still is told nothing for it.
+    assert_eq!(host.mark_at(NAMED), Err(ApiError::NotFound));
     let told = host.mark().expect("told");
     assert_eq!(host.confirm(&secret, NAMED, &told), not_reached);
 
@@ -427,6 +440,22 @@ fn the_end_of_the_bootstrap_closes_the_page_at_the_address() {
     host.restart(|paths| assert!(!has_file(paths, SETUP_ENDED_FILE)));
     assert!(has_file(&host.paths, SETUP_ENDED_FILE));
     assert!(!host.has_the_page_at_the_address());
+}
+
+/// D186: a name keeps an instance from having a code by itself, which its log would have and which anybody who reaches
+/// the name could try. Root makes one, and the setup begun again has its own as before.
+#[test]
+fn an_instance_with_a_name_has_a_code_only_once_root_makes_one() {
+    let mut host = Host::new("name-no-code");
+    host.name_it();
+    host.restart(|_| {});
+    assert_eq!(host.bootstrap().status(), Ok(Some(TokenStatus::None)));
+    let lines = crate::log::captured::lines().concat();
+    assert!(lines.contains(TOKEN_COMMAND), "{lines}");
+    host.opened();
+    host.begin_again().expect("begun again");
+    host.restart(|_| {});
+    host.token();
 }
 
 /// The way back: before the first administrator is there, root has the setup begin again, and the instance forgets its

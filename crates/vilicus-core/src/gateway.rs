@@ -196,7 +196,9 @@ impl Setup {
             return Err(GatewayRefused::NotPrivate);
         }
         let mut state = self.state();
-        let temporary = if state.certificate_installed || setup.is_empty() {
+        // It may have its name before what says so was read again at a start.
+        let is_over = state.certificate_installed || matches!(naming, Naming::Named(_));
+        let temporary = if is_over || setup.is_empty() {
             None
         } else {
             Some(temporary(&mut state.temporary, setup, now)?)
@@ -448,8 +450,8 @@ impl Service for GatewayService {
                 .to_its_end(async move { names.choose(&session, &name).await })
                 .await
                 .map(GatewayReply::Setup),
-            GatewayRequest::SetupMark => names
-                .mark()
+            GatewayRequest::SetupMark(name) => names
+                .mark(&name)
                 .await
                 .map(GatewayReply::SetupMark)
                 .map_err(|refused| refused.to_client_error()),

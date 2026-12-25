@@ -861,10 +861,12 @@ fn a_body_that_is_not_as_it_must_be_is_refused_and_the_core_not_asked() {
 const OPEN_SETUP: &str = "/api/v1/setup/open";
 
 /// A call with a setup code, by its form alone.
+const SETUP_CODE: &str = "0000-0000-0000-0000-0000-0000-0000";
+
 fn setup_code() -> String {
     json!({
         "call_id": "5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a",
-        "body": { "code": "0000" },
+        "body": { "code": SETUP_CODE },
     })
     .to_string()
 }
@@ -945,6 +947,14 @@ fn the_tries_of_an_address_are_limited() {
         let (entrance, body) = (at(Kind::Setup, client), Sent::whole(body));
         from_page(entrance, &core, &Method::POST, path, "", body).status()
     };
+    // What is no call, and what is no code, costs nothing, and the Core does not hear of it.
+    let mistyped = setup_code().replace(SETUP_CODE, "0000");
+    for body in ["{}", "", &mistyped] {
+        for _ in 0..100 {
+            assert_eq!(send(1, OPEN_SETUP, body), StatusCode::BAD_REQUEST, "{body}");
+        }
+    }
+    assert!(fake.asked().is_empty());
     let mut taken = 0;
     while send(1, OPEN_SETUP, &setup_code()) == StatusCode::OK {
         taken += 1;
@@ -954,7 +964,7 @@ fn the_tries_of_an_address_are_limited() {
     assert_eq!(refused, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(fake.asked().len(), taken);
     let code = SetupCode {
-        code: "0000".to_owned(),
+        code: SETUP_CODE.to_owned(),
     };
     assert_eq!(fake.asked()[0], GatewayRequest::OpenSetup(code));
     assert_eq!(send(1, LOGIN, &login()), StatusCode::OK);

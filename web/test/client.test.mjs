@@ -19,6 +19,8 @@ import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import { codeErrorKey, mayHaveOpened, setupView, understood } from "../src/setup.ts";
+import { en } from "../src/text/en.ts";
+import { fr } from "../src/text/fr.ts";
 import { errorTextKey, unsignedTextKey } from "../src/text.ts";
 import * as samples from "./samples.generated.ts";
 
@@ -215,6 +217,21 @@ test("Story 8.3: at the address the named instance sends the operator to its nam
     assert.deepEqual([moved.title, moved.offer, moved.host, moved.again], ["setup.named", "setup_moved", "home.example.org", "never"]);
     globalThis.location = { port: "" };
     assert.equal(setupView(outcome).title, "setup.open");
+  } finally {
+    delete globalThis.location;
+  }
+});
+
+test("Story 8.3: after too many tries the page says what works where it is, and at the name that is not the address", () => {
+  const outcome = { kind: "refused", error: { code: "setup.too_many_tries", message_key: "error.setup.too_many_tries", retry_class: "retryable" } };
+  try {
+    for (const [port, key] of [["8444", "error.setup.too_many_tries"], ["", "setup.too_many_tries.at_name"]]) {
+      globalThis.location = { port };
+      assert.equal(codeErrorKey(outcome), key);
+      for (const catalog of [en, fr]) {
+        assert.equal(catalog[key].includes("127.0.0.1:8444"), port === "8444");
+      }
+    }
   } finally {
     delete globalThis.location;
   }

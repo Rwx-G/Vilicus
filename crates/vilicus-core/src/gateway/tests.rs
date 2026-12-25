@@ -388,6 +388,8 @@ fn no_get_of_the_client_api_changes_anything() {
         let signed = route.needs_session.then(|| page.get(&path));
         let ask = if route.of_setup {
             route.ask_in_setup(id, None, None)
+        } else if route.at_chosen_name {
+            route.ask_at_chosen_name(&InstanceName::new("home.example.org").expect("a name"))
         } else {
             route.ask(id, None, signed)
         };
@@ -492,6 +494,19 @@ fn the_page_is_that_of_the_certificate() {
     assert_eq!(page.fingerprint, Fingerprint(digest));
     setup.certificate_installed();
     assert_eq!(setup.page(), None);
+}
+
+/// D186: an instance that has its name has no setup page at the address, whatever was read of it so far.
+#[test]
+fn a_named_instance_gets_no_temporary_certificate() {
+    let setup = setup();
+    let name = InstanceName::new("home.example.org").expect("a name");
+    let of = |naming| {
+        let state = setup.listeners(&[at("10.0.2.17")], naming, false, reading(0));
+        state.expect("answered").temporary.is_some()
+    };
+    assert!(!of(Naming::Named(name)));
+    assert!(of(Naming::Unnamed));
 }
 
 /// AC4 of Story 8.3: the end of the instance certificate is told from the lead time on, once for each certificate, also

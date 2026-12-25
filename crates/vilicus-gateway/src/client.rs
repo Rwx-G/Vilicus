@@ -323,7 +323,7 @@ impl Core {
             | GatewayRequest::Setup(_)
             | GatewayRequest::OpenSetup(_)
             | GatewayRequest::ChooseName { .. }
-            | GatewayRequest::SetupMark
+            | GatewayRequest::SetupMark(_)
             | GatewayRequest::ConfirmName { .. }
             | GatewayRequest::LoginChallenge
             | GatewayRequest::DeviceNonce(_)

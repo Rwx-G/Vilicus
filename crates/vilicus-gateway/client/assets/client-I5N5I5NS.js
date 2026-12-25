@@ -1100,7 +1100,7 @@ var en = {
   "setup.source.proxy.explanation": "Your proxy has the certificate. You watch yourself that it does not expire: Vilicus does not see it. The encryption that also resists a future quantum computer ends at the proxy, if the proxy offers it at all.",
   "setup.name.before": "Before you take this name",
   "setup.name.keep": "Choose one you will keep. Passkeys belong to a name: with another one, everybody would have to register theirs again.",
-  "setup.name.https": "Once Vilicus has it, browsers open this name over HTTPS alone, on every port, for a year after each visit.",
+  "setup.name.https": "Once the setup is finished, browsers open this name over HTTPS alone, on every port, for a year after each visit.",
   "setup.name.others": "So it has to be the name of Vilicus alone. Another service there could no longer be opened over plain HTTP. One over HTTPS, on another port, would be sent the sessions of Vilicus.",
   "setup.name.expiry": "If the certificate expires or is lost, browsers keep the household out until there is a new one, and offer no way around it.",
   "setup.name.use": "Use this name",
@@ -1140,6 +1140,7 @@ var en = {
   "setup.check.not_yet": "Vilicus is not ready for this name yet. Look at what it says about the certificate, then try again.",
   "setup.not_reached": "This browser did not reach Vilicus at its name. Open the address in a new tab to see why. If it warns you, the certificate is not one it accepts. If it finds nothing, the name does not lead to the server.",
   "setup.address": "https://{host:text}",
+  "setup.too_many_tries.at_name": "Too many tries were made on this page. If your reverse proxy is open to the internet, close it until the setup is finished. Then wait half a minute, and try again.",
   "setup.named": "Vilicus has its name",
   "setup.named.explanation": "The setup goes on there, and this page is no longer needed. Its temporary certificate is gone.",
   "setup.moved.code": "On the server, make a new setup code:",
@@ -1354,7 +1355,7 @@ var fr = {
   "setup.source.proxy.explanation": "C’est ton proxy qui a le certificat. À toi de veiller à ce qu’il n’expire pas : Vilicus ne le voit pas. Le chiffrement qui résiste aussi à un futur ordinateur quantique s’arrête au proxy, si le proxy le propose.",
   "setup.name.before": "Avant de prendre ce nom",
   "setup.name.keep": "Choisis un nom que tu garderas. Les clés d’accès sont liées à un nom : avec un autre, chacun devrait enregistrer les siennes à nouveau.",
-  "setup.name.https": "Une fois ce nom pris, les navigateurs ne l’ouvrent plus qu’en HTTPS, sur tous les ports, pendant un an après chaque visite.",
+  "setup.name.https": "Une fois la configuration terminée, les navigateurs n’ouvrent plus ce nom qu’en HTTPS, sur tous les ports, pendant un an après chaque visite.",
   "setup.name.others": "Il doit donc servir à Vilicus seul. Un autre service à ce nom ne s’ouvrirait plus en HTTP simple. Un service en HTTPS, sur un autre port, recevrait les sessions de Vilicus.",
   "setup.name.expiry": "Si le certificat expire ou est perdu, les navigateurs bloquent l’accès du foyer jusqu’à ce qu’il y en ait un nouveau, sans moyen de passer outre.",
   "setup.name.use": "Utiliser ce nom",
@@ -1394,6 +1395,7 @@ var fr = {
   "setup.check.not_yet": "Vilicus n’est pas encore prêt pour ce nom. Regarde ce qu’il dit du certificat, puis réessaie.",
   "setup.not_reached": "Ce navigateur n’a pas joint Vilicus à son nom. Ouvre l’adresse dans un nouvel onglet pour voir pourquoi. S’il t’avertit, il n’accepte pas le certificat. S’il ne trouve rien, le nom ne mène pas au serveur.",
   "setup.address": "https://{host:text}",
+  "setup.too_many_tries.at_name": "Trop d’essais ont été faits sur cette page. Si ton proxy inverse est ouvert sur internet, ferme-le jusqu’à la fin de la configuration. Attends ensuite une demi-minute, puis réessaie.",
   "setup.named": "Vilicus a son nom",
   "setup.named.explanation": "La configuration continue à ce nom, et cette page ne sert plus. Son certificat temporaire n’existe plus.",
   "setup.moved.code": "Sur le serveur, demande un nouveau code de configuration :",
@@ -1934,7 +1936,7 @@ function refusedKey(outcome) {
     case "unsigned":
       return unsignedTextKey(outcome);
     case "refused":
-      return errorTextKey(outcome.error);
+      return outcome.error.code === "setup.too_many_tries" && isAtName() ? "setup.too_many_tries.at_name" : errorTextKey(outcome.error);
     default:
       return "error.unknown_outcome";
   }

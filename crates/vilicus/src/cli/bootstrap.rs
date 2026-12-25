@@ -104,8 +104,13 @@ fn steps(setup: &PendingSetup) -> String {
             );
         }
         TokenStatus::None => {
+            // Under its name the instance has none by itself.
+            let why = match setup.name {
+                Some(_) => "",
+                None => ": the last one was used, or its time is over",
+            };
             return format!(
-                "{at_name}No setup code works now: the last one was used, or its time is over. For a new one:\n  \
+                "{at_name}No setup code works now{why}. For a new one:\n  \
                  sudo {TOKEN_COMMAND}\n"
             );
         }

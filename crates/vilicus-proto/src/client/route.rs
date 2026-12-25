@@ -1,7 +1,7 @@
 //! The routes of the client API: all that is served under its prefix, in one table for the Gateway, the Core,
 //! the clients and the tests.
 
-use vilicus_types::{CallId, Id};
+use vilicus_types::{CallId, Id, InstanceName};
 
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
@@ -63,6 +63,15 @@ pub enum Asked {
     InSession(SessionRequest),
     /// One of the setup of the instance, which goes there with the session of the setup, if the browser has one.
     InSetup(SetupRequest),
+    /// One that is made under the name that was chosen for the instance, which goes to the Core with that name.
+    AtChosenName(NameRequest),
+}
+
+/// A request under the name that was chosen for the instance and not checked yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameRequest {
+    /// What shows that a browser reached it.
+    Mark,
 }
 
 /// A request of the setup of the instance. Nobody is a member yet, and no device is paired: none is signed.
@@ -180,7 +189,7 @@ pub fn read_signed(
     let made = (route.make)(id, (!body.is_empty()).then_some(body))?;
     match made.asked {
         Asked::InSession(request) => Ok((request, made.call_id)),
-        Asked::OfAnybody(_) | Asked::InSetup(_) => Err(ApiError::NotFound),
+        Asked::OfAnybody(_) | Asked::InSetup(_) | Asked::AtChosenName(_) => Err(ApiError::NotFound),
     }
 }
 
@@ -214,6 +223,7 @@ impl Route {
                 request,
             },
             Asked::InSetup(request) => request.of(None)?,
+            Asked::AtChosenName(_) => return Err(ApiError::NotFound),
         };
         Ok(Ask { request, call_id })
     }
@@ -232,7 +242,22 @@ impl Route {
                 request: request.of(session)?,
                 call_id,
             }),
-            Asked::OfAnybody(_) | Asked::InSession(_) => Err(ApiError::NotFound),
+            Asked::OfAnybody(_) | Asked::InSession(_) | Asked::AtChosenName(_) => {
+                Err(ApiError::NotFound)
+            }
+        }
+    }
+
+    /// The same for a route that is served under the name chosen for the instance, of a client that asked it under
+    /// `name`. A route of another kind is not found.
+    pub fn ask_at_chosen_name(&self, name: &InstanceName) -> Result<Ask, ApiError> {
+        match (self.make)(None, None)?.asked {
+            Asked::AtChosenName(NameRequest::Mark) => {
+                Ok(Ask::read(GatewayRequest::SetupMark(name.clone())))
+            }
+            Asked::OfAnybody(_) | Asked::InSession(_) | Asked::InSetup(_) => {
+                Err(ApiError::NotFound)
+            }
         }
     }
 }
@@ -250,6 +275,9 @@ macro_rules! of_route {
     };
     (at_chosen_name $($rest:tt)*) => {
         false
+    };
+    (make at_chosen_name $($rest:tt)*) => {
+        of_route!(made AtChosenName $($rest)*)
     };
     ($what:ident at_chosen_name $($rest:tt)*) => {
         of_route!($what $($rest)*)
@@ -370,7 +398,7 @@ macro_rules! of_reply {
 /// its type and what makes the request of it: it is then sent as a [`Call`](super::Call). With the scope `in_session`,
 /// who is not logged in is refused, and what is made is a [`SessionRequest`]; a record is read in a session alone.
 /// With `in_setup` it is of the setup of the instance, and what is made is a [`SetupRequest`]. With `at_chosen_name` it
-/// reads, for anybody.
+/// reads, for anybody, and what is made is a [`NameRequest`].
 /// A route that changes something also has a `sample:` of its body, which the tests alone compile:
 /// they make its request, and look whether it writes.
 macro_rules! client_routes {
@@ -474,7 +502,7 @@ client_routes! {
         method: Get,
         path: "setup/mark",
         scope: at_chosen_name,
-        reads: GatewayRequest::SetupMark,
+        reads: NameRequest::Mark,
         answer: SetupMark(SetupMark),
     }
 
@@ -691,6 +719,7 @@ pub(super) mod tests {
             } else {
                 let without = match asked {
                     Err(ApiError::SetupSessionEnded) => route.of_setup,
+                    Err(ApiError::NotFound) => route.at_chosen_name,
                     asked => asked.is_ok(),
                 };
                 assert!(without, "{}", route.path);
@@ -731,7 +760,7 @@ pub(super) mod tests {
                     assert_eq!(read, Ok((request, call_id)));
                 }
                 Made {
-                    asked: Asked::OfAnybody(_) | Asked::InSetup(_),
+                    asked: Asked::OfAnybody(_) | Asked::InSetup(_) | Asked::AtChosenName(_),
                     ..
                 } => {
                     assert!(!route.needs_session, "{}", route.path);
@@ -780,15 +809,12 @@ pub(super) mod tests {
     #[test]
     fn a_route_that_no_device_signs_is_named_here() {
         // Nobody is logged in yet, or there is no member at all.
-        const OF_ANYBODY: [&str; 5] = [
-            "instance",
-            "setupMark",
-            "loginChallenge",
-            "deviceNonce",
-            "login",
-        ];
+        const OF_ANYBODY: [&str; 4] = ["instance", "loginChallenge", "deviceNonce", "login"];
+        // For anybody too, under a name that is not that of the instance yet.
+        const AT_CHOSEN_NAME: [&str; 1] = ["setupMark"];
         const IN_SETUP: [&str; 4] = ["setup", "openSetup", "chooseName", "confirmName"];
         let (mut of_anybody, mut in_setup) = (Vec::new(), Vec::new());
+        let mut at_chosen_name = Vec::new();
         for route in ROUTES {
             let (path, body) = sent(route);
             let id = route.of(&path).expect("its path");
@@ -808,7 +834,15 @@ pub(super) mod tests {
                     in_setup.push(name);
                 }
                 Asked::InSession(_) => assert_eq!(scope, (true, false), "{name}"),
+                Asked::AtChosenName(_) => {
+                    assert_eq!(scope, (false, false), "{name}");
+                    assert_eq!(asked, Err(ApiError::NotFound), "{name}");
+                    at_chosen_name.push(name);
+                }
             }
+            let chosen = InstanceName::new("home.example.org").expect("a name");
+            let is_asked = route.ask_at_chosen_name(&chosen).is_ok();
+            assert_eq!(is_asked, route.at_chosen_name, "{name}");
             assert_eq!(is_signed, route.needs_session, "{name}");
             // The setup session opens nothing of a member.
             let session = Some(crate::client::sample::session());
@@ -817,6 +851,7 @@ pub(super) mod tests {
         }
         assert_eq!(of_anybody, OF_ANYBODY);
         assert_eq!(in_setup, IN_SETUP);
+        assert_eq!(at_chosen_name, AT_CHOSEN_NAME);
     }
 
     /// Story 8.3: a step of the setup is asked in its session, and what is asked at the chosen name in none, since a
@@ -862,6 +897,8 @@ pub(super) mod tests {
         let body = sample.as_ref().map(|call| call.as_str().as_bytes());
         let ask = if route.of_setup {
             route.ask_in_setup(id, body, Some(crate::client::sample::session()))
+        } else if route.at_chosen_name {
+            route.ask_at_chosen_name(&InstanceName::new("home.example.org").expect("a name"))
         } else {
             route.ask(id, body, Some(crate::client::sample::signed(route.path)))
         };

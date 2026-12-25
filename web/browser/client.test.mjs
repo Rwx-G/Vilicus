@@ -453,11 +453,12 @@ for (const browser of BROWSERS) {
 
       /**
        * Firefox says of a request to another origin whose connection was cut that it is an error of the page, which did
-       * catch it. The tests below cut one, and take that alone for no fault.
+       * catch it. The tests below cut one, and take the one message of that for no fault: another is still one.
        */
       const forgetCut = () => {
         const cut = `the remote resource at https://${CHOSEN}${routes.setupMark.path}. (Reason: CORS request did not succeed)`;
-        faults = faults.filter((fault) => !fault.includes(cut));
+        const told = faults.findIndex((fault) => fault.includes(cut));
+        faults = faults.filter((_, index) => index !== told);
       };
 
       test("Story 8.3: the help to find the fingerprint opens in place, and all of it is there", async () => {

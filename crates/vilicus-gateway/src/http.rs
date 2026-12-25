@@ -92,8 +92,9 @@ pub(crate) async fn serve(
             let host = host::one_host(uri, headers);
             let (known, naming) = known_now(&mut told).await;
             let is_named = matches!(naming, Naming::Named(_));
-            // Before the instance has its name for good, no browser is held to it.
-            let holds = is_named && entrance.kind.has_instance_certificate();
+            // It has its name for good with its first administrator: root can take it back before.
+            let holds =
+                is_named && known.bootstrap_complete && entrance.kind.has_instance_certificate();
             let whole = |answer| whole(holds, answer);
             let entrance = Entrance {
                 has_setup: entrance.kind == Kind::Setup || (is_named && !known.bootstrap_complete),
@@ -114,8 +115,8 @@ pub(crate) async fn serve(
             let chosen = known.chosen.as_ref();
             if entrance.kind != Kind::Setup
                 && !has_body
-                && chosen.filter(is_chosen).is_some()
-                && let Some(mark) = api::mark(&core, from, &known.setup_pages, &head).await
+                && let Some(name) = chosen.filter(is_chosen)
+                && let Some(mark) = api::mark(&core, from, name, &known.setup_pages, &head).await
             {
                 return whole(mark.map(Answer::Json));
             }

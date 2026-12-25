@@ -76,7 +76,7 @@ export const en = {
   "setup.name.keep":
     "Choose one you will keep. Passkeys belong to a name: with another one, everybody would have to register theirs again.",
   "setup.name.https":
-    "Once Vilicus has it, browsers open this name over HTTPS alone, on every port, for a year after each visit.",
+    "Once the setup is finished, browsers open this name over HTTPS alone, on every port, for a year after each visit.",
   "setup.name.others":
     "So it has to be the name of Vilicus alone. Another service there could no longer be opened over plain HTTP. One over HTTPS, on another port, would be sent the sessions of Vilicus.",
   "setup.name.expiry":
@@ -129,6 +129,8 @@ export const en = {
   "setup.not_reached":
     "This browser did not reach Vilicus at its name. Open the address in a new tab to see why. If it warns you, the certificate is not one it accepts. If it finds nothing, the name does not lead to the server.",
   "setup.address": "https://{host:text}",
+  "setup.too_many_tries.at_name":
+    "Too many tries were made on this page. If your reverse proxy is open to the internet, close it until the setup is finished. Then wait half a minute, and try again.",
   "setup.named": "Vilicus has its name",
   "setup.named.explanation": "The setup goes on there, and this page is no longer needed. Its temporary certificate is gone.",
   "setup.moved.code": "On the server, make a new setup code:",

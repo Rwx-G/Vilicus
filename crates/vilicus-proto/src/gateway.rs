@@ -53,9 +53,9 @@ pub enum GatewayRequest {
         /// What was said.
         name: NewName,
     },
-    /// What shows that a browser reached the chosen name. The Gateway asks it for a client that is there, and for no
-    /// other.
-    SetupMark,
+    /// What shows that a browser reached this name, which was chosen. The Gateway asks it for a client that is there,
+    /// and for no other.
+    SetupMark(InstanceName),
     /// What a browser was told there, which gives the instance its name.
     ConfirmName {
         /// The session of the setup.
@@ -204,7 +204,7 @@ impl RequestBody for GatewayRequest {
             Self::Listeners { .. }
             | Self::Instance
             | Self::Setup(_)
-            | Self::SetupMark
+            | Self::SetupMark(_)
             | Self::LoginChallenge
             | Self::DeviceNonce(_)
             | Self::FramedContent { .. } => false,
@@ -236,7 +236,7 @@ impl Wire for GatewayRequest {
                 "choose_name",
                 wire::record([("session", session.to_cbor()), ("name", name.to_cbor())]),
             ),
-            Self::SetupMark => Cbor::from("setup_mark"),
+            Self::SetupMark(name) => wire::tagged("setup_mark", name.to_cbor()),
             Self::ConfirmName { session, reached } => wire::tagged(
                 "confirm_name",
                 wire::record([
@@ -298,7 +298,7 @@ impl Wire for GatewayRequest {
                 };
                 fields.finish().map(|()| request)
             }
-            "setup_mark" => read.no_payload(TYPE).map(|()| Self::SetupMark),
+            "setup_mark" => InstanceName::from_cbor(read.payload(TYPE)?).map(Self::SetupMark),
             "confirm_name" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let request = Self::ConfirmName {
@@ -837,7 +837,7 @@ mod tests {
                 session: secret(),
                 name: sample::new_name(),
             },
-            GatewayRequest::SetupMark,
+            GatewayRequest::SetupMark(InstanceName::new("home.example.org").expect("a name")),
             GatewayRequest::ConfirmName {
                 session: secret(),
                 reached: sample::reached_name(),
@@ -873,7 +873,7 @@ mod tests {
                 GatewayRequest::Listeners { .. }
                 | GatewayRequest::Instance
                 | GatewayRequest::Setup(_)
-                | GatewayRequest::SetupMark
+                | GatewayRequest::SetupMark(_)
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::DeviceNonce(_)
                 | GatewayRequest::FramedContent { .. } => false,

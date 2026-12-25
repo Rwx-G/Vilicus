@@ -391,7 +391,7 @@ impl FakeCore {
                 GatewayRequest::ChooseName { .. } | GatewayRequest::ConfirmName { .. } => {
                     GatewayReply::Setup(SetupState::NameNeeded)
                 }
-                GatewayRequest::SetupMark => GatewayReply::SetupMark(SetupMark {
+                GatewayRequest::SetupMark(_) => GatewayReply::SetupMark(SetupMark {
                     mark: ByteString(vec![7; 32]),
                 }),
                 GatewayRequest::OpenSetup(_) => GatewayReply::SetupOpened(NewSetupSession {

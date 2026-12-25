@@ -212,6 +212,7 @@ fn core_with_content(html: &str) -> FakeCore {
     FakeCore::answering(move |request| {
         Some(match request {
             GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(ListenerState {
+                bootstrap_complete: true,
                 naming: named("example.com"),
                 ..NOT_SET_UP
             })),
@@ -531,6 +532,7 @@ fn a_setup_listener_has_no_external_content() {
 fn https_is_asked_for_good_with_the_instance_certificate_alone() {
     let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
     let core = FakeCore::new(ListenerState {
+        bootstrap_complete: true,
         naming: named("example.com"),
         ..with_temporary(&temporary)
     });
@@ -888,7 +890,7 @@ fn the_chosen_name_has_the_mark_alone() {
         }
         let asked = core.asked();
         let count = |asked: &[GatewayRequest]| {
-            let is_mark = |one: &&GatewayRequest| matches!(one, GatewayRequest::SetupMark);
+            let is_mark = |one: &&GatewayRequest| matches!(one, GatewayRequest::SetupMark(name) if name.as_str() == "home.example.org");
             asked.iter().filter(is_mark).count()
         };
         assert_eq!(count(&asked), 2);
@@ -942,7 +944,15 @@ fn the_chosen_name_has_the_mark_alone() {
             )
         };
         wait_until("it is named", || status("GET /").0 == "200");
-        assert_eq!(status("GET /"), ("200".to_owned(), true));
+        // Root can take the name back, so no browser is held to it yet.
+        assert_eq!(status("GET /"), ("200".to_owned(), false));
+        assert_eq!(status(mark), ("404".to_owned(), false));
+        core.set(ListenerState {
+            bootstrap_complete: true,
+            naming: named("home.example.org"),
+            ..NOT_SET_UP
+        });
+        wait_until("it is held to HTTPS", || status("GET /").1);
         assert_eq!(status(mark), ("404".to_owned(), true));
     }
 }
@@ -1014,7 +1024,7 @@ fn a_step_of_the_setup_is_followed_at_once() {
         core.asked().into_iter().filter(is_one).count()
     };
     let before = questions();
-    let body = r#"{"call_id":"5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a","body":{"code":"0000"}}"#;
+    let body = r#"{"call_id":"5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a","body":{"code":"0000-0000-0000-0000-0000-0000-0000"}}"#;
     let request = format!(
         "POST /api/v1/setup/open HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://127.0.0.1\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

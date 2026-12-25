@@ -4,7 +4,9 @@
 //!
 //! While the bootstrap is pending, whoever sets the instance up shows first that they can read this host: they type
 //! the bootstrap token, 128 random bits, into the setup page. The Core draws one as it finds out that the bootstrap
-//! is pending, so at each of its starts, and writes it to its log, which is the one token a log of the Core has.
+//! is pending and that the instance has no name yet, so at each of its starts until then, and writes it to its log, which
+//! is the one token a log of the Core has. With its name the instance may be reached from further away, by a proxy, so
+//! nothing opens its setup from then on unless root asked for it.
 //! Root has another one made with `vilicus bootstrap token`. There is one at most. It is good once, for
 //! [`ONE_TIME_TOKEN_LIFETIME`], and is in memory alone: neither a restart nor a power cut leaves one behind.
 //!
@@ -324,20 +326,29 @@ impl Bootstrap {
         let core_db = self.0.core_db.get();
         let core_db = core_db.ok_or(ApiError::StorageUnavailable)?;
         let (data, now) = (self.0.data.clone(), self.0.clocks.read().wall);
-        let has_ended = core_db.bootstrap(move |tables| has_ended(tables, &data, now));
-        let has_ended = has_ended.await.map_err(|_| ApiError::StorageUnavailable)?;
+        let read = core_db.bootstrap(move |tables| {
+            Ok((
+                has_ended(tables, &data, now)?,
+                tables.instance_name()?.is_some(),
+            ))
+        });
+        let (has_ended, is_named) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
         let now = self.now();
         let mut stage = self.stage();
         if has_ended {
             *stage = Stage::Ended;
         } else if matches!(*stage, Stage::Unknown) {
             let mut pending = Pending::new(now);
-            match draw() {
-                Ok(token) => {
+            match (!is_named).then(draw) {
+                None => log::line(format_args!(
+                    "this instance has its name and no administrator yet. Run `{TOKEN_COMMAND}` as root for a code \
+                     that opens its setup there"
+                )),
+                Some(Ok(token)) => {
                     tell(&token);
                     pending.wait_for(token, now);
                 }
-                Err(_) => log::line(format_args!(
+                Some(Err(_)) => log::line(format_args!(
                     "no setup code could be drawn: run `{TOKEN_COMMAND}` as root for one"
                 )),
             }

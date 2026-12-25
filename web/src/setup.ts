@@ -134,7 +134,10 @@ function refusedKey(outcome: Failure): TextKey {
     case "unsigned":
       return unsignedTextKey(outcome);
     case "refused":
-      return errorTextKey(outcome.error);
+      // The page at the address, which the general text leads to, ended with the name.
+      return outcome.error.code === "setup.too_many_tries" && isAtName()
+        ? "setup.too_many_tries.at_name"
+        : errorTextKey(outcome.error);
     default:
       return "error.unknown_outcome";
   }

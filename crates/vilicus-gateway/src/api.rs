@@ -21,8 +21,9 @@ use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
 use tokio::time::timeout;
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
-use vilicus_proto::gateway::{GatewayReply, TicketedContent};
-use vilicus_types::{ClientFacingError, Id};
+use vilicus_proto::gateway::{GatewayReply, GatewayRequest, TicketedContent};
+use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_types::{ClientFacingError, Id, InstanceName};
 
 use crate::client::{AskError, Core, LargePlace};
 use crate::host::Entrance;
@@ -152,7 +153,7 @@ pub(crate) async fn answer(
 }
 
 /// Answers a request for the mark, which the page of the setup at one of `pages`, its origins, asks the instance under
-/// the name that was chosen for it. Any other request there gets `None`: until it is shown that a browser reaches it,
+/// `name`, which was chosen for it. Any other request there gets `None`: until it is shown that a browser reaches it,
 /// that name is no host of this instance.
 ///
 /// That page is of another origin, so it reads the answer because it is named in it. It shows no session here, and no
@@ -160,6 +161,7 @@ pub(crate) async fn answer(
 pub(crate) async fn mark(
     core: &Core,
     from: Option<IpAddr>,
+    name: &InstanceName,
     pages: &[String],
     head: &Parts,
 ) -> Option<Response<ClientJson>> {
@@ -181,7 +183,7 @@ pub(crate) async fn mark(
         return Some(refusal(ApiError::CrossSite));
     }
     let answer = async {
-        let ask = route.ask(None, None, None)?;
+        let ask = route.ask_at_chosen_name(name)?;
         let reply = core.ask(from, ask).await;
         let reply = reply.map_err(|error| told(core, &error, route.path, route.changes_state))?;
         let json = (route.answer)(&reply, &|given| external::links_of(given, false));
@@ -271,15 +273,21 @@ async fn answer_of(
         true => Some(signature::shown(&head.headers)?),
         false => None,
     };
-    if route.of_setup
-        && route.changes_state
-        && !core.setup_tries.take(entrance.peer, Instant::now())
-    {
-        return Err(ApiError::SetupTooManyTries);
-    }
     let body = body_of(route, &head.headers, body, time).await?;
     let ask = if route.of_setup {
-        route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?
+        let ask = route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?;
+        if route.changes_state {
+            // What cannot be a code takes no try: behind a proxy everybody has one address, and the operator with them.
+            if let GatewayRequest::OpenSetup(code) = &ask.request
+                && OneTimeToken::from_text(&code.code).is_none()
+            {
+                return Err(ApiError::SetupCodeMistyped);
+            }
+            if !core.setup_tries.take(entrance.peer, Instant::now()) {
+                return Err(ApiError::SetupTooManyTries);
+            }
+        }
+        ask
     } else {
         let signed = shown.map(|shown| shown.of(head, body.as_deref()));
         route.ask(id, body.as_deref(), signed)?

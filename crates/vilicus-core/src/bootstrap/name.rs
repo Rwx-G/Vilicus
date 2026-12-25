@@ -212,10 +212,15 @@ impl NameSetup {
         self.progress().await
     }
 
-    /// What the Gateway tells whoever reached it under the chosen name.
-    pub(crate) async fn mark(&self) -> Result<SetupMark, ApiError> {
-        self.chosen().await.ok_or(ApiError::NotFound)?;
+    /// What the Gateway tells whoever reached it under `name`, while that is the chosen one.
+    pub(crate) async fn mark(&self, name: &InstanceName) -> Result<SetupMark, ApiError> {
+        // Before the name is read: a choice is stored first and draws another mark then, so one of a later choice is
+        // told under no name before.
         let mark = self.bootstrap.mark().ok_or(ApiError::NotFound)?;
+        let chosen = self.chosen().await;
+        chosen
+            .filter(|chosen| chosen == name)
+            .ok_or(ApiError::NotFound)?;
         Ok(SetupMark {
             mark: ByteString(mark.to_vec()),
         })

@@ -83,11 +83,12 @@ So that hostile markup in an external record can neither run script nor reach my
 
 | Where | What it holds |
 |---|---|
-| `crates/vilicus-gateway/src/external.rs`, `external/` | The reader: `tags.rs` has the closed types, `tree.rs` writes, `check.rs` says what holds of every output, for the tests and the fuzz target |
+| `crates/vilicus-gateway/src/external.rs`, `external/` | The reader: `tags.rs` has the closed types, `foreign.rs` where SVG and MathML end, `tree.rs` writes, `check.rs` says what holds of every output, for the tests and the fuzz target |
 | `crates/vilicus-gateway/src/content.rs` | The service of the content origin, its policy and its headers |
 | `crates/vilicus-proto/src/gateway.rs`, `client/` | `ExternalContent` between Gateway and Core; `external_links` for the client; the port and the path, which the client gets as generated constants |
 | `packaging/` | `vilicus-gateway-content.socket`, and what an operator adds for an overlay network and for a proxy |
-| `web/src/external-content.ts`, `links.ts` | The component, and what it says of an address |
+| `web/src/external-content.ts`, `links.ts` | The component, and what it says of an address. Its texts are in both catalogs, under `content.` |
+| `crates/vilicus-proto/src/session.rs`, `crates/vilicus-gateway/src/cookie.rs` | The session on the request, and how it is read from the cookie, as Story 7.6 has them |
 | `web/browser/external-content/` | The vectors, all those of `spikes/separate-origin/src/fixtures.rs` and more, which the tests in Rust, the fuzz target and the browsers share |
 | `testing/vilicus-testbed/src/external.rs` | A Core that answers for records which its reference module holds as external |
 | `web/browser/external.sh`, `external/` | The browsers, the attacker, the proxies, and the mode for a phone |
@@ -104,9 +105,15 @@ So that hostile markup in an external record can neither run script nor reach my
 
 ## What Story 7.6 has to connect
 
-1. The Gateway puts the session of the request on `GatewayRequest::ExternalContent`. It comes from the `SameSite=Strict` cookie, which the document request of the frame carries (AC7, seen in the four browsers), and from that of the client's request for the links.
-2. The Core decides whether that session may read that record, in the place of the refusal in `crates/vilicus-core/src/gateway.rs`, and answers "not found" for one it may not. It gives the text in NFC (`vilicus_proto::client::normalized`): the protocol refuses another form, and the member would get "unavailable".
-3. A page of the client mounts `<vilicus-external-content>`, which is in no build today.
+1. The Core decides whether the session of the request may read that record, in the place of the refusal in `crates/vilicus-core/src/gateway.rs`, and answers "not found" for one it may not. It gives the text in NFC (`vilicus_proto::client::normalized`): the protocol refuses another form, and the member would get "unavailable". When it cuts a text that is too long for a message, it says so with `is_cut`.
+2. A page of the client mounts `<vilicus-external-content>`, which is in no build today.
+
+The session is a required field of `GatewayRequest::ExternalContent` already, and the Gateway takes it from the cookie. For the merge of `feat/story-7.6-passkeys`:
+
+- `session.rs` is the same file in both branches, and `cookie.rs` a part of that of 7.6.
+- `AskOf` has the id, the body and the session, in that order. A request without a session gets `NotFound`, which 7.6 may turn into its `SessionEnded`.
+- The fuzz targets name `SessionSecret` in the same words as 7.6 does.
+- Of the tests on the Core's client that both branches mended, those of 7.6 or of this one may stay.
 
 An id in an address stays what it is: no right to read.
 
@@ -120,7 +127,7 @@ An id in an address stays what it is: no right to read.
 
 ## Choices made without the owner
 
-They are drafted as D182, Proposed.
+They are drafted as D182, Proposed. That no click opens a link, and that a member copies the address, is no longer among them: the owner decided it on 2026-12-25.
 
 | Choice | Alternatives | What each costs |
 |---|---|---|
@@ -130,9 +137,11 @@ They are drafted as D182, Proposed.
 | The limits: 512 KiB read, 1 MiB written, 100 deep, 500 links of 4096 bytes | Other values | Assumptions, marked in the code |
 | The content socket is wanted, not required | Required | When port 8443 is taken, the household has the client without external content, and has to look in the journal for why |
 | A refusal is an empty document with its status | A text in the frame | The client has to say what happened, which it does by the route of the links |
+| Port 8443 without a listener of the Gateway is told by the API, in the answer of the links | The client asks port 8443 itself, which its policy forbids; a word from the frame, which the content could feign | A proxy that does not serve port 8443 is not known: the frame then has the error of the browser |
+| 32 answers made of external content on their way at once, 8 for one address | A limit for each session, which there is none of yet; none | The ninth of a device waits, and is told that Vilicus is busy. Clients of a proxy share the 32 |
+| Of a long host the last three parts stand out | A list of public suffixes, which is a dependency | One part more than the registered name may stand out |
 | SVG and MathML go with their content | Their text stays | A formula in a mail is gone. Their rules are others than those of HTML |
 | A host with letters of another alphabet always has a warning, in its `xn--` form | Only when it resembles a known name | An honest name of another alphabet has it too |
-| No click opens a link, and the client has no button for it | A button that opens the address | A member copies the address |
 | The reader runs on the threads of the server | A thread of its own | A request can wait as long as one reading: see Result |
 
 ## AC4: the procedure on a phone
@@ -164,15 +173,37 @@ If it fails in the part named `product`, the fallback of AC4 is to be decided be
 
 ## Open points
 
-- **For the owner:** D182, R106 to R108, and AC4 on a phone.
-- **7.4:** the texts of the component are in `web/src/text.ts`, in English, and move to the catalogs.
-- **7.6:** the three things above.
+- **For the owner:** what of D182 is Proposed, R106 to R109, and AC4 on a phone.
+- **7.6:** the two things above.
+- **A comment or a tag that never ends** hides what follows it, as in a browser, and is not told as a cut.
+- **Touch** was tried in Chrome. Playwright gives a desktop Firefox no touch that clicks.
 - **Safari** was not run, here or in E26.
-- **CI:** the job `web-external-content` has never run on GitHub. It took 16 minutes here, and its limit of 60 is an estimate.
+- **CI:** the job `web-external-content` has never run on GitHub. It took 14 to 16 minutes here, and its limit of 60 is an estimate. It frees disk space first, since its images take more than 8 GB of the 14 a runner promises.
+
+## Review
+
+An independent review of `61eb3b46` found no way for content to run, load, navigate, or tell its sender that it was read, and said to merge once three findings are settled. All are, with the lesser ones.
+
+| Finding | What was done | Test |
+|---|---|---|
+| M1. An SVG, MathML, `noscript` or `template` that never ends hid the rest, told as whole | SVG and MathML end where a browser ends them (`foreign.rs`), and `noscript` leaves its text. What a `template`, or another element that is dropped, still takes away at the end is told as a cut | 16 vectors of `markup.json`; `what_an_unclosed_element_takes_away_is_told`; in the browsers, no character that a browser shows of a vector is missing without a word |
+| M2. Nothing visible said that the frame holds a stranger's words | A line of the client above the frame, outside it; the heading of the list says whose links they are, and a sentence who made the list | Its place in the page, right above the frame, in each browser |
+| M3. No answer on port 8443, and the client said nothing | The answer of the links says whether the Gateway has the listener of the content for the way the client came. Without it, a sentence and no frame. The content has no part in it | `a_client_is_told_whether_the_content_is_served_beside_it`; the component with faked answers |
+| L1. The text of a link too deep was told under another address | It has its own text | `a_link_too_deep_to_be_written_has_its_own_text` |
+| L2. Missing links were told as a text too long | Two flags and two sentences. A link without text to an address already told takes no place | `links_beyond_the_limit_are_told_as_missing`, `what_the_core_left_out_is_told` |
+| L3. The list helped a member little | "The content says:" before its words; the end of a long host stands out, with "Read this name from its end"; warnings for a script, and for a user name in any address with a host; a true sentence for accents; the characters that show nothing are taken for none | `links.test.mjs`; the component with faked answers |
+| L4. Who holds port 8443 gets the cookie | R109, and `packaging/README.md` with ports below 1024. R108 names long hosts | |
+| L5. The Core could not say that it cut | `is_cut` | `what_the_core_left_out_is_told` |
+| L6. The session could be forgotten | A required field, of the type of 7.6 | `external_content_is_asked_for_in_a_session_alone`, `content_is_asked_for_in_a_session_alone` |
+| L7. Large answers and the memory of the unit | 32 at once, 8 for one address. A body leaves in pieces of 16 KiB, so that no copy of it waits in hyper, and gives its place back with the last | `large_answers_have_so_many_places`, 100 times under load; a test holds the sum to half of `MemoryMax` |
+| L8. Numbers a phone turns into links | `format-detection` in the document. Not seen on an iPhone | `a_browser_is_asked_to_make_no_links_of_its_own` |
+| Mutations that no test caught | A test for each that the review names as mattering, and for most of the others | See Result |
+
+**Copying,** the only way to follow a link, was made easy: a button copies the whole address, by keyboard, mouse or touch, and says whether it did; one click on the address selects all of it. The browser tests paste what was copied. An address that can run something, or that is not complete, has no button.
 
 ## Decision
 
-**D182**, Proposed, is drafted with its row and its edits, for whoever merges this branch. The risks R106 to R108 are in `doc/architecture.md`, the threats T115 to T118 in `doc/threat-model.md`, and the new findings on Chrome in E26 of `doc/research-notes.md`. The story stays in `review` until the owner has read it.
+**D182** is drafted with its row and its edits, for whoever merges this branch. The risks R106 to R109 are in `doc/architecture.md`, the threats T115 to T118 in `doc/threat-model.md`, and the new findings on Chrome in E26 of `doc/research-notes.md`. The story stays in `review` until the owner has read it.
 
 ## Result
 
@@ -189,22 +220,22 @@ If it fails in the part named `product`, the fallback of AC4 is to be decided be
 
 **What the control showed,** which E26 did not have: Chrome 159 and 158 resolve the host of a frame that the policy forbids, and open a TLS connection to it, before they refuse it. They do so for a clicked link too. Firefox 162 and 161 resolve the host of a clicked link. All of it is without the reader. With it, no name was asked for.
 
-**Merged** with the epic at `5c32609b`, which has HSTS and the end of the audit log, as `c7af8727`. The figures below are those of `0361b54a`. After it came one line of the VM gate, and this file.
+**Merged** with the epic at `47b26416`, which has the catalogs of Story 7.4, as `b665ed34`. The figures are those of `80dae794`; after it came this file alone.
 
-**Gates,** from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1978 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`, `web/check.sh`. Since the lockfile has a new crate, also `cargo deny` 0.20.2, `cargo vet` 0.10.2, `cargo audit` 0.22.2 with `check_audit_report.py`, `ci/key_memory.py`, and the oracles of HPKE, MCP and Argon2id. `key_memory.py` failed once, unable to read a vendored file from the mounted directory of a busy host ("Cannot allocate memory"), and passed when run again. The Argon2id oracle failed twice, with nothing kept of why, then passed five times in a row; this story touches nothing it reads.
+**Gates,** from an LF export in `rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a`, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (2003 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`, `web/check.sh` (229 tests). In two earlier full runs, on a host with a load above 20, one test each failed that this story does not touch: `an_entry_in_the_spool_outlives_the_core` and `a_connection_that_cannot_be_closed_keeps_its_place`. Alone, they passed three and five times in a row. The lockfile is that of the first round, where `cargo deny`, `cargo vet`, `cargo audit`, `ci/key_memory.py` and the oracles passed.
 
-**Browsers,** Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1: `web/browser/external.sh` 187 tests, all pass, in each of three full runs, and `web/browser/run.sh` 120 tests, all pass, on `c7af8727`.
+**Browsers,** Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1: `web/browser/external.sh` 199 tests and `web/browser/run.sh` 208, all pass. A run of the first before that ended early in the last browser, when other work had filled the disk of the host. In the pinned Firefox the paste after a copy is checked without touch.
 
-**Fuzzing,** `external_html` with the nightly of CI: 3.5 million texts in 15 minutes, of up to 3.7 kB each, without a finding; `check_fuzz_coverage.py` passes. Longer ones are only in the tests.
+**Fuzzing,** with the nightly of CI, 600 s each and no finding: `closed_types` 12,724,187 inputs, `client_json` 4,765,463, `external_html` 1,624,957. `check_fuzz_coverage.py` passes.
 
-**The time of a reading,** in a release build on the development host while other builds ran: 34 hostile texts of the full 512 KiB, such as one tag repeated, 90 open elements with a link in each, or an attribute given tens of thousands of times. The longest took 12 ms.
+**The time of a reading,** in a release build on the development host while other builds ran: 34 hostile texts of the full 512 KiB, such as one tag repeated, 90 open elements with a link in each, or an attribute given tens of thousands of times. The longest took 12 ms. Measured in the first round, before SVG and MathML were given their end.
 
-**Each commit** up to the merge was checked alone: format, clippy, the checks of `ci/`, `web/check.sh` and the tests of the crates it touches.
+**Mutations:** 23 in the first round and 37 after the review, all refused in the end. Of the review: the last of two `href`, SVG that does not end before HTML or at `br`, a nested SVG, CDATA, the text of a `template`, a cut or missing links not told, a frame without a listener, content without a session or with a body, a large answer without its place, no share for one address, no `format-detection`; in the client, each warning, the kind of an address, a refusal, a late answer, the line above the frame, the sandbox, what is copied, a copy that failed, an address that is not selected whole; in `links.ts`, `xn--` in the first label alone, `blob:`, `sms:`, an address told as given, and the missing `has_frame`. Three passed at first (the nested SVG, missing links, `format-detection`) and have a test now.
 
-**Mutations:** 23, all refused in the end. In the reader: `<` not escaped, no limit to the depth, to what is read or to what is written, text and blocks left where a browser would move them, a link in a link, `noscript`, `plaintext` and SVG read as HTML, missing links not told, direction marks kept in the text of a link. In the service: no port asked for in `Host`, no sandbox, images allowed, a cookie, DNS prefetch, no reader at all, the client on the port of the content, content on the setup listener, no HSTS. In the Core, another answer than "not found"; in the package, the content socket under another name. The one on SVG passed at first: no vector told the difference, and `svg-style-comment` now does. The control without the reader is the mutation of the browser tests.
+**Under load:** `large_answers_have_so_many_places` passed 100 times in a row beside twelve busy loops.
 
 **Found on the way:** two tests of Story 7.1, on the Core's client, failed at random under load. The Core of the tests noted a request before it began to answer it, so a later one could be the first. They now wait for the answer; 100 runs under load all pass.
 
-**In the Debian 13 VM,** with the package built from `bbdf6564`, whose shipped files are those of the last commit: `package-gateway`, `package-installs-upgrades-and-goes`, `package-purge-erases-once-confirmed`, `package-units-hold-their-profile`, `package-units-are-confined`, `package-core-ready-and-stopped` and `testbed-units-helper` pass. `package-gateway` failed in the first turn on a wrong expectation of the gate: the setup listener, still open there, answers 404 for external content, and the gate wanted no answer. It passed in a second turn, on a fresh guest.
+**In the Debian 13 VM,** with the package built from these sources: `package-gateway`, `package-installs-upgrades-and-goes` and `package-units-are-confined` pass. The others that touch this story passed in the first round.
 
-**Not run:** the other gates of the VM, which this story does not touch; the fuzz targets other than `external_html`; the jobs on GitHub.
+**Not run:** the other gates of the VM; the other fuzz targets; the jobs on GitHub, the step that frees disk space included.

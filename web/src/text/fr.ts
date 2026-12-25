@@ -143,7 +143,8 @@ export const fr = {
     "Ce code n’est plus valable. Sur le serveur, «\u202fsudo vilicus bootstrap token\u202f» t’en donne un nouveau.",
   "error.setup.code_used":
     "Ce code a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus bootstrap token\u202f» t’en donne un nouveau. Si quelqu’un d’autre s’est servi de celui-ci, cela ferme aussi la configuration ouverte avec.",
-  "error.setup.too_many_tries": "Trop de codes sont venus de cet appareil. Attends une demi-minute, puis réessaie.",
+  "error.setup.too_many_tries":
+    "Trop de codes sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Si ce n’était pas toi, ouvre cette page sur un autre appareil, ou sur le serveur lui-même.",
   "error.login.refused":
     "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed":

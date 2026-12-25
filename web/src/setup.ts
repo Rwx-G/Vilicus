@@ -26,6 +26,15 @@ export function setupView(outcome: Outcome<SetupState>): InstanceView {
   return isElsewhere ? notSetUp : unavailable(outcome);
 }
 
+/**
+ * Whether a code that did not open the setup may have done so all the same: its answer was lost, or it was sent twice.
+ * The setup itself then says whether this browser has it, before anybody is told that somebody else might.
+ */
+export function mayHaveOpened(outcome: Exclude<Outcome<never>, { kind: "answered" }>): boolean {
+  const isUsed = outcome.kind === "refused" && outcome.error.code === "setup.code_used";
+  return isUsed || codeErrorKey(outcome) === "setup.code_in_doubt";
+}
+
 /** What the person is told of a code that did not open the setup. */
 export function codeErrorKey(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextKey {
   const isInDoubt = outcome.kind === "no_answer" || outcome.error.retry_class === "unknown_outcome";

@@ -142,7 +142,8 @@ export const en = {
     "This code no longer works. On the server, “sudo vilicus bootstrap token” gives you a new one.",
   "error.setup.code_used":
     "This code was already used, and each works only once. On the server, “sudo vilicus bootstrap token” gives you a new one. If somebody else used this one, that also ends the setup they opened.",
-  "error.setup.too_many_tries": "Too many codes came from this device. Wait half a minute, then try again.",
+  "error.setup.too_many_tries":
+    "Too many codes came from the address of this device. Wait half a minute, then try again. If you did not type them, open this page on another device, or on the server itself.",
   "error.login.refused":
     "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed":

@@ -854,7 +854,7 @@ var en = {
   "error.setup.code_refused": "This is not the code Vilicus is waiting for. On the server, “sudo vilicus status” shows the right one.",
   "error.setup.code_expired": "This code no longer works. On the server, “sudo vilicus bootstrap token” gives you a new one.",
   "error.setup.code_used": "This code was already used, and each works only once. On the server, “sudo vilicus bootstrap token” gives you a new one. If somebody else used this one, that also ends the setup they opened.",
-  "error.setup.too_many_tries": "Too many codes came from this device. Wait half a minute, then try again.",
+  "error.setup.too_many_tries": "Too many codes came from the address of this device. Wait half a minute, then try again. If you did not type them, open this page on another device, or on the server itself.",
   "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
@@ -989,7 +989,7 @@ var fr = {
   "error.setup.code_refused": "Ce n’est pas le code que Vilicus attend. Sur le serveur, « sudo vilicus status » montre le bon.",
   "error.setup.code_expired": "Ce code n’est plus valable. Sur le serveur, « sudo vilicus bootstrap token » t’en donne un nouveau.",
   "error.setup.code_used": "Ce code a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, « sudo vilicus bootstrap token » t’en donne un nouveau. Si quelqu’un d’autre s’est servi de celui-ci, cela ferme aussi la configuration ouverte avec.",
-  "error.setup.too_many_tries": "Trop de codes sont venus de cet appareil. Attends une demi-minute, puis réessaie.",
+  "error.setup.too_many_tries": "Trop de codes sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Si ce n’était pas toi, ouvre cette page sur un autre appareil, ou sur le serveur lui-même.",
   "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
   "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
@@ -1213,6 +1213,10 @@ function setupView(outcome) {
   const isElsewhere = outcome.kind === "refused" && outcome.error.code === "gateway.not_found";
   return isElsewhere ? notSetUp : unavailable(outcome);
 }
+function mayHaveOpened(outcome) {
+  const isUsed = outcome.kind === "refused" && outcome.error.code === "setup.code_used";
+  return isUsed || codeErrorKey(outcome) === "setup.code_in_doubt";
+}
 function codeErrorKey(outcome) {
   const isInDoubt = outcome.kind === "no_answer" || outcome.error.retry_class === "unknown_outcome";
   return isInDoubt ? "setup.code_in_doubt" : errorTextKey(outcome.error);
@@ -1284,8 +1288,9 @@ var SetupCode = class extends Component {
     }
     this.isTrying = true;
     const outcome = await change(routes.openSetup, { code: field.value }, isSetupState);
+    const isOpened = outcome.kind === "answered" || mayHaveOpened(outcome) && await this.hasTheSetup();
     this.isTrying = false;
-    if (outcome.kind === "answered") {
+    if (outcome.kind === "answered" || isOpened) {
       this.dispatchEvent(new Event("opened"));
       return;
     }
@@ -1293,6 +1298,10 @@ var SetupCode = class extends Component {
     await this.updateComplete;
     field.focus();
   };
+  async hasTheSetup() {
+    const setup = await read(routes.setup, isSetupState);
+    return setup.kind === "answered" && setup.answer.kind === "open";
+  }
   render() {
     return b2`
       <ol>
@@ -1312,7 +1321,7 @@ var SetupCode = class extends Component {
           aria-invalid=${this.error === null ? "false" : "true"}
         />
         <div id="said" role="status">${this.said()}</div>
-        <button type="submit">${text("setup.open_it")}</button>
+        <button type="submit" ?disabled=${this.isTrying}>${text("setup.open_it")}</button>
       </form>
     `;
   }

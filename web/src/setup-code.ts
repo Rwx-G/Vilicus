@@ -1,10 +1,10 @@
 import { css, html, type TemplateResult } from "lit";
 
 import { routes } from "./api/client-api.generated.ts";
-import { change, isSetupState } from "./api/request.ts";
+import { change, isSetupState, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
-import { codeErrorKey } from "./setup.ts";
+import { codeErrorKey, mayHaveOpened } from "./setup.ts";
 import { type TextKey, text } from "./text.ts";
 
 /** Asks for the setup code, and says how to get it. It sends `opened` once Vilicus took it. */
@@ -80,8 +80,9 @@ class SetupCode extends Component {
     }
     this.isTrying = true;
     const outcome = await change(routes.openSetup, { code: field.value }, isSetupState);
+    const isOpened = outcome.kind === "answered" || (mayHaveOpened(outcome) && (await this.hasTheSetup()));
     this.isTrying = false;
-    if (outcome.kind === "answered") {
+    if (outcome.kind === "answered" || isOpened) {
       this.dispatchEvent(new Event("opened"));
       return;
     }
@@ -90,6 +91,11 @@ class SetupCode extends Component {
     // Where the code is written, which is what has to be looked at again.
     field.focus();
   };
+
+  private async hasTheSetup(): Promise<boolean> {
+    const setup = await read(routes.setup, isSetupState);
+    return setup.kind === "answered" && setup.answer.kind === "open";
+  }
 
   protected override render(): TemplateResult {
     return html`
@@ -110,7 +116,7 @@ class SetupCode extends Component {
           aria-invalid=${this.error === null ? "false" : "true"}
         />
         <div id="said" role="status">${this.said()}</div>
-        <button type="submit">${text("setup.open_it")}</button>
+        <button type="submit" ?disabled=${this.isTrying}>${text("setup.open_it")}</button>
       </form>
     `;
   }

@@ -368,6 +368,23 @@ for (const browser of BROWSERS) {
         await assertNothingKept();
       });
 
+      test("Story 8.2: a code whose answer was lost, or that was sent twice, is no alarm in the browser that has the setup", async () => {
+        for (const given of [
+          refusal("setup.code_used", "not_retryable"),
+          refusal("core.no_answer", "unknown_outcome"),
+        ]) {
+          answer = json(200, { bootstrap_complete: false });
+          setup = json(200, { kind: "code_needed" });
+          await page.goto(`${ANSWERED}/`);
+          await field().fill("abcd-1234");
+          opened = given;
+          setup = json(200, { kind: "open" });
+          await field().press("Enter");
+          await title("setup.open").waitFor();
+        }
+        await assertClean();
+      });
+
       test("the shell is used with the keyboard alone", async () => {
         answer = refusal("core.busy", "retryable");
         await page.goto(`${ANSWERED}/`);

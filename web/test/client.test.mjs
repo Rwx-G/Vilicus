@@ -15,7 +15,7 @@ import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { sessionView, signedOut, signInView } from "../src/session.ts";
-import { codeErrorKey, setupView } from "../src/setup.ts";
+import { codeErrorKey, mayHaveOpened, setupView } from "../src/setup.ts";
 import { errorTextKey } from "../src/text.ts";
 import * as samples from "./samples.generated.ts";
 
@@ -149,8 +149,13 @@ test("Story 8.2: how far the setup is, and nothing of it at another address", ()
 test("Story 8.2: a code that may have been taken is not said to be wrong", () => {
   for (const outcome of [{ kind: "no_answer" }, refused("error.gateway.outcome_unknown", "unknown_outcome")]) {
     assert.equal(codeErrorKey(outcome), "setup.code_in_doubt");
+    assert.ok(mayHaveOpened(outcome));
   }
-  assert.equal(codeErrorKey(refused("error.setup.code_used", "not_retryable")), "error.setup.code_used");
+  const used = { code: "setup.code_used", message_key: "error.setup.code_used", retry_class: "not_retryable" };
+  assert.equal(codeErrorKey({ kind: "refused", error: used }), "error.setup.code_used");
+  assert.ok(mayHaveOpened({ kind: "refused", error: used }));
+  const wrong = { ...used, code: "setup.code_refused" };
+  assert.ok(!mayHaveOpened({ kind: "refused", error: wrong }));
 });
 
 test("a confirmation is told done only when it was, and is open only while it can be confirmed", () => {

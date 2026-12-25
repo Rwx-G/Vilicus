@@ -57,7 +57,7 @@ export const ALLOWED = {
     "ol", "p", "picture", "source", "span", "strong", "vilicus-setup-code",
   ],
   attributes: [
-    "@click", "@opened", "@submit", "alt", "aria-describedby", "aria-invalid", "autocapitalize", "autocomplete", "class",
+    "?disabled", "@click", "@opened", "@submit", "alt", "aria-describedby", "aria-invalid", "autocapitalize", "autocomplete", "class",
     "dir", "for", "height", "href", "id", "media", "role", "sandbox", "spellcheck", "src", "srcset", "tabindex", "title",
     "type", "width",
   ],

@@ -8,7 +8,7 @@ use std::time::Instant;
 use super::spool::{Core, until};
 use super::*;
 use crate::alert::{Alert, InstanceAdminAlert};
-use crate::core_db::tests::new_paths;
+use crate::core_db::tests::{SMALL, new_paths};
 use crate::core_db::{CorePaths, store_of};
 
 impl Core {
@@ -200,6 +200,27 @@ fn a_log_cut_while_the_core_was_stopped_is_told() {
     writer.cut(2);
     let core = Core::started(paths, writer);
     assert_eq!(core.ends_lost(), [(3, 2)]);
+}
+
+/// The writer may answer before `core.db` is open. The comparison is then made once it is.
+#[test]
+fn a_cut_end_is_told_when_core_db_opens_after_the_writer_answers() {
+    let core = core_with("end-late-open", 5);
+    core.wait_known(5);
+    let (paths, writer) = core.end();
+    writer.cut(3);
+    let before = writer.compared();
+    let core = Core::opened_after(paths, writer, PATIENT, SMALL, |writer| {
+        until(|| writer.connections().0 == 1);
+        std::thread::sleep(5 * PATIENT.reconnect);
+        assert_eq!(
+            writer.compared(),
+            before,
+            "nothing is known to compare with"
+        );
+    });
+    core.wait_compared(before);
+    assert_eq!(core.ends_lost(), [(5, 3)]);
 }
 
 /// The entries that waited come before the comparison, and do not hide what was cut.

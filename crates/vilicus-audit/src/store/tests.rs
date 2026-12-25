@@ -335,6 +335,38 @@ fn without_a_key_nothing_is_begun_and_nothing_recorded() {
     assert_eq!(fs::read_dir(&directory).expect("listed").count(), 1);
 }
 
+/// Tells the test below that it is the process whose keys are wiped.
+const WIPED: &str = "VILICUS_TEST_WIPED_KEYS";
+
+/// A stop that comes before the log is open is said to be one, and is no fault of the host or of the log. In a
+/// process of its own, whose keys go.
+#[test]
+fn a_log_whose_keys_are_taken_back_is_not_called_damaged() {
+    if std::env::var_os(WIPED).is_none() {
+        let ran = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", "--nocapture"])
+            .arg("store::tests::a_log_whose_keys_are_taken_back_is_not_called_damaged")
+            .env(WIPED, "1")
+            .output()
+            .expect("ran");
+        let said = [ran.stdout, ran.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+        assert!(said.contains("this process is told to stop"), "{said}");
+        assert!(!said.contains("nothing is recorded"), "{said}");
+        return;
+    }
+    let (directory, mut store) = begun("taken-back");
+    store.close();
+    let mut store = Store::new(directory.clone(), Some(keys(7)));
+    vilicus_crypto::wipe_key_memory_before_abort();
+    assert_eq!(append(&mut store, 1), Err(AuditError::NotRecorded));
+    assert!(matches!(store.state, State::Closed));
+    let unread = Keys::read(&directory.join(AUDIT_FILE_NAME)).err();
+    assert!(unread.is_some_and(|error| is_of_a_stop(&error)));
+    assert_eq!(fs::read_dir(&directory).expect("listed").count(), 1);
+}
+
 /// Another key, or a damaged file: the log stays closed and as it is, until the process starts again. A permit
 /// beside it is used up: the log moved away to be looked at is not replaced.
 #[test]

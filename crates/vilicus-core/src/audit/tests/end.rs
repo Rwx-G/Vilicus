@@ -102,6 +102,8 @@ impl Core {
 /// For a comparison that ends late, by a time in which a busy disk still answers.
 const SOON: Bounds = Bounds {
     spool: Duration::from_millis(500),
+    // Less than `core.db` has to begin an operation: an entry held up by one that waits for it is refused.
+    whole: Duration::from_secs(LONG.as_secs() / 2),
     ..PATIENT
 };
 

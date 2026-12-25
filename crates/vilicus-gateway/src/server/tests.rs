@@ -1,6 +1,7 @@
 //! Story 7.1, AC4, AC5, AC6 and AC8, over real sockets: a Core that says what each test wants, and clients of
 //! the loopback.
 
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::TcpListener as StdListener;
 use std::os::unix::net::UnixStream;
@@ -13,18 +14,18 @@ use tokio::runtime::{Builder, Runtime};
 use vilicus_proto::client::{ApiError, CONTENT_PATH, ROUTES};
 use vilicus_proto::gateway::ExternalContent;
 use vilicus_proto::session::SessionSecret;
-use vilicus_types::ClientFacingError;
+use vilicus_types::{ClientFacingError, Id, UtcMillis};
 
 use super::*;
 use crate::address::tests::ip;
 use crate::client::{
-    LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_PEER, LARGE_ANSWERS_OF_ONE_SESSION, REQUESTS_AT_ONCE,
+    LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_MEMBER, LARGE_ANSWERS_OF_ONE_PEER, REQUESTS_AT_ONCE,
     REQUESTS_OF_ONE_PEER,
 };
 use crate::pages;
 use crate::test_support::{
     Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, get_of, loopback,
-    scratch, session_cookie, wait_until,
+    member, scratch, session_cookie, wait_until,
 };
 
 const INSTANCE: &str = "/api/v1/instance";
@@ -190,6 +191,12 @@ const RECORD: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 /// What the Core of these tests says it left something out of.
 const LEFT_OUT: &str = "and more";
 
+/// Whose session that is in these tests: of two that differ in the first bit alone, one member's.
+fn member_of(session: &SessionSecret) -> Id {
+    let member = session.as_bytes()[0] & 0x7f;
+    Id::new_v7(UtcMillis::UNIX_EPOCH, [member; 10]).expect("an id")
+}
+
 /// A Core that has external content, and an answer to nothing else but whom to serve.
 fn core_with_content(html: &str) -> FakeCore {
     let html = html.to_owned();
@@ -199,8 +206,9 @@ fn core_with_content(html: &str) -> FakeCore {
                 naming: named("example.com"),
                 ..NOT_SET_UP
             })),
-            GatewayRequest::ExternalContent { id, .. } if id.to_string() == RECORD => {
+            GatewayRequest::ExternalContent { id, session } if id.to_string() == RECORD => {
                 Ok(GatewayReply::ExternalContent(ExternalContent {
+                    member: member_of(session),
                     html: html.clone(),
                     is_cut: html.contains(LEFT_OUT),
                 }))
@@ -382,7 +390,7 @@ fn links_path() -> String {
 }
 
 /// The answers made of external content that wait for their clients have so many places and no more, whoever has them:
-/// one session, one address or all. Other answers need none, and neither does a refusal of the Core.
+/// one member, one address or all. Other answers need none, and neither does a refusal of the Core.
 #[test]
 fn large_answers_have_so_many_places() {
     // In either form more than the kernel holds for a client that does not read.
@@ -395,29 +403,29 @@ fn large_answers_have_so_many_places() {
         naming: Some(named("example.com")),
         ..Known::default()
     });
-    let cookie_of = |session: usize| {
-        let secret = SessionSecret::from_bytes([u8::try_from(session).expect("few"); 16]);
+    // Each request of a member is in another session than the last (`member_of`).
+    let turn = Cell::new(0);
+    let cookie_of = |member: usize| {
+        turn.set(turn.get() ^ 0x80);
+        let secret =
+            SessionSecret::from_bytes([u8::try_from(member).expect("few") | turn.get(); 16]);
         format!("__Host-vilicus-session={}", secret.to_text())
     };
-    // Each way to external content, for one session, for one address and, behind a proxy, for all.
+    // Each way to external content, for one member, for one address and, behind a proxy, for all.
     for (kind, host, path) in [
         (Kind::ProxyContent, "example.com:8443", content),
         (Kind::Proxy, "example.com", links_path()),
     ] {
         let peer = Some(ip("10.0.0.1"));
-        for (from, places, of_session) in [
-            (None, LARGE_ANSWERS_OF_ONE_SESSION, usize::MAX),
-            (peer, LARGE_ANSWERS_OF_ONE_SESSION, usize::MAX),
-            (
-                peer,
-                LARGE_ANSWERS_OF_ONE_PEER,
-                LARGE_ANSWERS_OF_ONE_SESSION,
-            ),
-            (None, LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_SESSION),
+        for (from, places, of_member) in [
+            (None, LARGE_ANSWERS_OF_ONE_MEMBER, usize::MAX),
+            (peer, LARGE_ANSWERS_OF_ONE_MEMBER, usize::MAX),
+            (peer, LARGE_ANSWERS_OF_ONE_PEER, LARGE_ANSWERS_OF_ONE_MEMBER),
+            (None, LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_MEMBER),
         ] {
             let core = Arc::new(Core::at(fake.socket.clone(), SOON));
-            let ask = |path: &str, session: usize| {
-                let cookie = cookie_of(session);
+            let ask = |path: &str, member: usize| {
+                let cookie = cookie_of(member);
                 let (mut ours, theirs) = UnixStream::pair().expect("a pair");
                 theirs.set_nonblocking(true).expect("set");
                 let (core, known) = (Arc::clone(&core), known.clone());
@@ -443,10 +451,10 @@ fn large_answers_have_so_many_places() {
                 (ours, String::from_utf8(head).expect("text"))
             };
             let mut open: Vec<_> = (0..places)
-                .map(|asked| ask(&path, asked / of_session))
+                .map(|asked| ask(&path, asked / of_member))
                 .collect();
-            // The first session has all of its places where it is alone, and one with none is refused otherwise.
-            let next = if of_session == usize::MAX { 0 } else { places };
+            // The first member has all of its places where it is alone, and one with none is refused otherwise.
+            let next = if of_member == usize::MAX { 0 } else { places };
             let status = |path: &str| ask(path, next).1[9..12].to_owned();
             assert!(
                 open.iter()
@@ -482,6 +490,7 @@ fn a_setup_listener_has_no_external_content() {
         Some(Ok(match request {
             GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state.clone()),
             _ => GatewayReply::ExternalContent(ExternalContent {
+                member: member(),
                 html: "hello".to_owned(),
                 is_cut: false,
             }),

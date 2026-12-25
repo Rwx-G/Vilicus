@@ -128,14 +128,11 @@ async fn html_of(
         return Err(ApiError::BodyRefused);
     }
     let session = cookie::session(&head.headers).ok_or(ApiError::SessionEnded)?;
-    let ask = Ask::read(GatewayRequest::ExternalContent {
-        session: session.clone(),
-        id,
-    });
+    let ask = Ask::read(GatewayRequest::ExternalContent { session, id });
     match core.ask(from, ask).await {
         Ok(GatewayReply::ExternalContent(content)) => {
-            let place = core.place_of_large(from, &session).ok_or(ApiError::Busy)?;
-            Ok((content.html, place))
+            let place = core.place_of_large(from, content.member);
+            Ok((content.html, place.ok_or(ApiError::Busy)?))
         }
         Ok(_) => {
             core.other_answers.line(format_args!(

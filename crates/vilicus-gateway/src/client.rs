@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::hash::{BuildHasher, Hash, RandomState};
+use std::hash::Hash;
 use std::io;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -30,7 +30,6 @@ use vilicus_proto::gateway::{GatewayMessage, GatewayReply, GatewayRequest};
 use vilicus_proto::message::{
     FIRST_VERSION, Hello, HelloReply, Message, PEER_PROTOCOL, Request, RequestBody,
 };
-use vilicus_proto::session::SessionSecret;
 use vilicus_proto::{SocketKind, Wire, wire};
 use vilicus_types::{CallId, ClientError, Id, UtcMillis};
 
@@ -58,8 +57,8 @@ pub(crate) const LARGE_ANSWERS: usize = 32;
 /// The most of them for clients of one address. `[ASSUMPTION]`.
 pub(crate) const LARGE_ANSWERS_OF_ONE_PEER: usize = 8;
 
-/// The most of them for one session, wherever its client is: behind a proxy no address is known. `[ASSUMPTION]`.
-pub(crate) const LARGE_ANSWERS_OF_ONE_SESSION: usize = 4;
+/// The most of them for one member, in all their sessions: behind a proxy no address is known. `[ASSUMPTION]`.
+pub(crate) const LARGE_ANSWERS_OF_ONE_MEMBER: usize = 4;
 
 /// How long a request waits for a place, how long the Core has to take a connection or a message, and how long
 /// to answer: longer than it gives itself. `[ASSUMPTION]`.
@@ -199,7 +198,7 @@ fn ended() -> io::Error {
     io::ErrorKind::UnexpectedEof.into()
 }
 
-/// The places that each holder, an address or a session, may have at once. One that has no request in progress or
+/// The places that each holder, an address or a member, may have at once. One that has no request in progress or
 /// waiting is forgotten.
 struct Shares<Holder> {
     places: usize,
@@ -254,9 +253,7 @@ pub(crate) struct Core {
     /// The places of large answers, which are made of what the Core says.
     large: Arc<Semaphore>,
     large_of_peers: Shares<IpAddr>,
-    /// By a hash that says nothing outside this process: no session is kept.
-    large_of_sessions: Shares<u64>,
-    sessions: RandomState,
+    large_of_members: Shares<Id>,
     /// What the operator is told of answers to another request, and of refusals the client API does not
     /// declare: a client can have either happen as often as it likes.
     pub(crate) other_answers: Seldom,
@@ -297,8 +294,7 @@ impl Core {
             }),
             large: Arc::new(Semaphore::new(LARGE_ANSWERS)),
             large_of_peers: Shares::new(LARGE_ANSWERS_OF_ONE_PEER),
-            large_of_sessions: Shares::new(LARGE_ANSWERS_OF_ONE_SESSION),
-            sessions: RandomState::new(),
+            large_of_members: Shares::new(LARGE_ANSWERS_OF_ONE_MEMBER),
             other_answers: Seldom::default(),
             undeclared_refusals: Seldom::default(),
             lasting_faults: Seldom::default(),
@@ -339,18 +335,13 @@ impl Core {
             .map_err(|failed| AskError::Away(io::Error::other(failed)))?
     }
 
-    /// The place of an answer that may be large, for a client at the address `from` with a session that the Core just
-    /// took for one: nobody else can have a place. `None` when there is none now. It is not waited for, since the
+    /// The place of an answer that may be large, for a client at the address `from` in a session of `member`, as
+    /// the Core just said: nobody else can have a place. `None` when there is none now. It is not waited for, since the
     /// content that the Core gave would wait too, in as many copies as there are requests.
-    pub(crate) fn place_of_large(
-        &self,
-        from: Option<IpAddr>,
-        session: &SessionSecret,
-    ) -> Option<LargePlace> {
-        let session = self.sessions.hash_one(session.as_bytes());
+    pub(crate) fn place_of_large(&self, from: Option<IpAddr>, member: Id) -> Option<LargePlace> {
         let of_peer = from.map(|peer| self.large_of_peers.of(peer));
         let shares = [
-            Some(self.large_of_sessions.of(session)),
+            Some(self.large_of_members.of(member)),
             of_peer,
             Some(Arc::clone(&self.large)),
         ];

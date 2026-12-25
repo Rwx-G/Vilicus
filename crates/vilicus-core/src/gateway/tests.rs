@@ -321,6 +321,7 @@ type Kept = (
         bool,
         Option<(Vec<IpAddr>, Duration, Vec<u8>)>,
         Option<CertificateReport>,
+        Option<UtcMillis>,
     ),
     crate::bootstrap::tests::Kept,
     crate::passkeys::access::tests::Kept,
@@ -339,18 +340,22 @@ fn kept(service: &GatewayService) -> Kept {
         access,
         setup,
     } = names;
-    let Setup { state } = &**setup;
+    let Setup {
+        lead_time: _,
+        state,
+    } = &**setup;
     let state = state.lock().unwrap_or_else(PoisonError::into_inner);
     let State {
         certificate_installed,
         temporary,
         report,
+        told,
     } = &*state;
     let temporary = temporary.as_ref().map(|temporary| {
         let certificate = temporary.certificate.certificate().to_vec();
         (temporary.addresses.clone(), temporary.issued, certificate)
     });
-    let setup = (*certificate_installed, temporary, report.clone());
+    let setup = (*certificate_installed, temporary, report.clone(), *told);
     (setup, bootstrap.kept(), access.kept())
 }
 
@@ -487,4 +492,37 @@ fn the_page_is_that_of_the_certificate() {
     assert_eq!(page.fingerprint, Fingerprint(digest));
     setup.certificate_installed();
     assert_eq!(setup.page(), None);
+}
+
+/// AC4 of Story 8.3: the end of the instance certificate is told from the lead time on, once for each certificate, also
+/// when it is over already. What the Gateway has for another name, or behind a proxy, is no end of it.
+#[test]
+fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
+    const DAY: u64 = 24 * 60 * 60;
+    let name = InstanceName::new("home.example.org").expect("a name");
+    let setup = Setup::telling(Duration::from_secs(14 * DAY));
+    let ends = reading(30 * DAY).wall;
+    let say = |ends| {
+        setup.say(CertificateReport {
+            name: name.clone(),
+            finding: CertificateFinding::BehindProxy,
+            ends,
+        });
+    };
+    let near = |seconds| setup.end_is_near(&name, reading(seconds).wall);
+    assert_eq!(near(0), None);
+    say(None);
+    assert_eq!(near(40 * DAY), None);
+    say(Some(ends));
+    assert_eq!(near(16 * DAY - 1), None);
+    let other = InstanceName::new("other.example.org").expect("a name");
+    assert_eq!(setup.end_is_near(&other, reading(16 * DAY).wall), None);
+    assert_eq!(near(16 * DAY), Some(ends));
+    say(Some(ends));
+    assert_eq!(near(17 * DAY), None);
+    // A renewed one, whose end is far, and which then comes near without another start of the Core.
+    let renewed = reading(120 * DAY).wall;
+    say(Some(renewed));
+    assert_eq!(near(30 * DAY), None);
+    assert_eq!(near(121 * DAY), Some(renewed));
 }

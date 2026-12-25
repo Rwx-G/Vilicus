@@ -226,14 +226,15 @@ pub fn run(handlers: Handlers) -> Result<(), StartError> {
 }
 
 /// The setup of the instance at `paths`, for its Gateway and for root.
-fn setup_of(execution: &Execution, paths: &CorePaths) -> NameSetup {
+fn setup_of(execution: &Execution, paths: &CorePaths, settings: &Settings) -> NameSetup {
     let bootstrap = Bootstrap::new(
         execution.core_db_opening(),
         execution.trail().clone(),
         paths.data.clone(),
         Arc::new(HostClocks::default()),
     );
-    NameSetup::new(bootstrap, access_of(execution), Arc::new(Setup::default()))
+    let setup = Setup::telling(settings.certificate_alert_lead_time());
+    NameSetup::new(bootstrap, access_of(execution), Arc::new(setup))
 }
 
 /// The logins, sessions and step-ups of this Core.
@@ -491,7 +492,7 @@ fn serve(
     let (runtime, execution) =
         Execution::start_on_host(handlers, states, audit, spool).map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
-    let names = setup_of(&execution, &paths);
+    let names = setup_of(&execution, &paths, &settings);
     let started = |runtime: &Runtime| {
         let directory = RuntimeDirectory {
             path: Path::new(RUNTIME_DIRECTORY),

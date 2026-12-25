@@ -31,7 +31,7 @@ use vilicus_proto::gateway::{
 };
 use vilicus_types::InstanceName;
 
-use crate::certificate::Given;
+use crate::certificate::{Found, Given};
 use crate::client::Core;
 use crate::host::Entrance;
 use crate::http::{self, HttpLimits};
@@ -54,6 +54,8 @@ pub(crate) struct Limits {
     pub(crate) handshake: Duration,
     /// Time between two questions to the Core.
     pub(crate) ask_again: Duration,
+    /// The same once nothing but the time changes what the Core is told: the end of the instance certificate.
+    pub(crate) tell_again: Duration,
     pub(crate) http: HttpLimits,
 }
 
@@ -63,6 +65,8 @@ impl Limits {
         of_one_peer: 32,
         handshake: Duration::from_secs(10),
         ask_again: Duration::from_secs(3),
+        // `[ASSUMPTION]`. The lead time of the alert is told in days.
+        tell_again: Duration::from_secs(24 * 60 * 60),
         http: HttpLimits::GATEWAY,
     };
 }
@@ -210,7 +214,7 @@ pub(crate) fn start(
         runtime.spawn(listen(kind, address, socket, Arc::clone(&shared)));
     }
     let has = Has { given, has_proxy };
-    runtime.spawn(follow(core, has, setup, tell, limits.ask_again));
+    runtime.spawn(follow(core, has, setup, tell, limits));
     Ok(())
 }
 
@@ -363,8 +367,16 @@ impl Has {
         name: InstanceName,
         told: &mut Option<CertificateFinding>,
     ) -> CertificateReport {
-        let (finding, problem) = if self.has_proxy {
-            (CertificateFinding::BehindProxy, None)
+        let Found {
+            finding,
+            ends,
+            problem,
+        } = if self.has_proxy {
+            Found {
+                finding: CertificateFinding::BehindProxy,
+                ends: None,
+                problem: None,
+            }
         } else {
             self.given.finding(&name, UnixTime::now())
         };
@@ -374,7 +386,16 @@ impl Has {
             ));
         }
         *told = Some(finding.clone());
-        CertificateReport { name, finding }
+        CertificateReport {
+            name,
+            finding,
+            ends,
+        }
+    }
+
+    /// Whether it serves a certificate, whose end the Core watches.
+    fn has_an_end(&self) -> bool {
+        !self.has_proxy && matches!(self.given, Given::Pair(_))
     }
 }
 
@@ -396,13 +417,14 @@ pub(crate) async fn is_setup_pending(core: &Core) -> bool {
     )
 }
 
-/// Asks the Core whom to serve, and `tell`s it, until nothing changes any more.
+/// Asks the Core whom to serve, and `tell`s it, until nothing changes any more. A Gateway that serves the instance
+/// certificate goes on, seldom, as the Core learns from it that the end of it is near.
 async fn follow(
     core: Arc<Core>,
     has: Has,
     mut setup: Vec<ListenerAddress>,
     tell: watch::Sender<Known>,
-    again: Duration,
+    limits: Limits,
 ) {
     let mut last_told = String::new();
     let mut last_finding = None;
@@ -444,11 +466,15 @@ async fn follow(
             continue;
         }
         if last_told.is_empty() && setup.is_empty() && is_settled {
+            if has.has_an_end() {
+                sleep(limits.tell_again).await;
+                continue;
+            }
             // Those who wait for a change that comes no more keep the last value.
             tell.closed().await;
             return;
         }
-        first(sleep(again), core.setup_changed.notified()).await;
+        first(sleep(limits.ask_again), core.setup_changed.notified()).await;
     }
 }
 

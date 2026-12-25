@@ -117,13 +117,13 @@ So that every passkey is bound to the name members will keep using.
 
 | Story | What it needs |
 |---|---|
-| 8.1 and AC4 | `gateway::Setup` has the end of the certificate, which the Gateway tells with each question. The Gateway stops asking once nothing can change; the alert needs it to go on, once a day for example |
+| 8.1 and AC4 | The Gateway goes on telling the end of the certificate once a day, and `gateway::Setup::end_is_near` says once per certificate that it is within `certificate_alert_lead_time`. `GatewayService::listeners` writes that to the Core's log; the call of `Alerts::certificate_expiring` goes there |
 | 8.4 | The page at the name says `setup.open` where the first administrator comes next. The routes of the setup are there until `Bootstrap` ended |
 | 11.2 | `vilicus instance listen`, which the page names for a private network |
 
 ## Deviations
 
-- **AC4 is open.** No alert goes out: it needs the notifications of Story 8.1. The page and `packaging/README.md` ask the operator to have the renewal run by itself.
+- **AC4 is open.** The Core knows that the end is near and writes it to its log, and no alert goes out: that needs the notifications of Story 8.1. The page and `packaging/README.md` ask the operator to have the renewal run by itself.
 - **AC2, "the certificate must validate":** it is the browser that says so, by reaching the name. One in which somebody went past a warning for that name says it of a wrong certificate too (R132).
 - **AC9, "either certificate source is validated":** the end is the end of this step, not of the whole setup, which goes on at the name.
 - **D177 and D180 are amended:** the setup listener stays beside a reverse proxy, a pair that cannot be served is borne while the setup is pending, and no answer holds a browser to HTTPS before the instance has its name.

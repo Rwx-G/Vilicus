@@ -24,8 +24,8 @@ use crate::client::{
 };
 use crate::pages;
 use crate::test_support::{
-    Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, get_of, loopback,
-    member, scratch, session_lines, session_lines_of, wait_until,
+    Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, Says, connect, exchange, get, get_of,
+    loopback, member, scratch, session_lines, session_lines_of, wait_until,
 };
 
 const INSTANCE: &str = "/api/v1/instance";
@@ -799,6 +799,7 @@ fn the_core_is_told_what_there_is_for_the_name() {
         let told = |name: &str| CertificateReport {
             name: vilicus_types::InstanceName::new(name).expect("a name"),
             finding: expected.clone(),
+            ends: None,
         };
         assert_eq!(reported(&core), Some(told("home.example.org")));
         core.set(ListenerState {
@@ -809,6 +810,48 @@ fn the_core_is_told_what_there_is_for_the_name() {
         let other = Some(told("other.example.org"));
         wait_until("the other is told", || reported(&core) == other);
     }
+}
+
+/// AC4, AC5: once the bootstrap ended, the end of the instance certificate goes on being told, seldom, and there is none
+/// behind a proxy, where the Core is asked no more.
+#[test]
+fn the_end_of_the_instance_certificate_goes_on_being_told() {
+    let instance = Certificate::that(&Says {
+        names: &["home.example.org"],
+        ..Says::default()
+    });
+    let questions = |core: &FakeCore| {
+        let asked = core.asked();
+        let is_question = |one: &&GatewayRequest| matches!(one, GatewayRequest::Listeners { .. });
+        asked.iter().filter(is_question).count()
+    };
+    let limits = Limits {
+        tell_again: Duration::from_millis(20),
+        ..LIMITS
+    };
+    let started = |kind| {
+        let core = FakeCore::new(ListenerState {
+            bootstrap_complete: true,
+            naming: named("home.example.org"),
+            ..NOT_SET_UP
+        });
+        let gateway = Gateway::new(&[kind], Some(&instance), core.socket.clone(), limits);
+        wait_until("the Core is told", || reported(&core).is_some());
+        (core, gateway)
+    };
+    let (core, _gateway) = started(Kind::Https);
+    let ends = reported(&core).and_then(|report| report.ends);
+    assert!(ends.is_some());
+    let before = questions(&core);
+    wait_until("it is told again", || questions(&core) > before + 2);
+    assert_eq!(reported(&core).and_then(|report| report.ends), ends);
+
+    let (core, _gateway) = started(Kind::Proxy);
+    assert_eq!(reported(&core).and_then(|report| report.ends), None);
+    std::thread::sleep(limits.tell_again * 5);
+    let before = questions(&core);
+    std::thread::sleep(limits.tell_again * 10);
+    assert_eq!(questions(&core), before);
 }
 
 /// AC2, D186: under the chosen name there is the mark, for the page of the setup at its address and for no other, and
@@ -1543,7 +1586,10 @@ fn what_the_core_does_not_say_is_told_once() {
         has,
         Vec::new(),
         tell,
-        Duration::from_millis(5),
+        Limits {
+            ask_again: Duration::from_millis(5),
+            ..LIMITS
+        },
     ));
     let after = |more: usize| {
         let before = core.asked().len();

@@ -11,8 +11,11 @@
 //!
 //! Who may set the instance up, and whether its bootstrap ended, is for [`crate::bootstrap`], and how it gets its name
 //! and its certificate for [`crate::bootstrap::name`]. The Gateway says what it has for that name as it asks about its
-//! listeners. The Core keeps what it said last, and tells it to the operator during the setup. Story 8.1's alert for a
-//! certificate that is about to end is to read it too (AC4 of Story 8.3): it has until when the certificate is good.
+//! listeners. The Core keeps what it said last, and tells it to the operator during the setup.
+//!
+//! Once the instance has its name, the Gateway goes on to say until when its certificate is good, and the Core looks with
+//! its own clock whether that is within the lead time of the operator's settings ([`Setup::end_is_near`]). A proxy's
+//! certificate is the operator's own to watch, and the Gateway says no end of it.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -29,7 +32,7 @@ use vilicus_proto::gateway::{
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_types::{
     CallId, CertificateSource, ClientError, ClientFacingError, ErrorCode, Id, InstanceName,
-    MessageKey, Partition, RetryClass, is_private_address,
+    MessageKey, Partition, RetryClass, UtcMillis, is_private_address,
 };
 
 use crate::audit::Trail;
@@ -91,6 +94,8 @@ impl ClientFacingError for GatewayRefused {
 /// The temporary certificate, until the instance has its own.
 #[derive(Default)]
 pub struct Setup {
+    /// How long before the end of the instance certificate it is told.
+    lead_time: Duration,
     state: Mutex<State>,
 }
 
@@ -100,6 +105,8 @@ struct State {
     temporary: Option<Temporary>,
     /// What the Gateway said last that it has for the name it was told.
     report: Option<CertificateReport>,
+    /// The end of the certificate that was told to be near.
+    told: Option<UtcMillis>,
 }
 
 struct Temporary {
@@ -111,6 +118,14 @@ struct Temporary {
 }
 
 impl Setup {
+    /// One that tells the end of the instance certificate `lead_time` before.
+    pub(crate) fn telling(lead_time: Duration) -> Self {
+        Self {
+            lead_time,
+            state: Mutex::default(),
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -133,6 +148,17 @@ impl Setup {
         let state = self.state();
         let report = state.report.as_ref().filter(|report| report.name == *name);
         report.map(|report| report.finding.clone())
+    }
+
+    /// The end of the certificate the Gateway has for `name`, when it is near at `now` or was before. Each end is told
+    /// once.
+    fn end_is_near(&self, name: &InstanceName, now: UtcMillis) -> Option<UtcMillis> {
+        let mut state = self.state();
+        let report = state.report.as_ref().filter(|report| report.name == *name);
+        let ends = report.and_then(|report| report.ends)?;
+        let lead_time = i64::try_from(self.lead_time.as_millis()).unwrap_or(i64::MAX);
+        let is_near = ends.as_millis().saturating_sub(now.as_millis()) <= lead_time;
+        (is_near && state.told.replace(ends) != Some(ends)).then_some(ends)
     }
 
     /// Whether the Gateway has what it takes for a browser to reach the instance under `name`, whose certificate comes
@@ -302,6 +328,14 @@ impl GatewayService {
             Err(_) => Naming::Unread,
         };
         page.state().report = certificate;
+        if let Naming::Named(name) = &naming
+            && let Some(ends) = page.end_is_near(name, self.clocks.read().wall)
+        {
+            log::line(format_args!(
+                "the certificate of {name} ends at {ends}, and no device reaches this instance after that. Renew it, \
+                 then run systemctl reload-or-restart vilicus-gateway"
+            ));
+        }
         let chosen = self.names.chosen().await;
         let state = page.listeners(setup, naming, bootstrap.is_complete(), self.clocks.read())?;
         Ok(ListenerState { chosen, ..state })

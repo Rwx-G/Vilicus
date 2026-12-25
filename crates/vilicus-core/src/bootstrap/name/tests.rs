@@ -71,6 +71,7 @@ impl Host {
         let report = CertificateReport {
             name: name(text),
             finding,
+            ends: None,
         };
         self.names().setup.say(report);
         self.wait(self.names().chosen())

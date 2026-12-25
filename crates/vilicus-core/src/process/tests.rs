@@ -63,7 +63,7 @@ fn prepare_it(
     directory: &RuntimeDirectory<'_>,
     stop: &Stop,
 ) -> Result<Option<Sockets>, StartError> {
-    let names = setup_of(execution, paths);
+    let names = setup_of(execution, paths, &Settings::default());
     prepare(runtime, execution, paths, directory, stop, &names)
 }
 
@@ -268,7 +268,7 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
     let (runtime, execution) = started();
     let started = |runtime: &Runtime| {
         let directory = optional(&directory);
-        let names = setup_of(&execution, &paths);
+        let names = setup_of(&execution, &paths, &Settings::default());
         let stop = Stop::default();
         let sockets = prepare(runtime, &execution, &paths, &directory, &stop, &names)?;
         let sockets = sockets.as_ref().expect("open");

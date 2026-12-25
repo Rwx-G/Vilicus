@@ -7,7 +7,7 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
-use vilicus_types::{Id, InstanceName};
+use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::client::{
     CertificateFinding, DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
@@ -339,14 +339,18 @@ pub struct CertificateReport {
     pub name: InstanceName,
     /// What it has.
     pub finding: CertificateFinding,
+    /// The end of the certificate it was given for the name, also of one that is over. A proxy's is not known.
+    pub ends: Option<UtcMillis>,
 }
 
 impl Wire for CertificateReport {
     fn to_cbor(&self) -> Cbor {
-        wire::record([
+        let always = [
             ("name", self.name.to_cbor()),
             ("finding", self.finding.to_cbor()),
-        ])
+        ];
+        let ends = self.ends.map(|ends| ("ends", ends.to_cbor()));
+        wire::record(always.into_iter().chain(ends))
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
@@ -354,6 +358,7 @@ impl Wire for CertificateReport {
         let report = Self {
             name: fields.required("name")?,
             finding: fields.required("finding")?,
+            ends: fields.optional("ends")?,
         };
         fields.finish()?;
         Ok(report)
@@ -809,6 +814,10 @@ mod tests {
     fn report(finding: CertificateFinding) -> CertificateReport {
         CertificateReport {
             name: InstanceName::new("home.example.org").expect("a name"),
+            ends: match &finding {
+                CertificateFinding::Ready(ready) => Some(ready.valid_until),
+                _ => None,
+            },
             finding,
         }
     }

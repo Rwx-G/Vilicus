@@ -32,10 +32,19 @@ fn finding(chain: &[&Certificate]) -> CertificateFinding {
     });
     let name = InstanceName::new(NAME).expect("a name");
     let now = UnixTime::since_unix_epoch(Duration::from_secs(NOW));
-    let (finding, problem) = given.finding(&name, now);
-    let is_ready = matches!(finding, CertificateFinding::Ready(_));
-    assert_eq!(problem.is_none(), is_ready, "{problem:?}");
-    finding
+    let found = given.finding(&name, now);
+    let expected = match &found.finding {
+        CertificateFinding::Ready(ready) => Some(ready.valid_until),
+        // The last second of 2029: one that is over still says when that was, for the alert.
+        CertificateFinding::Expired => {
+            Some(UtcMillis::parse_rfc3339("2029-12-31T23:59:59Z").expect("valid"))
+        }
+        _ => None,
+    };
+    assert_eq!(found.ends, expected);
+    let is_ready = matches!(found.finding, CertificateFinding::Ready(_));
+    assert_eq!(found.problem.is_none(), is_ready, "{:?}", found.problem);
+    found.finding
 }
 
 fn ready(has_own_authority: bool) -> CertificateFinding {
@@ -131,7 +140,7 @@ fn files_that_make_no_pair_are_told_apart() {
             Err(error) => Given::Refused(error),
         };
         assert!(given.tls().is_none());
-        given.finding(&name, UnixTime::now()).0
+        given.finding(&name, UnixTime::now()).finding
     };
     let remove = |directory: &std::path::Path, name| {
         std::fs::remove_file(directory.join(name)).expect("removed");

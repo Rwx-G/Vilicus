@@ -31,6 +31,15 @@ pub(crate) enum Given {
     Refused(CertificateError),
 }
 
+/// What there is for a name.
+pub(crate) struct Found {
+    pub(crate) finding: CertificateFinding,
+    /// The end of the certificate, once it is known to be one for the name.
+    pub(crate) ends: Option<UtcMillis>,
+    /// For the operator, what is wrong with it.
+    pub(crate) problem: Option<String>,
+}
+
 /// A moment after the end of any certificate, whose last year is 9999.
 const AFTER_ALL: Duration = Duration::from_secs(1 << 40);
 
@@ -43,12 +52,8 @@ impl Given {
         }
     }
 
-    /// What this is for the instance `name` at `now`, and for the operator what is wrong with it.
-    pub(crate) fn finding(
-        &self,
-        name: &InstanceName,
-        now: UnixTime,
-    ) -> (CertificateFinding, Option<String>) {
+    /// What this is for the instance `name` at `now`.
+    pub(crate) fn finding(&self, name: &InstanceName, now: UnixTime) -> Found {
         let finding = match self {
             Self::Nothing => CertificateFinding::Missing,
             Self::Refused(CertificateError::Missing(_)) => CertificateFinding::Incomplete,
@@ -57,15 +62,31 @@ impl Given {
             }
             Self::Refused(_) => CertificateFinding::Unreadable,
             Self::Pair(instance) => match examine(&instance.chain, name, now) {
-                Ok(ready) => CertificateFinding::Ready(ready),
-                Err(error) => return (refused(&error), Some(error.to_string())),
+                Ok(ready) => {
+                    return Found {
+                        ends: Some(ready.valid_until),
+                        finding: CertificateFinding::Ready(ready),
+                        problem: None,
+                    };
+                }
+                Err(error) => {
+                    return Found {
+                        finding: refused(&error),
+                        ends: end_of(&error),
+                        problem: Some(error.to_string()),
+                    };
+                }
             },
         };
         let problem = match self {
             Self::Refused(error) => Some(error.to_string()),
             Self::Nothing | Self::Pair(_) => None,
         };
-        (finding, problem)
+        Found {
+            finding,
+            ends: None,
+            problem,
+        }
     }
 }
 
@@ -90,22 +111,25 @@ fn examine(
     let verify =
         |at| verify_server_cert_signed_by_trust_anchor(&leaf, &authorities, rest, at, algorithms);
     verify(now)?;
-    let valid_until = match verify(UnixTime::since_unix_epoch(AFTER_ALL)) {
-        Err(Error::InvalidCertificate(Refusal::ExpiredContext { not_after, .. })) => not_after,
-        Err(error) => return Err(error),
-        Ok(()) => return Err(none),
-    };
-    let millis = i64::try_from(valid_until.as_secs().saturating_mul(1000));
-    let valid_until = millis
-        .ok()
-        .and_then(|millis| UtcMillis::from_millis(millis).ok());
+    let over = verify(UnixTime::since_unix_epoch(AFTER_ALL))
+        .err()
+        .ok_or_else(|| none.clone())?;
     Ok(ReadyCertificate {
-        valid_until: valid_until.ok_or(none)?,
+        valid_until: end_of(&over).ok_or(over)?,
         has_own_authority: authorities
             .roots
             .first()
             .is_some_and(|anchor| is_named_twice(authority, &anchor.subject)),
     })
+}
+
+/// The end of the certificate that `error` says is over.
+fn end_of(error: &Error) -> Option<UtcMillis> {
+    let Error::InvalidCertificate(Refusal::ExpiredContext { not_after, .. }) = error else {
+        return None;
+    };
+    let millis = i64::try_from(not_after.as_secs().saturating_mul(1000)).ok()?;
+    UtcMillis::from_millis(millis).ok()
 }
 
 /// Whether `subject` is in `certificate` twice: as its subject, and as who gave it.

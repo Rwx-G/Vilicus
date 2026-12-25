@@ -1080,9 +1080,17 @@ for (const browser of BROWSERS) {
       await button("action.sign_in").click();
       await title("session.signed_in").waitFor();
       const polls = () => sent.filter((path) => path === AGAIN).length;
+      // The clock stands still while something is asked, however long this host takes for it.
+      const isAsking = () =>
+        page.evaluate(async () => {
+          const { held, pending } = await navigator.locks.query();
+          return [...held, ...pending].some(({ name }) => name === "vilicus-session");
+        });
       const passUntil = (what, isSo) =>
         until(what, async () => {
-          await page.clock.runFor(500);
+          if (!isSo() && streams().length === 0 && !(await isAsking())) {
+            await page.clock.runFor(500);
+          }
           return isSo();
         });
       // How long each wait is, `web/test/changes.test.mjs` says: here the store and the keys of the browser take a time

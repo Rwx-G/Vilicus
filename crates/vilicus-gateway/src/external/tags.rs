@@ -150,6 +150,8 @@ pub(super) enum Name {
     Foreign(ForeignLanguage),
     /// It goes, and its text stays.
     Other,
+    /// It goes and holds nothing, or is there whatever the tags say.
+    OtherVoid,
 }
 
 impl Name {
@@ -158,6 +160,9 @@ impl Name {
             b"area" => Self::Area,
             b"script" | b"style" | b"template" | b"title" | b"iframe" | b"noembed"
             | b"noframes" => Self::Dropped,
+            b"base" | b"basefont" | b"bgsound" | b"body" | b"embed" | b"frame" | b"frameset"
+            | b"head" | b"html" | b"image" | b"img" | b"input" | b"keygen" | b"link" | b"meta"
+            | b"param" | b"source" | b"track" => Self::OtherVoid,
             name => match (ForeignLanguage::of(name), Element::named(name)) {
                 (Some(language), _) => Self::Foreign(language),
                 (None, Some(element)) => Self::Shown(element),

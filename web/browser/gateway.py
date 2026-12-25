@@ -33,7 +33,10 @@ CREDENTIALS = Path("/run/credentials") / UNIT
 
 def certificates(name: str, tls: Path) -> None:
     """A CA and a certificate of it for `name`, whose key the test's own servers use too: that of the attacker's names
-    has it as well."""
+    has it as well.
+
+    Somebody installs this CA on their own phone (`external.sh --phone`). So it is good for the names of the test
+    alone and for a short time, and its key is gone before anything is served."""
 
     new_key = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-noenc")
 
@@ -48,9 +51,16 @@ def certificates(name: str, tls: Path) -> None:
             *key,
         )
 
-    request("-subj", "/CN=Vilicus test CA", *new_key, "-keyout", "/run/ca.key", "-out", str(tls / "ca.pem"))
+    # An address is no name, and has to be left out by itself.
+    names = f"critical,permitted;DNS:{name},permitted;DNS:{ATTACKER},excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:::/::"
+    request(
+        *("-subj", "/CN=Vilicus test CA", *new_key, "-keyout", "/run/ca.key", "-out", str(tls / "ca.pem")),
+        *("-addext", "basicConstraints=critical,CA:TRUE,pathlen:0", "-addext", "keyUsage=critical,keyCertSign"),
+        *("-addext", "extendedKeyUsage=serverAuth", "-addext", f"nameConstraints={names}"),
+    )
     certificate(name, "certificate.pem", *new_key, "-keyout", str(tls / "key.pem"))
     certificate(f"*.{ATTACKER}", "attacker.pem", "-key", str(tls / "key.pem"))
+    Path("/run/ca.key").unlink()
     (tls / "key.pem").chmod(0o644)
     CREDENTIALS.mkdir(parents=True)
     for credential, file in (("vilicus.tls-certificate", "certificate.pem"), ("vilicus.tls-key", "key.pem")):

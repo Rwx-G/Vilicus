@@ -11,10 +11,11 @@ use vilicus_types::{Id, Partition};
 
 use crate::passkeys::access::Access;
 
-/// The external content of a record, and the partition the record is in.
+/// The external content of a record, as [`ExternalContent`] has it, and the partition the record is in.
 pub(super) struct Found {
     pub(super) partition: Partition,
-    pub(super) content: ExternalContent,
+    pub(super) html: String,
+    pub(super) is_cut: bool,
 }
 
 /// The external content of the record `id`, which `find` looks for, as far as the member of `session` may see it: in
@@ -29,9 +30,14 @@ pub(super) async fn content_of(
     access.session(session)?;
     let found = find(id).await;
     // Again, since it may have ended while the record was read.
-    let own = Partition::Member(access.session(session)?.member);
-    let found = found.filter(|found| found.partition == own);
-    found.map(|found| found.content).ok_or(ApiError::NotFound)
+    let member = access.session(session)?.member;
+    let found = found.filter(|found| found.partition == Partition::Member(member));
+    let found = found.ok_or(ApiError::NotFound)?;
+    Ok(ExternalContent {
+        member,
+        html: found.html,
+        is_cut: found.is_cut,
+    })
 }
 
 #[cfg(test)]

@@ -455,7 +455,6 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         changes_state,
         needs_session: false,
         of_setup: false,
-        reads_content: false,
         ask: |_, _, _| Ok(Ask::read(GatewayRequest::Instance)),
         answer: |_, _| None,
     }
@@ -573,6 +572,7 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::LoggedOut(LogoutScope::ThisSession),
         GatewayReply::StepUp(StepUpResult::Done),
         GatewayReply::ExternalContent(ExternalContent {
+            member: member(),
             html: String::new(),
             is_cut: false,
         }),

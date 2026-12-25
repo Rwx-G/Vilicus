@@ -35,12 +35,15 @@ test("a host that only looks like another is told as what it is", () => {
 });
 
 test("of a long host the end stands out, where the name is that somebody registered", () => {
-  for (const [name, beginning, ending] of [
+  for (const [name, beginning, ending, isWarned = beginning !== ""] of [
     ["www.bank.example.login.evil.example", "www.bank.example.", "login.evil.example"],
     ["example.com.evil.co.uk", "example.com.", "evil.co.uk"],
     ["a.b.evil.example.", "a.", "b.evil.example."],
     ["a.b.evil.example:8443", "a.", "b.evil.example:8443"],
     ["www.example.com", "", "www.example.com"],
+    ["www.example.co.uk", "www.", "example.co.uk", false],
+    ["www.www.example.co.uk", "www.www.", "example.co.uk"],
+    ["mail.example.co.uk", "mail.", "example.co.uk"],
     ["localhost", "", "localhost"],
     ["192.0.2.10", "", "192.0.2.10"],
     ["192.0.2.10:8443", "", "192.0.2.10:8443"],
@@ -48,7 +51,7 @@ test("of a long host the end stands out, where the name is that somebody registe
   ]) {
     const { host, warnings } = view(`https://${name}/www.bank.example`);
     assert.deepEqual(host, { beginning, ending }, name);
-    assert.deepEqual(warnings, beginning === "" ? [] : ["content.link.long_name"], name);
+    assert.deepEqual(warnings, isWarned ? ["content.link.long_name"] : [], name);
   }
 });
 
@@ -56,7 +59,8 @@ test("what stands before the host is no host", () => {
   for (const address of ["https://example.com@attacker.example/", "https://example.com:443@attacker.example/", "https://:x@attacker.example/", "ftp://example.com@attacker.example/", "ssh://example.com@attacker.example/"]) {
     const link = view(address);
     assert.equal(whole(link), "attacker.example", address);
-    assert.deepEqual(link.warnings, ["content.link.user"], address);
+    const warnings = address.startsWith("https:") ? [] : ["content.link.runs"];
+    assert.deepEqual(link.warnings, [...warnings, "content.link.user"], address);
   }
   // A backslash ends a host in a browser.
   assert.equal(whole(view("https://attacker.example\\@example.com/")), "attacker.example");
@@ -72,9 +76,17 @@ test("what is no website is told as such, with the host it has", () => {
     ["JavaScript:alert(1)", "content.link.script", null, ["content.link.runs"]],
     ["data:text/html,x", "content.link.script", null, ["content.link.runs"]],
     ["vbscript:x", "content.link.script", null, ["content.link.runs"]],
-    ["intent://example.com/#Intent;end", "content.link.app", "example.com"],
-    ["file:///path/to/file", "content.link.app"],
-    ["ftp://example.com/", "content.link.app", "example.com"],
+    ["filesystem:https://example.com/x", "content.link.app", null, ["content.link.runs"]],
+    ["view-source:https://example.com/", "content.link.app", null, ["content.link.runs"]],
+    ["ms-msdt:/id", "content.link.app", null, ["content.link.runs"]],
+    ["search-ms:query=x", "content.link.app", null, ["content.link.runs"]],
+    ["intent://example.com/#Intent;end", "content.link.app", "example.com", ["content.link.runs"]],
+    ["file:///path/to/file", "content.link.app", null, ["content.link.runs"]],
+    ["file://example.com/x.exe", "content.link.app", "example.com", ["content.link.runs"]],
+    ["ftp://example.com/", "content.link.app", "example.com", ["content.link.runs"]],
+    // What only begins as one that may be copied.
+    ["httpsx://example.com/", "content.link.app", "example.com", ["content.link.runs"]],
+    ["telnet://example.com/", "content.link.app", "example.com", ["content.link.runs"]],
     ["example.com/path", "content.link.incomplete"],
     ["//example.com/path", "content.link.incomplete"],
     ["https://", "content.link.incomplete"],
@@ -84,7 +96,7 @@ test("what is no website is told as such, with the host it has", () => {
     assert.equal(link.what, what, address);
     assert.equal(whole(link), host, address);
     assert.deepEqual(link.warnings, warnings, address);
-    assert.equal(link.isToCopy, !/script|incomplete/.test(what), address);
+    assert.equal(link.isToCopy, /web|mail|phone/.test(what), address);
     assert.equal(link.address.toLowerCase(), address.toLowerCase());
   }
   assert.deepEqual(view(undefined), { shown: "x", address: null, host: null, what: "content.link.too_long", warnings: [], isToCopy: false });

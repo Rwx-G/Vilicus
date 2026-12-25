@@ -21,7 +21,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
 | `build.mjs` | Writes the bundle, `crates/vilicus-gateway/client/`, which is committed as it is built and never edited. It is in that crate because a shipped crate compiles its own files alone (D102) |
 | `lint.mjs` | What the client may use of the platform and of Lit. The rest is refused, above all the ways from a string to HTML |
-| `catalogs.mjs` | Says what a catalog lacks: a text, a place in it, a form of a number, a mark of French |
+| `catalogs.mjs` | Says what a catalog lacks: a text, a place in it, a form of a number, a mark of French, a translation |
 | `words.mjs` | What a script is made of, to hold the bundle to its sources without the word of esbuild |
 | `LICENSE-LIT.txt` | The licence of Lit, which the package ships |
 | `test/` | The tests that need no browser |
@@ -39,7 +39,9 @@ bash web/browser/run.sh <path of vilicus, built for Debian 13>
 
 ## Texts
 
-Whatever a person reads or hears comes from `text("a.key")`, and the lint refuses it otherwise. A new text goes into both catalogs, under the same key; English is written first, and says what places the text has:
+Whatever a person reads or hears comes from `text("a.key")`. The lint refuses it otherwise, in what `render` and the methods of type `TemplateResult` return, in templates and in what is shown of an element. It catches mistakes and is no proof: what a text is given is followed through the variables of the module, and not into a parameter, a member or another module. A style sheet has no string but an empty one, and no value of the script.
+
+A new text goes into both catalogs, under the same key; English is written first, and says what places the text has:
 
 ```ts
 "list.shared": "{who:text} shared this list on {when:instant}.",
@@ -52,11 +54,11 @@ An error of the API has its text under its message key. `web/check.sh`, which CI
 
 How they are written:
 
-- Plain words, short sentences, no exclamation. Say what happened, then what the person can do. The same words for the same thing, those of the glossary (`doc/README.md`).
+- Plain words, short sentences, no exclamation. Say what happened, then what the person can do. Each text is read alone: it names Vilicus, and not *it*. A request that may have been done says what a second one could do. The same words for the same thing, those of the glossary (`doc/README.md`).
 - French says *vous*, to children too. It does not make a word agree with the reader, whose gender it does not know: *Aucune session ouverte*, and not *Vous n'êtes pas connecté*.
-- French terms: household, *foyer*; member, *membre*; instance, *instance*; passphrase, *phrase secrète*; to sign in, *se connecter*; session, *session*; setup, *configuration*; server, *serveur*.
+- French terms: household, *foyer*, but *le réseau de la maison*; member, *membre*; instance, *instance*; passphrase, *phrase secrète*; to sign in, *se connecter*; session, *session*; setup, *configuration*; server, *serveur*.
 - Titles and buttons have a capital on their first word alone, in both languages, and no full stop. A button is a verb, in French in the infinitive.
-- French has a narrow no-break space (`\u202f`) before `;`, `:`, `!` and `?` and inside « », the apostrophe ’, and a no-break space (`\u00a0`) between a number and its noun. The two spaces are written as escapes, so that they are seen in a review.
+- French has a narrow no-break space (`\u202f`) before `;`, `:`, `!` and `?` and inside « », the apostrophe ’, and a no-break space (`\u00a0`) between a number and its noun. `catalogs.mjs` asks for them, and leaves alone a time (10:30), an address and "de 10 à 20". The two spaces are written as escapes, so that they are seen in a review.
 
 ## Tests in browsers, types and packages
 

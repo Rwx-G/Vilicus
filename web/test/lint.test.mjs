@@ -129,7 +129,7 @@ test("what is around the refused passes", () => {
 
 test("what the client is written with passes", () => {
   const source = `
-    import { css, html, LitElement } from "lit";
+    import { css, html } from "lit";
     import { text } from "./text.ts";
     import logo from "../../doc/assets/logo.svg";
     const run = () => {}, value = 1, key = 1, id = 1;
@@ -149,10 +149,11 @@ test("what the client is written with passes", () => {
 });
 
 /** What a module that shows something has. */
-const SHOWS = `import { html, nothing } from "lit"; import { text } from "./text.ts";
+const SHOWS = `import { css, html, nothing } from "lit"; import { text } from "./text.ts";
   const element = 1, isIn = 1, link = 1, shown = 1;`;
 const ofTexts = (source) => found(SHOWS + source).filter((violation) => /catalog/.test(violation));
 
+const style = (rules) => `css\`${rules}\`;`;
 const UNTRANSLATED = {
   "words in a template": "html`<p>Sign in</p>`;",
   "one word": "html`<p>Retry</p>`;",
@@ -180,7 +181,26 @@ const UNTRANSLATED = {
   "words given to a text within a sum": 'document.title = text("page.title", { page: isIn + "retry" });',
   "a sentence anywhere else": 'const label = "Sign in";',
   "a sentence in a template of strings": "const label = `Sign in ${shown}`;",
-  "a text of a style sheet": "import { css } from \"lit\"; css`p::before { content: \"New\"; }`;",
+  "a string that render gives": 'class A { render() { return "retry"; } }',
+  "a name that render gives": 'class A { render() { const label = "retry"; return label; } }',
+  "a list that render gives": 'class A { render() { return [text("name"), "retry"]; } }',
+  "a string that render gives in one case": 'class A { render() { if (isIn) { return "retry"; } return nothing; } }',
+  "a render that is no method": 'class A { render = () => "retry"; }',
+  "a string under the type of a template": 'class A { part(): TemplateResult { return "retry" as unknown as TemplateResult; } }',
+  "what is added to a member": 'document.title += "retry";',
+  "a member that had nothing": 'document.title ||= "retry";',
+  "a member that was not there": 'document.title ??= "retry";',
+  "a constant given to a text": 'const page = "retry"; text("page.title", { page });',
+  "a constant given under another name": 'const label = "retry"; text("page.title", { page: label });',
+  "a constant that holds what is given": 'const values = { page: "retry" }; text("page.title", values);',
+  "a constant that is spread": 'const values = { page: "retry" }; text("page.title", { ...values });',
+  "a constant made of another": 'const label = "retry", page = label; text("page.title", { page });',
+  "a text of a style sheet": style('p::before { content: "New"; }'),
+  "one that a property of the client holds": style('p { --l: "New"; } p::before { content: var(--l); }'),
+  "a mark of a list": style('li { list-style-type: "New"; }'),
+  "quotation marks": style('p { quotes: "New" ""; } p::before { content: open-quote; }'),
+  "a value in a style sheet": style("p::before { content: ${shown}; }"),
+  "an attribute that a style sheet shows": style("p::before { content: attr(class); }"),
 };
 for (const [name, source] of Object.entries(UNTRANSLATED)) {
   test(`Story 7.4, AC1: refused outside the catalogs: ${name}`, () => {
@@ -199,6 +219,17 @@ test("Story 7.4, AC1: another text() than that of the catalogs is none", () => {
   assert.deepEqual(violations(api, "pages/one.ts", `import { html } from "lit"; import { text } from "../text.ts"; ${shown}`), []);
 });
 
+test("Story 7.4, AC1: nothing and html are those of Lit", () => {
+  const from = 'import { text } from "./text.ts";';
+  const own = [
+    `import { html } from "lit"; ${from} const nothing = "retry"; html\`<p>\${nothing}</p>\`;`,
+    `${from} const html = () => "retry"; class A { render() { return html\`\`; } }`,
+  ];
+  for (const source of own) {
+    assert.match(found(source).join(), /no text of the catalogs/, source);
+  }
+});
+
 test("Story 7.4, AC1: what comes from the catalogs passes, and so does a literal nobody is shown", () => {
   const source = `
     class A {
@@ -215,6 +246,9 @@ test("Story 7.4, AC1: what comes from the catalogs passes, and so does a literal
     }
     if (isIn) { throw new RangeError("not the digits of an integer"); }
     const kinds = { kind: "no_answer", title: "instance.failed", type: "text/html" };
+    const seconds = 10;
+    text("instance.asks_again", { seconds });
+    css\`/* the browser's */ p::after { content: ""; }\`;
   `;
   assert.deepEqual(ofTexts(source), []);
 });
@@ -231,7 +265,9 @@ test("Story 7.4, AC1: the document and the style sheet have no words of their ow
   for (const html of ["<title>Vilicus</title>", '<img alt="Logo" />', "<p>{{name}}!</p>"]) {
     assert.equal(wordsOutside("index.html", html).length, 1, html);
   }
-  assert.equal(wordsOutside("client.css", "p::after { content: 'New'; }").length, 1);
+  for (const css of ["p::after { content: 'New'; }", 'p { --l: "New"; }', "p::after { content: attr(class); }"]) {
+    assert.equal(wordsOutside("client.css", css).length, 1, css);
+  }
 });
 
 test("a violation says where it is", () => {

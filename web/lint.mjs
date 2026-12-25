@@ -6,6 +6,8 @@
 // template, in an attribute or a member that is shown or read out, in a style sheet or in the document. What stands
 // there is a call of `text`, or a template that is held to the same. Other literals are left alone, but for a
 // sentence, which no module but a catalog has a use for. An error that is thrown is for developers, and may have one.
+// This finds mistakes, and proves nothing: what a text is given is followed through the variables of its own module,
+// and not into a parameter, a member or another module.
 //
 // Held here alone: a template of Lit is written as a template. One made by hand would have its text passed through
 // Lit's own Trusted Types policy, so the browser would not refuse it. Stores and cookies: no policy covers them.
@@ -68,8 +70,11 @@ const isShown = (name) => SHOWN.has(name?.replaceAll(/[-.?@]/g, "").toLowerCase(
 const CATALOGS = languages.map((language) => `text/${language}.ts`);
 const TEXTS_MODULE = "text.ts";
 const SENTENCE = /\p{L}\s+\p{L}/u;
-/** Text that a style sheet shows. */
-const STYLED_TEXT = /\bcontent\s*:[^;}]*?(?:"[^"]*[^"\s][^"]*"|'[^']*[^'\s][^']*')/;
+/**
+ * Whether the style sheet `source` could show a text. Many properties do, by way of others too, so it has no string
+ * but an empty one. A selector or an address needs no quotation marks.
+ */
+const isStyledText = (source) => /["']|\battr\(/.test(source.replaceAll(/\/\*.*?\*\/|""|''/gs, " "));
 
 const DECLARATIONS = new Set([
   SyntaxKind.VariableDeclaration,
@@ -86,6 +91,14 @@ const DECLARATIONS = new Set([
 const KEYED = new Set([
   SyntaxKind.PropertyAssignment,
   SyntaxKind.PropertyDeclaration,
+  SyntaxKind.MethodDeclaration,
+  SyntaxKind.GetAccessor,
+  SyntaxKind.SetAccessor,
+]);
+const FUNCTIONS = new Set([
+  SyntaxKind.ArrowFunction,
+  SyntaxKind.FunctionExpression,
+  SyntaxKind.FunctionDeclaration,
   SyntaxKind.MethodDeclaration,
   SyntaxKind.GetAccessor,
   SyntaxKind.SetAccessor,
@@ -107,6 +120,10 @@ const isAmbient = ({ kind, modifiers }) =>
   kind !== SyntaxKind.PropertyDeclaration &&
   (modifiers?.some((modifier) => modifier.kind === SyntaxKind.DeclareKeyword) ?? false);
 const isName = ({ kind }) => kind === SyntaxKind.Identifier;
+const isAssignment = ({ kind }) => kind >= SyntaxKind.FirstAssignment && kind <= SyntaxKind.LastAssignment;
+/** A method that says it gives a template. */
+const isOfTemplate = ({ kind, type }) =>
+  kind === SyntaxKind.MethodDeclaration && type?.typeName?.text === "TemplateResult";
 const isWholeText = ({ kind }) =>
   kind === SyntaxKind.StringLiteral || kind === SyntaxKind.NoSubstitutionTemplateLiteral;
 
@@ -154,8 +171,10 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
   /** The constant tables written in the module: their members may be looked up by a name that is not written out. */
   const tables = new Set();
   const isTextsModule = (from) => posix.join(posix.dirname(place), from) === TEXTS_MODULE;
-  /** What the module has of its own that is shown: `text` of the catalogs, and methods that give a template. */
-  const shows = { text: false, methods: new Set() };
+  /** What the module has that is shown: `text` of the catalogs, names of Lit, and methods that give a template. */
+  const shows = { text: false, lit: new Set(), methods: new Set() };
+  /** What the variables of the module begin with, by their names. */
+  const beginnings = new Map();
   const gather = (node) => {
     if (isAmbient(node)) {
       return;
@@ -164,8 +183,14 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
       const names = node.importClause?.namedBindings?.elements ?? [];
       shows.text ||= names.some(({ name, propertyName }) => name.text === "text" && !propertyName);
     }
-    // The compiler holds the method to the type it says.
-    if (node.kind === SyntaxKind.MethodDeclaration && isName(node.name) && node.type?.typeName?.text === "TemplateResult") {
+    if (node.kind === SyntaxKind.ImportSpecifier && node.parent.parent.parent.moduleSpecifier.text === "lit") {
+      shows.lit.add(node.name.text);
+    }
+    if (node.kind === SyntaxKind.VariableDeclaration && isName(node.name) && node.initializer) {
+      const { text: name } = node.name;
+      beginnings.set(name, [...(beginnings.get(name) ?? []), node.initializer]);
+    }
+    if (isOfTemplate(node)) {
       shows.methods.add(node.name.text);
     }
     if (DECLARATIONS.has(node.kind) && node.name && isName(node.name)) {
@@ -197,6 +222,8 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     expression.text === "text" &&
     shows.text &&
     declared.get("text") === 1;
+  /** `name`, as Lit gives it. */
+  const isLits = (node, name) => isName(node) && node.text === name && shows.lit.has(name) && declared.get(name) === 1;
   /** Refuses what is shown to a person and is neither a text of the catalogs nor a template. */
   const shown = (node) => {
     const { kind } = node;
@@ -205,24 +232,43 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     } else if (kind === SyntaxKind.ConditionalExpression) {
       shown(node.whenTrue);
       shown(node.whenFalse);
-    } else if (!isText(node) && !isTemplate(node) && !(isName(node) && node.text === "nothing")) {
+    } else if (!isText(node) && !isTemplate(node) && !isLits(node, "nothing")) {
       refuse(node, "what is shown here is no text of the catalogs: use text() of web/src/text.ts, or a template");
     }
   };
   /** A template, or a call of a method that gives one. */
   const isTemplate = ({ kind, tag, expression }) =>
-    (kind === SyntaxKind.TaggedTemplateExpression && tag.text === "html") ||
+    (kind === SyntaxKind.TaggedTemplateExpression && isLits(tag, "html")) ||
     (kind === SyntaxKind.CallExpression &&
       expression.kind === SyntaxKind.PropertyAccessExpression &&
       expression.expression.kind === SyntaxKind.ThisKeyword &&
       shows.methods.has(expression.name.text));
-  /** What stands at the places of a text is a value or another text, and no word written there. */
-  const given = (node) => {
+  /** What stands at the places of a text is a value or another text, and no word written there or in a variable. */
+  const given = (node, followed = new Set()) => {
     if (TEXTS.has(node.kind) && /\p{L}/u.test(node.text)) {
       refuse(node, "a text is given words that are in no catalog");
     }
-    if (!isText(node)) {
-      node.forEachChild(given);
+    if (isText(node)) {
+      return;
+    }
+    const isMember = node.parent.name === node && node.parent.kind !== SyntaxKind.ShorthandPropertyAssignment;
+    if (isName(node) && !isMember && !followed.has(node.text)) {
+      followed.add(node.text);
+      for (const beginning of beginnings.get(node.text) ?? []) {
+        given(beginning, followed);
+      }
+    }
+    node.forEachChild((child) => {
+      given(child, followed);
+    });
+  };
+  /** What `render`, or a method that says it gives a template, returns. A function within it is one of its own. */
+  const returned = (node) => {
+    if (node.kind === SyntaxKind.ReturnStatement && node.expression) {
+      shown(node.expression);
+    }
+    if (!FUNCTIONS.has(node.kind)) {
+      node.forEachChild(returned);
     }
   };
 
@@ -318,6 +364,13 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     if (KEYED.has(node.kind) && !isName(node.name)) {
       key(node.name);
     }
+    if (isOfTemplate(node) || (KEYED.has(node.kind) && node.name.text === "render")) {
+      if (node.body) {
+        node.body.forEachChild(returned);
+      } else if (node.kind !== SyntaxKind.MethodDeclaration) {
+        refuse(node, "render is no method, so that what it shows is not known to be a text of the catalogs");
+      }
+    }
     switch (node.kind) {
       case SyntaxKind.BindingElement:
         if (node.propertyName && !isName(node.propertyName)) {
@@ -338,7 +391,7 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
         break;
       }
       case SyntaxKind.BinaryExpression:
-        if (node.operatorToken.kind === SyntaxKind.EqualsToken) {
+        if (isAssignment(node.operatorToken)) {
           pattern(node.left);
           const { name, argumentExpression } = node.left;
           if (isShown((name ?? argumentExpression)?.text)) {
@@ -352,7 +405,9 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
         break;
       case SyntaxKind.CallExpression:
         if (isText(node)) {
-          node.arguments.slice(1).forEach(given);
+          for (const argument of node.arguments.slice(1)) {
+            given(argument);
+          }
         }
         if (node.expression.kind === SyntaxKind.ImportKeyword) {
           refuse(node, "a module is imported as the program runs");
@@ -364,8 +419,8 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
       case SyntaxKind.TaggedTemplateExpression:
         if (["html", "svg", "mathml"].includes(node.tag.text)) {
           markup(node.template);
-        } else if (node.tag.text === "css" && STYLED_TEXT.test(node.template.getText(file))) {
-          refuse(node, "a style sheet shows a text that is in no catalog");
+        } else if (node.tag.text === "css" && (node.template.templateSpans || isStyledText(node.template.text))) {
+          refuse(node, "a style sheet has a string or a value, which could show a text that is in no catalog");
         }
         break;
       case SyntaxKind.ImportDeclaration:
@@ -451,7 +506,7 @@ const isOfError = ({ kind, expression }) =>
 export function wordsOutside(path, source) {
   const refused = [`${path}: it shows a text that is in no catalog`];
   if (path.endsWith(".css")) {
-    return STYLED_TEXT.test(source.replaceAll(/\/\*.*?\*\//gs, "")) ? refused : [];
+    return isStyledText(source) ? refused : [];
   }
   const own = source.replaceAll(/\{\{\w+\}\}/g, "");
   const attributes = [...own.matchAll(/([\w-]+)\s*=\s*"\s*[^"\s][^"]*"/g)];

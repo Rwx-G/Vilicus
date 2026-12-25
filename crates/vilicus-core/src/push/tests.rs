@@ -1052,12 +1052,15 @@ fn a_destination_that_is_confirmed_stays_allowed() {
         let core_db = core.core_db.get().expect("open");
         let mut allowing = std::pin::pin!(core.stage.allow(core_db));
         let polled = std::future::poll_fn(|context| Poll::Ready(allowing.as_mut().poll(context)));
-        assert!(polled.await.is_pending());
+        // `core.db` may have answered already.
+        let is_pending = polled.await.is_pending();
         // As `Stage::confirm` does it, after what the other asked of `core.db`.
         let confirmed = core_db.confirm_push_destination(new.clone()).await;
         confirmed.expect("stored");
         core.stage.tests().end(ADMIN, false);
-        allowing.await;
+        if is_pending {
+            allowing.await;
+        }
     });
     assert_eq!(servers.state().allowed, ["one.example.org"]);
 }

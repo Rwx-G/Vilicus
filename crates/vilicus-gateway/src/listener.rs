@@ -48,6 +48,15 @@ impl Kind {
         }
     }
 
+    /// Whether a browser gets here over HTTPS with the certificate of the instance, its own or that of the proxy.
+    /// The temporary one of the setup is none to hold a browser to.
+    pub(crate) const fn has_instance_certificate(self) -> bool {
+        match self {
+            Self::Https | Self::Overlay | Self::Proxy => true,
+            Self::Setup => false,
+        }
+    }
+
     /// Whether a listener of this kind serves `peer`. Until the bootstrap completed, only private addresses
     /// are served, whatever the operator exposed.
     pub(crate) fn takes(self, peer: IpAddr, bootstrap_complete: bool) -> bool {

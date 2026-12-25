@@ -350,6 +350,19 @@ systemctl reload-or-restart vilicus-gateway
 
   These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
+- **HTTPS alone (HSTS).** Once a browser saw the instance under its name with a certificate it trusts, it goes to that
+  name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
+  - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
+    HTTP, `http://<the name>:8123` for example, is no longer reached from these browsers. Names below it are not
+    concerned, nor are addresses.
+  - *If the certificate expires or is lost,* the browser refuses the instance and offers no way past the warning. No data
+    is lost, the Core runs and the host's CLI works. Install a valid certificate for the same name, as above: nothing has
+    to be done on the devices. With a private authority, it has to be one they trust. Watch the expiry.
+  - *After a new installation* open the setup page at the address the Core prints, not at the name: the temporary
+    certificate is for the addresses, and these browsers would refuse it at the name.
+  - *To end it,* the name has to answer `Strict-Transport-Security: max-age=0` over HTTPS with a valid certificate, and
+    each browser has to come once meanwhile. The Gateway has no setting for it: have a reverse proxy put that header in the
+    place of its own. A browser can also forget one name in its own settings.
   `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
 - **Behind a reverse proxy of the same host**, which ends TLS, the Gateway speaks plain HTTP to it on the loopback. Any
   process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the setup of
@@ -357,6 +370,7 @@ systemctl reload-or-restart vilicus-gateway
   meanwhile. It serves no certificate in this mode, that of the setup included: the setup goes through the proxy too.
   The proxy has to pass on the `Host` header of the browser, port included: the pages name the origin of external
   content after it. nginx does it with `proxy_set_header Host $http_host;`, Caddy by itself.
+  The answers hold browsers to HTTPS already (HSTS, above), so the proxy adds no such header of its own.
   In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
 
 ```

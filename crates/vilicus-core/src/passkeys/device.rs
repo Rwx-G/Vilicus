@@ -92,7 +92,7 @@ pub(super) fn has_signed(
 #[cfg(test)]
 mod tests {
     use vilicus_proto::session::SessionSecret;
-    use vilicus_proto::signed::RequestSignature;
+    use vilicus_proto::signed::{COUNTER_HEADER, RequestSignature, SIGNATURE_HEADER, read_counter};
 
     use super::*;
 
@@ -154,6 +154,10 @@ mod tests {
             request.counter -= 1;
             assert!(!has_signed(&key, &session, &request));
         }
+        let first = text("counter")[0].parse::<u64>().expect("a counter");
+        assert_eq!(read_counter(text(COUNTER_HEADER)[0]), Some(first));
+        let sent = RequestSignature::from_text(text(SIGNATURE_HEADER)[0]).expect("a signature");
+        assert_eq!(sent.as_bytes().as_slice(), signatures[0]);
         let twice = &of("hashed_twice")[0];
         assert!(key.verify(&sha256(&made[0]), twice).is_ok());
         assert!(key.verify(&made[0], twice).is_err());

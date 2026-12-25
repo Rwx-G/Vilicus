@@ -1,5 +1,5 @@
 {
- "about": "What the device of a member signs (D122, D184), for the clients that are written in another language. Bytes are in hexadecimal, but for the texts. The key is that of RFC 6979, A.2.5, and the signatures are its deterministic ECDSA with SHA-256, made with the `cryptography` library of Python. ECDSA hashes `bytes` once: `hashed_twice` signs SHA-256 of the first request, and is refused.",
+ "about": "What the device of a member signs, for the clients that are written in another language. The layout of the bytes is in `doc/decisions.md`, D184, point 1. Bytes are in hexadecimal, but for the texts and the headers. The key is that of RFC 6979, A.2.5, an uncompressed point, and the signatures are its deterministic ECDSA with SHA-256, made with the `cryptography` library of Python. A signature is `r || s`, 32 bytes each, big-endian: a library that gives DER, as `SHA256withECDSA` of Android does, needs it converted. ECDSA hashes `bytes` once: `hashed_twice` signs SHA-256 of the first request, and is refused. The first counter of a session is 1, and it is 1 again when the session gets another id. `headers` are those of the first request, as they are sent.",
  "public_key": "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
  "session": "000102030405060708090a0b0c0d0e0f",
  "requests": [
@@ -20,6 +20,10 @@
    "signature": "40ee18354a3397e4c4178cb44b54696d9882e34cac83c79d0a5c504fd8c8949e6a745b5e59c2b888ee04fe52e3d5682416d74076457bfd5fa35d0aa1b1d46baf"
   }
  ],
+ "headers": {
+  "x-vilicus-counter": "1",
+  "x-vilicus-signature": "tRdQGYOTtFW_HAS99lGT7-48UGcvm-FC-6MYoVW_X0xyc91JN3bfRC2OadMQfuMxDWcNm3KVBrPUKMpKQ7Clrg"
+ },
  "hashed_twice": "54a547f5a78c4b3e72b8892bf02f9f9b297dd595d790b117e0e98e9c070ee1611c38fe142cb24993c6051957bbf7b78d5b7a58e4f7a1dbeb1216b284a4e9aacb",
  "opening": {
   "device": "017f22e2-79b0-7cc3-98c4-dc0c0c07398f",

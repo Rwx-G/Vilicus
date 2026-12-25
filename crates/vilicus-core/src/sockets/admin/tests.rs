@@ -808,6 +808,15 @@ fn no_token_is_made_without_a_record() {
     assert_eq!(core.new_token(), Err(AdminRefused::NotRecorded));
     core.writer.set(Mode::Records);
     assert_eq!(core.token(), first);
+
+    // The log fails once the token was made: it is said, and the token is the new one.
+    let mut core = Core::new("admin-token-unrecorded");
+    core.wait_no_longer_than(SPOOLING);
+    let first = core.token();
+    core.writer.set(Mode::Refuses(AuditError::NotRecorded));
+    assert_eq!(core.new_token(), Err(AdminRefused::DoneUnrecorded));
+    core.writer.set(Mode::Records);
+    assert_ne!(core.token(), first);
 }
 
 /// The end is read from `core.db` each time: another part of the Core wrote it.

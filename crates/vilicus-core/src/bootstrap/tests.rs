@@ -2,13 +2,14 @@
 //! back.
 
 use std::fs;
+use std::time::Instant;
 
 use tokio::runtime::Runtime;
 use vilicus_proto::audit::AuditEntry;
 use vilicus_types::Principal;
 
 use super::*;
-use crate::audit::tests::{Mode, PATIENT, SPOOLING, Writer, hash_of_none, trail_to};
+use crate::audit::tests::{LONG, Mode, PATIENT, SPOOLING, Writer, hash_of_none, trail_to};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, create, store_of};
@@ -156,6 +157,14 @@ impl Host {
         run.core_db.stop();
         // Which waits for the thread that has the file.
         drop(run);
+        // The way to the audit writer had the lock of the data as well, and gives it back a little later.
+        let data = fs::File::open(&self.paths.data).expect("there");
+        let deadline = Instant::now() + LONG;
+        while data.try_lock().is_err() {
+            assert!(Instant::now() < deadline, "something keeps the data");
+            self.runtime
+                .block_on(async { tokio::time::sleep(MOMENT).await });
+        }
     }
 
     fn bootstrap(&self) -> &Bootstrap {

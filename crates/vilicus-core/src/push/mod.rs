@@ -438,6 +438,15 @@ pub fn check(destination: &PushDestinationRow) -> core::result::Result<(), Desti
     Ok(())
 }
 
+/// Whether one of `stored`, beside the one that `new` takes the place of, has its server in another range or in none.
+fn is_otherwise_in_use(stored: &[PushDestinationRow], new: &PushDestinationRow) -> bool {
+    stored.iter().any(|one| {
+        let is_replaced = (one.recipient, one.is_second) == (new.recipient, new.is_second);
+        let is_same_server = (&one.host, one.port) == (&new.host, new.port);
+        !is_replaced && is_same_server && one.private_range != new.private_range
+    })
+}
+
 /// The ranges a named private destination may be in, which the egress proxy checks too (D105, D133).
 const PRIVATE_NETWORKS: [(IpAddr, u8); 4] = [
     (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)), 8),
@@ -586,7 +595,9 @@ impl<T: Transport> Stage<T> {
         let Ok(mut destinations) = core_db.push_destinations().await else {
             return;
         };
-        destinations.extend(self.tests().destinations(Instant::now()));
+        let mut tested = self.tests().destinations(Instant::now());
+        tested.retain(|one| !is_otherwise_in_use(&destinations, one));
+        destinations.extend(tested);
         // When it cannot be, the pushes fail, and are tried again as others are.
         self.transport.allow(&destinations).await;
     }
@@ -598,6 +609,10 @@ impl<T: Transport> Stage<T> {
     ) -> std::result::Result<(), NotConfirmed> {
         check(&destination).map_err(NotConfirmed::Destination)?;
         let core_db = self.core_db.get().ok_or(NotConfirmed::NotSent)?;
+        let stored = core_db.push_destinations().await;
+        if is_otherwise_in_use(&stored.map_err(|_| NotConfirmed::NotSent)?, &destination) {
+            return Err(NotConfirmed::OtherwiseInUse);
+        }
         let reference = reference().ok_or(NotConfirmed::NotSent)?;
         self.tests()
             .begin(destination.clone(), reference, Instant::now())?;
@@ -626,6 +641,11 @@ impl<T: Transport> Stage<T> {
             .tests()
             .confirm(recipient, is_second, typed, Instant::now())?;
         let core_db = self.core_db.get().ok_or(NotConfirmed::NotStored)?;
+        // Somebody may have confirmed theirs since the test began.
+        let stored = core_db.push_destinations().await;
+        if is_otherwise_in_use(&stored.map_err(|_| NotConfirmed::NotStored)?, &confirmed) {
+            return Err(NotConfirmed::OtherwiseInUse);
+        }
         let stored = core_db.confirm_push_destination(confirmed).await;
         stored.map_err(|_| NotConfirmed::NotStored)?;
         self.tests().end(recipient, is_second);

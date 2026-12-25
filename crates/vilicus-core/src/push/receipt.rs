@@ -28,6 +28,9 @@ pub const TESTS_WINDOW: Duration = Duration::from_secs(60 * 60);
 pub enum NotConfirmed {
     /// Nothing is sent there.
     Destination(DestinationRefused),
+    /// Somebody's destination names the same server otherwise, as a private one or a public one. The two exclude each
+    /// other, and theirs stays as it is.
+    OtherwiseInUse,
     /// Too many tests were begun.
     TooMany,
     /// The server did not take the test, for certain.

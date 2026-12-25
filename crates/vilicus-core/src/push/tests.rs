@@ -1,5 +1,6 @@
 //! Story 8.1: which alerts a push tells of, what is lost when things go wrong (nothing), and what goes out.
 
+use std::slice;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tokio::runtime::Runtime;
@@ -1015,6 +1016,55 @@ fn the_end_of_a_push_is_stored_once_it_can_be() {
     drop(other);
     until(|| core.states() == [AlertDeliveryState::Delivered]);
     assert_eq!(servers.asked("one.example.org").len(), 1);
+}
+
+/// Review of Story 8.1, L-2: naming the server of others as a private one, or theirs as a public one, changes nothing
+/// for them, and is not sent.
+#[test]
+fn a_test_does_not_cut_off_the_server_of_others() {
+    let theirs = destination(ADMIN, false);
+    let mine = PushDestinationRow {
+        recipient: AlertRecipient::Member(ella()),
+        private_range: Some("10.0.0.0/24".to_owned()),
+        ..theirs.clone()
+    };
+    assert!(is_otherwise_in_use(slice::from_ref(&theirs), &mine));
+    assert!(is_otherwise_in_use(slice::from_ref(&mine), &theirs));
+    let of_same = PushDestinationRow {
+        private_range: None,
+        ..mine.clone()
+    };
+    let elsewhere = PushDestinationRow {
+        port: 8443,
+        ..mine.clone()
+    };
+    let replaced = PushDestinationRow {
+        private_range: mine.private_range.clone(),
+        ..theirs.clone()
+    };
+    for fine in [of_same, elsewhere, replaced] {
+        assert!(!is_otherwise_in_use(slice::from_ref(&theirs), &fine));
+    }
+
+    let servers = Servers::default();
+    let core = Core::start(&files(slice::from_ref(&theirs)), &servers);
+    let tested = core.runtime.block_on(core.stage.test(mine.clone()));
+    assert_eq!(tested, Err(NotConfirmed::OtherwiseInUse));
+    assert!(servers.asked("one.example.org").is_empty());
+
+    // Theirs came between the test and its confirmation.
+    let servers = Servers::default();
+    let core = Core::start(&files(&[]), &servers);
+    assert_eq!(core.runtime.block_on(core.stage.test(mine.clone())), Ok(()));
+    let core_db = core.core_db.get().expect("open");
+    let stored = core_db.confirm_push_destination(theirs);
+    core.runtime.block_on(stored).expect("stored");
+    until(|| servers.state().allowed.len() == 1);
+    let body = servers.asked("one.example.org").remove(0);
+    let reference = body.split(['(', ')']).nth(1).expect("a reference");
+    let confirmed = core.stage.confirm(mine.recipient, false, reference);
+    let confirmed = core.runtime.block_on(confirmed);
+    assert_eq!(confirmed, Err(NotConfirmed::OtherwiseInUse));
 }
 
 /// A stage that was told to stop begins nothing more.

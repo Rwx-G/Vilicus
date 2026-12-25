@@ -565,6 +565,7 @@ fn what_goes_with_another_language_is_told_where_a_browser_shows_it() {
             false,
         ),
         ("<q><section></q></section><svg></q>a</svg>b", false),
+        ("<q><section></q><i></section><svg></q>a</svg>b", false),
         ("<a><div><a><svg></div>a</svg>b", false),
         ("<p><span><section></section><svg></span>a</svg>b", false),
         ("<table>x<svg></td>a</svg></table>b", false),

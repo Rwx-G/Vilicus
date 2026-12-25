@@ -479,6 +479,16 @@
       "html": "<table><tr><td><table></td>x</table>y",
       "name": "table-end-of-cell-around",
       "shown": "<table><tbody><tr><td><table><tbody><tr><td>x</td></tr></tbody></table>y</td></tr></tbody></table>"
+    },
+    {
+      "html": "<q><div><svg></q>x</svg>y</div>",
+      "name": "svg-kept-by-block",
+      "shown": "<q><div>y</div></q>"
+    },
+    {
+      "html": "<ul><li><dl><svg></li>Shown</svg></ul>tail",
+      "name": "svg-ended-by-item-around-dl",
+      "shown": "<ul><li><dl></dl></li>Shown</ul>tail"
     }
   ]
 }

@@ -403,6 +403,11 @@ for (const browser of BROWSERS) {
         answer = json(200, { bootstrap_complete: false });
         setup = json(200, { kind: "code_needed" });
         opened = json(200, { kind: "name_needed" });
+        const sent = [];
+        page.on("request", (request) => {
+          const { pathname, search } = new URL(request.url());
+          sent.push(pathname + search);
+        });
         await page.goto(`${ANSWERED}/`);
         await field().fill("abcd-1234");
         setup = opened;
@@ -416,6 +421,12 @@ for (const browser of BROWSERS) {
         setup = json(200, { kind: "code_needed" });
         await page.reload();
         await title("setup.code_needed").waitFor();
+        // Who asks again without the operator: a setup has no session that this could prolong, and no stream.
+        const again = page.waitForResponse((response) => response.url().endsWith(routes.setup.path));
+        await page.evaluate(() => dispatchEvent(new Event("online")));
+        await again;
+        const ofSession = sent.filter((path) => path.includes("?") || path === routes.changes.path || path === routes.session.path);
+        assert.deepEqual(ofSession, []);
         await assertClean();
         await assertNothingKept();
       });

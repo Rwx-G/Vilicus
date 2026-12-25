@@ -187,6 +187,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D181 | The languages of the web client | Accepted, the 500 ms of silence Proposed |
 | D182 | External content: its reader, its origin and who may see it | Accepted for `html5gum` with an own allowlist and for point 5, the rest Proposed |
 | D183 | Passkeys, sessions and step-ups: the verification is ours, and one assertion does one thing | Accepted for the verification, the authenticators taken, a changed passkey and no lock-out; the rest Proposed |
+| D185 | The bootstrap token and the setup of a new instance | Proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1212,3 +1213,25 @@ Proposed by Story 7.6. The owner decided on 2026-12-24 that the verification is 
 **10. Who sees external content.** Context: D182 left it to this story to say whether a session may read a record. Decision: the Core looks at the session before it looks for the record, and again once the record was read. It gives the content of a record of the member's own partition, and of no other: that is told as a record that does not exist, and a session that has ended as ended, whatever the id. Which members see such a record of the household is for the first story that has one. No module has one yet, so an installed instance still shows none, and no page mounts the component.
 
 Consequences: the browser's prompt may last five minutes, and the Core waits ten seconds more. Real authenticators, Android and Safari have not been tried: the tests play the authenticators of Chrome and Firefox. The numbers above without a source are assumptions, marked in the code.
+
+## D185. The bootstrap token and the setup of a new instance
+
+Proposed by Story 8.2 on 2026-12-25. Completes D32 (the bootstrap token) and D76 (the order of the setup). Depends on D177 and D183.
+
+**1. The token.** Decision: 128 random bits, good once and for 15 minutes, in the memory of the Core alone. The Core makes one at each start while the bootstrap is pending and writes it to its journal; it makes none by itself afterwards. `vilicus status` shows it to root with the addresses of the setup page and the fingerprint of the certificate. `vilicus bootstrap token` makes another one, which is on the terminal alone, and ends the one before. The text has 28 characters without look-alikes, the last of them a check, so that a mistake of typing is told as one. Consequences: whoever reads the journal within 15 minutes has the code (R126).
+
+**2. The session of the setup.** Decision: the browser that redeems the token has the setup, alone, by a cookie of its own; the Core keeps a hash of its secret. It ends after 15 minutes, with a restart, and when root has another token made, which is how root takes the setup back. A step of the setup is stored only while its browser has the setup, checked in the transaction that stores it, so a new token takes back all that was not stored yet. Of two browsers with one token the first has it, and the other is told that the code was used. A setup that was left goes on with a new token. At the instance name (Story 8.3) the operator types a new token: the cookie is of the address, and a secret in a URL would stay in the history of the browser.
+
+**3. No lock-out.** Decision: the Core takes the right token however many wrong ones came. The Gateway limits the tries of each address, 10 at once and then one each 30 seconds `[ASSUMPTION]`. The alternative, a limit for all, lets anybody on the network shut the operator out, and 128 bits need none. An address over its limit is refused and not made to wait, which would hold connections that others need; the page says to use another device or the host itself. Refusals are recorded as failed logins are (R115). Consequences: R128.
+
+**4. Where the setup is.** Decision: its routes exist on the listener of the temporary certificate alone and are not found on any other, nor once the bootstrap ended. None leads to a WebAuthn ceremony. As long as the Core cannot read how the bootstrap stands, there is neither a token nor a setup.
+
+**5. The end is for good.** Decision: the bootstrap ends in the transaction that stores the first passkey, by a row of `core.db`; the empty file `bootstrap-ended` in the data directory says the same, and so does a `wrappers.db`. Each alone is enough, and the Core makes what is missing. The first passkey is stored only while there is no such row, and any other only once there is. Consequences: a lost or older `core.db` opens no second setup; a copy of the whole directory from before does (R127), so a restore has to make the file, and `wrappers.db` is not made before the first passkey.
+
+**6. A compromised Gateway during the setup.** Decision: accepted, as R131. It sees the token, the session and the backup secret, and can register a passkey of its own as that of the first administrator. The operator keeps the time for it short: the setup is done right after the installation, in one go, from a device on the host's own network. Comparing the fingerprint finds a machine in between, and not this. The admin recovery code, which the host alone shows, lets root take the administrator's place back.
+
+The backup secret does not come back with it, since the attacker has seen it: it is made anew, or the instance is purged, which costs nothing while it has no household.
+
+A passkey that was put in the place of the operator's is found while the instance is still empty (Story 8.4): once the first passkey is stored, the Gateway is started again, the operator signs in with the passkey they just made, and `vilicus status` shows how many passkeys administrators have, when each was registered, and the last sign-in. This rests on a compromise not outliving the process of the Gateway, whose unit has no writable directory. It does not catch a Gateway that is taken over again after the restart, nor one whose program itself is false.
+
+There is no short code on both sides: the page that would show it comes from the Gateway, which would show that of its own passkey. A way that does not pass through the Gateway, such as a security key plugged into the host or a paired native app, would close R131 and is for after V0.1.

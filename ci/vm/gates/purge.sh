@@ -265,7 +265,7 @@ sudo touch "$store/vilicus.instance-key (old)" $store/vilicus-ai.gate $store/vil
 echo "another's" | sudo tee $store/gate.other >/dev/null
 # Story 7.1: what the Core makes as the setup ends, what the operator gives the Gateway, and what was made for its
 # sockets as the target started.
-sudo touch $data/setup-ended
+sudo touch $data/setup-ended $data/bootstrap-ended
 for name in $of_the_gateway; do echo "of the operator" | sudo install -m 0600 /dev/stdin "/etc/credstore/$name"; done
 sudo mkdir -p "$sockets_of_the_operator"
 echo '[Socket]' | sudo tee "$sockets_of_the_operator/interfaces.conf" >/dev/null

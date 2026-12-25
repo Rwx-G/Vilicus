@@ -248,6 +248,24 @@ client_type! {
 }
 
 client_type! {
+    /// How far the setup of the instance is, for the browser that asks.
+    SetupState [
+        /// This browser has to give the setup code first, which only who is at the host can read.
+        CodeNeeded => "code_needed",
+        /// This browser gave it, and sets the instance up.
+        Open => "open",
+    ]
+}
+
+client_type! {
+    /// The setup code, as a person typed it.
+    SetupCode {
+        /// Its text. Case, spaces and hyphens do not count.
+        code: String,
+    }
+}
+
+client_type! {
     /// What a browser gives `navigator.credentials.get` to log a member in.
     LoginChallenge {
         /// Comes back with the assertion.

@@ -639,6 +639,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_loss(&audit_loss(2))?;
         tables.set_instance_name(&instance_name("two.example.org"))?;
         tables.passkey_used(&passkey(1).credential_id, 9, true)?;
+        tables.end_bootstrap(at(9))?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -875,6 +876,24 @@ fn the_name_of_the_instance_is_kept() {
             Some(name)
         );
     }
+}
+
+/// Story 8.2: the end of the bootstrap is there from its transaction on, and a second one changes nothing.
+#[test]
+fn the_bootstrap_ends_once() {
+    let (dir, mut store) = created("core-bootstrap");
+    within(&mut store, |tables| {
+        assert!(!tables.has_bootstrap_ended()?);
+        tables.end_bootstrap(at(5))?;
+        tables.end_bootstrap(at(6))?;
+        assert!(tables.has_bootstrap_ended()?);
+        Ok(())
+    });
+    store.close().expect("closed");
+    let ended: i64 = raw_connection(&dir.join(CORE_FILE_NAME))
+        .query_row("SELECT ended_at FROM bootstrap", [], |row| row.get(0))
+        .expect("read");
+    assert_eq!(ended, 5);
 }
 
 /// Story 7.6: a passkey is read back as it was stored, its credential id once, and an assertion changes its

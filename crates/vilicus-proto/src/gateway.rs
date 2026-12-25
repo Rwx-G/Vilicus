@@ -5,12 +5,13 @@
 //! relays the rest.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use vilicus_types::{Id, InstanceName};
 
 use crate::client::{
-    InstanceState, Login, LoginChallenge, LogoutScope, SessionState, StepUp, StepUpResult,
+    InstanceState, Login, LoginChallenge, LogoutScope, SessionState, SetupCode, SetupState, StepUp,
+    StepUpResult,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -35,6 +36,11 @@ pub enum GatewayRequest {
     },
     /// What a client may know of the instance before anybody signed in.
     Instance,
+    /// How far the setup is for the browser that shows this session of the setup, or none. It is no use of the
+    /// session.
+    Setup(Option<SessionSecret>),
+    /// A setup code, which opens a session of the setup (Story 8.2).
+    OpenSetup(SetupCode),
     /// A challenge for a login. The Core keeps nothing of it.
     LoginChallenge,
     /// A login, which opens a session.
@@ -70,10 +76,11 @@ impl RequestBody for GatewayRequest {
         match self {
             Self::Listeners { .. }
             | Self::Instance
+            | Self::Setup(_)
             | Self::LoginChallenge
             | Self::Session(_)
             | Self::ExternalContent { .. } => false,
-            Self::Login(_) | Self::Logout { .. } | Self::StepUp { .. } => true,
+            Self::OpenSetup(_) | Self::Login(_) | Self::Logout { .. } | Self::StepUp { .. } => true,
         }
     }
 }
@@ -85,6 +92,11 @@ impl Wire for GatewayRequest {
                 wire::tagged("listeners", wire::record([("setup", setup.to_cbor())]))
             }
             Self::Instance => Cbor::from("instance"),
+            Self::Setup(session) => {
+                let session = session.as_ref().map(|shown| ("session", shown.to_cbor()));
+                wire::tagged("setup", wire::record(session))
+            }
+            Self::OpenSetup(code) => wire::tagged("open_setup", code.to_cbor()),
             Self::LoginChallenge => Cbor::from("login_challenge"),
             Self::Login(login) => wire::tagged("login", login.to_cbor()),
             Self::Session(session) => wire::tagged("session", session.to_cbor()),
@@ -123,6 +135,12 @@ impl Wire for GatewayRequest {
                 Ok(Self::Listeners { setup })
             }
             "instance" => read.no_payload(TYPE).map(|()| Self::Instance),
+            "setup" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let session = fields.optional("session")?;
+                fields.finish().map(|()| Self::Setup(session))
+            }
+            "open_setup" => SetupCode::from_cbor(read.payload(TYPE)?).map(Self::OpenSetup),
             "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
             "login" => Login::from_cbor(read.payload(TYPE)?).map(Self::Login),
             "session" => SessionSecret::from_cbor(read.payload(TYPE)?).map(Self::Session),
@@ -162,6 +180,13 @@ pub struct ListenerAddress {
     pub address: IpAddr,
     /// The port.
     pub port: u16,
+}
+
+impl ListenerAddress {
+    /// What a browser opens there.
+    pub fn to_url(&self) -> String {
+        format!("https://{}/", SocketAddr::from((self.address, self.port)))
+    }
 }
 
 impl Wire for ListenerAddress {
@@ -211,6 +236,10 @@ pub enum GatewayReply {
     Listeners(ListenerState),
     /// To [`GatewayRequest::Instance`].
     Instance(InstanceState),
+    /// To [`GatewayRequest::Setup`].
+    Setup(SetupState),
+    /// To [`GatewayRequest::OpenSetup`]: the setup is open for this browser.
+    SetupOpened(NewSetupSession),
     /// To [`GatewayRequest::LoginChallenge`].
     LoginChallenge(LoginChallenge),
     /// To [`GatewayRequest::Login`]: the session is open.
@@ -254,6 +283,35 @@ impl Wire for NewSession {
     }
 }
 
+/// A session of the setup that was just opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSetupSession {
+    /// What the browser shows from now on, in a cookie of its own: it is no session of a member, and the Core takes
+    /// neither for the other.
+    pub secret: SessionSecret,
+    /// How far the setup is.
+    pub state: SetupState,
+}
+
+impl Wire for NewSetupSession {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("secret", self.secret.to_cbor()),
+            ("state", self.state.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "NewSetupSession")?;
+        let session = Self {
+            secret: fields.required("secret")?,
+            state: fields.required("state")?,
+        };
+        fields.finish()?;
+        Ok(session)
+    }
+}
+
 /// What an answer changes in the session the browser holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionChange<'a> {
@@ -261,6 +319,8 @@ pub enum SessionChange<'a> {
     None,
     /// The browser holds this one from now on.
     Opens(&'a SessionSecret),
+    /// The browser holds this one of the setup from now on.
+    OpensSetup(&'a SessionSecret),
     /// The browser holds none any more.
     Ends,
 }
@@ -270,9 +330,11 @@ impl GatewayReply {
     pub const fn session_change(&self) -> SessionChange<'_> {
         match self {
             Self::LoggedIn(session) => SessionChange::Opens(&session.secret),
+            Self::SetupOpened(session) => SessionChange::OpensSetup(&session.secret),
             Self::LoggedOut(_) => SessionChange::Ends,
             Self::Listeners(_)
             | Self::Instance(_)
+            | Self::Setup(_)
             | Self::LoginChallenge(_)
             | Self::Session(_)
             | Self::StepUp(_)
@@ -286,6 +348,8 @@ impl Wire for GatewayReply {
         match self {
             Self::Listeners(state) => wire::tagged("listeners", state.to_cbor()),
             Self::Instance(state) => wire::tagged("instance", state.to_cbor()),
+            Self::Setup(state) => wire::tagged("setup", state.to_cbor()),
+            Self::SetupOpened(session) => wire::tagged("setup_opened", session.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
             Self::LoggedIn(session) => wire::tagged("logged_in", session.to_cbor()),
             Self::Session(state) => wire::tagged("session", state.to_cbor()),
@@ -302,6 +366,8 @@ impl Wire for GatewayReply {
         match read.name {
             "listeners" => ListenerState::from_cbor(payload).map(Self::Listeners),
             "instance" => InstanceState::from_cbor(payload).map(Self::Instance),
+            "setup" => SetupState::from_cbor(payload).map(Self::Setup),
+            "setup_opened" => NewSetupSession::from_cbor(payload).map(Self::SetupOpened),
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
             "logged_in" => NewSession::from_cbor(payload).map(Self::LoggedIn),
             "session" => SessionState::from_cbor(payload).map(Self::Session),
@@ -498,6 +564,9 @@ mod tests {
         });
         let others = [
             GatewayRequest::Instance,
+            GatewayRequest::Setup(None),
+            GatewayRequest::Setup(Some(secret())),
+            GatewayRequest::OpenSetup(sample::setup_code()),
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
             GatewayRequest::Session(secret()),
@@ -519,10 +588,12 @@ mod tests {
             let writes = match request {
                 GatewayRequest::Listeners { .. }
                 | GatewayRequest::Instance
+                | GatewayRequest::Setup(_)
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::Session(_)
                 | GatewayRequest::ExternalContent { .. } => false,
-                GatewayRequest::Login(_)
+                GatewayRequest::OpenSetup(_)
+                | GatewayRequest::Login(_)
                 | GatewayRequest::Logout { .. }
                 | GatewayRequest::StepUp { .. } => true,
             };
@@ -595,6 +666,11 @@ mod tests {
             GatewayReply::Instance(InstanceState {
                 bootstrap_complete: true,
             }),
+            GatewayReply::Setup(SetupState::CodeNeeded),
+            GatewayReply::SetupOpened(NewSetupSession {
+                secret: secret(),
+                state: SetupState::Open,
+            }),
             GatewayReply::LoginChallenge(LoginChallenge {
                 token: ByteString(vec![1; 24]),
                 challenge: ByteString(vec![2; 32]),
@@ -627,13 +703,14 @@ mod tests {
         }
     }
 
-    /// The browser is given a session by a login alone, loses it by a logout alone, and the answer to the client
+    /// The browser is given a session by a login alone, that of the setup by the setup code alone, loses it by a logout alone, and the answer to the client
     /// has nothing of it.
     #[test]
     fn a_session_is_in_no_answer_to_a_client() {
         for reply in replies() {
             let expected = match reply {
                 GatewayReply::LoggedIn(_) => SessionChange::Opens(&secret()),
+                GatewayReply::SetupOpened(_) => SessionChange::OpensSetup(&secret()),
                 GatewayReply::LoggedOut(_) => SessionChange::Ends,
                 _ => SessionChange::None,
             };

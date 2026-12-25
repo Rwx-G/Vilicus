@@ -11,6 +11,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/main.ts`, `src/shell.ts` | What the page loads, and the frame around each page |
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
+| `src/setup.ts`, `src/setup-code.ts` | How far the setup is, and the element that asks for the setup code |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it. No page uses one yet, so the bundle does not have it: the first story with such an action does |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |

@@ -68,6 +68,11 @@ let session;
 /** How often it was asked, and what its answer waits for. */
 let sessionsAsked = 0;
 let sessionHeld = Promise.resolve();
+/** What it says of the setup, and of the code that is given for it. */
+let setup;
+let opened;
+/** The code that came last. */
+let codeGiven;
 /** Whether the script of the client does not come. */
 let isScriptGone = false;
 /** What the answer of the Core waits for. */
@@ -93,11 +98,18 @@ before(async () => {
     "/loaded-before": module,
   });
   content = await witness(8443, { "/leaves": html(`<script>location = "https://${NAME}:9444/left";</script>`) });
-  const answered = (script) => async (path, own) => {
+  const answered = (script) => async (path, own, request) => {
     if (path === routes.session.path) {
       sessionsAsked += 1;
       await sessionHeld;
       return session;
+    }
+    if (path === routes.setup.path) {
+      return setup;
+    }
+    if (path === routes.openSetup.path) {
+      codeGiven = JSON.parse(Buffer.concat(await request.toArray())).body.code;
+      return opened;
     }
     if (path !== routes.instance.path) {
       return isModule(path) ? script(own) : own;
@@ -136,6 +148,7 @@ for (const browser of BROWSERS) {
 
       async function open(more = {}) {
         session = refusal("session.ended", "not_retryable");
+        setup = refusal("gateway.not_found", "not_retryable");
         await context?.close();
         context = await launched.newContext({ ...options, ...more });
         // It listens and tries nothing, so it may come from outside the page.
@@ -292,6 +305,82 @@ for (const browser of BROWSERS) {
           await page.goto(`${ANSWERED}/`);
           await title(heading).waitFor();
           assert.equal(await page.getByRole("button").textContent().then((shown) => shown.trim()), text(action));
+        }
+        await assertClean();
+      });
+
+      const field = () => page.getByLabel(text("setup.code"), { exact: true });
+
+      test("Story 8.2: the setup asks for its code, says what is wrong with one, and keeps what was typed", async () => {
+        answer = json(200, { bootstrap_complete: false });
+        setup = json(200, { kind: "code_needed" });
+        await page.goto(`${ANSWERED}/`);
+        await title("setup.code_needed").waitFor();
+        await page.getByText(text("setup.command.status"), { exact: true }).waitFor();
+        await field().fill("abcd-1234");
+        const said = page.getByRole("status").nth(1);
+        for (const [given, words] of [
+          [refusal("setup.code_mistyped", "not_retryable"), "error.setup.code_mistyped"],
+          [refusal("setup.code_refused", "not_retryable"), "error.setup.code_refused"],
+          [refusal("setup.code_expired", "not_retryable"), "error.setup.code_expired"],
+          [refusal("setup.code_used", "not_retryable"), "error.setup.code_used"],
+          [refusal("setup.too_many_tries", "retryable"), "error.setup.too_many_tries"],
+          [refusal("core.no_answer", "unknown_outcome"), "setup.code_in_doubt"],
+          [null, "setup.code_in_doubt"],
+        ]) {
+          opened = given;
+          codeGiven = undefined;
+          await field().press("Enter");
+          await said.getByText(text(words), { exact: true }).waitFor();
+          assert.equal(codeGiven, "abcd-1234");
+          // The error is told with the field, and the field has the focus again.
+          assert.equal(await field().evaluate((input) => input === input.getRootNode().activeElement), true);
+          assert.equal(await field().getAttribute("aria-invalid"), "true");
+          assert.equal(await field().inputValue(), "abcd-1234", "what was typed is still there");
+        }
+        // Whoever went to read the code comes back to what they typed.
+        const again = page.waitForResponse((response) => response.url().endsWith(routes.setup.path));
+        await page.evaluate(() => dispatchEvent(new Event("online")));
+        await again;
+        await page.waitForTimeout(200);
+        assert.equal(await field().inputValue(), "abcd-1234");
+        await assertClean();
+      });
+
+      test("Story 8.2: a code that is right opens the setup, from its title", async () => {
+        answer = json(200, { bootstrap_complete: false });
+        setup = json(200, { kind: "code_needed" });
+        opened = json(200, { kind: "open" });
+        await page.goto(`${ANSWERED}/`);
+        await field().fill("abcd-1234");
+        setup = opened;
+        await page.getByRole("button", { name: text("setup.open_it") }).click();
+        await title("setup.open").waitFor();
+        await page.waitForFunction(() => document.activeElement.shadowRoot?.activeElement?.localName === "h1");
+        assert.equal(await field().count(), 0);
+        await page.reload();
+        await title("setup.open").waitFor();
+        // Root had another code made: the setup is this browser's no more.
+        setup = json(200, { kind: "code_needed" });
+        await page.reload();
+        await title("setup.code_needed").waitFor();
+        await assertClean();
+        await assertNothingKept();
+      });
+
+      test("Story 8.2: a code whose answer was lost, or that was sent twice, is no alarm in the browser that has the setup", async () => {
+        for (const given of [
+          refusal("setup.code_used", "not_retryable"),
+          refusal("core.no_answer", "unknown_outcome"),
+        ]) {
+          answer = json(200, { bootstrap_complete: false });
+          setup = json(200, { kind: "code_needed" });
+          await page.goto(`${ANSWERED}/`);
+          await field().fill("abcd-1234");
+          opened = given;
+          setup = json(200, { kind: "open" });
+          await field().press("Enter");
+          await title("setup.open").waitFor();
         }
         await assertClean();
       });
@@ -572,12 +661,14 @@ for (const browser of BROWSERS) {
 
       test("Story 7.4: every state fits a small phone with letters twice as large, in each language", async () => {
         const notSetUp = json(200, { bootstrap_complete: false });
+        const isInSetup = json(200, { bootstrap_complete: false });
         const isSignedIn = json(200, { bootstrap_complete: true });
         const nobody = session;
         const states = [
           ...errorsOfApi().map((key) => refusal(key.replace("error.", ""), "retryable")),
           ...["retryable", "not_retryable", "newer_class"].map((retry_class) => refusal("newer.code", retry_class)),
           notSetUp,
+          isInSetup,
           json(200, { bootstrap_complete: true }),
           isSignedIn,
           null,
@@ -587,6 +678,7 @@ for (const browser of BROWSERS) {
           for (const path of ["/", "/nothing"]) {
             for (const state of path === "/" ? states : [states[0]]) {
               answer = state;
+              setup = state === isInSetup ? json(200, { kind: "code_needed" }) : refusal("gateway.not_found", "not_retryable");
               session = state === isSignedIn ? json(200, { member: "a" }) : nobody;
               await page.goto(`${ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");
@@ -602,7 +694,9 @@ for (const browser of BROWSERS) {
                 }
                 const range = document.createRange();
                 const isOutside = (box) => box.left < 0 || box.right > innerWidth + 0.5;
-                const parts = [...shadowRoot.querySelectorAll("h1, p, a, button")].filter((element) => {
+                const form = shadowRoot.querySelector("vilicus-setup-code")?.shadowRoot;
+                const all = (names) => [shadowRoot, form].flatMap((root) => [...(root?.querySelectorAll(names) ?? [])]);
+                const parts = all("h1, p, a, button, li, code, label, input").filter((element) => {
                   range.selectNodeContents(element);
                   const isCut = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0;
                   return isCut || [element.getBoundingClientRect(), ...range.getClientRects()].some(isOutside);
@@ -620,13 +714,14 @@ for (const browser of BROWSERS) {
                   }
                   return false;
                 };
-                parts.push(...[...shadowRoot.querySelectorAll("h1, button")].filter(isSplit));
+                parts.push(...all("h1, button, label").filter(isSplit));
                 const isWider = document.documentElement.scrollWidth > innerWidth;
                 return [...(isWider ? ["the page"] : []), ...parts.map((element) => element.textContent.trim())];
               });
               assert.deepEqual(outside, [], `${language} ${path} ${JSON.stringify(state)}`);
-              if (state === notSetUp) {
-                await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-large-letters.png`, fullPage: true });
+              if (state === notSetUp || state === isInSetup) {
+                const shot = state === isInSetup ? "setup-large-letters" : "large-letters";
+                await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-${shot}.png`, fullPage: true });
               }
             }
           }
@@ -676,6 +771,7 @@ for (const browser of BROWSERS) {
       test("screenshots", async () => {
         const states = [
           ["signed-out", json(200, { bootstrap_complete: true }), "session.signed_out"],
+          ["setup", json(200, { bootstrap_complete: false }), "setup.code_needed"],
           ["not-available", refusal("gateway.core_unavailable", "retryable"), "instance.unavailable"],
         ];
         for (const language of languages) {
@@ -683,6 +779,7 @@ for (const browser of BROWSERS) {
             for (const [state, given, heading] of states) {
               answer = given;
               await open({ colorScheme, locale: language });
+              setup = json(200, { kind: "code_needed" });
               await page.goto(`${ANSWERED}/`);
               await title(heading, language).waitFor();
               await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-${colorScheme}-${state}.png` });

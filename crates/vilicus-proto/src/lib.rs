@@ -49,6 +49,7 @@ pub mod frame;
 pub mod gateway;
 pub mod mcp;
 pub mod message;
+pub mod one_time_token;
 pub mod profile;
 pub mod secret;
 pub mod session;

@@ -9,9 +9,10 @@
 //! compares with what the browser shows. It is held in memory alone, for as long as [`Setup`] says, and
 //! dropped by [`Setup::certificate_installed`]: nothing of it is stored, so nothing has to be erased.
 //!
-//! In this version no command ends the setup: Stories 8.2 and 8.3 do, and keep what they did. The socket unit of
-//! the setup listener does not start where the file its condition names is there, which Story 8.3 has the Core
-//! make (`packaging/systemd/vilicus-gateway-setup.socket`).
+//! Who may set the instance up, and whether its bootstrap ended, is for [`crate::bootstrap`]. In this version nothing
+//! installs the instance certificate: Story 8.3 does, and keeps what it did. The socket unit of the setup
+//! listener does not start where the file its condition names is there, which Story 8.3 has the Core make
+//! (`packaging/systemd/vilicus-gateway-setup.socket`).
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,7 +20,8 @@ use std::time::Duration;
 
 use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
-use vilicus_proto::client::{ApiError, InstanceState, LogoutScope, StepUpResult};
+use vilicus_proto::admin::{Fingerprint, SetupPage};
+use vilicus_proto::client::{ApiError, LogoutScope, StepUpResult};
 use vilicus_proto::gateway::{
     GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming, TemporaryCertificate,
 };
@@ -29,6 +31,7 @@ use vilicus_types::{
 };
 
 use crate::audit::Trail;
+use crate::bootstrap::Bootstrap;
 use crate::clock::{ClockReading, Clocks};
 use crate::log;
 use crate::passkeys::access::Access;
@@ -83,7 +86,7 @@ impl ClientFacingError for GatewayRefused {
     }
 }
 
-/// How far the setup of the instance is.
+/// The temporary certificate, until the instance has its own.
 #[derive(Default)]
 pub struct Setup {
     state: Mutex<State>,
@@ -91,13 +94,14 @@ pub struct Setup {
 
 #[derive(Default)]
 struct State {
-    bootstrap_complete: bool,
     certificate_installed: bool,
     temporary: Option<Temporary>,
 }
 
 struct Temporary {
     addresses: Vec<IpAddr>,
+    /// Where the setup page is, for the operator.
+    places: Vec<ListenerAddress>,
     issued: Duration,
     certificate: SetupCertificate,
 }
@@ -105,12 +109,6 @@ struct Temporary {
 impl Setup {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The instance has its first administrator (Story 8.2): the Gateway takes other peers than private ones,
-    /// where the operator exposed it.
-    pub fn bootstrap_completed(&self) {
-        self.state().bootstrap_complete = true;
     }
 
     /// The instance certificate is installed (Story 8.3): the temporary one is dropped, its key wiped, and none
@@ -121,16 +119,19 @@ impl Setup {
         state.temporary = None;
     }
 
-    fn instance(&self) -> InstanceState {
-        InstanceState {
-            bootstrap_complete: self.state().bootstrap_complete,
-        }
+    /// Where the setup page is, and the fingerprint of its certificate, while there is one.
+    pub(crate) fn page(&self) -> Option<SetupPage> {
+        self.state().temporary.as_ref().map(|temporary| SetupPage {
+            places: temporary.places.clone(),
+            fingerprint: Fingerprint(temporary.certificate.fingerprint()),
+        })
     }
 
     fn listeners(
         &self,
         setup: &[ListenerAddress],
         naming: Naming,
+        bootstrap_complete: bool,
         now: ClockReading,
     ) -> Result<ListenerState, GatewayRefused> {
         if !setup
@@ -146,7 +147,7 @@ impl Setup {
             Some(temporary(&mut state.temporary, setup, now)?)
         };
         Ok(ListenerState {
-            bootstrap_complete: state.bootstrap_complete,
+            bootstrap_complete,
             temporary,
             naming,
         })
@@ -171,9 +172,11 @@ fn temporary(
         }
         _ => {
             let certificate = SetupCertificate::issue(&addresses, now.wall).map_err(not_made)?;
-            tell(setup, &certificate);
+            let places = places(setup);
+            tell(&places, setup.len(), &certificate);
             Temporary {
                 addresses,
+                places,
                 issued: now.monotonic,
                 certificate,
             }
@@ -208,22 +211,23 @@ fn names(setup: &[ListenerAddress]) -> Vec<IpAddr> {
     names
 }
 
-/// Tells the operator where the setup page is and how to know that it is this host's. Another device reaches it
-/// at the addresses that are not the loopback's, which come first.
-fn tell(setup: &[ListenerAddress], certificate: &SetupCertificate) {
-    let (loopback, others): (Vec<&ListenerAddress>, Vec<_>) = setup
+/// Where the operator is told that the setup page is, of all of `setup`. Another device reaches it at the addresses
+/// that are not the loopback's, which come first.
+fn places(setup: &[ListenerAddress]) -> Vec<ListenerAddress> {
+    let (loopback, others): (Vec<ListenerAddress>, Vec<_>) = setup
         .iter()
         .partition(|listener| listener.address.is_loopback());
-    let places: Vec<String> = others
+    others
         .into_iter()
         .chain(loopback)
         .take(PLACES_TOLD)
-        .map(|listener| {
-            let place = std::net::SocketAddr::from((listener.address, listener.port));
-            format!("https://{place}/")
-        })
-        .collect();
-    let more = match setup.len().saturating_sub(PLACES_TOLD) {
+        .collect()
+}
+
+/// Tells the operator that the setup page is at `places`, of `all` it has, and how to know that it is this host's.
+fn tell(places: &[ListenerAddress], all: usize, certificate: &SetupCertificate) {
+    let places: Vec<String> = places.iter().map(ListenerAddress::to_url).collect();
+    let more = match all.saturating_sub(PLACES_TOLD) {
         0 => String::new(),
         more => format!(" and {more} more addresses of this host"),
     };
@@ -235,22 +239,10 @@ fn tell(setup: &[ListenerAddress], certificate: &SetupCertificate) {
     ));
 }
 
-/// A digest as browsers show it.
-struct Fingerprint([u8; vilicus_types::SHA256_LEN]);
-
-impl std::fmt::Display for Fingerprint {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (index, byte) in self.0.iter().enumerate() {
-            let separator = if index == 0 { "" } else { ":" };
-            write!(formatter, "{separator}{byte:02X}")?;
-        }
-        Ok(())
-    }
-}
-
 /// The service of the Gateway's socket.
 pub(crate) struct GatewayService {
     setup: Arc<Setup>,
+    bootstrap: Bootstrap,
     access: Access,
     trail: Trail,
     clocks: Arc<dyn Clocks>,
@@ -259,12 +251,14 @@ pub(crate) struct GatewayService {
 impl GatewayService {
     pub(crate) fn new(
         setup: Arc<Setup>,
+        bootstrap: Bootstrap,
         access: Access,
         trail: Trail,
         clocks: Arc<dyn Clocks>,
     ) -> Self {
         Self {
             setup,
+            bootstrap,
             access,
             trail,
             clocks,
@@ -308,11 +302,31 @@ impl Service for GatewayService {
                     Err(_) => Naming::Unread,
                 };
                 self.setup
-                    .listeners(&setup, naming, self.clocks.read())
+                    .listeners(
+                        &setup,
+                        naming,
+                        self.bootstrap.is_complete(),
+                        self.clocks.read(),
+                    )
                     .map(GatewayReply::Listeners)
                     .map_err(|refused| refused.to_client_error())
             }
-            GatewayRequest::Instance => Ok(GatewayReply::Instance(self.setup.instance())),
+            GatewayRequest::Instance => self
+                .bootstrap
+                .instance()
+                .map(GatewayReply::Instance)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Setup(session) => self
+                .bootstrap
+                .setup(session.as_ref())
+                .map(GatewayReply::Setup)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::OpenSetup(code) => {
+                let bootstrap = self.bootstrap.clone();
+                self.to_its_end(async move { bootstrap.open(&code).await })
+                    .await
+                    .map(GatewayReply::SetupOpened)
+            }
             GatewayRequest::LoginChallenge => access
                 .begin_login()
                 .await

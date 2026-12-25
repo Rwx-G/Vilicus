@@ -1,7 +1,7 @@
 //! Story 7.1: the temporary certificate as the Gateway gets it (AC4, AC6), over the socket of its unit
 //! alone (AC5).
 
-use vilicus_proto::client::{ApiError, Method, ROUTES};
+use vilicus_proto::client::{ApiError, InstanceState, Method, ROUTES};
 use vilicus_proto::message::{Message, Response};
 use vilicus_types::{Id, UtcMillis, sha256_hex};
 
@@ -30,10 +30,12 @@ fn setup() -> Setup {
     Setup::default()
 }
 
+/// One whose bootstrap is pending.
 fn service_of(setup: Setup, core: &AccessCore) -> GatewayService {
     let clocks = Arc::new(crate::clock::HostClocks::default());
     let (access, trail) = (core.access.clone(), core.trail.clone());
-    GatewayService::new(Arc::new(setup), access, trail, clocks)
+    let bootstrap = crate::bootstrap::tests::pending(&trail);
+    GatewayService::new(Arc::new(setup), bootstrap, access, trail, clocks)
 }
 
 fn made(state: Result<ListenerState, GatewayRefused>) -> TemporaryCertificate {
@@ -50,7 +52,7 @@ fn has(certificate: &[u8], octets: &[u8]) -> bool {
 fn a_pending_instance_has_one_certificate_for_its_addresses() {
     let setup = setup();
     let listeners = [at("10.0.2.17"), at("fd00::17"), at("10.0.2.17")];
-    let first = setup.listeners(&listeners, Naming::Unnamed, reading(0));
+    let first = setup.listeners(&listeners, Naming::Unnamed, false, reading(0));
     assert!(!first.as_ref().expect("answered").bootstrap_complete);
     let first = made(first);
     for named in [
@@ -69,7 +71,7 @@ fn a_pending_instance_has_one_certificate_for_its_addresses() {
     let mut reordered = listeners;
     reordered.reverse();
     assert_eq!(
-        made(setup.listeners(&reordered, Naming::Unnamed, reading(3600))),
+        made(setup.listeners(&reordered, Naming::Unnamed, false, reading(3600))),
         first
     );
 }
@@ -81,6 +83,7 @@ fn the_log_has_the_fingerprint_and_the_place_and_no_key() {
     let made = made(setup.listeners(
         &[at("10.0.2.18"), at("fd00::18")],
         Naming::Unnamed,
+        false,
         reading(0),
     ));
     let lines = log::captured::lines();
@@ -108,7 +111,7 @@ fn an_address_that_is_not_private_is_refused_and_not_told() {
     let setup = setup();
     for elsewhere in ["192.0.2.66", "100.64.0.66", "2001:db8::66"] {
         let listeners = [at("10.0.2.21"), at(elsewhere)];
-        let refused = setup.listeners(&listeners, Naming::Unnamed, reading(0));
+        let refused = setup.listeners(&listeners, Naming::Unnamed, false, reading(0));
         assert_eq!(refused, Err(GatewayRefused::NotPrivate), "{elsewhere}");
         assert!(setup.state().temporary.is_none());
         let place = format!(
@@ -134,7 +137,7 @@ fn the_log_has_a_few_places_of_many() {
         .chain((1..=PLACES_TOLD + 2).map(|last| format!("10.0.22.{last}")))
         .map(|address| at(&address))
         .collect();
-    made(setup.listeners(&listeners, Naming::Unnamed, reading(0)));
+    made(setup.listeners(&listeners, Naming::Unnamed, false, reading(0)));
     let lines = log::captured::lines();
     let mut told = lines.iter().filter(|line| line.contains("10.0.22."));
     let line = told.next().expect("told");
@@ -149,18 +152,18 @@ fn the_log_has_a_few_places_of_many() {
 #[test]
 fn other_addresses_get_another_certificate_and_not_at_once() {
     let setup = setup();
-    let first = made(setup.listeners(&[at("10.0.2.17")], Naming::Unnamed, reading(0)));
+    let first = made(setup.listeners(&[at("10.0.2.17")], Naming::Unnamed, false, reading(0)));
     let moved = [at("10.0.2.19")];
     assert_eq!(
-        setup.listeners(&moved, Naming::Unnamed, reading(9)),
+        setup.listeners(&moved, Naming::Unnamed, false, reading(9)),
         Err(GatewayRefused::TooSoon)
     );
     // The refusal took nothing away.
     assert_eq!(
-        made(setup.listeners(&[at("10.0.2.17")], Naming::Unnamed, reading(9))),
+        made(setup.listeners(&[at("10.0.2.17")], Naming::Unnamed, false, reading(9))),
         first
     );
-    let second = made(setup.listeners(&moved, Naming::Unnamed, reading(10)));
+    let second = made(setup.listeners(&moved, Naming::Unnamed, false, reading(10)));
     assert_ne!(second, first);
     assert!(has(&second.certificate, &[10, 0, 2, 19]));
 }
@@ -169,14 +172,14 @@ fn other_addresses_get_another_certificate_and_not_at_once() {
 fn a_certificate_about_to_end_is_replaced() {
     let setup = setup();
     let listeners = [at("10.0.2.17")];
-    let first = made(setup.listeners(&listeners, Naming::Unnamed, reading(0)));
+    let first = made(setup.listeners(&listeners, Naming::Unnamed, false, reading(0)));
     let day = 24 * 60 * 60;
     assert_eq!(
-        made(setup.listeners(&listeners, Naming::Unnamed, reading(29 * day - 1))),
+        made(setup.listeners(&listeners, Naming::Unnamed, false, reading(29 * day - 1))),
         first
     );
     assert_ne!(
-        made(setup.listeners(&listeners, Naming::Unnamed, reading(29 * day))),
+        made(setup.listeners(&listeners, Naming::Unnamed, false, reading(29 * day))),
         first
     );
 }
@@ -186,12 +189,12 @@ fn a_certificate_about_to_end_is_replaced() {
 fn the_temporary_certificate_ends_with_the_instance_certificate() {
     let setup = setup();
     let listeners = [at("10.0.2.17")];
-    made(setup.listeners(&listeners, Naming::Unnamed, reading(0)));
+    made(setup.listeners(&listeners, Naming::Unnamed, false, reading(0)));
     setup.certificate_installed();
     assert!(setup.state().temporary.is_none());
     for bootstrap_complete in [false, true] {
         let state = setup
-            .listeners(&listeners, Naming::Unnamed, reading(60))
+            .listeners(&listeners, Naming::Unnamed, bootstrap_complete, reading(60))
             .expect("answered");
         assert_eq!(
             state,
@@ -202,8 +205,6 @@ fn the_temporary_certificate_ends_with_the_instance_certificate() {
             }
         );
         assert!(setup.state().temporary.is_none());
-        assert_eq!(setup.instance().bootstrap_complete, bootstrap_complete);
-        setup.bootstrap_completed();
     }
 }
 
@@ -211,7 +212,7 @@ fn the_temporary_certificate_ends_with_the_instance_certificate() {
 fn a_closed_setup_listener_needs_no_certificate() {
     let setup = setup();
     let state = setup
-        .listeners(&[], Naming::Unnamed, reading(0))
+        .listeners(&[], Naming::Unnamed, false, reading(0))
         .expect("answered");
     assert_eq!(state.temporary, None);
     assert!(setup.state().temporary.is_none());
@@ -257,9 +258,45 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     assert_eq!(refused.retry_class, RetryClass::Retryable);
 }
 
+/// The Gateway takes public peers once it is told that the bootstrap ended, so it is told no earlier: not while that
+/// cannot be read, nor while the setup goes on.
+#[test]
+fn the_gateway_is_told_of_the_end_of_the_bootstrap_and_no_earlier() {
+    let sockets = Core::new(LIMITS);
+    let core = AccessCore::pending("gateway-told-instance");
+    let bootstrap = core.bootstrap("gateway-told");
+    let mut service = service_of(setup(), &core);
+    service.bootstrap = bootstrap.clone();
+    let unit = PeerUnit::parse(UNIT).expect("a unit");
+    let mut client = sockets.client_of(unit, Arc::new(service));
+    client.greet(UNIT);
+    let mut number = 0;
+    let mut is_told = || {
+        number += 1;
+        let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an id");
+        let listeners = GatewayRequest::Listeners { setup: Vec::new() };
+        let request = Request::read(id, listeners).expect("a request that reads");
+        client.send(&Message::<_, GatewayReply>::Request(request));
+        match client.receive::<Message<GatewayRequest, GatewayReply>>() {
+            Message::Response(Response {
+                result: Ok(GatewayReply::Listeners(state)),
+                ..
+            }) => state.bootstrap_complete,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!is_told(), "not read yet");
+    core.wait(bootstrap.look()).expect("read");
+    assert!(!is_told());
+    core.wait(bootstrap.end_in_core_db()).expect("ended");
+    core.wait(bootstrap.look()).expect("read");
+    assert!(is_told());
+}
+
 /// What [`kept`] reads, the temporary certificate by its addresses, its time and its bytes.
 type Kept = (
-    (bool, bool, Option<(Vec<IpAddr>, Duration, Vec<u8>)>),
+    (bool, Option<(Vec<IpAddr>, Duration, Vec<u8>)>),
+    crate::bootstrap::tests::Kept,
     crate::passkeys::access::tests::Kept,
 );
 
@@ -268,6 +305,7 @@ type Kept = (
 fn kept(service: &GatewayService) -> Kept {
     let GatewayService {
         setup,
+        bootstrap,
         access,
         trail: _,
         clocks: _,
@@ -275,7 +313,6 @@ fn kept(service: &GatewayService) -> Kept {
     let Setup { state } = &**setup;
     let state = state.lock().unwrap_or_else(PoisonError::into_inner);
     let State {
-        bootstrap_complete,
         certificate_installed,
         temporary,
     } = &*state;
@@ -283,8 +320,8 @@ fn kept(service: &GatewayService) -> Kept {
         let certificate = temporary.certificate.certificate().to_vec();
         (temporary.addresses.clone(), temporary.issued, certificate)
     });
-    let setup = (*bootstrap_complete, *certificate_installed, temporary);
-    (setup, access.kept())
+    let setup = (*certificate_installed, temporary);
+    (setup, bootstrap.kept(), access.kept())
 }
 
 /// Story 7.2, AC4: every GET of the client API, called on the socket of the Gateway, leaves the service of the
@@ -299,13 +336,13 @@ fn no_get_of_the_client_api_changes_anything() {
     made(
         service
             .setup
-            .listeners(&[at("10.0.2.23")], Naming::Unnamed, reading(0)),
+            .listeners(&[at("10.0.2.23")], Naming::Unnamed, false, reading(0)),
     );
     let unit = PeerUnit::parse(UNIT).expect("a unit");
     let mut client = core.client_of(unit, Arc::clone(&service));
     client.greet(UNIT);
     let before = kept(&service);
-    assert!(before.0.2.is_some(), "there is something to change");
+    assert!(before.0.1.is_some(), "there is something to change");
     let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [8; 10]).expect("an id");
     let gets = ROUTES.iter().filter(|route| route.method == Method::Get);
     let mut called = 0;
@@ -394,4 +431,19 @@ fn a_name_that_cannot_be_read_is_not_told_as_none() {
         panic!("{result:?}");
     };
     assert_eq!(state.naming, Naming::Unread);
+}
+
+/// `vilicus status` shows where the page is and the fingerprint of the certificate that the Gateway has.
+#[test]
+fn the_page_is_that_of_the_certificate() {
+    let setup = setup();
+    assert_eq!(setup.page(), None);
+    let listeners = [at("127.0.0.1"), at("10.0.2.17")];
+    let certificate = made(setup.listeners(&listeners, Naming::Unnamed, false, reading(0)));
+    let page = setup.page().expect("a page");
+    assert_eq!(page.places, [at("10.0.2.17"), at("127.0.0.1")]);
+    let digest = vilicus_crypto::sha256(&certificate.certificate);
+    assert_eq!(page.fingerprint, Fingerprint(digest));
+    setup.certificate_installed();
+    assert_eq!(setup.page(), None);
 }

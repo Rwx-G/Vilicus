@@ -43,6 +43,7 @@ pub mod alert;
 pub mod api;
 pub mod audit;
 pub mod availability;
+pub mod bootstrap;
 pub mod boundary;
 pub mod bus;
 pub mod clock;

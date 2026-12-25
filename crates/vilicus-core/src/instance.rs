@@ -45,6 +45,7 @@ use vilicus_storage::{
 };
 pub use vilicus_types::TimeZoneName;
 
+use crate::bootstrap::ENDED_FILE;
 use crate::clock::HostClocks;
 use crate::core_db::{
     BesideNewCoreDb, CoreDbUnavailable, INSTANCE_KEY_VERSION, create_under, opens_under,
@@ -511,9 +512,12 @@ fn look(places: &Places) -> Result<Found, InstanceError> {
         && !is_staged(places.data.join(CORE_FILE_NAME))?;
     // A new audit key does not open the log of another.
     let audit_log = present(&AUDIT_FILES.map(|name| format!("{AUDIT_DIRECTORY}/{name}")))?;
+    // It says that this data directory had an instance with its administrator: it is not a clean one (D185).
+    let ended = present(&[ENDED_FILE.to_owned()])?;
     let is_log_without_key = !audit_log.is_empty() && credentials(places, AUDIT_KEY)?.is_empty();
     Ok(match (&keys[..], &core_db[..], &wrappers[..]) {
         ([], [], []) if is_log_without_key => Found::Files(audit_log),
+        ([], [], []) if !ended.is_empty() => Found::Files(ended),
         ([], [], []) => Found::Nothing,
         ([], _, []) if core_db_is_in_place && is_staged(places.sealed[0].join(INSTANCE_KEY))? => {
             Found::Unfinished

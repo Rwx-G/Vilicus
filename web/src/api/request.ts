@@ -6,6 +6,7 @@ import type {
   LoginChallenge,
   LogoutScope,
   SessionState,
+  SetupState,
   StepUpResult,
 } from "./client-api.generated.ts";
 import { newCallId } from "./values.ts";
@@ -96,6 +97,10 @@ export function isLoginChallenge(value: unknown): value is LoginChallenge {
 
 export function isSessionState(value: unknown): value is SessionState {
   return hasFields(value) && typeof value["member"] === "string";
+}
+
+export function isSetupState(value: unknown): value is SetupState {
+  return hasFields(value) && (value["kind"] === "code_needed" || value["kind"] === "open");
 }
 
 export function isLogoutScope(value: unknown): value is LogoutScope {

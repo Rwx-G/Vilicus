@@ -5,11 +5,16 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
+use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
 };
+use vilicus_proto::client::{ApiError, SetupCode, SetupState};
+use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_proto::session::SessionSecret;
 use vilicus_types::{
-    ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, Principal, SuspensionCause, UtcMillis,
+    ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, ONE_TIME_TOKEN_LIFETIME, Principal, SuspensionCause,
+    UtcMillis,
 };
 
 use super::*;
@@ -50,16 +55,23 @@ impl Core {
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
         let core_db = Arc::new(core_db);
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
+        let of_bootstrap = Arc::clone(&on);
         let threads = Joined::new();
         core_db
             .open(&paths, on, &Arc::default(), &threads)
             .expect("opened");
         let (runtime, writer) = (runtime(), Writer::new());
         let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
+        let bootstrap = Bootstrap::new(
+            Arc::clone(&core_db),
+            trail.clone(),
+            paths.data,
+            of_bootstrap,
+        );
         Self {
             runtime,
             clocks,
-            service: AdminService::new(core_db, trail),
+            service: AdminService::new(core_db, trail, bootstrap, Arc::default()),
             writer,
             _threads: threads,
         }
@@ -69,6 +81,7 @@ impl Core {
     fn wait_no_longer_than(&mut self, bounds: Bounds) {
         let core_db = Arc::clone(&self.service.core_db);
         let (trail, _) = trail_to(self.runtime.handle(), &self.writer, core_db, bounds);
+        self.service.bootstrap = self.service.bootstrap.over(trail.clone());
         self.service.trail = trail;
     }
 
@@ -227,11 +240,14 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
     let runtime = runtime();
     let writer = Writer::new();
     let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SPOOLING);
-    let service = AdminService::new(Arc::default(), trail);
+    let bootstrap = crate::bootstrap::tests::nowhere(&trail);
+    let service = AdminService::new(Arc::default(), trail, bootstrap, Arc::default());
     // The operator is sent to core.db, also while the audit writer is away.
     for mode in [Mode::Records, Mode::Leaves] {
         writer.set(mode);
         for request in [
+            AdminRequest::Status,
+            AdminRequest::BootstrapToken,
             AdminRequest::ClockState,
             AdminRequest::ClockAcknowledge {
                 suspension: 1,
@@ -692,4 +708,131 @@ fn a_loss_is_not_acknowledged_without_a_record() {
     assert_eq!(done, Err(AdminRefused::DoneUnrecorded));
     core.writer.set(Mode::Records);
     assert_eq!(core.loss(), None);
+}
+
+// Story 8.2: the bootstrap token, for root
+
+impl Core {
+    fn setup(&self) -> SetupStatus {
+        match self.answer(AdminRequest::Status) {
+            Ok(AdminReply::Status(status)) => status,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn token(&self) -> OneTimeToken {
+        match self.setup() {
+            SetupStatus::Pending(PendingSetup {
+                token: TokenStatus::Waiting { token, .. },
+                ..
+            }) => token,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn new_token(&self) -> Result<OneTimeToken, AdminRefused> {
+        match self.answer(AdminRequest::BootstrapToken)? {
+            AdminReply::BootstrapToken(PendingSetup {
+                token:
+                    TokenStatus::Waiting {
+                        token,
+                        seconds_left,
+                    },
+                page: None,
+            }) => {
+                assert_eq!(seconds_left, ONE_TIME_TOKEN_LIFETIME.as_secs());
+                Ok(token)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Opens the setup with `token`.
+    fn open(&self, token: &OneTimeToken) -> Result<SessionSecret, ApiError> {
+        let code = SetupCode {
+            code: token.to_text(),
+        };
+        let opened = self.service.bootstrap.open(&code);
+        self.runtime.block_on(opened).map(|opened| opened.secret)
+    }
+}
+
+/// AC1, AC2: root reads the token that waits, and has another one made, which ends the one before and the setup that
+/// was opened with it. Each command has its entry.
+#[test]
+fn root_reads_the_token_and_has_another_one_made() {
+    let core = Core::new("admin-token");
+    let first = core.token();
+    assert_eq!(core.token(), first, "to read it changes nothing");
+    let second = core.new_token().expect("made");
+    assert_ne!(second, first);
+    assert_eq!(core.token(), second);
+    assert_eq!(core.open(&first), Err(ApiError::SetupCodeExpired));
+
+    let session = core.open(&second).expect("opened");
+    let since = noon();
+    let in_use = SetupStatus::Pending(PendingSetup {
+        token: TokenStatus::InUse { since },
+        page: None,
+    });
+    assert_eq!(core.setup(), in_use);
+    let bootstrap = &core.service.bootstrap;
+    assert_eq!(bootstrap.setup(Some(&session)), Ok(SetupState::Open));
+    core.new_token().expect("made");
+    assert_eq!(bootstrap.setup(Some(&session)), Ok(SetupState::CodeNeeded));
+
+    core.writer.forget("instance.status");
+    core.writer.forget("bootstrap.open");
+    let entries = core.writer.entries();
+    assert_eq!(entries.len(), 2);
+    for entry in &entries {
+        assert_eq!(entry.action.as_str(), "bootstrap.token");
+        assert_eq!((entry.principal, entry.member), (Principal::Cli, None));
+        assert_eq!(entry.tier, Tier::HumanOnly);
+        assert_eq!(entry.outcome, AuditOutcome::Done);
+        assert_eq!(
+            entry.parameters,
+            hash_of(entry.id, &AdminRequest::BootstrapToken)
+        );
+    }
+    assert_eq!(core.owed(), 0);
+}
+
+/// AC2: without a record there is no other token, and the one that waits stays.
+#[test]
+fn no_token_is_made_without_a_record() {
+    let mut core = Core::new("admin-token-away");
+    let first = core.token();
+    core.wait_no_longer_than(SPOOLING);
+    core.writer.set(Mode::Leaves);
+    assert_eq!(core.new_token(), Err(AdminRefused::NotRecorded));
+    core.writer.set(Mode::Records);
+    assert_eq!(core.token(), first);
+
+    // The log fails once the token was made: it is said, and the token is the new one.
+    let mut core = Core::new("admin-token-unrecorded");
+    core.wait_no_longer_than(SPOOLING);
+    let first = core.token();
+    core.writer.set(Mode::Refuses(AuditError::NotRecorded));
+    assert_eq!(core.new_token(), Err(AdminRefused::DoneUnrecorded));
+    core.writer.set(Mode::Records);
+    assert_ne!(core.token(), first);
+
+    // The entry was in `core.db` before the token was made. The log refuses this one for good, so it is still there.
+    let core = Core::new("admin-token-owed");
+    core.writer.set(Mode::Refuses(AuditError::Conflict));
+    assert_eq!(core.new_token(), Err(AdminRefused::DoneConflict));
+    assert_eq!(core.owed(), 1);
+}
+
+/// The end is read from `core.db` each time: another part of the Core wrote it.
+#[test]
+fn an_instance_that_is_set_up_has_no_token() {
+    let core = Core::new("admin-token-over");
+    let first = core.token();
+    let end = core.db().bootstrap(|tables| tables.end_bootstrap(noon()));
+    core.runtime.block_on(end).expect("ended");
+    assert_eq!(core.new_token(), Err(AdminRefused::SetupDone));
+    assert_eq!(core.setup(), SetupStatus::Done);
+    assert_eq!(core.open(&first), Err(ApiError::NotFound));
 }

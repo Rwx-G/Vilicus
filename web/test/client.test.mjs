@@ -2,11 +2,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { change, isInstanceState, isLoginChallenge, isLogoutScope, isSessionState, isStepUpResult } from "../src/api/request.ts";
+import {
+  change,
+  isInstanceState,
+  isLoginChallenge,
+  isLogoutScope,
+  isSessionState,
+  isSetupState,
+  isStepUpResult,
+} from "../src/api/request.ts";
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { sessionView, signedOut, signInView } from "../src/session.ts";
+import { codeErrorKey, mayHaveOpened, setupView } from "../src/setup.ts";
 import { errorTextKey } from "../src/text.ts";
 import * as samples from "./samples.generated.ts";
 
@@ -116,6 +125,37 @@ test("each end of a sign-in has its text, and another try where one can help", (
     const view = signInView(outcome);
     assert.deepEqual([view.explanation, view.offer], [explanation, offer]);
   }
+});
+
+test("Story 8.2: how far the setup is, and nothing of it at another address", () => {
+  const refusedWith = (code, retry_class) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class } });
+  const cases = [
+    [{ kind: "answered", answer: { kind: "code_needed" } }, "setup.code_needed", "setup_code", "when_seen"],
+    [{ kind: "answered", answer: { kind: "open" } }, "setup.open", undefined, "when_seen"],
+    [refusedWith("gateway.not_found", "not_retryable"), "instance.not_set_up", undefined, "by_itself"],
+    [refusedWith("core.stopping", "retryable"), "instance.unavailable", undefined, "by_itself"],
+    [{ kind: "no_answer" }, "instance.unreachable", undefined, "by_itself"],
+  ];
+  for (const [outcome, title, offer, again] of cases) {
+    const view = setupView(outcome);
+    assert.deepEqual([view.title, view.offer, view.again], [title, offer, again], JSON.stringify(outcome));
+  }
+  assert.ok(isSetupState({ kind: "open", newer: 1 }));
+  for (const other of [null, {}, { kind: "newer" }, { kind: null }]) {
+    assert.ok(!isSetupState(other), JSON.stringify(other));
+  }
+});
+
+test("Story 8.2: a code that may have been taken is not said to be wrong", () => {
+  for (const outcome of [{ kind: "no_answer" }, refused("error.gateway.outcome_unknown", "unknown_outcome")]) {
+    assert.equal(codeErrorKey(outcome), "setup.code_in_doubt");
+    assert.ok(mayHaveOpened(outcome));
+  }
+  const used = { code: "setup.code_used", message_key: "error.setup.code_used", retry_class: "not_retryable" };
+  assert.equal(codeErrorKey({ kind: "refused", error: used }), "error.setup.code_used");
+  assert.ok(mayHaveOpened({ kind: "refused", error: used }));
+  const wrong = { ...used, code: "setup.code_refused" };
+  assert.ok(!mayHaveOpened({ kind: "refused", error: wrong }));
 });
 
 test("a confirmation is told done only when it was, and is open only while it can be confirmed", () => {

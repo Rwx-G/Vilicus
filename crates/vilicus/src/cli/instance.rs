@@ -14,7 +14,7 @@ use super::sealer::{Protection, SystemdCreds, Tpm};
 
 pub(crate) const CREATE: HostCommand = HostCommand {
     noun: "instance",
-    verb: "create",
+    verb: Some("create"),
     summary: "make the keys and core.db of a new instance, while Vilicus is stopped; it replaces nothing",
     run: create,
 };

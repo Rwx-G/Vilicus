@@ -37,6 +37,12 @@ fn the_cookie_of_a_session_goes_nowhere_else() {
     };
     assert!(!attributes.iter().any(is_more), "{attributes:?}");
     assert!(NAME.starts_with("__Host-"));
+    // That of the setup goes no further.
+    let of_setup = super::told(SessionChange::OpensSetup(&secret())).expect("told");
+    assert!(of_setup.is_sensitive());
+    let expected = format!("{SETUP_NAME}={}; {ATTRIBUTES}", secret().to_text());
+    assert_eq!(of_setup, expected.as_str());
+    assert!(SETUP_NAME.starts_with("__Host-") && SETUP_NAME != NAME);
 }
 
 #[test]

@@ -88,7 +88,50 @@ export const fr = {
     "Si le serveur ne demande aucun nombre, ou refuse celui-ci, ne va pas plus loin\u202f: relance la commande sur le serveur. Ne donne ce nombre à personne.",
   "setup.destination": "Choisis où Vilicus t’alerte",
   "setup.destination.explanation":
-    "Le code de secours de l’administrateur est valable. Vilicus a maintenant besoin d’un moyen de t’alerter quand aucune page n’est ouverte. Cette version ne sait pas encore le mettre en place\u202f: la configuration s’arrête ici, et n’est pas terminée. Tu reprendras à cette étape avec une version suivante.",
+    "Le code de secours de l’administrateur est valable. Vilicus a maintenant besoin d’un moyen de t’alerter quand aucune page n’est ouverte, par exemple avant la fin de son certificat.",
+  "alerts.app": "Reçois les alertes sur ton téléphone",
+  "alerts.app.install":
+    "Installe l’application ntfy sur ton téléphone. Elle est gratuite, et se trouve dans les magasins d’applications.",
+  "alerts.app.subscribe": "Dans l’application, abonne-toi à ce sujet\u202f:",
+  "alerts.app.subscribe.own": "Dans l’application, abonne-toi à ce sujet, en y choisissant ton propre serveur\u202f:",
+  "alerts.app.allow": "Autorise l’application à montrer des notifications quand le téléphone le demande.",
+  "alerts.topic": "Sujet",
+  "alerts.topic.words": "{topic:text}",
+  "alerts.topic.secret":
+    "Vilicus a tiré ce sujet au hasard pour toi. Garde-le pour toi\u202f: qui le connaît voit quand Vilicus t’alerte. Les notifications ne disent pas à propos de quoi.",
+  "alerts.server": "Quel serveur transmet les notifications\u202f?",
+  "alerts.server.explanation": "Il les porte de Vilicus à ton téléphone. Il voit quand Vilicus t’alerte, et pas à propos de quoi.",
+  "alerts.server.app": "ntfy.sh, le serveur de l’application",
+  "alerts.server.app.explanation":
+    "Un serveur sur internet\u202f: il apprend aussi l’adresse de ta connexion à internet. Rien à installer chez toi.",
+  "alerts.server.own": "Un serveur à moi, le meilleur choix si tu en as un",
+  "alerts.server.own.explanation": "Il doit comprendre ce que comprend ntfy, en HTTPS avec TLS 1.3.",
+  "alerts.host": "Nom du serveur",
+  "alerts.token": "Jeton d’accès, si le serveur en demande un",
+  "alerts.home": "Est-il sur le réseau du foyer\u202f? Alors nomme-le d’abord, sinon Vilicus ne l’atteint pas.",
+  "alerts.home.name": "Nommer un serveur de mon réseau",
+  "alerts.send": "Envoyer un test",
+  "alerts.trying": "Un instant. Cela peut prendre une demi-minute.",
+  "alerts.sent_in_doubt":
+    "Vilicus n’a pas répondu. Si la notification arrive, continue ici. Sinon, reviens en arrière et envoie un autre test.",
+  "alerts.arrived": "Que montre la notification\u202f?",
+  "alerts.arrived.explanation":
+    "Un test est en route vers ton téléphone. Il finit par 8\u00a0lettres et chiffres entre parenthèses. Ils sont valables 10\u00a0minutes.",
+  "alerts.reference": "Les 8\u00a0lettres et chiffres",
+  "alerts.check": "Vérifier",
+  "alerts.nothing": "Rien n’est arrivé\u202f?",
+  "alerts.nothing.explanation":
+    "Compare lettre par lettre le sujet de l’application avec celui de Vilicus. Regarde si le téléphone autorise l’application à montrer des notifications. Puis envoie un autre test.",
+  "alerts.nothing.back": "Revenir et en envoyer un autre",
+  "alerts.kept_in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit si cette étape est faite.",
+  "alerts.back": "Revenir",
+  "alerts.confirm":
+    "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
+  "alerts.confirm.token": "Avec le jeton d’accès que tu as tapé.",
+  "alerts.change": "Changer où Vilicus t’alerte",
+  "alerts.change.explanation":
+    "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
+  "alerts.keep": "Ne rien changer",
   "setup.secret": "Note le secret de sauvegarde",
   "setup.secret.explanation":
     "Les sauvegardes de Vilicus sont chiffrées. Si le serveur est perdu, seul ce secret les ouvre\u202f: garde-le ailleurs que sur le serveur.",
@@ -469,6 +512,22 @@ export const fr = {
   "error.step_up.in_doubt":
     "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait\u202f: en recommençant, tu risques de le faire deux fois.",
   "error.instance.admin_only": "Seule la personne qui administre Vilicus peut faire cela.",
+  "error.push.host":
+    "Ce n’est pas un nom de serveur, ou pas un port. Un nom ressemble à push.example.org, et un port est un nombre de 1 à 65535.",
+  "error.push.topic":
+    "Vilicus ne peut pas utiliser ce sujet. Recharge cette page pour en avoir un autre.",
+  "error.push.token":
+    "Ce n’est pas un jeton d’accès. Copie-le à nouveau, sans espace.",
+  "error.push.guessable":
+    "Quelqu’un pourrait deviner ce sujet. Recharge cette page pour en avoir un autre.",
+  "error.push.too_many":
+    "Vilicus a envoyé beaucoup de tests depuis une heure. Attends un peu, puis envoies-en un autre.",
+  "error.push.not_sent":
+    "Le serveur n’a pas pris le test. Vérifie son nom, et s’il est sur le réseau du foyer. Puis envoies-en un autre.",
+  "error.push.over":
+    "Ce test est terminé. Envoies-en un autre.",
+  "error.push.reference":
+    "Ce ne sont pas les lettres et chiffres du dernier test. Regarde la notification la plus récente.",
   "error.private_destination.host":
     "Ce n’est pas le nom d’un serveur. Écris un nom comme push.home.arpa, sans https:// et pas une adresse.",
   "error.private_destination.port": "Ce n’est pas un port. C’est un nombre de 1 à 65535.",

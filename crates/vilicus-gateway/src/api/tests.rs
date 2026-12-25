@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    Asked, BY_ITSELF, Changed, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope,
-    Made, Method as RouteMethod, NamedDestinations, NewPasskey, RecoveryStep, SessionId, SetupCode,
-    SetupEnd, SetupMark, SetupState, ShownSecret, StepUpPrompt, StepUpResult,
+    Asked, BY_ITSELF, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
+    LoginChallenge, LogoutScope, Made, Method as RouteMethod, NamedDestinations, NewPasskey,
+    RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, StepUpPrompt,
+    StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -681,6 +682,8 @@ fn a_reply_to_another_request_is_none() {
             groups: Vec::new(),
         }),
         GatewayReply::BackupSecretKept(state()),
+        GatewayReply::DestinationTaken(DestinationNext::Typed),
+        GatewayReply::DestinationKept(state()),
         GatewayReply::AdministratorBegun(NewPasskey {
             registration: ByteString(Vec::new()),
             challenge: ByteString(Vec::new()),

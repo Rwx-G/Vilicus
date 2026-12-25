@@ -82,8 +82,8 @@ itself the administrator, and comparing the fingerprint would not show it. The c
 sudo vilicus bootstrap finish
 ```
 
-9. Go on in the browser, which says what is next. This version cannot set up where Vilicus alerts you, so the setup stops
-   there, and a later version goes on with it.
+9. Go on in the browser, which says what is next: where Vilicus alerts you ("Alerts" below), and the backup secret, for
+   which you need paper again.
 
 ### The administrator
 
@@ -114,6 +114,7 @@ the time of the host. Compare that with what you did.
 | You cannot sign in although you made a passkey, or `vilicus status` shows a passkey or a sign-in that is not yours | An instance that may be somebody else's | A new instance (below) |
 | `vilicus bootstrap finish` was cut short | No admin recovery code | The same command again |
 | The passkey is lost after the admin recovery code | The code on your paper | This version cannot take the code yet. Keep the paper; until a later version does, only a new instance |
+| No test notification arrives, or the push server does not answer | The alerts wait, and the setup is not finished | Another server or another test, as often as it takes. There is no way around this step: an alert that reaches nobody is none |
 | The browser failed at a later step | The steps before it | Sign in: the page goes on at the first step that is open. A backup secret that you did not type back is good for nothing, and another one is made |
 
 **A new instance.** There is no household in it yet, so nothing is lost:
@@ -126,6 +127,20 @@ sudo vilicus status
 
 Browsers that were at the name since the passkey was made go there over HTTPS alone. With the same name, the new instance needs a valid
 certificate again before they open it ("HTTPS alone" below).
+
+### Alerts
+
+Vilicus tells you of what matters when no page is open: that its certificate ends, or that the audit log lost entries. It does so
+by a push server that understands what [ntfy](https://ntfy.sh) understands, and an application on your phone. The page of the setup
+draws a topic that nobody guesses, has you subscribe to it in the application, and sends a test. The step is done once you typed
+what the test shows. The notifications say that there is something, and not what.
+
+- **A server of your own** is the better choice where there is one. It needs HTTPS with TLS 1.3, and a certificate that
+  this host trusts ("The certificate of a push server" below). On the network of the household it has to be named first, by its name, port and range of
+  addresses; the page leads there, and asks for your passkey.
+- **`ntfy.sh`** needs nothing at home. It learns the public address of the household and when an alert goes out.
+
+You change it later in the same way, after your passkey. The alerts go to the place before until a test arrived at the new one.
 
 ### The name
 

@@ -16,6 +16,7 @@ import {
   isSetupMark,
   isSetupState,
   isShownSecret,
+  isDestinationNext,
   isStepUpPrompt,
   isStepUpResult,
   read,
@@ -26,7 +27,15 @@ import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { isRecoveryCode, isToken, recoveryErrorKey } from "../src/recovery.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
-import { administratorErrorKey, codeErrorKey, firstSignInView, mayHaveOpened, setupView, understood } from "../src/setup.ts";
+import {
+  administratorErrorKey,
+  codeErrorKey,
+  firstSignInView,
+  mayHaveOpened,
+  newTopic,
+  setupView,
+  understood,
+} from "../src/setup.ts";
 import { isAskingAllowed } from "../src/setup-policy.ts";
 import { en } from "../src/text/en.ts";
 import { fr } from "../src/text/fr.ts";
@@ -237,9 +246,9 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   const cases = [
     [{ kind: "server", value: {} }, "setup.server", "setup_server", "by_itself"],
     [{ kind: "server", value: { number: "004217" } }, "setup.number", "setup_server", "by_itself"],
-    [{ kind: "destination" }, "setup.destination", "sign_out", "when_seen"],
+    [{ kind: "destination" }, "setup.destination", "setup_destination", "never"],
     [{ kind: "backup_secret" }, "setup.secret", "setup_secret", "never"],
-    [{ kind: "first_member" }, "setup.finished", "sign_out", "when_seen"],
+    [{ kind: "first_member" }, "setup.finished", "finished", "when_seen"],
     [undefined, "session.signed_in", "sign_out", "when_seen"],
   ];
   for (const [setup, title, offer, again] of cases) {
@@ -260,6 +269,23 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   for (const other of [null, {}, { secret: "K0000" }, { secret: "K0000", groups: ["2"] }, { secret: 1, groups: [] }]) {
     assert.ok(!isShownSecret(other), JSON.stringify(other));
   }
+  const prompt = { request_id: "AA", request: "AA", challenge: "AA", rp_id: "home.example.org", timeout_seconds: 300 };
+  for (const next of [{ kind: "typed" }, { kind: "confirmed", value: prompt }]) {
+    assert.ok(isDestinationNext(next), next.kind);
+  }
+  for (const other of [null, {}, { kind: "sent" }, { kind: "confirmed" }, { kind: "confirmed", value: { ...prompt, request: 1 } }]) {
+    assert.ok(!isDestinationNext(other), JSON.stringify(other));
+  }
+});
+
+test("Story 8.4, AC3: nobody guesses the topic, and it can be typed on a phone", () => {
+  const drawn = new Set(Array.from({ length: 100 }, newTopic));
+  assert.equal(drawn.size, 100);
+  for (const topic of drawn) {
+    // 25 of 32 symbols are 125 random bits, and none of them is read as another.
+    assert.match(topic, /^[a-km-np-z2-9]{5}(-[a-km-np-z2-9]{5}){4}$/);
+  }
+  assert.equal(new Set([...drawn].join("")).size, 33, "each symbol, and the hyphen");
 });
 
 test("Story 8.4, AC11: a passkey that was just made and is not accepted may be somebody else's", () => {

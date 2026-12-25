@@ -2,6 +2,7 @@ import type {
   ApiError,
   Call,
   Changed,
+  DestinationNext,
   DeviceNonce,
   Id,
   InstanceState,
@@ -450,6 +451,10 @@ export function isStepUpPrompt(value: unknown): value is StepUpPrompt {
     typeof value["rp_id"] === "string" &&
     typeof value["timeout_seconds"] === "number"
   );
+}
+
+export function isDestinationNext(value: unknown): value is DestinationNext {
+  return hasFields(value) && (value["kind"] === "typed" || (value["kind"] === "confirmed" && isStepUpPrompt(value["value"])));
 }
 
 export function isNamedDestinations(value: unknown): value is NamedDestinations {

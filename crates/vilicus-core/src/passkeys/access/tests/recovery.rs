@@ -203,7 +203,7 @@ fn an_administrator_comes_back_and_what_they_had_is_over() {
     assert_eq!(core.access.state().requests.len(), 0);
     assert!(is_over(&core.told(&[held(stream, 0)])));
     let (passkeys, devices) = administrator.stored_of(ella());
-    assert_eq!(passkeys, [browser.0.credential_id.clone()]);
+    assert_eq!(passkeys, std::slice::from_ref(&browser.0.credential_id));
     assert_eq!(devices, [browser.1.id]);
     let refused = administrator.try_first_login();
     assert_eq!(refused, Err(ApiError::DeviceNotPaired));
@@ -316,7 +316,8 @@ fn the_adults_are_told_and_the_audit_log_has_it() {
 fn the_code_is_good_until_the_next_one_is_written_down() {
     let _alone = alone();
     let (administrator, code) = Made::with_a_code("recovery-next-code");
-    administrator.confirm_destination();
+    let secret = administrator.login();
+    administrator.confirm_destination(&secret);
     assert_eq!(administrator.status().open, Some(OpenStep::BackupSecret));
     assert_eq!(administrator.begin(), Err(CannotFinish::HasCode));
     let theirs = administrator.come_back(&code, 2);

@@ -13,20 +13,21 @@ export const isRecoveryCode = (typed: string): boolean =>
   /^A/i.test(counted(typed)) && counted(typed).length > oneTimeTokenLength;
 
 /** What the administrator is told of a step that failed. The Core has the same refusals as for the setup code. */
-const REFUSED: ReadonlyMap<string, TextKey> = new Map<string, TextKey>([
-  ["setup.code_mistyped", "recovery.token.mistyped"],
-  ["setup.code_refused", "recovery.token.refused"],
-  ["setup.code_expired", "recovery.token.expired"],
-  ["setup.code_used", "recovery.token.used"],
-  ["setup.session_ended", "recovery.ended"],
-  ["setup.too_many_tries", "recovery.too_many_tries"],
-]);
-
 export function recoveryErrorKey(failure: AdministratorFailure): TextKey {
   if (failure.kind === "refused") {
-    const own = REFUSED.get(failure.error.code);
-    if (own !== undefined) {
-      return own;
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "recovery.token.mistyped";
+      case "setup.code_refused":
+        return "recovery.token.refused";
+      case "setup.code_expired":
+        return "recovery.token.expired";
+      case "setup.code_used":
+        return "recovery.token.used";
+      case "setup.session_ended":
+        return "recovery.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
     }
   }
   const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);

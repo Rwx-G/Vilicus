@@ -504,7 +504,7 @@ impl<T: Transport> Stage<T> {
         Self::new(transport, core_db, alerts, trail, Pace::CORE, stop)
     }
 
-    fn new(
+    pub(crate) fn new(
         transport: T,
         core_db: Arc<Opening>,
         alerts: Arc<Alerts>,

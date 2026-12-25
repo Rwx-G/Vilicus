@@ -280,7 +280,7 @@ impl Access {
         keep_entry(tables, &with.owed)?;
         let now = Known::read(tables)?;
         self.end_the_former(passkey.member);
-        Ok(Ok(Kept::Recovered(now)))
+        Ok(Ok(Kept::Recovered(Box::new(now))))
     }
 
     /// Refuses a request that could change or show anything of the instance, of an administrator whom root did not

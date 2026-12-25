@@ -867,6 +867,12 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             Method::Post if route.name == "removePrivateDestination" => {
                 Some(page.post(route.path, &sample::destination_to_remove()))
             }
+            Method::Post if route.name == "testDestination" => {
+                Some(page.post(route.path, &sample::push_destination()))
+            }
+            Method::Post if route.name == "confirmDestination" => {
+                Some(page.post(route.path, &sample::typed_reference()))
+            }
             Method::Post if route.path == "/api/v1/session/proof" => {
                 Some(page.post(route.path, &proof))
             }

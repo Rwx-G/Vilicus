@@ -88,9 +88,4 @@ export const steps = css`
   .wrong {
     color: var(--accent-text);
   }
-  button.other {
-    border-color: var(--quiet);
-    background: transparent;
-    color: var(--ink);
-  }
 `;

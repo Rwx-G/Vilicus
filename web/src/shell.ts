@@ -19,12 +19,13 @@ import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
-import { proofView, sessionView, signedOut, signInView } from "./session.ts";
+import { otherDestination, proofView, sessionView, signedOut, signInView } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
 import "./setup-code.ts";
+import "./setup-destination.ts";
 import "./setup-name.ts";
 import "./setup-secret.ts";
 import { type TextKey, text } from "./text.ts";
@@ -299,6 +300,8 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
+  private readonly changeDestination = (): Promise<void> => this.showSetup(async () => otherDestination);
+
   private async showSetup(next: () => Promise<InstanceView>): Promise<void> {
     this.signings += 1;
     this.instance = await next();
@@ -346,7 +349,7 @@ class Shell extends Component {
   };
 
   protected override updated(): void {
-    followChanges(this.isConnected && this.instance.offer === "sign_out");
+    followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey()) });
   }
 
@@ -447,6 +450,21 @@ class Shell extends Component {
         return this.atServer();
       case "setup_secret":
         return html`<vilicus-setup-secret @kept=${this.tryAgain}></vilicus-setup-secret>`;
+      case "setup_destination":
+        return html`
+          <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
+      case "change_destination":
+        return html`
+          <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("alerts.keep")}</button>
+        `;
+      case "finished":
+        return html`
+          <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
       default:
         return html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
     }

@@ -451,7 +451,7 @@ fn no_get_of_the_client_api_changes_anything() {
 fn session_requests() -> Vec<SessionRequest> {
     use vilicus_proto::client::{
         DestinationToName, DestinationToRemove, PasskeyAssertion, RetypedGroups, SessionProof,
-        StepUp,
+        StepUp, TypedReference,
     };
     use vilicus_proto::wire::ByteString;
     let bytes = |len| ByteString(vec![1; len]);
@@ -479,6 +479,10 @@ fn session_requests() -> Vec<SessionRequest> {
         }),
         SessionRequest::BeginBackupSecret,
         SessionRequest::ConfirmBackupSecret(RetypedGroups { groups: Vec::new() }),
+        SessionRequest::TestDestination(vilicus_proto::client::sample::push_destination()),
+        SessionRequest::ConfirmDestination(TypedReference {
+            reference: "AAAA".to_owned(),
+        }),
         SessionRequest::PrivateDestinations,
         SessionRequest::NameDestination(DestinationToName {
             host: host.clone(),

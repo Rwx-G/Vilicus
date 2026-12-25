@@ -216,7 +216,7 @@ enum Kept {
     /// It is stored, and what there was is there still.
     Added,
     /// It is stored in the place of what the administrator had. This is what there is now.
-    Recovered(Known),
+    Recovered(Box<Known>),
     /// Another one has its credential id.
     KnownBefore,
 }
@@ -1343,7 +1343,7 @@ impl Access {
         match is_stored {
             Ok(Kept::Added) => {}
             Ok(Kept::Recovered(now)) => {
-                *known = now;
+                *known = *now;
                 self.state().redemption.done();
             }
             Ok(Kept::KnownBefore) => return Err(refused(Refusal::KnownCredential)),

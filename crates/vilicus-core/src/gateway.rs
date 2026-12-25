@@ -455,6 +455,8 @@ impl GatewayService {
             SessionRequest::StepUp(_)
             | SessionRequest::BeginBackupSecret
             | SessionRequest::ConfirmBackupSecret(_)
+            | SessionRequest::TestDestination(_)
+            | SessionRequest::ConfirmDestination(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
@@ -528,6 +530,14 @@ impl GatewayService {
                     .map(GatewayReply::ToConfirm)
                     .map_err(|refused| refused.to_client_error())
             }
+            SessionRequest::TestDestination(given) => self
+                .to_its_end(async move { access.test_destination(&by, given).await })
+                .await
+                .map(GatewayReply::DestinationTaken),
+            SessionRequest::ConfirmDestination(typed) => self
+                .to_its_end(async move { access.keep_destination(&by, &typed).await })
+                .await
+                .map(GatewayReply::DestinationKept),
             SessionRequest::ExternalContent(id) => {
                 let content = external::ticketed(&access, &by, id, no_content).await;
                 content

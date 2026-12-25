@@ -17,6 +17,7 @@ use crate::alert::InstanceAdminAlert;
 use crate::audit::ParameterHashes;
 use crate::audit::tests::{LONG, owed};
 use crate::clock::testing::SetClocks;
+use crate::execution::threads::tests::Joined;
 use crate::keys::tests::key_memory;
 use crate::record::tests::{noon, scratch_dir};
 use crate::record::tests_call::{ella, noe};
@@ -63,9 +64,9 @@ pub(crate) struct Core {
     paths: CorePaths,
     clocks: Arc<SetClocks>,
     alerts: Arc<Alerts>,
-    /// The writer's.
-    threads: Threads,
     pub(crate) db: CoreDb,
+    /// The writer's.
+    threads: Joined,
 }
 
 fn runtime() -> Runtime {
@@ -84,7 +85,7 @@ impl Core {
     }
 
     fn on(paths: CorePaths, clocks: Arc<SetClocks>, alerts: Arc<Alerts>) -> Self {
-        let threads = Threads::new();
+        let threads = Joined::new();
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
         let db = CoreDb::open(
             &paths,

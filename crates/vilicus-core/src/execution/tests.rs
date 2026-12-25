@@ -31,6 +31,7 @@ use vilicus_types::{
     HANDLER_TIME_BUDGET, Id, ModuleName, Principal, RetryClass, Source, Taint, UtcMillis,
 };
 
+use super::threads::tests::Joined;
 use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
@@ -380,6 +381,7 @@ struct Instance {
     clock: Arc<HandClock>,
     files: Vec<ScopeFile>,
     writer: Writer,
+    _threads: Joined,
 }
 
 impl Instance {
@@ -408,6 +410,7 @@ impl Instance {
         hashes.key_from(&instance_key()).expect("keyed");
         Self {
             runtime,
+            _threads: Joined::of(&execution.threads),
             execution: Arc::new(execution),
             clock,
             files,
@@ -1800,7 +1803,12 @@ impl Instance {
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
         let core_db = instance.execution.core_db_opening();
         core_db
-            .open(&paths, clocks, instance.execution.alerts(), &Threads::new())
+            .open(
+                &paths,
+                clocks,
+                instance.execution.alerts(),
+                &instance.execution.threads,
+            )
             .expect("opened");
         instance
     }

@@ -21,7 +21,7 @@ use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, end_of_a_log, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
-use crate::execution::Threads;
+use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
 use crate::sockets::Peer;
@@ -36,6 +36,7 @@ struct Core {
     clocks: Arc<SetClocks>,
     service: AdminService,
     writer: Writer,
+    _threads: Joined,
 }
 
 impl Core {
@@ -49,8 +50,9 @@ impl Core {
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
         let core_db = Arc::new(core_db);
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
+        let threads = Joined::new();
         core_db
-            .open(&paths, on, &Arc::default(), &Threads::new())
+            .open(&paths, on, &Arc::default(), &threads)
             .expect("opened");
         let (runtime, writer) = (runtime(), Writer::new());
         let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
@@ -59,6 +61,7 @@ impl Core {
             clocks,
             service: AdminService::new(core_db, trail),
             writer,
+            _threads: threads,
         }
     }
 

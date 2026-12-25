@@ -246,6 +246,7 @@ fn a_second_core_opens_no_file_of_the_first() {
         "{refused}"
     );
     assert!(before == files_of(&paths), "a file of the first changed");
+    until_ended(first_runtime, &first, |_| Ok(())).expect("ended");
 }
 
 /// The next Core has the data as soon as the last one ended.

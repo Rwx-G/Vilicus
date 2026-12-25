@@ -6,7 +6,7 @@ use super::*;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CoreDbUnavailable, create};
-use crate::execution::Threads;
+use crate::execution::threads::tests::Joined;
 use crate::record::RecordError;
 use crate::record::tests::{content, noon, open_new};
 use crate::record::tests_call::{
@@ -68,12 +68,12 @@ fn the_plain_hash_is_not_shown() {
 /// open. The entry `vilicus instance create` leaves is under the same one.
 #[test]
 fn the_key_does_not_wait_for_core_db() {
-    let runtime = runtime();
+    let (threads, runtime) = (Joined::new(), runtime());
     let paths = new_paths("parameters-key");
     let clocks = Arc::new(SetClocks::at(noon()));
     let open = |opening: &Opening| {
         let clocks = Arc::<SetClocks>::clone(&clocks);
-        opening.open(&paths, clocks, &Arc::default(), &Threads::new())
+        opening.open(&paths, clocks, &Arc::default(), &threads)
     };
     let has_key = |opening: &Opening| {
         let entry = entry_of(&true, 1, opening.parameter_hashes());

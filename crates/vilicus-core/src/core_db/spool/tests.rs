@@ -17,7 +17,7 @@ use crate::audit::tests::{LONG, owed};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, create};
-use crate::execution::Threads;
+use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
 
 /// The size of the spool of a test.
@@ -68,7 +68,7 @@ struct Files {
 struct Opened<'a> {
     files: &'a Files,
     db: CoreDb,
-    threads: Threads,
+    threads: Joined,
 }
 
 impl Files {
@@ -88,7 +88,7 @@ impl Files {
     }
 
     fn open(&self, size: SpoolSize) -> Opened<'_> {
-        let threads = Threads::new();
+        let threads = Joined::new();
         let clocks = Arc::<SetClocks>::clone(&self.clocks);
         let db = CoreDb::open(
             &self.paths,

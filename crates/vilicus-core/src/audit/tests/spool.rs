@@ -13,7 +13,7 @@ use crate::alert::{Alert, InstanceAdminAlert, Intruder, SocketName};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolRefused, SpoolSize, create};
-use crate::execution::Threads;
+use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
 use crate::recovery::RecoveryRefused;
@@ -29,10 +29,10 @@ pub(super) struct Core {
     pub(super) runtime: Runtime,
     pub(super) paths: CorePaths,
     pub(super) core_db: Arc<Opening>,
-    threads: Threads,
     pub(super) writer: Writer,
     trail: Trail,
     alerts: Arc<Alerts>,
+    threads: Joined,
 }
 
 impl Core {
@@ -63,7 +63,7 @@ impl Core {
         let core_db = Arc::new(Opening::patient(size));
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), bounds);
         meanwhile(&writer);
-        let threads = Threads::new();
+        let threads = Joined::new();
         let clocks = Arc::new(SetClocks::at(noon()));
         core_db
             .open(&paths, clocks, &Arc::default(), &threads)

@@ -102,6 +102,17 @@ impl Core {
         }
     }
 
+    /// The service of a Core whose `core.db` is not open.
+    pub(crate) fn without_core_db(&self) -> Access {
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&self.clocks);
+        Access::new(
+            Arc::default(),
+            self.trail.clone(),
+            Arc::clone(&self.alerts),
+            on,
+        )
+    }
+
     /// One with a member who is logged in.
     pub(crate) fn with_a_session(label: &str) -> (Self, SessionSecret) {
         let core = Self::new(label);
@@ -192,6 +203,16 @@ impl Core {
     fn entries(&self, count: usize) -> Vec<AuditEntry> {
         self.writer.forget("member.add_passkey");
         self.writer.wait_for(count)
+    }
+
+    /// Has the audit writer gone, and the spool full but for its reserve.
+    fn fill_the_spool(&self, soft: &SoftPasskey) {
+        self.writer.set(Mode::Leaves);
+        self.writer.hang_up();
+        // Each takes a place of the spool, until only its reserve is left.
+        for _ in 0..SMALL.entries {
+            self.wait(self.access.logout(&self.login(soft)));
+        }
     }
 
     /// Keeps the writer of `core.db` busy until what it gives is dropped or sent to.
@@ -630,6 +651,26 @@ fn one_of_two_assertions_with_one_counter_is_accepted() {
     assert!(answers.contains(&Err(ApiError::LoginRefused)));
 }
 
+/// The end of a login is looked at once more when its turn at the writer came.
+#[test]
+fn a_login_the_writer_held_up_past_its_end_opens_no_session() {
+    let core = Core::new("login-held-up");
+    let soft = core.register(ella(), 1);
+    let login = core.login_of(&soft);
+    let release = core.hold_the_writer();
+    let access = core.access.clone();
+    let mut running = Box::pin(async move { access.login(&login).await });
+    {
+        let _runtime = core.runtime.enter();
+        assert!(is_waiting(running.as_mut()));
+    }
+    core.clocks.pass(CEREMONY_LIFETIME);
+    drop(release);
+    let answer = core.wait(running).map(drop);
+    assert_eq!(answer, Err(ApiError::LoginExpired));
+    assert!(core.access.state().sessions.is_empty());
+}
+
 /// The second review, M4: whoever holds the session of a member and is thrown out leaves no passkey behind, at
 /// whichever point of its registration that is.
 #[test]
@@ -1041,12 +1082,7 @@ fn an_action_that_cannot_be_recorded_does_not_run_and_can_be_confirmed_later() {
     core.again(SPOOLING);
     let secret = core.login(&soft);
     let prompt = core.pay(&secret, 1).expect("asked");
-    core.writer.set(Mode::Leaves);
-    core.writer.hang_up();
-    // Each takes a place of the spool, until only its reserve is left.
-    for _ in 0..SMALL.entries {
-        core.wait(core.access.logout(&core.login(&soft)));
-    }
+    core.fill_the_spool(&soft);
     let step_up = confirm(&prompt, &soft);
     assert_eq!(core.step_up(&secret, &step_up), Err(ApiError::NotRecorded));
     assert!(core.ran().is_empty());
@@ -1260,6 +1296,22 @@ fn a_registration_is_good_once_and_for_a_time() {
 }
 
 /// A passkey is of one member, and a member has one user handle.
+/// No passkey is added without room for its entry.
+#[test]
+fn a_passkey_that_cannot_be_recorded_is_not_added() {
+    let mut core = Core::new("registration-unrecorded");
+    let soft = core.register(ella(), 1);
+    core.again(SPOOLING);
+    let prompt = core.wait(core.access.begin_registration(ella()));
+    let prompt = prompt.expect("begun");
+    let mut second = SoftPasskey::new(INSTANCE, 2);
+    second.user_handle = prompt.user_handle;
+    core.fill_the_spool(&soft);
+    assert_eq!(core.finish(&prompt, &second), Err(ApiError::NotRecorded));
+    let answer = core.wait(core.access.login(&core.login_of(&second)));
+    assert_eq!(answer.map(drop), Err(ApiError::LoginRefused));
+}
+
 #[test]
 fn a_registration_that_does_not_fit_what_is_stored_is_refused() {
     let core = Core::new("registration-refused");

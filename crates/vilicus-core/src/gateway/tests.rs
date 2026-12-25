@@ -334,3 +334,53 @@ fn a_request_that_is_not_served_is_told_with_a_declared_error() {
         assert_eq!(declared.to_client_error(), refused);
     }
 }
+
+/// What a client asked goes on when the Gateway leaves, so that nothing is done without its entry.
+#[test]
+fn what_was_asked_goes_on_when_the_gateway_leaves() {
+    let runtime = crate::sockets::tests::runtime();
+    let access = AccessCore::unnamed("gateway-gone");
+    let service = service_of(setup(), &access);
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    let (done, is_done) = std::sync::mpsc::channel();
+    runtime.block_on(async {
+        let mut asked = Box::pin(service.to_its_end(async move {
+            let _ = held.await;
+            done.send(()).expect("awaited");
+            Ok(())
+        }));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(asked.as_mut().poll(&mut context).is_pending());
+        drop(asked);
+    });
+    release.send(()).expect("it still waits");
+    is_done
+        .recv_timeout(crate::audit::tests::LONG)
+        .expect("ended");
+}
+
+/// A name that cannot be read is not told as none: the instance would answer for its address alone.
+#[test]
+fn a_name_that_cannot_be_read_is_not_told_as_none() {
+    crate::keys::tests::key_memory();
+    let core = Core::new(LIMITS);
+    let access = AccessCore::unnamed("gateway-unread");
+    let mut service = service_of(setup(), &access);
+    service.access = access.without_core_db();
+    let unit = PeerUnit::parse(UNIT).expect("a unit");
+    let mut client = core.client_of(unit, Arc::new(service));
+    client.greet(UNIT);
+    let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [7; 10]).expect("an id");
+    let listeners = GatewayRequest::Listeners { setup: Vec::new() };
+    let request = Request::read(id, listeners).expect("a request that reads");
+    client.send(&Message::<_, GatewayReply>::Request(request));
+    let Message::Response(Response { result, .. }) =
+        client.receive::<Message<GatewayRequest, GatewayReply>>()
+    else {
+        panic!("no response");
+    };
+    let Ok(GatewayReply::Listeners(state)) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(state.naming, Naming::Unread);
+}

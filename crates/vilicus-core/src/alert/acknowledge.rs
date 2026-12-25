@@ -15,7 +15,7 @@ use vilicus_types::{Id, SHA256_LEN};
 /// 128 random bits.
 pub const ALERT_TOKEN_LEN: usize = 16;
 
-/// How many tokens a member may give back in [`WINDOW`], good or not. `[ASSUMPTION]`.
+/// How many tokens that they do not have a member may give back in [`WINDOW`]. `[ASSUMPTION]`.
 pub const ATTEMPTS: usize = 10;
 
 /// `[ASSUMPTION]`.
@@ -32,7 +32,7 @@ const TOKEN_DOMAIN: &[u8] = b"vilicus/v1/alert-token";
 pub enum NotAcknowledged {
     /// The member has no such token, or gave it back already.
     NoSuchToken,
-    /// Too many were given back.
+    /// Too many that they do not have were given back.
     TooMany,
 }
 
@@ -40,7 +40,7 @@ pub enum NotAcknowledged {
 struct OfMember {
     /// The alerts they opened, with the hash of the token of each, the oldest first.
     open: Vec<(AlertId, [u8; SHA256_LEN])>,
-    /// When tokens were given back.
+    /// When they gave back a token that they do not have.
     attempts: Vec<Duration>,
 }
 
@@ -84,11 +84,13 @@ impl AlertTokens {
         if of_member.attempts.len() >= ATTEMPTS {
             return Err(NotAcknowledged::TooMany);
         }
-        of_member.attempts.push(now);
         // A hash of the token: how long a comparison takes says nothing of one that would match.
         let hash = hash_of(token);
         let found = of_member.open.iter().position(|(_, of)| *of == hash);
-        let found = found.ok_or(NotAcknowledged::NoSuchToken)?;
+        let Some(found) = found else {
+            of_member.attempts.push(now);
+            return Err(NotAcknowledged::NoSuchToken);
+        };
         Ok(of_member.open.remove(found).0)
     }
 }
@@ -131,8 +133,14 @@ mod tests {
     }
 
     #[test]
-    fn the_tokens_a_member_gives_back_are_counted() {
+    fn the_wrong_tokens_a_member_gives_back_are_counted() {
         let mut tokens = AlertTokens::default();
+        // Those that are good do not count: whoever comes back to many alerts opens them all.
+        for number in 0..=ATTEMPTS {
+            let number = alert(i64::try_from(number).expect("small"));
+            let token = tokens.give(ella(), number).expect("given");
+            assert_eq!(tokens.redeem(ella(), &token, NOW), Ok(number));
+        }
         let token = tokens.give(ella(), alert(1)).expect("given");
         for _ in 0..ATTEMPTS {
             let refused = tokens.redeem(ella(), &[0; ALERT_TOKEN_LEN], NOW);

@@ -11,18 +11,22 @@ use hyper::header::{COOKIE, ORIGIN};
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::client::{
-    Ask, InstanceState, LoginChallenge, LogoutScope, Method as RouteMethod, SessionState,
-    StepUpResult,
+    Asked, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made,
+    Method as RouteMethod, StepUpResult,
 };
 use vilicus_proto::gateway::{
-    ExternalContent, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession, SessionChange,
+    CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
+    ListenerState, Naming, NewSession, SessionChange, SessionRequest,
 };
 use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
 
 use super::*;
 use crate::log;
-use crate::test_support::{Answer, FakeCore, NOT_SET_UP, member, scratch, secret, session_cookie};
+use crate::test_support::{
+    Answer, FakeCore, NOT_SET_UP, SIGNED, in_session, member, scratch, secret, session_cookie,
+    state,
+};
 
 /// What the paths of version 1 of the API begin with.
 const PREFIX: &str = "/api/v1/";
@@ -115,14 +119,20 @@ fn answer_with(
     response
 }
 
+/// The headers of a request that a device signed.
+fn signed() -> [(HeaderName, &'static str); 2] {
+    SIGNED.map(|(name, value)| (HeaderName::from_static(name), value))
+}
+
 /// The answer to what a page of the instance asks, whose member is logged in.
 fn response(core: &Core, method: &Method, path: &str, body: Sent) -> Response<ClientJson> {
     let (origin, cookie) = (format!("https://{HOST}"), session_cookie());
-    let headers = [
+    let mut headers = vec![
         (ORIGIN, origin.as_str()),
         (COOKIE, cookie.as_str()),
         (CONTENT_TYPE, "application/json"),
     ];
+    headers.extend(signed());
     answer_with(core, method, path, &headers, body)
 }
 
@@ -149,6 +159,11 @@ fn login() -> String {
                 "authenticator_data": bytes,
                 "signature": bytes,
                 "user_handle": bytes,
+            },
+            "device": {
+                "device": "017f22e2-79b0-7cc3-98c4-dc0c0c07398f",
+                "token": bytes,
+                "signature": bytes,
             },
         },
     })
@@ -237,7 +252,7 @@ fn a_get_asks_the_core_for_nothing_that_writes() {
     {
         let (status, _) = ask(&core, &method_of(route), &target(route));
         // The Core of this test has no record.
-        let expected = match route.takes_id {
+        let expected = match route.reads_content {
             true => StatusCode::NOT_FOUND,
             false => StatusCode::OK,
         };
@@ -433,7 +448,7 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         changes_state,
         needs_session: false,
         reads_content: false,
-        ask: |_, _, _| Ok(Ask::read(GatewayRequest::Instance)),
+        make: |_, _| Ok(Made::read(Asked::OfAnybody(GatewayRequest::Instance))),
         answer: |_, _| None,
     }
 }
@@ -451,10 +466,9 @@ fn another_answer_leaves_a_change_in_doubt_and_is_told_seldom() {
             (unanswered("/a/reading", false), ApiError::UnexpectedReply),
         ] {
             for _ in 0..3 {
-                let headers = HeaderMap::new();
+                let (head, ()) = Request::new(()).into_parts();
                 let (found, body) = ((&route, None), Sent::none());
-                let answer =
-                    answer_of(&core, None, found, &headers, body, Duration::ZERO, true).await;
+                let answer = answer_of(&core, None, found, &head, body, Duration::ZERO, true).await;
                 assert_eq!(answer.map(|told| told.json), Err(expected));
             }
         }
@@ -526,11 +540,33 @@ fn a_reply_to_another_request_is_none() {
         }),
         GatewayReply::LoggedIn(NewSession {
             secret: secret(),
-            state: SessionState { member: member() },
+            told: LoggedIn {
+                session: ByteString(Vec::new()),
+                state: state(),
+            },
         }),
-        GatewayReply::Session(SessionState { member: member() }),
+        GatewayReply::DeviceNonce(DeviceNonce {
+            token: ByteString(Vec::new()),
+            nonce: ByteString(Vec::new()),
+        }),
+        GatewayReply::ProofChallenge(LoginChallenge {
+            token: ByteString(Vec::new()),
+            challenge: ByteString(Vec::new()),
+            rp_id: String::new(),
+            timeout_seconds: 1,
+        }),
+        GatewayReply::Proven(state()),
+        GatewayReply::Session(state()),
         GatewayReply::LoggedOut(LogoutScope::ThisSession),
         GatewayReply::StepUp(StepUpResult::Done),
+        GatewayReply::TicketedContent(TicketedContent {
+            content: ExternalContent {
+                html: String::new(),
+                is_cut: false,
+            },
+            ticket: ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]),
+        }),
+        // What goes to the origin of external content alone.
         GatewayReply::ExternalContent(ExternalContent {
             html: String::new(),
             is_cut: false,
@@ -538,7 +574,7 @@ fn a_reply_to_another_request_is_none() {
     ];
     for route in ROUTES {
         let taken = replies.iter().filter(|reply| {
-            let links_of = |content: &ExternalContent| external::links_of(content, true);
+            let links_of = |given: &TicketedContent| external::links_of(given, true);
             (route.answer)(reply, &links_of).is_some()
         });
         assert_eq!(taken.count(), 1, "{}", route.path);
@@ -553,7 +589,11 @@ fn a_login_gives_the_session_in_a_cookie_and_not_in_the_answer() {
     let response = response(&core, &Method::POST, LOGIN, Sent::whole(&login()));
     let (status, body) = read(&response);
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({ "member": member().to_string() }));
+    let expected = json!({
+        "session": "BAQEBAQEBAQEBAQEBAQEBA",
+        "state": { "member": member().to_string(), "proof_minutes": 15 },
+    });
+    assert_eq!(body, expected);
     let told: Vec<_> = response.headers().get_all(SET_COOKIE).iter().collect();
     let expected = cookie::told(SessionChange::Opens(&secret())).expect("told");
     assert_eq!(told, [&expected]);
@@ -576,11 +616,44 @@ fn a_request_of_who_is_logged_in_has_their_session() {
     assert_eq!(read(&ended).0, StatusCode::OK);
     let expected = cookie::told(SessionChange::Ends).expect("told");
     assert_eq!(ended.headers()[SET_COOKIE], expected);
-    let logout = GatewayRequest::Logout {
-        session: secret(),
-        scope: LogoutScope::ThisSession,
-    };
-    assert_eq!(fake.asked(), [GatewayRequest::Session(secret()), logout]);
+    let scope = SessionRequest::Logout(LogoutScope::ThisSession);
+    let expected = [
+        in_session(SessionRequest::State, "GET", "/api/v1/session", ""),
+        in_session(scope, "POST", "/api/v1/logout", logout),
+    ];
+    assert_eq!(fake.asked(), expected);
+}
+
+/// Story 7.7, AC4: a request that says no device signed it is refused on each route of a session, before the Core is
+/// asked and before its body is waited for.
+#[test]
+fn a_request_that_is_not_signed_is_refused_before_the_core_is_asked() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let (origin, cookie) = (format!("https://{HOST}"), session_cookie());
+    let mut refused = 0;
+    for route in ROUTES.iter().filter(|route| route.needs_session) {
+        for left_out in signed() {
+            let mut headers = vec![
+                (ORIGIN, origin.as_str()),
+                (COOKIE, cookie.as_str()),
+                (CONTENT_TYPE, "application/json"),
+            ];
+            headers.extend(signed().into_iter().filter(|one| *one != left_out));
+            let never_sent = Sent {
+                is_ended: false,
+                ..Sent::none()
+            };
+            let (method, target) = (method_of(route), target(route));
+            let answer = answer_with(&core, &method, &target, &headers, never_sent);
+            let (status, body) = read(&answer);
+            assert_eq!(status, StatusCode::FORBIDDEN, "{target}");
+            assert_eq!(body["code"], "request.unsigned");
+            refused += 1;
+        }
+    }
+    assert!(refused > 0);
+    assert!(fake.asked().is_empty(), "the Core was asked");
 }
 
 /// Without a cookie no route of a session asks the Core anything, nor waits for a body.

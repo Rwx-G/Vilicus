@@ -1,0 +1,217 @@
+//! The requests of a session (AD-21, D184; Story 7.7).
+//!
+//! A cookie says which session a request is for, and not that it is its browser's: a cookie is copied. So each request
+//! is signed by the device of the session. [`Access::admit`] looks, in this order:
+//!
+//! 1. for the session of the cookie, which lasts;
+//! 2. that its device signed the request as it came, for this session and with this counter;
+//! 3. that the request the Gateway made of it is the one the Core reads in what was signed;
+//! 4. under the lock of the sessions, that the session lasts still, that its counter is above the last one, and that
+//!    its member showed who they are not too long ago ([`SESSION_PROOF`]).
+//!
+//! Only then the counter moves. A request that is refused leaves it where it is, so nobody makes the requests of a
+//! member old by sending others. One that was refused because the member had to show who they are can come again with
+//! its own counter, until another is taken: the proof itself is one.
+//!
+//! What is wrong with a signature, with a counter or with a ticket is in the audit log, and closes nothing: whoever
+//! has the cookie alone would otherwise log its member out.
+
+use vilicus_proto::client::{SessionProof, read_signed};
+use vilicus_proto::gateway::{ContentTicket, SessionRequest};
+use vilicus_proto::signed::SignedRequest;
+use vilicus_types::ErrorCode;
+
+use super::*;
+use crate::passkeys::ceremony::Proving;
+use crate::passkeys::sessions::{Need, NotTaken};
+
+/// A request of a session that was let in: who asks, and in which session. [`Access::admit`] alone gives one, and all
+/// that a session does takes one, so nothing is done for a cookie by itself.
+#[derive(Debug)]
+#[must_use = "it is what the request was signed for"]
+pub struct Admitted {
+    pub(super) handle: SessionHandle,
+    pub(super) member: Id,
+}
+
+impl Admitted {
+    /// Whose session it is.
+    pub const fn member(&self) -> Id {
+        self.member
+    }
+}
+
+/// What a request needs, and whether it is something its member does. The page asks who is logged in by itself, and
+/// for a challenge as it asks the member.
+const fn terms(request: &SessionRequest) -> (Need, bool) {
+    match request {
+        SessionRequest::State => (Need::Proof, false),
+        SessionRequest::ProofChallenge => (Need::Nothing, false),
+        SessionRequest::Prove(_) | SessionRequest::Logout(_) | SessionRequest::StepUp(_) => {
+            (Need::Nothing, true)
+        }
+        SessionRequest::ExternalContent(_) => (Need::Proof, true),
+    }
+}
+
+impl Access {
+    /// Lets the request `signed` in, which the Gateway read as `request` with the call `call_id` (the module
+    /// documentation).
+    pub(crate) fn admit(
+        &self,
+        signed: &SignedRequest,
+        request: &SessionRequest,
+        call_id: Option<CallId>,
+    ) -> Result<Admitted, ApiError> {
+        let handle = SessionHandle::of(&signed.session);
+        let now = self.now();
+        let session = self.state().sessions.look(handle, now);
+        let session = session.ok_or(ApiError::SessionEnded)?;
+        let member = session.member;
+        if !device::has_signed(&session.device.key, &session.id, signed) {
+            let why = const { ErrorCode::from_static("request.signature") };
+            return Err(self.request_refused(member, ApiError::RequestRefused, why));
+        }
+        let read = read_signed(&signed.method, &signed.path, &signed.body);
+        if !read.is_ok_and(|(own, own_id)| own == *request && own_id == call_id) {
+            let why = const { ErrorCode::from_static("request.mismatch") };
+            return Err(self.request_refused(member, ApiError::RequestRefused, why));
+        }
+        let (need, is_use) = terms(request);
+        let now = self.now();
+        let taken = self
+            .state()
+            .sessions
+            .advance(handle, signed.counter, need, is_use, now);
+        match taken {
+            Ok(()) => Ok(Admitted { handle, member }),
+            Err(NotTaken::Ended) => Err(ApiError::SessionEnded),
+            Err(NotTaken::Unproven) => Err(ApiError::SessionUnproven),
+            Err(NotTaken::Replayed) => {
+                let told = ApiError::RequestReplayed;
+                Err(self.request_refused(member, told, told.code()))
+            }
+        }
+    }
+
+    fn request_refused(&self, member: Id, told: ApiError, why: ErrorCode) -> ApiError {
+        let failed = Failed {
+            member: Some(member),
+            told,
+            outcome: AuditOutcome::Refused(why),
+        };
+        self.failed(Authentication::Request, failed)
+    }
+
+    /// The member of the session `by` was let into, while it lasts.
+    pub(crate) fn lasting(&self, by: &Admitted) -> Result<Id, ApiError> {
+        let now = self.now();
+        let session = self.state().sessions.look(by.handle, now);
+        session
+            .map(|session| session.member)
+            .ok_or(ApiError::SessionEnded)
+    }
+
+    /// Who is logged in.
+    pub(crate) fn session(&self, by: &Admitted) -> Result<SessionState, ApiError> {
+        self.lasting(by).map(state_of)
+    }
+
+    /// Begins the proof that the member of the session is still there.
+    pub(crate) async fn begin_proof(&self, by: &Admitted) -> Result<LoginChallenge, ApiError> {
+        let session = by.handle;
+        let make = |key: &LoginChallengeKey, nonce: &LoginNonce, at| {
+            Challenge::<Proving>::of(key, session.as_bytes(), nonce, at)
+        };
+        self.begin_ceremony(make).await
+    }
+
+    /// Ends it: the session goes on for another [`SESSION_PROOF`], and no longer than it would have.
+    pub(crate) async fn prove(
+        &self,
+        by: &Admitted,
+        proof: &SessionProof,
+    ) -> Result<SessionState, ApiError> {
+        let (member, how) = (by.member, Authentication::SessionProof);
+        match self.try_proof(by, proof).await {
+            Ok(()) => {
+                let done = AuditOutcome::Done;
+                self.0.trail.authenticated(Some(member), how, done).await;
+                Ok(state_of(member))
+            }
+            Err(failed) => Err(self.failed(
+                how,
+                Failed {
+                    member: Some(member),
+                    ..failed
+                },
+            )),
+        }
+    }
+
+    async fn try_proof(&self, by: &Admitted, proof: &SessionProof) -> Result<(), Failed> {
+        let party = self.relying_party().await.map_err(Failed::new)?;
+        let (nonce, at) = self.unspent(&proof.token)?;
+        let session = by.handle;
+        let challenge =
+            self.with_key(|key| Challenge::<Proving>::of(key, session.as_bytes(), &nonce, at));
+        let challenge = challenge.map_err(Failed::new)?;
+        let verify = move |own: &UserHandle, passkeys: &[Passkey], assertion: Assertion<'_>| {
+            party.verify_session_proof(&challenge, own, passkeys, assertion)
+        };
+        let told = ApiError::LoginRefused;
+        let stored = self.of_member(by.member, &proof.assertion, told, verify);
+        let stored = stored.await?;
+        let now = self.now();
+        let mut state = self.state();
+        if !state.spend(&nonce, at, now) {
+            return Err(Failed::new(ApiError::LoginExpired));
+        }
+        if !state.sessions.prove(session, &stored, now) {
+            return Err(Failed::new(ApiError::SessionEnded));
+        }
+        Ok(())
+    }
+
+    /// Gives the session a ticket for the frame of the content of the record `id`, which its member may see.
+    pub(crate) fn ticket(&self, by: &Admitted, id: Id) -> Result<ContentTicket, ApiError> {
+        let now = self.now();
+        let ticket = self.state().tickets.give(by.handle, id, now);
+        ticket.map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// Lets the frame of the content of the record `id` in: its browser shows the session `secret`, and `ticket`,
+    /// which is used up. The session was let in when the ticket was given, and lasts.
+    pub(crate) fn admit_frame(
+        &self,
+        secret: &SessionSecret,
+        id: Id,
+        ticket: &ContentTicket,
+    ) -> Result<Admitted, ApiError> {
+        let (handle, now) = (SessionHandle::of(secret), self.now());
+        let (member, is_good) = {
+            let mut state = self.state();
+            let session = state.sessions.look(handle, now);
+            let session = session.ok_or(ApiError::SessionEnded)?;
+            if session.is_unproven(now) {
+                return Err(ApiError::SessionUnproven);
+            }
+            let is_good = state.tickets.take(ticket, handle, id, now);
+            (session.member, is_good)
+        };
+        if !is_good {
+            let why = const { ErrorCode::from_static("request.ticket") };
+            return Err(self.request_refused(member, ApiError::RequestRefused, why));
+        }
+        Ok(Admitted { handle, member })
+    }
+
+    /// The request of a test in the session `secret`, which no device signed.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn admitted_for_tests(&self, secret: &SessionSecret) -> Result<Admitted, ApiError> {
+        let (handle, now) = (SessionHandle::of(secret), self.now());
+        let session = self.state().sessions.look(handle, now);
+        let member = session.ok_or(ApiError::SessionEnded)?.member;
+        Ok(Admitted { handle, member })
+    }
+}

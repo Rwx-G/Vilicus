@@ -77,6 +77,13 @@ export type ErrorCode =
   | "registration.expired"
   | "registration.refused"
   | "session.ended"
+  | "request.unsigned"
+  | "request.refused"
+  | "request.replayed"
+  | "session.unproven"
+  | "device.not_paired"
+  | "device.other_member"
+  | "device.refused"
   | "step_up.unknown"
   | "step_up.altered"
   | "step_up.used"
@@ -115,6 +122,13 @@ export type ErrorMessageKey =
   | "error.registration.expired"
   | "error.registration.refused"
   | "error.session.ended"
+  | "error.request.unsigned"
+  | "error.request.refused"
+  | "error.request.replayed"
+  | "error.session.unproven"
+  | "error.device.not_paired"
+  | "error.device.other_member"
+  | "error.device.refused"
   | "error.step_up.unknown"
   | "error.step_up.altered"
   | "error.step_up.used"
@@ -173,7 +187,7 @@ export interface StepUpPrompt {
   readonly timeout_seconds: Uint16;
 }
 
-/** What a browser gives `navigator.credentials.get` to log a member in. */
+/** What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them. */
 export interface LoginChallenge {
   /** Comes back with the assertion. */
   readonly token: Base64Url;
@@ -185,10 +199,28 @@ export interface LoginChallenge {
   readonly timeout_seconds: Uint16;
 }
 
+/** What a paired device signs to have a session bound to it. It is good for a minute, once, and for that device. */
+export interface DeviceNonce {
+  /** Comes back with the signature. */
+  readonly token: Base64Url;
+  /** What the device signs, after a domain and its id. */
+  readonly nonce: Base64Url;
+}
+
 /** Who is logged in. */
 export interface SessionState {
   /** The member. */
   readonly member: Id;
+  /** How often the member is asked to show, with a passkey, that it is still them, in minutes. */
+  readonly proof_minutes: Uint16;
+}
+
+/** A session that was just opened. */
+export interface LoggedIn {
+  /** The id of the session, which is part of what its device signs in each request. It opens nothing by itself. */
+  readonly session: Base64Url;
+  /** Who is logged in. */
+  readonly state: SessionState;
 }
 
 /** What a passkey gave, each part as the browser has it. */
@@ -205,8 +237,28 @@ export interface PasskeyAssertion {
   readonly user_handle: Base64Url;
 }
 
+/** That a login comes from a paired device. */
+export interface DeviceProof {
+  /** The id of the device. */
+  readonly device: Id;
+  /** The token of the nonce. */
+  readonly token: Base64Url;
+  /** What the key of the device gave for it. */
+  readonly signature: Base64Url;
+}
+
 /** A login. */
 export interface Login {
+  /** The token of the challenge. */
+  readonly token: Base64Url;
+  /** What the passkey gave for it. */
+  readonly assertion: PasskeyAssertion;
+  /** What the device gave. */
+  readonly device: DeviceProof;
+}
+
+/** That the member of a session is still there. */
+export interface SessionProof {
   /** The token of the challenge. */
   readonly token: Base64Url;
   /** What the passkey gave for it. */
@@ -259,34 +311,45 @@ export interface ExternalLinks {
   /** Whether these are all the links there are in what the frame shows: no more than some are told. */
   readonly has_all_links: boolean;
   /**
-   * Whether the Gateway serves the frame at all. Where it does not, a browser would have a page of its own there,
-   * and a client shows no frame.
+   * What the frame is asked for with: good for a minute, once, for this content and this session. Absent where
+   * the Gateway serves no frame: a browser would have a page of its own there, and a client shows none.
    */
-  readonly has_frame: boolean;
+  readonly frame_ticket?: Base64Url;
 }
 
-/** Every request a client can make. The path of one that takes an id goes on with `/` and the id. */
+/** Every request a client can make. The path of one that takes an id goes on with `/` and the id, and one that is in a session is signed. */
 export const routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
-  instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false },
+  instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
-  loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false },
-  /** Logs a member in. The session is in a cookie no script reads. */
-  login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true },
+  loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
+  /** Gives a paired device, by its id, what it signs to log its member in. */
+  deviceNonce: { method: "GET", path: "/api/v1/login/device", takesId: true, changesState: false, inSession: false },
+  /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
+  login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true, inSession: false },
   /** Who is logged in. It does not make the session last longer. */
-  session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false },
+  session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false, inSession: true },
+  /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
+  proofChallenge: { method: "POST", path: "/api/v1/session/proof/challenge", takesId: false, changesState: false, inSession: true },
+  /** Proves it, and the session goes on. */
+  prove: { method: "POST", path: "/api/v1/session/proof", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
-  logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true },
+  logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
-  stepUp: { method: "POST", path: "/api/v1/step-up", takesId: false, changesState: true },
-  /** Where the links of external content lead, which a client shows beside the frame of the content. */
-  externalLinks: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false },
+  stepUp: { method: "POST", path: "/api/v1/step-up", takesId: false, changesState: true, inSession: true },
+  /**
+   * Where the links of external content lead, which a client shows beside the frame of the content, and what the
+   * frame is asked for with.
+   */
+  externalLinks: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false, inSession: true },
 } as const;
 
 /** What is sent to each of those that change something. The others take no body. */
 export interface Calls {
-  /** Logs a member in. The session is in a cookie no script reads. */
+  /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
+  /** Proves it, and the session goes on. */
+  readonly prove: Call<SessionProof>;
   /** Logs out. */
   readonly logout: Call<LogoutScope>;
   /** Confirms a request that waits for it, which the server then executes. */
@@ -299,14 +362,32 @@ export interface Answers {
   readonly instance: InstanceState;
   /** Begins a login. The server keeps nothing of it. */
   readonly loginChallenge: LoginChallenge;
-  /** Logs a member in. The session is in a cookie no script reads. */
-  readonly login: SessionState;
+  /** Gives a paired device, by its id, what it signs to log its member in. */
+  readonly deviceNonce: DeviceNonce;
+  /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
+  readonly login: LoggedIn;
   /** Who is logged in. It does not make the session last longer. */
   readonly session: SessionState;
+  /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
+  readonly proofChallenge: LoginChallenge;
+  /** Proves it, and the session goes on. */
+  readonly prove: SessionState;
   /** Logs out. */
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */
   readonly stepUp: StepUpResult;
-  /** Where the links of external content lead, which a client shows beside the frame of the content. */
+  /**
+   * Where the links of external content lead, which a client shows beside the frame of the content, and what the
+   * frame is asked for with.
+   */
   readonly externalLinks: ExternalLinks;
 }
+
+/** How a request in a session is signed: its headers, and the domain that the signed bytes of each kind start with. */
+export const signing = {
+  counterHeader: "x-vilicus-counter",
+  signatureHeader: "x-vilicus-signature",
+  requestDomain: "vilicus/v1/req",
+  possessionDomain: "vilicus/v1/device-pop",
+  sessionDomain: "vilicus/v1/session",
+} as const;

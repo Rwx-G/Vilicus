@@ -78,12 +78,12 @@ export interface Call<Body> {
   readonly body: Body;
 }
 
-/** Every request a client can make. The path of one that takes an id goes on with `/` and the id. */
+/** Every request a client can make. The path of one that takes an id goes on with `/` and the id, and one that is in a session is signed. */
 export const routes = {
   /** It reads. */
-  look: { method: "GET", path: "/api/v1/sample", takesId: false, changesState: false },
+  look: { method: "GET", path: "/api/v1/sample", takesId: false, changesState: false, inSession: false },
   /** It changes something. */
-  change: { method: "POST", path: "/api/v1/sample", takesId: false, changesState: true },
+  change: { method: "POST", path: "/api/v1/sample", takesId: false, changesState: true, inSession: false },
 } as const;
 
 /** What is sent to each of those that change something. The others take no body. */
@@ -296,3 +296,19 @@ export const notBase64Url: ReadonlyArray<string> = [
 
 /** What a member confirms, as the Core encodes it, and what it says. */
 export const stepUp = { request: "pGJpZFAHBwcHBwcHBwcHBwcHBwcHZmFjdGlvbmt0ZXN0YmVkLnNheWZtZW1iZXJQAX8i4nmwfMOYxNwMDAc5j2pwYXJhbWV0ZXJzWCChZHRleHR4GEl0IHNheXMgc29tZXRoaW5nIMOpbHNlLg" as Base64Url, action: "testbed.say", text: "It says something élse." };
+
+/** Requests of a session, and the bytes that the Core has their device sign. */
+export const signedRequests = [
+  { session: "AAECAwQFBgcICQoLDA0ODw", counter: 1n, method: "GET", path: "/api/v1/session", body: "", bytes: "dmlsaWN1cy92MS9yZXEAAQIDBAUGBwgJCgsMDQ4PAAAAAAAAAAEAAAADR0VUAAAADy9hcGkvdjEvc2Vzc2lvbuOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhV" },
+  { session: "AAECAwQFBgcICQoLDA0ODw", counter: 18446744073709551615n, method: "POST", path: "/api/v1/a?b=%C3%A9", body: "{\"a\":\"é\"}", bytes: "dmlsaWN1cy92MS9yZXEAAQIDBAUGBwgJCgsMDQ4P__________8AAAAEUE9TVAAAABIvYXBpL3YxL2E_Yj0lQzMlQTmzoJKmr0iAf6lIKy7hQBBVddqibVsks8DmCn4t7maDsQ" },
+] as const;
+
+/** The same of the opening of a session, and of the registration of a device. */
+export const signedOpenings = {
+  device: "017f22e2-79b0-7cc3-98c4-dc0c0c07398f",
+  nonce: "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+  opening: "dmlsaWN1cy92MS9zZXNzaW9uAX8i4nmwfMOYxNwMDAc5jwkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJ",
+  context: "context",
+  key: "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+  possession: "dmlsaWN1cy92MS9kZXZpY2UtcG9wAAAAB2NvbnRleHQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA",
+} as const;

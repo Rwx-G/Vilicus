@@ -10,10 +10,12 @@ use std::net::IpAddr;
 use vilicus_types::{Id, InstanceName};
 
 use crate::client::{
-    InstanceState, Login, LoginChallenge, LogoutScope, SessionState, StepUp, StepUpResult,
+    DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, SessionProof,
+    SessionState, StepUp, StepUpResult, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
+use crate::signed::SignedRequest;
 use crate::value::Cbor;
 use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
 
@@ -37,32 +39,131 @@ pub enum GatewayRequest {
     Instance,
     /// A challenge for a login. The Core keeps nothing of it.
     LoginChallenge,
+    /// What the device of this id signs to have a session bound to it. The Core keeps nothing of it, and does not say
+    /// whether it knows the device.
+    DeviceNonce(Id),
     /// A login, which opens a session.
     Login(Login),
-    /// Who is logged in. It is no use of the session: its end does not move.
-    Session(SessionSecret),
-    /// A logout.
-    Logout {
-        /// The session it is asked in.
-        session: SessionSecret,
-        /// What it ends.
-        scope: LogoutScope,
+    /// A request of a session. There is no other way to make one, so none is made without what its device signed.
+    InSession {
+        /// The request as it came.
+        signed: SignedRequest,
+        /// What the Gateway read in it, which the Core compares with its own reading.
+        request: SessionRequest,
     },
-    /// The confirmation of a request of the session.
-    StepUp {
-        /// The session it is given in.
-        session: SessionSecret,
-        /// What was given.
-        step_up: StepUp,
-    },
-    /// The external content of the record `id`, for a client that asks to see it. The id says which record, and
-    /// never that the client may read it: that is for the Core to find out, by the session.
-    ExternalContent {
+    /// The external content of the record `id` for its frame, whose request a browser makes: nothing can sign it. The
+    /// ticket was given to a request that was signed (D184).
+    FramedContent {
         /// The session of the client.
         session: SessionSecret,
         /// The record.
         id: Id,
+        /// The ticket.
+        ticket: ContentTicket,
     },
+}
+
+/// What is asked in a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionRequest {
+    /// Who is logged in. It is no use of the session: its end does not move.
+    State,
+    /// A challenge for [`Self::Prove`]. The Core keeps nothing of it, and it is no use of the session either.
+    ProofChallenge,
+    /// That the member is still there.
+    Prove(SessionProof),
+    /// A logout.
+    Logout(LogoutScope),
+    /// The confirmation of a request of the session.
+    StepUp(StepUp),
+    /// The external content of a record, for a client that asks to see it. The id says which record, and never that
+    /// the client may read it: that is for the Core to find out, by the session.
+    ExternalContent(Id),
+}
+
+impl RequestBody for SessionRequest {
+    fn writes(&self) -> bool {
+        match self {
+            Self::State | Self::ProofChallenge | Self::ExternalContent(_) => false,
+            Self::Prove(_) | Self::Logout(_) | Self::StepUp(_) => true,
+        }
+    }
+}
+
+impl Wire for SessionRequest {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::State => Cbor::from("state"),
+            Self::ProofChallenge => Cbor::from("proof_challenge"),
+            Self::Prove(proof) => wire::tagged("prove", proof.to_cbor()),
+            Self::Logout(scope) => wire::tagged("logout", scope.to_cbor()),
+            Self::StepUp(step_up) => wire::tagged("step_up", step_up.to_cbor()),
+            Self::ExternalContent(id) => wire::tagged("external_content", id.to_cbor()),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "SessionRequest";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "state" => read.no_payload(TYPE).map(|()| Self::State),
+            "proof_challenge" => read.no_payload(TYPE).map(|()| Self::ProofChallenge),
+            "prove" => SessionProof::from_cbor(read.payload(TYPE)?).map(Self::Prove),
+            "logout" => LogoutScope::from_cbor(read.payload(TYPE)?).map(Self::Logout),
+            "step_up" => StepUp::from_cbor(read.payload(TYPE)?).map(Self::StepUp),
+            "external_content" => Id::from_cbor(read.payload(TYPE)?).map(Self::ExternalContent),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// Bytes of a [`ContentTicket`].
+pub const CONTENT_TICKET_LEN: usize = 16;
+
+/// What the frame of external content is asked for with. It is a secret until it is used, and good for nothing without
+/// the cookie of its session.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ContentTicket([u8; CONTENT_TICKET_LEN]);
+
+impl ContentTicket {
+    /// The one of these bytes, which the Core drew.
+    pub const fn from_bytes(bytes: [u8; CONTENT_TICKET_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Its bytes.
+    pub const fn as_bytes(&self) -> &[u8; CONTENT_TICKET_LEN] {
+        &self.0
+    }
+
+    /// Its text in the address of a frame: base64url without padding, the one text it has.
+    pub fn to_text(&self) -> String {
+        base64url(&self.0)
+    }
+
+    /// Reads the text of an address.
+    pub fn from_text(text: &str) -> Option<Self> {
+        if text.len() != (CONTENT_TICKET_LEN * 4).div_ceil(3) {
+            return None;
+        }
+        from_base64url(text)?.try_into().ok().map(Self)
+    }
+}
+
+impl fmt::Debug for ContentTicket {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ContentTicket")
+    }
+}
+
+impl Wire for ContentTicket {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Bytes(self.0.to_vec())
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        wire::fixed_bytes(value, "a ticket").map(Self)
+    }
 }
 
 impl RequestBody for GatewayRequest {
@@ -71,9 +172,10 @@ impl RequestBody for GatewayRequest {
             Self::Listeners { .. }
             | Self::Instance
             | Self::LoginChallenge
-            | Self::Session(_)
-            | Self::ExternalContent { .. } => false,
-            Self::Login(_) | Self::Logout { .. } | Self::StepUp { .. } => true,
+            | Self::DeviceNonce(_)
+            | Self::FramedContent { .. } => false,
+            Self::Login(_) => true,
+            Self::InSession { request, .. } => request.writes(),
         }
     }
 }
@@ -87,21 +189,22 @@ impl Wire for GatewayRequest {
             Self::Instance => Cbor::from("instance"),
             Self::LoginChallenge => Cbor::from("login_challenge"),
             Self::Login(login) => wire::tagged("login", login.to_cbor()),
-            Self::Session(session) => wire::tagged("session", session.to_cbor()),
-            Self::Logout { session, scope } => wire::tagged(
-                "logout",
-                wire::record([("session", session.to_cbor()), ("scope", scope.to_cbor())]),
+            Self::DeviceNonce(device) => wire::tagged("device_nonce", device.to_cbor()),
+            Self::InSession { signed, request } => wire::tagged(
+                "in_session",
+                wire::record([("signed", signed.to_cbor()), ("request", request.to_cbor())]),
             ),
-            Self::StepUp { session, step_up } => wire::tagged(
-                "step_up",
+            Self::FramedContent {
+                session,
+                id,
+                ticket,
+            } => wire::tagged(
+                "framed_content",
                 wire::record([
+                    ("id", id.to_cbor()),
                     ("session", session.to_cbor()),
-                    ("step_up", step_up.to_cbor()),
+                    ("ticket", ticket.to_cbor()),
                 ]),
-            ),
-            Self::ExternalContent { session, id } => wire::tagged(
-                "external_content",
-                wire::record([("id", id.to_cbor()), ("session", session.to_cbor())]),
             ),
         }
     }
@@ -125,28 +228,21 @@ impl Wire for GatewayRequest {
             "instance" => read.no_payload(TYPE).map(|()| Self::Instance),
             "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
             "login" => Login::from_cbor(read.payload(TYPE)?).map(Self::Login),
-            "session" => SessionSecret::from_cbor(read.payload(TYPE)?).map(Self::Session),
-            "logout" => {
+            "device_nonce" => Id::from_cbor(read.payload(TYPE)?).map(Self::DeviceNonce),
+            "in_session" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let request = Self::Logout {
-                    session: fields.required("session")?,
-                    scope: fields.required("scope")?,
+                let request = Self::InSession {
+                    signed: fields.required("signed")?,
+                    request: fields.required("request")?,
                 };
                 fields.finish().map(|()| request)
             }
-            "step_up" => {
+            "framed_content" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let request = Self::StepUp {
-                    session: fields.required("session")?,
-                    step_up: fields.required("step_up")?,
-                };
-                fields.finish().map(|()| request)
-            }
-            "external_content" => {
-                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let request = Self::ExternalContent {
+                let request = Self::FramedContent {
                     session: fields.required("session")?,
                     id: fields.required("id")?,
+                    ticket: fields.required("ticket")?,
                 };
                 fields.finish().map(|()| request)
             }
@@ -213,33 +309,40 @@ pub enum GatewayReply {
     Instance(InstanceState),
     /// To [`GatewayRequest::LoginChallenge`].
     LoginChallenge(LoginChallenge),
+    /// To [`GatewayRequest::DeviceNonce`].
+    DeviceNonce(DeviceNonce),
     /// To [`GatewayRequest::Login`]: the session is open.
     LoggedIn(NewSession),
-    /// To [`GatewayRequest::Session`].
+    /// To [`SessionRequest::State`].
     Session(SessionState),
-    /// To [`GatewayRequest::Logout`]: the session it was asked in is no more, whether it ended now or before.
+    /// To [`SessionRequest::ProofChallenge`].
+    ProofChallenge(LoginChallenge),
+    /// To [`SessionRequest::Prove`]: the session goes on.
+    Proven(SessionState),
+    /// To [`SessionRequest::Logout`]: the session it was asked in is no more.
     LoggedOut(LogoutScope),
-    /// To [`GatewayRequest::StepUp`].
+    /// To [`SessionRequest::StepUp`].
     StepUp(StepUpResult),
-    /// To [`GatewayRequest::ExternalContent`].
+    /// To [`SessionRequest::ExternalContent`].
+    TicketedContent(TicketedContent),
+    /// To [`GatewayRequest::FramedContent`].
     ExternalContent(ExternalContent),
 }
 
 /// A session that was just opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewSession {
-    /// What the browser shows from now on, in a cookie and nowhere else: the answer to the client is
-    /// [`Self::state`].
+    /// What the browser shows from now on, in a cookie and nowhere else.
     pub secret: SessionSecret,
-    /// Who logged in.
-    pub state: SessionState,
+    /// What the client is told.
+    pub told: LoggedIn,
 }
 
 impl Wire for NewSession {
     fn to_cbor(&self) -> Cbor {
         wire::record([
             ("secret", self.secret.to_cbor()),
-            ("state", self.state.to_cbor()),
+            ("told", self.told.to_cbor()),
         ])
     }
 
@@ -247,7 +350,7 @@ impl Wire for NewSession {
         let mut fields = Fields::open(value, "NewSession")?;
         let session = Self {
             secret: fields.required("secret")?,
-            state: fields.required("state")?,
+            told: fields.required("told")?,
         };
         fields.finish()?;
         Ok(session)
@@ -274,8 +377,12 @@ impl GatewayReply {
             Self::Listeners(_)
             | Self::Instance(_)
             | Self::LoginChallenge(_)
+            | Self::DeviceNonce(_)
             | Self::Session(_)
+            | Self::ProofChallenge(_)
+            | Self::Proven(_)
             | Self::StepUp(_)
+            | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
         }
     }
@@ -287,7 +394,11 @@ impl Wire for GatewayReply {
             Self::Listeners(state) => wire::tagged("listeners", state.to_cbor()),
             Self::Instance(state) => wire::tagged("instance", state.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
+            Self::DeviceNonce(given) => wire::tagged("device_nonce", given.to_cbor()),
             Self::LoggedIn(session) => wire::tagged("logged_in", session.to_cbor()),
+            Self::ProofChallenge(given) => wire::tagged("proof_challenge", given.to_cbor()),
+            Self::Proven(state) => wire::tagged("proven", state.to_cbor()),
+            Self::TicketedContent(content) => wire::tagged("ticketed_content", content.to_cbor()),
             Self::Session(state) => wire::tagged("session", state.to_cbor()),
             Self::LoggedOut(scope) => wire::tagged("logged_out", scope.to_cbor()),
             Self::StepUp(result) => wire::tagged("step_up", result.to_cbor()),
@@ -303,7 +414,11 @@ impl Wire for GatewayReply {
             "listeners" => ListenerState::from_cbor(payload).map(Self::Listeners),
             "instance" => InstanceState::from_cbor(payload).map(Self::Instance),
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
+            "device_nonce" => DeviceNonce::from_cbor(payload).map(Self::DeviceNonce),
             "logged_in" => NewSession::from_cbor(payload).map(Self::LoggedIn),
+            "proof_challenge" => LoginChallenge::from_cbor(payload).map(Self::ProofChallenge),
+            "proven" => SessionState::from_cbor(payload).map(Self::Proven),
+            "ticketed_content" => TicketedContent::from_cbor(payload).map(Self::TicketedContent),
             "session" => SessionState::from_cbor(payload).map(Self::Session),
             "logged_out" => LogoutScope::from_cbor(payload).map(Self::LoggedOut),
             "step_up" => StepUpResult::from_cbor(payload).map(Self::StepUp),
@@ -347,6 +462,34 @@ impl Wire for ExternalContent {
         };
         fields.finish()?;
         Ok(content)
+    }
+}
+
+/// External content, and the ticket by which its frame is asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketedContent {
+    /// The content.
+    pub content: ExternalContent,
+    /// The ticket.
+    pub ticket: ContentTicket,
+}
+
+impl Wire for TicketedContent {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("content", self.content.to_cbor()),
+            ("ticket", self.ticket.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "TicketedContent")?;
+        let ticketed = Self {
+            content: fields.required("content")?,
+            ticket: fields.required("ticket")?,
+        };
+        fields.finish()?;
+        Ok(ticketed)
     }
 }
 
@@ -496,47 +639,89 @@ mod tests {
             GatewayRequest::Instance,
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
-            GatewayRequest::Session(secret()),
-            GatewayRequest::Logout {
+            GatewayRequest::DeviceNonce(sample::id()),
+            GatewayRequest::FramedContent {
                 session: secret(),
-                scope: LogoutScope::ThisSession,
-            },
-            GatewayRequest::StepUp {
-                session: secret(),
-                step_up: sample::step_up(),
-            },
-            GatewayRequest::ExternalContent {
-                session: crate::client::sample::session(),
-                id: crate::client::sample::id(),
+                id: sample::id(),
+                ticket: ContentTicket::from_bytes([3; CONTENT_TICKET_LEN]),
             },
         ];
-        for request in listeners.into_iter().chain(others) {
+        let in_session = [
+            SessionRequest::State,
+            SessionRequest::ProofChallenge,
+            SessionRequest::Prove(sample::session_proof()),
+            SessionRequest::Logout(LogoutScope::ThisSession),
+            SessionRequest::StepUp(sample::step_up()),
+            SessionRequest::ExternalContent(sample::id()),
+        ]
+        .map(|request| GatewayRequest::InSession {
+            signed: SignedRequest {
+                body: b"{}".to_vec(),
+                ..sample::signed("/a?b")
+            },
+            request,
+        });
+        for request in listeners.into_iter().chain(others).chain(in_session) {
             let bytes = encode(&request).expect("in the profile");
             let writes = match request {
                 GatewayRequest::Listeners { .. }
                 | GatewayRequest::Instance
                 | GatewayRequest::LoginChallenge
-                | GatewayRequest::Session(_)
-                | GatewayRequest::ExternalContent { .. } => false,
-                GatewayRequest::Login(_)
-                | GatewayRequest::Logout { .. }
-                | GatewayRequest::StepUp { .. } => true,
+                | GatewayRequest::DeviceNonce(_)
+                | GatewayRequest::FramedContent { .. } => false,
+                GatewayRequest::Login(_) => true,
+                GatewayRequest::InSession { ref request, .. } => match request {
+                    SessionRequest::State
+                    | SessionRequest::ProofChallenge
+                    | SessionRequest::ExternalContent(_) => false,
+                    SessionRequest::Prove(_)
+                    | SessionRequest::Logout(_)
+                    | SessionRequest::StepUp(_) => true,
+                },
             };
             assert_eq!(request.writes(), writes);
             assert_eq!(decode::<GatewayRequest>(&bytes), Ok(request));
         }
     }
 
-    /// Story 7.6 gives the session: a request that shows none is no request.
+    /// Nothing of a session is asked for without what its device signed, nor external content for a frame without its
+    /// session and its ticket: such a request is none.
     #[test]
-    fn external_content_is_asked_for_in_a_session_alone() {
-        let id = crate::client::sample::id();
-        let request = wire::tagged("external_content", wire::record([("id", id.to_cbor())]));
-        let refused = GatewayRequest::from_cbor(&request);
-        assert!(
-            matches!(refused, Err(DecodeError::MissingField { .. })),
-            "{refused:?}"
-        );
+    fn a_request_without_what_shows_who_asks_is_none() {
+        let request = SessionRequest::State.to_cbor();
+        let of_a_frame = |shown: &[&'static str]| {
+            let all = [
+                ("id", sample::id().to_cbor()),
+                ("session", secret().to_cbor()),
+                ("ticket", ContentTicket::from_bytes([3; 16]).to_cbor()),
+            ];
+            let shown = all.into_iter().filter(|(name, _)| shown.contains(name));
+            wire::tagged("framed_content", wire::record(shown))
+        };
+        let whole = GatewayRequest::from_cbor(&of_a_frame(&["id", "session", "ticket"]));
+        assert!(whole.is_ok());
+        for request in [
+            wire::tagged("in_session", wire::record([("request", request)])),
+            of_a_frame(&["id", "session"]),
+            of_a_frame(&["id", "ticket"]),
+        ] {
+            let refused = GatewayRequest::from_cbor(&request);
+            assert!(
+                matches!(refused, Err(DecodeError::MissingField { .. })),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ticket_has_one_text_and_is_not_printed() {
+        let ticket = ContentTicket::from_bytes(*b"\xfb\xff0123456789abcd");
+        let text = ticket.to_text();
+        assert_eq!(ContentTicket::from_text(&text), Some(ticket.clone()));
+        for other in ["", &text[1..], &format!("{text}A"), &text.replace('-', "+")] {
+            assert_eq!(ContentTicket::from_text(other), None, "{other}");
+        }
+        assert_eq!(format!("{ticket:?}"), "ContentTicket");
     }
 
     #[test]
@@ -586,31 +771,45 @@ mod tests {
             .collect();
         let state = SessionState {
             member: sample::member(),
+            proof_minutes: 15,
+        };
+        let content = |is_cut| ExternalContent {
+            html: "<p>".to_owned(),
+            is_cut,
+        };
+        let challenge = LoginChallenge {
+            token: ByteString(vec![1; 24]),
+            challenge: ByteString(vec![2; 32]),
+            rp_id: "home.example.org".into(),
+            timeout_seconds: 300,
         };
         replies.extend([
             GatewayReply::Instance(InstanceState {
                 bootstrap_complete: true,
             }),
-            GatewayReply::LoginChallenge(LoginChallenge {
+            GatewayReply::LoginChallenge(challenge.clone()),
+            GatewayReply::DeviceNonce(DeviceNonce {
                 token: ByteString(vec![1; 24]),
-                challenge: ByteString(vec![2; 32]),
-                rp_id: "home.example.org".into(),
-                timeout_seconds: 300,
+                nonce: ByteString(vec![2; 32]),
             }),
             GatewayReply::LoggedIn(NewSession {
                 secret: secret(),
-                state: state.clone(),
+                told: LoggedIn {
+                    session: ByteString(vec![3; 16]),
+                    state: state.clone(),
+                },
             }),
-            GatewayReply::Session(state),
+            GatewayReply::Session(state.clone()),
+            GatewayReply::ProofChallenge(challenge),
+            GatewayReply::Proven(state),
+            GatewayReply::TicketedContent(TicketedContent {
+                content: content(false),
+                ticket: ContentTicket::from_bytes([3; CONTENT_TICKET_LEN]),
+            }),
             GatewayReply::LoggedOut(LogoutScope::ThisSession),
             GatewayReply::StepUp(StepUpResult::Done),
         ]);
-        replies.extend([false, true].map(|is_cut| {
-            GatewayReply::ExternalContent(ExternalContent {
-                html: "<p>".to_owned(),
-                is_cut,
-            })
-        }));
+        replies.extend([false, true].map(|is_cut| GatewayReply::ExternalContent(content(is_cut))));
         replies
     }
 
@@ -633,11 +832,11 @@ mod tests {
                 _ => SessionChange::None,
             };
             assert_eq!(reply.session_change(), expected);
-            let links_of = |content: &ExternalContent| crate::client::ExternalLinks {
+            let links_of = |given: &TicketedContent| crate::client::ExternalLinks {
                 links: Vec::new(),
-                is_whole: !content.is_cut,
+                is_whole: !given.content.is_cut,
                 has_all_links: true,
-                has_frame: true,
+                frame_ticket: Some(ByteString(given.ticket.as_bytes().to_vec())),
             };
             for route in crate::client::ROUTES {
                 let told = (route.answer)(&reply, &links_of).map(|told| told.as_str().to_owned());

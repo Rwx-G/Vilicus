@@ -3,9 +3,15 @@
 
 use std::task::{Context, Poll, Waker};
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+mod devices;
+mod requests;
+
 use tokio::runtime::Runtime;
 use vilicus_crypto::sha256;
 use vilicus_proto::audit::{AuditEntry, AuditError};
+use vilicus_proto::signed::{possession_bytes, session_bytes};
 use vilicus_proto::{CanonicalBytes, wire};
 use vilicus_types::{ActionName, Principal, SESSION_IDLE};
 
@@ -25,6 +31,9 @@ use crate::sockets::tests::runtime;
 
 const INSTANCE: &str = "home.example.org";
 const MOMENT: Duration = Duration::from_millis(1);
+
+/// What the pairings of the tests are known by.
+const CONTEXT: &[u8] = b"a pairing";
 
 fn instance_name() -> InstanceName {
     InstanceName::new(INSTANCE).expect("a name")
@@ -75,6 +84,46 @@ pub(crate) struct Core {
     pub(crate) trail: Trail,
     alerts: Arc<Alerts>,
     ran: Ran,
+    /// One for each member who has a passkey.
+    devices: Mutex<Vec<(Id, SoftDevice)>>,
+    /// Whose each passkey is, by its credential id.
+    owners: Mutex<HashMap<Vec<u8>, Id>>,
+}
+
+/// The key pair of a browser that is paired, and its id.
+#[derive(Clone)]
+pub(crate) struct SoftDevice {
+    pub(crate) id: Id,
+    key: Arc<EcdsaKeyPair>,
+}
+
+impl SoftDevice {
+    /// One that nobody registered.
+    fn new() -> Self {
+        let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("a key");
+        Self {
+            id: new_id(),
+            key: Arc::new(key),
+        }
+    }
+
+    fn public_key(&self) -> &[u8] {
+        self.key.public_key().as_ref()
+    }
+
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        let signature = self.key.sign(&SystemRandom::new(), message);
+        signature.expect("a signature").as_ref().to_vec()
+    }
+
+    /// What it signs of `nonce`.
+    fn proof(&self, nonce: &DeviceNonce) -> DeviceProof {
+        DeviceProof {
+            device: self.id,
+            token: nonce.token.clone(),
+            signature: ByteString(self.sign(&session_bytes(self.id, &nonce.nonce.0))),
+        }
+    }
 }
 
 impl Core {
@@ -99,6 +148,8 @@ impl Core {
             trail,
             alerts,
             ran: Ran::default(),
+            devices: Mutex::default(),
+            owners: Mutex::default(),
         }
     }
 
@@ -119,6 +170,14 @@ impl Core {
         let soft = core.register(ella(), 1);
         let secret = core.login(&soft);
         (core, secret)
+    }
+
+    /// The same, with what signs the requests of the session.
+    pub(crate) fn with_a_page(label: &str) -> (Self, requests::Page) {
+        let core = Self::new(label);
+        let soft = core.register(ella(), 1);
+        let page = core.page(&soft);
+        (core, page)
     }
 
     fn new(label: &str) -> Self {
@@ -158,7 +217,76 @@ impl Core {
     fn register_it(&self, member: Id, soft: &mut SoftPasskey) -> Result<(), ApiError> {
         let prompt = self.wait(self.access.begin_registration(member))?;
         soft.user_handle = prompt.user_handle;
-        self.finish(&prompt, soft)
+        self.finish(&prompt, soft)?;
+        self.is_of(soft, member);
+        Ok(())
+    }
+
+    /// Notes that `soft` is of `member`, and pairs a device with them if they have none.
+    fn is_of(&self, soft: &SoftPasskey, member: Id) {
+        let mut owners = self.owners.lock().expect("the owners");
+        owners.insert(soft.credential_id.clone(), member);
+        let mut devices = self.devices.lock().expect("the devices");
+        if devices.iter().all(|(of, _)| *of != member) {
+            devices.push((member, self.pair(member).expect("paired")));
+        }
+    }
+
+    /// Pairs a new device with `member`.
+    fn pair(&self, member: Id) -> Result<SoftDevice, ApiError> {
+        let mut device = SoftDevice::new();
+        let key = device.public_key();
+        let proof = device.sign(&possession_bytes(CONTEXT, key));
+        let paired = self.access.register_device(member, CONTEXT, key, &proof);
+        device.id = self.wait(paired)?;
+        Ok(device)
+    }
+
+    /// The device of whoever `soft` is of, or any for a passkey nobody registered.
+    fn device_of(&self, soft: &SoftPasskey) -> SoftDevice {
+        let owners = self.owners.lock().expect("the owners");
+        let owner = owners.get(&soft.credential_id);
+        let devices = self.devices.lock().expect("the devices");
+        let own = devices.iter().find(|(member, _)| Some(member) == owner);
+        let (_, device) = own.or(devices.first()).expect("a device");
+        device.clone()
+    }
+
+    /// What `device` signs now.
+    fn proof_of(&self, device: &SoftDevice) -> DeviceProof {
+        // A test logs in more often than anybody.
+        let mut state = self.access.state();
+        if state.signed.len() >= LOGINS_OF_ONE_DEVICE {
+            state.signed.clear();
+        }
+        drop(state);
+        let nonce = self.access.begin_device_login(device.id);
+        device.proof(&nonce.expect("a nonce"))
+    }
+
+    /// Tries `login`, for which its device signs again.
+    fn try_login(&self, login: &Login) -> Result<NewSession, ApiError> {
+        let mut login = login.clone();
+        let devices = self.devices.lock().expect("the devices").clone();
+        let own = devices
+            .iter()
+            .find(|(_, one)| one.id == login.device.device);
+        login.device = self.proof_of(&own.expect("a device of the test").1);
+        self.wait(self.access.login(&login))
+    }
+
+    fn admitted(&self, secret: &SessionSecret) -> Result<Admitted, ApiError> {
+        self.access.admitted_for_tests(secret)
+    }
+
+    pub(crate) fn session(&self, secret: &SessionSecret) -> Result<SessionState, ApiError> {
+        self.access.session(&self.admitted(secret)?)
+    }
+
+    pub(crate) fn logout(&self, secret: &SessionSecret) {
+        if let Ok(by) = self.admitted(secret) {
+            self.wait(self.access.logout(&by));
+        }
     }
 
     fn finish(&self, prompt: &RegistrationPrompt, soft: &SoftPasskey) -> Result<(), ApiError> {
@@ -176,32 +304,47 @@ impl Core {
 
     /// The login `soft` makes for a challenge asked now.
     fn login_of(&self, soft: &SoftPasskey) -> Login {
-        login_for(&self.begin_login(), soft)
+        login_for(
+            &self.begin_login(),
+            soft,
+            self.proof_of(&self.device_of(soft)),
+        )
     }
 
     fn login(&self, soft: &SoftPasskey) -> SessionSecret {
         let login = self.login_of(soft);
-        self.wait(self.access.login(&login))
-            .expect("logged in")
-            .secret
+        let opened = self.wait(self.access.login(&login));
+        opened.expect("logged in").secret
     }
 
     fn pay(&self, secret: &SessionSecret, amount: u64) -> Result<StepUpPrompt, ApiError> {
         let ran = Arc::clone(&self.ran);
-        self.wait(self.access.begin_step_up(secret, Pay(amount), ran))
+        let by = self.admitted(secret)?;
+        self.wait(self.access.begin_step_up(&by, Pay(amount), ran))
     }
 
     fn step_up(&self, secret: &SessionSecret, step_up: &StepUp) -> Result<(), ApiError> {
-        self.wait(self.access.step_up(secret, step_up, call()))
+        self.step_up_by(secret, step_up, call())
+    }
+
+    fn step_up_by(
+        &self,
+        secret: &SessionSecret,
+        step_up: &StepUp,
+        call: CallId,
+    ) -> Result<(), ApiError> {
+        let by = self.admitted(secret)?;
+        self.wait(self.access.step_up(&by, step_up, call))
     }
 
     fn ran(&self) -> Vec<(Id, u64)> {
         self.ran.lock().expect("what ran").clone()
     }
 
-    /// The last entries, once there are `count` past those of the registrations.
+    /// The last entries, once there are `count` past those of the registrations and the pairings.
     fn entries(&self, count: usize) -> Vec<AuditEntry> {
         self.writer.forget("member.add_passkey");
+        self.writer.forget("member.add_device");
         self.writer.wait_for(count)
     }
 
@@ -211,7 +354,7 @@ impl Core {
         self.writer.hang_up();
         // Each takes a place of the spool, until only its reserve is left.
         for _ in 0..SMALL.entries {
-            self.wait(self.access.logout(&self.login(soft)));
+            self.logout(&self.login(soft));
         }
     }
 
@@ -235,35 +378,46 @@ impl Core {
 }
 
 /// What [`Access::kept`] reads.
-pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, usize, usize, usize);
+pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, [usize; 5]);
 
 impl Access {
-    /// All that a request can change here but the entries of failures.
+    /// All that a request can change here but the entries of failures and the counter of its session, which each
+    /// signed one moves.
     pub(crate) fn kept(&self) -> Kept {
         let state = self.state();
         let State {
             key: _,
             spent,
+            signed,
             sessions,
             endings: _,
             requests,
+            tickets,
             registering,
             entries: _,
             counters_told: _,
         } = &*state;
         (
             sessions.times(),
-            spent.len(),
-            requests.len(),
-            registering.len(),
+            [
+                spent.len(),
+                signed.len(),
+                requests.len(),
+                tickets.len(),
+                registering.len(),
+            ],
         )
     }
 }
 
-fn call() -> CallId {
+fn new_id() -> Id {
     let mut random = [0; 10];
     os_random(&mut random).expect("random");
-    Id::new_v7(noon(), random).expect("in range").into()
+    Id::new_v7(noon(), random).expect("in range")
+}
+
+fn call() -> CallId {
+    new_id().into()
 }
 
 fn of(asserted: Asserted) -> PasskeyAssertion {
@@ -280,10 +434,11 @@ fn challenge_in(bytes: &ByteString) -> [u8; CHALLENGE_LEN] {
     bytes.0.as_slice().try_into().expect("a challenge")
 }
 
-fn login_for(begun: &LoginChallenge, soft: &SoftPasskey) -> Login {
+fn login_for(begun: &LoginChallenge, soft: &SoftPasskey, device: DeviceProof) -> Login {
     Login {
         token: begun.token.clone(),
         assertion: of(soft.assert(&challenge_in(&begun.challenge))),
+        device,
     }
 }
 
@@ -316,7 +471,10 @@ fn an_instance_without_a_name_has_no_ceremony() {
         rp_id: INSTANCE.into(),
         timeout_seconds: 1,
     };
-    let login = core.wait(core.access.login(&login_for(&given, &soft)));
+    let device = SoftDevice::new();
+    let nonce = core.access.begin_device_login(device.id).expect("a nonce");
+    let login = login_for(&given, &soft, device.proof(&nonce));
+    let login = core.wait(core.access.login(&login));
     assert_eq!(login.map(drop), Err(ApiError::NoInstanceName));
 
     core.wait(core.access.name_instance(instance_name()))
@@ -338,7 +496,7 @@ fn a_member_logs_in_with_their_passkey_and_the_log_has_it() {
     let [of_ella, of_noe] = [(ella(), 1), (noe(), 2)].map(|(who, id)| core.register(who, id));
     for (member, soft) in [(ella(), &of_ella), (noe(), &of_noe)] {
         let secret = core.login(soft);
-        assert_eq!(core.access.session(&secret), Ok(SessionState { member }));
+        assert_eq!(core.session(&secret), Ok(state_of(member)));
     }
     let entries = core.entries(2);
     for (entry, member) in entries.iter().zip([ella(), noe()]) {
@@ -403,7 +561,7 @@ fn every_login_that_is_wrong_reads_the_same_and_is_recorded() {
         let mut login = core.login_of(&soft);
         (soft.flags, soft.origin) = (flags, origin);
         wrong(&mut SoftPasskey::new(INSTANCE, 9), &mut login);
-        let answer = core.wait(core.access.login(&login));
+        let answer = core.try_login(&login);
         assert_eq!(answer.map(drop), Err(ApiError::LoginRefused));
     }
     assert!(core.access.state().sessions.is_empty());
@@ -430,22 +588,22 @@ fn a_login_is_good_once_and_for_a_time() {
     let core = Core::new("login-once");
     let soft = core.register(ella(), 1);
     let login = core.login_of(&soft);
-    assert!(core.wait(core.access.login(&login)).is_ok());
+    assert!(core.try_login(&login).is_ok());
     let expired = |login: &Login| {
-        let answer = core.wait(core.access.login(login));
+        let answer = core.try_login(login);
         assert_eq!(answer.map(drop), Err(ApiError::LoginExpired));
     };
     expired(&login);
 
     let [in_time, late] = [0, 1].map(|_| core.login_of(&soft));
     core.clocks.pass(CEREMONY_LIFETIME - MOMENT);
-    assert!(core.wait(core.access.login(&in_time)).is_ok());
+    assert!(core.try_login(&in_time).is_ok());
     core.clocks.pass(MOMENT);
     expired(&late);
     // Neither is remembered any more, and neither is good again.
     expired(&login);
     expired(&in_time);
-    assert!(core.wait(core.access.login(&core.login_of(&soft))).is_ok());
+    assert!(core.try_login(&core.login_of(&soft)).is_ok());
     assert_eq!(core.access.state().spent.len(), 1);
 
     // A token of another form, or of a moment to come.
@@ -469,7 +627,7 @@ fn the_time_of_a_login_is_not_the_clients_to_say() {
     core.clocks.pass(CEREMONY_LIFETIME);
     let now = millis(core.access.now());
     login.token.0[LOGIN_NONCE_LEN..].copy_from_slice(&now.to_be_bytes());
-    let answer = core.wait(core.access.login(&login));
+    let answer = core.try_login(&login);
     assert_eq!(answer.map(drop), Err(ApiError::LoginRefused));
 }
 
@@ -481,7 +639,9 @@ fn one_of_two_logins_at_once_with_one_challenge_succeeds() {
     let login = core.login_of(&soft);
     let release = core.hold_the_writer();
     let mut both = [0, 1].map(|_| {
-        let (access, login) = (core.access.clone(), login.clone());
+        let mut login = login.clone();
+        login.device = core.proof_of(&core.device_of(&soft));
+        let access = core.access.clone();
         Box::pin(async move { access.login(&login).await })
     });
     // Each is past its first look at what was used, and waits for the writer.
@@ -539,14 +699,14 @@ fn the_counter_goes_up_across_every_ceremony() {
     for used in [6, 5, 0] {
         soft.sign_count = used;
         let login = core.login_of(&soft);
-        let answer = core.wait(core.access.login(&login));
+        let answer = core.try_login(&login);
         assert_eq!(answer.map(drop), Err(ApiError::LoginRefused), "{used}");
     }
     // A refused assertion of a far higher counter leaves the stored one.
     soft.sign_count = 1000;
     let mut login = core.login_of(&soft);
     login.assertion.signature.0.pop();
-    assert!(core.wait(core.access.login(&login)).is_err());
+    assert!(core.try_login(&login).is_err());
     soft.sign_count = 7;
     core.login(&soft);
     let counters: Vec<_> = core
@@ -574,12 +734,12 @@ fn a_counter_that_does_not_go_up_is_told_to_the_adults() {
     // What is wrong otherwise is no sign of a copy.
     let mut login = core.login_of(&soft);
     login.assertion.signature.0.pop();
-    assert!(core.wait(core.access.login(&login)).is_err());
+    assert!(core.try_login(&login).is_err());
     assert_eq!((told(ella()), told(noe())), (0, 0));
 
     let again = || {
         let login = core.login_of(&soft);
-        assert!(core.wait(core.access.login(&login)).is_err());
+        assert!(core.try_login(&login).is_err());
     };
     again();
     again();
@@ -605,14 +765,14 @@ fn a_passkey_that_changed_is_told_to_its_holder() {
     let secret = core.login(&soft);
     soft.flags |= BACKUP_ELIGIBLE;
     let mut login = core.login_of(&soft);
-    let answer = core.wait(core.access.login(&login)).map(drop);
+    let answer = core.try_login(&login).map(drop);
     assert_eq!(answer, Err(ApiError::PasskeyChanged));
     let prompt = core.pay(&secret, 1).expect("asked");
     let answer = core.step_up(&secret, &confirm(&prompt, &soft));
     assert_eq!(answer, Err(ApiError::PasskeyChanged));
     assert!(core.ran().is_empty());
     login.assertion.signature.0[10] ^= 1;
-    let answer = core.wait(core.access.login(&login)).map(drop);
+    let answer = core.try_login(&login).map(drop);
     assert_eq!(answer, Err(ApiError::LoginRefused));
 }
 
@@ -687,7 +847,7 @@ fn a_registration_ends_with_the_sessions_of_its_member() {
         (prompt, soft)
     };
     let is_refused = |soft: &SoftPasskey| {
-        let answer = core.wait(core.access.login(&core.login_of(soft)));
+        let answer = core.try_login(&core.login_of(soft));
         assert_eq!(answer.map(drop), Err(ApiError::LoginRefused));
     };
 
@@ -755,21 +915,6 @@ fn a_login_under_way_when_the_sessions_of_its_member_end_opens_none() {
     core.login(&soft);
 }
 
-#[test]
-fn a_look_at_a_session_does_not_make_it_last_and_a_step_up_does() {
-    let core = Core::new("session");
-    let soft = core.register(ella(), 1);
-    let secret = core.login(&soft);
-    core.clocks.pass(SESSION_IDLE / 2);
-    assert!(core.pay(&secret, 1).is_ok());
-    core.clocks.pass(SESSION_IDLE - MOMENT);
-    assert!(core.access.session(&secret).is_ok());
-    core.clocks.pass(MOMENT);
-    let ended = Err(ApiError::SessionEnded);
-    assert_eq!(core.access.session(&secret).map(drop), ended);
-    assert_eq!(core.pay(&secret, 1).map(drop), ended);
-}
-
 /// A logout ends its session and no other, takes the requests that waited in it, and has one entry however often
 /// it is asked.
 #[test]
@@ -780,12 +925,12 @@ fn a_logout_ends_the_session_and_what_waited_in_it() {
     let prompt = core.pay(&secret, 1).expect("asked");
     core.pay(&other, 2).expect("asked");
     for _ in 0..2 {
-        core.wait(core.access.logout(&secret));
+        core.logout(&secret);
     }
     let ended = Err(ApiError::SessionEnded);
-    assert_eq!(core.access.session(&secret).map(drop), ended);
+    assert_eq!(core.session(&secret).map(drop), ended);
     assert_eq!(core.step_up(&secret, &confirm(&prompt, &soft)), ended);
-    assert!(core.access.session(&other).is_ok());
+    assert!(core.session(&other).is_ok());
     assert_eq!(core.access.state().requests.len(), 1);
     let entries = core.entries(3);
     assert_eq!(entries.len(), 3);
@@ -806,9 +951,9 @@ fn the_sessions_of_a_member_end_together_with_their_requests() {
     }
     assert_eq!(core.access.end_sessions_of(ella()), 2);
     for secret in &ended {
-        assert!(core.access.session(secret).is_err());
+        assert!(core.session(secret).is_err());
     }
-    assert!(core.access.session(&lasts).is_ok());
+    assert!(core.session(&lasts).is_ok());
     assert_eq!(core.access.state().requests.len(), 1);
 }
 
@@ -820,9 +965,9 @@ fn another_run_of_the_core_knows_the_passkeys_and_no_session() {
     let secret = core.login(&soft);
     let begun = core.login_of(&soft);
     core.again(PATIENT);
-    assert!(core.access.session(&secret).is_err());
+    assert!(core.session(&secret).is_err());
     // Its challenge was made under the key of the other run.
-    let answer = core.wait(core.access.login(&begun));
+    let answer = core.try_login(&begun);
     assert_eq!(answer.map(drop), Err(ApiError::LoginRefused));
     core.login(&soft);
 }
@@ -835,7 +980,7 @@ fn many_failed_logins_lock_nobody_out_and_have_few_entries() {
     let mut wrong = core.login_of(&soft);
     wrong.assertion.credential_id.0[0] ^= 1;
     for _ in 0..4 * ENTRIES_AT_ONCE {
-        let answer = core.wait(core.access.login(&wrong));
+        let answer = core.try_login(&wrong);
         assert_eq!(answer.map(drop), Err(ApiError::LoginRefused));
     }
     core.login(&soft);
@@ -859,7 +1004,7 @@ fn many_failed_logins_hide_no_failure_of_a_member() {
     let mut wrong = core.login_of(&sessions[0].1);
     wrong.assertion.signature.0[8] ^= 1;
     for _ in 0..=ENTRIES_AT_ONCE {
-        assert!(core.wait(core.access.login(&wrong)).is_err());
+        assert!(core.try_login(&wrong).is_err());
     }
     // The counter of each does not go up.
     let fail = |(_, soft, secret): &(Id, SoftPasskey, SessionSecret)| {
@@ -927,7 +1072,7 @@ fn a_confirmed_request_runs_once_as_its_bytes_say() {
 
     let step_up = confirm(&prompt, &soft);
     let made = call();
-    let confirmed = |by| core.wait(core.access.step_up(&secret, &step_up, by));
+    let confirmed = |by| core.step_up_by(&secret, &step_up, by);
     assert_eq!(confirmed(made), Ok(()));
     assert_eq!(core.ran(), [(ella(), 42)]);
     // The same call again, whose answer was lost, and another.
@@ -1108,7 +1253,7 @@ fn an_action_that_ran_without_its_entry_is_told_as_such() {
     core.writer.set(Mode::Refuses(AuditError::Conflict));
     let (step_up, made) = (confirm(&prompt, &soft), call());
     for _ in 0..2 {
-        let answer = core.wait(core.access.step_up(&secret, &step_up, made));
+        let answer = core.step_up_by(&secret, &step_up, made);
         assert_eq!(answer, Err(ApiError::StepUpUnrecorded));
         assert_eq!(core.ran(), [(ella(), 1)]);
     }
@@ -1122,7 +1267,7 @@ fn an_action_that_fails_is_told_and_recorded_as_such() {
     let prompt = core.pay(&secret, TOO_MUCH).expect("asked");
     let (step_up, made) = (confirm(&prompt, &soft), call());
     for _ in 0..2 {
-        let answer = core.wait(core.access.step_up(&secret, &step_up, made));
+        let answer = core.step_up_by(&secret, &step_up, made);
         assert_eq!(answer, Err(ApiError::StepUpFailed));
     }
     let entries = core.entries(2);
@@ -1142,14 +1287,15 @@ fn a_session_that_ends_during_a_step_up_runs_nothing() {
     let prompt = core.pay(&secret, 1).expect("asked");
     let (step_up, made) = (confirm(&prompt, &soft), call());
     let release = core.hold_the_writer();
-    let (access, given, own) = (core.access.clone(), step_up.clone(), secret.clone());
+    let own = core.admitted(&secret).expect("lasts");
+    let (access, given) = (core.access.clone(), step_up.clone());
     let running = core
         .runtime
         .spawn(async move { access.step_up(&own, &given, made).await });
     while !core.access.state().requests.is_spent(&prompt.request_id.0) {
         std::thread::sleep(MOMENT);
     }
-    let again = |by| core.wait(core.access.step_up(&secret, &step_up, by));
+    let again = |by| core.step_up_by(&secret, &step_up, by);
     assert_eq!(again(made), Err(ApiError::StepUpInDoubt));
     assert_eq!(again(call()), Err(ApiError::StepUpUsed));
     core.access.end_sessions_of(ella());
@@ -1223,7 +1369,7 @@ fn a_property_of_every_sequence_of_confirmations() {
                 assertion: of(soft.assert(&challenge)),
             };
             let before = core.ran().len();
-            let lasts = core.access.session(secret).is_ok();
+            let lasts = core.session(secret).is_ok();
             let in_time = core.access.now() - asked[target].at < CEREMONY_LIFETIME;
             let answer = core.step_up(secret, &step_up);
             let one = &mut asked[target];
@@ -1273,10 +1419,11 @@ fn a_registration_is_good_once_and_for_a_time() {
     second.user_handle = next.user_handle;
     assert_eq!(core.finish(&next, &second), expired);
     core.register_it(ella(), &mut second).expect("registered");
+    core.is_of(&soft, ella());
     // Both are of the member.
     for soft in [&soft, &second] {
         let secret = core.login(soft);
-        assert_eq!(core.access.session(&secret).expect("lasts").member, ella());
+        assert_eq!(core.session(&secret).expect("lasts").member, ella());
     }
     let entries = core.writer.wait_for(5);
     let outcomes: Vec<_> = entries
@@ -1307,7 +1454,7 @@ fn a_passkey_that_cannot_be_recorded_is_not_added() {
     second.user_handle = prompt.user_handle;
     core.fill_the_spool(&soft);
     assert_eq!(core.finish(&prompt, &second), Err(ApiError::NotRecorded));
-    let answer = core.wait(core.access.login(&core.login_of(&second)));
+    let answer = core.try_login(&core.login_of(&second));
     assert_eq!(answer.map(drop), Err(ApiError::LoginRefused));
 }
 
@@ -1377,7 +1524,10 @@ fn the_secret_of_a_session_is_in_no_debug_form() {
     let secret = SessionSecret::from_bytes([0xab; 16]);
     let session = NewSession {
         secret: secret.clone(),
-        state: SessionState { member: ella() },
+        told: LoggedIn {
+            session: ByteString(vec![1; SESSION_ID_LEN]),
+            state: state_of(ella()),
+        },
     };
     let shown = format!("{session:?}{secret:?}").to_lowercase();
     assert!(

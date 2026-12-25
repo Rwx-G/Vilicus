@@ -12,6 +12,16 @@
 //! so two assertions of one counter are never both accepted, whichever ceremonies they are of. A passkey the Core
 //! does not know is refused before that, from memory: whoever sends them keeps the writer from nobody.
 //!
+//! A login comes from a paired device, which signs a nonce that is made as the challenge is, for that device and for
+//! [`DEVICE_NONCE_LIFETIME`], and is good once ([`Access::begin_device_login`], D184). The passkey must be of the
+//! member the device is paired with. The session belongs to the device from then on, whose key alone opens none.
+//!
+//! # A request of a session
+//!
+//! [`Access::admit`] alone lets one in, and gives an [`Admitted`], which all that a session does here takes: the
+//! cookie by itself does nothing (`requests`). How a device is paired and removed is in `devices`; as for a passkey,
+//! no route leads there.
+//!
 //! # A registration
 //!
 //! [`Access::begin_registration`] and [`Access::finish_registration`] add a passkey to a member. **No route leads
@@ -30,33 +40,44 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::MappedMutexGuard;
-use vilicus_crypto::{LOGIN_NONCE_LEN, LoginChallengeKey, os_random};
+use vilicus_crypto::{CryptoError, LOGIN_NONCE_LEN, LoginChallengeKey, os_random};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{
-    ApiError, Login, LoginChallenge, PasskeyAssertion, SessionState, StepUp, StepUpPrompt,
+    ApiError, DeviceNonce, DeviceProof, LoggedIn, Login, LoginChallenge, PasskeyAssertion,
+    SessionState, StepUp, StepUpPrompt,
 };
 use vilicus_proto::gateway::NewSession;
 use vilicus_proto::session::SessionSecret;
+use vilicus_proto::signed::SESSION_ID_LEN;
 use vilicus_proto::webauthn::{Algorithm, read_credential_key};
 use vilicus_proto::wire::ByteString;
 use vilicus_storage::{CoreTables, PasskeyRow};
-use vilicus_types::{CallId, ClientFacingError, Id, InstanceName, PASSKEY_PROMPT_TIMEOUT, Tier};
+use vilicus_types::{
+    CallId, ClientFacingError, DEVICE_NONCE_LIFETIME, Id, InstanceName, PASSKEY_PROMPT_TIMEOUT,
+    SESSION_PROOF, Tier,
+};
 
 use super::CEREMONY_LIFETIME;
 use super::ceremony::{
-    self, Accepted, Assertion, Challenge, Passkey, Refusal, Registering, Registration,
-    RelyingParty, SignIn, Stored, USER_HANDLE_LEN, UserHandle,
+    Accepted, Assertion, Challenge, Passkey, Refusal, Registering, Registration, RelyingParty,
+    SignIn, Stored, USER_HANDLE_LEN, UserHandle,
 };
+use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
 use super::step_up::{NotTaken, Requests, StepUpAction};
+use super::tickets::Tickets;
 use crate::alert::{AdultsAlert, Alerts};
 use crate::audit::{Authentication, Event, Standing, Trail};
 use crate::clock::Clocks;
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::log;
 
-/// Entries of failures in the audit log before they are spaced: of the logins together, whoever makes them, and of
-/// what each member confirms or registers. A stranger then takes no room from a member. `[ASSUMPTION]`.
+mod devices;
+mod requests;
+
+pub use requests::Admitted;
+
+/// Entries of failures in the audit log before they are spaced, for each of the [`Counted`]. `[ASSUMPTION]`.
 const ENTRIES_AT_ONCE: u32 = 30;
 
 /// The time between two of them from then on. `[ASSUMPTION]`.
@@ -65,7 +86,11 @@ const ENTRY_EVERY: Duration = Duration::from_secs(60);
 /// Registrations begun and not finished. The oldest goes for another. `[ASSUMPTION]`.
 const REGISTRATIONS_AT_ONCE: usize = 16;
 
-/// Bytes of a token: the number of the login, then its moment.
+/// Logins of one device in the time of a nonce. `[ASSUMPTION]`: nobody logs in as often, and whoever has the key of
+/// the device fills no more memory.
+const LOGINS_OF_ONE_DEVICE: usize = 16;
+
+/// Bytes of a token: a number drawn at random, then its moment.
 const TOKEN_LEN: usize = LOGIN_NONCE_LEN + size_of::<u64>();
 
 type LoginNonce = [u8; LOGIN_NONCE_LEN];
@@ -97,6 +122,7 @@ pub struct RegistrationPrompt {
 struct Known {
     name: Option<InstanceName>,
     credentials: HashSet<Vec<u8>>,
+    devices: Vec<Device>,
 }
 
 struct Begun {
@@ -105,6 +131,20 @@ struct Begun {
     user_handle: UserHandle,
     challenge: Challenge<Registering>,
     begun: Duration,
+}
+
+/// Whose failures are counted together. A stranger takes no room from a member, and whoever has a stolen cookie takes
+/// none from what its member confirms or registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Counted {
+    /// The logins, whoever makes them and whomever their passkey is of: anybody may send the id of one.
+    Logins,
+    /// The requests in the sessions of a member that were not signed as they must be.
+    Requests(Id),
+    /// Everything else a member tries.
+    Of(Id),
+    /// The same of nobody that is known.
+    OfNobody,
 }
 
 /// Entries of failures that may be sent now.
@@ -165,15 +205,42 @@ struct State {
     key: Option<LoginChallengeKey>,
     /// The logins that succeeded and whose challenge is not over, the oldest first.
     spent: VecDeque<(LoginNonce, u64)>,
+    /// The nonces that a device signed and that are not over, the oldest first.
+    signed: VecDeque<(Id, LoginNonce, u64)>,
     sessions: Sessions,
     /// How often sessions were ended for their member.
     endings: u64,
     requests: Requests,
+    tickets: Tickets,
     registering: VecDeque<Begun>,
-    /// Those of the logins under `None`, and those of each member apart.
-    entries: HashMap<Option<Id>, Entries>,
+    entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
+}
+
+impl State {
+    fn is_spent(&self, nonce: &LoginNonce) -> bool {
+        self.spent.iter().any(|(spent, _)| spent == nonce)
+    }
+
+    /// Uses up the challenge of `nonce`, given at `at`. False when it is over, or was used: another ceremony with it
+    /// may have ended since it was looked at.
+    fn spend(&mut self, nonce: &LoginNonce, at: u64, now: Duration) -> bool {
+        let now = millis(now);
+        self.spent.retain(|(_, begun)| !is_over(*begun, now));
+        if is_over(at, now) || self.is_spent(nonce) {
+            return false;
+        }
+        self.spent.push_back((*nonce, at));
+        true
+    }
+
+    /// Forgets what waits in sessions that are over.
+    fn forget_ended(&mut self, now: Duration) {
+        let lasting = self.sessions.handles(now);
+        self.requests.keep_of(|session| lasting.contains(session));
+        self.tickets.keep_of(|session| lasting.contains(session));
+    }
 }
 
 struct Shared {
@@ -241,9 +308,28 @@ fn millis(time: Duration) -> u64 {
 }
 
 fn is_over(begun: u64, now: u64) -> bool {
+    is_older(begun, now, CEREMONY_LIFETIME)
+}
+
+fn is_older(begun: u64, now: u64, lifetime: Duration) -> bool {
     // One from later than now was made by no Core that runs.
     now.checked_sub(begun)
-        .is_none_or(|age| age >= millis(CEREMONY_LIFETIME))
+        .is_none_or(|age| age >= millis(lifetime))
+}
+
+/// The number and the moment of a token, if it has the form of one.
+fn read_token(token: &ByteString) -> Option<(LoginNonce, u64)> {
+    let token: &[u8; TOKEN_LEN] = token.0.as_slice().try_into().ok()?;
+    let (nonce, at) = token.split_at(LOGIN_NONCE_LEN);
+    let at = at.try_into().ok()?;
+    Some((nonce.try_into().ok()?, u64::from_be_bytes(at)))
+}
+
+fn state_of(member: Id) -> SessionState {
+    SessionState {
+        member,
+        proof_minutes: u16::try_from(SESSION_PROOF.as_secs() / 60).unwrap_or(u16::MAX),
+    }
 }
 
 fn timeout_seconds() -> u16 {
@@ -321,9 +407,11 @@ impl Access {
             state: Mutex::new(State {
                 key: None,
                 spent: VecDeque::new(),
+                signed: VecDeque::new(),
                 sessions: Sessions::default(),
                 endings: 0,
                 requests: Requests::default(),
+                tickets: Tickets::default(),
                 registering: VecDeque::new(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
@@ -353,6 +441,8 @@ impl Access {
                 Ok(Known {
                     name: tables.instance_name()?,
                     credentials: rows.into_iter().map(|row| row.credential_id).collect(),
+                    // One that is not read back can sign nothing.
+                    devices: tables.devices()?.iter().filter_map(Device::of).collect(),
                 })
             });
             *known = Some(read.await.map_err(|_| ApiError::StorageUnavailable)?);
@@ -387,40 +477,94 @@ impl Access {
         name.map(RelyingParty::new).ok_or(ApiError::NoInstanceName)
     }
 
-    /// The challenge of the login `nonce`, given at `at`.
-    fn login_challenge_of(
+    /// What `make` makes with the key of this run.
+    fn with_key<T>(
         &self,
-        nonce: &LoginNonce,
-        at: u64,
-    ) -> Result<Challenge<SignIn>, ApiError> {
+        make: impl FnOnce(&LoginChallengeKey) -> Result<T, CryptoError>,
+    ) -> Result<T, ApiError> {
         let mut state = self.state();
         if state.key.is_none() {
             let key = LoginChallengeKey::generate().map_err(|_| ApiError::StorageUnavailable)?;
             state.key = Some(key);
         }
         let key = state.key.as_ref().ok_or(ApiError::StorageUnavailable)?;
-        Challenge::<SignIn>::of(key, nonce, at).map_err(|_| ApiError::StorageUnavailable)
+        make(key).map_err(|_| ApiError::StorageUnavailable)
     }
 
-    /// Begins a login.
-    pub(crate) async fn begin_login(&self) -> Result<LoginChallenge, ApiError> {
-        let party = self.relying_party().await?;
+    /// The token of something that begins now, and what `make` makes of its number and its moment.
+    fn begin<T>(
+        &self,
+        make: impl FnOnce(&LoginChallengeKey, &LoginNonce, u64) -> Result<T, CryptoError>,
+    ) -> Result<(ByteString, T), ApiError> {
         let mut nonce = LoginNonce::default();
         os_random(&mut nonce).map_err(|_| ApiError::StorageUnavailable)?;
         let at = millis(self.now());
-        let challenge = self.login_challenge_of(&nonce, at)?;
+        let made = self.with_key(|key| make(key, &nonce, at))?;
+        Ok((ByteString([&nonce[..], &at.to_be_bytes()].concat()), made))
+    }
+
+    /// Begins a ceremony whose challenge `make` makes.
+    async fn begin_ceremony<P>(
+        &self,
+        make: impl FnOnce(&LoginChallengeKey, &LoginNonce, u64) -> Result<Challenge<P>, CryptoError>,
+    ) -> Result<LoginChallenge, ApiError> {
+        let party = self.relying_party().await?;
+        let (token, challenge) = self.begin(make)?;
         Ok(LoginChallenge {
-            token: ByteString([&nonce[..], &at.to_be_bytes()].concat()),
+            token,
             challenge: ByteString(challenge.as_bytes().to_vec()),
             rp_id: party.id().to_owned(),
             timeout_seconds: timeout_seconds(),
         })
     }
 
+    /// Begins a login.
+    pub(crate) async fn begin_login(&self) -> Result<LoginChallenge, ApiError> {
+        self.begin_ceremony(Challenge::<SignIn>::of).await
+    }
+
+    /// Gives the device `device` what it signs in a login. Nothing says whether there is such a device.
+    pub(crate) fn begin_device_login(&self, device: Id) -> Result<DeviceNonce, ApiError> {
+        let id = device.to_bytes();
+        let (token, nonce) = self.begin(|key, nonce, at| key.device_nonce(&id, nonce, at))?;
+        Ok(DeviceNonce {
+            token,
+            nonce: ByteString(nonce.to_vec()),
+        })
+    }
+
+    /// That `proof` is of a paired device, for a nonce of its own that is not over and that it did not sign before.
+    async fn bound(&self, proof: &DeviceProof) -> Result<Bound, Failed> {
+        let expired = || Failed::new(ApiError::LoginExpired);
+        let (nonce, at) = read_token(&proof.token).ok_or_else(expired)?;
+        let id = proof.device;
+        let known = self.known().await.map_err(Failed::new)?;
+        let device = known.devices.iter().find(|device| device.id == id).copied();
+        drop(known);
+        let device = device.ok_or_else(|| Failed::new(ApiError::DeviceNotPaired))?;
+        let given = self.with_key(|key| key.device_nonce(&id.to_bytes(), &nonce, at));
+        let given = given.map_err(Failed::new)?;
+        let bound = device::bound(device, &given, &proof.signature.0);
+        let bound = bound.ok_or_else(|| Failed::new(ApiError::DeviceRefused))?;
+        let now = millis(self.now());
+        let mut state = self.state();
+        let is_over = |at| is_older(at, now, DEVICE_NONCE_LIFETIME);
+        state.signed.retain(|(_, _, at)| !is_over(*at));
+        if is_over(at) || state.signed.iter().any(|(_, signed, _)| *signed == nonce) {
+            return Err(expired());
+        }
+        let of_device = state.signed.iter().filter(|(device, _, _)| *device == id);
+        if of_device.count() >= LOGINS_OF_ONE_DEVICE {
+            return Err(Failed::new(ApiError::Busy));
+        }
+        state.signed.push_back((id, nonce, at));
+        Ok(bound)
+    }
+
     /// Ends a login: a session, or the one refusal of all that is wrong with a passkey.
     pub(crate) async fn login(&self, login: &Login) -> Result<NewSession, ApiError> {
         match self.try_login(login).await {
-            Ok((member, secret)) => {
+            Ok((member, secret, id)) => {
                 let done = AuditOutcome::Done;
                 self.0
                     .trail
@@ -428,72 +572,81 @@ impl Access {
                     .await;
                 Ok(NewSession {
                     secret,
-                    state: SessionState { member },
+                    told: LoggedIn {
+                        session: ByteString(id.to_vec()),
+                        state: state_of(member),
+                    },
                 })
             }
             Err(failed) => Err(self.failed(Authentication::Login, failed)),
         }
     }
 
-    async fn try_login(&self, login: &Login) -> Result<(Id, SessionSecret), Failed> {
+    async fn try_login(
+        &self,
+        login: &Login,
+    ) -> Result<(Id, SessionSecret, [u8; SESSION_ID_LEN]), Failed> {
         let party = self.relying_party().await.map_err(Failed::new)?;
-        let token: &[u8; TOKEN_LEN] = login
-            .token
-            .0
-            .as_slice()
-            .try_into()
-            .map_err(|_| Failed::new(ApiError::LoginExpired))?;
-        let (nonce, at) = token.split_at(LOGIN_NONCE_LEN);
-        let (mut own_nonce, mut own_at) = (LoginNonce::default(), [0; size_of::<u64>()]);
-        own_nonce.copy_from_slice(nonce);
-        own_at.copy_from_slice(at);
-        let (nonce, at) = (own_nonce, u64::from_be_bytes(own_at));
-        if is_over(at, millis(self.now())) || self.is_spent(&nonce) {
-            return Err(Failed::new(ApiError::LoginExpired));
-        }
-        let challenge = self.login_challenge_of(&nonce, at).map_err(Failed::new)?;
+        // Before the device is looked for: whoever removes one meanwhile ends this login too.
+        let endings = self.state().endings;
+        let bound = self.bound(&login.device).await?;
+        let (nonce, at) = self.unspent(&login.token)?;
+        let challenge = self.with_key(|key| Challenge::<SignIn>::of(key, &nonce, at));
+        let challenge = challenge.map_err(Failed::new)?;
         let known = self.known().await.map_err(Failed::new)?;
         let is_known = known.credentials.contains(&login.assertion.credential_id.0);
         drop(known);
-        let refused = |(member, refusal)| self.refused(refusal, member, ApiError::LoginRefused);
+        let refused = |(member, refusal)| {
+            // The passkey signed, and is of another member than the device.
+            let told = match refusal {
+                Refusal::OtherMember => ApiError::DeviceOtherMember,
+                _ => ApiError::LoginRefused,
+            };
+            self.refused(refusal, member, told)
+        };
         if !is_known {
             return Err(refused((None, Refusal::UnknownCredential)));
         }
         let assertion = login.assertion.clone();
-        let endings = self.state().endings;
+        let of_device = bound.device().member;
         let core_db = self.core_db().map_err(Failed::new)?;
         let (member, stored) = core_db
             .passkeys(move |tables| {
-                verified(tables, &assertion, |_, passkeys| {
-                    party.verify_sign_in(&challenge, passkeys, given(&assertion))
+                verified(tables, &assertion, |rows, passkeys| {
+                    let accepted = party.verify_sign_in(&challenge, passkeys, given(&assertion))?;
+                    // Before its counter is stored: nothing is done with it.
+                    let is_of_device = |row: &PasskeyRow| {
+                        row.credential_id == assertion.credential_id.0 && row.member == of_device
+                    };
+                    let is_of_device = rows.iter().any(is_of_device);
+                    is_of_device.then_some(accepted).ok_or(Refusal::OtherMember)
                 })
             })
             .await?
             .map_err(refused)?;
         let now = self.now();
         let mut state = self.state();
-        // Again, under the lock it is spent under: another login of this challenge may have come in meanwhile.
-        state
-            .spent
-            .retain(|(_, begun)| !is_over(*begun, millis(now)));
-        // The passkey may have been taken away since it was read, with the sessions of its member.
-        if is_over(at, millis(now))
-            || state.endings != endings
-            || state.spent.iter().any(|(spent, _)| *spent == nonce)
-        {
+        // The passkey or the device may have been taken away since it was read, with the sessions of its member.
+        if state.endings != endings || !state.spend(&nonce, at, now) {
             return Err(Failed {
                 member: Some(member),
                 ..Failed::new(ApiError::LoginExpired)
             });
         }
-        state.spent.push_back((nonce, at));
-        let secret = state.sessions.open(member, stored, now);
-        let secret = secret.map_err(|_| Failed::new(ApiError::StorageUnavailable))?;
-        Ok((member, secret))
+        let opened = state.sessions.open(&bound, stored, now);
+        let (secret, id) = opened.map_err(|_| Failed::new(ApiError::StorageUnavailable))?;
+        Ok((member, secret, id))
     }
 
-    fn is_spent(&self, nonce: &LoginNonce) -> bool {
-        self.state().spent.iter().any(|(spent, _)| spent == nonce)
+    /// The number and the moment of the token of a ceremony that is not over, and of which none succeeded.
+    fn unspent(&self, token: &ByteString) -> Result<(LoginNonce, u64), Failed> {
+        let expired = || Failed::new(ApiError::LoginExpired);
+        let (nonce, at) = read_token(token).ok_or_else(expired)?;
+        let now = millis(self.now());
+        if is_over(at, now) || self.state().is_spent(&nonce) {
+            return Err(expired());
+        }
+        Ok((nonce, at))
     }
 
     /// The failure of an assertion. A counter that did not go up may be that of a copy of the passkey, which the
@@ -515,10 +668,11 @@ impl Access {
     /// Records a failure, and gives what the client is told of it, which does not wait for the entry.
     fn failed(&self, how: Authentication, failed: Failed) -> ApiError {
         let now = self.now();
-        // A login has no member yet, whomever its passkey is of: anybody may send the id of one.
-        let of = match how {
-            Authentication::Login => None,
-            _ => failed.member,
+        let of = match (how, failed.member) {
+            (Authentication::Login, _) => Counted::Logins,
+            (Authentication::Request, Some(member)) => Counted::Requests(member),
+            (_, Some(member)) => Counted::Of(member),
+            (_, None) => Counted::OfNobody,
         };
         let entry = {
             let mut state = self.state();
@@ -529,40 +683,29 @@ impl Access {
             Entry::Recorded { without } => {
                 if without > 0 {
                     log::line(format_args!(
-                        "{without} failed logins, or confirmations of one member, have no entry in the audit \
-                         log: there were too many"
+                        "{without} failed logins, or attempts of one member, have no entry in the audit log: \
+                         there were too many"
                     ));
                 }
                 let trail = &self.0.trail;
                 drop(trail.authenticating(failed.member, how, failed.outcome));
             }
             Entry::FirstWithout => log::line(format_args!(
-                "too many logins, or confirmations of one member, fail for each to have its entry in the audit \
-                 log"
+                "too many logins, or attempts of one member, fail for each to have its entry in the audit log"
             )),
             Entry::Without => {}
         }
         failed.told
     }
 
-    /// Who is logged in with `secret`. It is no use of the session.
-    pub(crate) fn session(&self, secret: &SessionSecret) -> Result<SessionState, ApiError> {
+    /// Ends the session `by` was let into, if it lasts. What its member unlocked stays so.
+    pub(crate) async fn logout(&self, by: &Admitted) {
         let now = self.now();
-        let session = self.state().sessions.look(SessionHandle::of(secret), now);
-        let session = session.ok_or(ApiError::SessionEnded)?;
-        Ok(SessionState {
-            member: session.member,
-        })
-    }
-
-    /// Ends the session of `secret`, if it lasts. What its member unlocked stays so.
-    pub(crate) async fn logout(&self, secret: &SessionSecret) {
-        let now = self.now();
-        let handle = SessionHandle::of(secret);
         let ended = {
             let mut state = self.state();
-            state.requests.keep_of(|session| *session != handle);
-            state.sessions.end(handle, now)
+            let ended = state.sessions.end(by.handle, now);
+            state.forget_ended(now);
+            ended
         };
         if let Some(session) = ended {
             let done = AuditOutcome::Done;
@@ -583,20 +726,16 @@ impl Access {
         let mut state = self.state();
         state.endings += 1;
         state.registering.retain(|begun| begun.member != member);
-        let ended = state.sessions.end_all_of(member);
-        let State {
-            sessions, requests, ..
-        } = &mut *state;
-        let lasting = sessions.handles(now);
-        requests.keep_of(|session| lasting.contains(session));
+        let ended = state.sessions.end_all(|session| session.member == member);
+        state.forget_ended(now);
         ended
     }
 
-    /// Asks the member of the session `secret` to confirm `action`, which runs with `context` once they did, and
-    /// not before. The story that has an action of tier H on a route calls this, and answers with the prompt.
+    /// Asks the member of the session `by` was let into to confirm `action`, which runs with `context` once they did,
+    /// and not before. The story that has an action of tier H on a route calls this, and answers with the prompt.
     pub async fn begin_step_up<A: StepUpAction>(
         &self,
-        secret: &SessionSecret,
+        by: &Admitted,
         action: A,
         context: A::Context,
     ) -> Result<StepUpPrompt, ApiError> {
@@ -607,7 +746,7 @@ impl Access {
             sessions, requests, ..
         } = &mut *state;
         let session = sessions
-            .used(SessionHandle::of(secret), now)
+            .look(by.handle, now)
             .ok_or(ApiError::SessionEnded)?;
         let prompt = requests.make(&session, action, context, now)?;
         Ok(StepUpPrompt {
@@ -619,22 +758,18 @@ impl Access {
         })
     }
 
-    /// Executes the request that `step_up` confirms, in the session `secret`.
+    /// Executes the request that `step_up` confirms, in the session `by` was let into.
     ///
     /// The order of the checks is D124's: the session, then [`Requests::take`], then the assertion and its
     /// counter. The audit log is asked for room first, since the action does not run without its entry, and
     /// a request is not spent for that.
     pub(crate) async fn step_up(
         &self,
-        secret: &SessionSecret,
+        by: &Admitted,
         step_up: &StepUp,
         call: CallId,
     ) -> Result<(), ApiError> {
-        let handle = SessionHandle::of(secret);
-        let now = self.now();
-        // Nobody known: the client is told, and there is nobody to say it of.
-        let session = self.state().sessions.used(handle, now);
-        let member = session.ok_or(ApiError::SessionEnded)?.member;
+        let Admitted { handle, member } = *by;
         let party = self.relying_party().await?;
         let ready = self.0.trail.ready(Tier::HumanOnly, Standing::Ordinary);
         ready.await.map_err(|_| ApiError::NotRecorded)?;
@@ -658,13 +793,23 @@ impl Access {
             Err(NotTaken::Repeated(ended)) => return ended,
             Err(NotTaken::Refused(error)) => return refused(Failed::new(error)),
         };
+        let challenge = taken.challenge;
         let ended = match self
-            .confirmed(&party, &taken.challenge, member, step_up)
+            .of_member(
+                member,
+                &step_up.assertion,
+                ApiError::StepUpRefused,
+                move |own, passkeys, assertion| {
+                    party.verify_step_up(&challenge, own, passkeys, assertion)
+                },
+            )
             .await
         {
             Err(failed) => refused(failed),
-            // It may have ended while the assertion was looked at.
-            Ok(_) if self.session(secret).is_err() => refused(Failed::new(ApiError::SessionEnded)),
+            // It may have ended while the assertion was looked at; if not, the passkey proves it too.
+            Ok(stored) if !self.is_proven_by(&stored, handle) => {
+                refused(Failed::new(ApiError::SessionEnded))
+            }
             Ok(stored) => {
                 let audited = taken.audited();
                 let (outcome, ended) = match taken.run(stored).await {
@@ -689,16 +834,24 @@ impl Access {
         ended
     }
 
-    /// That `step_up` has the assertion of a passkey of `member` for `challenge`.
-    async fn confirmed(
+    /// Has `stored` prove the session of `handle`, and says whether it lasts.
+    fn is_proven_by<P>(&self, stored: &Stored<P>, handle: SessionHandle) -> bool {
+        let now = self.now();
+        self.state().sessions.prove(handle, stored, now)
+    }
+
+    /// That `assertion` is of a passkey of `member`, which `verify` verifies by their user handle. A refusal is told
+    /// as `told`.
+    async fn of_member<P: Send + 'static>(
         &self,
-        party: &RelyingParty,
-        challenge: &Challenge<ceremony::StepUp>,
         member: Id,
-        step_up: &StepUp,
-    ) -> Result<Stored<ceremony::StepUp>, Failed> {
-        let (party, challenge) = (party.clone(), *challenge);
-        let assertion = step_up.assertion.clone();
+        assertion: &PasskeyAssertion,
+        told: ApiError,
+        verify: impl FnOnce(&UserHandle, &[Passkey], Assertion<'_>) -> Result<Accepted<P>, Refusal>
+        + Send
+        + 'static,
+    ) -> Result<Stored<P>, Failed> {
+        let assertion = assertion.clone();
         let core_db = self.core_db().map_err(Failed::new)?;
         let verified = core_db
             .passkeys(move |tables| {
@@ -706,14 +859,14 @@ impl Access {
                     // Without a passkey they have no user handle, and nothing to confirm with.
                     let own = rows.iter().find(|row| row.member == member);
                     let own = own.ok_or(Refusal::UnknownCredential)?;
-                    party.verify_step_up(&challenge, &own.user_handle, passkeys, given(&assertion))
+                    verify(&own.user_handle, passkeys, given(&assertion))
                 })
             })
             .await?;
         verified
             .map(|(_, stored)| stored)
             // Whose passkey it was, if another's, is not who failed: that is the member of the session.
-            .map_err(|(_, refusal)| self.refused(refusal, Some(member), ApiError::StepUpRefused))
+            .map_err(|(_, refusal)| self.refused(refusal, Some(member), told))
     }
 
     /// Begins the registration of a passkey for `member`. The caller has settled that they may (the module
@@ -803,6 +956,12 @@ impl Access {
         Ok(())
     }
 
+    /// Whether there is room for the entry of something that does not happen without one.
+    async fn may_be_recorded(&self) -> Result<(), Failed> {
+        let ready = self.0.trail.ready(Tier::HumanOnly, Standing::Ordinary);
+        ready.await.map_err(|_| Failed::new(ApiError::NotRecorded))
+    }
+
     async fn try_registration(
         &self,
         party: &RelyingParty,
@@ -826,11 +985,7 @@ impl Access {
                 },
             )
             .map_err(refused)?;
-        self.0
-            .trail
-            .ready(Tier::HumanOnly, Standing::Ordinary)
-            .await
-            .map_err(|_| Failed::new(ApiError::NotRecorded))?;
+        self.may_be_recorded().await?;
         let row = PasskeyRow {
             member: begun.member,
             user_handle: begun.user_handle,

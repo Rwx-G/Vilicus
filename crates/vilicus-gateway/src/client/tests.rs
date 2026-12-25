@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::runtime::{Builder, Runtime};
 use vilicus_proto::client::{InstanceState, SessionState};
-use vilicus_proto::gateway::ListenerAddress;
+use vilicus_proto::gateway::{ListenerAddress, SessionRequest};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_proto::wire::DecodeError;
 use vilicus_proto::{Cbor, wire};
 use vilicus_types::{ErrorCode, MessageKey, RetryClass};
 
 use super::*;
-use crate::test_support::{FakeCore, NOT_SET_UP, SOON, scratch, unit};
+use crate::test_support::{FakeCore, NOT_SET_UP, SOON, in_session, scratch, unit};
 
 fn runtime() -> Runtime {
     Builder::new_current_thread()
@@ -362,13 +362,14 @@ fn no_request_gets_the_answer_of_another() {
         Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an instant after the epoch")
     };
     let fake = FakeCore::answering(move |request| {
-        let GatewayRequest::Session(secret) = request else {
+        let GatewayRequest::InSession { signed, .. } = request else {
             return None;
         };
-        let number = secret.as_bytes()[0];
+        let number = signed.session.as_bytes()[0];
         std::thread::sleep(Duration::from_millis((u64::from(number) * 7) % 13));
         Some(Ok(GatewayReply::Session(SessionState {
             member: member(number),
+            proof_minutes: 15,
         })))
     });
     let hasty = Core::at(fake.socket.clone(), Duration::from_millis(5)).peer;
@@ -381,8 +382,11 @@ fn no_request_gets_the_answer_of_another() {
                 let peer = Arc::clone(if is_patient { &patient } else { &hasty });
                 let connection = Arc::clone(&connection);
                 tokio::spawn(async move {
-                    let secret = SessionSecret::from_bytes([number; SESSION_SECRET_LEN]);
-                    let ask = Ask::read(GatewayRequest::Session(secret));
+                    let mut request = in_session(SessionRequest::State, "GET", "/", "");
+                    if let GatewayRequest::InSession { signed, .. } = &mut request {
+                        signed.session = SessionSecret::from_bytes([number; SESSION_SECRET_LEN]);
+                    }
+                    let ask = Ask::read(request);
                     (number, is_patient, peer.ask_on(&connection, &ask).await)
                 })
             })

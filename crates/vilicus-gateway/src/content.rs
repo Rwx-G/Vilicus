@@ -7,7 +7,8 @@
 //! What is served is made of constants, of the name of the instance and of what [`external`] wrote. No header of the
 //! request or of the Core is in the answer, so none can set a cookie or loosen the policy. An id is no proof of a
 //! right: who shows no session is refused here, and whether the session lasts and its member may read the record is
-//! for the Core to find out (Story 7.6).
+//! for the Core to find out (Story 7.6). A browser asks for a frame by itself, so its request is signed by no device:
+//! its address ends with a ticket, which the client got by a request that was, and which the Core takes once (D184).
 
 use std::net::IpAddr;
 
@@ -20,7 +21,7 @@ use hyper::header::{
 use hyper::http::request::Parts;
 use hyper::http::uri::Authority;
 use vilicus_proto::client::{ApiError, Ask, CONTENT_PATH, CONTENT_PORT};
-use vilicus_proto::gateway::{GatewayReply, GatewayRequest, Naming};
+use vilicus_proto::gateway::{ContentTicket, GatewayReply, GatewayRequest, Naming};
 use vilicus_types::Id;
 
 use crate::api::{status, told};
@@ -114,10 +115,11 @@ async fn html_of(
     head: &Parts,
     has_body: bool,
 ) -> Result<(String, LargePlace), ApiError> {
-    let id = head.uri.path().strip_prefix(CONTENT_PATH);
-    let id = id.and_then(|rest| rest.strip_prefix('/'));
-    let id = id.and_then(|id| Id::parse(id).ok());
-    let id = id.ok_or(ApiError::NotFound)?;
+    let place = head.uri.path().strip_prefix(CONTENT_PATH);
+    let place = place.and_then(|rest| rest.strip_prefix('/')?.split_once('/'));
+    let place = place
+        .and_then(|(id, ticket)| Some((Id::parse(id).ok()?, ContentTicket::from_text(ticket)?)));
+    let (id, ticket) = place.ok_or(ApiError::NotFound)?;
     if !is_read(&head.method) {
         return Err(ApiError::MethodNotAllowed);
     }
@@ -129,7 +131,11 @@ async fn html_of(
     }
     let session = cookie::session(&head.headers).ok_or(ApiError::SessionEnded)?;
     let place = core.place_of_large(from).await.ok_or(ApiError::Busy)?;
-    let ask = Ask::read(GatewayRequest::ExternalContent { session, id });
+    let ask = Ask::read(GatewayRequest::FramedContent {
+        session,
+        id,
+        ticket,
+    });
     match core.ask(from, ask).await {
         Ok(GatewayReply::ExternalContent(content)) => Ok((content.html, place)),
         Ok(_) => {

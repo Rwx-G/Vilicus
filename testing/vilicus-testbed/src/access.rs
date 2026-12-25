@@ -92,6 +92,16 @@ enum Asked {
     EndSessions {
         member: Id,
     },
+    /// Pairs the device of `key`, which showed by `proof` that it holds it, in the pairing `context`.
+    RegisterDevice {
+        member: Id,
+        context: String,
+        key: String,
+        proof: String,
+    },
+    RemoveDevice {
+        device: Id,
+    },
     Executed {},
     /// The action and the outcome of each entry.
     Audited {},
@@ -178,10 +188,22 @@ impl Test {
             Asked::BeginStepUp { session, text } => {
                 let secret = SessionSecret::from_text(&session).expect("a session");
                 let executed = Arc::clone(&self.executed);
-                let begun = self.access.begin_step_up(&secret, Say(text), executed);
+                let by = self.access.admitted_for_tests(&secret)?;
+                let begun = self.access.begin_step_up(&by, Say(text), executed);
                 serde_json::from_str(to_json(&begun.await?).as_str()).expect("JSON")
             }
             Asked::EndSessions { member } => self.access.end_sessions_of(member).into(),
+            Asked::RegisterDevice {
+                member,
+                context,
+                key,
+                proof,
+            } => {
+                let [context, key, proof] = [context, key, proof].map(|one| bytes(&one));
+                let paired = self.access.register_device(member, &context, &key, &proof);
+                paired.await?.to_string().into()
+            }
+            Asked::RemoveDevice { device } => self.access.remove_device(device).await?.into(),
             Asked::Executed {} => held(&self.executed).clone().into(),
             Asked::Audited {} => {
                 let log = held(&self.log);

@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 
+use vilicus_proto::session::SessionSecret;
 use vilicus_types::UtcMillis;
 
 use super::*;
@@ -31,7 +32,10 @@ fn asked(
         assert_eq!(asked, id());
         (partition == Some(place)).then(content)
     };
-    let given = core.wait(content_of(&core.access, session, id(), find));
+    let given = core.wait(async {
+        let by = core.access.admitted_for_tests(session)?;
+        content_of(&core.access, &by, id(), find).await
+    });
     (given, looked_in.get())
 }
 
@@ -53,6 +57,22 @@ fn a_member_sees_what_is_in_their_own_partition_and_nothing_else() {
     }
 }
 
+/// The ticket of a frame is given with the content, for a record its member sees, and lets that frame in.
+#[test]
+fn a_ticket_goes_with_what_the_member_may_see() {
+    let (core, session) = Core::with_a_session("external-ticket");
+    let by = core.access.admitted_for_tests(&session).expect("lasts");
+    let given = |partition| {
+        let find = async |place, _| (partition == place).then(content);
+        core.wait(ticketed(&core.access, &by, id(), find))
+    };
+    assert_eq!(given(Partition::Member(noe())), Err(ApiError::NotFound));
+    let given = given(Partition::Member(ella())).expect("their own");
+    assert_eq!(given.content, content());
+    let frame = core.access.admit_frame(&session, id(), &given.ticket);
+    assert_eq!(frame.expect("let in").member(), ella());
+}
+
 #[test]
 fn nothing_is_looked_for_without_a_session_that_lasts() {
     let (core, session) = Core::with_a_session("external-ended");
@@ -60,7 +80,7 @@ fn nothing_is_looked_for_without_a_session_that_lasts() {
     let refused = (Err(ApiError::SessionEnded), None);
     let unknown = SessionSecret::from_bytes([1; 16]);
     assert_eq!(asked(&core, &unknown, own), refused);
-    core.wait(core.access.logout(&session));
+    core.logout(&session);
     assert_eq!(asked(&core, &session, own), refused);
 }
 
@@ -71,6 +91,7 @@ fn a_session_that_ends_while_the_record_is_read_gets_nothing() {
         assert_eq!(core.access.end_sessions_of(ella()), 1);
         Some(content())
     };
-    let given = core.wait(content_of(&core.access, &session, id(), find));
+    let by = core.access.admitted_for_tests(&session).expect("lasts");
+    let given = core.wait(content_of(&core.access, &by, id(), find));
     assert_eq!(given, Err(ApiError::SessionEnded));
 }

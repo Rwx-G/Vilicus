@@ -304,11 +304,10 @@ impl Core {
             GatewayRequest::Listeners { .. } => &self.peer.of_the_gateway,
             GatewayRequest::Instance
             | GatewayRequest::LoginChallenge
+            | GatewayRequest::DeviceNonce(_)
             | GatewayRequest::Login(_)
-            | GatewayRequest::Session(_)
-            | GatewayRequest::Logout { .. }
-            | GatewayRequest::StepUp { .. }
-            | GatewayRequest::ExternalContent { .. } => &self.peer.of_clients,
+            | GatewayRequest::InSession { .. }
+            | GatewayRequest::FramedContent { .. } => &self.peer.of_clients,
         };
         let share = from.map(|peer| self.peer.of_peers.of(peer));
         let places = timeout(self.peer.place, places(share, all))

@@ -675,7 +675,10 @@ fn path_patterns(name: &str, m: &Material, path: &Path) -> io::Result<PathPatter
                     pattern("login-key-hmac-ipad", ipad),
                     pattern("login-key-hmac-opad", opad),
                 ],
-                no_control: &[],
+                no_control: &[(
+                    "login-key",
+                    "aws-lc-rs's HMAC keeps the key in its two states alone, which have their own controls",
+                )],
                 varying: &[],
             }
         }

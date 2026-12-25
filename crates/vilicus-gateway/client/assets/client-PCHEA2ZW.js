@@ -624,6 +624,7 @@ var Component = class extends i4 {
   connectedCallback() {
     super.connectedCallback();
     this.relabel.observe(document.documentElement, { attributeFilter: ["lang"] });
+    this.requestUpdate();
   }
   disconnectedCallback() {
     super.disconnectedCallback();
@@ -634,7 +635,11 @@ var Component = class extends i4 {
 // src/language.ts
 var languages = ["en", "fr"];
 function language() {
-  return languages.find((each) => each === document.documentElement.lang) ?? languages[0];
+  const { lang } = document.documentElement;
+  return isLanguage(lang) ? lang : languages[0];
+}
+function isLanguage(value) {
+  return languages.some((each) => each === value);
 }
 
 // src/text/en.ts
@@ -937,20 +942,18 @@ var Shell = class extends Component {
   `;
   isAsking = false;
   next;
-  silence;
   constructor() {
     super();
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
-    this.isSilent = this.page === "home";
+    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS;
   }
   connectedCallback() {
     super.connectedCallback();
     addEventListener("popstate", this.arrive);
     addEventListener("online", this.wake);
     addEventListener("visibilitychange", this.wake);
-    this.silence = setTimeout(this.endSilence, SILENCE_MS);
     this.wake();
   }
   disconnectedCallback() {
@@ -959,8 +962,11 @@ var Shell = class extends Component {
     removeEventListener("online", this.wake);
     removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
-    clearTimeout(this.silence);
   }
+  /**
+   * Whichever answer says who the member is calls this, once it has set the language. That of the instance does as long
+   * as no other is waited for.
+   */
   endSilence = () => {
     this.isSilent = false;
   };
@@ -977,6 +983,9 @@ var Shell = class extends Component {
     }
     clearTimeout(this.next);
     this.isAsking = true;
+    if (this.isSilent) {
+      setTimeout(this.endSilence, SILENCE_MS);
+    }
     this.instance = viewOf(await read(routes.instance, isInstanceState));
     this.endSilence();
     this.isAsking = false;

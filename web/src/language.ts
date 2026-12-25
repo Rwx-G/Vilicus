@@ -8,5 +8,11 @@ export type Language = (typeof languages)[number];
  * written in it. The Gateway serves the document in the language the browser prefers.
  */
 export function language(): Language {
-  return languages.find((each) => each === document.documentElement.lang) ?? languages[0];
+  const { lang } = document.documentElement;
+  return isLanguage(lang) ? lang : languages[0];
+}
+
+/** Whether `value`, such as what the API gives for the setting of a member, is a language the client has. */
+export function isLanguage(value: unknown): value is Language {
+  return languages.some((each) => each === value);
 }

@@ -54,7 +54,7 @@ A place is a `text`, a `number` or an `instant`, and the browser's `Intl` writes
 
 An error of the API has its text under its message key. `web/check.sh`, which CI runs, fails as soon as `vilicus-proto` declares one that a catalog does not have.
 
-A component extends `Component`, which writes it again when the language changes. `setLanguage` alone sets the language: `setLanguage("fr")` for the setting of a member, before anything of the same answer is shown, and `setLanguage()` for the browser's, once the member signs out. The page says nothing until its first answer, or for half a second when that takes longer, so that a member whose setting is not the browser's language does not see the other one flash.
+A component extends `Component`, which writes it again when the language changes. `setLanguage` alone sets the language: `setLanguage("fr")` for the setting of a member, once `isLanguage` holds for what the API gave and before anything of the same answer is shown, and `setLanguage()` for the browser's, once the member signs out. The page says nothing from the moment it asks until its first answer, or for half a second when that takes longer, so that a member whose setting is not the browser's language does not see the other one flash. Whichever answer brings the language ends that silence, with `endSilence` of the shell, and the answers before it do not.
 
 How they are written:
 

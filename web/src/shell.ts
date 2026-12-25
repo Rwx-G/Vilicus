@@ -110,19 +110,19 @@ class Shell extends Component {
   declare private isTrying: boolean;
   /**
    * No answer came yet, and it may bring the language of the member. Words of the browser's language would only flash
-   * before those, so there are none for a while.
+   * before those, so there are none for a while. A script that comes late finds the sentence of the document already
+   * there, and is not silent after it.
    */
   declare private isSilent: boolean;
   private isAsking = false;
   private next: number | undefined;
-  private silence: number | undefined;
 
   constructor() {
     super();
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
-    this.isSilent = this.page === "home";
+    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS;
   }
 
   override connectedCallback(): void {
@@ -130,7 +130,6 @@ class Shell extends Component {
     addEventListener("popstate", this.arrive);
     addEventListener("online", this.wake);
     addEventListener("visibilitychange", this.wake);
-    this.silence = setTimeout(this.endSilence, SILENCE_MS);
     this.wake();
   }
 
@@ -140,10 +139,13 @@ class Shell extends Component {
     removeEventListener("online", this.wake);
     removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
-    clearTimeout(this.silence);
   }
 
-  private readonly endSilence = (): void => {
+  /**
+   * Whichever answer says who the member is calls this, once it has set the language. That of the instance does as long
+   * as no other is waited for.
+   */
+  readonly endSilence = (): void => {
     this.isSilent = false;
   };
 
@@ -161,6 +163,9 @@ class Shell extends Component {
     }
     clearTimeout(this.next);
     this.isAsking = true;
+    if (this.isSilent) {
+      setTimeout(this.endSilence, SILENCE_MS);
+    }
     this.instance = viewOf(await read(routes.instance, isInstanceState));
     this.endSilence();
     this.isAsking = false;

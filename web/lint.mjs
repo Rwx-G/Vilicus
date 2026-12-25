@@ -35,16 +35,16 @@ export const ALLOWED = {
   /** Names that no module of the client declares. */
   globals: [
     "AbortSignal", "addEventListener", "BigInt", "clearTimeout", "crypto", "customElements", "Date", "document",
-    "fetch", "history", "HTMLAnchorElement", "Intl", "location", "Map", "MutationObserver", "Object",
+    "fetch", "history", "HTMLAnchorElement", "Intl", "location", "Map", "MutationObserver", "Object", "performance",
     "RangeError", "removeEventListener", "setTimeout", "Uint8Array",
   ],
   /** Members that the platform has on any of its objects: whose member one is, is not known here. */
   members: [
     "activeElement", "altKey", "button", "code", "composedPath", "ctrlKey", "define", "disconnect",
     "documentElement", "entries", "error", "find", "focus", "format", "fromBase64", "get", "hasOwn", "hidden",
-    "href", "instance", "isConnected", "json", "kind", "lang", "metaKey", "method", "next", "observe", "ok",
+    "href", "instance", "isConnected", "json", "kind", "lang", "metaKey", "method", "next", "now", "observe", "ok",
     "origin", "page", "path", "pathname", "preventDefault", "pushState", "querySelector", "randomUUID",
-    "replaceAll", "select", "shadowRoot", "shiftKey", "startsWith", "target", "test", "timeout", "title",
+    "replaceAll", "select", "shadowRoot", "shiftKey", "some", "startsWith", "target", "test", "timeout", "title",
     "toBase64", "toISOString", "toString",
   ],
   /** In a template of Lit. */

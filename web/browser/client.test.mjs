@@ -241,9 +241,11 @@ for (const browser of BROWSERS) {
         await page.waitForTimeout(500);
         assert.equal(asked, before, "on a page that shows nothing of it");
         await page.goto(`${ANSWERED}/`);
-        await title("instance.asking").waitFor();
-        await page.waitForTimeout(500);
+        await page.getByRole("banner").waitFor();
+        await page.waitForTimeout(SILENCE_MS + 500);
         assert.equal(asked, before, "on a page nobody sees");
+        // Its silence counts from the moment it asks: whoever opens it later must not see the browser's language first.
+        assert.equal(await page.getByRole("heading").count(), 0);
         await show(false);
         await title("instance.unavailable").waitFor();
         assert.equal(asked, before + 1);
@@ -421,13 +423,16 @@ for (const browser of BROWSERS) {
         await assertNothingKept();
       });
 
-      /** Opens `address` with a clock that stands still. The answer of the Core comes once the function given is called. */
-      async function openHeld(address, more) {
+      /** Opens `address` with a clock that stands still, `startedAt` after the page began to load. The answer of the Core comes once the function given is called. */
+      async function openHeld(address, more, startedAt = 1) {
         const { promise, resolve } = Promise.withResolvers();
         held = promise;
         await open(more);
         await page.clock.install({ time: 0 });
-        await page.clock.pauseAt(1000);
+        await page.clock.pauseAt(1);
+        await page.addInitScript((now) => {
+          performance.now = () => now;
+        }, startedAt);
         await page.goto(address);
         await page.getByRole("banner").waitFor();
         return resolve;
@@ -456,6 +461,31 @@ for (const browser of BROWSERS) {
         } finally {
           release();
         }
+      });
+
+      test("Story 7.4: a script that comes late goes on from the sentence of the document, with no blank", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const release = await openHeld(`${ANSWERED}/`, {}, SILENCE_MS + 1);
+        try {
+          // The clock stands still, so no silence could end.
+          await title("instance.asking").waitFor();
+        } finally {
+          release();
+        }
+      });
+
+      test("Story 7.4: a component that was in no page while the language changed has the new one", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        await open({ locale: "en-GB" });
+        await page.goto(`${SET}/`);
+        await title("instance.signed_out").waitFor();
+        await page.evaluate(() => {
+          const shell = document.querySelector("vilicus-shell");
+          shell.remove();
+          globalThis.setLanguage("fr");
+          document.body.append(shell);
+        });
+        await title("instance.signed_out", "fr").waitFor();
       });
 
       test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {

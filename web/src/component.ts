@@ -9,6 +9,8 @@ export class Component extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     this.relabel.observe(document.documentElement, { attributeFilter: ["lang"] });
+    // The language may have changed while the component was in no page.
+    this.requestUpdate();
   }
 
   override disconnectedCallback(): void {

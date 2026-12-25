@@ -1059,7 +1059,8 @@ fn a_test_does_not_cut_off_the_server_of_others() {
     let core_db = core.core_db.get().expect("open");
     let stored = core_db.confirm_push_destination(theirs);
     core.runtime.block_on(stored).expect("stored");
-    until(|| servers.state().allowed.len() == 1);
+    servers.wait_looks();
+    assert_eq!(servers.state().allowed.len(), 1, "theirs alone");
     let body = servers.asked("one.example.org").remove(0);
     let reference = body.split(['(', ')']).nth(1).expect("a reference");
     let confirmed = core.stage.confirm(mine.recipient, false, reference);

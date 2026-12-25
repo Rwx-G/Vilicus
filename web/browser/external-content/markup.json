@@ -141,7 +141,7 @@
       "shown": "ab"
     },
     {
-      "html": "a\u0000b\u0001c&#0;d&#13;e\r\nf\rg&#x80;h&#xD800;i&#x110000;j\fkl\u0085m",
+      "html": "a\u0000b\u0001c&#0;d&#13;e\r\nf\rg&#x80;h&#xD800;i&#x110000;j\fk\u007fl\u0085m",
       "name": "text-controls",
       "shown": "abc\ufffdd\ne\nf\ng\u20ach\ufffdi\ufffdjklm"
     },
@@ -379,6 +379,106 @@
       "html": "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><a href=\"https://good.example/\">g<table><tr><td><a href=\"{A}\">click me</a>",
       "name": "link-beyond-depth",
       "shown": "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><a>g<table><tbody><tr><td>click me</td></tr></tbody></table></a></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>"
+    },
+    {
+      "html": "<div><svg></div>Hidden <a href=\"{A}\">pay</a></svg>tail",
+      "name": "svg-ended-by-div",
+      "shown": "<div></div>Hidden <a>pay</a>tail"
+    },
+    {
+      "html": "<b><svg></b>Hidden <a href=\"{A}\">pay</a></svg>tail",
+      "name": "svg-ended-by-mark",
+      "shown": "<b></b>Hidden <a>pay</a>tail"
+    },
+    {
+      "html": "<a href=\"#\"><svg></a>Hidden <a href=\"{A}\">pay</a></svg>tail",
+      "name": "svg-ended-by-link",
+      "shown": "<a></a>Hidden <a>pay</a>tail"
+    },
+    {
+      "html": "<ul><li><svg></li>Hidden <a href=\"{A}\">pay</a></svg>tail",
+      "name": "svg-ended-by-item",
+      "shown": "<ul><li></li>Hidden <a>pay</a>tail</ul>"
+    },
+    {
+      "html": "<h1><svg></h2>Hidden <a href=\"{A}\">pay</a></svg>tail",
+      "name": "svg-ended-by-heading",
+      "shown": "<h1></h1>Hidden <a>pay</a>tail"
+    },
+    {
+      "html": "<table><tr><td><svg width=1></td><td>Shown</svg></table>",
+      "name": "svg-ended-by-cell",
+      "shown": "<table><tbody><tr><td></td><td>Shown</td></tr></tbody></table>"
+    },
+    {
+      "html": "<table><tr><td><svg><desc></table>Shown</svg>",
+      "name": "svg-ended-by-table-from-html",
+      "shown": "<table><tbody><tr><td></td></tr></tbody></table>Shown"
+    },
+    {
+      "html": "<noscript><svg></noscript>Hidden <a href=\"{A}\">pay</a></svg>tail",
+      "name": "svg-ended-by-noscript",
+      "shown": "Hidden <a>pay</a>tail"
+    },
+    {
+      "html": "<center><svg></center>Hidden <a href=\"{A}\">pay</a></svg>tail",
+      "name": "svg-ended-by-center",
+      "shown": "Hidden <a>pay</a>tail"
+    },
+    {
+      "html": "<div><math></div>Hidden</math>tail",
+      "name": "math-ended-by-div",
+      "shown": "<div></div>Hiddentail"
+    },
+    {
+      "html": "<a href=\"#\"><svg><a>x</a>y</svg>z</a>",
+      "name": "svg-own-link-ends",
+      "shown": "<a>z</a>"
+    },
+    {
+      "html": "<div><svg><desc></div>x</desc></svg>y</div>z",
+      "name": "svg-html-keeps-div",
+      "shown": "<div>y</div>z"
+    },
+    {
+      "html": "<b><div><svg></b>Hidden</svg>y</div>",
+      "name": "svg-mark-around-block",
+      "shown": "<b><div>Hiddeny</div></b>"
+    },
+    {
+      "html": "<svg><desc><p><![CDATA[></p></svg>Shown <a href=\"{A}\">pay</a>]]></svg>tail",
+      "name": "svg-html-cdata",
+      "shown": "Shown <a>pay</a>]]&gt;tail"
+    },
+    {
+      "html": "<svg><desc><![CDATA[></svg>x]]></desc></svg>after",
+      "name": "svg-html-cdata-alone",
+      "shown": "after"
+    },
+    {
+      "html": "<svg><title/><p>after",
+      "name": "svg-empty-title",
+      "shown": "<p>after</p>"
+    },
+    {
+      "html": "<svg><desc/><p>after",
+      "name": "svg-empty-desc",
+      "shown": "<p>after</p>"
+    },
+    {
+      "html": "<math><annotation-xml><svg><title><b></b></title><style><b>shown</b></style>tail",
+      "name": "math-svg-in-annotation",
+      "shown": "<b>shown</b>tail"
+    },
+    {
+      "html": "<div><table><tr><td></div>x</td></tr></table>y</div>z",
+      "name": "table-end-of-other-in-cell",
+      "shown": "<div><table><tbody><tr><td>x</td></tr></tbody></table>y</div>z"
+    },
+    {
+      "html": "<table><tr><td><table></td>x</table>y",
+      "name": "table-end-of-cell-around",
+      "shown": "<table><tbody><tr><td><table><tbody><tr><td>x</td></tr></tbody></table>y</td></tr></tbody></table>"
     }
   ]
 }

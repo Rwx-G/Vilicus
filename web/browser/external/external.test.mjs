@@ -464,27 +464,35 @@ for (const name of BROWSERS) {
           test("AC5: the browser reads what was written, and nothing else", async () => {
             const page = await launched.newPage();
             const differs = [];
+            let whole = 0;
             for (const of of Object.keys(ids)) {
               const { body } = await ask(address, externalContent.port, pathOf(of), { cookie: COOKIE });
               const written = /<body>(.*)<\/body><\/html>\n$/s.exec(body)[1];
               assert.equal(await page.evaluate(readAndWrite, body), written, of);
               // What a browser would show of the content as it came is there, or the member is told of a cut.
               const [raw, ours] = [await page.evaluate(visibleIn, htmlOf.get(ids[of])), await page.evaluate(visibleIn, body)];
-              if (!isWithin(raw, ours)) {
-                const links = await ask(address, 443, `${routes.external_links.path}/${ids[of]}`, { cookie: COOKIE });
-                if (JSON.parse(links.body).is_whole) {
-                  differs.push(`${of}: ${raw} | ${ours}`);
-                }
+              const answer = await ask(address, 443, `${routes.external_links.path}/${ids[of]}`, { cookie: COOKIE });
+              const { links, is_whole } = JSON.parse(answer.body);
+              whole += is_whole ? 1 : 0;
+              const told = links.map((link) => canonical(link.address));
+              const untold = raw.links.map(canonical).filter((link) => !told.includes(link));
+              if (is_whole && (!isWithin(raw.text, ours.text) || untold.length > 0)) {
+                differs.push(`${of}: ${raw.text} | ${ours.text} | ${untold}`);
               }
             }
             await page.close();
             assert.deepEqual(differs, []);
+            // Were all told as cut, nothing would be compared.
+            assert.ok(whole > Object.keys(ids).length / 2, `${whole} of ${Object.keys(ids).length} are whole`);
           });
         }
       });
     }
   });
 }
+
+/** An address in the form a browser gives it, if it can read it. */
+const canonical = (address) => (URL.canParse(address) ? new URL(address).href : address);
 
 /** Whether each character of `some` is in `all` as often. */
 function isWithin(some, all) {
@@ -496,13 +504,21 @@ function isWithin(some, all) {
 const shownBy = (page) =>
   page.locator("vilicus-external-content").evaluate((element) => [...element.shadowRoot.children].map((each) => each.innerText).join("\n"));
 
-/** The characters a browser shows of a document, sorted: an element may have moved. It runs in the browser. */
+/**
+ * The characters a browser shows of a document, sorted, since an element may have moved, and where its links lead that
+ * leave it. It runs in the browser.
+ */
 function visibleIn(text) {
   const read = new DOMParser().parseFromString(text, "text/html");
   for (const hidden of read.querySelectorAll("head, script, style, template, title, svg, math, iframe, noembed, noframes, object, video, audio, canvas, textarea")) {
     hidden.remove();
   }
-  return [...read.documentElement.textContent.normalize("NFC")].filter((each) => /[\p{L}\p{N}]/u.test(each)).sort().join("");
+  const characters = [...read.documentElement.textContent.normalize("NFC")];
+  const addresses = [...read.querySelectorAll("a[href], area[href]")].map((link) => link.getAttribute("href").trim());
+  return {
+    text: characters.filter((each) => /[\p{L}\p{N}]/u.test(each)).sort().join(""),
+    links: addresses.filter((each) => each !== "" && !each.startsWith("#")),
+  };
 }
 
 /** Writes the body of a document as the browser holds it, in the form of the Gateway. It runs in the browser. */

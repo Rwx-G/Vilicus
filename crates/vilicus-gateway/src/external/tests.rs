@@ -534,6 +534,109 @@ fn what_an_unclosed_element_takes_away_is_told() {
     assert_eq!(addresses(html), ["https://evil.example/"]);
 }
 
+/// Where a browser would show text that goes with an element of another language, or could, it is told as a cut; and
+/// where it is known not to, nothing is.
+#[test]
+fn what_goes_with_another_language_is_told_where_a_browser_shows_it() {
+    for (html, is_whole) in [
+        // Where the HTML around ends it is known, unless elements that are not written stand between, or a browser
+        // may have others open.
+        ("<div><svg></div>a</svg>b", true),
+        ("<table><tr><td><svg></td><td>a</svg></table>", true),
+        ("<svg></div>a</svg>b", true),
+        ("<svg><g></g><a>a</a></svg>b", true),
+        ("<noscript><svg></noscript>a</svg>b", false),
+        ("<section><div><svg></section>a</svg>b", false),
+        ("<b><section><svg></b>a</svg>b", false),
+        ("<section></section><b><svg></b>a</svg>b", true),
+        ("<section><svg><desc></section>a</svg>b", false),
+        ("<p><b>x</p><svg></b>a</svg>b", false),
+        ("<b><div><p><svg></b>a</svg>b", true),
+        ("<b><div></b><svg></b>a</svg>b", false),
+        (
+            "<b><div><div><div><div><div><div><div><div><svg></b>a</svg>b",
+            false,
+        ),
+        ("<q><div><svg></q>a</svg>b", true),
+        ("<b><ul></b><svg></ul>a</svg>b", false),
+        ("<ul><li><dl><svg></li>a</svg></ul>b", true),
+        (
+            "<applet><section></applet></section><svg></x-y>a</svg>b",
+            false,
+        ),
+        ("<q><section></q></section><svg></q>a</svg>b", false),
+        ("<a><div><a><svg></div>a</svg>b", false),
+        ("<p><span><section></section><svg></span>a</svg>b", false),
+        ("<table>x<svg></td>a</svg></table>b", false),
+        ("<table><colgroup><svg></colgroup>a</svg></table>b", false),
+        // What HTML in it holds is lost, and may end it elsewhere.
+        ("<svg><desc>a</desc></svg>b", true),
+        ("<svg><desc><p>a</desc></svg>b", false),
+        ("<svg><desc><g><p>a</desc></svg>b", false),
+        ("<svg><desc><svg><p>a</svg></desc></svg>b", false),
+        // Text that a picture or a formula shows.
+        ("<svg><title>a</title><g>b</g></svg>c", true),
+        ("<svg><text>a</text></svg>b", false),
+        ("<svg><text> </text></svg>b", true),
+        ("<svg><text><title>a</title></text></svg>b", true),
+        ("<svg><foreignObject>a</foreignObject></svg>b", false),
+        ("<math><mi>a</mi></math>b", false),
+        ("<math><annotation>a</annotation></math>b", true),
+        // Elements of it in `template`, and in `select`, of which browsers make different things.
+        (
+            "<template><svg><template/></svg></template>a</template>b",
+            false,
+        ),
+        ("<select><svg></select>a</svg>b", false),
+        ("<select><style></select>a</style>b", false),
+        ("<select></select><style>a</style>b", true),
+    ] {
+        check(html);
+        assert_eq!(read(html).is_whole, is_whole, "{html}");
+    }
+    // What is around is known no longer once too much of it is open.
+    for (around, is_whole) in [
+        ("<div>", 90, true),
+        ("<div>", 110, false),
+        ("<section>", 110, false),
+    ]
+    .map(|(tag, count, is_whole)| (tag.repeat(count), is_whole))
+    {
+        let html = format!("{around}<svg></p-x>a</svg>b");
+        assert_eq!(read(&html).is_whole, is_whole, "{html}");
+    }
+}
+
+/// An area of an image leads somewhere as a link does.
+#[test]
+fn an_area_is_told_as_a_link() {
+    let html = concat!(
+        r##"a<map><area href="https://area.example/" alt="x"><area><area href="#here"></map>b"##,
+        r#"<area href="https://area.example/">"#
+    );
+    assert_eq!(shown(html), "ab");
+    let links = links(html);
+    let told: Vec<_> = links
+        .iter()
+        .map(|link| (link.address.as_deref(), link.shown.as_str()))
+        .collect();
+    assert_eq!(told, [(Some("https://area.example/"), "")]);
+}
+
+#[test]
+fn the_tag_of_a_language_is_no_longer_than_one_may_be() {
+    let longest = "abcdefgh-abcdefgh-abcdefgh-abcdefgh";
+    assert_eq!(longest.len(), 35);
+    let html = format!("<p lang={longest}>x</p>");
+    assert_eq!(
+        shown(&html),
+        html.replace(longest, &format!("\"{longest}\""))
+    );
+    for wrong in [format!("{longest}-a"), "abcdefghi".to_owned()] {
+        assert_eq!(shown(&format!("<p lang={wrong}>x</p>")), "<p>x</p>");
+    }
+}
+
 /// Elements of other languages cost no more than others, however deep.
 #[test]
 fn svg_goes_no_deeper_than_it_may() {

@@ -817,6 +817,12 @@ fn no_token_is_made_without_a_record() {
     assert_eq!(core.new_token(), Err(AdminRefused::DoneUnrecorded));
     core.writer.set(Mode::Records);
     assert_ne!(core.token(), first);
+
+    // The entry was in `core.db` before the token was made. The log refuses this one for good, so it is still there.
+    let core = Core::new("admin-token-owed");
+    core.writer.set(Mode::Refuses(AuditError::Conflict));
+    assert_eq!(core.new_token(), Err(AdminRefused::DoneConflict));
+    assert_eq!(core.owed(), 1);
 }
 
 /// The end is read from `core.db` each time: another part of the Core wrote it.

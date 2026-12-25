@@ -258,6 +258,41 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     assert_eq!(refused.retry_class, RetryClass::Retryable);
 }
 
+/// The Gateway takes public peers once it is told that the bootstrap ended, so it is told no earlier: not while that
+/// cannot be read, nor while the setup goes on.
+#[test]
+fn the_gateway_is_told_of_the_end_of_the_bootstrap_and_no_earlier() {
+    let sockets = Core::new(LIMITS);
+    let core = AccessCore::pending("gateway-told-instance");
+    let bootstrap = core.bootstrap("gateway-told");
+    let mut service = service_of(setup(), &core);
+    service.bootstrap = bootstrap.clone();
+    let unit = PeerUnit::parse(UNIT).expect("a unit");
+    let mut client = sockets.client_of(unit, Arc::new(service));
+    client.greet(UNIT);
+    let mut number = 0;
+    let mut is_told = || {
+        number += 1;
+        let id = Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an id");
+        let listeners = GatewayRequest::Listeners { setup: Vec::new() };
+        let request = Request::read(id, listeners).expect("a request that reads");
+        client.send(&Message::<_, GatewayReply>::Request(request));
+        match client.receive::<Message<GatewayRequest, GatewayReply>>() {
+            Message::Response(Response {
+                result: Ok(GatewayReply::Listeners(state)),
+                ..
+            }) => state.bootstrap_complete,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!is_told(), "not read yet");
+    core.wait(bootstrap.look()).expect("read");
+    assert!(!is_told());
+    core.wait(bootstrap.end_in_core_db()).expect("ended");
+    core.wait(bootstrap.look()).expect("read");
+    assert!(is_told());
+}
+
 /// What [`kept`] reads, the temporary certificate by its addresses, its time and its bytes.
 type Kept = (
     (bool, Option<(Vec<IpAddr>, Duration, Vec<u8>)>),

@@ -374,15 +374,25 @@ pub fn run_with_access<F: Future<Output = ()>>(
         vilicus_storage::initialise,
         move |sockets, execution, first_start| {
             let access = access_of(execution);
-            let _ = given.send(access.clone());
+            let _ = given.send((access.clone(), first_start.bootstrap.clone()));
             first_start.bootstrap.skip();
             first_start.setup.certificate_installed();
             listen_gateway(sockets, cgroups, first_start, access, execution.trail());
         },
         move |_, _, _| {
-            if let (Some(work), Ok(access)) = (work.take(), access.try_recv()) {
+            if let (Some(work), Ok((access, bootstrap))) = (work.take(), access.try_recv()) {
                 let runtime = Handle::current();
-                std::thread::spawn(move || runtime.block_on(work(access)));
+                std::thread::spawn(move || {
+                    runtime.block_on(async move {
+                        // A passkey of a member comes after that of the first administrator.
+                        match bootstrap.end_in_core_db().await {
+                            Ok(()) => work(access).await,
+                            Err(error) => {
+                                log::line(format_args!("the setup did not end: {error}"));
+                            }
+                        }
+                    });
+                });
             }
         },
     )

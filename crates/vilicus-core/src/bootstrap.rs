@@ -15,9 +15,13 @@
 //!
 //! The browser that gave the token has the setup, alone, by a secret of which the Core keeps a hash. It ends after
 //! [`SESSION_IDLE`], with the process, and when root has another token made: that is the way to take the setup back
-//! from whoever used the token first. No step of the setup is built yet: Story 8.3, whose steps are the first uses
-//! of this session, has each of them prolong it, within `SESSION_LIFETIME`. What a step did belongs in `core.db`, so
-//! that a setup that was left goes on where it was, a week later or after a power cut, with a new token.
+//! from whoever used the token first. A step of the setup asks for it with [`Bootstrap::hold`], and asks again, with
+//! [`Hold::stands`], in the job of `core.db` that stores what it did. Root's token takes its place in such a job as
+//! well, so what the browser before did is stored earlier, and seen, or is refused.
+//!
+//! No route leads to a step yet: Story 8.3, whose steps are the first uses of this session, has each of them prolong
+//! it, within `SESSION_LIFETIME`. What a step did belongs in `core.db`, so that a setup that was left goes on where
+//! it was, a week later or after a power cut, with a new token.
 //!
 //! # Wrong tokens
 //!
@@ -28,8 +32,8 @@
 //! # The end
 //!
 //! The bootstrap ends once, with a row of `core.db` that is written in the transaction of the first passkey
-//! ([`CoreTables::end_bootstrap`]), so that there is never the one without the other. [`Bootstrap::look`] then takes
-//! the setup from whoever has it. The empty file [`ENDED_FILE`] beside `core.db` says the same: a `core.db` that is
+//! ([`CoreTables::end_bootstrap`]), so that there is never the one without the other. Whoever stores that passkey then
+//! takes the setup from its browser ([`Hold::ended`]). The empty file [`ENDED_FILE`] beside `core.db` says the same: a `core.db` that is
 //! lost, or is put back from before, does not open the setup again. Nor does one beside the `wrappers.db` of a
 //! household, which has members. Whichever of these is there, the row and the file are made if they are missing. As
 //! long as it cannot be read, the bootstrap is neither pending nor over: nobody gets a token, and the Gateway takes
@@ -93,6 +97,40 @@ struct Session {
     secret: Hash,
     since: UtcMillis,
     opened: Duration,
+}
+
+/// The session of a setup, by what stands for its secret.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SetupSession(Hash);
+
+/// The setup as one browser had it when it asked for a step.
+pub(crate) struct Hold {
+    bootstrap: Bootstrap,
+    session: SetupSession,
+}
+
+impl Hold {
+    pub(crate) fn session(&self) -> SetupSession {
+        self.session
+    }
+
+    /// Whether that browser has the setup still. For the job of `core.db` that stores a step: until it ended, root
+    /// takes the setup from nobody.
+    pub(crate) fn stands(&self) -> bool {
+        self.bootstrap.is_held_by(self.session)
+    }
+
+    /// Takes the setup from its browser: the first passkey is stored.
+    pub(crate) async fn ended(&self) {
+        // Which makes the file as well.
+        let looked = self.bootstrap.look().await;
+        *self.bootstrap.stage() = Stage::Ended;
+        if looked.is_err() {
+            log::line(format_args!(
+                "this instance is set up, and {ENDED_FILE} is made at the next start"
+            ));
+        }
+    }
 }
 
 /// Who may set the instance up.
@@ -259,8 +297,7 @@ impl Bootstrap {
         }
     }
 
-    /// Reads how the bootstrap stands. Whoever has the setup loses it when it ended: Story 8.4 calls this once
-    /// the passkey of the first administrator is stored.
+    /// Reads how the bootstrap stands. Whoever has the setup loses it when it ended.
     pub(crate) async fn look(&self) -> Result<(), ApiError> {
         if matches!(*self.stage(), Stage::Ended) {
             return Ok(());
@@ -318,6 +355,17 @@ impl Bootstrap {
         *self.stage() = Stage::Ended;
     }
 
+    /// Has `core.db`, which is open, say that the bootstrap ended, as the first passkey does.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) async fn end_in_core_db(&self) -> Result<(), crate::core_db::CoreDbError> {
+        let now = self.0.clocks.read().wall;
+        let core_db = self.0.core_db.get();
+        let core_db = core_db.ok_or(crate::core_db::CoreDbError::Closed)?;
+        core_db
+            .bootstrap(move |tables| tables.end_bootstrap(now))
+            .await
+    }
+
     /// Does `work` with a bootstrap that is pending at a moment, which it is given.
     fn pending<T>(&self, work: impl FnOnce(&mut Pending, Duration) -> T) -> Result<T, ApiError> {
         let now = self.now();
@@ -336,6 +384,27 @@ impl Bootstrap {
             Holder::Browser(session) if Some(session.secret) == shown => SetupState::Open,
             _ => SetupState::CodeNeeded,
         })
+    }
+
+    fn is_held_by(&self, session: SetupSession) -> bool {
+        let is_held = self.pending(|pending, now| {
+            matches!(pending.holder(now), Holder::Browser(held) if held.secret == session.0)
+        });
+        is_held == Ok(true)
+    }
+
+    /// The setup for a step of the browser that shows `secret`, or `None` when it does not have it. It reads first
+    /// whether the bootstrap ended.
+    pub(crate) async fn hold(&self, secret: &SessionSecret) -> Result<Option<Hold>, ApiError> {
+        self.look().await?;
+        if self.is_complete() {
+            return Err(ApiError::NotFound);
+        }
+        let hold = Hold {
+            bootstrap: self.clone(),
+            session: SetupSession(hash(SESSION_DOMAIN, secret.as_bytes())),
+        };
+        Ok(hold.stands().then_some(hold))
     }
 
     /// Opens the setup for the browser that brings `code`, which is spent by it.
@@ -428,19 +497,30 @@ impl Bootstrap {
 
     /// Has `token` wait, for root on this host. The one before, and the setup of whoever used it, are over. It is for
     /// the terminal of root, and the log does not have it.
-    pub(crate) fn wait_for(&self, token: OneTimeToken) -> Result<(), NoToken> {
-        let now = self.now();
-        match &mut *self.stage() {
-            Stage::Unknown => Err(NoToken::Unknown),
-            Stage::Ended => Err(NoToken::Ended),
-            Stage::Pending(pending) => {
-                pending.wait_for(token, now);
-                log::line(format_args!(
-                    "root had another setup code made: the one before, and what was open with it, are over"
-                ));
-                Ok(())
+    ///
+    /// It is a job of `core.db`, so that no step of that setup is half stored meanwhile ([`Hold::stands`]).
+    pub(crate) async fn wait_for(&self, token: OneTimeToken) -> Result<(), NoToken> {
+        let core_db = self.0.core_db.get().ok_or(NoToken::Unknown)?;
+        let bootstrap = self.clone();
+        let waits = core_db.bootstrap(move |tables| {
+            if tables.has_bootstrap_ended()? {
+                return Ok(Err(NoToken::Ended));
             }
-        }
+            let now = bootstrap.now();
+            Ok(match &mut *bootstrap.stage() {
+                Stage::Unknown => Err(NoToken::Unknown),
+                Stage::Ended => Err(NoToken::Ended),
+                Stage::Pending(pending) => {
+                    pending.wait_for(token, now);
+                    Ok(())
+                }
+            })
+        });
+        waits.await.map_err(|_| NoToken::Unknown)??;
+        log::line(format_args!(
+            "root had another setup code made: the one before, and what was open with it, are over"
+        ));
+        Ok(())
     }
 }
 

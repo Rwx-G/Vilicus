@@ -15,9 +15,13 @@
 //! # A registration
 //!
 //! [`Access::begin_registration`] and [`Access::finish_registration`] add a passkey to a member. **No route leads
-//! to them.** Whoever calls them has settled that the member may have another passkey: the bootstrap of the first
-//! administrator (Story 8.4), an enrolment token (Stories 9.1, 9.9), or a step-up. Nothing here can tell.
-//! Whoever has a passkey can log in, so the bootstrap of the instance ended with the first one (D185).
+//! to them.** Whoever calls them has settled that the member may have another passkey: by an enrolment token (Stories
+//! 9.1, 9.9), or a step-up. Nothing here can tell.
+//!
+//! The first passkey of the instance, that of its first administrator (Story 8.4), has two calls of its own:
+//! [`Access::begin_first_registration`] and [`Access::finish_first_registration`]. It belongs to the browser that has
+//! the setup, from its beginning until it is stored, and is the first or is not stored; the bootstrap ends in its
+//! transaction (D185). The other two store nothing before that.
 //!
 //! # What the audit log has
 //!
@@ -52,6 +56,7 @@ use super::sessions::{SessionHandle, Sessions};
 use super::step_up::{NotTaken, Requests, StepUpAction};
 use crate::alert::{AdultsAlert, Alerts};
 use crate::audit::{Authentication, Event, Standing, Trail};
+use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::log;
@@ -106,6 +111,8 @@ struct Begun {
     user_handle: UserHandle,
     challenge: Challenge<Registering>,
     begun: Duration,
+    /// The setup whose browser began it, for the first passkey alone.
+    setup: Option<SetupSession>,
 }
 
 /// Entries of failures that may be sent now.
@@ -720,6 +727,27 @@ impl Access {
     /// Begins the registration of a passkey for `member`. The caller has settled that they may (the module
     /// documentation).
     pub async fn begin_registration(&self, member: Id) -> Result<RegistrationPrompt, ApiError> {
+        self.begin(member, None).await
+    }
+
+    /// Begins the registration of the first passkey, for the administrator `member`, by the browser that shows
+    /// `secret` and has the setup.
+    pub async fn begin_first_registration(
+        &self,
+        bootstrap: &Bootstrap,
+        secret: &SessionSecret,
+        member: Id,
+    ) -> Result<RegistrationPrompt, ApiError> {
+        let hold = bootstrap.hold(secret).await?;
+        let hold = hold.ok_or(ApiError::RegistrationExpired)?;
+        self.begin(member, Some(hold.session())).await
+    }
+
+    async fn begin(
+        &self,
+        member: Id,
+        setup: Option<SetupSession>,
+    ) -> Result<RegistrationPrompt, ApiError> {
         let endings = self.state().endings;
         let party = self.relying_party().await?;
         let core_db = self.core_db()?;
@@ -753,6 +781,7 @@ impl Access {
             user_handle,
             challenge,
             begun,
+            setup,
         });
         Ok(RegistrationPrompt {
             id,
@@ -774,10 +803,46 @@ impl Access {
         client_data: &[u8],
         attestation_object: &[u8],
     ) -> Result<(), ApiError> {
+        self.finish(id, None, client_data, attestation_object).await
+    }
+
+    /// Ends the registration `id` of the first passkey, by the browser that began it, and the bootstrap with it. It
+    /// is refused when that browser has the setup no more, up to the moment it is stored, and when there is a first
+    /// passkey already.
+    ///
+    /// It goes on to its end when whoever asked is gone: the setup is not left open beside a stored passkey.
+    pub async fn finish_first_registration(
+        &self,
+        bootstrap: &Bootstrap,
+        secret: &SessionSecret,
+        id: &RegistrationId,
+        client_data: Vec<u8>,
+        attestation_object: Vec<u8>,
+    ) -> Result<(), ApiError> {
+        let hold = bootstrap.hold(secret).await?;
+        let hold = hold.ok_or(ApiError::RegistrationExpired)?;
+        let (access, id) = (self.clone(), *id);
+        let finished = tokio::spawn(async move {
+            access
+                .finish(&id, Some(hold), &client_data, &attestation_object)
+                .await
+        });
+        finished.await.unwrap_or(Err(ApiError::OutcomeUnknown))
+    }
+
+    async fn finish(
+        &self,
+        id: &RegistrationId,
+        first: Option<Hold>,
+        client_data: &[u8],
+        attestation_object: &[u8],
+    ) -> Result<(), ApiError> {
+        let setup = first.as_ref().map(Hold::session);
         let party = self.relying_party().await?;
         let (begun, endings) = {
             let mut state = self.state();
-            let place = state.registering.iter().position(|one| one.id == *id);
+            let is_it = |one: &Begun| one.id == *id && one.setup == setup;
+            let place = state.registering.iter().position(is_it);
             let begun = place.and_then(|place| state.registering.remove(place));
             (begun, state.endings)
         };
@@ -785,7 +850,14 @@ impl Access {
         let member = begun.member;
         let how = Authentication::PasskeyAdded;
         let registered = self
-            .try_registration(&party, begun, endings, client_data, attestation_object)
+            .try_registration(
+                &party,
+                begun,
+                first,
+                endings,
+                client_data,
+                attestation_object,
+            )
             .await;
         let outcome = match registered {
             Ok(()) => AuditOutcome::Done,
@@ -808,6 +880,7 @@ impl Access {
         &self,
         party: &RelyingParty,
         begun: Begun,
+        first: Option<Hold>,
         endings: u64,
         client_data: &[u8],
         attestation_object: &[u8],
@@ -846,33 +919,46 @@ impl Access {
         let credential = row.credential_id.clone();
         let core_db = self.core_db().map_err(Failed::new)?;
         let access = self.clone();
+        let first = first.map(Arc::new);
+        let of_setup = first.clone();
         let is_stored = core_db
             .passkeys(move |tables| {
                 // Here, where nothing comes between: whoever ends the sessions of a member before this leaves no
                 // passkey behind, and one that is stored already is found by whoever removes them.
                 if access.state().endings != endings {
-                    return Ok(None);
+                    return Ok(Err(ApiError::RegistrationExpired));
+                }
+                let has_ended = tables.has_bootstrap_ended()?;
+                match &of_setup {
+                    Some(_) if has_ended => return Ok(Err(ApiError::NotFound)),
+                    // Root took the setup back meanwhile, or its time ended.
+                    Some(hold) if !hold.stands() => return Ok(Err(ApiError::RegistrationExpired)),
+                    None if !has_ended => return Ok(Err(ApiError::RegistrationRefused)),
+                    _ => {}
                 }
                 // One handle for one member: two first registrations at once drew two.
                 let is_apart = |held: &PasskeyRow| {
                     (held.member == row.member) != (held.user_handle == row.user_handle)
                 };
                 if tables.passkeys()?.iter().any(is_apart) {
-                    return Ok(Some(false));
+                    return Ok(Ok(false));
                 }
                 let is_stored = tables.insert_passkey(&row)?;
-                if is_stored {
+                if is_stored && of_setup.is_some() {
                     tables.end_bootstrap(row.registered_at)?;
                 }
-                Ok(Some(is_stored))
+                Ok(Ok(is_stored))
             })
             .await?;
         match is_stored {
-            Some(true) => {}
-            Some(false) => return Err(refused(Refusal::KnownCredential)),
-            None => return Err(Failed::new(ApiError::RegistrationExpired)),
+            Ok(true) => {}
+            Ok(false) => return Err(refused(Refusal::KnownCredential)),
+            Err(over) => return Err(Failed::new(over)),
         }
         known.credentials.insert(credential);
+        if let Some(hold) = first {
+            hold.ended().await;
+        }
         Ok(())
     }
 }

@@ -179,9 +179,13 @@ impl Host {
         }
     }
 
+    fn wait_for(&self, token: OneTimeToken) -> Result<(), NoToken> {
+        self.runtime.block_on(self.bootstrap().wait_for(token))
+    }
+
     fn renew(&self) -> String {
         let token = draw().expect("drawn");
-        self.bootstrap().wait_for(token).expect("pending");
+        self.wait_for(token).expect("pending");
         self.token()
     }
 
@@ -198,12 +202,15 @@ impl Host {
         self.bootstrap().setup(Some(secret)) == Ok(SetupState::Open)
     }
 
-    /// Ends the bootstrap as the first passkey does, and has the Core see it.
-    fn end(&self) {
-        let core_db = &self.run.as_ref().expect("it runs").core_db;
-        let core_db = core_db.get().expect("open");
-        let end = core_db.bootstrap(|tables| tables.end_bootstrap(noon()));
+    /// Ends the bootstrap in `core.db`, as the first passkey does.
+    fn end_unseen(&self) {
+        let end = self.bootstrap().end_in_core_db();
         self.runtime.block_on(end).expect("ended");
+    }
+
+    /// Ends the bootstrap, and has the Core see it.
+    fn end(&self) {
+        self.end_unseen();
         self.runtime
             .block_on(self.bootstrap().look())
             .expect("read");
@@ -430,7 +437,7 @@ fn nothing_opens_the_setup_again_once_it_ended() {
     assert!(!host.has_the_setup(&secret));
     assert_eq!(host.open(&token), Err(ApiError::NotFound));
     let another = draw().expect("drawn");
-    assert_eq!(host.bootstrap().wait_for(another), Err(NoToken::Ended));
+    assert_eq!(host.wait_for(another), Err(NoToken::Ended));
     assert!(is_there(&host.paths, ENDED_FILE));
 
     host.restart(|_| {});
@@ -448,6 +455,41 @@ fn nothing_opens_the_setup_again_once_it_ended() {
     // The row is there again.
     host.restart(|paths| fs::remove_file(paths.data.join(ENDED_FILE)).expect("removed"));
     assert!(host.is_closed());
+}
+
+/// The row in `core.db` counts before this Core looked at it again, for a token, a step of the setup and root alike.
+#[test]
+fn an_end_that_nobody_saw_yet_closes_the_setup() {
+    let host = Host::new("unseen");
+    let token = host.token();
+    host.end_unseen();
+    assert!(!host.bootstrap().is_complete(), "it was not looked at");
+    let another = draw().expect("drawn");
+    assert_eq!(host.wait_for(another), Err(NoToken::Ended));
+    assert_eq!(host.open(&token), Err(ApiError::NotFound));
+
+    let host = Host::new("unseen-step");
+    let secret = host.open(&host.token()).expect("opened");
+    host.end_unseen();
+    let hold = host.runtime.block_on(host.bootstrap().hold(&secret));
+    assert_eq!(hold.map(drop), Err(ApiError::NotFound));
+}
+
+/// The secret of each setup is its own: that of one before opens nothing.
+#[test]
+fn each_setup_has_a_secret_of_its_own() {
+    let host = Host::new("secrets");
+    let first = host.open(&host.token()).expect("opened");
+    let second = host.open(&host.renew()).expect("opened");
+    assert!(first.as_bytes() != second.as_bytes());
+    assert!(!host.has_the_setup(&first));
+    assert!(host.has_the_setup(&second));
+    let hold = |secret| host.runtime.block_on(host.bootstrap().hold(secret));
+    assert!(hold(&first).expect("read").is_none());
+    let held = hold(&second).expect("read").expect("it has the setup");
+    assert!(held.stands());
+    host.renew();
+    assert!(!held.stands());
 }
 
 /// The household of a lost `core.db` has its members, so the new one is closed, by itself or by what is beside it.
@@ -499,6 +541,9 @@ fn a_bootstrap_that_cannot_be_read_is_open_to_nobody() {
     let code = SetupCode {
         code: token.to_text(),
     };
-    assert_eq!(bootstrap.wait_for(token), Err(NoToken::Unknown));
+    assert_eq!(
+        runtime.block_on(bootstrap.wait_for(token)),
+        Err(NoToken::Unknown)
+    );
     assert_eq!(runtime.block_on(bootstrap.open(&code)).map(drop), Err(away));
 }

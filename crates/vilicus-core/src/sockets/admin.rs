@@ -261,7 +261,7 @@ impl AdminService {
                 })?;
                 // Its entry first: the token is in memory alone, and a crash after it leaves none.
                 core_db.owe(owed.clone()).await?;
-                self.bootstrap.wait_for(token)?;
+                self.bootstrap.wait_for(token).await?;
                 let setup = self.pending_setup()?.ok_or(AdminRefused::SetupDone)?;
                 Ok((AdminReply::BootstrapToken(setup), Some(owed)))
             }

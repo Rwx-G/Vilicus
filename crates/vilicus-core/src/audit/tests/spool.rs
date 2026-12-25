@@ -47,9 +47,21 @@ impl Core {
     }
 
     fn of_size(paths: CorePaths, writer: Writer, bounds: Bounds, size: SpoolSize) -> Self {
+        Self::opened_after(paths, writer, bounds, size, |_| ())
+    }
+
+    /// Does `meanwhile` between the start of the trail and the opening of `core.db`.
+    pub(super) fn opened_after(
+        paths: CorePaths,
+        writer: Writer,
+        bounds: Bounds,
+        size: SpoolSize,
+        meanwhile: impl FnOnce(&Writer),
+    ) -> Self {
         let runtime = runtime();
         let core_db = Arc::new(Opening::new(size));
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), bounds);
+        meanwhile(&writer);
         let threads = Threads::new();
         let clocks = Arc::new(SetClocks::at(noon()));
         core_db

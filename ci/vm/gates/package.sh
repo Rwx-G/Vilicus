@@ -13,6 +13,8 @@ cleanup() {
   reset_units
   sudo userdel va-gate 2>/dev/null || true
   sudo find /etc/chrony/conf.d -name 'zz-gate.conf' -delete
+  # What a gate that failed moved away: the next one would find it.
+  sudo find /root -maxdepth 1 -name gate-kept -delete
 }
 trap cleanup EXIT
 

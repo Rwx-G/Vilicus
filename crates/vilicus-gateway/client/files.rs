@@ -3,20 +3,23 @@
 /// The paths of the client's pages.
 pub(crate) const PAGES: &[&str] = &["/"];
 
-/// The document of each page.
-const DOCUMENT: &str = include_str!("index.html");
+/// The document of each page, by the language it is in. The first is for a browser that prefers none of them.
+const DOCUMENTS: &[(&str, &str)] = &[
+    ("en", include_str!("index.en.html")),
+    ("fr", include_str!("index.fr.html")),
+];
 
 /// What the document asks for.
 pub(crate) const ASSETS: &[Asset] = &[
     Asset {
-        path: "/assets/client-K4TKINI6.css",
+        path: "/assets/client-BGEBIOPN.css",
         content_type: "text/css; charset=utf-8",
-        bytes: include_bytes!("assets/client-K4TKINI6.css"),
+        bytes: include_bytes!("assets/client-BGEBIOPN.css"),
     },
     Asset {
-        path: "/assets/client-QSNLUSYI.js",
+        path: "/assets/client-XLQJ65CZ.js",
         content_type: "text/javascript; charset=utf-8",
-        bytes: include_bytes!("assets/client-QSNLUSYI.js"),
+        bytes: include_bytes!("assets/client-XLQJ65CZ.js"),
     },
     Asset {
         path: "/assets/icon-MIBFA6RL.svg",

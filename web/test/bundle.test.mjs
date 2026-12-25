@@ -5,6 +5,8 @@ import { after, test } from "node:test";
 import { API } from "typescript/sync";
 
 import { client } from "../build.mjs";
+import { languages } from "../src/language.ts";
+import { textIn } from "../src/text.ts";
 import { filesFrom, moreThan, usedOf, wordsOf } from "../words.mjs";
 
 const api = new API();
@@ -28,9 +30,23 @@ test("AC6: Lit makes its policy before a line of the client runs, and nothing el
   assert.deepEqual(policies.map(([, name]) => name), ["lit-html"]);
   const ofClient = script.search(/^\/\/ (src|\.\.\/doc)\//m);
   assert.ok(ofClient > policies[0].index);
-  const document = files.get("index.html").toString();
-  assert.equal(document.match(/<script/g).length, 1);
-  assert.match(document, /<script type="module" src="[^"]+"><\/script>/);
+  for (const language of languages) {
+    const document = files.get(`index.${language}.html`).toString();
+    assert.equal(document.match(/<script/g).length, 1);
+    assert.match(document, /<script type="module" src="[^"]+"><\/script>/);
+  }
+});
+
+test("Story 7.4, AC2: there is a document in each language, which says so", () => {
+  const documents = languages.map((language) => {
+    const document = files.get(`index.${language}.html`).toString();
+    const loading = textIn(language, "page.loading");
+    assert.ok(document.includes(`<html lang="${language}">`));
+    assert.ok(document.includes(`>${loading}<`));
+    return document.replace(`lang="${language}"`, "").replace(loading, "");
+  });
+  assert.equal(new Set(documents).size, 1, "they differ in nothing else");
+  assert.equal([...files.keys()].filter((path) => path.endsWith(".html")).length, languages.length);
 });
 
 test("the imports lead to nothing but the client, the logo and Lit", () => {

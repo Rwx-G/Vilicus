@@ -8,13 +8,15 @@ import { after, before, beforeEach, describe, test } from "node:test";
 
 import { bundle } from "../build.mjs";
 import { routes } from "../src/api/client-api.generated.ts";
-import { text } from "../src/text.ts";
+import { textIn } from "../src/text.ts";
 import { authenticators } from "./authenticator.mjs";
 import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
 import { witness } from "./server.mjs";
 
 const NAME = process.env.NAME;
 const ORIGIN = `https://${NAME}`;
+/** The browsers here prefer English. */
+const text = (key) => textIn("en", key);
 const COOKIE = "__Host-vilicus-session";
 /** What the browsers signed, which the tests of the Core and its oracle replay from a file. */
 const ceremonies = [];

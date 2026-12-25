@@ -928,25 +928,26 @@ impl Keeper {
         })
     }
 
-    /// In one commit, does what `work` does and keeps the loss it gives until that is acknowledged. The instance
-    /// admin is told of the first one of its kind at once, and the log of the operator has each.
-    fn note_loss(
+    /// In one commit, does what `work` does and keeps the losses it gives until they are acknowledged. The
+    /// instance admin is told of the first one of its kind at once, and the log of the operator has each.
+    fn note_losses(
         &mut self,
-        work: impl FnOnce(&CoreTables<'_>, &AuditEnd) -> Result<Option<Loss>, vilicus_storage::Error>,
+        work: impl FnOnce(&CoreTables<'_>, &AuditEnd) -> Result<Vec<Loss>, vilicus_storage::Error>,
     ) -> Result<(), CoreDbError> {
         let now = self.clocks.read().wall;
-        let mark = random_number().map_err(vilicus_storage::Error::from)?;
         let last_end = &self.audit_end;
-        let loss = self.store.transaction(|tables| {
-            let Some(loss) = work(tables, last_end)? else {
-                return Ok(None);
-            };
-            let joined = loss.joins(waiting_with(tables, loss)?, mark, now);
-            let (kept, _) = told_of_loss(tables, joined, now)?;
-            tables.set_audit_loss(&kept)?;
-            Ok::<_, vilicus_storage::Error>(Some(loss))
+        let losses = self.store.transaction(|tables| {
+            let mut losses = Vec::new();
+            for loss in work(tables, last_end)? {
+                let mark = random_number()?;
+                let joined = loss.joins(waiting_with(tables, loss)?, mark, now);
+                let (kept, _) = told_of_loss(tables, joined, now)?;
+                tables.set_audit_loss(&kept)?;
+                losses.push((loss, mark));
+            }
+            Ok::<_, vilicus_storage::Error>(losses)
         })?;
-        if let Some(loss) = loss {
+        for (loss, mark) in losses {
             let mut shown = self.shown_losses.iter_mut();
             if let Some(kind) = shown.find(|kind| kind.shown.is_replaced == loss.is_replaced()) {
                 kind.since = Some(loss.joins(kind.since, mark, now));
@@ -1290,7 +1291,9 @@ impl CoreDb {
     /// did before.
     pub(crate) async fn note_audit_log(&self, log: Id) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
-            keeper.note_loss(|tables, last_end| keep_audit_log(tables, log, last_end))
+            keeper.note_losses(|tables, last_end| {
+                Ok(keep_audit_log(tables, log, last_end)?.into_iter().collect())
+            })
         })
         .await
     }
@@ -1331,14 +1334,15 @@ impl CoreDb {
         lost: Option<u64>,
     ) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
-            keeper.note_loss(|tables, last_end| {
+            keeper.note_losses(|tables, last_end| {
                 let replaced = keep_audit_log(tables, end.log, last_end)?;
                 tables.set_audit_end(end.log, &head_of(&end.position))?;
                 let lost = lost.map(|entries_before| Loss::End {
                     entries_before,
                     entries_now: end.position.sequence,
                 });
-                Ok(replaced.or(lost))
+                // A log that was replaced while `core.db` could not be written may have been cut since.
+                Ok(replaced.into_iter().chain(lost).collect())
             })?;
             // One that waited for a commit is of the end that was lost.
             keeper.audit_end.set(end);

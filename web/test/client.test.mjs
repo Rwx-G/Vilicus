@@ -38,6 +38,13 @@ test("only what may be over by itself is asked again without the member", () => 
   assert.equal(again(refused("error.newer", "newer_class")), "on_demand");
 });
 
+test("a member is not told to check what a request did that only read", () => {
+  for (const key of ["error.core.no_answer", "error.gateway.outcome_unknown", "error.newer"]) {
+    const { title, explanation } = viewOf(refused(key, "unknown_outcome"));
+    assert.deepEqual([title, explanation], ["instance.failed", "error.retryable"]);
+  }
+});
+
 test("an answer is taken for one only when it is of its type", () => {
   assert.ok(isInstanceState({ bootstrap_complete: true, newer: 1 }));
   for (const other of [null, undefined, "true", [], {}, { bootstrap_complete: "true" }, { bootstrap_complete: null }]) {

@@ -1,6 +1,7 @@
-import { css, html, LitElement, nothing, type TemplateResult } from "lit";
+import { css, html, nothing, type TemplateResult } from "lit";
 
 import type { StepUpPrompt } from "./api/client-api.generated.ts";
+import { Component } from "./component.ts";
 import { type ConfirmationView, confirmationView, waiting } from "./confirmation.ts";
 import { controls } from "./controls.ts";
 import { confirmWithPasskey } from "./passkey.ts";
@@ -10,7 +11,7 @@ import { text } from "./text.ts";
  * Asks a member to confirm an action with their passkey. Whoever shows it puts what the action does between its tags,
  * and gives it as `asked` the prompt that the route of the action answered. It sends `confirmed` once the action is done.
  */
-export class Confirm extends LitElement {
+export class Confirm extends Component {
   static override properties = {
     asked: { attribute: false },
     shown: { state: true },

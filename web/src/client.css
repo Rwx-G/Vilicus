@@ -12,7 +12,7 @@
   --accent-text: light-dark(#a8322a, #ef6a55);
   --on-accent: light-dark(#ffffff, #15181f);
   --focus: light-dark(#1c2130, #ffffff);
-  --margin: max(1.25rem, env(safe-area-inset-left), env(safe-area-inset-right));
+  --margin: max(min(1.25rem, 5vw), env(safe-area-inset-left), env(safe-area-inset-right));
 }
 
 body {
@@ -22,8 +22,16 @@ body {
   font: 1.0625rem / 1.55 system-ui, sans-serif;
 }
 
-/* The document says that the client loads: what the component shows then takes the place of it. */
+/* The document says that the client loads: what the component shows then takes the place of it. Most often that is
+   soon, so nothing is said for as long as the component would say nothing (SILENCE_MS of web/src/instance.ts). */
 vilicus-shell:not(:defined) {
   display: block;
   padding: 2rem var(--margin);
+  animation: silence 500ms step-end;
+}
+
+@keyframes silence {
+  from {
+    visibility: hidden;
+  }
 }

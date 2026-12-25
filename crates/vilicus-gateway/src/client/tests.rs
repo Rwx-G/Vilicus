@@ -252,11 +252,11 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
 #[test]
 fn one_address_has_its_share_of_the_places() {
     let count = Arc::new(AtomicUsize::new(0));
-    let taken = Arc::clone(&count);
+    let counted = Arc::clone(&count);
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let fake = FakeCore::answering(move |_| {
-        if taken.fetch_add(1, Ordering::SeqCst) < REQUESTS_OF_ONE_PEER {
+        if counted.fetch_add(1, Ordering::SeqCst) < REQUESTS_OF_ONE_PEER {
             // Until the test is over with them.
             let _ = wait.lock().expect("the wait").recv();
         }
@@ -271,13 +271,13 @@ fn one_address_has_its_share_of_the_places() {
                 tokio::spawn(async move { core.ask(one, LOOK).await })
             })
             .collect();
-        // Until each of them waits: one that only came in would leave its wait to a request of the other device.
-        let all_wait = async {
+        // Asked is not enough: each has to wait in the Core, or the other device may take the turn of one.
+        let held = async {
             while count.load(Ordering::SeqCst) < REQUESTS_OF_ONE_PEER {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
         };
-        timeout(SOON, all_wait).await.expect("asked");
+        timeout(SOON, held).await.expect("held");
         for left in &of_one {
             left.abort();
         }

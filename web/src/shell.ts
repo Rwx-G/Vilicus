@@ -1,23 +1,25 @@
-import { css, html, LitElement, nothing, type TemplateResult } from "lit";
+import { css, html, nothing, type TemplateResult } from "lit";
 
 import logoDark from "../../doc/assets/logo-dark.svg";
 import logo from "../../doc/assets/logo.svg";
 import { routes } from "./api/client-api.generated.ts";
 import { change, isInstanceState, isLogoutScope, isSessionState, read } from "./api/request.ts";
+import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
-import { AGAIN_MS, asking, type InstanceView, viewOf } from "./instance.ts";
+import { AGAIN_MS, asking, type InstanceView, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
 import { signIn } from "./passkey.ts";
 import { sessionView, signedOut, signInView } from "./session.ts";
-import { type TextKey, text } from "./text.ts";
+import { text } from "./text.ts";
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
-class Shell extends LitElement {
+class Shell extends Component {
   static override properties = {
     page: { state: true },
     instance: { state: true },
     isTrying: { state: true },
     isSigning: { state: true },
+    isSilent: { state: true },
   };
 
   static override styles = [
@@ -57,6 +59,9 @@ class Shell extends LitElement {
         margin-inline: auto;
         padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
       }
+      a {
+        overflow-wrap: anywhere;
+      }
       main a {
         color: var(--accent-text);
       }
@@ -73,6 +78,12 @@ class Shell extends LitElement {
   declare private isTrying: boolean;
   /** The browser asks the member for their passkey. */
   declare private isSigning: boolean;
+  /**
+   * No answer came yet, and it may bring the language of the member. Words of the browser's language would only flash
+   * before those, so there are none for a while. A script that comes late finds the sentence of the document already
+   * there, and is not silent after it.
+   */
+  declare private isSilent: boolean;
   /** How often the member began to sign in or out. */
   private signings = 0;
   private isAsking = false;
@@ -84,6 +95,7 @@ class Shell extends LitElement {
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
+    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS;
   }
 
   override connectedCallback(): void {
@@ -102,6 +114,14 @@ class Shell extends LitElement {
     clearTimeout(this.next);
   }
 
+  /**
+   * Whichever answer says who the member is calls this, once it has set the language. That of the instance does as long
+   * as no other is waited for.
+   */
+  readonly endSilence = (): void => {
+    this.isSilent = false;
+  };
+
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   private readonly wake = (): void => {
     const { again } = this.instance;
@@ -117,6 +137,9 @@ class Shell extends LitElement {
     }
     clearTimeout(this.next);
     this.isAsking = true;
+    if (this.isSilent) {
+      setTimeout(this.endSilence, SILENCE_MS);
+    }
     const { signings } = this;
     const view =
       viewOf(await read(routes.instance, isInstanceState)) ??
@@ -125,6 +148,7 @@ class Shell extends LitElement {
     if (signings === this.signings) {
       this.instance = view;
     }
+    this.endSilence();
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wake, AGAIN_MS);
@@ -172,6 +196,7 @@ class Shell extends LitElement {
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   private readonly arrive = async (): Promise<void> => {
     this.page = pageAt(location.pathname);
+    this.endSilence();
     this.wake();
     await this.updateComplete;
     this.focusTitle();
@@ -198,7 +223,7 @@ class Shell extends LitElement {
 
   protected override updated(): void {
     const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = `${text(title)} - ${text("name")}`;
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
   }
 
   protected override render(): TemplateResult {
@@ -216,22 +241,17 @@ class Shell extends LitElement {
     `;
   }
 
-  /** What the page waits for, if the member began it. */
-  private busy(): TextKey | null {
-    if (this.isSigning) {
-      return "passkey.asking";
-    }
-    return this.isTrying ? "action.again.busy" : null;
-  }
-
   private home(): TemplateResult {
+    // What comes into a region that is there already is read out.
+    if (this.isSilent) {
+      return html`<div role="status"></div>`;
+    }
     const { title, explanation, again, offer } = this.instance;
-    const next = this.busy() ?? (again === "by_itself" ? "instance.asks_again" : null);
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
-        ${next === null ? nothing : html`<p class="quiet">${text(next)}</p>`}
+        ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
       ${offer
         ? html`<button type="button" @click=${offer === "sign_in" ? this.signIn : this.signOut}>
@@ -244,6 +264,16 @@ class Shell extends LitElement {
             ${text("action.again")}
           </button>`}
     `;
+  }
+
+  /** What the page waits for, or does next without the member. */
+  private following(): TemplateResult {
+    if (this.isSigning) {
+      return html`<p class="quiet">${text("passkey.asking")}</p>`;
+    }
+    return html`<p class="quiet">
+      ${this.isTrying ? text("action.again.busy") : text("instance.asks_again", { seconds: AGAIN_MS / 1000 })}
+    </p>`;
   }
 
   private notFound(): TemplateResult {

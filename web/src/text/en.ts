@@ -1,0 +1,114 @@
+import type { ErrorMessageKey } from "../api/client-api.generated.ts";
+import type { Message } from "./message.ts";
+
+/** The texts in English, which say what keys and places there are. web/README.md says how they are written. */
+export const en = {
+  "name": "Vilicus",
+  "page.title": "{page:text} - Vilicus",
+  "page.loading":
+    "Vilicus is loading. If this page does not change, reload it. It needs JavaScript and an up-to-date browser.",
+  "page.not_found": "Page not found",
+  "not_found.explanation": "There is nothing at this address.",
+  "not_found.home": "Go to the home page",
+  "instance.asking": "One moment",
+  "instance.asking.explanation": "Waiting for Vilicus to answer.",
+  "instance.not_set_up": "Setup is not finished",
+  "instance.not_set_up.explanation":
+    "Vilicus has no administrator yet. The person who installed it has to finish the setup.",
+  "instance.unreachable": "Vilicus is not answering",
+  "instance.unreachable.explanation":
+    "Check that this device is on the household network and that the server is on.",
+  "instance.unavailable": "Vilicus is not available",
+  "instance.failed": "Something went wrong",
+  "instance.asks_again": {
+    by: "seconds",
+    cases: {
+      one: "This page tries again by itself after {seconds:number} second.",
+      other: "This page tries again by itself after {seconds:number} seconds.",
+    },
+  },
+  "session.signed_out": "You are not signed in",
+  "session.signed_out.explanation": "Sign in with the passkey you have for Vilicus.",
+  "session.signed_in": "You are signed in",
+  "session.signed_in.explanation": "This version of Vilicus has nothing more to show yet.",
+  "sign_in.failed": "Signing in did not work",
+  "passkey.asking": "Follow what your device asks.",
+  "passkey.not_given":
+    "Your device gave no passkey. You cancelled, it took too long, or this device has no passkey for Vilicus.",
+  "passkey.other_address":
+    "Passkeys do not work at this address. Use the one you got from the person who installed Vilicus.",
+  "passkey.none": "This browser does not support passkeys. Use an up-to-date browser.",
+  "confirm.waiting": "Confirm with your passkey",
+  "confirm.waiting.explanation": "Nothing is done until you confirm.",
+  "confirm.done": "Done",
+  "confirm.done.explanation": "You confirmed, and Vilicus did it.",
+  "confirm.not_done": "This was not done",
+  "confirm.in_doubt": "Check whether this was done",
+  "action.sign_in": "Sign in with a passkey",
+  "action.sign_out": "Sign out",
+  "action.confirm": "Confirm with a passkey",
+  "action.again": "Try again",
+  "action.again.busy": "Trying again",
+  "error.retryable": "Vilicus could not answer your request. Try again in a moment.",
+  "error.not_retryable": "Vilicus refused this request. Trying again will not help.",
+  "error.unknown_outcome":
+    "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.gateway.bad_host":
+    "Vilicus does not answer at this address. Use the one you got from the person who installed it.",
+  "error.gateway.other_host":
+    "Vilicus does not answer at this address. Use the one you got from the person who installed it.",
+  "error.gateway.cross_site": "Vilicus takes this request from its own pages only. Reload the page.",
+  "error.gateway.not_found": "Vilicus did not find what this page needs. Reload it.",
+  "error.gateway.method_not_allowed": "Vilicus refused this request. Reload the page.",
+  "error.gateway.query_refused": "Vilicus refused this request. Reload the page.",
+  "error.gateway.body_refused": "Vilicus refused this request. Reload the page.",
+  "error.gateway.body_invalid":
+    "Vilicus could not read what this page sent. Copy what you typed, then reload the page.",
+  "error.gateway.body_too_large": "This is too large for Vilicus. Try with less content.",
+  "error.gateway.body_not_json": "Vilicus refused this request. Reload the page.",
+  "error.gateway.body_too_slow": "Your request took too long to arrive. Try again in a moment.",
+  "error.gateway.core_unavailable": "Vilicus is starting, or it has stopped.",
+  "error.gateway.outcome_unknown":
+    "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.gateway.unexpected_reply":
+    "A fault keeps Vilicus from answering. Tell the person who looks after the server: its journal has the details.",
+  "error.core.stopping": "Vilicus is stopping or restarting.",
+  "error.core.busy": "Vilicus is handling too many requests. Try again in a moment.",
+  "error.core.no_answer":
+    "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.core.unsendable":
+    "A fault keeps Vilicus from answering. Tell the person who looks after the server: its journal has the details.",
+  "error.core.unsupported": "This version of Vilicus cannot do this.",
+  "error.core.storage_unavailable":
+    "Vilicus cannot read its data. Tell the person who looks after the server: its journal has the details.",
+  "error.core.not_recorded":
+    "Vilicus did not do this, because it cannot write it in its audit log. Tell the person who looks after the server.",
+  "error.instance.no_name":
+    "Vilicus has no name yet, and passkeys need one. The person who installed it has to finish the setup.",
+  "error.login.refused":
+    "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
+  "error.passkey.changed":
+    "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
+  "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.registration.expired": "This took too long, or this attempt was already used. Start again.",
+  "error.registration.refused": "Vilicus cannot take this passkey. Try with another device.",
+  "error.session.ended": "Your session is over. Sign in again.",
+  "error.step_up.unknown": "There is nothing left to confirm here. Start again from the action you wanted.",
+  "error.step_up.altered": "What you confirmed is not what Vilicus was asked to do. Reload the page and start again.",
+  "error.step_up.used":
+    "This request was already confirmed or tried. Check whether it is done before you start again.",
+  "error.step_up.expired": "This took too long. Start again.",
+  "error.step_up.refused": "Vilicus does not accept this passkey for this request. Start again, with one of your own.",
+  "error.step_up.failed": "You confirmed, but Vilicus could not do it. Nothing has changed.",
+  "error.step_up.unrecorded":
+    "Vilicus did it, but its audit log may not have it. Tell the person who looks after the server.",
+  "error.step_up.in_doubt":
+    "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.passphrase.too_long": "This passphrase is too long.",
+  "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
+  "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
+  "error.passphrase.too_short":
+    "This passphrase is too short. Let chance choose: five words drawn from a list, or 16 characters.",
+  "error.passphrase.too_guessable":
+    "This passphrase is too easy to guess. Let chance choose: five words drawn from a list, or 16 characters.",
+} as const satisfies Record<string, Message<"en">> & Record<ErrorMessageKey, string>;

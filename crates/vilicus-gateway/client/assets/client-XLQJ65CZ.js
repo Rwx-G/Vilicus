@@ -661,17 +661,40 @@ function hasFields(value) {
   return typeof value === "object" && value !== null;
 }
 
+// src/component.ts
+var Component = class extends i4 {
+  relabel = new MutationObserver(() => {
+    this.requestUpdate();
+  });
+  connectedCallback() {
+    super.connectedCallback();
+    this.relabel.observe(document.documentElement, { attributeFilter: ["lang"] });
+    this.requestUpdate();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.relabel.disconnect();
+  }
+};
+
 // src/controls.ts
 var controls = i`
+  /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
+     begins with a capital, so titles and buttons are sized to hold theirs. */
+  h1,
+  p,
+  button {
+    overflow-wrap: anywhere;
+  }
   h1 {
     margin: 0 0 0.75rem;
-    font-size: clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem);
+    font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
     line-height: 1.2;
     text-wrap: balance;
   }
   p {
     margin: 0 0 0.75rem;
-    overflow-wrap: break-word;
+    hyphens: auto;
   }
   .quiet {
     color: var(--quiet);
@@ -679,7 +702,7 @@ var controls = i`
   button {
     min-height: 2.75rem;
     margin-top: 0.75rem;
-    padding: 0.5rem 1.25rem;
+    padding: 0.5rem min(1.25rem, 6vw);
     border: 1px solid transparent;
     border-radius: 0.375rem;
     background: var(--accent);
@@ -700,85 +723,227 @@ var controls = i`
   }
 `;
 
-// src/text.ts
-var texts = {
+// src/language.ts
+var languages = ["en", "fr"];
+function language() {
+  const { lang } = document.documentElement;
+  return isLanguage(lang) ? lang : languages[0];
+}
+function isLanguage(value) {
+  return languages.some((each) => each === value);
+}
+
+// src/text/en.ts
+var en = {
   "name": "Vilicus",
-  "page.loading": "Vilicus is loading. If nothing else appears, load the page again. It needs JavaScript and a current browser.",
-  "page.home": "Home",
+  "page.title": "{page:text} - Vilicus",
+  "page.loading": "Vilicus is loading. If this page does not change, reload it. It needs JavaScript and an up-to-date browser.",
   "page.not_found": "Page not found",
-  "not_found.explanation": "Nothing is at this address.",
+  "not_found.explanation": "There is nothing at this address.",
   "not_found.home": "Go to the home page",
-  "instance.asking": "Connecting",
-  "instance.asking.explanation": "Waiting for an answer from Vilicus.",
-  "instance.not_set_up": "Not set up yet",
-  "instance.not_set_up.explanation": "This Vilicus has no administrator yet. The person who installed it finishes the setup.",
+  "instance.asking": "One moment",
+  "instance.asking.explanation": "Waiting for Vilicus to answer.",
+  "instance.not_set_up": "Setup is not finished",
+  "instance.not_set_up.explanation": "Vilicus has no administrator yet. The person who installed it has to finish the setup.",
+  "instance.unreachable": "Vilicus is not answering",
+  "instance.unreachable.explanation": "Check that this device is on the household network and that the server is on.",
+  "instance.unavailable": "Vilicus is not available",
+  "instance.failed": "Something went wrong",
+  "instance.asks_again": {
+    by: "seconds",
+    cases: {
+      one: "This page tries again by itself after {seconds:number} second.",
+      other: "This page tries again by itself after {seconds:number} seconds."
+    }
+  },
   "session.signed_out": "You are not signed in",
   "session.signed_out.explanation": "Sign in with the passkey you have for Vilicus.",
   "session.signed_in": "You are signed in",
-  "session.signed_in.explanation": "This version has nothing more to show yet.",
-  "sign_in.failed": "You are not signed in",
-  "passkey.asking": "Waiting for your device.",
-  "passkey.not_given": "Your device gave no passkey: it was cancelled, it took too long, or this device has none for Vilicus.",
-  "passkey.other_address": "Passkeys work only at the name of this Vilicus. Open it by its name.",
-  "passkey.none": "This browser has no passkeys. Use a current one.",
+  "session.signed_in.explanation": "This version of Vilicus has nothing more to show yet.",
+  "sign_in.failed": "Signing in did not work",
+  "passkey.asking": "Follow what your device asks.",
+  "passkey.not_given": "Your device gave no passkey. You cancelled, it took too long, or this device has no passkey for Vilicus.",
+  "passkey.other_address": "Passkeys do not work at this address. Use the one you got from the person who installed Vilicus.",
+  "passkey.none": "This browser does not support passkeys. Use an up-to-date browser.",
   "confirm.waiting": "Confirm with your passkey",
-  "confirm.waiting.explanation": "Nothing is done before you confirm it.",
+  "confirm.waiting.explanation": "Nothing is done until you confirm.",
   "confirm.done": "Done",
-  "confirm.done.explanation": "You confirmed it, and it is done.",
+  "confirm.done.explanation": "You confirmed, and Vilicus did it.",
   "confirm.not_done": "This was not done",
-  "confirm.in_doubt": "It is not known whether this was done",
+  "confirm.in_doubt": "Check whether this was done",
   "action.sign_in": "Sign in with a passkey",
   "action.sign_out": "Sign out",
   "action.confirm": "Confirm with a passkey",
-  "instance.unreachable": "No answer from Vilicus",
-  "instance.unreachable.explanation": "Check that this device is on the household network, and that the server is on.",
-  "instance.unavailable": "Vilicus is not available",
-  "instance.failed": "Something went wrong",
-  "instance.asks_again": "This page tries again by itself.",
   "action.again": "Try again",
-  "action.again.busy": "Trying",
-  "error.retryable": "Vilicus could not do this now. Try again in a moment.",
-  "error.not_retryable": "Vilicus refused this. Trying again will not help.",
-  "error.unknown_outcome": "It is not known whether this was done. Check before you try again.",
-  "error.gateway.bad_host": "The address of this page is not one Vilicus accepts.",
-  "error.gateway.other_host": "The address of this page is not the name of this Vilicus. Open it by its name.",
-  "error.gateway.cross_site": "Vilicus takes this only from its own page. Load the page again.",
-  "error.gateway.body_not_json": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.body_too_slow": "The connection is too slow. Try again in a moment.",
-  "error.gateway.not_found": "Vilicus does not have what this page asked for. Load the page again.",
-  "error.gateway.method_not_allowed": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.query_refused": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.body_refused": "Vilicus does not take this request. Load the page again.",
-  "error.gateway.body_invalid": "Vilicus could not read what this page sent. Load the page again.",
-  "error.gateway.body_too_large": "This is too large for Vilicus.",
-  "error.gateway.core_unavailable": "It is starting, or it has stopped.",
-  "error.gateway.outcome_unknown": "It is not known whether this was done. Check before you try again.",
-  "error.gateway.unexpected_reply": "Vilicus has a fault. Its operator finds more in the journal of the server.",
-  "error.core.stopping": "It is stopping, or starting again.",
-  "error.core.busy": "It has too much to do. Try again in a moment.",
-  "error.core.no_answer": "It is not known whether this was done. Check before you try again.",
-  "error.core.unsendable": "Vilicus has an answer it cannot send. Its operator finds more in the journal of the server.",
+  "action.again.busy": "Trying again",
+  "error.retryable": "Vilicus could not answer your request. Try again in a moment.",
+  "error.not_retryable": "Vilicus refused this request. Trying again will not help.",
+  "error.unknown_outcome": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.gateway.bad_host": "Vilicus does not answer at this address. Use the one you got from the person who installed it.",
+  "error.gateway.other_host": "Vilicus does not answer at this address. Use the one you got from the person who installed it.",
+  "error.gateway.cross_site": "Vilicus takes this request from its own pages only. Reload the page.",
+  "error.gateway.not_found": "Vilicus did not find what this page needs. Reload it.",
+  "error.gateway.method_not_allowed": "Vilicus refused this request. Reload the page.",
+  "error.gateway.query_refused": "Vilicus refused this request. Reload the page.",
+  "error.gateway.body_refused": "Vilicus refused this request. Reload the page.",
+  "error.gateway.body_invalid": "Vilicus could not read what this page sent. Copy what you typed, then reload the page.",
+  "error.gateway.body_too_large": "This is too large for Vilicus. Try with less content.",
+  "error.gateway.body_not_json": "Vilicus refused this request. Reload the page.",
+  "error.gateway.body_too_slow": "Your request took too long to arrive. Try again in a moment.",
+  "error.gateway.core_unavailable": "Vilicus is starting, or it has stopped.",
+  "error.gateway.outcome_unknown": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.gateway.unexpected_reply": "A fault keeps Vilicus from answering. Tell the person who looks after the server: its journal has the details.",
+  "error.core.stopping": "Vilicus is stopping or restarting.",
+  "error.core.busy": "Vilicus is handling too many requests. Try again in a moment.",
+  "error.core.no_answer": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.core.unsendable": "A fault keeps Vilicus from answering. Tell the person who looks after the server: its journal has the details.",
   "error.core.unsupported": "This version of Vilicus cannot do this.",
-  "error.core.storage_unavailable": "It cannot read its data now. Its operator finds more in the journal of the server.",
-  "error.core.not_recorded": "It cannot record this in its audit log now, so it did not do it.",
-  "error.instance.no_name": "This Vilicus has no name yet, and passkeys need one. The person who installed it finishes the setup.",
-  "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask an administrator of the household.",
-  "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus does not accept it any more. Sign in with another one and register this one again, or ask an administrator of the household.",
-  "error.login.expired": "This took too long, or was used already. Sign in again.",
-  "error.registration.expired": "This took too long, or was used already. Begin again.",
-  "error.registration.refused": "Vilicus cannot take this passkey. Try another device.",
-  "error.session.ended": "You are signed out. Sign in again.",
-  "error.step_up.unknown": "Vilicus has nothing to confirm here any more. Begin again.",
-  "error.step_up.altered": "What was confirmed is not what Vilicus was asked. Load the page again.",
-  "error.step_up.used": "This was confirmed or tried already. Begin again.",
-  "error.step_up.expired": "This took too long. Begin again.",
-  "error.step_up.refused": "Vilicus does not accept this passkey here. Begin again with one of yours.",
-  "error.step_up.failed": "You confirmed it, and Vilicus could not do it. Nothing changed.",
-  "error.step_up.unrecorded": "It was done, but it may be missing in the audit log. Tell an administrator of the household.",
-  "error.step_up.in_doubt": "It is not known whether this was done. Check before you try again."
+  "error.core.storage_unavailable": "Vilicus cannot read its data. Tell the person who looks after the server: its journal has the details.",
+  "error.core.not_recorded": "Vilicus did not do this, because it cannot write it in its audit log. Tell the person who looks after the server.",
+  "error.instance.no_name": "Vilicus has no name yet, and passkeys need one. The person who installed it has to finish the setup.",
+  "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
+  "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
+  "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.registration.expired": "This took too long, or this attempt was already used. Start again.",
+  "error.registration.refused": "Vilicus cannot take this passkey. Try with another device.",
+  "error.session.ended": "Your session is over. Sign in again.",
+  "error.step_up.unknown": "There is nothing left to confirm here. Start again from the action you wanted.",
+  "error.step_up.altered": "What you confirmed is not what Vilicus was asked to do. Reload the page and start again.",
+  "error.step_up.used": "This request was already confirmed or tried. Check whether it is done before you start again.",
+  "error.step_up.expired": "This took too long. Start again.",
+  "error.step_up.refused": "Vilicus does not accept this passkey for this request. Start again, with one of your own.",
+  "error.step_up.failed": "You confirmed, but Vilicus could not do it. Nothing has changed.",
+  "error.step_up.unrecorded": "Vilicus did it, but its audit log may not have it. Tell the person who looks after the server.",
+  "error.step_up.in_doubt": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.passphrase.too_long": "This passphrase is too long.",
+  "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
+  "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
+  "error.passphrase.too_short": "This passphrase is too short. Let chance choose: five words drawn from a list, or 16 characters.",
+  "error.passphrase.too_guessable": "This passphrase is too easy to guess. Let chance choose: five words drawn from a list, or 16 characters."
 };
-function text(key) {
-  return texts[key];
+
+// src/text/fr.ts
+var fr = {
+  "name": "Vilicus",
+  "page.title": "{page:text} - Vilicus",
+  "page.loading": "Vilicus se charge. Si cette page ne change pas, recharge-la. Il faut JavaScript et un navigateur à jour.",
+  "page.not_found": "Page introuvable",
+  "not_found.explanation": "Il n’y a rien à cette adresse.",
+  "not_found.home": "Aller à l’accueil",
+  "instance.asking": "Un instant",
+  "instance.asking.explanation": "En attente d’une réponse de Vilicus.",
+  "instance.not_set_up": "La configuration n’est pas terminée",
+  "instance.not_set_up.explanation": "Vilicus n’a pas encore d’administrateur. La personne qui l’a installé doit terminer la configuration.",
+  "instance.unreachable": "Vilicus ne répond pas",
+  "instance.unreachable.explanation": "Vérifie que cet appareil est connecté au réseau de la maison et que le serveur est allumé.",
+  "instance.unavailable": "Vilicus n’est pas disponible",
+  "instance.failed": "Un problème est survenu",
+  "instance.asks_again": {
+    by: "seconds",
+    cases: {
+      one: "Nouvel essai automatique après {seconds:number} seconde.",
+      many: "Nouvel essai automatique après {seconds:number} de secondes.",
+      other: "Nouvel essai automatique après {seconds:number} secondes."
+    }
+  },
+  "session.signed_out": "Aucune session ouverte",
+  "session.signed_out.explanation": "Connecte-toi avec ta clé d’accès pour Vilicus.",
+  "session.signed_in": "Ta session est ouverte",
+  "session.signed_in.explanation": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
+  "sign_in.failed": "La connexion n’a pas abouti",
+  "passkey.asking": "Suis les indications de ton appareil.",
+  "passkey.not_given": "Ton appareil n’a pas donné de clé d’accès. Tu as annulé, cela a pris trop de temps, ou il n’a pas de clé d’accès pour Vilicus.",
+  "passkey.other_address": "Les clés d’accès ne fonctionnent pas à cette adresse. Utilise celle que t’a donnée la personne qui a installé Vilicus.",
+  "passkey.none": "Ce navigateur ne gère pas les clés d’accès. Utilise un navigateur à jour.",
+  "confirm.waiting": "Confirme avec ta clé d’accès",
+  "confirm.waiting.explanation": "Rien n’est fait tant que tu n’as pas confirmé.",
+  "confirm.done": "C’est fait",
+  "confirm.done.explanation": "Tu as confirmé, et Vilicus l’a fait.",
+  "confirm.not_done": "Cela n’a pas été fait",
+  "confirm.in_doubt": "Vérifie si c’est fait",
+  "action.sign_in": "Se connecter avec une clé d’accès",
+  "action.sign_out": "Se déconnecter",
+  "action.confirm": "Confirmer avec une clé d’accès",
+  "action.again": "Réessayer",
+  "action.again.busy": "Nouvel essai en cours",
+  "error.retryable": "Vilicus n’a pas pu te répondre. Réessaie dans un instant.",
+  "error.not_retryable": "Vilicus a refusé cette demande. Ce n’est pas la peine de réessayer.",
+  "error.unknown_outcome": "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait : en recommençant, tu risques de le faire deux fois.",
+  "error.gateway.bad_host": "Vilicus ne répond pas à cette adresse. Utilise celle que t’a donnée la personne qui l’a installé.",
+  "error.gateway.other_host": "Vilicus ne répond pas à cette adresse. Utilise celle que t’a donnée la personne qui l’a installé.",
+  "error.gateway.cross_site": "Vilicus n’accepte cette demande que depuis ses propres pages. Recharge la page.",
+  "error.gateway.not_found": "Vilicus n’a pas trouvé ce qu’il fallait pour cette page. Recharge-la.",
+  "error.gateway.method_not_allowed": "Vilicus a refusé cette demande. Recharge la page.",
+  "error.gateway.query_refused": "Vilicus a refusé cette demande. Recharge la page.",
+  "error.gateway.body_refused": "Vilicus a refusé cette demande. Recharge la page.",
+  "error.gateway.body_invalid": "Vilicus n’a pas pu lire ce que cette page a envoyé. Copie ce que tu as écrit, puis recharge la page.",
+  "error.gateway.body_too_large": "C’est trop volumineux pour Vilicus. Essaie avec moins de contenu.",
+  "error.gateway.body_not_json": "Vilicus a refusé cette demande. Recharge la page.",
+  "error.gateway.body_too_slow": "Ta demande a mis trop de temps à arriver. Réessaie dans un instant.",
+  "error.gateway.core_unavailable": "Vilicus est en train de démarrer, ou il est arrêté.",
+  "error.gateway.outcome_unknown": "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait : en recommençant, tu risques de le faire deux fois.",
+  "error.gateway.unexpected_reply": "Une erreur empêche Vilicus de répondre. Préviens la personne qui s’occupe du serveur : le journal en donne les détails.",
+  "error.core.stopping": "Vilicus est en train de s’arrêter ou de redémarrer.",
+  "error.core.busy": "Vilicus a trop de demandes en cours. Réessaie dans un instant.",
+  "error.core.no_answer": "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait : en recommençant, tu risques de le faire deux fois.",
+  "error.core.unsendable": "Une erreur empêche Vilicus de répondre. Préviens la personne qui s’occupe du serveur : le journal en donne les détails.",
+  "error.core.unsupported": "Cette version de Vilicus ne permet pas cette action.",
+  "error.core.storage_unavailable": "Vilicus ne peut pas lire ses données. Préviens la personne qui s’occupe du serveur : le journal en donne les détails.",
+  "error.core.not_recorded": "Vilicus ne l’a pas fait, car il ne peut pas l’écrire dans son journal d’audit. Préviens la personne qui s’occupe du serveur.",
+  "error.instance.no_name": "Vilicus n’a pas encore de nom, et il en faut un pour les clés d’accès. La personne qui l’a installé doit terminer la configuration.",
+  "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
+  "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
+  "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
+  "error.registration.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Recommence.",
+  "error.registration.refused": "Vilicus ne peut pas prendre cette clé d’accès. Essaie avec un autre appareil.",
+  "error.session.ended": "Ta session est terminée. Connecte-toi à nouveau.",
+  "error.step_up.unknown": "Il n’y a plus rien à confirmer ici. Repars de l’action que tu voulais faire.",
+  "error.step_up.altered": "Ce que tu as confirmé n’est pas ce qui était demandé à Vilicus. Recharge la page et recommence.",
+  "error.step_up.used": "Cette demande a déjà été confirmée ou tentée. Regarde si c’est fait avant de recommencer.",
+  "error.step_up.expired": "Cela a pris trop de temps. Recommence.",
+  "error.step_up.refused": "Vilicus n’accepte pas cette clé d’accès pour cette demande. Recommence avec une des tiennes.",
+  "error.step_up.failed": "Tu as confirmé, mais Vilicus n’a pas pu le faire. Rien n’a changé.",
+  "error.step_up.unrecorded": "Vilicus l’a fait, mais son journal d’audit ne l’a peut-être pas. Préviens la personne qui s’occupe du serveur.",
+  "error.step_up.in_doubt": "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait : en recommençant, tu risques de le faire deux fois.",
+  "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
+  "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
+  "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",
+  "error.passphrase.too_short": "Ta phrase secrète est trop courte. Laisse le hasard choisir : cinq mots tirés d’une liste, ou 16 caractères.",
+  "error.passphrase.too_guessable": "Ta phrase secrète est trop facile à deviner. Laisse le hasard choisir : cinq mots tirés d’une liste, ou 16 caractères."
+};
+
+// src/text.ts
+var catalogs = {
+  en: byName(en),
+  fr: byName(fr)
+};
+function text(key, ...given) {
+  return textIn(language(), key, ...given);
+}
+function textIn(language2, key, ...given) {
+  const message = catalogs[language2].get(key);
+  const values = byName(given[0] ?? {});
+  let form;
+  if (typeof message === "string") {
+    form = message;
+  } else {
+    const category = new Intl.PluralRules(language2).select(values.get(message.by));
+    form = byName(message.cases).get(category);
+  }
+  return form.replaceAll(/\{(\w+):\w+\}/g, (_2, place) => written(language2, values.get(place)));
+}
+function byName(table) {
+  return new Map(Object.entries(table));
+}
+function written(language2, value) {
+  switch (typeof value) {
+    case "string":
+      return value;
+    case "number":
+      return new Intl.NumberFormat(language2).format(value);
+    default:
+      return new Intl.DateTimeFormat(language2, { dateStyle: "long", timeStyle: "short" }).format(value);
+  }
 }
 function errorTextKey(error) {
   if (isErrorKey(error.message_key)) {
@@ -794,7 +959,7 @@ function errorTextKey(error) {
   }
 }
 function isErrorKey(key) {
-  return key.startsWith("error.") && Object.hasOwn(texts, key);
+  return key.startsWith("error.") && Object.hasOwn(en, key);
 }
 
 // src/instance.ts
@@ -804,6 +969,7 @@ var asking = {
   again: "never"
 };
 var AGAIN_MS = 1e4;
+var SILENCE_MS = 500;
 function viewOf(outcome) {
   if (outcome.kind !== "answered") {
     return unavailable(outcome);
@@ -824,11 +990,14 @@ function unavailable(outcome) {
   }
   const { retry_class } = outcome.error;
   const explanation = errorTextKey(outcome.error);
-  if (retry_class === "retryable") {
-    return { title: "instance.unavailable", explanation, again: "by_itself" };
+  switch (retry_class) {
+    case "retryable":
+      return { title: "instance.unavailable", explanation, again: "by_itself" };
+    case "not_retryable":
+      return { title: "instance.failed", explanation, again: "never" };
+    default:
+      return { title: "instance.failed", explanation: "error.retryable", again: "on_demand" };
   }
-  const again = retry_class === "not_retryable" ? "never" : "on_demand";
-  return { title: "instance.failed", explanation, again };
 }
 
 // src/pages.ts
@@ -926,12 +1095,13 @@ function signInView(outcome) {
 }
 
 // src/shell.ts
-var Shell = class extends i4 {
+var Shell = class extends Component {
   static properties = {
     page: { state: true },
     instance: { state: true },
     isTrying: { state: true },
-    isSigning: { state: true }
+    isSigning: { state: true },
+    isSilent: { state: true }
   };
   static styles = [
     controls,
@@ -970,6 +1140,9 @@ var Shell = class extends i4 {
         margin-inline: auto;
         padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
       }
+      a {
+        overflow-wrap: anywhere;
+      }
       main a {
         color: var(--accent-text);
       }
@@ -989,6 +1162,7 @@ var Shell = class extends i4 {
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
+    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS;
   }
   connectedCallback() {
     super.connectedCallback();
@@ -1004,6 +1178,13 @@ var Shell = class extends i4 {
     removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
   }
+  /**
+   * Whichever answer says who the member is calls this, once it has set the language. That of the instance does as long
+   * as no other is waited for.
+   */
+  endSilence = () => {
+    this.isSilent = false;
+  };
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   wake = () => {
     const { again } = this.instance;
@@ -1018,11 +1199,15 @@ var Shell = class extends i4 {
     }
     clearTimeout(this.next);
     this.isAsking = true;
+    if (this.isSilent) {
+      setTimeout(this.endSilence, SILENCE_MS);
+    }
     const { signings } = this;
     const view = viewOf(await read(routes.instance, isInstanceState)) ?? sessionView(await read(routes.session, isSessionState));
     if (signings === this.signings) {
       this.instance = view;
     }
+    this.endSilence();
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wake, AGAIN_MS);
@@ -1063,6 +1248,7 @@ var Shell = class extends i4 {
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   arrive = async () => {
     this.page = pageAt(location.pathname);
+    this.endSilence();
     this.wake();
     await this.updateComplete;
     this.focusTitle();
@@ -1085,7 +1271,7 @@ var Shell = class extends i4 {
   };
   updated() {
     const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = `${text(title)} - ${text("name")}`;
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
   }
   render() {
     return b2`
@@ -1101,21 +1287,16 @@ var Shell = class extends i4 {
       <main>${this.page === "home" ? this.home() : this.notFound()}</main>
     `;
   }
-  /** What the page waits for, if the member began it. */
-  busy() {
-    if (this.isSigning) {
-      return "passkey.asking";
-    }
-    return this.isTrying ? "action.again.busy" : null;
-  }
   home() {
+    if (this.isSilent) {
+      return b2`<div role="status"></div>`;
+    }
     const { title, explanation, again, offer } = this.instance;
-    const next = this.busy() ?? (again === "by_itself" ? "instance.asks_again" : null);
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
-        ${next === null ? A : b2`<p class="quiet">${text(next)}</p>`}
+        ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
       </div>
       ${offer ? b2`<button type="button" @click=${offer === "sign_in" ? this.signIn : this.signOut}>
             ${text(offer === "sign_in" ? "action.sign_in" : "action.sign_out")}
@@ -1124,6 +1305,15 @@ var Shell = class extends i4 {
             ${text("action.again")}
           </button>`}
     `;
+  }
+  /** What the page waits for, or does next without the member. */
+  following() {
+    if (this.isSigning) {
+      return b2`<p class="quiet">${text("passkey.asking")}</p>`;
+    }
+    return b2`<p class="quiet">
+      ${this.isTrying ? text("action.again.busy") : text("instance.asks_again", { seconds: AGAIN_MS / 1e3 })}
+    </p>`;
   }
   notFound() {
     return b2`

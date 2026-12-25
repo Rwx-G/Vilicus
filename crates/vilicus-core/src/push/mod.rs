@@ -32,7 +32,7 @@ use vilicus_crypto::os_random;
 use vilicus_storage::{
     AlertId, AlertRecipient, CoreTables, PushDestinationRow, PushId, PushTimeRow, Result,
 };
-use vilicus_types::{AlertAudience, AlertDeliveryState, Id, InstanceName, UtcMillis};
+use vilicus_types::{AlertAudience, AlertDeliveryState, InstanceName, UtcMillis};
 
 use crate::alert::queue::{self, AttemptOutcome, QueuedAlert};
 use crate::alert::{Alerts, InstanceAdminAlert};
@@ -115,20 +115,10 @@ pub(crate) struct Due {
     held: Vec<AlertRecipient>,
 }
 
-/// The members of the household: those who have a passkey.
-fn members(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
-    let mut members = Vec::new();
-    for passkey in tables.passkeys()? {
-        if !members.contains(&passkey.member) {
-            members.push(passkey.member);
-        }
-    }
-    Ok(members)
-}
-
-/// Settles who receives each alert that is new. One for the adults waits while there are none.
+/// Settles who receives each alert that is new, or whose recipients are all gone. One for the adults waits while there
+/// are none.
 fn address(tables: &CoreTables<'_>, now: UtcMillis) -> Result<()> {
-    let adults: Vec<AlertRecipient> = members(tables)?
+    let adults: Vec<AlertRecipient> = queue::adults(tables)?
         .into_iter()
         .map(AlertRecipient::Member)
         .collect();
@@ -349,7 +339,7 @@ pub(crate) fn reached(tables: &CoreTables<'_>, now: UtcMillis) -> Result<Vec<Rea
         is_too_long: false,
     }];
     let passkeys = tables.passkeys()?;
-    for member in members(tables)? {
+    for member in queue::adults(tables)? {
         let of_member = passkeys.iter().filter(|one| one.member == member);
         let joined = of_member.map(|one| one.registered_at).min();
         let recipient = AlertRecipient::Member(member);

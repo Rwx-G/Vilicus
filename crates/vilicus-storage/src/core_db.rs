@@ -1569,6 +1569,15 @@ impl CoreTables<'_> {
             .map(drop)
     }
 
+    /// Removes the delivery of the alert `id` to `recipient`.
+    pub fn remove_delivery(&self, id: AlertId, recipient: AlertRecipient) -> Result<()> {
+        self.change(
+            "DELETE FROM alert_deliveries WHERE alert = ?1 AND recipient = ?2",
+            rusqlite::params![id.0, recipient_bytes(recipient)],
+        )
+        .map(drop)
+    }
+
     /// Removes an alert and its deliveries.
     pub fn remove_alert(&self, id: AlertId) -> Result<()> {
         self.remove_deliveries(id)?;

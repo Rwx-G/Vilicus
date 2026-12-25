@@ -300,6 +300,45 @@ fn a_push_without_an_answer_keeps_its_place() {
     told(&mut store, minute(11));
 }
 
+/// An alert that is out when a member joins is theirs as soon as it is raised again, whether the others have it or not;
+/// and whoever left keeps nobody waiting.
+#[test]
+fn an_alert_raised_again_is_for_the_adults_there_are_then() {
+    let mut store = store("push-joins");
+    let member = |id| AlertRecipient::Member(id);
+    let joins = |store: &mut CoreStore, id| {
+        within(store, |tables| tables.insert_passkey(&passkey(id)));
+    };
+    joins(&mut store, ella());
+    raise(&mut store, security(1), noon());
+    assert!(is_quiet(&mut store, noon()), "ella has no destination");
+    joins(&mut store, noe());
+    within(&mut store, |tables| {
+        tables.set_push_destination(&destination(member(noe()), false))
+    });
+    assert!(is_quiet(&mut store, minute(1)), "it was before them");
+    raise(&mut store, security(1), minute(2));
+    assert_eq!(told(&mut store, minute(2)).recipient, member(noe()));
+    let list = within(&mut store, |tables| queue::list(tables, noe()));
+    assert_eq!(list.alerts.len(), 1);
+
+    let deliveries = |store: &mut CoreStore| {
+        let queued = within(store, queue::all);
+        let states = queued[0].deliveries.iter();
+        states
+            .map(|one| (one.recipient, one.state))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(deliveries(&mut store).len(), 2);
+    within(&mut store, |tables| {
+        queue::forget_gone(tables, &[member(noe())])
+    });
+    assert_eq!(
+        deliveries(&mut store),
+        [(member(noe()), AlertDeliveryState::Delivered)]
+    );
+}
+
 /// AC5: the second destination is there for the first, and says so of it.
 #[test]
 fn a_push_that_the_second_destination_took_arrived() {

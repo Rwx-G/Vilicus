@@ -592,10 +592,11 @@ impl<T: Transport> Stage<T> {
     /// Has the Core reach the destinations there are, and those that are tested.
     async fn allow(&self, core_db: &CoreDb) {
         let _allowing = self.allowing.lock().await;
+        // The tests first: one that is confirmed meanwhile is stored before it ends, so it is in one of the two.
+        let mut tested = self.tests().destinations(Instant::now());
         let Ok(mut destinations) = core_db.push_destinations().await else {
             return;
         };
-        let mut tested = self.tests().destinations(Instant::now());
         tested.retain(|one| !is_otherwise_in_use(&destinations, one));
         destinations.extend(tested);
         // When it cannot be, the pushes fail, and are tried again as others are.

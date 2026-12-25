@@ -2,6 +2,7 @@
 
 use std::slice;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::task::Poll;
 
 use tokio::runtime::Runtime;
 use vilicus_storage::{AlertDeliveryRow, CoreStore, DeviceRow, PasskeyRow, WipedText, create_core};
@@ -1070,6 +1071,32 @@ fn a_test_does_not_cut_off_the_server_of_others() {
     let confirmed = core.stage.confirm(mine.recipient, false, reference);
     let confirmed = core.runtime.block_on(confirmed);
     assert_eq!(confirmed, Err(NotConfirmed::OtherwiseInUse));
+}
+
+/// A destination that is confirmed while the stage gathers what may be reached is among it, as a test or as stored.
+#[test]
+fn a_destination_that_is_confirmed_stays_allowed() {
+    let servers = Servers::default();
+    let once = Pace {
+        every: LONG * 10,
+        ..FAST
+    };
+    let core = Core::start_at(&files(&[]), &servers, once);
+    until(|| servers.state().looks == 1);
+    let new = destination(ADMIN, false);
+    core.runtime.block_on(async {
+        assert_eq!(core.stage.test(new.clone()).await, Ok(()));
+        let core_db = core.core_db.get().expect("open");
+        let mut allowing = std::pin::pin!(core.stage.allow(core_db));
+        let polled = std::future::poll_fn(|context| Poll::Ready(allowing.as_mut().poll(context)));
+        assert!(polled.await.is_pending());
+        // As `Stage::confirm` does it, after what the other asked of `core.db`.
+        let confirmed = core_db.confirm_push_destination(new.clone()).await;
+        confirmed.expect("stored");
+        core.stage.tests().end(ADMIN, false);
+        allowing.await;
+    });
+    assert_eq!(servers.state().allowed, ["one.example.org"]);
 }
 
 /// A stage that was told to stop begins nothing more.

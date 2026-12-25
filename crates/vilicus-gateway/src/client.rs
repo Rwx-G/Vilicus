@@ -283,7 +283,9 @@ impl Core {
     ) -> io::Result<(Option<OwnedSemaphorePermit>, OwnedSemaphorePermit)> {
         let all = match request {
             GatewayRequest::Listeners { .. } => &self.peer.of_the_gateway,
-            GatewayRequest::Instance => &self.peer.of_clients,
+            GatewayRequest::Instance | GatewayRequest::ExternalContent { .. } => {
+                &self.peer.of_clients
+            }
         };
         let take = async |places: Arc<Semaphore>| {
             let place = places.acquire_owned().await;

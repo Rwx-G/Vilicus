@@ -15,6 +15,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/client.css`, `src/index.html` | The colours and the document |
 | `src/api/request.ts` | A request, and the check of its answer |
 | `src/api/client-api.generated.ts` | The requests, answers and errors, printed by `vilicus-proto`. Never edited or formatted by hand |
+| `src/api/external-content.generated.ts` | The origin of external content, printed in the same way |
 | `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
 | `build.mjs` | Writes the bundle, `crates/vilicus-gateway/client/`, which is committed as it is built and never edited. It is in that crate because a shipped crate compiles its own files alone (D102) |
 | `lint.mjs` | What the client may use of the platform and of Lit. The rest is refused, above all the ways from a string to HTML |

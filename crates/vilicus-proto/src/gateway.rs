@@ -7,6 +7,8 @@
 use std::fmt;
 use std::net::IpAddr;
 
+use vilicus_types::Id;
+
 use crate::client::InstanceState;
 use crate::message::{Message, RequestBody};
 use crate::value::Cbor;
@@ -30,12 +32,18 @@ pub enum GatewayRequest {
     },
     /// What a client may know of the instance before anybody signed in.
     Instance,
+    /// The external content of the record `id`, for a client that asks to see it. The id says which record, and
+    /// never that the client may read it: that is for the Core to find out (Story 7.6).
+    ExternalContent {
+        /// The record.
+        id: Id,
+    },
 }
 
 impl RequestBody for GatewayRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Listeners { .. } | Self::Instance => false,
+            Self::Listeners { .. } | Self::Instance | Self::ExternalContent { .. } => false,
         }
     }
 }
@@ -47,6 +55,9 @@ impl Wire for GatewayRequest {
                 wire::tagged("listeners", wire::record([("setup", setup.to_cbor())]))
             }
             Self::Instance => Cbor::from("instance"),
+            Self::ExternalContent { id } => {
+                wire::tagged("external_content", wire::record([("id", id.to_cbor())]))
+            }
         }
     }
 
@@ -67,6 +78,12 @@ impl Wire for GatewayRequest {
                 Ok(Self::Listeners { setup })
             }
             "instance" => read.no_payload(TYPE).map(|()| Self::Instance),
+            "external_content" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let id = fields.required("id")?;
+                fields.finish()?;
+                Ok(Self::ExternalContent { id })
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -128,6 +145,8 @@ pub enum GatewayReply {
     Listeners(ListenerState),
     /// To [`GatewayRequest::Instance`].
     Instance(InstanceState),
+    /// To [`GatewayRequest::ExternalContent`].
+    ExternalContent(ExternalContent),
 }
 
 impl Wire for GatewayReply {
@@ -135,6 +154,7 @@ impl Wire for GatewayReply {
         match self {
             Self::Listeners(state) => wire::tagged("listeners", state.to_cbor()),
             Self::Instance(state) => wire::tagged("instance", state.to_cbor()),
+            Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
         }
     }
 
@@ -145,8 +165,38 @@ impl Wire for GatewayReply {
         match read.name {
             "listeners" => ListenerState::from_cbor(payload).map(Self::Listeners),
             "instance" => InstanceState::from_cbor(payload).map(Self::Instance),
+            "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
             _ => Err(read.unknown(TYPE)),
         }
+    }
+}
+
+/// Content from outside the household as its record holds it, such as the body of a message: whoever wrote it may
+/// mean harm. The Gateway alone reads it as HTML, since the Core reads none (D182).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExternalContent {
+    /// The HTML, as it came but for NFC, the form that every text of the protocol has.
+    pub html: String,
+}
+
+impl fmt::Debug for ExternalContent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ExternalContent")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Wire for ExternalContent {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([("html", self.html.to_cbor())])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "ExternalContent")?;
+        let html = fields.required("html")?;
+        fields.finish()?;
+        Ok(Self { html })
     }
 }
 
@@ -244,7 +294,13 @@ mod tests {
         let listeners = [0, 1, 2, MAX_SETUP_ADDRESSES].map(|count| GatewayRequest::Listeners {
             setup: addresses(count),
         });
-        for request in listeners.into_iter().chain([GatewayRequest::Instance]) {
+        let others = [
+            GatewayRequest::Instance,
+            GatewayRequest::ExternalContent {
+                id: crate::client::sample::id(),
+            },
+        ];
+        for request in listeners.into_iter().chain(others) {
             let bytes = encode(&request).expect("in the profile");
             assert!(!request.writes());
             assert_eq!(decode::<GatewayRequest>(&bytes), Ok(request));
@@ -294,7 +350,10 @@ mod tests {
             let instance = GatewayReply::Instance(InstanceState { bootstrap_complete });
             listeners.into_iter().chain([instance])
         });
-        for reply in states {
+        let content = GatewayReply::ExternalContent(ExternalContent {
+            html: "<p>".to_owned(),
+        });
+        for reply in states.chain([content]) {
             let bytes = encode(&reply).expect("in the profile");
             assert_eq!(decode::<GatewayReply>(&bytes), Ok(reply));
         }

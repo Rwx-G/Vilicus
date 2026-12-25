@@ -114,10 +114,37 @@ export interface InstanceState {
   readonly bootstrap_complete: boolean;
 }
 
-/** Every request a client can make. */
+/** A link of external content. Both of its parts are what a stranger wrote. */
+export interface ExternalLink {
+  /**
+   * What the content shows for it, cut when it is long, without the characters that change the order of others
+   * or show nothing. It may be empty.
+   */
+  readonly shown: string;
+  /**
+   * Where it leads, as a browser reads it: whole, and in ASCII, what is not being percent-encoded. It may be no
+   * address of a page, or none at all. Absent when it is too long to be shown.
+   */
+  readonly address?: string;
+}
+
+/** Where the links of external content lead. Nothing in the frame of the content can be followed (D139). */
+export interface ExternalLinks {
+  /** The links that go somewhere, in the order of the content. */
+  readonly links: ReadonlyArray<ExternalLink>;
+  /**
+   * Whether the frame shows all of the text and the list has all of the links: content that is too long or
+   * has too many is cut.
+   */
+  readonly is_whole: boolean;
+}
+
+/** Every request a client can make. The path of one that takes an id goes on with `/` and the id. */
 export const routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
-  instance: { method: "GET", path: "/api/v1/instance", changesState: false },
+  instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false },
+  /** Where the links of external content lead, which a client shows beside the frame of the content. */
+  external_links: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false },
 } as const;
 
 /** What is sent to each of those that change something. The others take no body. */
@@ -128,4 +155,6 @@ export interface Calls {
 export interface Answers {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
   readonly instance: InstanceState;
+  /** Where the links of external content lead, which a client shows beside the frame of the content. */
+  readonly external_links: ExternalLinks;
 }

@@ -78,12 +78,12 @@ export interface Call<Body> {
   readonly body: Body;
 }
 
-/** Every request a client can make. */
+/** Every request a client can make. The path of one that takes an id goes on with `/` and the id. */
 export const routes = {
   /** It reads. */
-  look: { method: "GET", path: "/api/v1/sample", changesState: false },
+  look: { method: "GET", path: "/api/v1/sample", takesId: false, changesState: false },
   /** It changes something. */
-  change: { method: "POST", path: "/api/v1/sample", changesState: true },
+  change: { method: "POST", path: "/api/v1/sample", takesId: false, changesState: true },
 } as const;
 
 /** What is sent to each of those that change something. The others take no body. */

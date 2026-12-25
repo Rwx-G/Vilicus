@@ -1,0 +1,22 @@
+# The address of this host in an overlay network, for the clients that come through its interface alone.
+[Unit]
+Description=Vilicus Gateway socket on an overlay network for external content
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target vilicus.target
+Conflicts=shutdown.target
+Before=shutdown.target
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+
+[Socket]
+Service=vilicus-gateway.service
+FileDescriptorName=overlay-content
+ListenStream=100.64.0.7:8443
+BindToDevice=tailscale0
+FreeBind=yes
+IPAddressDeny=any
+IPAddressAllow=100.64.0.0/10 fc00::/7 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+
+[Install]
+WantedBy=vilicus.target

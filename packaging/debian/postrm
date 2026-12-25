@@ -186,7 +186,7 @@ confirmed() {
 if [ -x /usr/bin/deb-systemd-helper ]; then
   deb-systemd-helper purge vilicus.target vilicus-core.service vilicus-audit.service vilicus-egress.service \
     vilicus-units.socket vilicus-units-egress.socket vilicus-units-audit.socket vilicus-gateway.service \
-    vilicus-gateway.socket vilicus-gateway-setup.socket >/dev/null
+    vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gateway-setup.socket >/dev/null
 fi
 
 if [ -z "$(there $keys $directories; accounts)" ]; then exit 0; fi
@@ -230,7 +230,7 @@ for path in $(there $directories); do
 done
 
 # What vilicus-gateway-addresses.service wrote for the sockets: the addresses of this host.
-for socket in vilicus-gateway.socket vilicus-gateway-setup.socket; do
+for socket in vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gateway-setup.socket; do
   generated=/run/systemd/system/$socket.d
   rm -f $generated/addresses.conf || failed=yes
   if [ -d $generated ]; then rmdir --ignore-fail-on-non-empty $generated; fi

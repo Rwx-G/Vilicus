@@ -490,6 +490,11 @@ class RulesTest(unittest.TestCase):
             (gateway, "IPAddressDeny", ""),
             (gateway, "FileDescriptorName", "proxy"),
             (gateway, "BindToDevice", "eth0"),
+            (cu.CONTENT_SOCKET, "IPAddressAllow", "any"),
+            (cu.CONTENT_SOCKET, "ListenStream", "0.0.0.0:8443"),
+            (cu.CONTENT_SOCKET, "ListenStream", "127.0.0.1:443"),
+            (cu.CONTENT_SOCKET, "FileDescriptorName", "https"),
+            (cu.CONTENT_SOCKET, "Service", "vilicus-core.service"),
             (cu.SETUP_SOCKET, "IPAddressAllow", "any"),
             (cu.SETUP_SOCKET, "ListenStream", "0.0.0.0:8444"),
             (cu.SETUP_SOCKET, "Service", "vilicus-core.service"),
@@ -636,7 +641,7 @@ class SystemdTest(unittest.TestCase):
 
     def test_the_sockets_of_the_gateway_may_have_private_addresses_only(self) -> None:
         """Story 7.1, AC3: what the drop-in of vilicus-gateway-addresses.service may say."""
-        for name, port in ((cu.GATEWAY_SOCKET, 443), (cu.SETUP_SOCKET, 8444)):
+        for name, port in zip(cu.PRIVATE_SOCKETS, (443, 8443, 8444), strict=True):
             own = f"127.0.0.1:{port} (Stream)"
             drop_in = f"/run/systemd/system/{name}.d/addresses.conf"
 

@@ -146,9 +146,7 @@ pub(crate) fn start(
 ) -> io::Result<()> {
     let _entered = runtime.enter();
     let core = Arc::new(core);
-    let has_proxy = listeners
-        .iter()
-        .any(|listener| listener.kind == Kind::Proxy);
+    let has_proxy = listeners.iter().any(|listener| listener.kind.is_of_proxy());
     let setup: Vec<ListenerAddress> = listeners
         .iter()
         .filter(|listener| listener.kind == Kind::Setup && !has_proxy)
@@ -276,7 +274,7 @@ fn let_in(
         return Err("it is not one this listener serves now");
     }
     let tls = match kind {
-        Kind::Https | Kind::Overlay => {
+        Kind::Https | Kind::Overlay | Kind::Content | Kind::OverlayContent => {
             let instance = shared.instance.clone();
             Some(instance.ok_or("the instance has no certificate yet")?)
         }
@@ -286,9 +284,9 @@ fn let_in(
                 .ok_or("the Core gave no temporary certificate yet")?;
             Some(setup)
         }
-        Kind::Proxy => None,
+        Kind::Proxy | Kind::ProxyContent => None,
     };
-    let counted = (kind != Kind::Proxy).then_some(peer);
+    let counted = (!kind.is_of_proxy()).then_some(peer);
     let place = shared.places.of(counted, one);
     let place = place.ok_or("it has as many connections as one address may")?;
     let from = place.peer;
@@ -324,7 +322,7 @@ async fn follow(
         };
         let problem = match core.ask(None, Ask::read(request)).await {
             Ok(GatewayReply::Listeners(state)) => learn(state, &mut setup, &tell).err(),
-            Ok(GatewayReply::Instance(_)) => Some("the Core answered something else".to_owned()),
+            Ok(_) => Some("the Core answered something else".to_owned()),
             Err(error) => Some(error.to_string()),
         };
         // Each problem once, until it changes or goes.

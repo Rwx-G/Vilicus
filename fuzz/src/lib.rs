@@ -27,14 +27,17 @@ use vilicus_proto::audit::{
     AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
-use vilicus_proto::client::{Call, ClientType, InstanceState, from_json, to_json};
+use vilicus_proto::client::{
+    Call, ClientType, ExternalLink, ExternalLinks, InstanceState, from_json, to_json,
+};
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
     PrivateDestination, TunnelBudget,
 };
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
-    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, TemporaryCertificate,
+    ExternalContent, GatewayReply, GatewayRequest, ListenerAddress, ListenerState,
+    TemporaryCertificate,
 };
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -170,6 +173,9 @@ impl Target {
         if self.name == MCP_REQUEST {
             seeds.extend(MCP_SEEDS.iter().map(|seed| seed.as_bytes().to_vec()));
         }
+        if self.name == EXTERNAL_HTML {
+            seeds.extend(external_html_seeds());
+        }
         seeds.extend(regression_inputs(self));
         seeds
     }
@@ -269,7 +275,41 @@ pub const TARGETS: &[Target] = &[
         decoders: &[],
         check: vilicus_egress::read_answer,
     },
+    // No decoder of vilicus-proto: the Gateway's reader of external HTML (Story 7.5, D182).
+    Target {
+        name: EXTERNAL_HTML,
+        input: Input::Message,
+        kind: SocketKind::Control,
+        decoders: &[],
+        check: external_html,
+    },
 ];
+
+const EXTERNAL_HTML: &str = "external_html";
+
+/// The Core gives the Gateway text, so other bytes are made text first.
+fn external_html(data: &[u8]) {
+    vilicus_gateway::check_external_html(&String::from_utf8_lossy(data));
+}
+
+/// Every text of the vectors that the Gateway's own tests and the browser tests read.
+fn external_html_seeds() -> Vec<Vec<u8>> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/browser/external-content");
+    let mut seeds = Vec::new();
+    for file in input_files(&directory) {
+        let mut values =
+            vec![serde_json::from_slice(&std::fs::read(file).expect("read")).expect("JSON")];
+        while let Some(value) = values.pop() {
+            match value {
+                Value::String(text) => seeds.push(text.into_bytes()),
+                Value::Array(items) => values.extend(items),
+                Value::Object(members) => values.extend(members.into_iter().map(|(_, one)| one)),
+                _ => {}
+            }
+        }
+    }
+    seeds
+}
 
 const MCP_REQUEST: &str = "mcp_request";
 
@@ -904,6 +944,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
 /// The JSON of the client API: its types, and the sample, which has every form of a value.
 fn client_json(data: &[u8]) {
     json_as::<InstanceState>(data);
+    json_as::<ExternalLinks>(data);
     json_as::<Sample>(data);
     json_as::<Choice>(data);
     json_as::<Call<Nested>>(data);
@@ -981,6 +1022,9 @@ closed_types!(
     ListenerState,
     TemporaryCertificate,
     InstanceState,
+    ExternalContent,
+    ExternalLinks,
+    ExternalLink,
     Call<Nested>,
     ByteString,
     bool,

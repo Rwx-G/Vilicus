@@ -14,12 +14,13 @@ use hyper::header::{
 };
 use hyper::{Method, Response, StatusCode, Uri};
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
-use vilicus_types::ClientFacingError;
+use vilicus_types::{ClientFacingError, Id};
 
 use crate::client::{AskError, Core};
+use crate::external;
 
 /// The status that goes with an error. A client reads the error.
-const fn status(error: ApiError) -> StatusCode {
+pub(crate) const fn status(error: ApiError) -> StatusCode {
     match error {
         ApiError::BadHost | ApiError::QueryRefused | ApiError::BodyInvalid => {
             StatusCode::BAD_REQUEST
@@ -38,18 +39,22 @@ const fn status(error: ApiError) -> StatusCode {
     }
 }
 
+/// A route, and the id in the path of a request for it.
+type Found = (&'static Route, Option<Id>);
+
 /// The route of `uri` for `method`, or the answer that there is none. No route has a query yet.
-fn route(method: &Method, uri: &Uri) -> Result<&'static Route, Box<Response<ClientJson>>> {
-    let on_path = ROUTES.iter().filter(|route| route.path == uri.path());
-    let on_path: Vec<&'static Route> = on_path.collect();
+fn route(method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
+    let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
+    let on_path: Vec<Found> = ROUTES.iter().filter_map(of_path).collect();
     if on_path.is_empty() {
         return Err(Box::new(refusal(ApiError::NotFound)));
     }
-    let Some(route) = on_path
+    let Some(found) = on_path
         .iter()
-        .find(|route| route.method.as_str() == method.as_str())
+        .find(|(route, _)| route.method.as_str() == method.as_str())
     else {
-        let allowed: Vec<&str> = on_path.iter().map(|route| route.method.as_str()).collect();
+        let allowed = on_path.iter().map(|(route, _)| route.method.as_str());
+        let allowed: Vec<&str> = allowed.collect();
         return Err(Box::new(refusal_of(
             ApiError::MethodNotAllowed,
             &allowed.join(", "),
@@ -58,7 +63,7 @@ fn route(method: &Method, uri: &Uri) -> Result<&'static Route, Box<Response<Clie
     if uri.query().is_some() {
         return Err(Box::new(refusal(ApiError::QueryRefused)));
     }
-    Ok(route)
+    Ok(*found)
 }
 
 /// Answers the request for `uri` with `method`, of a client at the address `from` ([`Core::ask`]).
@@ -70,7 +75,7 @@ pub(crate) async fn answer(
     has_body: bool,
 ) -> Response<ClientJson> {
     match route(method, uri) {
-        Ok(route) => match answer_of(core, from, route, has_body).await {
+        Ok((route, id)) => match answer_of(core, from, route, id, has_body).await {
             Ok(answer) => written(StatusCode::OK, answer),
             Err(error) => refusal(error),
         },
@@ -82,12 +87,13 @@ async fn answer_of(
     core: &Core,
     from: Option<IpAddr>,
     route: &Route,
+    id: Option<Id>,
     has_body: bool,
 ) -> Result<ClientJson, ApiError> {
     // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
-    let ask = (route.ask)(has_body.then_some(&[]))?;
+    let ask = (route.ask)(id, has_body.then_some(&[]))?;
     match core.ask(from, ask).await {
-        Ok(reply) => (route.answer)(&reply).ok_or_else(|| {
+        Ok(reply) => (route.answer)(&reply, external::links_of).ok_or_else(|| {
             core.other_answers.line(format_args!(
                 "the Core gave another answer than that to {}",
                 route.path
@@ -98,14 +104,13 @@ async fn answer_of(
                 ApiError::UnexpectedReply
             }
         }),
-        Err(error) => Err(told(core, &error, route)),
+        Err(error) => Err(told(core, &error, route.path, route.changes_state)),
     }
 }
 
-/// What a client is told of a request the Core did not serve. What would fail again is not told as worth another
+/// What a client is told of a request for `path`, which may have changed something, that the Core did not serve. What would fail again is not told as worth another
 /// try, and the operator hears of it.
-fn told(core: &Core, error: &AskError, route: &Route) -> ApiError {
-    let (path, changes_state) = (route.path, route.changes_state);
+pub(crate) fn told(core: &Core, error: &AskError, path: &str, changes_state: bool) -> ApiError {
     match error {
         AskError::Refused(refused) => {
             // One that is declared stays what it is, for a request that may have had an effect.

@@ -33,13 +33,14 @@ main_pid() { systemctl show --property=MainPID --value "$1"; }
 # Whether `unit` wrote a line that matches, since the gate began.
 said() { journal_of "$1" | grep -E -- "$2" >/dev/null; }
 
-# Adds lines of [Service] to a unit until the gate ends. An executable of the gate takes the place of the
+# Adds lines to the section of its kind to a unit until the gate ends. An executable of the gate takes the place of the
 # shipped one so, and every line of the sandbox stays: `unit_holds` checks it.
 override() {
-  local unit=$1
+  local unit=$1 section=Service
   shift
+  case $unit in *.socket) section=Socket ;; esac
   sudo mkdir -p "$overrides/$unit.d"
-  printf '%s\n' '[Service]' "$@" | sudo tee "$overrides/$unit.d/gate.conf" >/dev/null
+  printf '%s\n' "[$section]" "$@" | sudo tee "$overrides/$unit.d/gate.conf" >/dev/null
   sudo systemctl daemon-reload
 }
 # Whether systemd loaded every declared line of `unit` but those of the keys that follow.

@@ -17,13 +17,13 @@ use rustls::{
     SupportedProtocolVersion,
 };
 use vilicus_proto::SocketKind;
-use vilicus_proto::client::InstanceState;
+use vilicus_proto::client::{ApiError, InstanceState};
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
     GatewayMessage, GatewayReply, GatewayRequest, ListenerState, TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
-use vilicus_types::ClientError;
+use vilicus_types::{ClientError, ClientFacingError};
 
 /// How long a test waits for what must come.
 pub(crate) const SOON: Duration = Duration::from_secs(10);
@@ -230,6 +230,9 @@ impl FakeCore {
                 GatewayRequest::Instance => GatewayReply::Instance(InstanceState {
                     bootstrap_complete: state.bootstrap_complete,
                 }),
+                GatewayRequest::ExternalContent { .. } => {
+                    return Some(Err(ApiError::NotFound.to_client_error()));
+                }
             }))
         });
         core.state = state;

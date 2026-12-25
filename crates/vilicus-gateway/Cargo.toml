@@ -18,6 +18,10 @@ missing_docs = "deny"
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
 
+[features]
+# What no release has: the check of the reader of external HTML, for the fuzz targets (Story 7.5).
+testing = []
+
 [dependencies]
 vilicus-types.workspace = true
 vilicus-proto.workspace = true

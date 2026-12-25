@@ -22,10 +22,11 @@ use hyper::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::timeout;
 
-use vilicus_proto::client::{ApiError, ClientJson};
+use vilicus_proto::client::{ApiError, CONTENT_PORT, ClientJson};
 
 use crate::api;
 use crate::client::Core;
+use crate::content;
 use crate::listener::Kind;
 use crate::pages;
 
@@ -55,8 +56,8 @@ impl HttpLimits {
     };
 }
 
-/// Serves the client and the API over `stream`, taken by a listener of `kind` from a client at the address `from`
-/// ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes.
+/// Serves the client and the API, or external content, over `stream`, taken by a listener of `kind` from a client at
+/// the address `from` ([`Core::ask`]), until the client leaves, a limit ends it, or `closed` comes.
 pub(crate) async fn serve(
     kind: Kind,
     stream: impl AsyncRead + AsyncWrite + Unpin,
@@ -71,7 +72,14 @@ pub(crate) async fn serve(
             let has_body = !request.body().is_end_stream();
             let (method, uri) = (request.method(), request.uri());
             let headers = request.headers();
-            let Some(host) = one_host(headers) else {
+            if kind.is_of_content() {
+                let host = one_host(headers);
+                let answer = content::answer(&core, from, host.as_ref(), method, uri, has_body);
+                return whole(answer.await.map(Answer::External));
+            }
+            // The port of external content is no way to the client: a proxy that has it so mixes the two origins.
+            let host = one_host(headers).filter(|host| host.port_u16() != Some(CONTENT_PORT));
+            let Some(host) = host else {
                 return whole(api::refusal(ApiError::BadHost).map(Answer::Json));
             };
             if let Some(page) = pages::answer(kind, &host, method, uri, headers, has_body) {
@@ -202,11 +210,12 @@ impl Timer for Timers {
     }
 }
 
-/// The body of every answer of this crate. Each of the two types is made in one place alone, `vilicus-proto` and
-/// [`pages`], so nothing else can be one.
+/// The body of every answer of this crate. Each of these types is made in one place alone, `vilicus-proto`,
+/// [`pages`] and [`content`], so nothing else can be one.
 enum Answer {
     Json(ClientJson),
     Client(pages::Content),
+    External(content::Document),
 }
 
 impl Answer {
@@ -214,6 +223,7 @@ impl Answer {
         match self {
             Self::Json(json) => json.as_str().len(),
             Self::Client(content) => content.len(),
+            Self::External(document) => document.len(),
         }
     }
 
@@ -221,6 +231,7 @@ impl Answer {
         match self {
             Self::Json(json) => json.into_bytes().into(),
             Self::Client(content) => content.into_bytes(),
+            Self::External(document) => document.into_bytes(),
         }
     }
 }

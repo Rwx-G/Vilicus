@@ -961,6 +961,7 @@ dependencies = [
  "serde",
  "serde_json",
  "vilicus-egress",
+ "vilicus-gateway",
  "vilicus-proto",
  "vilicus-types",
 ]

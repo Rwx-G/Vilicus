@@ -1,9 +1,9 @@
-# Story 7.1 on the shipped units: where the Gateway listens, whom it takes, and with which certificate. The hosts it
-# is reached from are network namespaces, each at the end of a cable of its own.
+# Stories 7.1 and 7.5 on the shipped units: where the Gateway listens, whom it takes, and with which certificate. The
+# hosts it is reached from are network namespaces, each at the end of a cable of its own.
 . "$(dirname "$0")/common.sh"
 
 work=$(mktemp -d)
-sockets="vilicus-gateway.socket vilicus-gateway-setup.socket"
+sockets="vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gateway-setup.socket"
 operator=/etc/systemd/system
 # What Story 8.3 has the Core make once the setup ended.
 setup_ended=/var/lib/vilicus/setup-ended
@@ -14,7 +14,7 @@ cleanup() {
   for name in gate-home gate-public tailscale0 gate-lone; do sudo ip link delete "$name" 2>/dev/null || true; done
   sudo systemctl unmask --quiet vilicus-gateway-setup.socket vilicus-gateway-directory.service
   sudo rm -rf "$work" "$setup_ended" "$operator"/vilicus-gateway*.d "$operator/vilicus-gateway-overlay.socket" \
-    "$operator/vilicus.target.wants/vilicus-gateway-overlay.socket" \
+    "$operator/vilicus-gateway-overlay-content.socket" "$operator"/vilicus.target.wants/vilicus-gateway-overlay*.socket \
     /etc/credstore/vilicus.tls-certificate /etc/credstore/vilicus.tls-key
   sudo systemctl daemon-reload
 }
@@ -67,7 +67,7 @@ for link in json.load(sys.stdin):
 # --- AC3 and AC8: the addresses
 sudo systemctl start vilicus.target
 wait_for "the Gateway is ready" said vilicus-gateway "ready, with no instance certificate"
-for port in 443 8444; do is "port $port is on every private address and no other" "$(listens $port)" "$(private $port)"; done
+for port in 443 8443 8444; do is "port $port is on every private address and no other" "$(listens $port)" "$(private $port)"; done
 private 443 | grep -q "10.77.0.1:443" || failed "the gate has no private address"
 private 443 | grep -qF "[fd00:77::1]:443" || failed "the gate has no unique local address"
 is "systemd found no cycle" "$(sudo journalctl --no-pager -o cat --since "$begun" -t systemd | grep -c 'ordering cycle' || true)" 0
@@ -109,6 +109,7 @@ done
 is "and gets the state of the instance" "$(cat "$work/body")" '{"bootstrap_complete":false}'
 is "a private peer reaches the setup" "$(ask_from home https://10.77.0.1:8444 --cacert "$work/temporary.pem")" 200
 is "443 has no certificate to serve" "$(here https://10.77.0.1 -k)" 000
+is "nor has 8443" "$(here https://10.77.0.1:8443 -k)" 000
 is "a public peer does not reach the setup" "$(ask_from public https://10.77.0.1:8444 -k)" 000
 # The page of the client at `1`, asked as a browser does; its policy and the files it names are left in $work.
 page_at() {
@@ -200,6 +201,38 @@ install_certificate second second
 sudo systemctl restart vilicus-gateway
 is "and the next one is served" "$(here https://10.77.0.1 --cacert "$work/second.pem")" 200
 
+# --- Story 7.5: external content on an origin of its own, of which this version has none to give
+instance_name=vilicus.example.org
+record=/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f
+# The status of what a browser that knows the instance by its name gets at the port `1` for the path `2`.
+named() {
+  curl -s --max-time 4 -k -D "$work/head" -o "$work/body" -w '%{http_code}' \
+    --resolve "$instance_name:$1:10.77.0.1" "https://$instance_name:$1$2" || true
+}
+is "the content origin has no such content" "$(named 8443 $record)" 404
+policy_has "frame-ancestors https://$instance_name" || failed "content has no policy, or one for others"
+policy_has "sandbox" || failed "content is in no sandbox"
+if grep -qi '^set-cookie' "$work/head"; then failed "the content origin sets a cookie"; fi
+is "the API is not there" "$(named 8443 /api/v1/instance)" 404
+is "nor is the client" "$(named 8443 /)" 404
+is "nor is there content by an address" "$(here https://10.77.0.1:8443 -k)" 400
+is "and none of it where the client is" "$(named 443 $record)" 404
+grep -q gateway.not_found "$work/body" || failed "it is not the API that answered"
+is "nor at the setup" "$(named 8444 $record)" 000
+is "a private peer reaches it" "$(ask_from home https://10.77.0.1:8443 -k)" 400
+is "the kernel refuses a public one" "$(ask_from public https://10.77.0.1:8443 -k)" 000
+# Another program may have the port: the client is there all the same.
+sudo systemctl stop vilicus-gateway-content.socket vilicus-gateway.service
+override vilicus-gateway-content.socket ListenStream= ListenStream=127.0.0.1:22 FreeBind=no
+sudo systemctl restart vilicus-gateway.service || failed "the Gateway does not run without the port of external content"
+is "its port is taken" "$(systemctl is-active vilicus-gateway-content.socket || true)" failed
+is "and the client is served" "$(here https://10.77.0.1 --cacert "$work/second.pem")" 200
+sudo rm -r "$overrides/vilicus-gateway-content.socket.d"
+sudo systemctl daemon-reload
+sudo systemctl reset-failed vilicus-gateway-content.socket
+sudo systemctl restart vilicus.target
+wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
+
 # --- Without the directory of the Core's socket: nobody is served, and everybody is told
 state_of() { ask_from home https://10.77.0.1 --cacert "$work/second.pem"; }
 unavailable() { test "$(state_of)" = 503; }
@@ -274,26 +307,34 @@ sudo systemctl daemon-reload
 sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 is "an overlay is not served by default" "$(listens 443 | grep -c '100\.64\.' || true) $(ask_from overlay https://100.64.0.7 -k)" "0 000"
-sudo install -m 0644 "$here/vilicus-gateway-overlay.socket" "$operator/"
+sudo install -m 0644 "$here/vilicus-gateway-overlay.socket" "$here/vilicus-gateway-overlay-content.socket" "$operator/"
 sudo systemctl daemon-reload
-sudo systemctl enable --quiet vilicus-gateway-overlay.socket
+sudo systemctl enable --quiet vilicus-gateway-overlay.socket vilicus-gateway-overlay-content.socket
 sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 is "its socket is bound to the interface" "$(sudo ss -Hltn 'sport = :443' | awk '{ print $4 }' | grep -F 100.64.)" "100.64.0.7%tailscale0:443"
 is "a peer of the overlay is served" "$(ask_from overlay https://100.64.0.7 --cacert "$work/second.pem")" 200
+is "and reaches the content origin" "$(ask_from overlay https://100.64.0.7:8443 -k)" 400
 is "nobody else has that address, through another interface" "$(ask_from home https://100.64.0.7 -k)" 000
 is "and that peer is served nowhere else" "$(ask_from overlay https://10.77.0.1 -k)" 000
-sudo systemctl disable --quiet --now vilicus-gateway-overlay.socket
+sudo systemctl disable --quiet --now vilicus-gateway-overlay.socket vilicus-gateway-overlay-content.socket
 
 # --- AC2: behind a reverse proxy, as packaging/README.md says it
 sudo mkdir -p "$operator/vilicus-gateway.socket.d"
 printf '%s\n' '[Socket]' ListenStream= ListenStream=127.0.0.1:8080 FileDescriptorName=proxy IPAddressAllow= IPAddressAllow=localhost \
   | sudo tee "$operator/vilicus-gateway.socket.d/addresses.conf" >/dev/null
+sudo mkdir -p "$operator/vilicus-gateway-content.socket.d"
+printf '%s\n' '[Socket]' ListenStream= ListenStream=127.0.0.1:8081 FileDescriptorName=proxy-content IPAddressAllow= IPAddressAllow=localhost \
+  | sudo tee "$operator/vilicus-gateway-content.socket.d/addresses.conf" >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 is "the proxy is served in plain HTTP" "$(here http://127.0.0.1:8080)" 200
-is "with no certificate" "$(here https://127.0.0.1:8080 -k) $(listens 443)" "000 "
+is "with no certificate" "$(here https://127.0.0.1:8080 -k) $(listens 443) $(listens 8443)" "000  "
+through() { curl -s --max-time 4 -o "$work/body" -w '%{http_code}' -H "Host: $1" "http://127.0.0.1:$2$record" || true; }
+is "content is asked for with the port of its origin" "$(through $instance_name:8443 8081)" 404
+is "a proxy that drops the port is told" "$(through $instance_name 8081)" 400
+is "and one that mixes the two origins" "$(through $instance_name:8443 8080)" 400
 is "and nobody else is" "$(ask_from home http://10.77.0.1:8080)" 000
 no_setup() {
   is "$1" "$(listens 8444) $(here https://127.0.0.1:8444 -k) $(ask_from home https://10.77.0.1:8444 -k)" " 000 000"

@@ -584,7 +584,9 @@ var logo_default = "/assets/logo-ZCW4GVCT.svg";
 // src/api/client-api.generated.ts
 var routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
-  instance: { method: "GET", path: "/api/v1/instance", changesState: false }
+  instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false },
+  /** Where the links of external content lead, which a client shows beside the frame of the content. */
+  external_links: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false }
 };
 
 // src/api/request.ts

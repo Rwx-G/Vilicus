@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
-use vilicus_proto::client::InstanceState;
+use vilicus_proto::client::{ApiError, InstanceState};
 use vilicus_proto::gateway::{
     GatewayReply, GatewayRequest, ListenerAddress, ListenerState, TemporaryCertificate,
 };
@@ -273,6 +273,8 @@ impl Service for GatewayService {
                 .map(GatewayReply::Listeners)
                 .map_err(|refused| refused.to_client_error()),
             GatewayRequest::Instance => Ok(GatewayReply::Instance(self.setup.instance())),
+            // Nobody is signed in before Story 7.6, so nobody may read a record: whether there is one is not told.
+            GatewayRequest::ExternalContent { .. } => Err(ApiError::NotFound.to_client_error()),
         }
     }
 }

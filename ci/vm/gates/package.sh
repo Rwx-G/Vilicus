@@ -76,7 +76,7 @@ for name in core gateway audit egress; do
   is "vilicus-$name has no shell and no home" "$(getent passwd vilicus-$name | cut -d: -f 6-)" "/:/usr/sbin/nologin"
 done
 is "what starts with the host" "$(systemctl list-unit-files --state=enabled --no-legend 'vilicus*' | awk '{ print $1 }' | sort | xargs)" \
-  "vilicus-audit.service vilicus-core.service vilicus-egress.service vilicus-gateway-setup.socket vilicus-gateway.service vilicus-gateway.socket vilicus-units-audit.socket vilicus-units-egress.socket vilicus-units.socket vilicus.target"
+  "vilicus-audit.service vilicus-core.service vilicus-egress.service vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway.service vilicus-gateway.socket vilicus-units-audit.socket vilicus-units-egress.socket vilicus-units.socket vilicus.target"
 wait_for "the Core names the command" said $core 'run `vilicus instance create`'
 is "only the Core runs under its user" "$(ps -o pid= -u vilicus-core | xargs)" "$(main_pid $core)"
 

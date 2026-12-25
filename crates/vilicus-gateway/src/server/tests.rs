@@ -9,10 +9,14 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::time::Instant;
 
 use tokio::runtime::{Builder, Runtime};
+use vilicus_proto::client::{ApiError, CONTENT_PATH, ROUTES};
+use vilicus_proto::gateway::ExternalContent;
+use vilicus_types::ClientFacingError;
 
 use super::*;
 use crate::address::tests::ip;
 use crate::client::{REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER};
+use crate::pages;
 use crate::test_support::{
     Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, loopback, scratch,
     wait_until,
@@ -164,6 +168,136 @@ fn every_listener_serves_the_client() {
         assert!(page.head.contains(&len), "{}", page.head);
     }
     assert!(!core.asked().contains(&GatewayRequest::Instance));
+}
+
+/// The record that has external content in these tests.
+const RECORD: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+
+/// A Core that has external content, and an answer to nothing else but whom to serve.
+fn core_with_content(html: &'static str) -> FakeCore {
+    FakeCore::answering(move |request| {
+        Some(match request {
+            GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(NOT_SET_UP)),
+            GatewayRequest::ExternalContent { id } if id.to_string() == RECORD => {
+                Ok(GatewayReply::ExternalContent(ExternalContent {
+                    html: html.to_owned(),
+                }))
+            }
+            _ => Err(ApiError::NotFound.to_client_error()),
+        })
+    })
+}
+
+/// Story 7.5: external content is there on each of its listeners, with the same bytes, and on no other; and nothing
+/// of the client and of the API is there. The setup listener has none of it.
+#[test]
+fn external_content_and_the_client_share_no_listener() {
+    let certificate = Certificate::of_loopback();
+    let core = core_with_content("<p>hello<script>alert(1)</script></p>");
+    let content = format!("{CONTENT_PATH}/{RECORD}");
+    let mut paths: Vec<String> = ROUTES
+        .iter()
+        .map(|route| match route.takes_id {
+            true => format!("{}/{RECORD}", route.path),
+            false => route.path.to_owned(),
+        })
+        .collect();
+    paths.extend(["/", "/index.html", "/favicon.ico"].map(str::to_owned));
+    let served = pages::ASSETS.iter().map(|asset| asset.path.to_owned());
+    paths.extend(served);
+    let mut heads = Vec::new();
+    for kind in Kind::ALL {
+        if kind == Kind::Setup {
+            continue;
+        }
+        let instance = (!kind.is_of_proxy()).then_some(&certificate);
+        let gateway = Gateway::new(&[kind], instance, core.socket.clone(), LIMITS);
+        let ask = |host: &str, path: &str| {
+            let request = format!(
+                "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html\r\nCookie: a=b\r\nConnection: close\r\n\r\n"
+            );
+            if kind.is_of_proxy() {
+                exchange(&mut gateway.tcp(), &request).expect("answered")
+            } else {
+                let mut stream = connect(gateway.addresses[0], &certificate, Offer::default())
+                    .expect("connected");
+                exchange(&mut stream, &request).expect("answered")
+            }
+        };
+        if kind.is_of_content() {
+            let got = ask("example.com:8443", &content);
+            assert_eq!(got.status(), "200", "{kind:?}");
+            assert!(
+                got.body.contains("<body><p>hello</p></body>"),
+                "{}",
+                got.body
+            );
+            let head = got.head.lines().filter(|line| !line.starts_with("date"));
+            heads.push(head.map(str::to_owned).collect::<Vec<_>>());
+            for path in &paths {
+                let got = ask("example.com:8443", path);
+                assert_eq!(got.status(), "404", "{kind:?} {path}");
+                assert!(got.body.ends_with("<body></body></html>\n"), "{path}");
+            }
+            // The name without the port is the client's.
+            assert_eq!(ask("example.com", &content).status(), "400", "{kind:?}");
+        } else {
+            let got = ask("example.com", &content);
+            assert_eq!(got.status(), "404", "{kind:?}");
+            assert!(!got.body.contains("hello"), "{}", got.body);
+            // Nor by the name of the other origin.
+            for path in paths.iter().chain([&content]) {
+                let got = ask("example.com:8443", path);
+                assert_eq!(got.status(), "400", "{kind:?} {path}");
+            }
+        }
+    }
+    assert_eq!(heads.len(), 3);
+    assert!(heads.iter().all(|head| *head == heads[0]), "{heads:?}");
+}
+
+/// AC3: the client is told where the links lead, which the content itself does not say.
+#[test]
+fn the_links_of_external_content_are_told_to_the_client() {
+    let core = core_with_content(r#"<a href="https://example.org/a">here</a>"#);
+    let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
+    let route = ROUTES.iter().find(|route| route.name == "external_links");
+    let path = route.expect("a route").path;
+    let got = get(&mut gateway.tcp(), &format!("{path}/{RECORD}")).expect("answered");
+    assert_eq!(got.status(), "200");
+    assert_eq!(
+        got.body,
+        r#"{"links":[{"shown":"here","address":"https://example.org/a"}],"is_whole":true}"#
+    );
+    let other = RECORD.replace('0', "1");
+    for (id, status) in [(other.as_str(), "404"), ("x", "404"), ("", "404")] {
+        let got = get(&mut gateway.tcp(), &format!("{path}/{id}")).expect("answered");
+        assert_eq!(got.status(), status, "{id}");
+        assert!(got.body.contains("gateway.not_found"), "{}", got.body);
+    }
+}
+
+/// The setup of an instance has no external content, and no name to have it under.
+#[test]
+fn a_setup_listener_has_no_external_content() {
+    let temporary = Certificate::of_loopback();
+    let state = with_temporary(&temporary);
+    let core = FakeCore::answering(move |request| {
+        Some(Ok(match request {
+            GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state.clone()),
+            _ => GatewayReply::ExternalContent(ExternalContent {
+                html: "hello".to_owned(),
+            }),
+        }))
+    });
+    let gateway = Gateway::new(&[Kind::Setup], None, core.socket.clone(), LIMITS);
+    let address = gateway.addresses[0];
+    wait_until("the certificate is served", || {
+        connect(address, &temporary, Offer::default()).is_ok()
+    });
+    let mut stream = connect(address, &temporary, Offer::default()).expect("connected");
+    let got = get(&mut stream, &format!("{CONTENT_PATH}/{RECORD}")).expect("answered");
+    assert_eq!(got.status(), "404");
 }
 
 /// A HEAD gets the head of the answer to a GET and no body (RFC 9110, 9.3.2), and what does not read is told what
@@ -621,6 +755,7 @@ fn slow_core(wait: Duration) -> FakeCore {
     FakeCore::answering(move |request| {
         Some(Ok(match request {
             GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
+            GatewayRequest::ExternalContent { .. } => panic!("nobody asks for it here"),
             GatewayRequest::Instance => {
                 std::thread::sleep(wait);
                 GatewayReply::Instance(vilicus_proto::client::InstanceState {
@@ -716,6 +851,7 @@ fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
         let core = FakeCore::answering(move |request| {
             Some(Ok(match request {
                 GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
+                GatewayRequest::ExternalContent { .. } => panic!("nobody asks for it here"),
                 GatewayRequest::Instance => {
                     highest.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
                     std::thread::sleep(SHORT);

@@ -1,0 +1,198 @@
+//! Story 7.5, AC1 and AC7: what the origin of external content says, whatever is asked and whatever is in it.
+
+use std::collections::BTreeMap;
+
+use hyper::StatusCode;
+use tokio::runtime::Builder;
+use vilicus_proto::gateway::ExternalContent;
+use vilicus_types::ClientFacingError;
+
+use super::*;
+use crate::test_support::{Answer, FakeCore, NOT_SET_UP, SOON, scratch};
+
+const HOST: &str = "vilicus.example.org:8443";
+const RECORD: &str = "/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+
+fn of(html: &str) -> Answer {
+    Ok(GatewayReply::ExternalContent(ExternalContent {
+        html: html.to_owned(),
+    }))
+}
+
+fn asked(core: &FakeCore, host: Option<&str>, method: &Method, target: &str) -> Response<Document> {
+    let host = host.map(|host| host.parse().expect("a host"));
+    let uri = target.parse().expect("a target");
+    let runtime = Builder::new_current_thread().enable_all().build();
+    runtime.expect("runtime").block_on(async {
+        let core = Core::at(core.socket.clone(), SOON);
+        answer(&core, None, host.as_ref(), method, &uri, false).await
+    })
+}
+
+fn headers_of(response: &Response<Document>) -> BTreeMap<String, String> {
+    let headers = response.headers();
+    let all: BTreeMap<String, String> = headers
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_str().expect("text").to_owned()))
+        .collect();
+    assert_eq!(all.len(), headers.len(), "one is given twice: {headers:?}");
+    all
+}
+
+fn text(response: Response<Document>) -> String {
+    String::from_utf8(response.into_body().into_bytes().to_vec()).expect("text")
+}
+
+/// The directives of a policy, by their names.
+fn directives(policy: &str) -> BTreeMap<&str, &str> {
+    let parts = policy
+        .split("; ")
+        .map(|one| one.split_once(' ').unwrap_or((one, "")));
+    let all: BTreeMap<&str, &str> = parts.clone().collect();
+    assert_eq!(all.len(), parts.count(), "one is given twice: {policy}");
+    all
+}
+
+/// The headers written out by hand: the policy allows nothing, only the client on the same name may frame the
+/// document, and nothing else is said.
+#[test]
+fn the_headers_are_these_and_no_other() {
+    let core = FakeCore::answering(|_| Some(of("<p>a</p>")));
+    let response = asked(&core, Some(HOST), &Method::GET, RECORD);
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut headers = headers_of(&response);
+    let policy = headers.remove("content-security-policy").expect("a policy");
+    assert_eq!(
+        headers,
+        BTreeMap::from(
+            [
+                ("cache-control", "no-store"),
+                ("content-type", "text/html; charset=utf-8"),
+                ("cross-origin-resource-policy", "same-origin"),
+                ("referrer-policy", "no-referrer"),
+                ("x-content-type-options", "nosniff"),
+                ("x-dns-prefetch-control", "off"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        )
+    );
+    let mut directives = directives(&policy);
+    assert_eq!(directives.remove("sandbox"), Some(""));
+    assert_eq!(
+        directives.remove("frame-ancestors"),
+        Some("https://vilicus.example.org")
+    );
+    for (name, value) in &directives {
+        assert_eq!(*value, "'none'", "{name}");
+    }
+    // Each directive that fetches in CSP Level 3, and the two that are no part of `default-src`.
+    for name in [
+        "child-src",
+        "connect-src",
+        "default-src",
+        "font-src",
+        "frame-src",
+        "img-src",
+        "manifest-src",
+        "media-src",
+        "object-src",
+        "script-src",
+        "script-src-attr",
+        "script-src-elem",
+        "style-src",
+        "style-src-attr",
+        "style-src-elem",
+        "worker-src",
+        "base-uri",
+        "form-action",
+    ] {
+        assert!(directives.contains_key(name), "{name}");
+    }
+}
+
+/// AC7: whatever the content holds and whatever is asked, the head has the same headers, so no cookie and nothing of
+/// the request, of the record or of the Core.
+#[test]
+fn no_content_and_no_refusal_adds_a_header() {
+    let hostile = "<meta http-equiv=\"set-cookie\" content=\"a=b\">\r\nSet-Cookie: a=b\r\n\r\n";
+    let core = FakeCore::answering(move |request| {
+        Some(match request {
+            GatewayRequest::ExternalContent { id } if id.to_string().ends_with('f') => of(hostile),
+            GatewayRequest::ExternalContent { id } if id.to_string().ends_with('0') => {
+                Ok(GatewayReply::Listeners(NOT_SET_UP))
+            }
+            _ => Err(ApiError::NotFound.to_client_error()),
+        })
+    });
+    let good = asked(&core, Some(HOST), &Method::GET, RECORD);
+    let expected = headers_of(&good);
+    assert!(!expected.contains_key("set-cookie"));
+    assert!(!text(good).contains("<meta http"));
+    let (missing, wrong) = (
+        format!("{}e", &RECORD[..RECORD.len() - 1]),
+        format!("{}0", &RECORD[..RECORD.len() - 1]),
+    );
+    for (method, target, status) in [
+        (Method::HEAD, RECORD, StatusCode::OK),
+        (Method::GET, missing.as_str(), StatusCode::NOT_FOUND),
+        (Method::GET, wrong.as_str(), StatusCode::BAD_GATEWAY),
+        (Method::GET, "/", StatusCode::NOT_FOUND),
+        (Method::GET, "/external-content", StatusCode::NOT_FOUND),
+        (Method::GET, "/external-content/", StatusCode::NOT_FOUND),
+        (Method::GET, "/external-content/../x", StatusCode::NOT_FOUND),
+        (Method::GET, &RECORD.to_uppercase(), StatusCode::NOT_FOUND),
+        (Method::GET, &format!("{RECORD}/"), StatusCode::NOT_FOUND),
+        (
+            Method::GET,
+            &format!("{RECORD}?a=b"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (Method::POST, RECORD, StatusCode::METHOD_NOT_ALLOWED),
+        (Method::OPTIONS, RECORD, StatusCode::METHOD_NOT_ALLOWED),
+    ] {
+        let response = asked(&core, Some(HOST), &method, target);
+        assert_eq!(response.status(), status, "{method} {target}");
+        let mut headers = headers_of(&response);
+        let allow = headers.remove("allow");
+        assert_eq!(
+            allow.as_deref(),
+            (status == StatusCode::METHOD_NOT_ALLOWED).then_some("GET, HEAD")
+        );
+        assert_eq!(headers, expected, "{method} {target}");
+        if status != StatusCode::OK {
+            assert!(text(response).ends_with("<body></body></html>\n"));
+        }
+    }
+}
+
+/// AC8: the origin is one name on one port. What reaches it by another is refused before the Core hears of it, and
+/// may be framed by nobody.
+#[test]
+fn another_host_than_that_of_the_origin_is_refused() {
+    let core = FakeCore::answering(|_| Some(of("a")));
+    for host in [
+        None,
+        Some("vilicus.example.org"),
+        Some("vilicus.example.org:443"),
+        Some("vilicus.example.org:8080"),
+        Some("192.0.2.10:8443"),
+        Some("[2001:db8::1]:8443"),
+        Some("*.example.org:8443"),
+    ] {
+        let response = asked(&core, host, &Method::GET, RECORD);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{host:?}");
+        let headers = headers_of(&response);
+        let policy = directives(&headers["content-security-policy"]);
+        assert_eq!(policy["frame-ancestors"], "'none'", "{host:?}");
+    }
+    assert!(core.asked().is_empty());
+}
+
+/// Without the Core there is no content, and a later try may do.
+#[test]
+fn content_without_the_core_is_refused() {
+    let mut core = FakeCore::new(NOT_SET_UP);
+    core.socket = scratch().join("none.sock");
+    let response = asked(&core, Some(HOST), &Method::GET, RECORD);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}

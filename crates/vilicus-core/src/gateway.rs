@@ -34,6 +34,8 @@ use crate::log;
 use crate::passkeys::access::Access;
 use crate::sockets::{Connection, Service};
 
+mod external;
+
 /// The Gateway's unit.
 pub(crate) const UNIT: &str = "vilicus-gateway.service";
 
@@ -340,8 +342,13 @@ impl Service for GatewayService {
                     .await?;
                 Ok(GatewayReply::StepUp(StepUpResult::Done))
             }
-            // No record has external content to show yet, and nobody is told so.
-            GatewayRequest::ExternalContent { .. } => Err(ApiError::NotFound.to_client_error()),
+            GatewayRequest::ExternalContent { session, id } => {
+                // No module has a record with external content to show yet: the first one is looked for here.
+                let content = external::content_of(&access, &session, id, async |_| None).await;
+                content
+                    .map(GatewayReply::ExternalContent)
+                    .map_err(|refused| refused.to_client_error())
+            }
         }
     }
 }

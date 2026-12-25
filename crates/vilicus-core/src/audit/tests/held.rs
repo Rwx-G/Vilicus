@@ -153,16 +153,16 @@ fn what_became_of_an_intruder_in_memory_is_told_at_the_end() {
     let ended = move |is_kept| tell.send(is_kept).expect("heard");
     core.trail
         .intruder_refused(&SocketName::Admin, Intruder::NotRoot, ended);
-    // Behind it.
+    until(|| core.trail.0.held.count() == 1);
+    // Behind it, but for the moment between its count and its place in the channel.
     core.hold([1]);
     assert_eq!(told.try_recv(), Err(TryRecvError::Empty));
     drop(stall);
     core.writer.set(Mode::Records);
     assert_eq!(told.recv_timeout(LONG), Ok(true));
-    assert_eq!(
-        core.writer.wait_for(1)[0].action.to_string(),
-        "socket.connect"
-    );
+    let entries = core.writer.wait_for(2);
+    let of_the_intruder = |entry: &&AuditEntry| entry.action.to_string() == "socket.connect";
+    assert_eq!(entries.iter().filter(of_the_intruder).count(), 1);
 }
 
 /// One that finds the spool full after the wait is lost, and is told as such.

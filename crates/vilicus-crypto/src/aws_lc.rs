@@ -15,7 +15,10 @@ use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac::{Context, HMAC_SHA256, Key};
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+use aws_lc_rs::signature::{
+    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ParsedPublicKey,
+    RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents, UnparsedPublicKey,
+};
 use aws_lc_rs::{aead, constant_time, digest, rand};
 use vilicus_types::SHA256_LEN;
 
@@ -161,4 +164,47 @@ pub(crate) fn sign_p256_sha256(private_key: &[u8], message: &[u8]) -> Result<Vec
         .map_err(|_| Unspecified)?;
     let signature = key.sign(&SystemRandom::new(), message)?;
     Ok(signature.as_ref().to_vec())
+}
+
+/// Whether `point`, uncompressed, is a public key of P-256: on the curve, with both coordinates in the field.
+#[inline(never)]
+pub(crate) fn is_p256_public_key(point: &[u8; P256_PUBLIC_KEY_LEN]) -> bool {
+    ParsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point).is_ok()
+}
+
+/// Whether `signature`, in DER, is one of `message` with ECDSA, P-256 and SHA-256 under the public key `point`.
+#[inline(never)]
+pub(crate) fn verify_p256_sha256(
+    point: &[u8; P256_PUBLIC_KEY_LEN],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), Unspecified> {
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point).verify(message, signature)
+}
+
+/// Whether the library reads an RSA public key in `modulus` and `exponent`, big-endian without a leading zero.
+#[inline(never)]
+pub(crate) fn is_rsa_public_key(modulus: &[u8], exponent: &[u8]) -> bool {
+    RsaPublicKeyComponents {
+        n: modulus,
+        e: exponent,
+    }
+    .to_parsed_public_key(&RSA_PKCS1_2048_8192_SHA256)
+    .is_ok()
+}
+
+/// Whether `signature` is one of `message` with RSASSA-PKCS1-v1_5 and SHA-256 under the public key of `modulus`,
+/// of 2048 bits at least, and `exponent`.
+#[inline(never)]
+pub(crate) fn verify_rsa_pkcs1_sha256(
+    modulus: &[u8],
+    exponent: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), Unspecified> {
+    RsaPublicKeyComponents {
+        n: modulus,
+        e: exponent,
+    }
+    .verify(&RSA_PKCS1_2048_8192_SHA256, message, signature)
 }

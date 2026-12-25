@@ -1,8 +1,8 @@
 //! External content for the browser tests of Story 7.5: records of the reference module whose free text came from
 //! outside, written and read through the Core's own paths, and given to the Gateway over the protocol of its peer.
 //!
-//! The Core refuses every record to the Gateway until there are sessions (Story 7.6), so the answers are given here,
-//! on a socket of the test, and never by its service.
+//! No module of the product has a record with external content yet, so the answers are given here, on a socket of the
+//! test, and never by the Core's service.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -21,13 +21,14 @@ use vilicus_module_api::{DataType, Records, Value, Written};
 use vilicus_proto::client::{ApiError, InstanceState, normalized};
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
-    ExternalContent, GatewayMessage, GatewayReply, GatewayRequest, ListenerState,
+    ExternalContent, GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_proto::{SocketKind, frame};
 use vilicus_types::{
-    ClientError, ClientFacingError, EffectiveTaint, Id, Principal, Source, Taint, Tier,
+    ClientError, ClientFacingError, EffectiveTaint, Id, InstanceName, Principal, Source, Taint,
+    Tier,
 };
 
 use crate::registry::HANDLERS;
@@ -35,14 +36,26 @@ use crate::stop::{Stamps, act_as, modules, opened};
 
 type Contents = HashMap<Id, String>;
 
+/// What the Gateway is answered from.
+struct Held {
+    name: InstanceName,
+    contents: Contents,
+}
+
 /// The one session that may read them, which the browsers of the tests show.
 const SESSION: SessionSecret = SessionSecret::from_bytes([0x75; SESSION_SECRET_LEN]);
 
 /// Runs the Core over new files in `directory`, beside the `core.db` that `--create-core-db` made there, with one
 /// record for each member of the JSON object in the file
 /// `contents`, whose value is its external text. Prints an object of the ids of the records by the same names, then
-/// serves them on `socket` until SIGTERM.
-pub(crate) fn run(directory: &str, contents: &str, socket: &str) -> Result<(), StartError> {
+/// serves them on `socket`, as the instance `name`, until SIGTERM.
+pub(crate) fn run(
+    directory: &str,
+    contents: &str,
+    socket: &str,
+    name: &str,
+) -> Result<(), StartError> {
+    let name = InstanceName::new(name).expect("the name of an instance");
     let texts = fs::read(contents).expect("the contents");
     let texts: BTreeMap<String, String> = serde_json::from_slice(&texts).expect("JSON");
     let directory = PathBuf::from(directory);
@@ -87,11 +100,12 @@ pub(crate) fn run(directory: &str, contents: &str, socket: &str) -> Result<(), S
         let ids = serde_json::to_string(&ids).expect("JSON");
         println!("{ids}");
         io::stdout().flush().expect("written");
-        let contents: Arc<Contents> = Arc::new(stored.into_iter().collect());
+        let contents: Contents = stored.into_iter().collect();
+        let held = Arc::new(Held { name, contents });
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let contents = Arc::clone(&contents);
-                std::thread::spawn(move || serve(stream.expect("a connection"), &contents));
+                let held = Arc::clone(&held);
+                std::thread::spawn(move || serve(stream.expect("a connection"), &held));
             }
         });
     })
@@ -146,7 +160,7 @@ fn stored(file: &OpenFile<'_>) -> Vec<(Id, String)> {
 }
 
 /// Answers the Gateway as the Core does, and gives it the content of any record it names in the session.
-fn serve(mut stream: UnixStream, contents: &Contents) -> Result<(), frame::FrameError> {
+fn serve(mut stream: UnixStream, held: &Held) -> Result<(), frame::FrameError> {
     let kind = SocketKind::Control;
     let _: Hello = read_message(&mut stream, kind)?;
     write_message(&mut stream, kind, &HelloReply::Accepted(FIRST_VERSION))?;
@@ -156,23 +170,24 @@ fn serve(mut stream: UnixStream, contents: &Contents) -> Result<(), frame::Frame
         };
         let response = GatewayMessage::Response(Response {
             request_id: request.request_id,
-            result: answer(request.body, contents),
+            result: answer(request.body, held),
         });
         write_message(&mut stream, kind, &response)?;
     }
 }
 
-fn answer(request: GatewayRequest, contents: &Contents) -> Result<GatewayReply, ClientError> {
+fn answer(request: GatewayRequest, held: &Held) -> Result<GatewayReply, ClientError> {
     match request {
         GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(ListenerState {
             bootstrap_complete: true,
             temporary: None,
+            naming: Naming::Named(held.name.clone()),
         })),
         GatewayRequest::Instance => Ok(GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
         })),
         GatewayRequest::ExternalContent { session, id } => {
-            let html = contents.get(&id).filter(|_| session == SESSION);
+            let html = held.contents.get(&id).filter(|_| session == SESSION);
             let html = html.map(|html| normalized(html));
             let html = html.ok_or(ApiError::NotFound.to_client_error())?;
             Ok(GatewayReply::ExternalContent(ExternalContent {
@@ -180,5 +195,7 @@ fn answer(request: GatewayRequest, contents: &Contents) -> Result<GatewayReply, 
                 is_cut: false,
             }))
         }
+        // The members of `access` do what the others ask.
+        _ => Err(ApiError::Unsupported.to_client_error()),
     }
 }

@@ -2,15 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use hyper::StatusCode;
 use hyper::header::COOKIE;
+use hyper::{Method, Request, StatusCode};
 use tokio::runtime::Builder;
 use vilicus_proto::gateway::ExternalContent;
-use vilicus_types::ClientFacingError;
+use vilicus_types::{ClientFacingError, InstanceName};
 
 use super::*;
-use crate::test_support::{Answer, FakeCore, NOT_SET_UP, SESSION, SOON, scratch, session_cookie};
+use crate::listener::Kind;
+use crate::test_support::{Answer, FakeCore, NOT_SET_UP, SOON, scratch, secret, session_cookie};
 
+const NAME: &str = "vilicus.example.org";
 const HOST: &str = "vilicus.example.org:8443";
 const RECORD: &str = "/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
@@ -33,13 +35,41 @@ fn asked_with(
     cookie: &str,
     has_body: bool,
 ) -> Response<Document> {
-    let headers = HeaderMap::from_iter([(COOKIE, cookie.parse().expect("a value"))]);
+    let naming = Naming::Named(InstanceName::new(NAME).expect("a name"));
+    asked_of(core, &naming, host, method, target, cookie, has_body)
+}
+
+fn asked_of(
+    core: &FakeCore,
+    naming: &Naming,
+    host: Option<&str>,
+    method: &Method,
+    target: &str,
+    cookie: &str,
+    has_body: bool,
+) -> Response<Document> {
+    let request = Request::builder().method(method).uri(target);
+    let request = request.header(COOKIE, cookie).body(());
+    let (head, ()) = request.expect("a request").into_parts();
     let host = host.map(|host| host.parse().expect("a host"));
-    let uri = target.parse().expect("a target");
+    let entrance = Entrance {
+        kind: Kind::Content,
+        address: [10, 0, 0, 10].into(),
+        has_frame: false,
+    };
     let runtime = Builder::new_current_thread().enable_all().build();
     runtime.expect("runtime").block_on(async {
         let core = Core::at(core.socket.clone(), SOON);
-        answer(&core, None, host.as_ref(), method, &uri, &headers, has_body).await
+        answer(
+            &core,
+            None,
+            naming,
+            entrance,
+            host.as_ref(),
+            &head,
+            has_body,
+        )
+        .await
     })
 }
 
@@ -200,15 +230,15 @@ fn a_browser_is_asked_to_make_no_links_of_its_own() {
     }
 }
 
-/// D182: an id is no proof of a right. Who shows no session is answered as if there were no such record, and the Core
-/// hears of it only with the session, which it decides by.
+/// D182: an id is no proof of a right. Who shows no session is told so and nothing of the record, and the Core hears of it
+/// only with the session, which it decides by.
 #[test]
 fn content_is_asked_for_in_a_session_alone() {
     let core = FakeCore::answering(|_| Some(of("a")));
     let own = session_cookie();
     for cookie in ["", "a=b", &own[..own.len() - 1], &format!("{own}; {own}")] {
         let response = asked_with(&core, Some(HOST), &Method::GET, RECORD, cookie, false);
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{cookie}");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{cookie}");
     }
     let with_body = asked_with(&core, Some(HOST), &Method::GET, RECORD, &own, true);
     assert_eq!(with_body.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -217,7 +247,7 @@ fn content_is_asked_for_in_a_session_alone() {
     assert_eq!(response.status(), StatusCode::OK);
     let id = RECORD.rsplit('/').next().and_then(|id| Id::parse(id).ok());
     let id = id.expect("an id");
-    let session = SESSION;
+    let session = secret();
     assert_eq!(
         core.asked(),
         [GatewayRequest::ExternalContent { session, id }]
@@ -275,6 +305,40 @@ fn another_host_than_that_of_the_origin_is_refused() {
         let headers = headers_of(&response);
         let policy = directives(&headers["content-security-policy"]);
         assert_eq!(policy["frame-ancestors"], "'none'", "{host:?}");
+    }
+    assert!(core.asked().is_empty());
+}
+
+/// Story 7.6, AC10: a page of another site that has its own name lead here reads no content, whatever session its
+/// browser shows, and the Core hears of none.
+#[test]
+fn content_is_served_under_the_name_of_the_instance_alone() {
+    let core = FakeCore::answering(|_| Some(of("a")));
+    let named = Naming::Named(InstanceName::new(NAME).expect("a name"));
+    for (naming, host, status) in [
+        (
+            &named,
+            "attacker.example:8443",
+            StatusCode::MISDIRECTED_REQUEST,
+        ),
+        (&Naming::Unnamed, HOST, StatusCode::MISDIRECTED_REQUEST),
+        (&Naming::Unread, HOST, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let cookie = session_cookie();
+        let response = asked_of(
+            &core,
+            naming,
+            Some(host),
+            &Method::GET,
+            RECORD,
+            &cookie,
+            false,
+        );
+        assert_eq!(response.status(), status, "{naming:?}");
+        let headers = headers_of(&response);
+        let policy = directives(&headers["content-security-policy"]);
+        assert_eq!(policy["frame-ancestors"], "'none'", "{naming:?}");
+        assert!(text(response).ends_with("<body></body></html>\n"));
     }
     assert!(core.asked().is_empty());
 }

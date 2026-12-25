@@ -1,0 +1,100 @@
+/**
+ * What the client asks of a passkey (FR-10; Story 7.6). The browser shows its own dialog and signs; whether what it
+ * gives is good is decided by the Core alone.
+ */
+import {
+  type LoginChallenge,
+  type PasskeyAssertion,
+  routes,
+  type SessionState,
+  type StepUpPrompt,
+  type StepUpResult,
+} from "./api/client-api.generated.ts";
+import { change, isLoginChallenge, isSessionState, isStepUpResult, type Outcome, read } from "./api/request.ts";
+import { base64UrlFromBytes, bytesFromBase64Url } from "./api/values.ts";
+
+/** Why there is nothing to send. */
+export type NoAssertion =
+  /** The member said no or waited too long, or this device has no passkey for the instance: a page cannot tell. */
+  | { readonly kind: "not_given" }
+  /** The page is not at the name of the instance, for which every passkey is. */
+  | { readonly kind: "other_address" }
+  /** The browser knows no passkeys. */
+  | { readonly kind: "no_passkeys" };
+
+type Asked = Pick<LoginChallenge, "challenge" | "rp_id" | "timeout_seconds">;
+
+async function assertionFor(
+  asked: Asked,
+): Promise<NoAssertion | { readonly kind: "given"; readonly assertion: PasskeyAssertion }> {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { kind: "no_passkeys" };
+  }
+  try {
+    const credential = await navigator.credentials.get({
+      publicKey: {
+        challenge: bytesFromBase64Url(asked.challenge),
+        rpId: asked.rp_id,
+        timeout: asked.timeout_seconds * 1000,
+        userVerification: "required",
+      },
+    });
+    if (
+      !(credential instanceof PublicKeyCredential) ||
+      !(credential.response instanceof AuthenticatorAssertionResponse) ||
+      credential.response.userHandle === null
+    ) {
+      return { kind: "not_given" };
+    }
+    const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response;
+    const text = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
+    return {
+      kind: "given",
+      assertion: {
+        credential_id: text(credential.rawId),
+        client_data: text(clientDataJSON),
+        authenticator_data: text(authenticatorData),
+        signature: text(signature),
+        user_handle: text(userHandle),
+      },
+    };
+  } catch (error) {
+    const isOfAddress = error instanceof DOMException && error.name === "SecurityError";
+    return { kind: isOfAddress ? "other_address" : "not_given" };
+  }
+}
+
+/** Logs a member in with the passkey they choose. The session is in a cookie that no script sees. */
+export async function signIn(): Promise<Outcome<SessionState> | NoAssertion> {
+  const begun = await read(routes.loginChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  const { token } = begun.answer;
+  return change(routes.login, { token, assertion: given.assertion }, isSessionState);
+}
+
+/**
+ * Has the member confirm what `asked` holds, which the Core then does. The hash is made here, of the bytes that came
+ * with the prompt, from which `Confirm` also takes what it shows: the Core executes nothing else.
+ */
+export async function confirmWithPasskey(asked: StepUpPrompt): Promise<Outcome<StepUpResult> | NoAssertion> {
+  const hash = await crypto.subtle.digest("SHA-256", bytesFromBase64Url(asked.request));
+  const given = await assertionFor(asked);
+  if (given.kind !== "given") {
+    return given;
+  }
+  return change(
+    routes.stepUp,
+    {
+      request_id: asked.request_id,
+      request_hash: base64UrlFromBytes(new Uint8Array(hash)),
+      assertion: given.assertion,
+    },
+    isStepUpResult,
+  );
+}

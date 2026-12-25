@@ -13,7 +13,7 @@ use crate::alert::{Alert, InstanceAdminAlert, Intruder, SocketName};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolRefused, SpoolSize, create};
-use crate::execution::Threads;
+use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
 use crate::record::tests_call::ella;
 use crate::recovery::RecoveryRefused;
@@ -29,10 +29,10 @@ pub(super) struct Core {
     pub(super) runtime: Runtime,
     pub(super) paths: CorePaths,
     pub(super) core_db: Arc<Opening>,
-    threads: Threads,
     pub(super) writer: Writer,
     trail: Trail,
     alerts: Arc<Alerts>,
+    threads: Joined,
 }
 
 impl Core {
@@ -63,7 +63,7 @@ impl Core {
         let core_db = Arc::new(Opening::patient(size));
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), bounds);
         meanwhile(&writer);
-        let threads = Threads::new();
+        let threads = Joined::new();
         let clocks = Arc::new(SetClocks::at(noon()));
         core_db
             .open(&paths, clocks, &Arc::default(), &threads)
@@ -432,7 +432,7 @@ fn what_may_begin_follows_the_tier() {
 }
 
 /// Nobody waits for the entries of the spool while a slow writer takes them: many who ask at once are all answered
-/// in their time, with a spool that has room and with a full one, and an unlock has its place there.
+/// between a few of them, with a spool that has room and with a full one, and an unlock has its place there.
 #[test]
 fn a_long_replay_holds_nobody_up() {
     const ASKED: u8 = 16;
@@ -445,16 +445,9 @@ fn a_long_replay_holds_nobody_up() {
             entries: if is_full { waiting } else { 2 * waiting },
             reserve: 2,
         };
-        // Many times what one entry takes with this writer and a write to a busy disk, and less than the writer
-        // takes for half as many entries as are asked.
+        // Longer than it takes to ask.
         let slow = Duration::from_secs(2);
-        let bounds = Bounds {
-            append: LONG,
-            spool: Duration::from_secs(10),
-            whole: 6 * slow,
-            ..PATIENT
-        };
-        let core = Core::of_size(paths, Writer::new(), bounds, size);
+        let core = Core::of_size(paths, Writer::new(), PATIENT, size);
         core.writer.set(Mode::Refuses(AuditError::NotRecorded));
         for number in 0..waiting {
             let kept = core.append(u8::try_from(number).expect("small"));
@@ -474,7 +467,7 @@ fn a_long_replay_holds_nobody_up() {
         let kept = core
             .runtime
             .block_on(core.trail.record(Event::Authentication {
-                member: ella(),
+                member: Some(ella()),
                 how: Authentication::Unlock,
                 outcome: AuditOutcome::Done,
             }));
@@ -488,6 +481,8 @@ fn a_long_replay_holds_nobody_up() {
                 other => panic!("{is_full}: {other:?}"),
             }
         }
+        let taken = core.writer.sent() - sent;
+        assert!(taken < usize::from(ASKED / 2), "{taken} went before them");
         // One that comes after them, while the round that follows so many is under way.
         std::thread::sleep(Duration::from_millis(100));
         match core.append(250) {
@@ -675,8 +670,13 @@ fn an_entry_of_a_file_goes_past_none_that_waits() {
 fn the_emergency_set_goes_on_with_a_full_spool() {
     for how in Authentication::ALL.iter().copied() {
         let is_emergency = match how {
-            Authentication::Unlock | Authentication::Lock => true,
-            Authentication::Recovery => false,
+            Authentication::Unlock
+            | Authentication::Lock
+            | Authentication::Login
+            | Authentication::Logout => true,
+            Authentication::Recovery | Authentication::StepUp | Authentication::PasskeyAdded => {
+                false
+            }
         };
         let expected = if is_emergency {
             Standing::Emergency
@@ -707,6 +707,16 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                         assert_eq!(refused.err(), Some(Unrecorded::Away));
                         false
                     }
+                    Authentication::Login | Authentication::Logout => {
+                        let done = AuditOutcome::Done;
+                        core.trail.authenticated(Some(ella()), how, done).await;
+                        true
+                    }
+                    Authentication::StepUp | Authentication::PasskeyAdded => core
+                        .trail
+                        .ready(Tier::HumanOnly, how.standing())
+                        .await
+                        .is_ok(),
                 }
             })
         };

@@ -382,7 +382,8 @@ systemctl reload-or-restart vilicus-gateway
   name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
     HTTP, `http://<the name>:8123` for example, is no longer reached from these browsers. Names below it are not
-    concerned, nor are addresses.
+    concerned, nor are addresses. There is a second reason: browsers send the cookie of a session to every port of its
+    name, so another service at `https://<the name>:8123` would get the session of each member who opens it.
   - *If the certificate expires or is lost,* the browser refuses the instance and offers no way past the warning. No data
     is lost, the Core runs and the host's CLI works. Install a valid certificate for the same name, as above: nothing has
     to be done on the devices. With a private authority, it has to be one they trust. Watch the expiry.
@@ -396,9 +397,10 @@ systemctl reload-or-restart vilicus-gateway
   the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside
   meanwhile. It serves no certificate in this mode, that of the setup included: the setup goes through the proxy too.
   The proxy ends TLS on ports 443 and 8443, both and no other, and has a listener of the Gateway for each. It has to
-  pass on the `Host` header of the browser, port included: the Gateway refuses external content that is not asked for
-  on port 8443, and anything else that is, so a proxy that drops the port or mixes the two shows no content rather than
-  the wrong one. nginx passes it on with `proxy_set_header Host $http_host;`, Caddy by itself.
+  pass on the `Host` header of the browser, port included: the Gateway answers for no other host than the instance
+  (below), and refuses external content that is not asked for on port 8443, and anything else that is, so a proxy that
+  drops the port or mixes the two shows no content rather than the wrong one. nginx passes it on with
+  `proxy_set_header Host $http_host;`, Caddy by itself.
   The answers hold browsers to HTTPS already (HSTS, above), so the proxy adds no such header of its own.
   In `/etc/systemd/system/vilicus-gateway.socket.d/addresses.conf`, which takes the place of the generated file:
 
@@ -438,6 +440,13 @@ systemctl mask --now vilicus-gateway-setup.socket
 systemctl daemon-reload
 systemctl restart vilicus.target
 ```
+
+- **By its name.** Once the instance has a name, it answers for `https://<name>` alone, on port 443: the passkeys are
+  bound to that name, and a page of another site cannot have its own name lead here. By an address the browser then
+  gets "misdirected request" (421), except on port 8444 until the setup ended. Until the instance has a name it is the
+  other way round: it is reached by its address, and through a proxy by a private one. The Gateway learns the name from
+  the Core, so before `vilicus instance create`, and while the Core was never there, any other host gets 503. A new
+  name holds from the next `systemctl restart vilicus-gateway`.
 
 ## The address filter is required
 

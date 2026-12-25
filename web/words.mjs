@@ -69,6 +69,34 @@ export function wordsOf(api, path, source, into = new Map()) {
   return into;
 }
 
+/**
+ * The sources of `paths` by their path, each without what is declared at its top and that no other part of them names:
+ * a bundler leaves that out, and what only it named.
+ */
+export function usedOf(api, paths) {
+  const parts = paths.flatMap((path) => {
+    const source = readFileSync(path, "utf8");
+    const found = [];
+    api.createSourceFile(path, source).sourceFile.forEachChild((node) => {
+      const declared = node.kind === SyntaxKind.VariableStatement ? node.declarationList.declarations : [node];
+      const canGo = [SyntaxKind.VariableStatement, SyntaxKind.FunctionDeclaration].includes(node.kind);
+      const names = canGo ? declared.map(({ name }) => `name ${name.text.replace(/\d+$/, "")}`) : [];
+      const text = source.slice(node.pos, node.end);
+      found.push({ path, text, names, words: wordsOf(api, path, text) });
+    });
+    return found;
+  });
+  let used = parts;
+  for (let before; before !== used.length; ) {
+    before = used.length;
+    used = used.filter((part) => {
+      const isNamed = (name) => used.some((other) => other !== part && other.words.has(name));
+      return part.names.length === 0 || part.names.some(isNamed);
+    });
+  }
+  return new Map(paths.map((path) => [path, used.filter((part) => part.path === path).map(({ text }) => text).join("")]));
+}
+
 /** What `bundled` has more often than `sources`. A name of one letter is a local one the bundler may give. */
 export function moreThan(sources, bundled) {
   const isLocal = (word) => /^name _?[A-Za-z]$/.test(word);

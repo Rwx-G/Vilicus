@@ -610,6 +610,8 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_spool(SPOOL)?;
         tables.set_audit_check(&audit_check(1))?;
         tables.set_audit_loss(&audit_loss(1))?;
+        tables.set_instance_name(&instance_name("one.example.org"))?;
+        assert!(tables.insert_passkey(&passkey(1))?);
         Ok(id)
     });
     store.close().expect("closed");
@@ -635,6 +637,8 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_spool(AuditSpoolRow { next: 9, ..SPOOL })?;
         tables.set_audit_check(&audit_check(2))?;
         tables.set_audit_loss(&audit_loss(2))?;
+        tables.set_instance_name(&instance_name("two.example.org"))?;
+        tables.passkey_used(&passkey(1).credential_id, 9, true)?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -838,6 +842,70 @@ fn a_loss_of_the_audit_log_is_kept_until_it_is_removed() {
         assert_eq!(tables.audit_losses()?, []);
         Ok(())
     });
+}
+
+fn instance_name(text: &str) -> InstanceName {
+    InstanceName::new(text).expect("a name")
+}
+
+fn passkey(number: u8) -> PasskeyRow {
+    PasskeyRow {
+        member: subject(number),
+        user_handle: [number; 32],
+        credential_id: vec![number; 20],
+        public_key: vec![number; 77],
+        sign_count: 0,
+        backup_eligible: number % 2 == 1,
+        backed_up: false,
+        registered_at: at(i64::from(number)),
+    }
+}
+
+/// Story 7.6: the one name of the instance is kept, and another takes its place.
+#[test]
+fn the_name_of_the_instance_is_kept() {
+    let (dir, mut store) = created("core-name");
+    assert_eq!(within(&mut store, |tables| tables.instance_name()), None);
+    for name in ["one.example.org", "two.example.org"].map(instance_name) {
+        within(&mut store, |tables| tables.set_instance_name(&name));
+        store.close().expect("closed");
+        store = open_core(&dir, &KEY, seal()).expect("opened");
+        assert_eq!(
+            within(&mut store, |tables| tables.instance_name()),
+            Some(name)
+        );
+    }
+}
+
+/// Story 7.6: a passkey is read back as it was stored, its credential id once, and an assertion changes its
+/// counter and its backup state alone.
+#[test]
+fn the_passkeys_are_kept() {
+    let (dir, mut store) = created("core-passkeys");
+    let both = [passkey(1), passkey(2)];
+    within(&mut store, |tables| {
+        assert_eq!(tables.passkeys()?, []);
+        for one in &both {
+            assert!(tables.insert_passkey(one)?);
+        }
+        let of_another = PasskeyRow {
+            credential_id: passkey(1).credential_id,
+            ..passkey(3)
+        };
+        assert!(!tables.insert_passkey(&of_another)?);
+        tables.passkey_used(&both[1].credential_id, u32::MAX, true)
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let used = PasskeyRow {
+        sign_count: u32::MAX,
+        backed_up: true,
+        ..passkey(2)
+    };
+    let kept = within(&mut store, |tables| tables.passkeys());
+    assert_eq!(kept, [passkey(1), used]);
+    let unknown: Result<()> = store.transaction(|tables| tables.passkey_used(&[9; 20], 1, false));
+    assert!(matches!(unknown, Err(Error::CoreDbMixed)));
 }
 
 /// Who acknowledged a suspension is read back as it was given, for both of those who may.

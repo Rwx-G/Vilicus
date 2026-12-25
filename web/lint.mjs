@@ -34,19 +34,22 @@ export const ALLOWED = {
   ],
   /** Names that no module of the client declares. */
   globals: [
-    "AbortSignal", "addEventListener", "Array", "BigInt", "clearTimeout", "crypto", "customElements", "Date",
-    "document", "fetch", "history", "HTMLAnchorElement", "Intl", "location", "Map", "MutationObserver", "navigator",
-    "Object", "performance", "RangeError", "removeEventListener", "setTimeout", "Uint8Array", "URL",
+    "AbortSignal", "addEventListener", "Array", "AuthenticatorAssertionResponse", "BigInt", "clearTimeout", "crypto",
+    "customElements", "Date", "document", "DOMException", "Event", "fetch", "history", "HTMLAnchorElement", "Intl",
+    "JSON", "location", "Map", "MutationObserver", "navigator", "Number", "Object", "performance",
+    "PublicKeyCredential", "RangeError", "removeEventListener", "setTimeout", "TextDecoder", "Uint8Array", "URL",
   ],
   /** Members that the platform has on any of its objects: whose member one is, is not known here. */
   members: [
-    "activeElement", "address", "altKey", "button", "canParse", "clipboard", "code", "composedPath", "ctrlKey",
-    "define", "disconnect", "documentElement", "entries", "error", "every", "exec", "find", "focus", "format",
+    "activeElement", "address", "altKey", "at", "authenticatorData", "button", "canParse", "challenge",
+    "clientDataJSON", "clipboard", "code", "composedPath", "credentials", "ctrlKey", "decode", "define", "digest",
+    "disconnect", "dispatchEvent", "documentElement", "entries", "error", "every", "exec", "find", "focus", "format",
     "fromBase64", "get", "has", "hasOwn", "hidden", "host", "hostname", "href", "instance", "isArray", "isConnected",
-    "join", "json", "kind", "lang", "length", "links", "map", "metaKey", "method", "next", "now", "observe", "ok", "origin",
-    "page", "password", "path", "pathname", "port", "preventDefault", "push", "pushState", "querySelector",
-    "randomUUID", "replaceAll", "select", "shadowRoot", "shiftKey", "some", "startsWith", "target", "test", "timeout",
-    "title", "toBase64", "toISOString", "toString", "username", "writeText",
+    "join", "json", "kind", "lang", "length", "links", "login", "map", "metaKey", "method", "name", "next", "now",
+    "observe", "ok", "origin", "page", "password", "path", "pathname", "port", "preventDefault", "push", "pushState",
+    "querySelector", "randomUUID", "rawId", "replaceAll", "request", "response", "select", "shadowRoot", "shiftKey",
+    "signature", "size", "slice", "some", "startsWith", "stepUp", "stringify", "subtle", "target", "test", "timeout",
+    "title", "toBase64", "toISOString", "toString", "userHandle", "username", "writeText",
   ],
   /** In a template of Lit. */
   elements: [

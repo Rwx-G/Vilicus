@@ -50,6 +50,11 @@ So that I keep control of my authenticators and my alerts without opening a time
 **Then** the page is in it at once, with no step-up, and each other device of the member has it from its next answer that tells who the member is
 **And** a member who signs out sees the browser's language again
 
+**AC6 (FR-10, D183)**
+**Given** a member who has one passkey alone
+**When** they are signed in
+**Then** the web client proposes to add a second one, on another authenticator, and says why: a passkey that is lost, or that is refused because it changed, leaves only a re-enrollment or a recovery
+
 **Decision tasks:**
 - [ ] Confirm the FR-50 level for changing one's own destination. Recommended: step-up then a confirmed test notification (Story 8.1 AC4), as FR-50 states, because the destination is where recovery and veto alerts go. Gives up: a member must have a working passkey to fix a broken destination, which recovery covers.
 

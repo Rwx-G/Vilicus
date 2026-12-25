@@ -1,0 +1,260 @@
+//! The Core with members who have passkeys, for the browser tests of the web client (Story 7.6; `web/browser/`). No
+//! route of the product enrols a member (Stories 8.3 and 8.4) or has an action to confirm, so the test asks for both
+//! here, on a port of its own: one line of JSON for each request, and one for its answer.
+//!
+//! The test runs without systemd: the cgroup of the Gateway is a file it wrote, and the audit log is kept in memory.
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use vilicus_core::passkeys::access::Access;
+use vilicus_core::passkeys::step_up::{Done, NotDone, StepUpAction};
+use vilicus_core::process::{StartError, run_with_access};
+use vilicus_core::sockets::{ControlGroup, PeerUnit, UnitCgroups};
+use vilicus_core::testing::core_paths;
+use vilicus_proto::audit::{
+    AUDIT_HASH_LEN, AuditEntry, AuditHash, AuditMessage, AuditPosition, AuditReceipt, AuditReply,
+    AuditRequest,
+};
+use vilicus_proto::client::{ApiError, to_json};
+use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
+use vilicus_proto::session::SessionSecret;
+use vilicus_proto::value::Cbor;
+use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
+use vilicus_proto::{SocketKind, frame};
+use vilicus_types::{ActionName, ClientFacingError, Id, InstanceName};
+
+use crate::registry::HANDLERS;
+
+/// The id of the audit log.
+const LOG: &[u8; 16] = b"\x01\x7f\x22\xe2\x79\xb0\x7c\xc3\x98\xc4\xdc\x0c\x0c\x07\x39\x00";
+
+/// Where the test asks.
+const PORT: u16 = 7600;
+
+/// The entries of the audit log.
+type Log = Arc<Mutex<Vec<AuditEntry>>>;
+/// What was confirmed and executed.
+type Executed = Arc<Mutex<Vec<String>>>;
+
+/// Its only parameter is a text, which the test finds again in [`Executed`].
+struct Say(String);
+
+impl Wire for Say {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([("text", self.0.to_cbor())])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "Say")?;
+        let text = fields.required("text")?;
+        fields.finish()?;
+        Ok(Self(text))
+    }
+}
+
+impl StepUpAction for Say {
+    const NAME: ActionName = ActionName::from_static("testbed.say");
+    type Context = Executed;
+
+    fn run(self, _: Id, executed: Executed) -> Done<'static> {
+        Box::pin(async move {
+            if self.0 == "fails" {
+                return Err(NotDone);
+            }
+            held(&executed).push(self.0);
+            Ok(())
+        })
+    }
+}
+
+/// What the test asks. Bytes are in hexadecimal.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Asked {
+    BeginRegistration {
+        member: Id,
+    },
+    FinishRegistration {
+        id: String,
+        client_data: String,
+        attestation_object: String,
+    },
+    BeginStepUp {
+        session: String,
+        text: String,
+    },
+    EndSessions {
+        member: Id,
+    },
+    Executed {},
+    /// The action and the outcome of each entry.
+    Audited {},
+}
+
+struct Test {
+    access: Access,
+    log: Log,
+    executed: Executed,
+}
+
+struct OwnCgroup;
+
+impl UnitCgroups for OwnCgroup {
+    fn control_group<'a>(&'a self, unit: &'a PeerUnit) -> ControlGroup<'a> {
+        Box::pin(async move { Ok(format!("/{unit}")) })
+    }
+}
+
+/// Runs the Core over a new `core.db` in `directory`, as the instance `name`, until SIGTERM.
+pub(crate) fn run(directory: &str, name: &str) -> Result<(), StartError> {
+    let directory = Path::new(directory);
+    let name = InstanceName::new(name).expect("the name of an instance");
+    let audit = directory.join("audit.sock");
+    let writer = audit.clone();
+    let paths = core_paths(directory);
+    let cgroups = Arc::new(OwnCgroup);
+    run_with_access(HANDLERS, paths, audit, cgroups, |access| async move {
+        // The Core hardens its process while it has one thread.
+        let log = Log::default();
+        listen_for_entries(&writer, Arc::clone(&log));
+        access.name_instance(name).await.expect("named");
+        let test = Test {
+            access,
+            log,
+            executed: Executed::default(),
+        };
+        let listener = TcpListener::bind(("127.0.0.1", PORT)).expect("bound");
+        println!("the instance has its name");
+        for client in listener.incoming() {
+            if let Err(error) = test.serve(client.expect("a client")).await {
+                println!("the test asked nothing: {error}");
+            }
+        }
+    })
+}
+
+impl Test {
+    async fn serve(&self, mut client: TcpStream) -> io::Result<()> {
+        let mut line = String::new();
+        BufReader::new(&client).read_line(&mut line)?;
+        let answer = match self.answer(serde_json::from_str(&line)?).await {
+            Ok(answer) => json!({ "answer": answer }),
+            Err(error) => json!({ "refused": error.code().to_string() }),
+        };
+        writeln!(client, "{answer}")
+    }
+
+    async fn answer(&self, asked: Asked) -> Result<Value, ApiError> {
+        Ok(match asked {
+            Asked::BeginRegistration { member } => {
+                let prompt = self.access.begin_registration(member).await?;
+                let held: Vec<_> = prompt.held.iter().map(|id| hex(id)).collect();
+                json!({
+                    "id": hex(&prompt.id),
+                    "challenge": hex(prompt.challenge.as_bytes()),
+                    "rp_id": prompt.rp_id,
+                    "user_handle": hex(&prompt.user_handle),
+                    "held": held,
+                    "algorithms": prompt.algorithms,
+                })
+            }
+            Asked::FinishRegistration {
+                id,
+                client_data,
+                attestation_object,
+            } => {
+                let id = bytes(&id).try_into().expect("the id of a registration");
+                let (client_data, object) = (bytes(&client_data), bytes(&attestation_object));
+                let finished = self.access.finish_registration(&id, &client_data, &object);
+                finished.await?;
+                Value::Null
+            }
+            Asked::BeginStepUp { session, text } => {
+                let secret = SessionSecret::from_text(&session).expect("a session");
+                let executed = Arc::clone(&self.executed);
+                let begun = self.access.begin_step_up(&secret, Say(text), executed);
+                serde_json::from_str(to_json(&begun.await?).as_str()).expect("JSON")
+            }
+            Asked::EndSessions { member } => self.access.end_sessions_of(member).into(),
+            Asked::Executed {} => held(&self.executed).clone().into(),
+            Asked::Audited {} => {
+                let log = held(&self.log);
+                let entries = log.iter();
+                entries
+                    .map(|entry| format!("{} {:?}", entry.action.as_str(), entry.outcome))
+                    .collect()
+            }
+        })
+    }
+}
+
+fn held<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn bytes(hex: &str) -> Vec<u8> {
+    let digits: Vec<_> = hex.chars().map(|digit| digit.to_digit(16)).collect();
+    let byte = |pair: &[Option<u32>]| match pair {
+        [Some(high), Some(low)] => u8::try_from(high * 16 + low).ok(),
+        _ => None,
+    };
+    let bytes: Option<_> = digits.chunks(2).map(byte).collect();
+    bytes.expect("hexadecimal")
+}
+
+/// An audit writer on `socket`, which keeps each entry in `log`.
+fn listen_for_entries(socket: &Path, log: Log) {
+    let listener = UnixListener::bind(socket).expect("bound");
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let log = Arc::clone(&log);
+            std::thread::spawn(move || record(client.expect("a client"), &log));
+        }
+    });
+}
+
+fn record(mut client: UnixStream, log: &Log) -> Option<()> {
+    const KIND: SocketKind = SocketKind::Control;
+    let own_log = Id::from_bytes(*LOG).expect("an id");
+    let _: Hello = frame::read_message(&mut client, KIND).ok()?;
+    frame::write_message(&mut client, KIND, &HelloReply::Accepted(FIRST_VERSION)).ok()?;
+    loop {
+        let asked: AuditMessage = frame::read_message(&mut client, KIND).ok()?;
+        let answer: AuditMessage = match asked {
+            Message::Request(Request {
+                request_id, body, ..
+            }) => {
+                let reply = match body {
+                    AuditRequest::Append(entry) => {
+                        let mut log = held(log);
+                        log.push(*entry);
+                        AuditReply::Recorded(AuditReceipt {
+                            log: own_log,
+                            position: AuditPosition {
+                                sequence: log.len() as u64,
+                                hash: AuditHash([0; AUDIT_HASH_LEN]),
+                            },
+                        })
+                    }
+                    _ => AuditReply::Ready(own_log),
+                };
+                Message::Response(Response {
+                    request_id,
+                    result: Ok(reply),
+                })
+            }
+            _ => Message::Pong,
+        };
+        frame::write_message(&mut client, KIND, &answer).ok()?;
+    }
+}

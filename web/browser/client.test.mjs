@@ -1,7 +1,8 @@
 // Story 7.3, AC2 and AC4 to AC7, and Story 7.4, AC2, in real browsers (web/browser/run.sh).
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { chromium, firefox } from "playwright";
+import { setTimeout as pause } from "node:timers/promises";
+import { chromium } from "playwright";
 
 import { bundle } from "../build.mjs";
 import { errorsOfApi } from "../catalogs.mjs";
@@ -10,6 +11,7 @@ import { AGAIN_MS, SILENCE_MS } from "../src/instance.ts";
 import { languages } from "../src/language.ts";
 import { pages } from "../src/pages.ts";
 import { textIn } from "../src/text.ts";
+import { BROWSERS, launch } from "./browsers.mjs";
 import { proxy, witness } from "./server.mjs";
 
 const NAME = process.env.NAME;
@@ -22,14 +24,6 @@ const SET = `https://${NAME}:9447`;
 const PROBED = `https://${NAME}:9445`;
 const CONTROL = `https://${NAME}:9446`;
 const SHOTS = "/tmp/shots";
-
-/** The versions of web/browser/Dockerfile. */
-const BROWSERS = [
-  { name: "chrome-current", engine: chromium, version: "159.0.8154.112" },
-  { name: "chrome-previous", engine: chromium, version: "158.0.8127.107" },
-  { name: "firefox-current", engine: firefox, version: "162.0.2" },
-  { name: "firefox-previous", engine: firefox, version: "161.0.1" },
-];
 
 /** A desktop, and what an Android phone says it is: its screen, its touch and its name. */
 function devices({ engine, version }) {
@@ -69,6 +63,11 @@ let content;
 /** What the Core of `ANSWERED` says, and how often it was asked. */
 let answer;
 let asked = 0;
+/** What it says of the session. */
+let session;
+/** How often it was asked, and what its answer waits for. */
+let sessionsAsked = 0;
+let sessionHeld = Promise.resolve();
 /** Whether the script of the client does not come. */
 let isScriptGone = false;
 /** What the answer of the Core waits for. */
@@ -95,6 +94,11 @@ before(async () => {
   });
   content = await witness(8443, { "/leaves": html(`<script>location = "https://${NAME}:9444/left";</script>`) });
   const answered = (script) => async (path, own) => {
+    if (path === routes.session.path) {
+      sessionsAsked += 1;
+      await sessionHeld;
+      return session;
+    }
     if (path !== routes.instance.path) {
       return isModule(path) ? script(own) : own;
     }
@@ -126,15 +130,12 @@ for (const browser of BROWSERS) {
       let faults;
 
       before(async () => {
-        const isChrome = engine === chromium;
-        launched = await engine.launch({
-          executablePath: isChrome ? `/browsers/${name}/chrome-linux64/chrome` : `/browsers/${name}/firefox/firefox`,
-          ...(isChrome ? { args: [`--ignore-certificate-errors-spki-list=${process.env.SPKI}`] } : { channel: "moz-firefox" }),
-        });
+        launched = await launch(browser);
       });
       after(() => launched.close());
 
       async function open(more = {}) {
+        session = refusal("session.ended", "not_retryable");
         await context?.close();
         context = await launched.newContext({ ...options, ...more });
         // It listens and tries nothing, so it may come from outside the page.
@@ -260,8 +261,8 @@ for (const browser of BROWSERS) {
       test("each state of the instance is told, and none breaks a rule", async () => {
         const cases = [
           [json(200, { bootstrap_complete: false }), "instance.not_set_up", "instance.not_set_up.explanation", true],
-          [json(200, { bootstrap_complete: true }), "instance.signed_out", "instance.signed_out.explanation", false],
-          [json(200, { bootstrap_complete: true, newer: 1 }), "instance.signed_out", "instance.signed_out.explanation", false],
+          [json(200, { bootstrap_complete: true }), "session.signed_out", "session.signed_out.explanation", true],
+          [json(200, { bootstrap_complete: true, newer: 1 }), "session.signed_out", "session.signed_out.explanation", true],
           [json(200, { other: 1 }), "instance.unreachable", "instance.unreachable.explanation", true],
           [{ ...json(200, ""), body: "<b>a proxy</b>" }, "instance.unreachable", "instance.unreachable.explanation", true],
           [null, "instance.unreachable", "instance.unreachable.explanation", true],
@@ -281,6 +282,16 @@ for (const browser of BROWSERS) {
           assert.equal(await page.getByRole("button").count(), hasButton ? 1 : 0, explanation);
           assert.equal(await page.title(), text("page.title", { page: text(heading) }));
           await assertNothingKept();
+        }
+        answer = json(200, { bootstrap_complete: true });
+        for (const [given, heading, action] of [
+          [json(200, { member: "a" }), "session.signed_in", "action.sign_out"],
+          [refusal("core.stopping", "retryable"), "instance.unavailable", "action.again"],
+        ]) {
+          session = given;
+          await page.goto(`${ANSWERED}/`);
+          await title(heading).waitFor();
+          assert.equal(await page.getByRole("button").textContent().then((shown) => shown.trim()), text(action));
         }
         await assertClean();
       });
@@ -306,7 +317,7 @@ for (const browser of BROWSERS) {
         assert.equal((await focused())[0], "button");
         answer = json(200, { bootstrap_complete: true });
         await page.keyboard.press("Enter");
-        await title("instance.signed_out").waitFor();
+        await title("session.signed_out").waitFor();
         assert.equal(asked, before + 2);
         // The button is gone: a reader goes on from the title, and not from the top of the page.
         await page.waitForFunction(() => document.activeElement.shadowRoot?.activeElement?.localName === "h1");
@@ -321,7 +332,7 @@ for (const browser of BROWSERS) {
           globalThis.isSame = true;
         });
         await page.getByRole("link", { name: text("not_found.home") }).click();
-        await title("instance.signed_out").waitFor();
+        await title("session.signed_out").waitFor();
         assert.equal(new URL(page.url()).pathname, "/");
         assert.equal(await page.evaluate(() => document.activeElement.shadowRoot.activeElement.localName), "h1");
         await page.getByRole("link", { name: text("name") }).focus();
@@ -337,7 +348,7 @@ for (const browser of BROWSERS) {
         await page.goto(`${ANSWERED}/`);
         await title("instance.unavailable").waitFor();
         answer = json(200, { bootstrap_complete: true });
-        await title("instance.signed_out").waitFor({ timeout: AGAIN_MS + 5000 });
+        await title("session.signed_out").waitFor({ timeout: AGAIN_MS + 5000 });
       });
 
       test("it fits a small screen, in both schemes, and nothing moves", async () => {
@@ -412,12 +423,12 @@ for (const browser of BROWSERS) {
         answer = json(200, { bootstrap_complete: true });
         await open({ locale: "fr-FR" });
         await page.goto(`${SET}/`);
-        await title("instance.signed_out", "fr").waitFor();
+        await title("session.signed_out", "fr").waitFor();
         for (const [chosen, shown] of [["en", "en"], ["fr", "fr"], ["en", "en"], [undefined, "fr"]]) {
           await page.evaluate((language) => globalThis.setLanguage(language), chosen);
-          await title("instance.signed_out", shown).waitFor();
+          await title("session.signed_out", shown).waitFor();
           assert.equal(await documentLanguage(), shown);
-          assert.equal(await page.title(), textIn(shown, "page.title", { page: textIn(shown, "instance.signed_out") }));
+          assert.equal(await page.title(), textIn(shown, "page.title", { page: textIn(shown, "session.signed_out") }));
         }
         await assertClean();
         await assertNothingKept();
@@ -456,9 +467,29 @@ for (const browser of BROWSERS) {
           await title("instance.asking").waitFor();
           assert.equal(await main.getByRole("status").getByText(text("instance.asking.explanation")).count(), 1);
           release();
-          await title("instance.signed_out").waitFor();
+          await title("session.signed_out").waitFor();
           await assertClean();
         } finally {
+          release();
+        }
+      });
+
+      test("a page with a setup that ended says nothing until it knows who is signed in", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const { promise, resolve } = Promise.withResolvers();
+        sessionHeld = promise;
+        const before = sessionsAsked;
+        const release = await openHeld(`${ANSWERED}/`);
+        try {
+          release();
+          while (sessionsAsked === before) {
+            await pause(10);
+          }
+          assert.equal((await page.getByRole("main").innerText()).trim(), "");
+          resolve();
+          await title("session.signed_out").waitFor();
+        } finally {
+          resolve();
           release();
         }
       });
@@ -478,14 +509,14 @@ for (const browser of BROWSERS) {
         answer = json(200, { bootstrap_complete: true });
         await open({ locale: "en-GB" });
         await page.goto(`${SET}/`);
-        await title("instance.signed_out").waitFor();
+        await title("session.signed_out").waitFor();
         await page.evaluate(() => {
           const shell = document.querySelector("vilicus-shell");
           shell.remove();
           globalThis.setLanguage("fr");
           document.body.append(shell);
         });
-        await title("instance.signed_out", "fr").waitFor();
+        await title("session.signed_out", "fr").waitFor();
       });
 
       test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {
@@ -505,11 +536,11 @@ for (const browser of BROWSERS) {
             globalThis.setLanguage("fr");
           });
           release();
-          await title("instance.signed_out", "fr").waitFor();
+          await title("session.signed_out", "fr").waitFor();
           const said = (await page.evaluate(() => globalThis.said)).filter((words) => words !== "");
           assert.ok(said.length > 0);
           for (const words of said) {
-            assert.ok(words.startsWith(textIn("fr", "instance.signed_out")), words);
+            assert.ok(words.startsWith(textIn("fr", "session.signed_out")), words);
           }
           await assertClean();
         } finally {
@@ -541,11 +572,14 @@ for (const browser of BROWSERS) {
 
       test("Story 7.4: every state fits a small phone with letters twice as large, in each language", async () => {
         const notSetUp = json(200, { bootstrap_complete: false });
+        const isSignedIn = json(200, { bootstrap_complete: true });
+        const nobody = session;
         const states = [
           ...errorsOfApi().map((key) => refusal(key.replace("error.", ""), "retryable")),
           ...["retryable", "not_retryable", "newer_class"].map((retry_class) => refusal("newer.code", retry_class)),
           notSetUp,
           json(200, { bootstrap_complete: true }),
+          isSignedIn,
           null,
         ];
         for (const language of languages) {
@@ -553,6 +587,7 @@ for (const browser of BROWSERS) {
           for (const path of ["/", "/nothing"]) {
             for (const state of path === "/" ? states : [states[0]]) {
               answer = state;
+              session = state === isSignedIn ? json(200, { member: "a" }) : nobody;
               await page.goto(`${ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");
               await page.getByRole("heading", { level: 1 }).filter({ hasNotText: asking }).waitFor();
@@ -640,7 +675,7 @@ for (const browser of BROWSERS) {
 
       test("screenshots", async () => {
         const states = [
-          ["signed-out", json(200, { bootstrap_complete: true }), "instance.signed_out"],
+          ["signed-out", json(200, { bootstrap_complete: true }), "session.signed_out"],
           ["not-available", refusal("gateway.core_unavailable", "retryable"), "instance.unavailable"],
         ];
         for (const language of languages) {

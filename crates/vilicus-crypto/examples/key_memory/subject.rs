@@ -149,6 +149,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "audit-spool" => audit_spool(material, core),
         "audit-chain" => audit_chain(material, core),
         "setup-certificate" => setup_certificate(&file, core),
+        "login-challenge" => login_challenge(&file, core),
         "set-mac" => set_mac(&file, core),
         "hpke-wrap" => hpke_wrap(&file, material, core),
         "hpke-open" => hpke_open(&file, material, core),
@@ -687,6 +688,25 @@ fn setup_certificate(file: &File, core: bool) -> Result<()> {
         std::hint::black_box(&signature);
         pause("LIVE");
         drop((key, encoded, pair));
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
+/// Story 7.6: a planted key gives the challenge of a login. The default shape is as in [`core_rows_mac`].
+fn login_challenge(file: &File, core: bool) -> Result<()> {
+    if core {
+        let key = testing::login_challenge_key(material::planted(file, material::LOGIN_KEY)?);
+        measured("login-challenge", || key.challenge(&[7; 16], 1))?;
+        pause("LIVE");
+        drop(key);
+    } else {
+        let key = planted_plain(file, material::LOGIN_KEY, "login-key")?;
+        let mac_key = hmac::Key::new(hmac::HMAC_SHA256, &key[32..]);
+        let tag = hmac::sign(&mac_key, &[7; 32]);
+        std::hint::black_box(&tag);
+        pause("LIVE");
+        drop((key, mac_key, tag));
     }
     pause("DROPPED");
     Ok(())

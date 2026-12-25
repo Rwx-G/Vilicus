@@ -49,6 +49,11 @@ kinds!(
     Unlock,
     Lock,
     Recovery,
+    Login,
+    Logout,
+    StepUpRefusal,
+    PasskeyAdded,
+    Confirmed,
     Intrusion,
 );
 
@@ -73,7 +78,12 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::Unlock => Kind::Unlock,
             Authentication::Lock => Kind::Lock,
             Authentication::Recovery => Kind::Recovery,
+            Authentication::Login => Kind::Login,
+            Authentication::Logout => Kind::Logout,
+            Authentication::StepUp => Kind::StepUpRefusal,
+            Authentication::PasskeyAdded => Kind::PasskeyAdded,
         },
+        Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::Intrusion { .. } => Kind::Intrusion,
     }
 }
@@ -82,10 +92,11 @@ const _: fn(&Recorded<'_>, Option<&AdminRequest>) -> Kind = kind;
 
 /// A Core with a household partition and `core.db`, all of whose entries go to one writer.
 struct Core {
-    instance: Instance,
     writers: Arc<PartitionWriters>,
     clocks: Arc<SetClocks>,
     admin: AdminService,
+    /// Dropped last: it waits for the threads the others keep.
+    instance: Instance,
 }
 
 impl Core {
@@ -100,7 +111,7 @@ impl Core {
         let on = Arc::<SetClocks>::clone(&clocks);
         let alerts = Arc::new(Alerts::default());
         core_db
-            .open(&paths, on, &alerts, &Threads::new())
+            .open(&paths, on, &alerts, &instance.execution.threads)
             .expect("opened");
         let admin = AdminService::new(core_db, instance.execution.trail().clone());
         Self {
@@ -113,6 +124,13 @@ impl Core {
 
     fn wait<T>(&self, future: impl Future<Output = T>) -> T {
         self.instance.runtime.block_on(future)
+    }
+
+    /// What the ceremonies of the passkeys record, whose own tests are beside them.
+    fn authenticate(&self, how: Authentication, action: &'static str) -> &'static str {
+        let trail = self.instance.execution.trail();
+        self.wait(trail.authenticated(Some(ella()), how, AuditOutcome::Done));
+        action
     }
 
     /// Makes `kind` happen once, and gives the action its entry is to name.
@@ -209,6 +227,22 @@ impl Core {
                 assert!(matches!(recovered, Ok(Err(RecoveryRefused::WrongSecret))));
                 "member.recover"
             }
+            Kind::Login => self.authenticate(Authentication::Login, "member.login"),
+            Kind::Logout => self.authenticate(Authentication::Logout, "member.logout"),
+            Kind::StepUpRefusal => self.authenticate(Authentication::StepUp, "member.step_up"),
+            Kind::PasskeyAdded => {
+                self.authenticate(Authentication::PasskeyAdded, "member.add_passkey")
+            }
+            Kind::Confirmed => {
+                let audited = audited();
+                let recorded = trail.record(Recorded::Confirmed {
+                    member: ella(),
+                    audited: &audited,
+                    outcome: AuditOutcome::Done,
+                });
+                self.wait(recorded).expect("recorded");
+                "test.act"
+            }
             Kind::Intrusion => {
                 trail.intruder_refused(&SocketName::Admin, Intruder::NotRoot, drop);
                 "socket.connect"
@@ -232,9 +266,16 @@ fn each_kind_of_event_has_one_entry() {
         assert_eq!(entries.len(), 1, "{kind:?}: {entries:?}");
         assert_eq!(entries[0].action.as_str(), action, "{kind:?}");
         let principal = match kind {
-            Kind::Action | Kind::Refusal | Kind::Unlock | Kind::Lock | Kind::Recovery => {
-                Principal::Member
-            }
+            Kind::Action
+            | Kind::Refusal
+            | Kind::Unlock
+            | Kind::Lock
+            | Kind::Recovery
+            | Kind::Login
+            | Kind::Logout
+            | Kind::StepUpRefusal
+            | Kind::PasskeyAdded
+            | Kind::Confirmed => Principal::Member,
             Kind::Reaction => Principal::Event,
             Kind::ClockState
             | Kind::ClockAcknowledge

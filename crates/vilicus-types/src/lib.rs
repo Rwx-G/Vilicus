@@ -92,6 +92,7 @@ mod effect;
 mod error;
 mod exception_class;
 mod id;
+mod instance_name;
 mod label;
 mod limits;
 mod name;
@@ -129,6 +130,7 @@ pub use effect::EffectOutcome;
 pub use error::{ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass};
 pub use exception_class::ExceptionClass;
 pub use id::{Id, IdError};
+pub use instance_name::InstanceName;
 pub use label::{
     VOCABULARY_LABEL_MAX_LEN, VOCABULARY_LABEL_SEPARATORS, is_vocabulary_label,
     is_vocabulary_label_letter,
@@ -137,8 +139,9 @@ pub use limits::{
     ADULT_VETO_DELAY, CAPABILITY_TOKEN_DEFAULT_BUDGET, CAPABILITY_TOKEN_LIFETIME,
     CLOCK_JUMP_THRESHOLD, DEFAULT_AUDIT_SPOOL_ENTRIES, DEFAULT_BACKUP_INTERVAL,
     DEFAULT_CERTIFICATE_ALERT_LEAD_TIME, DELAY_DISAGREEMENT_THRESHOLD, EVENT_DELIVERY_ATTEMPTS,
-    HANDLER_TIME_BUDGET, HOME_JOURNAL_RETENTION, OUTBOX_RETENTION, OperatorSetting, RECOVERY_CAP,
-    RECOVERY_WAIT, REQUEST_LIFETIME, UNDO_JOURNAL_RETENTION, UNLOCK_WINDOW_DEFAULT,
+    HANDLER_TIME_BUDGET, HOME_JOURNAL_RETENTION, OUTBOX_RETENTION, OperatorSetting,
+    PASSKEY_CEREMONY_SLACK, PASSKEY_PROMPT_TIMEOUT, RECOVERY_CAP, RECOVERY_WAIT, REQUEST_LIFETIME,
+    SESSION_IDLE, SESSION_LIFETIME, UNDO_JOURNAL_RETENTION, UNLOCK_WINDOW_DEFAULT,
     UNLOCK_WINDOW_MAX,
 };
 pub use name::NameError;

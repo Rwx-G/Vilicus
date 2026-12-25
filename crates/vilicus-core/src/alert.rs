@@ -174,6 +174,13 @@ pub enum AdultsAlert {
     /// There is no `wrappers.db`, and `core.db` knows that there was one: nobody can unlock until it
     /// is put back.
     WrappersMissing,
+    /// The signature counter of a passkey of a member did not go up: a copy of it may have been used. It was
+    /// refused, and is until its counter is past the last one seen (Story 7.6). Raised once in a while for each
+    /// member.
+    PasskeyCounter {
+        /// The member.
+        member: Id,
+    },
     /// `core.db` knew no counter for `wrappers.db`, being new: an older `wrappers.db` put in its place
     /// before now would not have been found (D155).
     WrappersUnchecked,
@@ -212,6 +219,11 @@ impl fmt::Display for AdultsAlert {
             }
             Self::WrappersMissing => formatter
                 .write_str("wrappers.db is missing: nobody can unlock until it is put back"),
+            Self::PasskeyCounter { member } => write!(
+                formatter,
+                "member {member}: a passkey was refused, since its counter did not go up; it may have been \
+                 copied, and is to be removed and registered again"
+            ),
             Self::WrappersUnchecked => formatter.write_str(
                 "core.db is new: an older wrappers.db would not have been found until now",
             ),

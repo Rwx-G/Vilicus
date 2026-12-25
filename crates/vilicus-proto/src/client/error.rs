@@ -90,6 +90,10 @@ client_errors! {
     ApiError {
         /// The request names no host, several, or something that is none.
         BadHost: "gateway.bad_host", NotRetryable;
+        /// The request is for another host than this instance.
+        OtherHost: "gateway.other_host", NotRetryable;
+        /// The request was made by a page of another site, or does not say which page made it.
+        CrossSite: "gateway.cross_site", NotRetryable;
         /// The API has no such path.
         NotFound: "gateway.not_found", NotRetryable;
         /// The path is there, for other methods.
@@ -102,6 +106,10 @@ client_errors! {
         BodyInvalid: "gateway.body_invalid", NotRetryable;
         /// The body holds more than one request to the Core can.
         BodyTooLarge: "gateway.body_too_large", NotRetryable;
+        /// The body does not say that it is JSON.
+        BodyNotJson: "gateway.body_not_json", NotRetryable;
+        /// The body did not come in time. Nothing ran.
+        BodyTooSlow: "gateway.body_too_slow", Retryable;
         /// The Core does not run, or did not answer. Nothing changed.
         CoreUnavailable: "gateway.core_unavailable", Retryable;
         /// The Core did not answer a request that changes something, or its answer was lost.
@@ -119,6 +127,41 @@ client_errors! {
         Unsendable: "core.unsendable", UnknownOutcome;
         /// The Core does not take this request here. Nothing ran.
         Unsupported: "core.unsupported", NotRetryable;
+        /// The Core cannot read or write its data now. Nothing changed.
+        StorageUnavailable: "core.storage_unavailable", Retryable;
+        /// The audit log cannot take the entry of the action now, so the action did not run.
+        NotRecorded: "core.not_recorded", Retryable;
+        /// The instance has no name yet, and no passkey can be used before it has.
+        NoInstanceName: "instance.no_name", NotRetryable;
+        /// The passkey is refused. Which check refused it is in the audit log.
+        LoginRefused: "login.refused", NotRetryable;
+        /// The passkey signed, and can be copied where it could not when it was registered, or the other way round:
+        /// it is refused for good, and its member registers it again.
+        PasskeyChanged: "passkey.changed", NotRetryable;
+        /// The challenge is over, or was used. A login begins again with another.
+        LoginExpired: "login.expired", NotRetryable;
+        /// The registration is over, or was ended before.
+        RegistrationExpired: "registration.expired", NotRetryable;
+        /// The passkey cannot be registered. Which check refused it is in the audit log.
+        RegistrationRefused: "registration.refused", NotRetryable;
+        /// Nobody is logged in here, or no more: the member logs in again.
+        SessionEnded: "session.ended", NotRetryable;
+        /// The session has no such request to confirm.
+        StepUpUnknown: "step_up.unknown", NotRetryable;
+        /// What was confirmed is not the request the Core holds.
+        StepUpAltered: "step_up.altered", NotRetryable;
+        /// The request was confirmed or tried already. Each is good for one attempt.
+        StepUpUsed: "step_up.used", NotRetryable;
+        /// The request is over.
+        StepUpExpired: "step_up.expired", NotRetryable;
+        /// The passkey is refused, or is not of the member who asked. Nothing ran.
+        StepUpRefused: "step_up.refused", NotRetryable;
+        /// It was confirmed, and could not be done. Nothing changed.
+        StepUpFailed: "step_up.failed", NotRetryable;
+        /// It was done, and its entry is not known to be in the audit log yet.
+        StepUpUnrecorded: "step_up.unrecorded", NotRetryable;
+        /// It was confirmed, and is not known to be done.
+        StepUpInDoubt: "step_up.in_doubt", UnknownOutcome;
     }
 }
 

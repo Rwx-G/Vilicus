@@ -1,8 +1,10 @@
 //! The threads that may use a database: the end of the process leaves none behind.
 //!
-//! A thread that used SQLCipher has state of OpenSSL's random generator, which a destructor frees once the
-//! thread's body has returned. `OPENSSL_cleanup`, an exit handler, frees the same state: beside such a
-//! destructor it frees it twice. So a thread whose work is over is not over yet, and only a join says that it is.
+//! Two exit handlers free what such a thread uses. That of SQLCipher frees the heap its key material is in, which a
+//! thread still at work reads: a file that closes beside it crashes the process. And a thread that used SQLCipher
+//! has state of OpenSSL's random generator, which a destructor frees once the thread's body has returned.
+//! `OPENSSL_cleanup` frees the same state: beside such a destructor it frees it twice. So a thread whose work is
+//! over is not over yet, and only a join says that it is.
 
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -141,6 +143,44 @@ pub(crate) mod tests {
         /// Has the calling thread run it as it ends.
         pub(crate) fn leave_to_this_thread(self) {
             DESTRUCTOR.set(Some(self));
+        }
+    }
+
+    /// The threads of a test, which waits for their end as it drops this: the test harness ends the process as `main`
+    /// does. Dropped after all that keeps them at work, so it is the last field, or bound before that.
+    pub(crate) struct Joined(Threads);
+
+    impl Joined {
+        pub(crate) fn new() -> Self {
+            Self(Threads::new())
+        }
+
+        pub(crate) fn of(threads: &Threads) -> Self {
+            Self(threads.clone())
+        }
+    }
+
+    impl std::ops::Deref for Joined {
+        type Target = Threads;
+
+        fn deref(&self) -> &Threads {
+            &self.0
+        }
+    }
+
+    impl Drop for Joined {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                return;
+            }
+            let deadline = StdInstant::now() + LONG;
+            while !self.lock().iter().all(JoinHandle::is_finished) {
+                assert!(StdInstant::now() < deadline, "something keeps a thread");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for thread in std::mem::take(&mut *self.lock()) {
+                let _ = thread.join();
+            }
         }
     }
 

@@ -13,7 +13,8 @@ use vilicus_types::{ModuleName, Partition};
 use super::*;
 use crate::audit::tests::{Mode, PATIENT, Writer, recording};
 use crate::clock::testing::SetClocks;
-use crate::core_db::tests::{SMALL, new_paths, utc};
+use crate::core_db::Opening;
+use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{self, BesideNewCoreDb};
 use crate::deadlines::StartDeadline;
 use crate::execution::threads::tests::Destructor;
@@ -40,7 +41,7 @@ fn started_with(writer: &Writer) -> (Runtime, Execution) {
         cores,
         writer.socket.clone(),
         PATIENT,
-        SMALL,
+        Opening::default(),
     )
     .expect("started")
 }
@@ -246,6 +247,7 @@ fn a_second_core_opens_no_file_of_the_first() {
         "{refused}"
     );
     assert!(before == files_of(&paths), "a file of the first changed");
+    until_ended(first_runtime, &first, |_| Ok(())).expect("ended");
 }
 
 /// The host of the tests has no directory of the peers: the Core serves its CLI all the same.
@@ -256,7 +258,15 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
     let started = |runtime: &Runtime| {
         let directory = optional(&directory);
         let sockets = prepare(runtime, &execution, &paths, &directory, &Stop::default())?;
-        listen_gateway(sockets.as_ref().expect("open"));
+        let sockets = sockets.as_ref().expect("open");
+        let access = access_of(&execution);
+        listen_gateway(
+            sockets,
+            Arc::new(units_helper()),
+            Setup::default(),
+            access,
+            execution.trail(),
+        );
         Ok(())
     };
     until_ended(runtime, &execution, started).expect("started");

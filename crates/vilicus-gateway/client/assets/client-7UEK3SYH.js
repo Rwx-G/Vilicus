@@ -598,6 +598,11 @@ var routes = {
    * it, and the one before is good for this question alone, until the new one is used.
    */
   sessionId: { method: "GET", path: "/api/v1/session/id", takesId: false, changesState: false, inSession: true },
+  /**
+   * Opens the stream of the changes that the member may read, as server-sent events: the data of each is one
+   * answer. It is the one stream of the session, and does not make the session last longer.
+   */
+  changes: { method: "GET", path: "/api/v1/changes", takesId: false, changesState: false, inSession: true },
   /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
   proofChallenge: { method: "POST", path: "/api/v1/session/proof/challenge", takesId: false, changesState: false, inSession: true },
   /** Proves it, and the session goes on. */
@@ -619,6 +624,7 @@ var signing = {
   possessionDomain: "vilicus/v1/device-pop",
   sessionDomain: "vilicus/v1/session"
 };
+var byItself = "by-itself";
 
 // src/api/values.ts
 var UINT64_END = 2n ** 64n;
@@ -812,19 +818,47 @@ function openSession(login, idOf) {
 var ANSWER_MS = 5e4;
 var NEW_ID_MS = 1e4;
 var never = new AbortController().signal;
+var OPEN_MS = 1e4;
+var within = (signal, time) => AbortSignal.any([signal, AbortSignal.timeout(time)]);
 function read(route, isAnswer, ...id) {
   return readUntil(never, route, isAnswer, ...id);
 }
 function readUntil(signal, route, isAnswer, ...id) {
   return ask(route, [route.path, ...id].join("/"), null, isAnswer, signal);
 }
+function readAgain(signal, route, isAnswer, ...id) {
+  return ask(route, `${[route.path, ...id].join("/")}?${byItself}`, null, isAnswer, signal);
+}
+async function openStream({ method, path }, signal) {
+  const late = new AbortController();
+  const timer = setTimeout(() => {
+    late.abort();
+  }, OPEN_MS);
+  const both = AbortSignal.any([signal, late.signal]);
+  try {
+    const sent = await inTurn((turn) => sendInTurn(turn, method, `${path}?${byItself}`, null, () => both));
+    if (sent.kind === "unsigned") {
+      return { kind: sent.why === "busy" ? "unavailable" : "refused" };
+    }
+    const { response } = sent;
+    if (response.ok && response.body !== null) {
+      return { kind: "open", body: response.body };
+    }
+    const error = await response.json();
+    return { kind: isApiError(error) && error.retry_class === "not_retryable" ? "refused" : "unavailable" };
+  } catch {
+    return { kind: "unavailable" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function change(route, body, isAnswer, callId = newCallId()) {
   const call = { call_id: callId, body };
   const outcome = await ask(route, route.path, JSON.stringify(call), isAnswer, never);
   return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
 }
-async function sendInTurn(turn, method, path, json, signal) {
-  const send = sender(method, path, json, signal);
+async function sendInTurn(turn, method, path, json, limit) {
+  const send = (signature) => sendOnce(method, path, json, signature, limit());
   let mayRepeat = json === null;
   let mayRenew = path !== routes.sessionId.path;
   for (; ; ) {
@@ -839,7 +873,7 @@ async function sendInTurn(turn, method, path, json, signal) {
     } else if (code === "session.renewed" && mayRenew) {
       mayRenew = false;
       const { sessionId } = routes;
-      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, signal);
+      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, limit);
       if (told.kind === "unsigned" || !told.response.ok) {
         return told;
       }
@@ -852,7 +886,8 @@ async function sendInTurn(turn, method, path, json, signal) {
 async function useNewId(turn) {
   const { method, path } = routes.session;
   try {
-    await sendInTurn(turn, method, path, null, AbortSignal.timeout(NEW_ID_MS));
+    const limit = AbortSignal.timeout(NEW_ID_MS);
+    await sendInTurn(turn, method, path, null, () => limit);
   } catch {
   }
 }
@@ -867,25 +902,26 @@ function sessionIdIn(value) {
   }
   return value.session;
 }
-function sender(method, path, json, signal) {
-  return (signature) => fetch(path, {
+function sendOnce(method, path, json, signature, signal) {
+  return fetch(path, {
     headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
     body: json,
     method,
     cache: "no-store",
     redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)])
+    signal
   });
 }
 async function ask({ method, inSession }, path, json, isAnswer, signal) {
+  const limit = () => within(signal, ANSWER_MS);
   try {
     const sent = inSession ? await inTurn(async (turn) => {
-      const answered = await sendInTurn(turn, method, path, json, signal);
+      const answered = await sendInTurn(turn, method, path, json, limit);
       if (answered.kind === "sent" && bringsPasskey(path)) {
         await useNewId(turn);
       }
       return answered;
-    }) : { kind: "sent", response: await sender(method, path, json, signal)([]) };
+    }) : { kind: "sent", response: await sendOnce(method, path, json, [], limit()) };
     if (sent.kind === "unsigned") {
       return sent;
     }
@@ -917,6 +953,11 @@ function isLoggedIn(value) {
 function isSessionId(value) {
   return hasFields(value) && typeof value["session"] === "string";
 }
+function isChanged(value) {
+  return hasFields(value) && typeof value["everything"] === "boolean" && Array.isArray(value["records"]) && value["records"].every(
+    (record) => hasFields(record) && typeof record["id"] === "string" && typeof record["version"] === "string"
+  );
+}
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
 }
@@ -925,6 +966,190 @@ function isApiError(value) {
 }
 function hasFields(value) {
   return typeof value === "object" && value !== null;
+}
+
+// src/api/events.ts
+var LONGEST = 64 * 1024;
+var DATA = "data: ";
+var Events = class {
+  decoder = new TextDecoder("utf-8", { fatal: true });
+  rest = "";
+  /** The data of the events that end in `bytes`. Throws when they are none that the Gateway writes. */
+  endedBy(bytes) {
+    const events = (this.rest + this.decoder.decode(bytes, { stream: true })).split("\n\n");
+    this.rest = events.pop() ?? "";
+    if (this.rest.length > LONGEST) {
+      throw new RangeError("an event without an end");
+    }
+    return events.filter((one) => !one.startsWith(":")).map((one) => {
+      if (!one.startsWith(DATA) || one.includes("\n")) {
+        throw new RangeError("no event of the Gateway");
+      }
+      return one.slice(DATA.length);
+    });
+  }
+};
+
+// src/changes.ts
+var NAME = "vilicus-changes";
+var POLL_MS = 3e4;
+var SPREAD_MS = 5e3;
+var FIRST_MS = 1e4;
+var SILENCE_MS = 5e4;
+var UNHEARD_MS = 6e4;
+var EVERYTHING = { everything: true, records: [] };
+var listeners = /* @__PURE__ */ new Set();
+var others = new BroadcastChannel(NAME);
+var isSignedIn = false;
+var following = null;
+function whenChanged(listener) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+function followChanges(isOne) {
+  isSignedIn = isOne;
+  settle();
+}
+addEventListener("visibilitychange", settle);
+function settle() {
+  if (!isSignedIn || document.hidden) {
+    following?.abort();
+    following = null;
+  } else if (following === null) {
+    following = new AbortController();
+    void follow(following.signal);
+  }
+}
+function tell(changed) {
+  for (const listener of listeners) {
+    listener(changed);
+  }
+}
+function pass(changed) {
+  tell(changed);
+  others.postMessage(changed);
+}
+async function follow(signal) {
+  const held = () => hold(signal);
+  const wasFree = await navigator.locks.request(NAME, { ifAvailable: true }, async (lock) => {
+    if (lock !== null) {
+      await held();
+    }
+    return lock !== null;
+  });
+  if (wasFree || signal.aborted) {
+    return;
+  }
+  tell(EVERYTHING);
+  const isHolder = new AbortController();
+  listen(AbortSignal.any([signal, isHolder.signal]));
+  try {
+    await navigator.locks.request(NAME, { signal }, () => {
+      isHolder.abort();
+      return held();
+    });
+  } catch {
+  }
+}
+function listen(signal) {
+  let timer;
+  const readAfter = (time) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      tell(EVERYTHING);
+      readAfter(POLL_MS);
+    }, time);
+  };
+  readAfter(UNHEARD_MS);
+  signal.addEventListener("abort", () => {
+    clearTimeout(timer);
+  });
+  others.addEventListener(
+    "message",
+    ({ data }) => {
+      readAfter(UNHEARD_MS);
+      if (isChanged(data)) {
+        tell(data);
+      }
+    },
+    { signal }
+  );
+}
+async function hold(signal) {
+  let due = null;
+  while (!signal.aborted) {
+    const came = await readStream(signal);
+    if (came === "ended") {
+      due = null;
+      await pause(Math.random() * SPREAD_MS, signal);
+      continue;
+    }
+    due ??= performance.now() + (came === "refused" ? 0 : Math.random() * POLL_MS);
+    await pause(due - performance.now(), signal);
+    if (!signal.aborted) {
+      pass(EVERYTHING);
+    }
+    due = performance.now() + POLL_MS;
+  }
+}
+async function readStream(signal) {
+  const silence = new AbortController();
+  let timer;
+  const hear = (time) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      silence.abort();
+    }, time);
+  };
+  let hasBegun = false;
+  try {
+    const opened2 = await openStream(routes.changes, AbortSignal.any([signal, silence.signal]));
+    if (opened2.kind !== "open") {
+      return opened2.kind;
+    }
+    hear(FIRST_MS);
+    const [reader, events] = [opened2.body.getReader(), new Events()];
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      for (const data of events.endedBy(value)) {
+        const changed = JSON.parse(data);
+        if (!isChanged(changed)) {
+          throw new RangeError("no notice");
+        }
+        hasBegun = true;
+        pass(changed);
+      }
+      if (hasBegun) {
+        hear(SILENCE_MS);
+        others.postMessage(null);
+      }
+    }
+  } catch {
+  } finally {
+    clearTimeout(timer);
+    silence.abort();
+  }
+  return hasBegun ? "ended" : "unavailable";
+}
+function pause(time, signal) {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      resolve();
+    }, time);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 // src/component.ts
@@ -1369,7 +1594,7 @@ var asking = {
   again: "never"
 };
 var AGAIN_MS = 1e4;
-var SILENCE_MS = 500;
+var SILENCE_MS2 = 500;
 function viewOf(outcome) {
   if (outcome.kind !== "answered") {
     return unavailable(outcome);
@@ -1647,27 +1872,34 @@ var Shell = class extends Component {
   signings = 0;
   isAsking = false;
   next;
+  stopListening;
+  gone = new AbortController();
   constructor() {
     super();
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
-    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS;
+    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS2;
   }
   connectedCallback() {
     super.connectedCallback();
     addEventListener("popstate", this.arrive);
-    addEventListener("online", this.wake);
+    addEventListener("online", this.wakeByItself);
     addEventListener("visibilitychange", this.wake);
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(this.lookAgain);
     this.wake();
   }
   disconnectedCallback() {
     super.disconnectedCallback();
     removeEventListener("popstate", this.arrive);
-    removeEventListener("online", this.wake);
+    removeEventListener("online", this.wakeByItself);
     removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
+    this.stopListening?.();
+    this.gone.abort();
+    followChanges(false);
   }
   /**
    * Whichever answer says who the member is calls this, once it has set the language. That of the instance does as long
@@ -1676,32 +1908,39 @@ var Shell = class extends Component {
   endSilence = () => {
     this.isSilent = false;
   };
-  /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   wake = () => {
+    this.look(false);
+  };
+  /** The same, without the member: it does not make their session last. */
+  wakeByItself = () => {
+    this.look(true);
+  };
+  /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
+  look(isByItself) {
     const { again } = this.instance;
     const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
     if (isOpen && !this.isSigning && this.page === "home" && !document.hidden) {
-      void this.ask();
+      void this.ask(isByItself);
     }
-  };
-  async ask() {
+  }
+  async ask(isByItself) {
     if (this.isAsking) {
       return;
     }
     clearTimeout(this.next);
     this.isAsking = true;
     if (this.isSilent) {
-      setTimeout(this.endSilence, SILENCE_MS);
+      setTimeout(this.endSilence, SILENCE_MS2);
     }
     const { signings } = this;
-    const view = viewOf(await read(routes.instance, isInstanceState)) ?? sessionView(await read(routes.session, isSessionState));
+    const view = viewOf(await read(routes.instance, isInstanceState)) ?? sessionView(await (isByItself ? this.readSessionAgain() : read(routes.session, isSessionState)));
     if (signings === this.signings) {
       this.instance = view;
     }
     this.endSilence();
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
-      this.next = setTimeout(this.wake, AGAIN_MS);
+      this.next = setTimeout(this.wakeByItself, AGAIN_MS);
     }
     if (this.isTrying) {
       this.isTrying = false;
@@ -1711,9 +1950,26 @@ var Shell = class extends Component {
       }
     }
   }
+  /**
+   * The session may have ended, in another tab for example. When nothing says so, the page stays as it is: a Gateway
+   * that is away for a moment takes nothing from the screen.
+   */
+  lookAgain = async ({ everything }) => {
+    if (!everything || this.isSigning || this.isAsking) {
+      return;
+    }
+    const { signings } = this;
+    const view = sessionView(await this.readSessionAgain());
+    if (signings === this.signings && !this.isAsking && view.again === "when_seen") {
+      this.instance = view;
+    }
+  };
+  readSessionAgain() {
+    return readAgain(this.gone.signal, routes.session, isSessionState);
+  }
   tryAgain = () => {
     this.isTrying = true;
-    void this.ask();
+    void this.ask(false);
   };
   /** Signs in or out, or proves who is there, and shows what came of it, from its title. */
   async runSigning(act) {
@@ -1726,7 +1982,7 @@ var Shell = class extends Component {
     this.instance = await act();
     this.isSigning = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
-      this.next = setTimeout(this.wake, AGAIN_MS);
+      this.next = setTimeout(this.wakeByItself, AGAIN_MS);
     }
     await this.updateComplete;
     this.focusTitle();
@@ -1772,6 +2028,7 @@ var Shell = class extends Component {
     void this.arrive();
   };
   updated() {
+    followChanges(this.isConnected && this.instance.offer === "sign_out");
     const title = this.page === "home" ? this.instance.title : "page.not_found";
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
   }

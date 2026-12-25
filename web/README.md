@@ -26,6 +26,8 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/client.css`, `src/index.html` | The colours and the document |
 | `src/api/cbor.ts` | Reads the canonical encoding of the Core, for these bytes alone |
 | `src/api/request.ts` | A request, and the check of its answer |
+| `src/api/events.ts` | Reads the events of a stream |
+| `src/changes.ts` | What changed: the one stream of a browser, shared by its tabs, and the readings while there is none |
 | `src/api/client-api.generated.ts` | The requests, answers and errors, printed by `vilicus-proto`. Never edited or formatted by hand |
 | `src/api/external-content.generated.ts` | The origin of external content, printed in the same way |
 | `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
@@ -39,6 +41,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `test/older-client.ts` | How a client handles an error it does not know, and what the compiler refuses when it does not |
 | `browser/` | The tests in Chrome and Firefox, against the executable itself. Those of passkeys have a Core of the testbed, which enrols members as no route of the product does, and an authenticator that each browser plays itself; `browser/firefox.mjs` reaches that of Firefox |
 | `browser/pairing.ts` | Pairs a browser for the tests, with the client's own module |
+| `browser/changing.ts` | What a page of a module will do with a change, beside the client |
 | `browser/external/` | Those of external content: hostile records, their attacker, the reverse proxies, and what browsers are known to do |
 | `browser/external-content/` | The hostile content, which the tests of `vilicus-gateway` read too |
 | `check.sh` | The packages, the catalogs, the types, the lint, the tests and the bundle, in the pinned Node image |
@@ -89,6 +92,26 @@ The Core takes a request of a session only with a signature of this browser's ke
 - A passkey falls due while a member types (`session.unproven`), and nothing of that request was done. A page with a form keeps what was typed, asks for the passkey in its place with `proveSession`, and then sends the same change again with the same `call_id`. It does not send the member to the home page.
 - A frame cannot sign. Its address has a ticket that is good once, so an element that shows external content asks for a new one each time.
 - A browser without a key, without a session it can sign for, or that keeps no data gets a page that says so (`session.ts`).
+
+## What changed
+
+A page that shows data keeps them up to date with `whenChanged` (`src/changes.ts`, D187), from the time it is connected until it is not:
+
+```ts
+this.stopListening = whenChanged(({ everything, records }) => {
+  if (everything || records.some(({ id }) => id === this.shown)) {
+    void this.readShown(); // with readAgain
+  }
+});
+```
+
+- A notice says which records changed, and nothing of what is in them. With `everything`, the page reads all that it shows: so it is after each opening of a stream, when the page is seen again, and every 30 seconds while there is no stream. Its `version` counts the changes of that stream; it is not the version of the record.
+- What a page reads by itself, after a notice or at a time of its own, it asks for with `readAgain`. That does not make the session last. What a member asks for is asked with `read`. A change never goes by itself.
+- A page that nobody sees hears nothing and need not ask: it is told `everything` once it is seen.
+- When a reading fails, the page leaves on the screen what is there. The shell says when the session is over.
+- A list that a member is typing in is not replaced under their hands: the page keeps what was typed.
+
+On the side of the Core, whoever commits a change calls `Access::announce` with the id and with who may read it, and whoever changes the rights of a member calls `Access::rights_changed`.
 
 ## An action to confirm
 

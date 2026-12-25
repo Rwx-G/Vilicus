@@ -2,8 +2,9 @@ import { css, html, nothing, type TemplateResult } from "lit";
 
 import logoDark from "../../doc/assets/logo-dark.svg";
 import logo from "../../doc/assets/logo.svg";
-import { routes } from "./api/client-api.generated.ts";
-import { change, isInstanceState, isLogoutScope, isSessionState, read } from "./api/request.ts";
+import { type Changed, routes, type SessionState } from "./api/client-api.generated.ts";
+import { change, isInstanceState, isLogoutScope, isSessionState, type Outcome, read, readAgain } from "./api/request.ts";
+import { followChanges, whenChanged } from "./changes.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, SILENCE_MS, viewOf } from "./instance.ts";
@@ -91,6 +92,8 @@ class Shell extends Component {
   private signings = 0;
   private isAsking = false;
   private next: number | undefined;
+  private stopListening: (() => void) | undefined;
+  private gone = new AbortController();
 
   constructor() {
     super();
@@ -104,17 +107,22 @@ class Shell extends Component {
   override connectedCallback(): void {
     super.connectedCallback();
     addEventListener("popstate", this.arrive);
-    addEventListener("online", this.wake);
+    addEventListener("online", this.wakeByItself);
     addEventListener("visibilitychange", this.wake);
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(this.lookAgain);
     this.wake();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     removeEventListener("popstate", this.arrive);
-    removeEventListener("online", this.wake);
+    removeEventListener("online", this.wakeByItself);
     removeEventListener("visibilitychange", this.wake);
     clearTimeout(this.next);
+    this.stopListening?.();
+    this.gone.abort();
+    followChanges(false);
   }
 
   /**
@@ -125,16 +133,25 @@ class Shell extends Component {
     this.isSilent = false;
   };
 
-  /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   private readonly wake = (): void => {
+    this.look(false);
+  };
+
+  /** The same, without the member: it does not make their session last. */
+  private readonly wakeByItself = (): void => {
+    this.look(true);
+  };
+
+  /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
+  private look(isByItself: boolean): void {
     const { again } = this.instance;
     const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
     if (isOpen && !this.isSigning && this.page === "home" && !document.hidden) {
-      void this.ask();
+      void this.ask(isByItself);
     }
-  };
+  }
 
-  private async ask(): Promise<void> {
+  private async ask(isByItself: boolean): Promise<void> {
     if (this.isAsking) {
       return;
     }
@@ -146,7 +163,7 @@ class Shell extends Component {
     const { signings } = this;
     const view =
       viewOf(await read(routes.instance, isInstanceState)) ??
-      sessionView(await read(routes.session, isSessionState));
+      sessionView(await (isByItself ? this.readSessionAgain() : read(routes.session, isSessionState)));
     // What the member did meanwhile says more than an answer from before it.
     if (signings === this.signings) {
       this.instance = view;
@@ -154,7 +171,7 @@ class Shell extends Component {
     this.endSilence();
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
-      this.next = setTimeout(this.wake, AGAIN_MS);
+      this.next = setTimeout(this.wakeByItself, AGAIN_MS);
     }
     if (this.isTrying) {
       this.isTrying = false;
@@ -166,9 +183,28 @@ class Shell extends Component {
     }
   }
 
+  /**
+   * The session may have ended, in another tab for example. When nothing says so, the page stays as it is: a Gateway
+   * that is away for a moment takes nothing from the screen.
+   */
+  private readonly lookAgain = async ({ everything }: Changed): Promise<void> => {
+    if (!everything || this.isSigning || this.isAsking) {
+      return;
+    }
+    const { signings } = this;
+    const view = sessionView(await this.readSessionAgain());
+    if (signings === this.signings && !this.isAsking && view.again === "when_seen") {
+      this.instance = view;
+    }
+  };
+
+  private readSessionAgain(): Promise<Outcome<SessionState>> {
+    return readAgain(this.gone.signal, routes.session, isSessionState);
+  }
+
   private readonly tryAgain = (): void => {
     this.isTrying = true;
-    void this.ask();
+    void this.ask(false);
   };
 
   /** Signs in or out, or proves who is there, and shows what came of it, from its title. */
@@ -182,7 +218,7 @@ class Shell extends Component {
     this.instance = await act();
     this.isSigning = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
-      this.next = setTimeout(this.wake, AGAIN_MS);
+      this.next = setTimeout(this.wakeByItself, AGAIN_MS);
     }
     await this.updateComplete;
     this.focusTitle();
@@ -238,6 +274,7 @@ class Shell extends Component {
   };
 
   protected override updated(): void {
+    followChanges(this.isConnected && this.instance.offer === "sign_out");
     const title = this.page === "home" ? this.instance.title : "page.not_found";
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
   }

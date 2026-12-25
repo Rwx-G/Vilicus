@@ -1,6 +1,7 @@
 import type {
   ApiError,
   Call,
+  Changed,
   DeviceNonce,
   Id,
   InstanceState,
@@ -11,7 +12,7 @@ import type {
   SessionState,
   StepUpResult,
 } from "./client-api.generated.ts";
-import { routes } from "./client-api.generated.ts";
+import { byItself, routes } from "./client-api.generated.ts";
 import { type Header, inTurn, type Turn, type Unsigned } from "../device.ts";
 import { newCallId } from "./values.ts";
 
@@ -52,6 +53,12 @@ const NEW_ID_MS = 10_000;
 /** For a request that nobody takes back. */
 const never = new AbortController().signal;
 
+/** How long the head of a stream may take, its turn included: the next request waits for it. `[ASSUMPTION]` */
+const OPEN_MS = 10_000;
+
+/** What is given up after a time, whoever wants it. */
+const within = (signal: AbortSignal, time: number): AbortSignal => AbortSignal.any([signal, AbortSignal.timeout(time)]);
+
 /** Asks the Gateway. `isAnswer` is what makes the answer one of its type: the compiler has not seen it. A route
  * that takes an id is given it. */
 export function read<Route extends ReadingRoute, Answer>(
@@ -70,6 +77,53 @@ export function readUntil<Route extends ReadingRoute, Answer>(
   ...id: Route["takesId"] extends true ? [Id] : []
 ): Promise<Outcome<Answer>> {
   return ask(route, [route.path, ...id].join("/"), null, isAnswer, signal);
+}
+
+/**
+ * The same, for a page that asks by itself: after a notice, or when the time for it has come. It does not make the
+ * session last, so a page that nobody uses does not keep its member signed in (D187). What a member does is asked with
+ * {@link read}.
+ */
+export function readAgain<Route extends ReadingRoute & { readonly inSession: true }, Answer>(
+  signal: AbortSignal,
+  route: Route,
+  isAnswer: (value: unknown) => value is Answer,
+  ...id: Route["takesId"] extends true ? [Id] : []
+): Promise<Outcome<Answer>> {
+  return ask(route, `${[route.path, ...id].join("/")}?${byItself}`, null, isAnswer, signal);
+}
+
+/** What came of the question for a stream. */
+export type Opened =
+  | { readonly kind: "open"; readonly body: ReadableStream<Uint8Array<ArrayBuffer>> }
+  /** There is none for this session, now or later. */
+  | { readonly kind: "refused" }
+  /** There may be one later. */
+  | { readonly kind: "unavailable" };
+
+/** Opens the stream of `route`, which lasts until `signal`. */
+export async function openStream({ method, path }: ReadingRoute, signal: AbortSignal): Promise<Opened> {
+  const late = new AbortController();
+  const timer = setTimeout(() => {
+    late.abort();
+  }, OPEN_MS);
+  const both = AbortSignal.any([signal, late.signal]);
+  try {
+    const sent = await inTurn((turn) => sendInTurn(turn, method, `${path}?${byItself}`, null, () => both));
+    if (sent.kind === "unsigned") {
+      return { kind: sent.why === "busy" ? "unavailable" : "refused" };
+    }
+    const { response } = sent;
+    if (response.ok && response.body !== null) {
+      return { kind: "open", body: response.body };
+    }
+    const error: unknown = await response.json();
+    return { kind: isApiError(error) && error.retry_class === "not_retryable" ? "refused" : "unavailable" };
+  } catch {
+    return { kind: "unavailable" };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -97,9 +151,9 @@ async function sendInTurn(
   method: string,
   path: string,
   json: string | null,
-  signal: AbortSignal,
+  limit: () => AbortSignal,
 ): Promise<Unsigned | { readonly kind: "sent"; readonly response: Response }> {
-  const send = sender(method, path, json, signal);
+  const send = (signature: ReadonlyArray<Header>) => sendOnce(method, path, json, signature, limit());
   let mayRepeat = json === null;
   let mayRenew = path !== routes.sessionId.path;
   for (;;) {
@@ -114,7 +168,7 @@ async function sendInTurn(
     } else if (code === "session.renewed" && mayRenew) {
       mayRenew = false;
       const { sessionId } = routes;
-      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, signal);
+      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, limit);
       if (told.kind === "unsigned" || !told.response.ok) {
         return told;
       }
@@ -133,7 +187,8 @@ async function sendInTurn(
 async function useNewId(turn: Turn): Promise<void> {
   const { method, path } = routes.session;
   try {
-    await sendInTurn(turn, method, path, null, AbortSignal.timeout(NEW_ID_MS));
+    const limit = AbortSignal.timeout(NEW_ID_MS);
+    await sendInTurn(turn, method, path, null, () => limit);
   } catch {
     // No answer.
   }
@@ -154,17 +209,22 @@ function sessionIdIn(value: unknown): SessionId["session"] {
   return value.session;
 }
 
-/** What sends a request with these parts once it is signed. */
-function sender(method: string, path: string, json: string | null, signal: AbortSignal) {
-  return (signature: ReadonlyArray<Header>): Promise<Response> =>
-    fetch(path, {
-      headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
-      body: json,
-      method,
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]),
-    });
+/** Sends a request with these parts, until `signal`. */
+function sendOnce(
+  method: string,
+  path: string,
+  json: string | null,
+  signature: ReadonlyArray<Header>,
+  signal: AbortSignal,
+): Promise<Response> {
+  return fetch(path, {
+    headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
+    body: json,
+    method,
+    cache: "no-store",
+    redirect: "error",
+    signal,
+  });
 }
 
 async function ask<Answer>(
@@ -174,16 +234,17 @@ async function ask<Answer>(
   isAnswer: (value: unknown) => value is Answer,
   signal: AbortSignal,
 ): Promise<Outcome<Answer>> {
+  const limit = () => within(signal, ANSWER_MS);
   try {
     const sent = inSession
       ? await inTurn(async (turn) => {
-          const answered = await sendInTurn(turn, method, path, json, signal);
+          const answered = await sendInTurn(turn, method, path, json, limit);
           if (answered.kind === "sent" && bringsPasskey(path)) {
             await useNewId(turn);
           }
           return answered;
         })
-      : ({ kind: "sent", response: await sender(method, path, json, signal)([]) } as const);
+      : ({ kind: "sent", response: await sendOnce(method, path, json, [], limit()) } as const);
     if (sent.kind === "unsigned") {
       return sent;
     }
@@ -226,6 +287,18 @@ export function isLoggedIn(value: unknown): value is LoggedIn {
 
 export function isSessionId(value: unknown): value is SessionId {
   return hasFields(value) && typeof value["session"] === "string";
+}
+
+export function isChanged(value: unknown): value is Changed {
+  return (
+    hasFields(value) &&
+    typeof value["everything"] === "boolean" &&
+    Array.isArray(value["records"]) &&
+    value["records"].every(
+      (record: unknown) =>
+        hasFields(record) && typeof record["id"] === "string" && typeof record["version"] === "string",
+    )
+  );
 }
 
 export function isLogoutScope(value: unknown): value is LogoutScope {

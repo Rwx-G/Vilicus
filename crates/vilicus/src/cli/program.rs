@@ -106,4 +106,28 @@ pub(super) mod tests {
         std::fs::remove_file(path).expect("removed");
         done
     }
+
+    /// Story 7.4, AC4: its errors reach the operator, and are in English since it gets no locale, nor anything
+    /// else of the session.
+    #[test]
+    fn a_program_gets_no_variable_of_the_session() {
+        /// What a shell makes for itself, whatever it is given.
+        const OF_THE_SHELL: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
+        let said = with_script("variables", "env", |path| {
+            let mut said = String::new();
+            let program = Program {
+                path,
+                bound: Duration::from_secs(30),
+                words: Words::Shown,
+            };
+            program.run(&[], &mut |_| Ok(()), &mut |output| {
+                output.read_to_string(&mut said).map(drop)
+            })?;
+            Ok(said)
+        })
+        .expect("run");
+        let names = said.lines().filter_map(|line| line.split('=').next());
+        let given: Vec<_> = names.filter(|name| !OF_THE_SHELL.contains(name)).collect();
+        assert_eq!(given, ["SYSTEMD_LOG_LEVEL"]);
+    }
 }

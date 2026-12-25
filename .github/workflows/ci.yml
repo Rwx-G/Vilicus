@@ -24,8 +24,8 @@ env:
 # without touching the others. No job waits for another: one run shows every failing gate, and
 # the fuzz job alone sets its length. Job names read `<group> - <what it proves>`; the decisions
 # behind a job are in the comment above it. Jobs that build on the runner install the toolchain
-# rust-toolchain.toml names; key-memory, argon2id, hpke-oracle, mcp-oracle and sqlcipher-regenerate run in a
-# container of the pinned image instead, web in one of the Node image web/check.sh pins, and web-browsers in both
+# rust-toolchain.toml names; key-memory, argon2id, hpke-oracle, mcp-oracle, webauthn-oracle and sqlcipher-regenerate run
+# in a container of the pinned image instead, web in one of the Node image web/check.sh pins, and web-browsers in both
 # and in that of web/browser/Dockerfile. Cargo tools come from .github/actions/cargo-tool at the versions of
 # the spine's Stack table, which ci/test_check_supply_chain.py compares with the `with:` blocks
 # below.
@@ -320,6 +320,28 @@ jobs:
         run: |
           cargo audit --file oracles/mcp/Cargo.lock --json > "$RUNNER_TEMP/mcp-oracle-audit.json" || true
           python3 ci/check_audit_report.py oracles/mcp/audit-exceptions.toml "$RUNNER_TEMP/mcp-oracle-audit.json"
+
+  # Story 7.6: the Core's verification of passkeys against webauthn-rs.
+  webauthn-oracle:
+    name: Test - WebAuthn cross-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the WebAuthn oracle
+        run: bash oracles/webauthn/run.sh
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: ./.github/actions/cargo-tool
+        with:
+          tool: cargo-audit
+          version: 0.22.2
+      - name: Advisories on the oracle lockfile
+        run: |
+          cargo audit --file oracles/webauthn/Cargo.lock --json > "$RUNNER_TEMP/webauthn-oracle-audit.json" || true
+          python3 ci/check_audit_report.py oracles/webauthn/audit-exceptions.toml "$RUNNER_TEMP/webauthn-oracle-audit.json"
 
   # D143: regenerates the vendored SQLCipher amalgamation from its official release tag and
   # compares it byte for byte with the committed files, which ci/check_sqlcipher_source.py only

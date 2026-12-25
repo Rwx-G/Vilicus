@@ -1,0 +1,26 @@
+[package]
+name = "webauthn-oracle"
+description = "Cross-test of the Core's verification of passkeys against webauthn-rs (Story 7.6)"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Outside the Vilicus workspace on purpose (D153): an oracle is never a dependency of a workspace crate and keeps
+# its own lockfile. ci/check_workspace.py holds it to [oracle.webauthn] of ci/crate_graph.toml.
+[workspace]
+
+[dependencies]
+# The verification under test, what reads its input, and the digests of the authenticator in software.
+vilicus-core = { path = "../../crates/vilicus-core" }
+vilicus-crypto = { path = "../../crates/vilicus-crypto" }
+vilicus-proto = { path = "../../crates/vilicus-proto" }
+vilicus-types = { path = "../../crates/vilicus-types" }
+# The second implementation: the crate webauthn-rs verifies with, over the primitives of RustCrypto.
+webauthn-rs-core = "=0.6.3"
+webauthn-rs-proto = "=0.6.3"
+url = "2"
+# At the versions the workspace pins: the signatures of the authenticator in software, and the vector files.
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
+serde = "=1.0.230"
+serde_json = "=1.0.157"

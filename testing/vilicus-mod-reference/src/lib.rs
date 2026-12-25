@@ -103,13 +103,13 @@ const ITEM_FIELDS: &[Field] = &[
     },
     Field {
         name: "note",
-        kind: FieldKind::FreeText { max_len: 2000 },
+        kind: FieldKind::FreeText { max_len: 8_000 },
         optional: true,
     },
 ];
 
 /// The household's items: free text and structured fields, a reviewed vocabulary, and a note the
-/// second migration adds, optional and last.
+/// second migration adds, optional and last, with room for a page from outside the household (Story 7.5).
 pub const ITEMS: Table = Table {
     name: "items",
     data_types: &[DataType::HouseholdOther],

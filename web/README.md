@@ -25,6 +25,8 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `test/samples.generated.ts` | Vectors printed by the tests of `vilicus-proto`, which replay them too |
 | `test/older-client.ts` | How a client handles an error it does not know, and what the compiler refuses when it does not |
 | `browser/` | The tests in Chrome and Firefox, against the executable itself |
+| `browser/external/` | Those of external content: hostile records, their attacker, the reverse proxies, and what browsers are known to do |
+| `browser/external-content/` | The hostile content, which the tests of `vilicus-gateway` read too |
 | `check.sh` | The packages, the types, the lint, the tests and the bundle, in the pinned Node image |
 
 After a change of the client, the bundle is written again and committed with it. No Rust build runs Node.
@@ -32,6 +34,7 @@ After a change of the client, the bundle is written again and committed with it.
 ```bash
 bash web/check.sh --write
 bash web/browser/run.sh <path of vilicus, built for Debian 13>
+bash web/browser/external.sh <path of vilicus> <path of vilicus-testbed>
 ```
 
 The browsers are pinned in `browser/Dockerfile`, by version and hash. The tests name the versions too, and fail when the two differ.

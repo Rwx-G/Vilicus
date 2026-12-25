@@ -676,6 +676,24 @@ fn a_full_queue_makes_room_from_what_was_delivered() {
     );
 }
 
+/// What was sent about security may not have been seen, so the others that were sent go first, however old it is.
+#[test]
+fn a_full_queue_makes_room_from_what_is_not_about_security_first() {
+    let mut store = filled("alerts-delivered-security", |number| match number {
+        0 => refused(ella()),
+        _ => not_served(number),
+    });
+    let ids: Vec<AlertId> = all(&mut store)[..2].iter().map(|one| one.id).collect();
+    deliver(&mut store, ids[0], AlertRecipient::Member(ella()));
+    deliver(&mut store, ids[1], ADMIN);
+    raise(&mut store, &faulted("tasks"));
+    let queued = all(&mut store);
+    assert_eq!(find(&queued, &refused(ella())), Some(1));
+    assert_eq!(find(&queued, &not_served(1)), None);
+    raise(&mut store, &faulted("notes"));
+    assert_eq!(find(&all(&mut store), &refused(ella())), None);
+}
+
 /// With no room, an alert to the instance admin is dropped and the loss is counted; one about
 /// security takes the place of the oldest that is not.
 #[test]

@@ -1483,7 +1483,8 @@ impl CoreTables<'_> {
         Ok(self.with_deliveries(alerts)?.pop())
     }
 
-    /// The alert that was raised last the longest ago among those every recipient has.
+    /// The alert that was raised last the longest ago among those every recipient has, one about security only when
+    /// there is no other.
     pub fn oldest_delivered_alert(&self) -> Result<Option<AlertId>> {
         self.oldest_alert(
             "SELECT id, times FROM alerts \
@@ -1500,7 +1501,7 @@ impl CoreTables<'_> {
     pub fn oldest_ordinary_alert(&self) -> Result<Option<(AlertId, u32)>> {
         self.oldest_alert(
             "SELECT id, times FROM alerts WHERE is_security = 0 \
-             ORDER BY last_raised_at, id LIMIT 1",
+             ORDER BY is_security, last_raised_at, id LIMIT 1",
             [],
         )
     }

@@ -18,10 +18,11 @@
 //!
 //! # The bound
 //!
-//! The queue holds [`ALERT_QUEUE_MAX`] alerts. Room is made from the alerts every recipient has, the one
-//! raised last the longest ago first, then, for an alert about security, from those that are not. Each
-//! alert lost that way, or refused for want of room, raises [`InstanceAdminAlert::AlertsDropped`] as many
-//! times as it was raised. An alert about security is never dropped: with no room left it is stored
+//! The queue holds [`ALERT_QUEUE_MAX`] alerts. Room is made from the alerts every recipient has, those about security
+//! after the others, the one raised last the longest ago first, then, for an alert about security, from those that are
+//! not. A recipient has an alert once their channel took it, which does not say that they saw it (R145). Each
+//! alert lost before that, or refused for want of room, raises [`InstanceAdminAlert::AlertsDropped`] as many
+//! times as it was raised. An alert about security is never dropped before that: with no room left it is stored
 //! beyond the bound.
 
 use vilicus_storage::{

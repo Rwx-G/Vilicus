@@ -32,7 +32,7 @@ function judged() {
   const noted = [];
   for (const { mode, run, vector, record } of steps) {
     const prefix = `${mode} ${vector}`;
-    const asked = seen.content.find(({ path }) => path.endsWith(`/${record}`));
+    const asked = seen.content.find(({ path }) => path.includes(`/${record}/`));
     if (asked?.cookie !== COOKIE || asked.site !== "same-site") {
       wrong.push(`${prefix}: the frame was asked for as ${asked?.site} with ${asked?.cookie}`);
     }
@@ -81,7 +81,7 @@ function client(request, response) {
 
 await dns(own, (name) => (name === NAME || name.endsWith(`.${ATTACKER}`) ? PHONE_ADDRESS : undefined));
 await tls(client, 443, own);
-await tls((request, response) => (unsanitized.has(request.url.split("/").at(-1)) ? raw : content)(request, response), 8443, own);
+await tls((request, response) => (unsanitized.has(request.url.split("/").at(-2)) ? raw : content)(request, response), 8443, own);
 http
   .createServer((_, response) => {
     response.writeHead(200, { "content-type": "application/x-x509-ca-cert" }).end(readFileSync("/run/tls/ca.pem"));

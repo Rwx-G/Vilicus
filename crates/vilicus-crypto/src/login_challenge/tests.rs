@@ -23,6 +23,18 @@ fn the_challenge_matches_a_known_answer() {
     assert_eq!(given.to_vec(), hex(expected));
 }
 
+/// The same for the two that are of something: its bytes come after the domain.
+#[test]
+fn what_is_made_for_a_device_or_a_session_matches_a_known_answer() {
+    let key = key(sequence());
+    let nonce = key.device_nonce(&[5; 16], &[7; 16], 1_000).expect("given");
+    let expected = "f3f48d6ad80802c09d253f6b3c1ccebaa2d75b062fb425a273efdd186177052b";
+    assert_eq!(nonce.to_vec(), hex(expected));
+    let proof = key.session_proof(&[5; 32], &[7; 16], 1_000).expect("given");
+    let expected = "370340ff70938670fa874bf431c49c42442559564edd4a07cdd0df6a888a05af";
+    assert_eq!(proof.to_vec(), hex(expected));
+}
+
 #[test]
 fn another_number_moment_or_key_gives_another_challenge() {
     let given = [
@@ -30,6 +42,14 @@ fn another_number_moment_or_key_gives_another_challenge() {
         key(sequence()).challenge(&[8; 16], 1_000),
         key(sequence()).challenge(&[7; 16], 1_001),
         key([0x42; 32]).challenge(&[7; 16], 1_000),
+        key(sequence()).device_nonce(&[5; 16], &[7; 16], 1_000),
+        key(sequence()).device_nonce(&[6; 16], &[7; 16], 1_000),
+        key(sequence()).device_nonce(&[5; 16], &[8; 16], 1_000),
+        key(sequence()).device_nonce(&[5; 16], &[7; 16], 1_001),
+        key(sequence()).session_proof(&[5; 32], &[7; 16], 1_000),
+        key(sequence()).session_proof(&[6; 32], &[7; 16], 1_000),
+        key(sequence()).session_proof(&[5; 32], &[8; 16], 1_000),
+        key(sequence()).session_proof(&[5; 32], &[7; 16], 1_001),
     ];
     for (place, one) in given.iter().enumerate() {
         for other in &given[place + 1..] {

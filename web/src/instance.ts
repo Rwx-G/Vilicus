@@ -12,7 +12,9 @@ export interface InstanceView {
    */
   readonly again: "by_itself" | "when_seen" | "on_demand" | "never";
   /** What the member can do here, beside asking again. */
-  readonly offer?: "sign_in" | "sign_out";
+  readonly offer?: "sign_in" | "sign_out" | "prove";
+  /** How often a member who is signed in is asked for their passkey again. */
+  readonly proofMinutes?: number;
 }
 
 export const asking: InstanceView = {
@@ -43,7 +45,8 @@ export function viewOf(outcome: Outcome<InstanceState>): InstanceView | null {
 
 /** What a member is told when an answer they need did not come. */
 export function unavailable(outcome: Exclude<Outcome<never>, { kind: "answered" }>): InstanceView {
-  if (outcome.kind === "no_answer") {
+  // Without a signature nothing was asked, where one is needed. That is told by who asked.
+  if (outcome.kind !== "refused") {
     return {
       title: "instance.unreachable",
       explanation: "instance.unreachable.explanation",

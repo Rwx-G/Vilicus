@@ -4,8 +4,8 @@
 //! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
 //! acknowledged, the id of the log that has the others, what the last check of its chain found, which
-//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, and the passkeys of
-//! its members.
+//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, and the passkeys and the
+//! device keys of its members.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -63,7 +63,7 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// from it (D178), as with an older check what the last one found (D174). Without the losses that nobody acknowledged,
 /// their alerts would not come back. With older numbers of the audit spool, entries that were taken out of it would be
 /// hidden (D173). An older passkey has an older signature counter, and may be one that was removed since; it is bound
-/// to the name of the instance (D183).
+/// to the name of the instance (D183). An older device key may be one that was removed since (D184).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -80,6 +80,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_loss", "SELECT * FROM audit_loss"),
     ("instance", "SELECT * FROM instance"),
     ("passkeys", "SELECT * FROM passkeys"),
+    ("devices", "SELECT * FROM devices"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -211,6 +212,13 @@ const SCHEMA: &str = "
         sign_count INTEGER NOT NULL CHECK (sign_count BETWEEN 0 AND 4294967295),
         backup_eligible INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),
         backed_up INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
+        registered_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE devices (
+        seq INTEGER PRIMARY KEY,
+        id BLOB NOT NULL CHECK (length(id) = 16),
+        member BLOB NOT NULL CHECK (length(member) = 16),
+        public_key BLOB NOT NULL CHECK (length(public_key) = 65),
         registered_at INTEGER NOT NULL
     ) STRICT;
 ";
@@ -464,6 +472,19 @@ pub struct PasskeyRow {
     /// Whether it was copied, when last seen.
     pub backed_up: bool,
     /// When it was registered, on the wall clock.
+    pub registered_at: UtcMillis,
+}
+
+/// A device of a member, by its public key, as the Core stores it (D35).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceRow {
+    /// Its id, which no other row has.
+    pub id: Id,
+    /// Whose it is.
+    pub member: Id,
+    /// Its public key, an uncompressed point of P-256, which no other row has.
+    pub public_key: [u8; 65],
+    /// When it was paired, on the wall clock.
     pub registered_at: UtcMillis,
 }
 
@@ -860,6 +881,19 @@ fn passkey_of(row: &Row<'_>) -> Result<PasskeyRow> {
     })
 }
 
+fn device_of(row: &Row<'_>) -> Result<DeviceRow> {
+    let column = |column| malformed("devices", column);
+    Ok(DeviceRow {
+        id: id_of(row.get(0)?, || column("id"))?,
+        member: id_of(row.get(1)?, || column("member"))?,
+        public_key: row
+            .get::<_, Vec<u8>>(2)?
+            .try_into()
+            .map_err(|_| column("public_key"))?,
+        registered_at: instant(row.get(3)?, column("registered_at"))?,
+    })
+}
+
 /// The tables of `core.db` inside one transaction.
 #[derive(Debug)]
 pub struct CoreTables<'a>(Transaction<'a>);
@@ -976,6 +1010,42 @@ impl CoreTables<'_> {
             "UPDATE passkeys SET sign_count = ?2, backed_up = ?3 WHERE credential_id = ?1",
             rusqlite::params![credential_id, sign_count, backed_up],
         )
+    }
+
+    /// Every device, in the order they were paired.
+    pub fn devices(&self) -> Result<Vec<DeviceRow>> {
+        self.rows(
+            "SELECT id, member, public_key, registered_at FROM devices ORDER BY seq",
+            [],
+            device_of,
+        )
+    }
+
+    /// Stores a device; false when one has its id or its key.
+    pub fn insert_device(&self, device: &DeviceRow) -> Result<bool> {
+        let is_same = |row: &DeviceRow| row.id == device.id || row.public_key == device.public_key;
+        if self.devices()?.iter().any(is_same) {
+            return Ok(false);
+        }
+        self.change_one(
+            "INSERT INTO devices (id, member, public_key, registered_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                device.id.to_bytes(),
+                device.member.to_bytes(),
+                device.public_key,
+                device.registered_at.as_millis(),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Removes the device `id`; false when there is none.
+    pub fn remove_device(&self, id: Id) -> Result<bool> {
+        if !self.devices()?.iter().any(|row| row.id == id) {
+            return Ok(false);
+        }
+        self.change_one("DELETE FROM devices WHERE id = ?1", [id.to_bytes()])?;
+        Ok(true)
     }
 
     /// The value the runtime policy holds for `key`, if one was set.

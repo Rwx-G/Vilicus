@@ -21,7 +21,8 @@ use vilicus_module_api::{DataType, Records, Value, Written};
 use vilicus_proto::client::{ApiError, InstanceState, normalized};
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
-    ExternalContent, GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming,
+    ContentTicket, ExternalContent, GatewayMessage, GatewayReply, GatewayRequest, ListenerState,
+    Naming, SessionRequest, TicketedContent,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
@@ -40,6 +41,24 @@ type Contents = HashMap<Id, String>;
 struct Held {
     name: InstanceName,
     contents: Contents,
+}
+
+impl Held {
+    fn content(&self, session: &SessionSecret, id: Id) -> Result<ExternalContent, ClientError> {
+        let html = self.contents.get(&id).filter(|_| *session == SESSION);
+        let html = html.map(|html| normalized(html));
+        Ok(ExternalContent {
+            member: Id::from_bytes(MEMBER).expect("an id"),
+            html: html.ok_or(ApiError::NotFound.to_client_error())?,
+            is_cut: false,
+        })
+    }
+}
+
+/// The ticket of a record. It is always good, for the tests that ask for a document by its address: that the Core
+/// takes one once, and looks at a signature at all, is for the tests of `vilicus-core` and of `access`.
+fn ticket_of(id: Id) -> ContentTicket {
+    ContentTicket::from_bytes(id.to_bytes())
 }
 
 /// The one session that may read them, which the browsers of the tests show.
@@ -189,16 +208,20 @@ fn answer(request: GatewayRequest, held: &Held) -> Result<GatewayReply, ClientEr
         GatewayRequest::Instance => Ok(GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
         })),
-        GatewayRequest::ExternalContent { session, id } => {
-            let html = held.contents.get(&id).filter(|_| session == SESSION);
-            let html = html.map(|html| normalized(html));
-            let html = html.ok_or(ApiError::NotFound.to_client_error())?;
-            Ok(GatewayReply::ExternalContent(ExternalContent {
-                member: Id::from_bytes(MEMBER).expect("an id"),
-                html,
-                is_cut: false,
-            }))
-        }
+        GatewayRequest::InSession {
+            signed,
+            request: SessionRequest::ExternalContent(id),
+        } => Ok(GatewayReply::TicketedContent(TicketedContent {
+            content: held.content(&signed.session, id)?,
+            ticket: ticket_of(id),
+        })),
+        GatewayRequest::FramedContent {
+            session,
+            id,
+            ticket,
+        } if ticket == ticket_of(id) => held
+            .content(&session, id)
+            .map(GatewayReply::ExternalContent),
         // The members of `access` do what the others ask.
         _ => Err(ApiError::Unsupported.to_client_error()),
     }

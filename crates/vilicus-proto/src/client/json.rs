@@ -14,8 +14,8 @@ use crate::profile;
 use crate::value::{Cbor, Map};
 use crate::wire::{self, ByteString, DecodeError, Wire};
 
-/// Data items that a request to the Core has around the body a client sent.
-const ENVELOPE: usize = 16;
+/// Data items that a request to the Core has around the body a client sent, with what came with one of a session.
+const ENVELOPE: usize = 40;
 
 /// The most values one JSON text may hold, the names of members included. The frame to the Core takes no more
 /// data items, and a value is never fewer here than there: a choice that carries nothing is one item there and

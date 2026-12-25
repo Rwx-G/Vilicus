@@ -3,6 +3,7 @@
  * is to be done with each. What reached anybody is judged by the server, which gives the steps (`phone.mjs`).
  */
 import "../../src/external-content.ts";
+import { beSignedIn } from "./signed.ts";
 
 interface Step {
   readonly record: string;
@@ -14,6 +15,7 @@ async function ask<Answer>(path: string, method: string): Promise<Answer> {
   return (await answer.json()) as Answer;
 }
 
+await beSignedIn();
 const steps = await ask<Step[]>("/phone/begin", "POST");
 const told = document.createElement("p");
 const next = document.createElement("button");

@@ -673,10 +673,14 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             Authentication::Unlock
             | Authentication::Lock
             | Authentication::Login
-            | Authentication::Logout => true,
-            Authentication::Recovery | Authentication::StepUp | Authentication::PasskeyAdded => {
-                false
-            }
+            | Authentication::Logout
+            | Authentication::SessionProof
+            | Authentication::DeviceRemoved => true,
+            Authentication::Recovery
+            | Authentication::StepUp
+            | Authentication::PasskeyAdded
+            | Authentication::Request
+            | Authentication::DeviceAdded => false,
         };
         let expected = if is_emergency {
             Standing::Emergency
@@ -707,12 +711,18 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                         assert_eq!(refused.err(), Some(Unrecorded::Away));
                         false
                     }
-                    Authentication::Login | Authentication::Logout => {
+                    Authentication::Login
+                    | Authentication::Logout
+                    | Authentication::SessionProof
+                    | Authentication::DeviceRemoved => {
                         let done = AuditOutcome::Done;
                         core.trail.authenticated(Some(ella()), how, done).await;
                         true
                     }
-                    Authentication::StepUp | Authentication::PasskeyAdded => core
+                    Authentication::StepUp
+                    | Authentication::PasskeyAdded
+                    | Authentication::Request
+                    | Authentication::DeviceAdded => core
                         .trail
                         .ready(Tier::HumanOnly, how.standing())
                         .await

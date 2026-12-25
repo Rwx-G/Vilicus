@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use tokio::runtime::{Builder, Runtime};
 use vilicus_proto::client::{ApiError, CONTENT_PATH, ROUTES};
-use vilicus_proto::gateway::ExternalContent;
+use vilicus_proto::gateway::{ContentTicket, ExternalContent, SessionRequest, TicketedContent};
 use vilicus_proto::session::SessionSecret;
 use vilicus_types::{ClientFacingError, Id, UtcMillis};
 
@@ -25,7 +25,7 @@ use crate::client::{
 use crate::pages;
 use crate::test_support::{
     Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, get_of, loopback,
-    member, scratch, session_cookie, wait_until,
+    member, scratch, session_lines, session_lines_of, wait_until,
 };
 
 const INSTANCE: &str = "/api/v1/instance";
@@ -188,6 +188,9 @@ fn every_listener_serves_the_client() {
 /// The record that has external content in these tests.
 const RECORD: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
+/// The ticket the Core of these tests gives for it.
+const TICKET: &str = "BQUFBQUFBQUFBQUFBQUFBQ";
+
 /// What the Core of these tests says it left something out of.
 const LEFT_OUT: &str = "and more";
 
@@ -200,19 +203,27 @@ fn member_of(session: &SessionSecret) -> Id {
 /// A Core that has external content, and an answer to nothing else but whom to serve.
 fn core_with_content(html: &str) -> FakeCore {
     let html = html.to_owned();
+    let content = |member, html: &str| ExternalContent {
+        member,
+        html: html.to_owned(),
+        is_cut: html.contains(LEFT_OUT),
+    };
     FakeCore::answering(move |request| {
         Some(match request {
             GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(ListenerState {
                 naming: named("example.com"),
                 ..NOT_SET_UP
             })),
-            GatewayRequest::ExternalContent { id, session } if id.to_string() == RECORD => {
-                Ok(GatewayReply::ExternalContent(ExternalContent {
-                    member: member_of(session),
-                    html: html.clone(),
-                    is_cut: html.contains(LEFT_OUT),
-                }))
-            }
+            GatewayRequest::InSession {
+                request: SessionRequest::ExternalContent(id),
+                signed,
+            } if id.to_string() == RECORD => Ok(GatewayReply::TicketedContent(TicketedContent {
+                content: content(member_of(&signed.session), &html),
+                ticket: ContentTicket::from_text(TICKET).expect("a ticket"),
+            })),
+            GatewayRequest::FramedContent { id, session, .. } if id.to_string() == RECORD => Ok(
+                GatewayReply::ExternalContent(content(member_of(session), &html)),
+            ),
             _ => Err(ApiError::NotFound.to_client_error()),
         })
     })
@@ -224,7 +235,7 @@ fn core_with_content(html: &str) -> FakeCore {
 fn external_content_and_the_client_share_no_listener() {
     let certificate = Certificate::of_loopback();
     let core = core_with_content("<p>hello<script>alert(1)</script></p>");
-    let content = format!("{CONTENT_PATH}/{RECORD}");
+    let content = format!("{CONTENT_PATH}/{RECORD}/{TICKET}");
     let mut paths: Vec<String> = ROUTES
         .iter()
         .map(|route| match route.takes_id {
@@ -236,7 +247,7 @@ fn external_content_and_the_client_share_no_listener() {
     let served = pages::ASSETS.iter().map(|asset| asset.path.to_owned());
     paths.extend(served);
     let mut heads = Vec::new();
-    let cookie = session_cookie();
+    let session = session_lines();
     for kind in Kind::ALL {
         if kind == Kind::Setup {
             continue;
@@ -245,7 +256,7 @@ fn external_content_and_the_client_share_no_listener() {
         let gateway = Gateway::new(&[kind], instance, core.socket.clone(), LIMITS);
         let ask = |host: &str, path: &str| {
             let request = format!(
-                "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html\r\nCookie: a=b; {cookie}\r\nConnection: close\r\n\r\n"
+                "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html\r\n{session}\r\nConnection: close\r\n\r\n"
             );
             if kind.is_of_proxy() {
                 exchange(&mut gateway.tcp(), &request).expect("answered")
@@ -309,7 +320,7 @@ fn the_links_of_external_content_are_told_to_the_client() {
         got.body,
         concat!(
             r#"{"links":[{"shown":"here","address":"https://example.org/a"}],"#,
-            r#""is_whole":true,"has_all_links":true,"has_frame":false}"#
+            r#""is_whole":true,"has_all_links":true}"#
         )
     );
     let without =
@@ -372,8 +383,14 @@ fn a_client_is_told_whether_the_content_is_served_beside_it() {
             )
         };
         let got = got.expect("answered");
-        let told = format!("\"has_frame\":{has_frame}");
-        assert!(got.body.contains(&told), "{kinds:?}: {}", got.body);
+        let told = format!("\"frame_ticket\":\"{TICKET}\"");
+        assert_eq!(
+            got.body.contains(&told),
+            has_frame,
+            "{kinds:?}: {}",
+            got.body
+        );
+        assert_eq!(got.body.contains("frame_ticket"), has_frame, "{}", got.body);
     }
     for kind in Kind::ALL {
         let of_content = kind.of_content();
@@ -397,7 +414,7 @@ fn large_answers_have_so_many_places() {
     let link = format!("<a href=\"https://example.com/{}\">x</a>", "a".repeat(4000));
     let html = "\"".repeat(80_000) + &link.repeat(100);
     let fake = core_with_content(Box::leak(html.into_boxed_str()));
-    let content = format!("{CONTENT_PATH}/{RECORD}");
+    let content = format!("{CONTENT_PATH}/{RECORD}/{TICKET}");
     let runtime = runtime();
     let (_tell, known) = watch::channel(Known {
         naming: Some(named("example.com")),
@@ -405,11 +422,11 @@ fn large_answers_have_so_many_places() {
     });
     // Each request of a member is in another session than the last (`member_of`).
     let turn = Cell::new(0);
-    let cookie_of = |member: usize| {
+    let session_of = |member: usize| {
         turn.set(turn.get() ^ 0x80);
         let secret =
             SessionSecret::from_bytes([u8::try_from(member).expect("few") | turn.get(); 16]);
-        format!("__Host-vilicus-session={}", secret.to_text())
+        session_lines_of(&secret)
     };
     // Each way to external content, for one member, for one address and, behind a proxy, for all.
     for (kind, host, path) in [
@@ -425,7 +442,7 @@ fn large_answers_have_so_many_places() {
         ] {
             let core = Arc::new(Core::at(fake.socket.clone(), SOON));
             let ask = |path: &str, member: usize| {
-                let cookie = cookie_of(member);
+                let session = session_of(member);
                 let (mut ours, theirs) = UnixStream::pair().expect("a pair");
                 theirs.set_nonblocking(true).expect("set");
                 let (core, known) = (Arc::clone(&core), known.clone());
@@ -439,8 +456,7 @@ fn large_answers_have_so_many_places() {
                     let never = std::future::pending();
                     http::serve(entrance, known, theirs, from, core, LIMITS.http, never).await;
                 });
-                let request =
-                    format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n");
+                let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{session}\r\n\r\n");
                 ours.write_all(request.as_bytes()).expect("sent");
                 let mut head = Vec::new();
                 while !head.ends_with(b"\r\n\r\n") {
@@ -502,7 +518,7 @@ fn a_setup_listener_has_no_external_content() {
         connect(address, &temporary, Offer::default()).is_ok()
     });
     let mut stream = connect(address, &temporary, Offer::default()).expect("connected");
-    let got = get(&mut stream, &format!("{CONTENT_PATH}/{RECORD}")).expect("answered");
+    let got = get(&mut stream, &format!("{CONTENT_PATH}/{RECORD}/{TICKET}")).expect("answered");
     assert_eq!(got.status(), "404");
 }
 
@@ -1030,7 +1046,9 @@ fn slow_core(wait: Duration) -> FakeCore {
     FakeCore::answering(move |request| {
         Some(Ok(match request {
             GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
-            GatewayRequest::ExternalContent { .. } => panic!("nobody asks for it here"),
+            GatewayRequest::InSession { .. } | GatewayRequest::FramedContent { .. } => {
+                panic!("nobody asks for it here")
+            }
             GatewayRequest::Instance => {
                 std::thread::sleep(wait);
                 GatewayReply::Instance(vilicus_proto::client::InstanceState {
@@ -1127,7 +1145,9 @@ fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
         let core = FakeCore::answering(move |request| {
             Some(Ok(match request {
                 GatewayRequest::Listeners { .. } => GatewayReply::Listeners(NOT_SET_UP),
-                GatewayRequest::ExternalContent { .. } => panic!("nobody asks for it here"),
+                GatewayRequest::InSession { .. } | GatewayRequest::FramedContent { .. } => {
+                    panic!("nobody asks for it here")
+                }
                 GatewayRequest::Instance => {
                     highest.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
                     std::thread::sleep(SHORT);

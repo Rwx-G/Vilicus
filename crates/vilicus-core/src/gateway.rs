@@ -21,17 +21,19 @@ use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
 use vilicus_proto::client::{ApiError, InstanceState, LogoutScope, StepUpResult};
 use vilicus_proto::gateway::{
-    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming, TemporaryCertificate,
+    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming, SessionRequest,
+    TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_types::{
-    ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, is_private_address,
+    CallId, ClientError, ClientFacingError, ErrorCode, Id, MessageKey, Partition, RetryClass,
+    is_private_address,
 };
 
 use crate::audit::Trail;
 use crate::clock::{ClockReading, Clocks};
 use crate::log;
-use crate::passkeys::access::Access;
+use crate::passkeys::access::{Access, Admitted};
 use crate::sockets::{Connection, Service};
 
 mod external;
@@ -287,6 +289,59 @@ impl GatewayService {
     }
 }
 
+impl GatewayService {
+    /// Answers a request of a session, which `by` let in.
+    async fn in_session(
+        &self,
+        by: Admitted,
+        request: SessionRequest,
+        call_id: Option<CallId>,
+    ) -> Result<GatewayReply, ClientError> {
+        let access = self.access.clone();
+        match request {
+            SessionRequest::State => access
+                .session(&by)
+                .map(GatewayReply::Session)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::SessionId => access
+                .session_id(&by)
+                .map(GatewayReply::SessionId)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::ProofChallenge => access
+                .begin_proof(&by)
+                .await
+                .map(GatewayReply::ProofChallenge)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::Prove(proof) => self
+                .to_its_end(async move { access.prove(&by, &proof).await })
+                .await
+                .map(GatewayReply::Proven),
+            SessionRequest::Logout(scope) => {
+                let LogoutScope::ThisSession = scope;
+                let logout = async move {
+                    access.logout(&by).await;
+                    Ok(())
+                };
+                self.to_its_end(logout).await?;
+                Ok(GatewayReply::LoggedOut(scope))
+            }
+            SessionRequest::StepUp(step_up) => {
+                // The envelope gives one to each request that writes.
+                let call = call_id.ok_or_else(|| ApiError::Unsupported.to_client_error())?;
+                self.to_its_end(async move { access.step_up(&by, &step_up, call).await })
+                    .await?;
+                Ok(GatewayReply::StepUp(StepUpResult::Done))
+            }
+            SessionRequest::ExternalContent(id) => {
+                let content = external::ticketed(&access, &by, id, no_content).await;
+                content
+                    .map(GatewayReply::TicketedContent)
+                    .map_err(|refused| refused.to_client_error())
+            }
+        }
+    }
+}
+
 impl Service for GatewayService {
     type Request = GatewayRequest;
     type Reply = GatewayReply;
@@ -318,39 +373,40 @@ impl Service for GatewayService {
                 .await
                 .map(GatewayReply::LoginChallenge)
                 .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::DeviceNonce(device) => access
+                .begin_device_login(device)
+                .map(GatewayReply::DeviceNonce)
+                .map_err(|refused| refused.to_client_error()),
             GatewayRequest::Login(login) => self
                 .to_its_end(async move { access.login(&login).await })
                 .await
                 .map(GatewayReply::LoggedIn),
-            GatewayRequest::Session(session) => access
-                .session(&session)
-                .map(GatewayReply::Session)
-                .map_err(|refused| refused.to_client_error()),
-            GatewayRequest::Logout { session, scope } => {
-                let LogoutScope::ThisSession = scope;
-                let logout = async move {
-                    access.logout(&session).await;
-                    Ok(())
+            GatewayRequest::InSession { signed, request } => {
+                let admitted = access.admit(&signed, &request, call_id);
+                let by = admitted.map_err(|refused| refused.to_client_error())?;
+                self.in_session(by, request, call_id).await
+            }
+            GatewayRequest::FramedContent {
+                session,
+                id,
+                ticket,
+            } => {
+                let content = async {
+                    let by = access.admit_frame(&session, id, &ticket)?;
+                    external::content_of(&access, &by, id, no_content).await
                 };
-                self.to_its_end(logout).await?;
-                Ok(GatewayReply::LoggedOut(scope))
-            }
-            GatewayRequest::StepUp { session, step_up } => {
-                // The envelope gives one to each request that writes.
-                let call = call_id.ok_or_else(|| ApiError::Unsupported.to_client_error())?;
-                self.to_its_end(async move { access.step_up(&session, &step_up, call).await })
-                    .await?;
-                Ok(GatewayReply::StepUp(StepUpResult::Done))
-            }
-            GatewayRequest::ExternalContent { session, id } => {
-                // No module has a record with external content to show yet: the first one is looked for here.
-                let content = external::content_of(&access, &session, id, async |_| None).await;
                 content
+                    .await
                     .map(GatewayReply::ExternalContent)
                     .map_err(|refused| refused.to_client_error())
             }
         }
     }
+}
+
+/// No module has a record with external content to show yet: the first one is looked for here.
+async fn no_content(_: Partition, _: Id) -> Option<external::Found> {
+    None
 }
 
 #[cfg(test)]

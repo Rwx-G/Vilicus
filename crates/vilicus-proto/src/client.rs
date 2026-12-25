@@ -51,12 +51,12 @@ pub use call::Call;
 pub use error::ApiError;
 pub use json::{ClientJson, ClientType, JsonRefused};
 pub(crate) use json::{base64url, bytes as from_base64url};
-pub use route::{Ask, AskOf, LinksOf, Method, ROUTES, Route};
+pub use route::{Ask, Asked, LinksOf, Made, MadeOf, Method, ROUTES, Route, read_signed};
 
 /// Port of the origin of external content, on the name of the instance (D139, D182).
 pub const CONTENT_PORT: u16 = 8443;
 
-/// What the paths of that origin begin with; `/` and the id of a record follow.
+/// What the paths of that origin begin with; `/`, the id of a record, `/` and a ticket for it follow.
 pub const CONTENT_PATH: &str = "/external-content";
 
 /// Writes `value` as a client gets it.
@@ -248,7 +248,7 @@ client_type! {
 }
 
 client_type! {
-    /// What a browser gives `navigator.credentials.get` to log a member in.
+    /// What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them.
     LoginChallenge {
         /// Comes back with the assertion.
         token: ByteString,
@@ -278,12 +278,36 @@ client_type! {
 }
 
 client_type! {
+    /// What a paired device signs to have a session bound to it. It is good for a minute, once, and for that device.
+    DeviceNonce {
+        /// Comes back with the signature.
+        token: ByteString,
+        /// What the device signs, after a domain and its id.
+        nonce: ByteString,
+    }
+}
+
+client_type! {
+    /// That a login comes from a paired device.
+    DeviceProof {
+        /// The id of the device.
+        device: Id,
+        /// The token of the nonce.
+        token: ByteString,
+        /// What the key of the device gave for it.
+        signature: ByteString,
+    }
+}
+
+client_type! {
     /// A login.
     Login {
         /// The token of the challenge.
         token: ByteString,
         /// What the passkey gave for it.
         assertion: PasskeyAssertion,
+        /// What the device gave.
+        device: DeviceProof,
     }
 }
 
@@ -292,6 +316,36 @@ client_type! {
     SessionState {
         /// The member.
         member: Id,
+        /// How often the member is asked to show, with a passkey, that it is still them, in minutes.
+        proof_minutes: u16,
+    }
+}
+
+client_type! {
+    /// A session that was just opened.
+    LoggedIn {
+        /// The id of the session, which is part of what its device signs in each request. It opens nothing by itself.
+        session: ByteString,
+        /// Who is logged in.
+        state: SessionState,
+    }
+}
+
+client_type! {
+    /// The id of a session, for the device that signed for the one it had before.
+    SessionId {
+        /// What the device signs from now on. The counter begins again.
+        session: ByteString,
+    }
+}
+
+client_type! {
+    /// That the member of a session is still there.
+    SessionProof {
+        /// The token of the challenge.
+        token: ByteString,
+        /// What the passkey gave for it.
+        assertion: PasskeyAssertion,
     }
 }
 
@@ -350,9 +404,9 @@ client_type! {
         is_whole: bool,
         /// Whether these are all the links there are in what the frame shows: no more than some are told.
         has_all_links: bool,
-        /// Whether the Gateway serves the frame at all. Where it does not, a browser would have a page of its own there,
-        /// and a client shows no frame.
-        has_frame: bool,
+        /// What the frame is asked for with: good for a minute, once, for this content and this session. Absent where
+        /// the Gateway serves no frame: a browser would have a page of its own there, and a client shows none.
+        frame_ticket: Option<ByteString>,
     }
 }
 

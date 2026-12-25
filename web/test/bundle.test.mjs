@@ -95,8 +95,9 @@ test("the client's part of the script has each name and text as often as its sou
   for (const [path, source] of usedOf(api, sources.filter((path) => path.startsWith("src/")))) {
     wordsOf(api, path, source, ofClient);
   }
-  // The bundler gives these the names they have where they are made: Lit's own, and those of the images.
-  for (const name of ["css", "html", "LitElement", "nothing", "logo", "logoDark"]) {
+  // The bundler gives these the names they have where they are made: Lit's own, and those of the images. It writes
+  // `undefined` as `void 0`; what is compared with it still counts.
+  for (const name of ["css", "html", "LitElement", "nothing", "logo", "logoDark", "undefined"]) {
     assert.ok(ofClient.delete(`name ${name}`), name);
   }
   const part = script.split(/^(?=\/\/ )/m).filter((module) => module.startsWith("// src/")).join("");

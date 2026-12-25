@@ -16,8 +16,9 @@ use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use aws_lc_rs::hmac::{Context, HMAC_SHA256, Key};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{
-    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ParsedPublicKey,
-    RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents, UnparsedPublicKey,
+    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED, EcdsaKeyPair,
+    KeyPair, ParsedPublicKey, RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents,
+    UnparsedPublicKey,
 };
 use aws_lc_rs::{aead, constant_time, digest, rand};
 use vilicus_types::SHA256_LEN;
@@ -35,6 +36,9 @@ pub(crate) const HMAC_SHA256_LEN: usize = digest::SHA256_OUTPUT_LEN;
 
 /// Bytes of a P-256 public key: an uncompressed point.
 pub(crate) const P256_PUBLIC_KEY_LEN: usize = 65;
+
+/// Bytes of a P-256 signature in its fixed form.
+pub(crate) const P256_FIXED_SIGNATURE_LEN: usize = 64;
 
 #[cfg(test)]
 mod tests;
@@ -180,6 +184,16 @@ pub(crate) fn verify_p256_sha256(
     signature: &[u8],
 ) -> Result<(), Unspecified> {
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point).verify(message, signature)
+}
+
+/// The same for a `signature` that is its two numbers, each of 32 bytes, one after the other.
+#[inline(never)]
+pub(crate) fn verify_p256_sha256_fixed(
+    point: &[u8; P256_PUBLIC_KEY_LEN],
+    message: &[u8],
+    signature: &[u8; P256_FIXED_SIGNATURE_LEN],
+) -> Result<(), Unspecified> {
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point).verify(message, signature)
 }
 
 /// Whether the library reads an RSA public key in `modulus` and `exponent`, big-endian without a leading zero.

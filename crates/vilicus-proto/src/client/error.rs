@@ -146,6 +146,23 @@ client_errors! {
         RegistrationRefused: "registration.refused", NotRetryable;
         /// Nobody is logged in here, or no more: the member logs in again.
         SessionEnded: "session.ended", NotRetryable;
+        /// The request says nothing of a device, or something that is no signature. Nothing ran.
+        RequestUnsigned: "request.unsigned", NotRetryable;
+        /// The device of the session did not sign this request. Nothing ran.
+        RequestRefused: "request.refused", NotRetryable;
+        /// The session is past this request: it was made already, or another came before it. This one did not run.
+        RequestReplayed: "request.replayed", NotRetryable;
+        /// The member shows with a passkey that it is still them before the session goes on. Nothing ran.
+        SessionUnproven: "session.unproven", NotRetryable;
+        /// The session has another id since its member last used a passkey, and the device signed for the one before.
+        /// Nothing ran: the client asks for the id and signs again.
+        SessionRenewed: "session.renewed", NotRetryable;
+        /// The device is not paired, or no more.
+        DeviceNotPaired: "device.not_paired", NotRetryable;
+        /// The device is paired with another member than the one of the passkey.
+        DeviceOtherMember: "device.other_member", NotRetryable;
+        /// The device did not show that it holds its key.
+        DeviceRefused: "device.refused", NotRetryable;
         /// The session has no such request to confirm.
         StepUpUnknown: "step_up.unknown", NotRetryable;
         /// What was confirmed is not the request the Core holds.

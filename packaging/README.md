@@ -383,7 +383,8 @@ systemctl reload-or-restart vilicus-gateway
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
     HTTP, `http://<the name>:8123` for example, is no longer reached from these browsers. Names below it are not
     concerned, nor are addresses. There is a second reason: browsers send the cookie of a session to every port of its
-    name, so another service at `https://<the name>:8123` would get the session of each member who opens it.
+    name. A cookie alone opens nothing here, since each request is signed by a key of the browser, but it is nobody
+    else's to have.
   - *If the certificate expires or is lost,* the browser refuses the instance and offers no way past the warning. No data
     is lost, the Core runs and the host's CLI works. Install a valid certificate for the same name, as above: nothing has
     to be done on the devices. With a private authority, it has to be one they trust. Watch the expiry.
@@ -430,7 +431,7 @@ IPAddressAllow=localhost
   Two things the Gateway cannot see here. If the proxy does not serve port 8443, or not from port 8081, the client shows
   a frame with the error of the browser or of the proxy in it: the Gateway knows its own listeners alone. And whichever
   process of the host takes port 8080 or 8081 while the Gateway does not have it gets what the proxy sends there, the
-  session cookies included (R109). On a host that has other users, or programs you do not trust that far, write two
+  session cookies and the external content it asks for included (R109). On a host that has other users, or programs you do not trust that far, write two
   free ports below 1024 in the place of both: root alone opens those.
 
   Then, so that port 8444 is not opened at all:

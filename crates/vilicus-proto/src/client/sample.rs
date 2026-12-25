@@ -4,8 +4,9 @@
 use vilicus_types::{CallId, Id, RetryClass, UtcMillis};
 
 use crate::client::json::MAX_SAFE_INTEGER;
-use crate::client::{Call, Login, PasskeyAssertion, StepUp};
+use crate::client::{Call, DeviceProof, Login, PasskeyAssertion, SessionProof, StepUp};
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
+use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
 use crate::wire::ByteString;
 
 client_type! {
@@ -140,6 +141,31 @@ pub fn login() -> Login {
     Login {
         token: ByteString(vec![5; 24]),
         assertion: assertion(),
+        device: DeviceProof {
+            device: id(),
+            token: ByteString(vec![8; 24]),
+            signature: ByteString(vec![9; 64]),
+        },
+    }
+}
+
+/// What a member shows again, by its form alone.
+pub fn session_proof() -> SessionProof {
+    SessionProof {
+        token: ByteString(vec![5; 24]),
+        assertion: assertion(),
+    }
+}
+
+/// What came with a request of a session, by its form alone: of a request without a body, for `path`.
+pub fn signed(path: &str) -> SignedRequest {
+    SignedRequest {
+        session: session(),
+        counter: 1,
+        signature: RequestSignature::from_bytes([0xf7; REQUEST_SIGNATURE_LEN]),
+        method: b"GET".to_vec(),
+        path: path.as_bytes().to_vec(),
+        body: Vec::new(),
     }
 }
 

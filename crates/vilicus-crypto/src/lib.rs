@@ -210,6 +210,7 @@ mod backup_key;
 mod backup_seal;
 mod core_rows;
 mod derive;
+mod device_signature;
 mod error;
 mod hierarchy;
 mod household_wrap;
@@ -244,6 +245,7 @@ pub use backup_seal::{
 };
 pub use core_rows::{CORE_ROWS_MAC_LEN, CoreRowsKey};
 pub use derive::{Label, LabelError};
+pub use device_signature::{DEVICE_KEY_LEN, DEVICE_SIGNATURE_LEN, DevicePublicKey};
 pub use error::{CryptoError, KeyMemoryError, WrapperError, WrittenSecretError};
 pub use hierarchy::{
     AuditKey, Database, DatabaseKey, FileKey, HomePartitionRoot, HouseholdKey, InstanceKey, Key,

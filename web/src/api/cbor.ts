@@ -144,11 +144,19 @@ export function fieldsOf<Key extends string>(record: Cbor, keys: readonly Key[])
   return (key) => record.get(key) as Cbor;
 }
 
-export function textOf(value: Cbor): string {
+/**
+ * A text of a record, which somebody may have written to mislead whoever reads it. It is no `string`, so that no text
+ * of the catalogs takes it: `<vilicus-foreign-text>` shows it.
+ */
+export interface Foreign {
+  readonly foreign: string;
+}
+
+export function textOf(value: Cbor): Foreign {
   if (typeof value !== "string") {
     throw new RangeError("not a text");
   }
-  return value;
+  return { foreign: value };
 }
 
 export function bytesOf(value: Cbor): Uint8Array {

@@ -451,6 +451,15 @@ for (const browser of BROWSERS) {
       const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
       const says = (key, ...given) => page.getByText(text(key, ...given), { exact: true });
 
+      /**
+       * Firefox says of a request to another origin whose connection was cut that it is an error of the page, which did
+       * catch it. The tests below cut one, and take that alone for no fault.
+       */
+      const forgetCut = () => {
+        const cut = `the remote resource at https://${CHOSEN}${routes.setupMark.path}. (Reason: CORS request did not succeed)`;
+        faults = faults.filter((fault) => !fault.includes(cut));
+      };
+
       test("Story 8.3: the help to find the fingerprint opens in place, and all of it is there", async () => {
         answer = json(200, { bootstrap_complete: false });
         setup = json(200, { kind: "code_needed" });
@@ -532,6 +541,7 @@ for (const browser of BROWSERS) {
         setup = nameChosen(ready(true));
         await press("setup.check.run");
         await says("setup.not_reached").waitFor();
+        forgetCut();
         await says("setup.finding.own_authority").waitFor();
         assert.equal(marks, 1);
         assert.equal(markGiven, undefined, "a name was confirmed that this browser does not reach");
@@ -571,6 +581,7 @@ for (const browser of BROWSERS) {
         faults = [];
         await press("setup.check.run");
         await says("setup.not_reached").waitFor();
+        forgetCut();
         assert.equal(marks, 1);
         await press("setup.name.another");
         await title("setup.name_needed").waitFor();

@@ -226,10 +226,10 @@ if grep -qi '^set-cookie' "$work/head"; then failed "the content origin sets a c
 is "the API is not there" "$(named 8443 /api/v1/instance)" 503
 is "nor is the client" "$(named 8443 /)" 503
 is "nor is there content by an address" "$(here https://10.77.0.1:8443 -k)" 400
-is "and none of it where the client is" "$(named 443 $record)" 404
-grep -q gateway.not_found "$work/body" || failed "it is not the API that answered"
-is "nor at the setup" "$(named 8444 $record)" 404
-grep -q gateway.not_found "$work/body" || failed "it is not the API that answered"
+is "and none of it where the client is" "$(named 443 $record)" 503
+grep -q gateway.core_unavailable "$work/body" || failed "it is not the API that answered"
+is "nor at the setup" "$(named 8444 $record)" 503
+grep -q gateway.core_unavailable "$work/body" || failed "it is not the API that answered"
 is "a private peer reaches it" "$(ask_from home https://10.77.0.1:8443 -k)" 400
 is "the kernel refuses a public one" "$(ask_from public https://10.77.0.1:8443 -k)" 000
 # Another program may have the port: the client is there all the same.

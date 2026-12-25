@@ -108,7 +108,7 @@ So that every passkey is bound to the name members will keep using.
 | `vilicus-core`, `gateway` | What the Gateway says it has for the name, for the page now and for the alert of AC4 later |
 | `vilicus-storage`, `core_db` | The choice, beside the name |
 | `vilicus-gateway`, `certificate` | What is wrong with the pair the unit was given |
-| `vilicus-gateway`, `http`, `api`, `pages`, `server` | The mark under the chosen name, the setup at the name, the policy of its page, and HTTPS alone from the name on |
+| `vilicus-gateway`, `http`, `api`, `pages`, `server` | The mark under the chosen name, the setup at the name, the policy of its page, and HTTPS alone from the end of the bootstrap on |
 | `vilicus`, `cli/bootstrap` | `vilicus bootstrap restart`, and the name in `vilicus status` |
 | `web/`, `setup-name`, `setup-check`, `setup-policy` | The two pages of this step |
 | `ci/vm/gates/bootstrap.sh` | The gate `package-setup-is-opened-with-a-code`, which now goes on to the name, a proxy and the way back |
@@ -118,7 +118,7 @@ So that every passkey is bound to the name members will keep using.
 | Story | What it needs |
 |---|---|
 | 8.1 and AC4 | The Gateway goes on telling the end of the certificate once a day, and `gateway::Setup::end_is_near` says once per certificate that it is within `certificate_alert_lead_time`. `GatewayService::listeners` writes that to the Core's log; the call of `Alerts::certificate_expiring` goes there |
-| 8.4 | The page at the name says `setup.open` where the first administrator comes next. The routes of the setup are there until `Bootstrap` ended |
+| 8.4 | The page at the name says `setup.open` where the first administrator comes next. The routes of the setup are there until `Bootstrap` ended. The open point on `X-Forwarded-For` there comes from the review of this story |
 | 11.2 | `vilicus instance listen`, which the page names for a private network |
 
 ## Deviations
@@ -126,7 +126,8 @@ So that every passkey is bound to the name members will keep using.
 - **AC4 is open.** The Core knows that the end is near and writes it to its log, and no alert goes out: that needs the notifications of Story 8.1. The page and `packaging/README.md` ask the operator to have the renewal run by itself.
 - **AC2, "the certificate must validate":** it is the browser that says so, by reaching the name. One in which somebody went past a warning for that name says it of a wrong certificate too (R132).
 - **AC9, "either certificate source is validated":** the end is the end of this step, not of the whole setup, which goes on at the name.
-- **D177 and D180 are amended:** the setup listener stays beside a reverse proxy, a pair that cannot be served is borne while the setup is pending, and no answer holds a browser to HTTPS before the instance has its name.
+- **D177 and D180 are amended:** the setup listener stays beside a reverse proxy, a pair that cannot be served is borne while the setup is pending, and no answer holds a browser to HTTPS before the bootstrap ended.
+- **D185 is amended:** the Core makes no code by itself once the instance has its name. After a restart, root makes one.
 
 ## Choices made without the owner
 
@@ -150,4 +151,4 @@ All are in D186, Proposed. Those that somebody could want otherwise:
 
 ## Decision
 
-D186, **Proposed**. New risks R132 to R137, new threats T136 to T141. R130 is closed by it, if it is accepted.
+D186, **Proposed**. New risks R132 to R137, of which R136 is withdrawn, new threats T136 to T141. R130 is closed by it, if it is accepted.

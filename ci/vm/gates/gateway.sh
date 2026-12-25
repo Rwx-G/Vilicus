@@ -5,14 +5,14 @@
 work=$(mktemp -d)
 sockets="vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gateway-setup.socket"
 operator=/etc/systemd/system
-# What Story 8.3 has the Core make once the setup ended.
+# What the Core makes once the setup ended (Story 8.3).
 setup_ended=/var/lib/vilicus/setup-ended
 cleanup() {
   local name
   reset_units
   for name in home public overlay; do sudo ip netns delete "gate-$name" 2>/dev/null || true; done
   for name in gate-home gate-public tailscale0 gate-lone; do sudo ip link delete "$name" 2>/dev/null || true; done
-  sudo systemctl unmask --quiet vilicus-gateway-setup.socket vilicus-gateway-directory.service
+  sudo systemctl unmask --quiet vilicus-gateway-directory.service
   sudo rm -rf "$work" "$setup_ended" "$operator"/vilicus-gateway*.d "$operator/vilicus-gateway-overlay.socket" \
     "$operator/vilicus-gateway-overlay-content.socket" "$operator"/vilicus.target.wants/vilicus-gateway-overlay*.socket \
     /etc/credstore/vilicus.tls-certificate /etc/credstore/vilicus.tls-key
@@ -196,7 +196,8 @@ install_certificate first first
 sudo systemctl reload-or-restart vilicus-gateway
 is "the certificate of the instance is served" "$(ask_from home https://10.77.0.1 --cacert "$work/first.pem")" 200
 page_at https://10.77.0.1 --cacert "$work/first.pem" >/dev/null
-is "and holds a browser to HTTPS" "$(https_alone)" "max-age=31536000"
+# It is once it has its name (package-setup-is-opened-with-a-code).
+is "and holds no browser to HTTPS while the instance has no name" "$(https_alone)" ""
 is "and not on the port of the setup" "$(here https://10.77.0.1:8444 --cacert "$work/first.pem")" 000
 install_certificate second second
 is "not before the hook of the renewal" "$(here https://10.77.0.1 --cacert "$work/first.pem")" 200
@@ -341,8 +342,6 @@ sudo systemctl daemon-reload
 sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 is "the proxy is served in plain HTTP" "$(here http://127.0.0.1:8080)" 200
-page_at http://127.0.0.1:8080 >/dev/null
-is "whose answers hold a browser to HTTPS" "$(https_alone)" "max-age=31536000"
 is "with no certificate" "$(here https://127.0.0.1:8080 -k) $(listens 443) $(listens 8443)" "000  "
 is "but not for a name the instance has not" "$(here http://127.0.0.1:8080 -H 'Host: rebound.example')" 503
 through() { curl -s --max-time 4 -o "$work/body" -w '%{http_code}' -H "Host: $1" "http://127.0.0.1:$2$record" || true; }
@@ -350,16 +349,8 @@ is "content is asked for with the port of its origin" "$(through $instance_name:
 is "a proxy that drops the port is told" "$(through $instance_name 8081)" 400
 is "and one that mixes the two origins" "$(through $instance_name:8443 8080)" 400
 is "and nobody else is" "$(ask_from home http://10.77.0.1:8080)" 000
-no_setup() {
-  is "$1" "$(listens 8444) $(here https://127.0.0.1:8444 -k) $(ask_from home https://10.77.0.1:8444 -k)" " 000 000"
-}
-wait_for "the setup listener is closed" said vilicus-gateway "the setup listener on 10.77.0.1:8444 is closed"
-no_setup "nor is a certificate of the setup"
-sudo systemctl mask --quiet --now vilicus-gateway-setup.socket
-sudo systemctl restart vilicus.target
-wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
-no_setup "nor with its socket masked, as the README has it"
-is "and the proxy is still served" "$(here http://127.0.0.1:8080)" 200
+wait_for "the setup has its certificate" serves 10.77.0.1:8444
+is "and the setup is at the address of the host all the same" "$(ask_from home https://10.77.0.1:8444 -k)" 200
 printf '%s\n' '[Socket]' ListenStream= ListenStream=10.77.0.1:8080 FileDescriptorName=proxy \
   | sudo tee "$operator/vilicus-gateway.socket.d/addresses.conf" >/dev/null
 sudo systemctl daemon-reload

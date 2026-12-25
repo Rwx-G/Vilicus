@@ -72,6 +72,18 @@ So that every passkey is bound to the name members will keep using.
 **When** it asks for the name
 **Then** it says that browsers will go to that name over HTTPS alone, on every port, for a year after each visit: the name has to be Vilicus's own, another service on it over plain HTTP is no longer reached, one over HTTPS on another port would get the session of each member who opens it (D183, R112), and an expired or lost certificate keeps the household out of the web client until a valid one is installed
 
+**AC11 (D185)**
+**Given** the wizard moves from the address of the host to the instance name (AC3)
+**When** its page is opened at the name
+**Then** it asks for a new setup code, which `vilicus bootstrap token` makes, and goes on where the setup was: the cookie of the setup is of the address and does not follow, and no secret is put into a URL, which the history of the browser keeps
+**And** the page says so before it moves. Until the first passkey is stored, the routes of the setup are served at the instance name as well (`Route::of_setup`), and at no other place once port 8444 is closed
+
+**AC12 (D185)**
+**Given** a browser that has the setup
+**When** it does a step
+**Then** the step asks `Bootstrap::hold` for the setup, checks `Hold::stands` in the job of `core.db` that stores what it did, and prolongs the setup by `SESSION_IDLE`, within `SESSION_LIFETIME`; before this story it ends 15 minutes after the code was typed
+**And** a step that is only looked at prolongs nothing
+
 **Dependencies:**
 - Story 8.2 (bootstrap token)
 - Story 8.1 (notification stage for expiry alerts)

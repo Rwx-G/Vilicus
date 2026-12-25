@@ -56,6 +56,17 @@ So that the instance has an administrator, a way to be alerted, and backups that
 **When** the setup finishes, and later in the instance admin web
 **Then** a second passkey on another authenticator is proposed, saying that the admin recovery code is otherwise the only way back
 
+**AC9 (D185)**
+**Given** the browser that has the setup
+**When** it creates the passkey of AC1
+**Then** the route calls `Access::begin_first_registration` and `Access::finish_first_registration`, and no other call: they store it only for that browser, only while it has the setup, and only when the instance has no passkey, and end the setup themselves
+**And** `wrappers.db` is not made before that passkey is stored: the Core takes an instance with that file for one that is set up, and closes the setup for good
+
+**AC10 (D185, R131)**
+**Given** the passkey of AC1 is stored
+**When** the setup goes on
+**Then** the admin recovery code of AC5 comes before the destination and the backup secret: until it is printed, an operator who loses that passkey has no way back but a new instance
+
 **Dependencies:**
 - Story 8.3 (instance name and certificate)
 - Story 7.6 (passkey registration)

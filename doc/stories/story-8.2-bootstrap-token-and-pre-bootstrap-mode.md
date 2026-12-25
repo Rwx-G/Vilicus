@@ -70,8 +70,8 @@ So that only someone with host access can start the wizard, over a connection I 
 
 | Story | What it needs |
 |---|---|
-| 8.3 | Each step asks for the session of the setup, and prolongs it within `SESSION_LIFETIME`: today it ends 15 minutes after it was opened. What a step did goes into `core.db`, so that a setup that was left goes on with a new code. A cookie belongs to one host, so the way from the address to the name of the instance has to hand the session over; `Route::of_setup` then has to let the routes be asked for at the name. The Core tells `Setup::certificate_installed` and makes `/var/lib/vilicus/setup-ended` |
-| 8.4 | The passkey of the first administrator ends the bootstrap, in the transaction that stores it. The story calls `Bootstrap::look` after it, which takes the setup from the browser and closes its routes |
+| 8.3 | Its AC11 and AC12: a new code at the instance name, and each step asks `Bootstrap::hold`, checks `Hold::stands` as it stores, and prolongs the setup. What a step did goes into `core.db`. The Core tells `Setup::certificate_installed` and makes `/var/lib/vilicus/setup-ended` |
+| 8.4 | Its AC9 and AC10: `Access::begin_first_registration` and `Access::finish_first_registration` for the first passkey, which end the setup themselves; `wrappers.db` after it and never before |
 | 8.5 | `OneTimeToken` and `ONE_TIME_TOKEN_LIFETIME` for the token of `vilicus admin recover` |
 | 11.1 | `vilicus status` shows the setup alone now: the rest is that story's |
 
@@ -93,17 +93,34 @@ All are in D185, Proposed. Those that somebody could want otherwise:
 | A code whose time is over is not replaced by itself | A new one in the journal every 15 minutes | A household that waits a week would have hundreds of good moments for whoever reads the journal |
 | The code that root had made is not in the journal | Both there | Root sees it, and nobody else has to |
 | The file `bootstrap-ended` beside `core.db` | The row alone | A lost or older `core.db` would open a second setup |
-| Any passkey ends the bootstrap, not only that of an administrator | A flag of Story 8.4 | An instance with somebody in it is never open to a stranger |
+| The first passkey has a call of its own, and any other is refused until there is one | One call, with the bootstrap ending by whichever came first | A route that forgot the setup would let a stranger in, or a second first administrator |
+| An address that made too many tries is refused, and the page says the way out | It waits, one code at a time | It would hold connections that others need, and whoever floods the address would be first in that line too |
 
 ## Open points
 
 - A copy of the whole data directory from before the end opens a setup again (R127). The restore of a backup, in its own story, has to make `bootstrap-ended`.
 - Behind a reverse proxy that was set up first there is no setup page (R130). Story 8.3 has to say it to the operator.
+- A Gateway that is compromised during the setup can make itself the administrator (R131). D185 has a proposal for the owner, and nothing was built for it.
 - No screen reader was tried on the page. Its field, its error and its focus are tested in browsers.
 
 ## Decision
 
-D185, **Proposed**. New risks R126 to R130, new threats T131 to T135.
+D185, **Proposed**. New risks R126 to R131, new threats T131 to T135.
+
+## Review
+
+An independent review of the Core's part found no way in without the code, none twice and none after the end. Its findings, in new commits:
+
+| Finding | What was done |
+|---|---|
+| M1: a passkey begun in a setup that root took back was still stored | A registration belongs to its setup. The setup is checked in the transaction that stores the passkey, and root's new code takes its place in a job of the same writer |
+| M2: two registrations gave two first administrators | The first passkey is stored only while `core.db` has no end of the bootstrap, in one transaction |
+| L1: the setup stayed open until somebody looked | Storing the first passkey ends it, also when whoever asked is gone |
+| L2: who shares the operator's address takes their tries | Kept, and the page and `packaging/README.md` say the way out |
+| L3: the table of addresses is emptied when it is full | Kept, and said in the comment |
+| L4: a lost answer looked like a theft | The page asks how the setup is before it says that the code was used |
+| L5: checks without a test | Each has one |
+| L6: two tests failed at random | The way to the audit writer held the lock of the data for a moment after the Core of the test had ended. The test waits for that lock |
 
 ## Result
 

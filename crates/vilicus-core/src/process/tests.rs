@@ -297,7 +297,8 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
     let alerts = Alerts::default();
     tell_listening(Ok(()), &alerts);
     assert!(alerts.raised().is_empty());
-    assert_eq!(alerts.over(), [Over::GatewaySocketMissing]);
+    let given: Result<Vec<Over>, ()> = alerts.drain(|_, over| Ok(over.to_vec()));
+    assert_eq!(given.expect("given"), [Over::GatewaySocketMissing]);
 }
 
 /// The next Core has the data as soon as the last one ended.

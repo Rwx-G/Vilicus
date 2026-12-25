@@ -1,6 +1,7 @@
 //! Story 8.1: which alerts a push tells of, what is lost when things go wrong (nothing), and what goes out.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::task::Poll;
 
 use tokio::runtime::Runtime;
 use vilicus_storage::{AlertDeliveryRow, CoreStore, DeviceRow, PasskeyRow, WipedText, create_core};
@@ -1012,23 +1013,53 @@ fn the_end_of_a_push_is_stored_once_it_can_be() {
     let servers = Servers::default();
     servers.state().stuck.push("one.example.org".to_owned());
     let paths = files(&[destination(ADMIN, false)]);
+    let mut other = store_of(&paths);
     let core = Core::start(&paths, &servers);
     core.raise(OF_SECURITY);
     until(|| servers.asked("one.example.org").len() == 1);
-    let mut other = store_of(&paths);
-    within(&mut other, |_| {
-        servers.state().stuck.clear();
-        until(|| servers.state().answers == 1);
-        // Each waits for the lock and gives up, after the end of the push did.
-        for _ in 0..3 {
-            let turn = core.core_db.get().expect("open").clock_state();
-            assert!(core.runtime.block_on(turn).is_err(), "locked");
-        }
-        Ok(())
-    });
+    // The stage writes at each of its looks, so the lock may take some tries.
+    while other
+        .transaction(|_| {
+            servers.state().stuck.clear();
+            until(|| servers.state().answers == 1);
+            // Each waits for the lock and gives up, after the end of the push did.
+            for _ in 0..3 {
+                let turn = core.core_db.get().expect("open").clock_state();
+                assert!(core.runtime.block_on(turn).is_err(), "locked");
+            }
+            Ok::<_, vilicus_storage::Error>(())
+        })
+        .is_err()
+    {}
     drop(other);
     until(|| core.states() == [AlertDeliveryState::Delivered]);
     assert_eq!(servers.asked("one.example.org").len(), 1);
+}
+
+/// A destination that is confirmed while the stage gathers what may be reached is among it, as a test or as stored.
+#[test]
+fn a_destination_that_is_confirmed_stays_allowed() {
+    let servers = Servers::default();
+    let once = Pace {
+        every: LONG * 10,
+        ..FAST
+    };
+    let core = Core::start_at(&files(&[]), &servers, once);
+    until(|| servers.state().looks == 1);
+    let new = destination(ADMIN, false);
+    core.runtime.block_on(async {
+        assert_eq!(core.stage.test(new.clone()).await, Ok(()));
+        let core_db = core.core_db.get().expect("open");
+        let mut allowing = std::pin::pin!(core.stage.allow(core_db));
+        let polled = std::future::poll_fn(|context| Poll::Ready(allowing.as_mut().poll(context)));
+        assert!(polled.await.is_pending());
+        // As `Stage::confirm` does it, after what the other asked of `core.db`.
+        let confirmed = core_db.confirm_push_destination(new.clone()).await;
+        confirmed.expect("stored");
+        core.stage.tests().end(ADMIN, false);
+        allowing.await;
+    });
+    assert_eq!(servers.state().allowed, ["one.example.org"]);
 }
 
 /// A stage that was told to stop begins nothing more.

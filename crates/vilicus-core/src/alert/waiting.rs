@@ -30,6 +30,8 @@ const DRAIN_BATCH: usize = 100;
 pub(crate) struct WaitingAlert {
     pub(crate) alert: Alert,
     pub(crate) times: u32,
+    /// What it is about was over after it was last raised.
+    pub(crate) is_over: bool,
 }
 
 #[derive(Default)]
@@ -38,8 +40,17 @@ struct Waiting {
     alerts: Vec<WaitingAlert>,
     /// How many the bound refused.
     dropped: u32,
-    /// What is over, each once.
+    /// What is over, each once: for the alerts in `core.db`. Those that wait here say it themselves, since one may
+    /// have been raised again since.
     over: Vec<Over>,
+}
+
+impl Waiting {
+    fn end(&mut self, over: Over) {
+        if !self.over.contains(&over) {
+            self.over.push(over);
+        }
+    }
 }
 
 /// The alerts raised and not in the queue yet.
@@ -79,13 +90,18 @@ impl Alerts {
             {
                 same.times = same.times.saturating_add(1);
                 same.alert = alert;
+                same.is_over = false;
             } else if is_full && !alert.is_security() {
                 waiting.dropped = waiting.dropped.saturating_add(1);
                 log::line(format_args!(
                     "too many alerts wait for core.db: the last one is kept in this log only"
                 ));
             } else {
-                waiting.alerts.push(WaitingAlert { alert, times: 1 });
+                waiting.alerts.push(WaitingAlert {
+                    alert,
+                    times: 1,
+                    is_over: false,
+                });
             }
         }
         if let Some(wake) = self.wake.get() {
@@ -101,27 +117,18 @@ impl Alerts {
         self.raise(AdultsAlert::CertificateExpiring { not_after });
     }
 
-    /// What `over` names is over: its alerts say so once `core.db` has it.
+    /// What `over` names is over: its alerts say so once `core.db` has it, but for one that is raised after this.
     pub fn end(&self, over: Over) {
         {
             let mut waiting = self.waiting();
-            if !waiting.over.contains(&over) {
-                waiting.over.push(over);
+            for one in &mut waiting.alerts {
+                one.is_over |= over.ends(&one.alert);
             }
+            waiting.end(over);
         }
         if let Some(wake) = self.wake.get() {
             wake();
         }
-    }
-
-    /// What is over and not in `core.db` yet.
-    pub(crate) fn over(&self) -> Vec<Over> {
-        self.waiting().over.clone()
-    }
-
-    /// `core.db` has that `over` is over.
-    pub(crate) fn over_is_stored(&self, over: &[Over]) {
-        self.waiting().over.retain(|one| !over.contains(one));
     }
 
     /// The writer of `core.db` is woken by `wake` from now on.
@@ -130,26 +137,37 @@ impl Alerts {
         let _ = self.wake.set(wake);
     }
 
-    /// Hands the oldest waiting alerts to `store`, a bounded number of them, and forgets them once it
-    /// stored them all; what was raised meanwhile goes on waiting.
+    /// Hands the oldest waiting alerts to `store`, a bounded number of them, and what is over for those stored
+    /// before, and forgets them once it stored them all; what was raised or ended meanwhile goes on waiting.
     pub(crate) fn drain<T, E>(
         &self,
-        store: impl FnOnce(&[WaitingAlert]) -> Result<T, E>,
+        store: impl FnOnce(&[WaitingAlert], &[Over]) -> Result<T, E>,
     ) -> Result<T, E> {
-        let (mut taken, dropped) = {
-            let waiting = self.waiting();
+        let (mut taken, dropped, over) = {
+            let mut waiting = self.waiting();
+            let over = std::mem::take(&mut waiting.over);
             let batch = waiting.alerts.iter().take(DRAIN_BATCH);
-            (batch.cloned().collect::<Vec<_>>(), waiting.dropped)
+            (batch.cloned().collect::<Vec<_>>(), waiting.dropped, over)
         };
         let batch = taken.len();
         if dropped > 0 {
             taken.push(WaitingAlert {
                 alert: InstanceAdminAlert::AlertsDropped.into(),
                 times: dropped,
+                is_over: false,
             });
         }
-        let stored = store(&taken)?;
+        let stored = store(&taken, &over);
         let mut waiting = self.waiting();
+        let stored = match stored {
+            Ok(stored) => stored,
+            Err(error) => {
+                for one in over {
+                    waiting.end(one);
+                }
+                return Err(error);
+            }
+        };
         // One thread alone drains, and what is raised meanwhile is counted in place or stands after.
         for (one, taken) in waiting.alerts.iter_mut().zip(&taken[..batch]) {
             one.times -= taken.times;

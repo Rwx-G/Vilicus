@@ -24,7 +24,6 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::version::TLS13;
 use rustls::{CertificateError, ClientConfig, ClientConnection, RootCertStore};
-use tokio::net::UnixStream;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use vilicus_peer::thread::{ClientStream, SocketThread, is_passing};
@@ -33,7 +32,7 @@ use vilicus_storage::{AlertRecipient, PrivateDestinationRow, PushDestinationRow}
 use super::{Sent, Transport, ntfy};
 use crate::egress::EgressProxy;
 use crate::log;
-use crate::outgoing::owner_of;
+use crate::outgoing::connect_to_owner;
 
 /// The socket of the proxy for the Core ([`UNIT`](crate::process::UNIT)).
 const SOCKET: &str = "/run/vilicus/egress/data/vilicus-core.sock";
@@ -201,7 +200,8 @@ impl PushServers {
 
         let place = Arc::clone(&self.places).acquire_owned().await;
         let place = place.map_err(|_| Failure::Ended)?;
-        let stream = self.proxy_stream().await.map_err(|_| Failure::NoProxy)?;
+        let stream = connect_to_owner(&self.socket).await;
+        let stream = stream.map_err(|_| Failure::NoProxy)?;
         let mut connection = Connection {
             stream: ClientStream::new(stream, place, Arc::clone(&self.thread)),
             tls,
@@ -210,15 +210,6 @@ impl PushServers {
         connection.tunnel(destination).await?;
         connection.shake_hands().await?;
         Ok(connection)
-    }
-
-    async fn proxy_stream(&self) -> io::Result<UnixStream> {
-        let owner = owner_of(&self.socket)?;
-        let stream = UnixStream::connect(&self.socket).await?;
-        if stream.peer_cred()?.uid() != owner {
-            return Err(io::Error::other("another user listens there"));
-        }
-        Ok(stream)
     }
 }
 

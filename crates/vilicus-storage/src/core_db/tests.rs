@@ -642,6 +642,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.passkey_used(&passkey(1).credential_id, 9, true)?;
         tables.set_setup_choice(&instance_name("two.example.org"), CertificateSource::Files)?;
         tables.end_bootstrap(at(9))?;
+        assert!(tables.insert_administrator(&administrator(1))?);
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
@@ -863,7 +864,49 @@ fn passkey(number: u8) -> PasskeyRow {
         backup_eligible: number % 2 == 1,
         backed_up: false,
         registered_at: at(i64::from(number)),
+        signed_in_at: None,
     }
+}
+
+fn administrator(number: u8) -> AdministratorRow {
+    AdministratorRow {
+        member: subject(number),
+        made_at: at(i64::from(number)),
+        recovery_code: None,
+        destination_at: None,
+        backup_key: None,
+    }
+}
+
+/// Story 8.4: there is one administrator, and who comes second takes no place.
+#[test]
+fn the_instance_has_one_administrator() {
+    let (dir, mut store) = created("core-administrator");
+    within(&mut store, |tables| {
+        assert_eq!(tables.administrator()?, None);
+        assert!(tables.set_recovery_code(&[1; 66], at(1)).is_err());
+        assert!(tables.insert_administrator(&administrator(1))?);
+        assert!(!tables.insert_administrator(&administrator(2))?);
+        Ok(())
+    });
+    let mut expected = administrator(1);
+    assert_eq!(
+        within(&mut store, |tables| tables.administrator()),
+        Some(expected.clone())
+    );
+    within(&mut store, |tables| {
+        tables.set_recovery_code(&[1; 66], at(10))?;
+        tables.set_recovery_code(&[2; 66], at(11))?;
+        tables.set_destination_confirmed(at(12))?;
+        tables.set_backup_key(&[3; 80], at(13))
+    });
+    expected.recovery_code = Some((vec![2; 66], at(11)));
+    expected.destination_at = Some(at(12));
+    expected.backup_key = Some((vec![3; 80], at(13)));
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let kept = within(&mut store, |tables| tables.administrator());
+    assert_eq!(kept, Some(expected));
 }
 
 /// Story 7.6: the one name of the instance is kept, and another takes its place.
@@ -953,18 +996,22 @@ fn the_passkeys_are_kept() {
             ..passkey(3)
         };
         assert!(!tables.insert_passkey(&of_another)?);
-        tables.passkey_used(&both[1].credential_id, u32::MAX, true)
+        tables.passkey_used(&both[1].credential_id, u32::MAX, true)?;
+        tables.passkey_signed_in(&both[1].credential_id, at(7))
     });
     store.close().expect("closed");
     let mut store = open_core(&dir, &KEY, seal()).expect("opened");
     let used = PasskeyRow {
         sign_count: u32::MAX,
         backed_up: true,
+        signed_in_at: Some(at(7)),
         ..passkey(2)
     };
     let kept = within(&mut store, |tables| tables.passkeys());
     assert_eq!(kept, [passkey(1), used]);
     let unknown: Result<()> = store.transaction(|tables| tables.passkey_used(&[9; 20], 1, false));
+    assert!(matches!(unknown, Err(Error::CoreDbMixed)));
+    let unknown: Result<()> = store.transaction(|tables| tables.passkey_signed_in(&[9; 20], at(1)));
     assert!(matches!(unknown, Err(Error::CoreDbMixed)));
 }
 

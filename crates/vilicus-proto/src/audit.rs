@@ -301,13 +301,16 @@ pub enum AuditRequest {
     /// Open the log if it is not, and say which one takes entries, or why none does: asked before something
     /// that must not happen without its entry. `Ping` is answered by a writer without a log, too.
     Check,
+    /// As [`Check`](Self::Check), and say where the log ends and whether its chain still has this place, the last
+    /// one the Core was given (R68).
+    Compare(Option<AuditPosition>),
 }
 
 impl RequestBody for AuditRequest {
     fn writes(&self) -> bool {
         match self {
             Self::Append(_) => true,
-            Self::Check => false,
+            Self::Check | Self::Compare(_) => false,
         }
     }
 }
@@ -321,6 +324,15 @@ impl AuditRequest {
             body: Self::Check,
         })
     }
+
+    /// The message that asks for [`Compare`](Self::Compare).
+    pub fn compare(request_id: Id, seen: Option<AuditPosition>) -> AuditMessage {
+        Message::Request(Request {
+            request_id,
+            call_id: None,
+            body: Self::Compare(seen),
+        })
+    }
 }
 
 impl Wire for AuditRequest {
@@ -328,6 +340,10 @@ impl Wire for AuditRequest {
         match self {
             Self::Append(entry) => wire::tagged("append", entry.to_cbor()),
             Self::Check => Cbor::from("check"),
+            Self::Compare(seen) => {
+                let seen = seen.iter().map(|seen| ("seen", seen.to_cbor()));
+                wire::tagged("compare", wire::record(seen))
+            }
         }
     }
 
@@ -338,15 +354,37 @@ impl Wire for AuditRequest {
             "append" => AuditEntry::from_cbor(read.payload(TYPE)?)
                 .map(|entry| Self::Append(Box::new(entry))),
             "check" => read.no_payload(TYPE).map(|()| Self::Check),
+            "compare" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let seen = fields.optional("seen")?;
+                fields.finish()?;
+                Ok(Self::Compare(seen))
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
 }
 
+/// The highest sequence number there can be: the files that hold one, the log and `core.db`, have signed numbers.
+/// A peer that sends a higher one is refused here, before anything has to be written of it.
+pub const AUDIT_SEQUENCE_MAX: u64 = i64::MAX as u64;
+
+fn sequence(fields: &mut Fields<'_>, type_name: &'static str) -> Result<u64, DecodeError> {
+    let sequence = fields.required("sequence")?;
+    if sequence > AUDIT_SEQUENCE_MAX {
+        return Err(DecodeError::Invalid {
+            type_name,
+            reason: "a sequence number no log can have",
+        });
+    }
+    Ok(sequence)
+}
+
 /// A place of the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditPosition {
-    /// Its sequence number: how many entries the log held with it, the opening not counted.
+    /// Its sequence number: how many entries the log held with it, the opening not counted. At most
+    /// [`AUDIT_SEQUENCE_MAX`].
     pub sequence: u64,
     /// Its hash, which covers every record up to it.
     pub hash: AuditHash,
@@ -363,7 +401,7 @@ impl Wire for AuditPosition {
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let mut fields = Fields::open(value, "AuditPosition")?;
         let position = Self {
-            sequence: fields.required("sequence")?,
+            sequence: sequence(&mut fields, "AuditPosition")?,
             hash: fields.required("hash")?,
         };
         fields.finish()?;
@@ -399,6 +437,38 @@ impl Wire for AuditReceipt {
     }
 }
 
+/// The log beside the place the Core gave ([`AuditRequest::Compare`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditCompared {
+    /// The [`AuditOpening::log`] of the log.
+    pub log: Id,
+    /// Its last record.
+    pub end: AuditPosition,
+    /// Its chain has the place that was given, with what was added since or not; true when none was.
+    pub has_seen: bool,
+}
+
+impl Wire for AuditCompared {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("log", self.log.to_cbor()),
+            ("end", self.end.to_cbor()),
+            ("has_seen", self.has_seen.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AuditCompared")?;
+        let compared = Self {
+            log: fields.required("log")?,
+            end: fields.required("end")?,
+            has_seen: fields.required("has_seen")?,
+        };
+        fields.finish()?;
+        Ok(compared)
+    }
+}
+
 /// The writer's answer to the Core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditReply {
@@ -407,6 +477,8 @@ pub enum AuditReply {
     /// The log of this id is open under its key, and its end is where the writer left it. The next entry may
     /// still not be taken: a disk can fail or be full at any moment.
     Ready(Id),
+    /// The log is open, as for [`Ready`](Self::Ready), and this is how it stands.
+    Compared(AuditCompared),
 }
 
 impl Wire for AuditReply {
@@ -414,6 +486,7 @@ impl Wire for AuditReply {
         match self {
             Self::Recorded(receipt) => wire::tagged("recorded", receipt.to_cbor()),
             Self::Ready(log) => wire::tagged("ready", log.to_cbor()),
+            Self::Compared(compared) => wire::tagged("compared", compared.to_cbor()),
         }
     }
 
@@ -423,6 +496,7 @@ impl Wire for AuditReply {
         match read.name {
             "recorded" => AuditReceipt::from_cbor(read.payload(TYPE)?).map(Self::Recorded),
             "ready" => Id::from_cbor(read.payload(TYPE)?).map(Self::Ready),
+            "compared" => AuditCompared::from_cbor(read.payload(TYPE)?).map(Self::Compared),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -486,7 +560,7 @@ impl Wire for AuditFinding {
                 head: fields.required("head")?,
             },
             "broken" => Self::Broken {
-                sequence: fields.required("sequence")?,
+                sequence: sequence(&mut fields, TYPE)?,
                 flaw: fields.required("flaw")?,
             },
             _ => return Err(read.unknown(TYPE)),
@@ -770,6 +844,14 @@ mod tests {
         }));
         round_trips(&AuditRequest::check(id(9)));
         round_trips(&AuditReply::Ready(opening().log));
+        for (seen, has_seen) in [(None, true), (Some(position()), false)] {
+            round_trips(&AuditRequest::compare(id(9), seen));
+            round_trips(&AuditReply::Compared(AuditCompared {
+                log: opening().log,
+                end: position(),
+                has_seen,
+            }));
+        }
         round_trips(&AuditAdminRequest::Status.message(id(9)));
         round_trips(&AuditAdminReply::Status {
             opening: opening(),
@@ -798,6 +880,45 @@ mod tests {
         };
         for finding in broken.chain([whole, not_as_noted]) {
             round_trips(&AuditAdminReply::Found(finding));
+        }
+    }
+
+    /// The Core keeps the places it is given in `core.db`, with everything else it saves: a number that has no place
+    /// there is refused on every way in.
+    #[test]
+    fn a_sequence_number_no_log_can_have_is_refused() {
+        fn read<T: Wire>(value: &T) -> bool {
+            let bytes = encode(value).expect("in the profile");
+            decode::<T>(&bytes).is_ok()
+        }
+        for (sequence, is_read) in [
+            (AUDIT_SEQUENCE_MAX, true),
+            (AUDIT_SEQUENCE_MAX + 1, false),
+            (u64::MAX, false),
+        ] {
+            let log = opening().log;
+            let place = AuditPosition {
+                sequence,
+                ..position()
+            };
+            let recorded = AuditReply::Recorded(AuditReceipt {
+                log,
+                position: place,
+            });
+            let compared = AuditReply::Compared(AuditCompared {
+                log,
+                end: place,
+                has_seen: true,
+            });
+            assert_eq!([read(&recorded), read(&compared)], [is_read; 2]);
+            assert_eq!(read(&AuditRequest::Compare(Some(place))), is_read);
+            assert_eq!(read(&AuditAdminReply::CheckedTo(place)), is_read);
+            let broken = AuditFinding::Broken {
+                sequence,
+                flaw: AuditFlaw::ALL[0],
+            };
+            assert_eq!(read(&broken), is_read);
+            assert_eq!(read(&AuditFinding::Whole { log, head: place }), is_read);
         }
     }
 

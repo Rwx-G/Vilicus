@@ -10,7 +10,9 @@
 use std::sync::Arc;
 
 use vilicus_proto::SocketKind;
-use vilicus_proto::admin::{AdminReply, AdminRequest, ClockState, PendingDelay, Suspension};
+use vilicus_proto::admin::{
+    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, Suspension,
+};
 use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
 use vilicus_storage::{Acknowledger, AuditCheckResult, SuspensionId};
@@ -36,6 +38,10 @@ pub(crate) enum AdminRefused {
     NotSuspended,
     /// The clocks came in doubt again, or the Core was restarted, since the operator was shown them.
     DoubtedAgain,
+    /// No loss of the audit log waits to be acknowledged.
+    NothingLost,
+    /// The audit log lost entries again since the operator was shown its loss, and the Core does not know them apart.
+    LostAgain,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -56,6 +62,8 @@ impl From<CoreDbError> for AdminRefused {
         match error {
             CoreDbError::NotSuspended => Self::NotSuspended,
             CoreDbError::DoubtedAgain => Self::DoubtedAgain,
+            CoreDbError::NothingLost => Self::NothingLost,
+            CoreDbError::LostAgain => Self::LostAgain,
             CoreDbError::Busy => Self::Busy,
             CoreDbError::Closed => Self::CoreDbNotOpen,
             _ => Self::CoreDbFailed,
@@ -71,6 +79,8 @@ impl ClientFacingError for AdminRefused {
             Self::CoreDbFailed => "admin.core_db_failed",
             Self::NotSuspended => "admin.not_suspended",
             Self::DoubtedAgain => "admin.doubted_again",
+            Self::NothingLost => "admin.nothing_lost",
+            Self::LostAgain => "admin.lost_again",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -84,6 +94,8 @@ impl ClientFacingError for AdminRefused {
             Self::CoreDbFailed => "error.admin.core_db_failed",
             Self::NotSuspended => "error.admin.not_suspended",
             Self::DoubtedAgain => "error.admin.doubted_again",
+            Self::NothingLost => "error.admin.nothing_lost",
+            Self::LostAgain => "error.admin.lost_again",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -95,9 +107,12 @@ impl ClientFacingError for AdminRefused {
             Self::CoreDbNotOpen | Self::Busy | Self::CoreDbFailed | Self::NotRecorded => {
                 RetryClass::Retryable
             }
-            Self::NotSuspended | Self::DoubtedAgain | Self::DoneUnrecorded | Self::DoneConflict => {
-                RetryClass::NotRetryable
-            }
+            Self::NotSuspended
+            | Self::DoubtedAgain
+            | Self::NothingLost
+            | Self::LostAgain
+            | Self::DoneUnrecorded
+            | Self::DoneConflict => RetryClass::NotRetryable,
         }
     }
 }
@@ -246,6 +261,32 @@ impl AdminService {
                 core_db.note_audit_check(found, owed.clone()).await?;
                 Ok((AdminReply::AuditCheckKept, Some(owed)))
             }
+            AdminRequest::AuditLossState => {
+                let rows = core_db.show_audit_losses().await?.into_iter();
+                let losses = rows.map(|row| AuditLoss {
+                    mark: row.mark,
+                    is_replaced: row.is_replaced,
+                    entries_before: row.entries_before,
+                    entries_now: row.entries_now,
+                    times: u64::from(row.times),
+                    first_seen_at: row.first_seen_at,
+                    last_seen_at: row.last_seen_at,
+                });
+                let losses = losses.collect();
+                Ok((AdminReply::AuditLossState { losses }, None))
+            }
+            AdminRequest::AuditLossAcknowledge { marks } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let is_lost_again = core_db
+                    .acknowledge_audit_losses(marks, owed.clone())
+                    .await?;
+                let reply = AdminReply::AuditLossAcknowledged { is_lost_again };
+                Ok((reply, Some(owed)))
+            }
         }
     }
 }
@@ -258,6 +299,10 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
+        AdminRequest::AuditLossState => ("audit.loss", Tier::Read, Ordinary),
+        AdminRequest::AuditLossAcknowledge { .. } => {
+            ("audit.acknowledge", Tier::HumanOnly, Ordinary)
+        }
     };
     let audited = Audited::new(ActionName::from_static(action), tier, request).ok()?;
     Some((audited, standing))
@@ -300,12 +345,14 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 8] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 10] = [
     AdminRefused::CoreDbNotOpen,
     AdminRefused::Busy,
     AdminRefused::CoreDbFailed,
     AdminRefused::NotSuspended,
     AdminRefused::DoubtedAgain,
+    AdminRefused::NothingLost,
+    AdminRefused::LostAgain,
     AdminRefused::NotRecorded,
     AdminRefused::DoneUnrecorded,
     AdminRefused::DoneConflict,

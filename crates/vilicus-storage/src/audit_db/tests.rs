@@ -112,6 +112,83 @@ fn a_record_sent_again_keeps_its_place() {
     assert_eq!(log.append(id(3), b"three").expect("added").sequence, 3);
 }
 
+/// A place holds with what was added since, for as long as nothing up to it is gone or another.
+#[test]
+fn a_log_has_the_places_it_gave_and_no_other() {
+    let (dir, mut log) = created("audit-has");
+    let mut places = vec![log.head().clone()];
+    for number in 1..=3 {
+        places.push(log.append(id(number), &[number]).expect("added"));
+    }
+    let has = |log: &mut AuditLog, place: &AuditHead| log.has(&KEY, place).expect("read");
+    for place in &places {
+        assert!(has(&mut log, place));
+    }
+    let other = AuditHead {
+        sequence: 1,
+        hash: places[2].hash.clone(),
+    };
+    assert!(!has(&mut log, &other));
+    let ahead = AuditHead {
+        sequence: 4,
+        hash: places[3].hash.clone(),
+    };
+    assert!(!has(&mut log, &ahead));
+    // The log is as its writer left it.
+    assert_eq!(log.append(id(4), &[4]).expect("added").sequence, 4);
+    log.close().expect("closed");
+
+    edited(&dir, "DELETE FROM entries WHERE sequence > 1");
+    let mut log = reopened(&dir).expect("opened");
+    assert!(has(&mut log, &places[1]));
+    assert!(!has(&mut log, &places[3]));
+    for number in 11..=14 {
+        log.append(id(number), &[number]).expect("added");
+        // Also as another entry has its number, the last one or not.
+        assert!(!has(&mut log, &places[3]), "with {number}");
+    }
+    assert!(has(&mut log, &places[1]));
+}
+
+/// A place on a page that cannot be read is none, and the log takes entries as before.
+#[test]
+fn a_place_on_a_damaged_page_is_none_and_the_log_goes_on() {
+    let (dir, mut log) = created("audit-has-damaged");
+    let mut places = Vec::new();
+    for number in 1..=200 {
+        places.push(log.append(id(number), &[number; 400]).expect("added"));
+    }
+    log.close().expect("closed");
+    let path = dir.join(AUDIT_FILE_NAME);
+    let mut bytes = fs::read(&path).expect("read");
+    let middle = bytes.len() / 2;
+    bytes[middle..middle + 8192].fill(0x5a);
+    fs::write(&path, bytes).expect("damaged");
+    let mut log = reopened(&dir).expect("opened");
+    let gone = |place| !log.has(&KEY, place).expect("said");
+    assert!(places.iter().any(gone));
+    assert_eq!(log.append(id(201), b"more").expect("added").sequence, 201);
+}
+
+/// What the host prevents says nothing of the log: no place is said to be gone for it.
+#[test]
+fn a_place_the_host_does_not_let_be_read_is_not_said_to_be_gone() {
+    struct NoKey;
+    impl FileKeying for NoKey {
+        fn lend_key_text(&self, _: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+            Err(Error::KeyUnavailable)
+        }
+    }
+    let (_, mut log) = created("audit-has-host");
+    let place = log.append(id(1), b"one").expect("added");
+    log.append(id(2), b"two").expect("added");
+    assert!(matches!(
+        log.has(&NoKey, &place),
+        Err(Error::KeyUnavailable)
+    ));
+    assert!(log.has(&KEY, &place).expect("read"));
+}
+
 /// What an acknowledged record was committed with is on the disk already: another process sees it while
 /// the log is still open.
 #[test]

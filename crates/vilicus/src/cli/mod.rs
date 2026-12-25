@@ -9,6 +9,7 @@
 //! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off.
 
 mod audit;
+mod audit_loss;
 mod clock;
 pub(crate) mod host;
 mod instance;
@@ -79,6 +80,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     instance::CREATE,
     audit::VERIFY,
     audit::COMPARE,
+    audit_loss::ACKNOWLEDGE,
 ];
 
 /// What a unit says when systemd could not open its key: the process did not run, and cannot say it.

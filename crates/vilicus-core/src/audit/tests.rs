@@ -1,14 +1,15 @@
 //! Story 6.2: the way of an entry to the audit log. The writer here is a thread of the test, which does as the
 //! test says; the product writer and the Core meet in the release gate.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Read as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use vilicus_crypto::InstanceKey;
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditEntry, AuditHash, AuditMessage, AuditPosition,
-    AuditReceipt, AuditReply, AuditRequest, ParametersHash,
+    AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditCompared, AuditEntry, AuditHash, AuditMessage,
+    AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{CanonicalBytes, SocketKind, Wire, frame};
@@ -30,6 +31,7 @@ pub(crate) const PATIENT: Bounds = Bounds {
     again: Duration::from_millis(10),
     reconnect: Duration::from_millis(20),
     owed: Duration::from_millis(50),
+    uncompared: LONG,
 };
 
 /// For one that does not.
@@ -57,6 +59,8 @@ pub(crate) enum Mode {
     Leaves,
     /// Takes connections, and does not answer their first word.
     NeverGreets,
+    /// Answers nothing on the connections it has, and greets the next one once the test sets another mode.
+    Stuck,
     /// Closes it on each entry, and answers a check.
     LeavesAtEntries,
     /// Records the entry, and closes the connection in the place of the answer.
@@ -67,6 +71,12 @@ pub(crate) enum Mode {
     RecordsUpTo(usize),
     /// Records each entry after this time, and answers a check at once.
     Slow(Duration),
+    /// Records, and closes the connection when it is asked how the log stands.
+    LeavesAtComparisons,
+    /// Records, and refuses to say how the log stands.
+    RefusesComparisons,
+    /// Records, and does not say how the log stands: it keeps the connection until the Core ends it.
+    SilentAtComparisons,
 }
 
 struct Log {
@@ -80,6 +90,42 @@ struct Log {
     /// How many were taken.
     taken: usize,
     most: usize,
+    /// How many times it was asked how it stands.
+    compared: usize,
+    /// What is added to the sequence number of each place it gives.
+    ahead: u64,
+}
+
+impl Log {
+    /// The place of its entry number `sequence`, whose hash covers the ones before.
+    fn position(&self, sequence: usize) -> AuditPosition {
+        let mut hasher = DefaultHasher::new();
+        self.id.to_bytes().hash(&mut hasher);
+        for entry in &self.entries[..sequence] {
+            entry.id.to_bytes().hash(&mut hasher);
+        }
+        let mut hash = [0; AUDIT_HASH_LEN];
+        hash[..8].copy_from_slice(&hasher.finish().to_be_bytes());
+        AuditPosition {
+            sequence: self.ahead + sequence as u64,
+            hash: AuditHash(hash),
+        }
+    }
+
+    fn compare(&self, seen: Option<AuditPosition>) -> AuditCompared {
+        let has = |seen: AuditPosition| {
+            let Some(sequence) = seen.sequence.checked_sub(self.ahead) else {
+                return false;
+            };
+            let sequence = usize::try_from(sequence).expect("few");
+            sequence <= self.entries.len() && self.position(sequence) == seen
+        };
+        AuditCompared {
+            log: self.id,
+            end: self.position(self.entries.len()),
+            has_seen: seen.is_none_or(has),
+        }
+    }
 }
 
 /// An audit writer of the test.
@@ -101,6 +147,8 @@ impl Writer {
             open: Vec::new(),
             taken: 0,
             most: 0,
+            compared: 0,
+            ahead: 0,
         };
         let writer = Self {
             socket,
@@ -138,6 +186,20 @@ impl Writer {
         let mut log = self.log();
         log.id = id;
         log.entries.clear();
+    }
+
+    /// The place of its last entry.
+    pub(crate) fn end(&self) -> AuditReceipt {
+        let log = self.log();
+        AuditReceipt {
+            log: log.id,
+            position: log.position(log.entries.len()),
+        }
+    }
+
+    /// Leaves the log with its first `count` entries, as an older copy of it.
+    fn cut(&self, count: usize) {
+        self.log().entries.truncate(count);
     }
 
     /// Has the log hold `entry`, which no Core sent.
@@ -226,6 +288,7 @@ impl Writer {
             let _ = client.read(&mut [0]);
             return None;
         }
+        drop(self.wait(|log| log.mode != Mode::Stuck));
         let accepted = HelloReply::Accepted(FIRST_VERSION);
         frame::write_message(&mut client, KIND, &accepted).ok()?;
         loop {
@@ -234,11 +297,23 @@ impl Writer {
                 Message::Ping => Message::Pong,
                 Message::Request(Request {
                     request_id,
-                    body: AuditRequest::Check,
+                    body: body @ (AuditRequest::Check | AuditRequest::Compare(_)),
                     ..
-                }) => match self.checked() {
-                    (Mode::Leaves, _) => return None,
-                    (Mode::Silent, _) => continue,
+                }) => match self.checked(&body) {
+                    (Mode::Leaves, _) | (Mode::LeavesAtComparisons, AuditReply::Compared(_)) => {
+                        return None;
+                    }
+                    (Mode::RefusesComparisons, AuditReply::Compared(_)) => {
+                        Message::Response(Response {
+                            request_id,
+                            result: Err(AuditError::NotChecked.to_client_error()),
+                        })
+                    }
+                    (Mode::SilentAtComparisons, AuditReply::Compared(_)) => {
+                        let _ = std::io::copy(&mut client, &mut std::io::sink());
+                        return None;
+                    }
+                    (Mode::Silent | Mode::Stuck, _) => continue,
                     (
                         Mode::Refuses(
                             error @ (AuditError::NoKey | AuditError::NoLog | AuditError::Damaged),
@@ -248,9 +323,9 @@ impl Writer {
                         request_id,
                         result: Err(error.to_client_error()),
                     }),
-                    (_, log) => Message::Response(Response {
+                    (_, reply) => Message::Response(Response {
                         request_id,
-                        result: Ok(AuditReply::Ready(log)),
+                        result: Ok(reply),
                     }),
                 },
                 Message::Request(Request {
@@ -274,10 +349,28 @@ impl Writer {
         }
     }
 
-    /// What a check looks at.
-    fn checked(&self) -> (Mode, Id) {
-        let log = self.log();
-        (log.mode, log.id)
+    /// What it does of `asked`, which is no entry, and what a log that is well answers.
+    fn checked(&self, asked: &AuditRequest) -> (Mode, AuditReply) {
+        let mut log = self.log();
+        let reply = match asked {
+            AuditRequest::Compare(seen) => {
+                log.compared += 1;
+                self.log.1.notify_all();
+                AuditReply::Compared(log.compare(*seen))
+            }
+            _ => AuditReply::Ready(log.id),
+        };
+        (log.mode, reply)
+    }
+
+    /// How many times it was asked how it stands.
+    fn compared(&self) -> usize {
+        self.log().compared
+    }
+
+    /// Returns once it was asked that more often than `before`.
+    fn wait_compared(&self, before: usize) {
+        drop(self.wait(|log| log.compared > before));
     }
 
     /// What it answers to `entry`; nothing when it does not.
@@ -296,12 +389,15 @@ impl Writer {
         });
         match log.mode {
             Mode::Refuses(error) => return Some(Err(error)),
-            Mode::Silent | Mode::Leaves | Mode::LeavesAtEntries => return None,
+            Mode::Silent | Mode::Stuck | Mode::Leaves | Mode::LeavesAtEntries => return None,
             Mode::Records
             | Mode::RecordsUnsaid
             | Mode::RecordsUpTo(_)
             | Mode::Holds
             | Mode::NeverGreets
+            | Mode::LeavesAtComparisons
+            | Mode::RefusesComparisons
+            | Mode::SilentAtComparisons
             | Mode::Slow(_) => {}
         }
         let place = match log.entries.iter().position(|known| known.id == entry.id) {
@@ -318,10 +414,7 @@ impl Writer {
         }
         Some(Ok(AuditReply::Recorded(AuditReceipt {
             log: log.id,
-            position: AuditPosition {
-                sequence: place as u64 + 1,
-                hash: AuditHash([0; AUDIT_HASH_LEN]),
-            },
+            position: log.position(place + 1),
         })))
     }
 }
@@ -406,6 +499,7 @@ pub(crate) fn audited() -> Audited {
     Audited::new(action, Tier::ReversibleWrite, &true).expect("hashed")
 }
 
+mod end;
 mod parameters;
 mod spool;
 mod trail;

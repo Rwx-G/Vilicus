@@ -53,6 +53,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{AUDIT_CHECK_HOLD, AuditError, AuditOutcome};
+use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_types::{ActionName, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, Tier};
 
 use crate::alert::{Alerts, InstanceAdminAlert, Intruder, SocketName};
@@ -62,6 +63,7 @@ use crate::execution::{InProgress, Progress};
 use crate::log;
 use crate::process::CLOSE_BOUND;
 use crate::recovery::RecoveryRefused;
+use crate::sockets::PeerUnit;
 use crate::sockets::race::first;
 use crate::unlock::UnlockRefused;
 
@@ -407,6 +409,23 @@ impl Trail {
             drop(running);
             ended(is_kept.await.is_ok());
         });
+    }
+
+    /// Records that the egress proxy did not open a connection that `caller` asked for. The caller of this sees to it
+    /// that nobody makes the log grow by asking again.
+    pub(crate) async fn egress_refused(&self, caller: &PeerUnit, reason: EgressRefusalReason) {
+        const CONNECT: ActionName = ActionName::from_static("egress.connect");
+        // What leaves the host does not come back. Short text has an encoding.
+        if let Ok(audited) = Audited::new(CONNECT, Tier::Irreversible, &caller.to_string()) {
+            // Said by the log when it fails.
+            let _ = self
+                .record(Event::EgressRefused {
+                    caller,
+                    reason,
+                    audited: &audited,
+                })
+                .await;
+        }
     }
 
     /// Records that a notification to `member`, or to the instance admin, was held back by the cap on them.

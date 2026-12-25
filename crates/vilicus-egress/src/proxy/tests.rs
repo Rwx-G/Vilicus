@@ -9,7 +9,9 @@ use std::os::unix::net::UnixStream;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use vilicus_proto::egress::{EgressReply, EgressRequest, EgressRules, HostBudget};
+use vilicus_proto::egress::{
+    EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest, EgressRules, HostBudget,
+};
 use vilicus_proto::message::HelloReply;
 
 use crate::address::Prefix;
@@ -23,8 +25,8 @@ mod retry;
 mod stuck;
 
 use harness::{
-    BACKUP, Client, HOST_V6, Harness, OTHER_PLUGIN, PLUGIN, STRANGER, budget, caller, data, hello,
-    push, quick, receive, rules, say_hello,
+    AI, BACKUP, Client, HOST_V6, Harness, OTHER_PLUGIN, PLUGIN, STRANGER, budget, caller, data,
+    hello, push, quick, receive, rules, say_hello,
 };
 
 const PUBLIC: &[&[&str]] = &[&["203.0.113.10"]];
@@ -326,6 +328,60 @@ fn a_named_private_destination_is_reached_in_its_range_by_the_core_and_the_backu
         assert!(head.contains("outside the named"), "{address}: {head}");
     }
     assert_eq!(harness.dialled().len(), dialled);
+}
+
+/// Story 11.7, AC3: what is named for the Core is no way out for an AI process or a plugin, and no server is asked for
+/// the name. AC4, AC5: nor does it lead the Core to another address, that of the range among others included. The Core
+/// is told of each once, for the audit log, and not to where it was.
+#[test]
+fn a_named_private_destination_is_no_way_for_others_and_the_core_is_told() {
+    let (harness, mut core) = Harness::ruled();
+    let mut refusals = || match core.ask(EgressRequest::Refusals) {
+        Some(Ok(EgressReply::Refused(refusals))) => refusals,
+        other => panic!("{other:?}"),
+    };
+    let refused = |unit: &str, target: &str| {
+        let (_, status, head) = harness.connect(unit, target);
+        assert_eq!(status, 403, "{unit} {target}: {head}");
+    };
+    let told = |unit: &str, reason| EgressRefusal {
+        unit: unit.to_owned(),
+        reason,
+    };
+    harness.resolver.script("push.lan", &[&["10.77.0.10"]]);
+    for unit in [AI, PLUGIN] {
+        refused(unit, "push.lan:8443");
+        refused(unit, "push.lan:8443");
+        refused(unit, "10.77.0.10:8443");
+    }
+    assert!(harness.resolver.asked().is_empty());
+    let not_allowed = EgressRefusalReason::NotAllowed;
+    assert_eq!(
+        refusals(),
+        [told(AI, not_allowed), told(PLUGIN, not_allowed)]
+    );
+    assert_eq!(refusals(), [], "once");
+
+    refused(PLUGIN, "10.77.0.10:8443");
+    assert_eq!(refusals(), [told(PLUGIN, not_allowed)], "an address too");
+
+    refused(CORE_UNIT, "other.lan:8443");
+    assert_eq!(refusals(), [told(CORE_UNIT, not_allowed)]);
+    for addresses in [&["10.77.0.11"][..], &["10.77.0.10", "10.77.0.11"]] {
+        harness.resolver.script("push.lan", &[addresses]);
+        refused(CORE_UNIT, "push.lan:8443");
+        let address = EgressRefusalReason::Address;
+        assert_eq!(refusals(), [told(CORE_UNIT, address)], "{addresses:?}");
+    }
+    assert!(harness.dialled().is_empty());
+
+    // What is wrong with the request itself is no attempt to reach what is not allowed.
+    let (_, status, _) = harness.connect(CORE_UNIT, "push.lan:port");
+    assert_eq!(status, 400);
+    harness.resolver.script("push.lan", &[&["10.77.0.10"]]);
+    let (_, status, head) = harness.connect(CORE_UNIT, "push.lan:8443");
+    assert_eq!(status, 200, "{head}");
+    assert_eq!(refusals(), []);
 }
 
 #[test]

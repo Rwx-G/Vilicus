@@ -13,10 +13,11 @@
 //! A tunnel ends when both sides are done, when it is idle, at its longest life, when the process that
 //! opened it ends, and when the rules no longer allow it.
 
+use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::net::{TcpStream, UnixListener, UnixStream};
@@ -24,6 +25,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::time::{sleep, timeout};
 use vilicus_peer::thread::{ClientStream, ClosedThere, SocketThread};
 use vilicus_peer::{Evidence, ExpectedUnit, PeerUnit, ProcessEnd, Waits};
+use vilicus_proto::egress::{EgressRefusal, EgressRefusalReason};
 
 use crate::address::{self, Prefix};
 use crate::budget::Budgets;
@@ -92,6 +94,8 @@ pub(crate) struct Proxy {
     resolver: Arc<dyn Resolve>,
     dialer: Arc<dyn Dial>,
     household: Household,
+    /// Whom it refused since the Core last asked: at most one for each caller and reason.
+    refusals: Mutex<BTreeSet<EgressRefusal>>,
     log_key: RandomState,
     pub(crate) limits: Limits,
 }
@@ -127,6 +131,7 @@ impl Proxy {
             resolver,
             dialer,
             household,
+            refusals: Mutex::default(),
             log_key: RandomState::new(),
             limits,
         }
@@ -135,6 +140,22 @@ impl Proxy {
     /// Puts `rules` in force, for the tunnels that are open too.
     pub(crate) fn set_rules(&self, rules: Rules) {
         self.rules.send_replace(Arc::new(rules));
+    }
+
+    /// Whom it refused since this was last asked, for what the audit log is to have.
+    pub(crate) fn take_refusals(&self) -> Vec<EgressRefusal> {
+        std::mem::take(&mut *self.refusals()).into_iter().collect()
+    }
+
+    fn refusals(&self) -> MutexGuard<'_, BTreeSet<EgressRefusal>> {
+        self.refusals.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note(&self, unit: &PeerUnit, reason: EgressRefusalReason) {
+        self.refusals().insert(EgressRefusal {
+            unit: unit.to_string(),
+            reason,
+        });
     }
 
     /// Serves the caller that `expected` tells, on `listener`, for as long as it is awaited. No error of
@@ -233,19 +254,26 @@ impl Proxy {
             Ok(None) => return None,
             Err(refused) => return self.refuse(socket, client, None, &refused).await,
         };
+        let unit = socket.expected.unit();
         let hidden = self.redacted(&request.target);
-        let target = match parse_target(&request.target) {
+        let target = match parse_authority(&request.target) {
             Ok(target) => target,
-            Err(refused) => return self.refuse(socket, client, Some(&hidden), &refused).await,
+            Err(error) => {
+                if matches!(error, TargetError::IpLiteral) {
+                    self.note(unit, EgressRefusalReason::NotAllowed);
+                }
+                let refused = not_a_target(&error);
+                return self.refuse(socket, client, Some(&hidden), &refused).await;
+            }
         };
         // Those of a change made from here on are seen by `disallowed`.
         let mut changes = self.rules.subscribe();
         let rules = Arc::clone(&changes.borrow_and_update());
-        let unit = socket.expected.unit();
         let allowed = rules
             .caller(unit)
             .and_then(|caller| Some((caller, caller.permission(&target)?)));
         let Some((caller, permission)) = allowed else {
+            self.note(unit, EgressRefusalReason::NotAllowed);
             let refused = Refusal::new(403, "not on the caller's allowlist");
             return self.refuse(socket, client, Some(&hidden), &refused).await;
         };
@@ -328,7 +356,10 @@ impl Proxy {
                 Ok(SocketAddr::new(address, target.port))
             })
             .collect::<Result<Vec<_>, String>>()
-            .map_err(|why| Refusal::new(403, why))?;
+            .map_err(|why| {
+                self.note(&caller.unit, EgressRefusalReason::Address);
+                Refusal::new(403, why)
+            })?;
         if checked.is_empty() {
             return Err(Refusal::new(502, "name has no address"));
         }
@@ -437,14 +468,12 @@ async fn disallowed(
     }
 }
 
-fn parse_target(text: &str) -> Result<HostPort, Refusal> {
-    parse_authority(text).map_err(|error| {
-        let status = match error {
-            TargetError::IpLiteral => 403,
-            TargetError::BadPort | TargetError::BadHostname => 400,
-        };
-        Refusal::new(status, error.reason())
-    })
+fn not_a_target(error: &TargetError) -> Refusal {
+    let status = match error {
+        TargetError::IpLiteral => 403,
+        TargetError::BadPort | TargetError::BadHostname => 400,
+    };
+    Refusal::new(status, error.reason())
 }
 
 /// The address to dial for `address`, which the name gave, or why it is not dialled. `own` are the

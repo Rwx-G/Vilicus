@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, ParametersHash};
+use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
 
@@ -21,6 +22,7 @@ use crate::log::tests::leaked;
 use crate::record::RecordProvenance;
 use crate::record::tests_call::{ai_task, task};
 use crate::recovery::RecoveryRefused;
+use crate::sockets::PeerUnit;
 use crate::sockets::admin::AdminService;
 use crate::unlock::UnlockRefused;
 
@@ -64,6 +66,7 @@ kinds!(
     Confirmed,
     Intrusion,
     NotificationHeld,
+    EgressRefusal,
 );
 
 /// A new variant of an event, of a request of the CLI or of an authentication does not compile here until it
@@ -102,6 +105,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::Intrusion { .. } => Kind::Intrusion,
         Recorded::NotificationHeld { .. } => Kind::NotificationHeld,
+        Recorded::EgressRefused { .. } => Kind::EgressRefusal,
     }
 }
 
@@ -298,6 +302,11 @@ impl Core {
                 self.wait(trail.notification_held(Some(ella())));
                 "notification.send"
             }
+            Kind::EgressRefusal => {
+                let unit = PeerUnit::parse("vilicus-plugin@a.service").expect("a unit");
+                self.wait(trail.egress_refused(&unit, EgressRefusalReason::NotAllowed));
+                "egress.connect"
+            }
         }
     }
 }
@@ -333,6 +342,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::DeviceRemoved
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld => Principal::Event,
+            Kind::EgressRefusal => Principal::Plugin,
             Kind::Status
             | Kind::BootstrapToken
             | Kind::ClockState

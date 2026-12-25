@@ -8,12 +8,15 @@ use std::os::unix::net::{UnixListener, UnixStream as Socket};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use vilicus_proto::audit::AuditOutcome;
+use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Response};
 use vilicus_proto::{SocketKind, frame};
 use vilicus_storage::AlertRecipient;
-use vilicus_types::{ClientError, ErrorCode, Id, MessageKey, RetryClass, UtcMillis};
+use vilicus_types::{ClientError, ErrorCode, Id, MessageKey, Principal, RetryClass, UtcMillis};
 
 use super::*;
+use crate::audit::tests::{PATIENT, Writer, trail_to};
 use crate::push::tests::destination;
 use crate::sockets::tests::{runtime, scratch};
 
@@ -42,6 +45,7 @@ fn right(request: &EgressRequest) -> Option<Result<EgressReply, ClientError>> {
     Some(Ok(match request {
         EgressRequest::Configure(_) => EgressReply::Configured,
         EgressRequest::Health => EgressReply::Healthy,
+        EgressRequest::Refusals => EgressReply::Refused(vec![]),
     }))
 }
 
@@ -97,6 +101,7 @@ struct Core {
     alerts: Arc<Alerts>,
     socket: PathBuf,
     stop: Stop,
+    writer: Writer,
 }
 
 impl Core {
@@ -108,15 +113,18 @@ impl Core {
             alerts: Arc::default(),
             socket: directory.join("control.sock"),
             stop: Stop::default(),
+            writer: Writer::new(),
         }
     }
 
     fn watch(&self, bounds: Bounds) -> EgressProxy {
         let (alerts, stop) = (Arc::clone(&self.alerts), self.stop.clone());
+        let (trail, _) = trail_to(self.runtime.handle(), &self.writer, Arc::default(), PATIENT);
         EgressProxy::watch_at(
             self.socket.clone(),
             self.runtime.handle(),
             alerts,
+            trail,
             stop,
             bounds,
         )
@@ -163,7 +171,7 @@ fn the_core_reaches_the_servers_of_its_destinations() {
     let last = || {
         let given = asked.try_iter().filter_map(|request| match request {
             EgressRequest::Configure(rules) => Some(rules.callers[0].clone()),
-            EgressRequest::Health => None,
+            EgressRequest::Health | EgressRequest::Refusals => None,
         });
         given.last()
     };
@@ -209,8 +217,10 @@ fn the_rules_come_first_and_the_checks_follow() {
     assert_eq!((caller.unit.as_str(), &caller.control_group), (UNIT, &None));
     assert!(caller.allow.is_empty() && caller.private.is_empty());
     for _ in 0..=FAILURES {
-        let next = requests.recv_timeout(LONG).expect("asked");
-        assert_eq!(next, EgressRequest::Health);
+        for expected in [EgressRequest::Health, EgressRequest::Refusals] {
+            let next = requests.recv_timeout(LONG).expect("asked");
+            assert_eq!(next, expected);
+        }
     }
     assert!(core.alerts.raised().is_empty());
 }
@@ -221,15 +231,17 @@ fn changed_rules_are_given_at_once_on_the_same_connection() {
     let requests = proxy(&core.socket, right);
     let egress = core.watch(ONE_CHECK);
     let asked = || requests.recv_timeout(LONG).expect("asked");
-    assert_eq!((asked(), asked()), {
-        let rules = Box::new(initial_rules());
-        (EgressRequest::Configure(rules), EgressRequest::Health)
-    });
+    let rules = EgressRequest::Configure(Box::new(initial_rules()));
+    for expected in [rules, EgressRequest::Health, EgressRequest::Refusals] {
+        assert_eq!(asked(), expected);
+    }
     let changed = EgressRules {
         blocked: vec!["10.8.0.0/24".to_owned()],
         ..initial_rules()
     };
     egress.set_rules(changed.clone());
+    // Whom it refused by the last ones is asked before they are gone.
+    assert_eq!(asked(), EgressRequest::Refusals);
     assert_eq!(asked(), EgressRequest::Configure(Box::new(changed)));
 }
 
@@ -291,6 +303,7 @@ fn a_proxy_that_is_ill_in_part_is_told_and_keeps_its_rules() {
             message_key: MessageKey::from_static("error.egress.caller_stuck"),
             retry_class: RetryClass::Retryable,
         })),
+        EgressRequest::Refusals => right(request),
     });
     let _egress = core.watch(BOUNDS);
     let waited = core.told_after();
@@ -383,12 +396,86 @@ fn a_proxy_that_comes_and_goes_is_told_once() {
     let core = Core::new();
     let requests = proxy(&core.socket, |request| match request {
         EgressRequest::Configure(_) => right(request),
-        EgressRequest::Health => None,
+        EgressRequest::Health | EgressRequest::Refusals => None,
     });
     let _egress = core.watch(BOUNDS);
     let comes = (0..10).filter_map(|_| requests.recv_timeout(LONG).ok());
     assert_eq!(comes.count(), 10);
     assert_eq!(of_the_proxy(), 1);
+}
+
+/// Story 11.7, AC3: a refusal of a caller is in the audit log, once for each reason however often the proxy tells it,
+/// and one of a unit that is no caller is not.
+#[test]
+fn whom_the_proxy_refuses_is_in_the_audit_log() {
+    const PLUGIN: &str = "vilicus-plugin@a.service";
+    let core = Core::new();
+    let requests = proxy(&core.socket, |request| match request {
+        EgressRequest::Refusals => {
+            let refusal = |unit: &str, reason| EgressRefusal {
+                unit: unit.to_owned(),
+                reason,
+            };
+            Some(Ok(EgressReply::Refused(vec![
+                refusal(
+                    "vilicus-plugin@other.service",
+                    EgressRefusalReason::NotAllowed,
+                ),
+                refusal(PLUGIN, EgressRefusalReason::NotAllowed),
+                refusal(PLUGIN, EgressRefusalReason::Address),
+                refusal(UNIT, EgressRefusalReason::Address),
+            ])))
+        }
+        _ => right(request),
+    });
+    let egress = core.watch(BOUNDS);
+    let mut rules = initial_rules();
+    rules.callers.push(EgressCaller {
+        unit: PLUGIN.to_owned(),
+        control_group: Some(format!("/system.slice/{PLUGIN}")),
+        allow: vec![],
+        private: vec![],
+    });
+    egress.set_rules(rules);
+    let entries = core.writer.wait_for(3);
+    let mut told = 0;
+    while told < 4 {
+        let next = requests.recv_timeout(LONG).expect("asked");
+        told += usize::from(next == EgressRequest::Refusals);
+    }
+    assert_eq!(core.writer.entries().len(), 3, "{entries:?}");
+    for (principal, code) in [
+        (Principal::Plugin, "egress.not_allowed"),
+        (Principal::Plugin, "egress.address_refused"),
+        (Principal::Event, "egress.address_refused"),
+    ] {
+        let outcome = AuditOutcome::Refused(ErrorCode::from_static(code));
+        let is_it = |entry: &&vilicus_proto::audit::AuditEntry| {
+            entry.action.as_str() == "egress.connect"
+                && (entry.principal, &entry.outcome) == (principal, &outcome)
+        };
+        assert_eq!(
+            entries.iter().filter(is_it).count(),
+            1,
+            "{principal:?} {code}"
+        );
+    }
+}
+
+/// A caller that goes on asking has an entry an hour.
+#[test]
+fn a_refusal_is_recorded_again_after_an_hour() {
+    let mut told = Told::default();
+    let refusal = || EgressRefusal {
+        unit: UNIT.to_owned(),
+        reason: EgressRefusalReason::Address,
+    };
+    let start = Instant::now();
+    assert!(told.is_new(refusal(), start));
+    let almost = start + ENTRY_EVERY - Duration::from_secs(1);
+    assert!(!told.is_new(refusal(), almost));
+    assert!(told.is_new(refusal(), start + ENTRY_EVERY));
+    assert!(!told.is_new(refusal(), start + ENTRY_EVERY));
 }
 
 /// Attempts between two checks are not failures of a check.

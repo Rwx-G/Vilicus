@@ -8,9 +8,14 @@
 //! that a caller is not served has failed that check, and after [`FAILURES`] in a row the instance admin is told, once until it works
 //! again.
 //!
+//! With each check, and before the rules change, the Core asks whom the proxy refused, for the audit log (Story 11.7):
+//! an entry an hour for each caller and reason, so that a caller which keeps asking fills nothing.
+//!
 //! The proxy is the process most exposed to the network, so nothing of it is trusted here: its answers are
-//! read as those of any other process ([`crate::outgoing`]), and none of them changes what the Core does.
+//! read as those of any other process ([`crate::outgoing`]), and none of them changes what the Core does. A proxy that
+//! was taken over can hide a refusal, or tell one of a caller it serves that never was.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,25 +26,31 @@ use tokio::sync::{Semaphore, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::egress::{
-    Destination, EGRESS_PROTOCOL, EgressCaller, EgressMessage, EgressReply, EgressRequest,
-    EgressRules, PrivateDestination,
+    Destination, EGRESS_PROTOCOL, EgressCaller, EgressMessage, EgressRefusal, EgressReply,
+    EgressRequest, EgressRules, PrivateDestination,
 };
 use vilicus_proto::message::Message;
 use vilicus_storage::PushDestinationRow;
+use vilicus_types::ClientError;
 
 use crate::alert::{Alerts, InstanceAdminAlert};
+use crate::audit::Trail;
 use crate::log;
 use crate::outgoing::Outgoing;
 use crate::process::UNIT;
-use crate::push;
-use crate::sockets::Stop;
 use crate::sockets::race::{First, first};
+use crate::push;
+use crate::sockets::{PeerUnit, Stop};
 
 /// The control socket of the proxy, in the directory systemd makes for its unit.
 const CONTROL_SOCKET: &str = "/run/vilicus/egress/control.sock";
 
 /// Checks failed in a row before the instance admin is told.
 const FAILURES: u32 = 3;
+
+/// The time between two entries of the audit log about the same caller and reason: that of the sockets of the Core.
+/// `[ASSUMPTION]`.
+const ENTRY_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// How long the Core waits, and how often it looks.
 #[derive(Clone, Copy, Debug)]
@@ -73,14 +84,21 @@ const IN_FORCE: Duration = Duration::from_secs(5);
 
 impl EgressProxy {
     /// Watches the proxy of the host from `runtime` until `stop` begins.
-    pub(crate) fn watch(runtime: &Handle, alerts: Arc<Alerts>, stop: Stop) -> io::Result<Self> {
-        Self::watch_at(CONTROL_SOCKET.into(), runtime, alerts, stop, Bounds::CORE)
+    pub(crate) fn watch(
+        runtime: &Handle,
+        alerts: Arc<Alerts>,
+        trail: Trail,
+        stop: Stop,
+    ) -> io::Result<Self> {
+        let socket = CONTROL_SOCKET.into();
+        Self::watch_at(socket, runtime, alerts, trail, stop, Bounds::CORE)
     }
 
     fn watch_at(
         socket: PathBuf,
         runtime: &Handle,
         alerts: Arc<Alerts>,
+        trail: Trail,
         stop: Stop,
         bounds: Bounds,
     ) -> io::Result<Self> {
@@ -92,6 +110,7 @@ impl EgressProxy {
             thread: SocketThread::start()?,
             places: Arc::new(Semaphore::new(1)),
             alerts,
+            trail,
             bounds,
         };
         runtime.spawn(async move {
@@ -187,6 +206,7 @@ struct Watched {
     /// One: there is one connection at a time.
     places: Arc<Semaphore>,
     alerts: Arc<Alerts>,
+    trail: Trail,
     bounds: Bounds,
 }
 
@@ -194,7 +214,8 @@ impl Watched {
     /// Returns once nobody can change the rules any more.
     async fn keep(&self, mut rules: watch::Receiver<EgressRules>) {
         let mut checks = Checks::new(self.bounds.every);
-        while let Err(error) = self.session(&mut rules, &mut checks).await {
+        let mut told = Told::default();
+        while let Err(error) = self.session(&mut rules, &mut checks, &mut told).await {
             self.in_force.send_replace(None);
             if checks.failed(&error) {
                 self.alerts.raise(InstanceAdminAlert::EgressProxyAway);
@@ -208,10 +229,11 @@ impl Watched {
         &self,
         rules: &mut watch::Receiver<EgressRules>,
         checks: &mut Checks,
+        told: &mut Told,
     ) -> io::Result<()> {
         let mut proxy = self.connect().await?;
-        self.in_force
-            .send_replace(Some(proxy.configure(rules).await?));
+        let mut given = proxy.configure(rules).await?;
+        self.in_force.send_replace(Some(given.clone()));
         loop {
             let news = first(rules.changed(), proxy.0.over());
             match first(sleep_until(checks.next), news).await {
@@ -226,14 +248,38 @@ impl Watched {
                     } else if checks.is_ill() {
                         self.alerts.raise(InstanceAdminAlert::EgressProxyAway);
                     }
+                    self.record(proxy.refusals().await?, &given, told);
                 }
                 First::B(First::A(Ok(()))) => {
-                    self.in_force
-                        .send_replace(Some(proxy.configure(rules).await?));
+                    // Of a caller that is gone with the next rules, nothing more is taken.
+                    self.record(proxy.refusals().await?, &given, told);
+                    given = proxy.configure(rules).await?;
+                    self.in_force.send_replace(Some(given.clone()));
                 }
                 First::B(First::A(Err(_))) => return Ok(()),
                 First::B(First::B(why)) => return Err(why),
             }
+        }
+    }
+
+    /// Has the audit log tell of `refusals`, by a proxy that has the rules `given`.
+    fn record(&self, refusals: Vec<EgressRefusal>, given: &EgressRules, told: &mut Told) {
+        for refusal in refusals {
+            let is_caller = given.callers.iter().any(|one| one.unit == refusal.unit);
+            let unit = PeerUnit::parse(&refusal.unit).filter(|_| is_caller);
+            let Some(unit) = unit else {
+                continue;
+            };
+            let reason = refusal.reason;
+            if !told.is_new(refusal, Instant::now()) {
+                continue;
+            }
+            let (trail, running) = (self.trail.clone(), self.trail.begin());
+            // A writer that is late holds back no check of the proxy.
+            tokio::spawn(async move {
+                trail.egress_refused(&unit, reason).await;
+                drop(running);
+            });
         }
     }
 
@@ -242,6 +288,23 @@ impl Watched {
         Outgoing::connect(&self.socket, EGRESS_PROTOCOL, thread, places, answer)
             .await
             .map(Proxy)
+    }
+}
+
+/// The refusals that have an entry in the audit log, and since when.
+#[derive(Default)]
+struct Told(HashMap<EgressRefusal, Instant>);
+
+impl Told {
+    /// Whether `refusal` is to have one now.
+    fn is_new(&mut self, refusal: EgressRefusal, now: Instant) -> bool {
+        self.0
+            .retain(|_, told| now.duration_since(*told) < ENTRY_EVERY);
+        let is_new = !self.0.contains_key(&refusal);
+        if is_new {
+            self.0.insert(refusal, now);
+        }
+        is_new
     }
 }
 
@@ -322,15 +385,28 @@ impl Proxy {
 
     /// Sends `request`, which must be answered with `expected`, or refused: then this gives false.
     async fn ask(&mut self, request: EgressRequest, expected: EgressReply) -> io::Result<bool> {
+        match self.answer(request).await? {
+            Ok(reply) if reply == expected => Ok(true),
+            Ok(_) => Err(io::Error::other("it answered another question")),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Whom it refused since this was last asked.
+    async fn refusals(&mut self) -> io::Result<Vec<EgressRefusal>> {
+        match self.answer(EgressRequest::Refusals).await? {
+            Ok(EgressReply::Refused(refusals)) => Ok(refusals),
+            Ok(_) | Err(_) => Err(io::Error::other("it does not say whom it refused")),
+        }
+    }
+
+    async fn answer(
+        &mut self,
+        request: EgressRequest,
+    ) -> io::Result<Result<EgressReply, ClientError>> {
         let id = self.0.next_request()?;
         match self.0.exchange(&request.message(id)).await? {
-            EgressMessage::Response(response) if response.request_id == id => {
-                match response.result {
-                    Ok(reply) if reply == expected => Ok(true),
-                    Ok(_) => Err(io::Error::other("it answered another question")),
-                    Err(_) => Ok(false),
-                }
-            }
+            EgressMessage::Response(response) if response.request_id == id => Ok(response.result),
             Message::Request(_)
             | Message::Response(_)
             | Message::Cancel(_)

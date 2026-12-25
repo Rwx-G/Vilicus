@@ -544,6 +544,7 @@ fn serve(
             EgressProxy::watch(
                 runtime.handle(),
                 Arc::clone(execution.alerts()),
+                execution.trail().clone(),
                 sockets_stop.clone(),
             )
         });

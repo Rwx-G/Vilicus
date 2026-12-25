@@ -741,6 +741,7 @@ GATE_JOBS = {
     "web-external-content": (
         "Web - external content in browsers",
         (
+            "sudo rm -rf /usr/local/lib/android /usr/share/dotnet",
             'docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml',
             "bash web/browser/external.sh target/debug/vilicus target/debug/vilicus-testbed",
         ),

@@ -585,16 +585,52 @@ var logo_default = "/assets/logo-ZCW4GVCT.svg";
 var routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
   instance: { method: "GET", path: "/api/v1/instance", takesId: false, changesState: false },
+  /** Begins a login. The server keeps nothing of it. */
+  loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false },
+  /** Logs a member in. The session is in a cookie no script reads. */
+  login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true },
+  /** Who is logged in. It does not make the session last longer. */
+  session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false },
+  /** Logs out. */
+  logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true },
+  /** Confirms a request that waits for it, which the server then executes. */
+  stepUp: { method: "POST", path: "/api/v1/step-up", takesId: false, changesState: true },
   /** Where the links of external content lead, which a client shows beside the frame of the content. */
-  external_links: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false }
+  externalLinks: { method: "GET", path: "/api/v1/external-content", takesId: true, changesState: false }
 };
+
+// src/api/values.ts
+var UINT64_END = 2n ** 64n;
+var ALPHABET = { alphabet: "base64url" };
+function newCallId() {
+  return crypto.randomUUID();
+}
+function base64UrlFromBytes(bytes) {
+  return bytes.toBase64({ ...ALPHABET, omitPadding: true });
+}
+function bytesFromBase64Url(text2) {
+  const bytes = Uint8Array.fromBase64(text2, ALPHABET);
+  if (base64UrlFromBytes(bytes) !== text2) {
+    throw new RangeError("not base64url without padding");
+  }
+  return bytes;
+}
 
 // src/api/request.ts
 var ANSWER_MS = 3e4;
-async function read(route, isAnswer, ...id) {
+function read(route, isAnswer, ...id) {
+  return ask(route.method, [route.path, ...id].join("/"), {}, isAnswer);
+}
+function change(route, body, isAnswer) {
+  const call = { call_id: newCallId(), body };
+  const headers = { "content-type": "application/json" };
+  return ask(route.method, route.path, { headers, body: JSON.stringify(call) }, isAnswer);
+}
+async function ask(method, path, sent, isAnswer) {
   try {
-    const response = await fetch([route.path, ...id].join("/"), {
-      method: route.method,
+    const response = await fetch(path, {
+      ...sent,
+      method,
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.timeout(ANSWER_MS)
@@ -610,6 +646,15 @@ async function read(route, isAnswer, ...id) {
 }
 function isInstanceState(value) {
   return hasFields(value) && typeof value["bootstrap_complete"] === "boolean";
+}
+function isLoginChallenge(value) {
+  return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
+}
+function isSessionState(value) {
+  return hasFields(value) && typeof value["member"] === "string";
+}
+function isLogoutScope(value) {
+  return hasFields(value) && value["kind"] === "this_session";
 }
 function isApiError(value) {
   return hasFields(value) && typeof value["code"] === "string" && typeof value["message_key"] === "string" && typeof value["retry_class"] === "string";
@@ -634,6 +679,52 @@ var Component = class extends i4 {
   }
 };
 
+// src/controls.ts
+var controls = i`
+  /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
+     begins with a capital, so titles and buttons are sized to hold theirs. */
+  h1,
+  p,
+  button {
+    overflow-wrap: anywhere;
+  }
+  h1 {
+    margin: 0 0 0.75rem;
+    font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
+    line-height: 1.2;
+    text-wrap: balance;
+  }
+  p {
+    margin: 0 0 0.75rem;
+    hyphens: auto;
+  }
+  .quiet {
+    color: var(--quiet);
+  }
+  button {
+    min-height: 2.75rem;
+    margin-top: 0.75rem;
+    padding: 0.5rem min(1.25rem, 6vw);
+    border: 1px solid transparent;
+    border-radius: 0.375rem;
+    background: var(--accent);
+    color: var(--on-accent);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover {
+    background: var(--accent-hover);
+  }
+  h1:focus {
+    outline: none;
+  }
+  button:focus-visible {
+    outline: 0.1875rem solid var(--focus);
+    outline-offset: 0.1875rem;
+  }
+`;
+
 // src/language.ts
 var languages = ["en", "fr"];
 function language() {
@@ -656,8 +747,6 @@ var en = {
   "instance.asking.explanation": "Waiting for Vilicus to answer.",
   "instance.not_set_up": "Setup is not finished",
   "instance.not_set_up.explanation": "Vilicus has no administrator yet. The person who installed it has to finish the setup.",
-  "instance.signed_out": "You are not signed in",
-  "instance.signed_out.explanation": "Vilicus is running. Signing in is not possible in this version yet.",
   "instance.unreachable": "Vilicus is not answering",
   "instance.unreachable.explanation": "Check that this device is on the household network and that the server is on.",
   "instance.unavailable": "Vilicus is not available",
@@ -669,13 +758,33 @@ var en = {
       other: "This page tries again by itself after {seconds:number} seconds."
     }
   },
+  "session.signed_out": "You are not signed in",
+  "session.signed_out.explanation": "Sign in with the passkey you have for Vilicus.",
+  "session.signed_in": "You are signed in",
+  "session.signed_in.explanation": "This version of Vilicus has nothing more to show yet.",
+  "sign_in.failed": "Signing in did not work",
+  "passkey.asking": "Follow what your device asks.",
+  "passkey.not_given": "Your device gave no passkey. You cancelled, it took too long, or this device has no passkey for Vilicus.",
+  "passkey.other_address": "Passkeys do not work at this address. Use the one you got from the person who installed Vilicus.",
+  "passkey.none": "This browser does not support passkeys. Use an up-to-date browser.",
+  "confirm.waiting": "Confirm with your passkey",
+  "confirm.waiting.explanation": "Nothing is done until you confirm.",
+  "confirm.unreadable": "Vilicus cannot show this action",
+  "confirm.unreadable.explanation": "This page cannot tell what there is to confirm, so nothing was done. Reload the page and start again.",
+  "confirm.done": "Done",
+  "confirm.done.explanation": "You confirmed, and Vilicus did it.",
+  "confirm.not_done": "This was not done",
+  "confirm.in_doubt": "Check whether this was done",
+  "action.sign_in": "Sign in with a passkey",
+  "action.sign_out": "Sign out",
+  "action.confirm": "Confirm with a passkey",
   "content.asking": "Waiting for the content.",
   "content.frame": "Content from outside the household",
   "content.stranger": "Somebody outside the household wrote what is in this box. Nothing in it comes from Vilicus.",
   "content.no_frame": "Vilicus cannot show this content: a part of the server is not running. The person who installed Vilicus can start it.",
   "content.cut": "Part of this content cannot be shown.",
   "content.links": "Where the links in this content lead",
-  "content.links.explanation": "Vilicus made this list. The links cannot be opened here. To open one, read its address, then copy it.",
+  "content.links.explanation": "Vilicus made this list. The links cannot be opened here. To open one, read its address, then copy it and paste it at the top of a new browser tab.",
   "content.links.missing": "This content has more links than this list shows.",
   "content.link.says": "The content says:",
   "content.link.words": "{words:text}",
@@ -687,10 +796,10 @@ var en = {
   "content.link.app": "For another app, not a website",
   "content.link.incomplete": "Not a complete address",
   "content.link.too_long": "An address too long to show",
-  "content.link.runs": "Do not use this address: it can run something in your browser.",
-  "content.link.user": "What is before the @ does not say where this leads.",
-  "content.link.long_name": "Read this name from its end: the end says who it belongs to.",
-  "content.link.lookalike": "This name has letters with accents, or letters of another alphabet. Some of them look like other letters.",
+  "content.link.runs": "Do not use this address: it can start a program, or run something in your browser.",
+  "content.link.user": "What is before the @ does not say where this leads. The website is the one named above.",
+  "content.link.long_name": "Look at the end of this name, in dark letters: only the end says whose website it is.",
+  "content.link.lookalike": "This name is written in code because it has accents or letters of another alphabet. It can imitate a name you know.",
   "content.link.copy": "Copy the address",
   "content.link.copied": "Address copied",
   "content.link.not_copied": "The address was not copied. Select it, then copy it yourself.",
@@ -700,12 +809,16 @@ var en = {
   "error.not_retryable": "Vilicus refused this request. Trying again will not help.",
   "error.unknown_outcome": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
   "error.gateway.bad_host": "Vilicus does not answer at this address. Use the one you got from the person who installed it.",
+  "error.gateway.other_host": "Vilicus does not answer at this address. Use the one you got from the person who installed it.",
+  "error.gateway.cross_site": "Vilicus takes this request from its own pages only. Reload the page.",
   "error.gateway.not_found": "Vilicus did not find what this page needs. Reload it.",
   "error.gateway.method_not_allowed": "Vilicus refused this request. Reload the page.",
   "error.gateway.query_refused": "Vilicus refused this request. Reload the page.",
   "error.gateway.body_refused": "Vilicus refused this request. Reload the page.",
   "error.gateway.body_invalid": "Vilicus could not read what this page sent. Copy what you typed, then reload the page.",
   "error.gateway.body_too_large": "This is too large for Vilicus. Try with less content.",
+  "error.gateway.body_not_json": "Vilicus refused this request. Reload the page.",
+  "error.gateway.body_too_slow": "Your request took too long to arrive. Try again in a moment.",
   "error.gateway.core_unavailable": "Vilicus is starting, or it has stopped.",
   "error.gateway.outcome_unknown": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
   "error.gateway.unexpected_reply": "A fault keeps Vilicus from answering. Tell the person who looks after the server: its journal has the details.",
@@ -714,6 +827,23 @@ var en = {
   "error.core.no_answer": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
   "error.core.unsendable": "A fault keeps Vilicus from answering. Tell the person who looks after the server: its journal has the details.",
   "error.core.unsupported": "This version of Vilicus cannot do this.",
+  "error.core.storage_unavailable": "Vilicus cannot read its data. Tell the person who looks after the server: its journal has the details.",
+  "error.core.not_recorded": "Vilicus did not do this, because it cannot write it in its audit log. Tell the person who looks after the server.",
+  "error.instance.no_name": "Vilicus has no name yet, and passkeys need one. The person who installed it has to finish the setup.",
+  "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
+  "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
+  "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.registration.expired": "This took too long, or this attempt was already used. Start again.",
+  "error.registration.refused": "Vilicus cannot take this passkey. Try with another device.",
+  "error.session.ended": "Your session is over. Sign in again.",
+  "error.step_up.unknown": "There is nothing left to confirm here. Start again from the action you wanted.",
+  "error.step_up.altered": "What you confirmed is not what Vilicus was asked to do. Reload the page and start again.",
+  "error.step_up.used": "This request was already confirmed or tried. Check whether it is done before you start again.",
+  "error.step_up.expired": "This took too long. Start again.",
+  "error.step_up.refused": "Vilicus does not accept this passkey for this request. Start again, with one of your own.",
+  "error.step_up.failed": "You confirmed, but Vilicus could not do it. Nothing has changed.",
+  "error.step_up.unrecorded": "Vilicus did it, but its audit log may not have it. Tell the person who looks after the server.",
+  "error.step_up.in_doubt": "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
   "error.passphrase.too_long": "This passphrase is too long.",
   "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
   "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
@@ -733,8 +863,6 @@ var fr = {
   "instance.asking.explanation": "En attente d’une réponse de Vilicus.",
   "instance.not_set_up": "La configuration n’est pas terminée",
   "instance.not_set_up.explanation": "Vilicus n’a pas encore d’administrateur. La personne qui l’a installé doit terminer la configuration.",
-  "instance.signed_out": "Aucune session ouverte",
-  "instance.signed_out.explanation": "Vilicus fonctionne, mais tu ne peux pas encore te connecter avec cette version.",
   "instance.unreachable": "Vilicus ne répond pas",
   "instance.unreachable.explanation": "Vérifie que cet appareil est connecté au réseau de la maison et que le serveur est allumé.",
   "instance.unavailable": "Vilicus n’est pas disponible",
@@ -747,13 +875,33 @@ var fr = {
       other: "Nouvel essai automatique après {seconds:number} secondes."
     }
   },
+  "session.signed_out": "Aucune session ouverte",
+  "session.signed_out.explanation": "Connecte-toi avec ta clé d’accès pour Vilicus.",
+  "session.signed_in": "Ta session est ouverte",
+  "session.signed_in.explanation": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
+  "sign_in.failed": "La connexion n’a pas abouti",
+  "passkey.asking": "Suis les indications de ton appareil.",
+  "passkey.not_given": "Ton appareil n’a pas donné de clé d’accès. Tu as annulé, cela a pris trop de temps, ou il n’a pas de clé d’accès pour Vilicus.",
+  "passkey.other_address": "Les clés d’accès ne fonctionnent pas à cette adresse. Utilise celle que t’a donnée la personne qui a installé Vilicus.",
+  "passkey.none": "Ce navigateur ne gère pas les clés d’accès. Utilise un navigateur à jour.",
+  "confirm.waiting": "Confirme avec ta clé d’accès",
+  "confirm.waiting.explanation": "Rien n’est fait tant que tu n’as pas confirmé.",
+  "confirm.unreadable": "Vilicus ne peut pas montrer cette action",
+  "confirm.unreadable.explanation": "Cette page ne sait pas dire ce qu’il y a à confirmer, donc rien n’a été fait. Recharge la page et recommence.",
+  "confirm.done": "C’est fait",
+  "confirm.done.explanation": "Tu as confirmé, et Vilicus l’a fait.",
+  "confirm.not_done": "Cela n’a pas été fait",
+  "confirm.in_doubt": "Vérifie si c’est fait",
+  "action.sign_in": "Se connecter avec une clé d’accès",
+  "action.sign_out": "Se déconnecter",
+  "action.confirm": "Confirmer avec une clé d’accès",
   "content.asking": "En attente du contenu.",
   "content.frame": "Contenu venu de l’extérieur du foyer",
-  "content.stranger": "Une personne extérieure au foyer a écrit ce qui est dans ce cadre. Rien n’y vient de Vilicus.",
+  "content.stranger": "Une personne extérieure au foyer a écrit ce qui est dans ce cadre. Rien de ce qu’il contient ne vient de Vilicus.",
   "content.no_frame": "Vilicus ne peut pas montrer ce contenu : une partie du serveur ne fonctionne pas. La personne qui a installé Vilicus peut la démarrer.",
   "content.cut": "Une partie de ce contenu ne peut pas être montrée.",
   "content.links": "Où mènent les liens de ce contenu",
-  "content.links.explanation": "Vilicus a fait cette liste. Les liens ne s’ouvrent pas ici. Pour en ouvrir un, lis son adresse, puis copie-la.",
+  "content.links.explanation": "Vilicus a fait cette liste. Les liens ne s’ouvrent pas ici. Pour en ouvrir un, lis son adresse, puis copie-la et colle-la en haut d’un nouvel onglet.",
   "content.links.missing": "Ce contenu a plus de liens que cette liste n’en montre.",
   "content.link.says": "Le contenu dit :",
   "content.link.words": "{words:text}",
@@ -765,10 +913,10 @@ var fr = {
   "content.link.app": "Pour une autre application, pas un site web",
   "content.link.incomplete": "Adresse incomplète",
   "content.link.too_long": "Adresse trop longue pour être montrée",
-  "content.link.runs": "N’utilise pas cette adresse : elle peut lancer quelque chose dans ton navigateur.",
-  "content.link.user": "Ce qui est avant le @ ne dit pas où mène ce lien.",
-  "content.link.long_name": "Lis ce nom en commençant par la fin : c’est elle qui dit à qui il appartient.",
-  "content.link.lookalike": "Ce nom contient des lettres accentuées, ou d’un autre alphabet. Certaines ressemblent à d’autres lettres.",
+  "content.link.runs": "N’utilise pas cette adresse : elle peut lancer un programme, ou quelque chose dans ton navigateur.",
+  "content.link.user": "Ce qui est avant le @ ne dit pas où mène ce lien. Le vrai site est celui écrit au-dessus.",
+  "content.link.long_name": "Regarde la fin de ce nom, en lettres foncées : elle seule dit à qui est ce site.",
+  "content.link.lookalike": "Ce nom est écrit en code, car il contient des accents ou des lettres d’un autre alphabet. Il peut imiter un nom que tu connais.",
   "content.link.copy": "Copier l’adresse",
   "content.link.copied": "Adresse copiée",
   "content.link.not_copied": "L’adresse n’a pas été copiée. Sélectionne-la, puis copie-la toi-même.",
@@ -778,12 +926,16 @@ var fr = {
   "error.not_retryable": "Vilicus a refusé cette demande. Ce n’est pas la peine de réessayer.",
   "error.unknown_outcome": "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait : en recommençant, tu risques de le faire deux fois.",
   "error.gateway.bad_host": "Vilicus ne répond pas à cette adresse. Utilise celle que t’a donnée la personne qui l’a installé.",
+  "error.gateway.other_host": "Vilicus ne répond pas à cette adresse. Utilise celle que t’a donnée la personne qui l’a installé.",
+  "error.gateway.cross_site": "Vilicus n’accepte cette demande que depuis ses propres pages. Recharge la page.",
   "error.gateway.not_found": "Vilicus n’a pas trouvé ce qu’il fallait pour cette page. Recharge-la.",
   "error.gateway.method_not_allowed": "Vilicus a refusé cette demande. Recharge la page.",
   "error.gateway.query_refused": "Vilicus a refusé cette demande. Recharge la page.",
   "error.gateway.body_refused": "Vilicus a refusé cette demande. Recharge la page.",
   "error.gateway.body_invalid": "Vilicus n’a pas pu lire ce que cette page a envoyé. Copie ce que tu as écrit, puis recharge la page.",
   "error.gateway.body_too_large": "C’est trop volumineux pour Vilicus. Essaie avec moins de contenu.",
+  "error.gateway.body_not_json": "Vilicus a refusé cette demande. Recharge la page.",
+  "error.gateway.body_too_slow": "Ta demande a mis trop de temps à arriver. Réessaie dans un instant.",
   "error.gateway.core_unavailable": "Vilicus est en train de démarrer, ou il est arrêté.",
   "error.gateway.outcome_unknown": "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait : en recommençant, tu risques de le faire deux fois.",
   "error.gateway.unexpected_reply": "Une erreur empêche Vilicus de répondre. Préviens la personne qui s’occupe du serveur : le journal en donne les détails.",
@@ -792,6 +944,23 @@ var fr = {
   "error.core.no_answer": "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait : en recommençant, tu risques de le faire deux fois.",
   "error.core.unsendable": "Une erreur empêche Vilicus de répondre. Préviens la personne qui s’occupe du serveur : le journal en donne les détails.",
   "error.core.unsupported": "Cette version de Vilicus ne permet pas cette action.",
+  "error.core.storage_unavailable": "Vilicus ne peut pas lire ses données. Préviens la personne qui s’occupe du serveur : le journal en donne les détails.",
+  "error.core.not_recorded": "Vilicus ne l’a pas fait, car il ne peut pas l’écrire dans son journal d’audit. Préviens la personne qui s’occupe du serveur.",
+  "error.instance.no_name": "Vilicus n’a pas encore de nom, et il en faut un pour les clés d’accès. La personne qui l’a installé doit terminer la configuration.",
+  "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
+  "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
+  "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
+  "error.registration.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Recommence.",
+  "error.registration.refused": "Vilicus ne peut pas prendre cette clé d’accès. Essaie avec un autre appareil.",
+  "error.session.ended": "Ta session est terminée. Connecte-toi à nouveau.",
+  "error.step_up.unknown": "Il n’y a plus rien à confirmer ici. Repars de l’action que tu voulais faire.",
+  "error.step_up.altered": "Ce que tu as confirmé n’est pas ce qui était demandé à Vilicus. Recharge la page et recommence.",
+  "error.step_up.used": "Cette demande a déjà été confirmée ou tentée. Regarde si c’est fait avant de recommencer.",
+  "error.step_up.expired": "Cela a pris trop de temps. Recommence.",
+  "error.step_up.refused": "Vilicus n’accepte pas cette clé d’accès pour cette demande. Recommence avec une des tiennes.",
+  "error.step_up.failed": "Tu as confirmé, mais Vilicus n’a pas pu le faire. Rien n’a changé.",
+  "error.step_up.unrecorded": "Vilicus l’a fait, mais son journal d’audit ne l’a peut-être pas. Préviens la personne qui s’occupe du serveur.",
+  "error.step_up.in_doubt": "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait : en recommençant, tu risques de le faire deux fois.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
   "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
   "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",
@@ -858,35 +1027,32 @@ var asking = {
 var AGAIN_MS = 1e4;
 var SILENCE_MS = 500;
 function viewOf(outcome) {
-  switch (outcome.kind) {
-    case "answered":
-      return outcome.answer.bootstrap_complete ? {
-        title: "instance.signed_out",
-        explanation: "instance.signed_out.explanation",
-        again: "never"
-      } : {
-        title: "instance.not_set_up",
-        explanation: "instance.not_set_up.explanation",
-        again: "by_itself"
-      };
-    case "refused": {
-      const { retry_class } = outcome.error;
-      const explanation = errorTextKey(outcome.error);
-      switch (retry_class) {
-        case "retryable":
-          return { title: "instance.unavailable", explanation, again: "by_itself" };
-        case "not_retryable":
-          return { title: "instance.failed", explanation, again: "never" };
-        default:
-          return { title: "instance.failed", explanation: "error.retryable", again: "on_demand" };
-      }
-    }
-    case "no_answer":
-      return {
-        title: "instance.unreachable",
-        explanation: "instance.unreachable.explanation",
-        again: "by_itself"
-      };
+  if (outcome.kind !== "answered") {
+    return unavailable(outcome);
+  }
+  return outcome.answer.bootstrap_complete ? null : {
+    title: "instance.not_set_up",
+    explanation: "instance.not_set_up.explanation",
+    again: "by_itself"
+  };
+}
+function unavailable(outcome) {
+  if (outcome.kind === "no_answer") {
+    return {
+      title: "instance.unreachable",
+      explanation: "instance.unreachable.explanation",
+      again: "by_itself"
+    };
+  }
+  const { retry_class } = outcome.error;
+  const explanation = errorTextKey(outcome.error);
+  switch (retry_class) {
+    case "retryable":
+      return { title: "instance.unavailable", explanation, again: "by_itself" };
+    case "not_retryable":
+      return { title: "instance.failed", explanation, again: "never" };
+    default:
+      return { title: "instance.failed", explanation: "error.retryable", again: "on_demand" };
   }
 }
 
@@ -899,99 +1065,151 @@ function isPath(path) {
   return Object.hasOwn(pages, path);
 }
 
+// src/passkey.ts
+async function assertionFor(asked) {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { kind: "no_passkeys" };
+  }
+  try {
+    const credential = await navigator.credentials.get({
+      publicKey: {
+        challenge: bytesFromBase64Url(asked.challenge),
+        rpId: asked.rp_id,
+        timeout: asked.timeout_seconds * 1e3,
+        userVerification: "required"
+      }
+    });
+    if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAssertionResponse) || credential.response.userHandle === null) {
+      return { kind: "not_given" };
+    }
+    const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response;
+    const text2 = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+    return {
+      kind: "given",
+      assertion: {
+        credential_id: text2(credential.rawId),
+        client_data: text2(clientDataJSON),
+        authenticator_data: text2(authenticatorData),
+        signature: text2(signature),
+        user_handle: text2(userHandle)
+      }
+    };
+  } catch (error) {
+    const isOfAddress = error instanceof DOMException && error.name === "SecurityError";
+    return { kind: isOfAddress ? "other_address" : "not_given" };
+  }
+}
+async function signIn() {
+  const begun = await read(routes.loginChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  const { token } = begun.answer;
+  return change(routes.login, { token, assertion: given.assertion }, isSessionState);
+}
+
+// src/session.ts
+var signedOut = {
+  title: "session.signed_out",
+  explanation: "session.signed_out.explanation",
+  again: "when_seen",
+  offer: "sign_in"
+};
+var signedIn = {
+  title: "session.signed_in",
+  explanation: "session.signed_in.explanation",
+  again: "when_seen",
+  offer: "sign_out"
+};
+function sessionView(outcome) {
+  if (outcome.kind === "answered") {
+    return signedIn;
+  }
+  const isOver = outcome.kind === "refused" && outcome.error.code === "session.ended";
+  return isOver ? signedOut : unavailable(outcome);
+}
+function signInView(outcome) {
+  const failed = { title: "sign_in.failed", again: "never" };
+  switch (outcome.kind) {
+    case "answered":
+      return signedIn;
+    case "refused":
+      return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
+    case "not_given":
+      return { ...failed, explanation: "passkey.not_given", offer: "sign_in" };
+    case "other_address":
+      return { ...failed, explanation: "passkey.other_address" };
+    case "no_passkeys":
+      return { ...failed, explanation: "passkey.none" };
+    case "no_answer":
+      return unavailable(outcome);
+  }
+}
+
 // src/shell.ts
 var Shell = class extends Component {
   static properties = {
     page: { state: true },
     instance: { state: true },
     isTrying: { state: true },
+    isSigning: { state: true },
     isSilent: { state: true }
   };
-  static styles = i`
-    :host {
-      display: flex;
-      flex-direction: column;
-      min-height: 100dvh;
-    }
-    header {
-      border-top: 0.25rem solid var(--accent);
-      border-bottom: 1px solid var(--line);
-      background: var(--surface);
-    }
-    header a {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.75rem;
-      min-height: 3.5rem;
-      margin-inline: var(--margin);
-      color: var(--ink);
-      font-size: 1.25rem;
-      font-weight: 600;
-      text-decoration: none;
-    }
-    img {
-      display: block;
-      width: 2rem;
-      height: 2rem;
-    }
-    main {
-      flex: 1;
-      box-sizing: border-box;
-      width: 100%;
-      max-width: 38rem;
-      margin-inline: auto;
-      padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
-    }
-    /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
-       begins with a capital, so titles and buttons are sized to hold theirs. */
-    h1,
-    p,
-    a,
-    button {
-      overflow-wrap: anywhere;
-    }
-    p {
-      hyphens: auto;
-    }
-    h1 {
-      margin: 0 0 0.75rem;
-      font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
-      line-height: 1.2;
-      text-wrap: balance;
-    }
-    p {
-      margin: 0 0 0.75rem;
-    }
-    .quiet {
-      color: var(--quiet);
-    }
-    main a {
-      color: var(--accent-text);
-    }
-    button {
-      min-height: 2.75rem;
-      margin-top: 0.75rem;
-      padding: 0.5rem min(1.25rem, 6vw);
-      border: 1px solid transparent;
-      border-radius: 0.375rem;
-      background: var(--accent);
-      color: var(--on-accent);
-      font: inherit;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover {
-      background: var(--accent-hover);
-    }
-    h1:focus {
-      outline: none;
-    }
-    a:focus-visible,
-    button:focus-visible {
-      outline: 0.1875rem solid var(--focus);
-      outline-offset: 0.1875rem;
-    }
-  `;
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: flex;
+        flex-direction: column;
+        min-height: 100dvh;
+      }
+      header {
+        border-top: 0.25rem solid var(--accent);
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+      header a {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.75rem;
+        min-height: 3.5rem;
+        margin-inline: var(--margin);
+        color: var(--ink);
+        font-size: 1.25rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      img {
+        display: block;
+        width: 2rem;
+        height: 2rem;
+      }
+      main {
+        flex: 1;
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 38rem;
+        margin-inline: auto;
+        padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
+      }
+      a {
+        overflow-wrap: anywhere;
+      }
+      main a {
+        color: var(--accent-text);
+      }
+      a:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+    `
+  ];
+  /** How often the member began to sign in or out. */
+  signings = 0;
   isAsking = false;
   next;
   constructor() {
@@ -999,6 +1217,7 @@ var Shell = class extends Component {
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
+    this.isSigning = false;
     this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS;
   }
   connectedCallback() {
@@ -1024,8 +1243,9 @@ var Shell = class extends Component {
   };
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   wake = () => {
-    const isOpen = this.instance === asking || this.instance.again === "by_itself";
-    if (isOpen && this.page === "home" && !document.hidden) {
+    const { again } = this.instance;
+    const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
+    if (isOpen && !this.isSigning && this.page === "home" && !document.hidden) {
       void this.ask();
     }
   };
@@ -1038,7 +1258,11 @@ var Shell = class extends Component {
     if (this.isSilent) {
       setTimeout(this.endSilence, SILENCE_MS);
     }
-    this.instance = viewOf(await read(routes.instance, isInstanceState));
+    const { signings } = this;
+    const view = viewOf(await read(routes.instance, isInstanceState)) ?? sessionView(await read(routes.session, isSessionState));
+    if (signings === this.signings) {
+      this.instance = view;
+    }
     this.endSilence();
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
@@ -1056,6 +1280,27 @@ var Shell = class extends Component {
     this.isTrying = true;
     void this.ask();
   };
+  /** Signs in or out, and shows what came of it, from its title. */
+  async runSigning(act) {
+    if (this.isSigning) {
+      return;
+    }
+    clearTimeout(this.next);
+    this.signings += 1;
+    this.isSigning = true;
+    this.instance = await act();
+    this.isSigning = false;
+    if (this.instance.again === "by_itself" && this.isConnected) {
+      this.next = setTimeout(this.wake, AGAIN_MS);
+    }
+    await this.updateComplete;
+    this.focusTitle();
+  }
+  signIn = () => this.runSigning(async () => signInView(await signIn()));
+  signOut = () => this.runSigning(async () => {
+    const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
+    return ended.kind === "answered" ? signedOut : sessionView(ended);
+  });
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   arrive = async () => {
     this.page = pageAt(location.pathname);
@@ -1102,20 +1347,26 @@ var Shell = class extends Component {
     if (this.isSilent) {
       return b2`<div role="status"></div>`;
     }
-    const { title, explanation, again } = this.instance;
+    const { title, explanation, again, offer } = this.instance;
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
-        ${this.isTrying || again === "by_itself" ? this.following() : A}
+        ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
       </div>
-      ${again === "never" ? A : b2`<button type="button" @click=${this.tryAgain}>
+      ${offer ? b2`<button type="button" @click=${offer === "sign_in" ? this.signIn : this.signOut}>
+            ${text(offer === "sign_in" ? "action.sign_in" : "action.sign_out")}
+          </button>` : A}
+      ${again === "never" || again === "when_seen" ? A : b2`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}
           </button>`}
     `;
   }
-  /** What happens next without the member. */
+  /** What the page waits for, or does next without the member. */
   following() {
+    if (this.isSigning) {
+      return b2`<p class="quiet">${text("passkey.asking")}</p>`;
+    }
     return b2`<p class="quiet">
       ${this.isTrying ? text("action.again.busy") : text("instance.asks_again", { seconds: AGAIN_MS / 1e3 })}
     </p>`;

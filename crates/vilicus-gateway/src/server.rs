@@ -2,7 +2,8 @@
 //! Story 7.1).
 //!
 //! The Gateway asks the Core whom it may serve ([`follow`]) until nothing can change any more: the bootstrap
-//! completed, and the setup listener, if there is one, ended. Behind a reverse proxy there is none: the Gateway
+//! completed, the instance named, and the setup listener, if there is one, ended. An instance that is renamed has
+//! another certificate, which is read as the Gateway starts. Behind a reverse proxy there is none: the Gateway
 //! ends it as it starts, for it serves no certificate there. What it does not know yet it takes for the
 //! stricter answer: with the Core away since the start, only private peers are served, and the setup listener
 //! has no certificate, so it closes every connection.
@@ -23,9 +24,12 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use vilicus_proto::client::Ask;
-use vilicus_proto::gateway::{GatewayReply, GatewayRequest, ListenerAddress, ListenerState};
+use vilicus_proto::gateway::{
+    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
+};
 
 use crate::client::Core;
+use crate::host::Entrance;
 use crate::http::{self, HttpLimits};
 use crate::listener::{self, Kind, Listener};
 use crate::log::{self, Seldom};
@@ -61,7 +65,9 @@ impl Limits {
 
 /// What the Core said last.
 #[derive(Clone, Default)]
-struct Known {
+pub(crate) struct Known {
+    /// `None` until the Core was asked once, whatever became of that.
+    pub(crate) naming: Option<Naming>,
     bootstrap_complete: bool,
     /// TLS of the setup listener, with the certificate it is made of.
     setup: Option<(Vec<u8>, Arc<ServerConfig>)>,
@@ -293,22 +299,30 @@ fn let_in(
     let place = shared.places.of(counted, one);
     let place = place.ok_or("it has as many connections as one address may")?;
     let from = place.peer;
+    let local = stream.local_addr();
+    let address = local.map_err(|_| "it is gone already")?.ip();
+    let has_frame = kind
+        .of_content()
+        .is_some_and(|kind| shared.kinds.contains(&kind));
+    let entrance = Entrance {
+        kind,
+        address,
+        has_frame,
+    };
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
         let _place = place;
         let closed = end_of_setup(kind, shared.known.clone());
-        let (core, limits) = (Arc::clone(&shared.core), shared.limits);
-        let has_frame = kind
-            .of_content()
-            .is_some_and(|kind| shared.kinds.contains(&kind));
+        let (core, limits) = (Arc::clone(&shared.core), shared.limits.http);
+        let known = shared.known.clone();
         match tls {
             Some(tls) => {
                 let handshake = TlsAcceptor::from(tls).accept(stream);
-                if let Ok(Ok(stream)) = timeout(limits.handshake, handshake).await {
-                    http::serve(kind, stream, from, core, has_frame, limits.http, closed).await;
+                if let Ok(Ok(stream)) = timeout(shared.limits.handshake, handshake).await {
+                    http::serve(entrance, known, stream, from, core, limits, closed).await;
                 }
             }
-            None => http::serve(kind, stream, from, core, has_frame, limits.http, closed).await,
+            None => http::serve(entrance, known, stream, from, core, limits, closed).await,
         }
     });
     Ok(())
@@ -331,6 +345,11 @@ async fn follow(
             Ok(_) => Some("the Core answered something else".to_owned()),
             Err(error) => Some(error.to_string()),
         };
+        tell.send_if_modified(|known| {
+            let is_first = known.naming.is_none();
+            known.naming.get_or_insert(Naming::Unread);
+            is_first
+        });
         // Each problem once, until it changes or goes.
         let problem = problem.unwrap_or_default();
         if problem != last_told && !problem.is_empty() {
@@ -340,7 +359,11 @@ async fn follow(
             ));
         }
         last_told = problem;
-        if last_told.is_empty() && setup.is_empty() && tell.borrow().bootstrap_complete {
+        let is_settled = {
+            let known = tell.borrow();
+            known.bootstrap_complete && matches!(known.naming, Some(Naming::Named(_)))
+        };
+        if last_told.is_empty() && setup.is_empty() && is_settled {
             // Those who wait for a change that comes no more keep the last value.
             tell.closed().await;
             return;
@@ -358,6 +381,10 @@ fn learn(
 ) -> Result<(), String> {
     let mut known = tell.borrow().clone();
     known.bootstrap_complete = state.bootstrap_complete;
+    // An instance keeps its name for as long as this runs: one that the Core cannot read now is still it.
+    if !(state.naming == Naming::Unread && known.naming.is_some()) {
+        known.naming = Some(state.naming);
+    }
     let mut refused = Ok(());
     match state.temporary {
         None => {

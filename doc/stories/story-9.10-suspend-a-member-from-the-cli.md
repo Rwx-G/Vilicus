@@ -38,6 +38,12 @@ So that a compromised account or a departing adult loses every access immediatel
 **When** it takes effect
 **Then** every adult, the suspended member included, is notified in the primary channel and on the out-of-browser notification channel
 
+**AC5 (FR-107, D183)**
+**Given** a login of the member that is under way while they are suspended, or that begins afterwards
+**When** the Core verifies its assertion
+**Then** the job of the writer of `core.db` that checks the passkey and stores its counter reads there whether the member is suspended, and opens no session if so: ending the sessions of the member (`end_sessions_of`) stops what was under way and bars no login that comes after
+**And** the same job of a registration stores no passkey for a suspended member, and a test holds a login at the writer while the suspension is stored
+
 **Dependencies:**
 - Story 9.3 (unlock window to revoke)
 - Story 9.7 (paired devices to revoke)

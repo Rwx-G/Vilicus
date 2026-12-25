@@ -127,6 +127,11 @@ done
 https_alone() { grep -i '^strict-transport-security:' "$work/head" | tr -d '\r' | cut -d' ' -f2- | xargs; }
 is "the setup holds no browser to HTTPS" "$(https_alone)" ""
 is "a request that names no host is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H Host:)" 400
+# Story 7.6, AC10: as a page of another site asks, whose name was made to lead here. The instance is not made in this
+# gate, so the Core has no name to read, and the Gateway says that it cannot tell.
+is "a request for a name is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H 'Host: rebound.example')" 503
+is "and one for another address" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H 'Host: 10.77.0.1:8444')" 503
+is "nobody is logged in" "$(curl -s --max-time 4 -o "$work/body" -w '%{http_code}' --cacert "$work/temporary.pem" https://127.0.0.1:8444/api/v1/session)" 403
 hidden_key() { sudo journalctl --no-pager -o cat --since "$begun" -u 'vilicus-*' | grep -c 'PRIVATE KEY' || true; }
 is "no key in the journal" "$(hidden_key)" 0
 
@@ -214,17 +219,17 @@ named() {
   curl -s --max-time 4 -k -D "$work/head" -o "$work/body" -w '%{http_code}' \
     --resolve "$instance_name:$1:10.77.0.1" "https://$instance_name:$1$2" || true
 }
-is "the content origin has no such content" "$(named 8443 $record)" 404
-policy_has "frame-ancestors https://$instance_name" || failed "content has no policy, or one for others"
+is "the content origin has none before the instance has its name" "$(named 8443 $record)" 503
+policy_has "frame-ancestors 'none'" || failed "content has no policy, or one for others"
 policy_has "sandbox" || failed "content is in no sandbox"
 if grep -qi '^set-cookie' "$work/head"; then failed "the content origin sets a cookie"; fi
-is "the API is not there" "$(named 8443 /api/v1/instance)" 404
-is "nor is the client" "$(named 8443 /)" 404
+is "the API is not there" "$(named 8443 /api/v1/instance)" 503
+is "nor is the client" "$(named 8443 /)" 503
 is "nor is there content by an address" "$(here https://10.77.0.1:8443 -k)" 400
-is "and none of it where the client is" "$(named 443 $record)" 404
-grep -q gateway.not_found "$work/body" || failed "it is not the API that answered"
-is "nor at the setup" "$(named 8444 $record)" 404
-grep -q gateway.not_found "$work/body" || failed "it is not the API that answered"
+is "and none of it where the client is" "$(named 443 $record)" 503
+grep -q gateway.core_unavailable "$work/body" || failed "it is not the API that answered"
+is "nor at the setup" "$(named 8444 $record)" 503
+grep -q gateway.core_unavailable "$work/body" || failed "it is not the API that answered"
 is "a private peer reaches it" "$(ask_from home https://10.77.0.1:8443 -k)" 400
 is "the kernel refuses a public one" "$(ask_from public https://10.77.0.1:8443 -k)" 000
 # Another program may have the port: the client is there all the same.
@@ -339,8 +344,9 @@ is "the proxy is served in plain HTTP" "$(here http://127.0.0.1:8080)" 200
 page_at http://127.0.0.1:8080 >/dev/null
 is "whose answers hold a browser to HTTPS" "$(https_alone)" "max-age=31536000"
 is "with no certificate" "$(here https://127.0.0.1:8080 -k) $(listens 443) $(listens 8443)" "000  "
+is "but not for a name the instance has not" "$(here http://127.0.0.1:8080 -H 'Host: rebound.example')" 503
 through() { curl -s --max-time 4 -o "$work/body" -w '%{http_code}' -H "Host: $1" "http://127.0.0.1:$2$record" || true; }
-is "content is asked for with the port of its origin" "$(through $instance_name:8443 8081)" 404
+is "content is asked for with the port of its origin" "$(through $instance_name:8443 8081)" 503
 is "a proxy that drops the port is told" "$(through $instance_name 8081)" 400
 is "and one that mixes the two origins" "$(through $instance_name:8443 8080)" 400
 is "and nobody else is" "$(ask_from home http://10.77.0.1:8080)" 000

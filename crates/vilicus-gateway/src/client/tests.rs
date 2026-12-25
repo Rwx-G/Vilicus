@@ -4,8 +4,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::runtime::{Builder, Runtime};
-use vilicus_proto::client::InstanceState;
+use vilicus_proto::client::{InstanceState, SessionState};
 use vilicus_proto::gateway::ListenerAddress;
+use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_proto::wire::DecodeError;
 use vilicus_proto::{Cbor, wire};
 use vilicus_types::{ErrorCode, MessageKey, RetryClass};
@@ -290,7 +291,7 @@ fn one_address_has_its_share_of_the_places() {
         let again = timeout(SOON, core.ask(one, LOOK)).await;
         assert!(again.expect("a place is free again").is_ok());
     });
-    let shares = core.peer.of_peers.of_peers.lock().expect("the shares");
+    let shares = core.peer.of_peers.of_holders.lock().expect("the shares");
     assert_eq!(shares.len(), 1, "who has no request is forgotten");
 }
 
@@ -319,25 +320,81 @@ fn a_request_without_a_place_was_not_sent() {
     assert_eq!(fake.asked().len(), 2);
 }
 
-/// A request the Core never answers ends alone: those beside it get their answers, and the next ones go over
-/// another connection.
+/// A request the Core never answers in time ends alone: those beside it get their answers, and the next ones go
+/// over another connection.
 #[test]
 fn a_late_answer_leaves_the_others_theirs() {
     let count = AtomicUsize::new(0);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
     let fake = FakeCore::answering(move |_| {
-        let wait = [600, 300][count.fetch_add(1, Ordering::SeqCst).min(1)];
-        std::thread::sleep(Duration::from_millis(wait));
+        if count.fetch_add(1, Ordering::SeqCst) < 2 {
+            let _ = wait.lock().expect("the wait").recv();
+        }
         Some(Ok(INSTANCE))
     });
-    let core = Arc::new(Core::at(fake.socket.clone(), Duration::from_millis(400)));
+    let hasty = Core::at(fake.socket.clone(), Duration::from_millis(20));
+    let patient = Core::at(fake.socket.clone(), ANSWER);
     runtime().block_on(async {
-        let slow = Arc::clone(&core);
-        let late = tokio::spawn(async move { slow.ask(None, LOOK).await });
+        let (connection, _) = hasty.peer.connection().await.expect("a connection");
+        let shared = Arc::clone(&connection);
+        let beside = tokio::spawn(async move { patient.peer.ask_on(&shared, &LOOK).await });
         asked(&fake, 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        // This one is answered after the first was given up.
-        assert!(core.ask(None, LOOK).await.is_ok());
-        assert!(matches!(late.await.expect("ran"), Err(AskError::Late)));
+        let late = hasty.ask(None, LOOK).await;
+        assert!(matches!(late, Err(AskError::Late)), "{late:?}");
+        assert!(!beside.is_finished());
+        for _ in 0..2 {
+            go.send(()).expect("the Core waits");
+        }
+        let answer = beside.await.expect("ran").expect("answered");
+        assert_eq!(answer, INSTANCE);
+        assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
+        let (next, is_new) = hasty.peer.connection().await.expect("a connection");
+        assert!(is_new && !Arc::ptr_eq(&next, &connection));
+    });
+}
+
+/// Whatever the order of the answers and whoever gave up meanwhile, nobody gets that of another request.
+#[test]
+fn no_request_gets_the_answer_of_another() {
+    const REQUESTS: u8 = 120;
+    let member = |number: u8| {
+        Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an instant after the epoch")
+    };
+    let fake = FakeCore::answering(move |request| {
+        let GatewayRequest::Session(secret) = request else {
+            return None;
+        };
+        let number = secret.as_bytes()[0];
+        std::thread::sleep(Duration::from_millis((u64::from(number) * 7) % 13));
+        Some(Ok(GatewayReply::Session(SessionState {
+            member: member(number),
+        })))
+    });
+    let hasty = Core::at(fake.socket.clone(), Duration::from_millis(5)).peer;
+    let patient = Core::at(fake.socket.clone(), ANSWER).peer;
+    runtime().block_on(async {
+        let (connection, _) = patient.connection().await.expect("a connection");
+        let requests: Vec<_> = (0..REQUESTS)
+            .map(|number| {
+                let is_patient = number % 3 != 0;
+                let peer = Arc::clone(if is_patient { &patient } else { &hasty });
+                let connection = Arc::clone(&connection);
+                tokio::spawn(async move {
+                    let secret = SessionSecret::from_bytes([number; SESSION_SECRET_LEN]);
+                    let ask = Ask::read(GatewayRequest::Session(secret));
+                    (number, is_patient, peer.ask_on(&connection, &ask).await)
+                })
+            })
+            .collect();
+        for request in requests {
+            let (number, is_patient, answer) = request.await.expect("ran");
+            match answer {
+                Ok(GatewayReply::Session(state)) => assert_eq!(state.member, member(number)),
+                Err(AskError::Late) if !is_patient => {}
+                other => panic!("{number}: {other:?}"),
+            }
+        }
     });
     assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
 }

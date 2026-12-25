@@ -30,6 +30,9 @@ const MAX_ADDRESS_LEN: usize = 4096;
 /// The most characters told of what is shown for a link. `[ASSUMPTION]`.
 const MAX_LINK_TEXT: usize = 100;
 
+/// How many blocks in a mark an end tag of it gets through in a browser ("adoption agency algorithm", 13.2.6.4.7).
+const BLOCKS_OF_MARK: usize = 7;
+
 /// What is written so far.
 #[derive(Default)]
 pub(super) struct Tree {
@@ -48,6 +51,10 @@ pub(super) struct Tree {
     is_after_pre: bool,
     /// Where the content of the last `pre` begins.
     pre_begins: Option<usize>,
+    /// Whether other elements may be open in a browser: some did not fit, or are placed or go on otherwise there.
+    may_differ: bool,
+    /// How many elements stayed open through the last tag.
+    kept: usize,
 }
 
 impl Tree {
@@ -89,8 +96,33 @@ impl Tree {
         self.is_after_pre = false;
     }
 
+    /// An element that is not written begins here, and what it holds is.
+    pub(super) fn other_begins(&mut self) {
+        self.other();
+        // Some end the paragraph they are in.
+        self.may_differ |= self.open.contains(&Element::P);
+    }
+
+    /// How many elements are open.
+    pub(super) fn depth(&self) -> usize {
+        self.open.len()
+    }
+
+    /// How many of them were open before the last tag that is written.
+    pub(super) fn kept(&self) -> usize {
+        self.kept
+    }
+
+    /// An element of another language stood here, or stands here from now on.
+    pub(super) fn foreign(&mut self) {
+        self.other();
+        // A browser puts it before the table.
+        self.may_differ |= self.is_in_table_alone();
+    }
+
     pub(super) fn start(&mut self, element: Element, attributes: &Attributes) {
         self.is_after_pre = false;
+        self.kept = self.open.len();
         match element.kind() {
             Kind::Caption
             | Kind::Columns
@@ -114,6 +146,7 @@ impl Tree {
         self.make_way(element.kind());
         if self.open.len() >= MAX_DEPTH {
             // Its text is shown, in the element that is open.
+            self.may_differ = true;
             if is_link {
                 self.link_unwritten = Some(link);
             }
@@ -140,10 +173,65 @@ impl Tree {
 
     pub(super) fn end(&mut self, element: Element) {
         self.is_after_pre = false;
-        let kind = element.kind();
-        if kind == Kind::Link && self.end_unwritten_link() {
+        self.kept = self.open.len();
+        if element.kind() == Kind::Link && self.end_unwritten_link() {
             return;
         }
+        if let Some(index) = self.ended_by(element) {
+            self.close_to(index);
+        } else if self.blocks_in_mark(element).is_some() {
+            self.may_differ = true;
+        }
+    }
+
+    /// Whether the end tag of `element` would end one that is open, and with it an element of another language that
+    /// begins here: one there that `has_html` in it keeps all but the parts of a table from being ended.
+    pub(super) fn would_end(&self, element: Element, has_html: bool) -> bool {
+        let is_of_table = matches!(
+            element.kind(),
+            Kind::Table | Kind::Caption | Kind::Columns | Kind::Section | Kind::Row | Kind::Cell
+        );
+        let is_ended = self.ended_by(element).is_some() || self.blocks_in_mark(element).is_some();
+        (is_of_table || !has_html) && is_ended
+    }
+
+    /// Whether what [`Tree::would_end`] says of `element` is what a browser does.
+    pub(super) fn is_sure_of(&self, element: Element) -> bool {
+        let blocks = self.blocks_in_mark(element);
+        !self.may_differ && blocks.is_none_or(|blocks| blocks < BLOCKS_OF_MARK)
+    }
+
+    /// How many elements at most are blocks in the open mark `element`, if it is one whose end tag a browser takes
+    /// through them: it ends all else that is in the mark.
+    fn blocks_in_mark(&self, element: Element) -> Option<usize> {
+        let is_taken_through = matches!(
+            element,
+            Element::A
+                | Element::B
+                | Element::Code
+                | Element::Em
+                | Element::I
+                | Element::S
+                | Element::Small
+                | Element::Strong
+                | Element::U
+        );
+        let holds_it =
+            |open: &&Element| !matches!(open.kind(), Kind::Table | Kind::Caption | Kind::Cell);
+        let mut around = self.open.iter().rev().take_while(holds_it);
+        around
+            .position(|open| *open == element)
+            .filter(|_| is_taken_through)
+    }
+
+    /// Whether what is open may be something else in a browser.
+    pub(super) fn may_differ(&self) -> bool {
+        self.may_differ
+    }
+
+    /// The open element that the end tag of `element` ends, by its place.
+    fn ended_by(&self, element: Element) -> Option<usize> {
+        let kind = element.kind();
         let is_part = matches!(
             kind,
             Kind::Caption | Kind::Columns | Kind::Section | Kind::Row | Kind::Cell
@@ -151,8 +239,7 @@ impl Tree {
         for (index, open) in self.open.iter().enumerate().rev() {
             let is_it = *open == element || (kind == Kind::Heading && open.kind() == Kind::Heading);
             if is_it {
-                self.close_to(index);
-                return;
+                return Some(index);
             }
             let ends_the_search = match open.kind() {
                 // What is around a table is not ended in it.
@@ -160,15 +247,16 @@ impl Tree {
                 Kind::Caption | Kind::Columns | Kind::Section | Kind::Row | Kind::Cell => {
                     !is_part && kind != Kind::Table
                 }
-                Kind::List => kind == Kind::Item,
+                Kind::List if kind == Kind::Item => *open != Element::Dl,
                 Kind::Inline | Kind::Link => false,
                 // The mark goes on, as in a browser, for what the block still holds.
                 _ => matches!(kind, Kind::Inline | Kind::Link),
             };
             if ends_the_search {
-                return;
+                return None;
             }
         }
+        None
     }
 
     pub(super) fn text(&mut self, text: &str) {
@@ -241,6 +329,10 @@ impl Tree {
             self.html.push_str("</");
             self.html.push_str(element.name());
             self.html.push('>');
+            self.kept = self.kept.min(self.open.len());
+            // A browser begins a mark again that ends with what holds it.
+            let is_mark = matches!(element.kind(), Kind::Inline | Kind::Link);
+            self.may_differ |= is_mark && self.open.len() > count;
             if element == Element::A {
                 let link = self.links_open.pop().flatten();
                 self.end_link(link);
@@ -261,6 +353,7 @@ impl Tree {
     /// the table.
     fn enter_flow(&mut self) {
         if self.is_in_table_alone() {
+            self.may_differ = true;
             self.start_part(Element::Td, &Attributes::default());
         }
     }
@@ -345,6 +438,10 @@ impl Tree {
 
     /// Ends the `a` that is open: a browser takes one in another apart, unless a cell is between them.
     fn close_link(&mut self) {
+        let mut in_it = self.open.iter().rev();
+        let mut in_it = in_it.by_ref().take_while(|open| **open != Element::A);
+        // It leaves open the blocks that are in it.
+        self.may_differ |= in_it.any(|open| open.kind() != Kind::Inline);
         self.close_last(
             |open| *open == Element::A,
             |open| !matches!(open.kind(), Kind::Caption | Kind::Cell),

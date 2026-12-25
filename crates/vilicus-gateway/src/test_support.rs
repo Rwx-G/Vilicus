@@ -17,14 +17,16 @@ use rustls::{
     SupportedProtocolVersion,
 };
 use vilicus_proto::SocketKind;
-use vilicus_proto::client::{ApiError, InstanceState};
+use vilicus_proto::client::{ApiError, InstanceState, LoginChallenge, SessionState, StepUpResult};
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
-    GatewayMessage, GatewayReply, GatewayRequest, ListenerState, TemporaryCertificate,
+    GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession,
+    TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
-use vilicus_types::{ClientError, ClientFacingError};
+use vilicus_proto::wire::ByteString;
+use vilicus_types::{ClientError, ClientFacingError, Id, UtcMillis};
 
 /// How long a test waits for what must come.
 pub(crate) const SOON: Duration = Duration::from_secs(10);
@@ -211,6 +213,21 @@ pub(crate) fn pem(label: &str, der: &[u8]) -> String {
 /// What the Core of a test answers.
 pub(crate) type Answer = Result<GatewayReply, ClientError>;
 
+/// The session of whoever logs in at [`FakeCore`].
+pub(crate) fn secret() -> SessionSecret {
+    SessionSecret::from_bytes([0xc9; SESSION_SECRET_LEN])
+}
+
+/// The cookie that shows it.
+pub(crate) fn session_cookie() -> String {
+    format!("__Host-vilicus-session={}", secret().to_text())
+}
+
+/// Who that is.
+pub(crate) fn member() -> Id {
+    Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
+}
+
 /// A Core on a socket of its own, whose state the test changes.
 pub(crate) struct FakeCore {
     pub(crate) socket: PathBuf,
@@ -231,6 +248,21 @@ impl FakeCore {
                 GatewayRequest::Instance => GatewayReply::Instance(InstanceState {
                     bootstrap_complete: state.bootstrap_complete,
                 }),
+                GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(LoginChallenge {
+                    token: ByteString(vec![1; 24]),
+                    challenge: ByteString(vec![2; 32]),
+                    rp_id: "home.example.org".to_owned(),
+                    timeout_seconds: 300,
+                }),
+                GatewayRequest::Login(_) => GatewayReply::LoggedIn(NewSession {
+                    secret: secret(),
+                    state: SessionState { member: member() },
+                }),
+                GatewayRequest::Session(_) => {
+                    GatewayReply::Session(SessionState { member: member() })
+                }
+                GatewayRequest::Logout { scope, .. } => GatewayReply::LoggedOut(scope.clone()),
+                GatewayRequest::StepUp { .. } => GatewayReply::StepUp(StepUpResult::Done),
                 GatewayRequest::ExternalContent { .. } => {
                     return Some(Err(ApiError::NotFound.to_client_error()));
                 }
@@ -280,6 +312,7 @@ impl FakeCore {
 pub(crate) const NOT_SET_UP: ListenerState = ListenerState {
     bootstrap_complete: false,
     temporary: None,
+    naming: Naming::Unnamed,
 };
 
 fn serve(
@@ -391,21 +424,18 @@ impl Got {
 
 /// Asks for `path` and reads until the server closes.
 pub(crate) fn get(stream: &mut (impl Read + Write), path: &str) -> io::Result<Got> {
+    get_of("127.0.0.1", stream, path)
+}
+
+/// The same for this `host`.
+pub(crate) fn get_of(host: &str, stream: &mut (impl Read + Write), path: &str) -> io::Result<Got> {
     let cookie = session_cookie();
     exchange(
         stream,
         &format!(
-            "GET {path} HTTP/1.1\r\nHost: example.com\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
         ),
     )
-}
-
-/// The session of the browsers of the tests.
-pub(crate) const SESSION: SessionSecret = SessionSecret::from_bytes([0xfb; SESSION_SECRET_LEN]);
-
-/// The cookie that shows it.
-pub(crate) fn session_cookie() -> String {
-    format!("__Host-vilicus-session={}", SESSION.to_text())
 }
 
 /// Writes `request` and reads until the server closes.

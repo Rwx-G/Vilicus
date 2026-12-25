@@ -1191,6 +1191,15 @@ impl CoreDb {
         self.run(|keeper| Ok(keeper.store.transaction(read)?)).await
     }
 
+    /// Runs `work` on the passkeys and the name of the instance, in one transaction: what it reads is what it
+    /// decides on, since no other job runs between.
+    pub(crate) async fn passkeys<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
+    ) -> Result<T, CoreDbError> {
+        self.read(work).await
+    }
+
     /// Has the writer of `core.db` do nothing else, from the return of this until what it gives is dropped.
     #[cfg(test)]
     pub(crate) fn hold(&self) -> std::sync::mpsc::Sender<()> {

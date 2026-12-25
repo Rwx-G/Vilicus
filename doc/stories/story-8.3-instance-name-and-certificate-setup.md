@@ -52,7 +52,7 @@ So that every passkey is bound to the name members will keep using.
 **AC7 (FR-65, E24)**
 **Given** the instance name the operator enters
 **When** the wizard checks it
-**Then** it refuses an IP address as the instance name, even one with a valid certificate, because every browser refused WebAuthn on an IP origin and `webauthn-rs` refuses an IP address as RP ID (Story 1.4, settled task 3), and the RP ID is the full instance name.
+**Then** it refuses an IP address as the instance name, even one with a valid certificate, because every browser refused WebAuthn on an IP origin and the Core takes no IP address as an instance name (D183) (Story 1.4, settled task 3), and the RP ID is the full instance name.
 
 **AC8 (D137, FR-4, DC-78)**
 **Given** the private-network naming option with an overlay address in 100.64.0.0/10
@@ -70,7 +70,7 @@ So that every passkey is bound to the name members will keep using.
 **AC10 (D180, R118)**
 **Given** the wizard before the operator confirms the instance name
 **When** it asks for the name
-**Then** it says that browsers will go to that name over HTTPS alone, on every port, for a year after each visit: the name has to be Vilicus's own, another service on it over plain HTTP is no longer reached, and an expired or lost certificate keeps the household out of the web client until a valid one is installed
+**Then** it says that browsers will go to that name over HTTPS alone, on every port, for a year after each visit: the name has to be Vilicus's own, another service on it over plain HTTP is no longer reached, one over HTTPS on another port would get the session of each member who opens it (D183, R112), and an expired or lost certificate keeps the household out of the web client until a valid one is installed
 
 **Dependencies:**
 - Story 8.2 (bootstrap token)

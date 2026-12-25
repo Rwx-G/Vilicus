@@ -474,7 +474,7 @@ fn a_long_replay_holds_nobody_up() {
         let kept = core
             .runtime
             .block_on(core.trail.record(Event::Authentication {
-                member: ella(),
+                member: Some(ella()),
                 how: Authentication::Unlock,
                 outcome: AuditOutcome::Done,
             }));
@@ -677,8 +677,13 @@ fn an_entry_of_a_file_goes_past_none_that_waits() {
 fn the_emergency_set_goes_on_with_a_full_spool() {
     for how in Authentication::ALL.iter().copied() {
         let is_emergency = match how {
-            Authentication::Unlock | Authentication::Lock => true,
-            Authentication::Recovery => false,
+            Authentication::Unlock
+            | Authentication::Lock
+            | Authentication::Login
+            | Authentication::Logout => true,
+            Authentication::Recovery | Authentication::StepUp | Authentication::PasskeyAdded => {
+                false
+            }
         };
         let expected = if is_emergency {
             Standing::Emergency
@@ -709,6 +714,16 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                         assert_eq!(refused.err(), Some(Unrecorded::Away));
                         false
                     }
+                    Authentication::Login | Authentication::Logout => {
+                        let done = AuditOutcome::Done;
+                        core.trail.authenticated(Some(ella()), how, done).await;
+                        true
+                    }
+                    Authentication::StepUp | Authentication::PasskeyAdded => core
+                        .trail
+                        .ready(Tier::HumanOnly, how.standing())
+                        .await
+                        .is_ok(),
                 }
             })
         };

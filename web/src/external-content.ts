@@ -11,7 +11,7 @@ import { errorTextKey, text } from "./text.ts";
  * Content from outside the household (AD-19, D182): in a frame of its own origin, where nothing runs and no link can
  * be followed, and beneath it where each link leads. What says who wrote it is above the frame, in the client's own
  * page: the content has no way to change or to move that. No page shows it yet, so no build of the client has it: the
- * first that does comes with the session it needs (Story 7.6).
+ * first that does comes with the first record that has some.
  */
 class ExternalContent extends Component {
   static override properties = {
@@ -68,8 +68,9 @@ class ExternalContent extends Component {
     strong {
       color: var(--ink);
     }
-    /* One click or one touch takes the whole of it, and nothing around it. */
+    /* One click or one touch takes the whole of it, and nothing around it. Its spaces are shown as they are copied. */
     code {
+      white-space: pre-wrap;
       -webkit-user-select: all;
       user-select: all;
     }
@@ -113,7 +114,7 @@ class ExternalContent extends Component {
     if (record === undefined) {
       return;
     }
-    const links = await read(routes.external_links, isExternalLinks, record);
+    const links = await read(routes.externalLinks, isExternalLinks, record);
     // Another record may have come meanwhile.
     if (record === this.record) {
       this.links = links;

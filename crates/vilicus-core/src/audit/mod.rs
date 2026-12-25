@@ -339,14 +339,18 @@ impl Trail {
         member: Id,
         unlock: Result<T, UnlockRefused>,
     ) -> Result<T, UnlockRefused> {
-        self.authenticated(member, Authentication::Unlock, outcome::of_unlock(&unlock))
-            .await;
+        self.authenticated(
+            Some(member),
+            Authentication::Unlock,
+            outcome::of_unlock(&unlock),
+        )
+        .await;
         unlock
     }
 
     /// Records that `member` locked what they had unlocked, which nothing refuses.
     pub async fn locked(&self, member: Id) {
-        self.authenticated(member, Authentication::Lock, AuditOutcome::Done)
+        self.authenticated(Some(member), Authentication::Lock, AuditOutcome::Done)
             .await;
     }
 
@@ -360,12 +364,12 @@ impl Trail {
         let how = Authentication::Recovery;
         if let Err(error) = self.ready(Tier::HumanOnly, how.standing()).await {
             let refused = AuditOutcome::Refused(error.code());
-            self.authenticated(member, how, refused).await;
+            self.authenticated(Some(member), how, refused).await;
             return Err(error);
         }
         let recovery = attempt.await;
         let outcome = outcome::of_recovery(&recovery);
-        self.authenticated(member, how, outcome).await;
+        self.authenticated(Some(member), how, outcome).await;
         Ok(recovery)
     }
 
@@ -405,7 +409,24 @@ impl Trail {
         });
     }
 
-    async fn authenticated(&self, member: Id, how: Authentication, outcome: AuditOutcome) {
+    /// Records an attempt to come in or to go out, and returns once its entry is where it will stay.
+    pub(crate) async fn authenticated(
+        &self,
+        member: Option<Id>,
+        how: Authentication,
+        outcome: AuditOutcome,
+    ) {
+        // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
+        let _ = self.authenticating(member, how, outcome).await;
+    }
+
+    /// The same, in a task that goes on when nobody waits for it.
+    pub(crate) fn authenticating(
+        &self,
+        member: Option<Id>,
+        how: Authentication,
+        outcome: AuditOutcome,
+    ) -> tokio::task::JoinHandle<()> {
         let event = Event::Authentication {
             member,
             how,
@@ -414,13 +435,11 @@ impl Trail {
         let (standing, owed) = (event.standing(), self.made(event));
         // To its end when whoever unlocks leaves, and before that of the process.
         let (trail, running) = (self.clone(), self.begin());
-        let recording = tokio::spawn(async move {
+        tokio::spawn(async move {
             let _running = running;
             // Said by the log when it fails.
             let _ = trail.record_made(owed, standing).await;
-        });
-        // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
-        let _ = recording.await;
+        })
     }
 
     /// The entry of `event`, which happened now. The log of the Core tells when there is none.

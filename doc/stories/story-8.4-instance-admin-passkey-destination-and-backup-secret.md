@@ -51,6 +51,11 @@ So that the instance has an administrator, a way to be alerted, and backups that
 **When** they change their out-of-browser destination in the instance admin web
 **Then** a step-up bound to that change is required, then a test notification sent to the new destination must be confirmed by the receipt check of Story 8.1 AC4 before it replaces the old one (D135)
 
+**AC8 (D183)**
+**Given** an instance admin who has one passkey alone
+**When** the setup finishes, and later in the instance admin web
+**Then** a second passkey on another authenticator is proposed, saying that the admin recovery code is otherwise the only way back
+
 **Dependencies:**
 - Story 8.3 (instance name and certificate)
 - Story 7.6 (passkey registration)

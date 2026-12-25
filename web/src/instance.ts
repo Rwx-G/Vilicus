@@ -6,8 +6,13 @@ import { errorTextKey, type TextKey } from "./text.ts";
 export interface InstanceView {
   readonly title: TextKey;
   readonly explanation: TextKey;
-  /** Whether it is asked again: by itself after a while, when the member says so, or not at all. */
-  readonly again: "by_itself" | "on_demand" | "never";
+  /**
+   * Whether it is asked again: by itself after a while, when the page is seen again, when the member says so, or not
+   * at all.
+   */
+  readonly again: "by_itself" | "when_seen" | "on_demand" | "never";
+  /** What the member can do here, beside asking again. */
+  readonly offer?: "sign_in" | "sign_out";
 }
 
 export const asking: InstanceView = {
@@ -22,39 +27,38 @@ export const AGAIN_MS = 10_000;
 /** How long a page that asked says nothing before its first answer. `[ASSUMPTION]`; web/src/client.css has it too. */
 export const SILENCE_MS = 500;
 
-/** The state of the instance, for whoever has no session. */
-export function viewOf(outcome: Outcome<InstanceState>): InstanceView {
-  switch (outcome.kind) {
-    case "answered":
-      return outcome.answer.bootstrap_complete
-        ? {
-            title: "instance.signed_out",
-            explanation: "instance.signed_out.explanation",
-            again: "never",
-          }
-        : {
-            title: "instance.not_set_up",
-            explanation: "instance.not_set_up.explanation",
-            again: "by_itself",
-          };
-    case "refused": {
-      const { retry_class } = outcome.error;
-      const explanation = errorTextKey(outcome.error);
-      switch (retry_class) {
-        case "retryable":
-          return { title: "instance.unavailable", explanation, again: "by_itself" };
-        case "not_retryable":
-          return { title: "instance.failed", explanation, again: "never" };
-        default:
-          // The request only read: nothing could be done twice, and there is nothing to check first.
-          return { title: "instance.failed", explanation: "error.retryable", again: "on_demand" };
-      }
-    }
-    case "no_answer":
-      return {
-        title: "instance.unreachable",
-        explanation: "instance.unreachable.explanation",
+/** The state of an instance that has no administrator, or `null` for one where a member can sign in. */
+export function viewOf(outcome: Outcome<InstanceState>): InstanceView | null {
+  if (outcome.kind !== "answered") {
+    return unavailable(outcome);
+  }
+  return outcome.answer.bootstrap_complete
+    ? null
+    : {
+        title: "instance.not_set_up",
+        explanation: "instance.not_set_up.explanation",
         again: "by_itself",
       };
+}
+
+/** What a member is told when an answer they need did not come. */
+export function unavailable(outcome: Exclude<Outcome<never>, { kind: "answered" }>): InstanceView {
+  if (outcome.kind === "no_answer") {
+    return {
+      title: "instance.unreachable",
+      explanation: "instance.unreachable.explanation",
+      again: "by_itself",
+    };
+  }
+  const { retry_class } = outcome.error;
+  const explanation = errorTextKey(outcome.error);
+  switch (retry_class) {
+    case "retryable":
+      return { title: "instance.unavailable", explanation, again: "by_itself" };
+    case "not_retryable":
+      return { title: "instance.failed", explanation, again: "never" };
+    default:
+      // The request only read, or ended a session: nothing could be done twice, and there is nothing to check first.
+      return { title: "instance.failed", explanation: "error.retryable", again: "on_demand" };
   }
 }

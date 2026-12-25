@@ -30,7 +30,9 @@ use vilicus_proto::audit::{
 };
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, ClientType, ExternalLink, ExternalLinks, InstanceState, from_json, to_json,
+    Call, ClientType, ExternalLink, ExternalLinks, InstanceState, Login, LoginChallenge,
+    LogoutScope, PasskeyAssertion, SessionState, StepUp, StepUpPrompt, StepUpResult, from_json,
+    to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
@@ -38,8 +40,8 @@ use vilicus_proto::egress::{
 };
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
-    ExternalContent, GatewayReply, GatewayRequest, ListenerAddress, ListenerState,
-    TemporaryCertificate,
+    ExternalContent, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
+    NewSession, TemporaryCertificate,
 };
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -48,6 +50,8 @@ use vilicus_proto::message::{
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
+use vilicus_proto::step_up::StepUpRequest;
+use vilicus_proto::webauthn::{self, AuthenticatorData, KeyParameters};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
@@ -176,6 +180,9 @@ impl Target {
         if self.name == MCP_REQUEST {
             seeds.extend(MCP_SEEDS.iter().map(|seed| seed.as_bytes().to_vec()));
         }
+        if self.name.starts_with(WEBAUTHN) {
+            seeds.extend(webauthn_inputs());
+        }
         if self.name == EXTERNAL_HTML {
             seeds.extend(external_html_seeds());
         }
@@ -269,6 +276,28 @@ pub const TARGETS: &[Target] = &[
         decoders: &["mcp::read_request"],
         check: mcp_request,
     },
+    Target {
+        name: "webauthn_client_data",
+        input: Input::Json,
+        kind: SocketKind::Control,
+        decoders: &["webauthn::read_client_data"],
+        check: webauthn_client_data,
+    },
+    Target {
+        name: "webauthn_authenticator",
+        input: Input::Message,
+        kind: SocketKind::Control,
+        decoders: &[
+            "webauthn::read_attestation_object",
+            "webauthn::read_authenticator_data",
+            "webauthn::read_credential_key",
+        ],
+        check: |data| {
+            webauthn_attestation_object(data);
+            webauthn_authenticator_data(data);
+            webauthn_credential_key(data);
+        },
+    },
     // No decoder of vilicus-proto: the other parser of the product that reads bytes a stranger chose, the
     // egress proxy's reader of DNS answers (Story 5.5, D168). Its input is no longer than a frame.
     Target {
@@ -316,6 +345,9 @@ fn external_html_seeds() -> Vec<Vec<u8>> {
 
 const MCP_REQUEST: &str = "mcp_request";
 
+/// What the names of the targets of `vilicus_proto::webauthn` start with.
+const WEBAUTHN: &str = "webauthn_";
+
 /// The vectors are CBOR: these give the fuzzer the shape of each request (Story 10.1).
 const MCP_SEEDS: &[&str] = &[
     r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
@@ -339,6 +371,10 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "session::from_bytes",
         "wraps the bytes of a session, all of which are one",
+    ),
+    (
+        "webauthn::has_challenge",
+        "compares the text of the challenge that was sent",
     ),
 ];
 
@@ -944,13 +980,28 @@ fn json_inputs() -> Vec<Vec<u8>> {
     records
         .chain(choices)
         .chain([to_json(&sample::call()), state])
+        .chain([
+            to_json(&call_of(sample::login())),
+            to_json(&call_of(sample::step_up())),
+            to_json(&call_of(LogoutScope::ThisSession)),
+        ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
+}
+
+fn call_of<T>(body: T) -> Call<T> {
+    Call {
+        call_id: sample::call().call_id,
+        body,
+    }
 }
 
 /// The JSON of the client API: its types, and the sample, which has every form of a value. A session is no JSON,
 /// but as short a text of a client.
 fn client_json(data: &[u8]) {
+    json_as::<Call<Login>>(data);
+    json_as::<Call<StepUp>>(data);
+    json_as::<Call<LogoutScope>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
     {
@@ -961,6 +1012,125 @@ fn client_json(data: &[u8]) {
     json_as::<Sample>(data);
     json_as::<Choice>(data);
     json_as::<Call<Nested>>(data);
+}
+
+/// What browsers and authenticators hand back in the test vectors of WebAuthn Level 3, and each part of it from
+/// where a key or the authenticator data starts.
+fn webauthn_inputs() -> Vec<Vec<u8>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/vilicus-proto/tests/data/webauthn/level-3-vectors.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let vectors: Value = serde_json::from_str(&text).expect("JSON");
+    let mut inputs = Vec::new();
+    for case in vectors["cases"].as_array().expect("cases") {
+        for ceremony in ["registration", "authentication"] {
+            for (_, value) in case[ceremony].as_object().expect("a ceremony") {
+                let input = decode_hex(value.as_str().expect("text")).expect("hexadecimal");
+                // The hash of the vectors' relying party starts the authenticator data, and the type of a key a key.
+                for start in [
+                    &[0xbf, 0xab, 0xc3, 0x74][..],
+                    &[0xa5, 1, 2, 3],
+                    &[0xa4, 1, 3, 3],
+                ] {
+                    let found = input
+                        .windows(start.len())
+                        .position(|window| window == start);
+                    inputs.extend(found.map(|at| input[at..].to_vec()));
+                }
+                inputs.push(input);
+            }
+        }
+    }
+    inputs
+}
+
+/// The client data of a passkey ceremony: what is accepted says the same to a reader that keeps every member.
+fn webauthn_client_data(data: &[u8]) {
+    let Ok(read) = webauthn::read_client_data(data) else {
+        return;
+    };
+    assert!(data.len() <= webauthn::MAX_CLIENT_DATA_LEN);
+    let text = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    // Such a reader has a bound on nesting that one passing over a member has not.
+    let Ok(all) = serde_json::from_slice::<Value>(text) else {
+        return;
+    };
+    assert_eq!(all["type"], read.ceremony);
+    assert_eq!(all["challenge"], read.challenge);
+    assert_eq!(all["origin"], read.origin);
+    assert_eq!(
+        all.get("crossOrigin"),
+        (read.is_cross_origin || all.get("crossOrigin").is_some())
+            .then_some(&Value::Bool(read.is_cross_origin))
+    );
+    assert_eq!(
+        all.get("topOrigin").and_then(Value::as_str),
+        read.top_origin.as_deref()
+    );
+}
+
+fn webauthn_attestation_object(data: &[u8]) {
+    let Ok(read) = webauthn::read_attestation_object(data) else {
+        return;
+    };
+    assert!(data.len() <= webauthn::MAX_ATTESTATION_OBJECT_LEN);
+    // Its last member, so that nothing follows what is signed.
+    assert!(data.ends_with(&read.signed_data));
+    authenticator_data_says(&read.signed_data, &read.data);
+}
+
+fn webauthn_authenticator_data(data: &[u8]) {
+    let Ok(read) = webauthn::read_authenticator_data(data) else {
+        return;
+    };
+    assert!(data.len() <= webauthn::MAX_AUTHENTICATOR_DATA_LEN);
+    authenticator_data_says(data, &read);
+}
+
+/// What was read of `data` is what is at its place there.
+fn authenticator_data_says(data: &[u8], read: &AuthenticatorData) {
+    assert_eq!(data[..32], read.rp_id_hash);
+    let flags = data[32];
+    for (bit, is_set) in [
+        (0, read.user_present),
+        (2, read.user_verified),
+        (3, read.backup_eligible),
+        (4, read.backed_up),
+        (6, read.credential.is_some()),
+    ] {
+        assert_eq!(flags >> bit & 1 == 1, is_set);
+    }
+    assert_eq!(data[33..37], read.sign_count.to_be_bytes());
+    let Some(credential) = &read.credential else {
+        assert!(data.len() == 37 || flags >> 7 == 1);
+        return;
+    };
+    let allowed = webauthn::MIN_CREDENTIAL_ID_LEN..=webauthn::MAX_CREDENTIAL_ID_LEN;
+    assert!(allowed.contains(&credential.id.len()));
+    let after = data[55..].strip_prefix(credential.id.as_slice());
+    let after = after
+        .expect("the id")
+        .strip_prefix(credential.key.as_cose());
+    assert!(after.expect("the key").is_empty() || flags >> 7 == 1);
+    webauthn_credential_key(credential.key.as_cose());
+    assert_eq!(
+        webauthn::read_credential_key(credential.key.as_cose()).as_ref(),
+        Ok(&credential.key)
+    );
+}
+
+fn webauthn_credential_key(data: &[u8]) {
+    let Ok(key) = webauthn::read_credential_key(data) else {
+        return;
+    };
+    assert_eq!(key.as_cose(), data);
+    // A key has one encoding, so it is no longer than its numbers and what goes round them.
+    let numbers = match key.parameters() {
+        KeyParameters::Es256 { x, y } => x.len() + y.len(),
+        KeyParameters::Rs256 { modulus } => modulus.len() + webauthn::RSA_EXPONENT.len(),
+    };
+    assert!((numbers + 1..numbers + 20).contains(&data.len()));
 }
 
 /// Declares the types of the `closed_types` target and its check from one list, so that the
@@ -1037,7 +1207,18 @@ closed_types!(
     ListenerState,
     TemporaryCertificate,
     InstanceState,
+    Naming,
+    NewSession,
     SessionSecret,
+    SessionState,
+    LoginChallenge,
+    PasskeyAssertion,
+    Login,
+    LogoutScope,
+    StepUpPrompt,
+    StepUp,
+    StepUpResult,
+    StepUpRequest,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1161,6 +1342,9 @@ mod tests {
             read::<Sample>(&seeds),
             read::<Choice>(&seeds),
             read::<Call<Nested>>(&seeds),
+            read::<Call<Login>>(&seeds),
+            read::<Call<StepUp>>(&seeds),
+            read::<Call<LogoutScope>>(&seeds),
         ];
         assert!(read.iter().all(|count| *count > 0), "{read:?}");
         assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");

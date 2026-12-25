@@ -452,6 +452,15 @@ fn scan_heads_with(bytes: &[u8], listed: &[u64], max_items: usize) -> Result<(),
 const PAST_THE_INPUT: Rejection = Rejection::Malformed("string runs past the input");
 const INDEFINITE: Rejection = Rejection::Malformed("indefinite length or break");
 
+/// The major type and the argument of the head at `position`, in its shortest form, which moves `position` past
+/// it: `None` for any other. For the decoder of [`webauthn`](crate::webauthn), whose form is not this profile's.
+pub(crate) fn shortest_head(bytes: &[u8], position: &mut usize) -> Option<(u8, u64)> {
+    let head = read_head(bytes, *position).ok()?;
+    require_shortest(&head).ok()?;
+    *position = head.next;
+    Some((head.major, head.argument))
+}
+
 struct Head {
     major: u8,
     width: usize,

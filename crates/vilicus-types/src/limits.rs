@@ -74,6 +74,7 @@ pub const EVENT_DELIVERY_ATTEMPTS: u32 = 5;
 pub const HANDLER_TIME_BUDGET: Duration = Duration::from_secs(5);
 
 const _: () = assert!(UNLOCK_WINDOW_DEFAULT.as_secs() <= UNLOCK_WINDOW_MAX.as_secs());
+const _: () = assert!(SESSION_IDLE.as_secs() < SESSION_LIFETIME.as_secs());
 
 closed_set! {
     /// A value the operator may set in `vilicus.toml`, by its key there; nothing else is
@@ -92,6 +93,20 @@ closed_set! {
         AuditSpoolSize => "audit_spool_size",
     }
 }
+
+/// How long a session of the web client lasts without a request of its member (D90).
+pub const SESSION_IDLE: Duration = Duration::from_secs(15 * MINUTE);
+
+/// How long a session of the web client lasts at most (D90).
+pub const SESSION_LIFETIME: Duration = Duration::from_secs(12 * HOUR);
+
+/// How long a browser lets a member answer its passkey prompt: the lower end of what WebAuthn Level 3 (section
+/// 15.1) recommends where the member is verified (D124, `[ASSUMPTION]`).
+pub const PASSKEY_PROMPT_TIMEOUT: Duration = Duration::from_secs(5 * MINUTE);
+
+/// What the Core gives a ceremony beyond [`PASSKEY_PROMPT_TIMEOUT`], for the way to the browser and back (D124,
+/// `[ASSUMPTION]`).
+pub const PASSKEY_CEREMONY_SLACK: Duration = Duration::from_secs(10);
 
 /// Default of [`OperatorSetting::BackupSchedule`]: daily (PRD section 12, assumption of FR-53).
 pub const DEFAULT_BACKUP_INTERVAL: Duration = Duration::from_secs(DAY);

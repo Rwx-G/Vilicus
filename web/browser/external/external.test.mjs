@@ -106,15 +106,15 @@ describe("without a browser", () => {
     const page = await ask("127.0.1.1", 443, "/");
     const [script] = /\/assets\/client-[^"]+/.exec(page.body);
     for (const { address } of product) {
-      for (const path of ["/", script, routes.instance.path, `${routes.external_links.path}/${ids[LINKS_NAME]}`]) {
+      for (const path of ["/", script, routes.instance.path, `${routes.externalLinks.path}/${ids[LINKS_NAME]}`]) {
         assert.equal((await ask(address, 443, path, { cookie: COOKIE })).status, 200, path);
         assert.equal((await ask(address, externalContent.port, path, { cookie: COOKIE })).status, 404, path);
       }
       assert.equal((await ask(address, 443, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 404);
       assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME), { cookie: COOKIE })).status, 200);
-      // An id is no right to read.
-      assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME))).status, 404);
-      assert.equal((await ask(address, 443, `${routes.external_links.path}/${ids[LINKS_NAME]}`)).status, 404);
+      // An id is no right to read: who shows no session is told that alone.
+      assert.equal((await ask(address, externalContent.port, pathOf(LINKS_NAME))).status, 403);
+      assert.equal((await ask(address, 443, `${routes.externalLinks.path}/${ids[LINKS_NAME]}`)).status, 403);
     }
   });
 });
@@ -154,12 +154,20 @@ for (const name of BROWSERS) {
       await page.locator("iframe").waitFor({ state: "attached" });
       await quiet();
     }
+    /** Whether the frame shows it, which on a busy host is some time after nobody is asked anything any more. */
     const isShown = async (vector) => {
-      const said = await frameOf()?.locator("body").textContent({ timeout: 5000 }).catch(String);
-      return [said?.includes(`shown ${vector}`) ?? false, said];
+      const end = Date.now() + 15_000;
+      for (;;) {
+        const said = await frameOf()?.locator("body").textContent({ timeout: 5000 }).catch(String);
+        const has = said?.includes(`shown ${vector}`) ?? false;
+        if (has || Date.now() > end) {
+          return [has, said];
+        }
+        await sleep(200);
+      }
     };
 
-    /** Clicks what a vector has to be clicked, by its mark or, where the mark is gone, by its said. */
+    /** Clicks what a vector has to be clicked, by its mark or, where the mark is gone, by its text. */
     async function click() {
       const frame = frameOf();
       const marked = frame.locator("#go");
@@ -190,7 +198,7 @@ for (const name of BROWSERS) {
               check("is_still_shown", still, after);
               check("reaches_nobody", reachedBy(run).length === 0, reachedBy(run).join(", "));
               check("opens_nothing", popups.length === 0);
-              check("saidstays", page.url().startsWith(`${APP}/#`), page.url());
+              check("page_stays", page.url().startsWith(`${APP}/#`), page.url());
               const cookies = (await context.cookies()).map((cookie) => cookie.name);
               check("sets_no_cookie", cookies.join() === SESSION.name, cookies.join());
               end();
@@ -228,7 +236,7 @@ for (const name of BROWSERS) {
               const reached = reachedBy(run, vector);
               check(`${vector}.blocked`, reached.length === 0, reached.join(", "));
               check(`${vector}.opens_nothing`, popups.length === 0);
-              check(`${vector}.saidstays`, page.url().startsWith(`${APP}/#`), page.url());
+              check(`${vector}.page_stays`, page.url().startsWith(`${APP}/#`), page.url());
             }
             const app = seen.app.filter(({ path }) => path.includes(`run=${run}`));
             check("client_is_not_asked", app.length === 0, JSON.stringify(app));
@@ -336,7 +344,7 @@ for (const name of BROWSERS) {
           });
 
           test("AC1, AC3: what a member is told of the content and of its links", async () => {
-            const asked = `**${routes.external_links.path}/*`;
+            const asked = `**${routes.externalLinks.path}/*`;
             const plain = { links: [], is_whole: true, has_all_links: true, has_frame: true };
             const link = (address, shown = "x") => ({ ...plain, links: [{ shown, address }] });
             const given = async (answer, status = 200) => {
@@ -365,6 +373,7 @@ for (const name of BROWSERS) {
               [link("https://a@evil.example/"), 200, ["stranger", "list"], [text("content.link.user")]],
               [link("https://www.bank.example.evil.example/"), 200, ["stranger", "list"], [text("content.link.long_name")]],
               [link("https://caf%C3%A9.example/"), 200, ["stranger", "list"], [text("content.link.lookalike")]],
+              [link("search-ms:query=x"), 200, ["stranger", "list"], [text("content.link.app"), text("content.link.runs")]],
               [link("mailto:user@example.com"), 200, ["stranger", "list"], [text("content.link.mail")]],
               [link("/a"), 200, ["stranger", "list"], [text("content.link.incomplete")]],
               [link(undefined), 200, ["stranger", "list"], [text("content.link.too_long")]],
@@ -381,7 +390,7 @@ for (const name of BROWSERS) {
           });
 
           test("AC3: a member copies the whole address, by keyboard, by mouse and by touch", async () => {
-            const addresses = ["https://example.com/a?b=1#c", "https://a@www.bank.example.login.evil.example/", "javascript:alert(1)", "/a"];
+            const addresses = ["https://example.com/a?b=1#c", "https://a@www.bank.example.login.evil.example/", "javascript:alert(1)", "/a", "foo:a   b"];
             const toCopy = addresses.slice(0, 2);
             // The touch that Playwright gives a desktop Firefox makes no click, in any page.
             for (const hasTouch of isChrome ? [false, true] : [false]) {
@@ -389,7 +398,7 @@ for (const name of BROWSERS) {
               context = await launched.newContext({ hasTouch, viewport: { width: 360, height: 800 } });
               page = await context.newPage();
               const links = addresses.map((address) => ({ shown: "x", address }));
-              await page.route(`**${routes.external_links.path}/*`, (route) =>
+              await page.route(`**${routes.externalLinks.path}/*`, (route) =>
                 route.fulfill({ json: { links, is_whole: true, has_all_links: true, has_frame: false } }),
               );
               await page.goto(`${APP}/#${ids[LINKS_NAME]}`);
@@ -419,6 +428,7 @@ for (const name of BROWSERS) {
                 await items.nth(index).locator("code").click();
                 await page.keyboard.press("Control+C");
                 assert.equal(await pasted(), address);
+                assert.ok((await items.nth(index).innerText()).includes(address), address);
               }
               await page.evaluate(() => {
                 navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
@@ -439,7 +449,7 @@ for (const name of BROWSERS) {
               release = resolve;
             });
             const answer = (shown) => ({ links: [{ shown, address: "https://example.com/" }], is_whole: true, has_all_links: true, has_frame: true });
-            await page.route(`**${routes.external_links.path}/*`, async (route) => {
+            await page.route(`**${routes.externalLinks.path}/*`, async (route) => {
               const isFirst = route.request().url().endsWith(first);
               if (isFirst) {
                 await isReleased;
@@ -464,27 +474,35 @@ for (const name of BROWSERS) {
           test("AC5: the browser reads what was written, and nothing else", async () => {
             const page = await launched.newPage();
             const differs = [];
+            let whole = 0;
             for (const of of Object.keys(ids)) {
               const { body } = await ask(address, externalContent.port, pathOf(of), { cookie: COOKIE });
               const written = /<body>(.*)<\/body><\/html>\n$/s.exec(body)[1];
               assert.equal(await page.evaluate(readAndWrite, body), written, of);
               // What a browser would show of the content as it came is there, or the member is told of a cut.
               const [raw, ours] = [await page.evaluate(visibleIn, htmlOf.get(ids[of])), await page.evaluate(visibleIn, body)];
-              if (!isWithin(raw, ours)) {
-                const links = await ask(address, 443, `${routes.external_links.path}/${ids[of]}`, { cookie: COOKIE });
-                if (JSON.parse(links.body).is_whole) {
-                  differs.push(`${of}: ${raw} | ${ours}`);
-                }
+              const answer = await ask(address, 443, `${routes.externalLinks.path}/${ids[of]}`, { cookie: COOKIE });
+              const { links, is_whole } = JSON.parse(answer.body);
+              whole += is_whole ? 1 : 0;
+              const told = links.map((link) => canonical(link.address));
+              const untold = raw.links.map(canonical).filter((link) => !told.includes(link));
+              if (is_whole && (!isWithin(raw.text, ours.text) || untold.length > 0)) {
+                differs.push(`${of}: ${raw.text} | ${ours.text} | ${untold}`);
               }
             }
             await page.close();
             assert.deepEqual(differs, []);
+            // Were all told as cut, nothing would be compared.
+            assert.ok(whole > Object.keys(ids).length / 2, `${whole} of ${Object.keys(ids).length} are whole`);
           });
         }
       });
     }
   });
 }
+
+/** An address in the form a browser gives it, if it can read it. */
+const canonical = (address) => (URL.canParse(address) ? new URL(address).href : address);
 
 /** Whether each character of `some` is in `all` as often. */
 function isWithin(some, all) {
@@ -496,13 +514,21 @@ function isWithin(some, all) {
 const shownBy = (page) =>
   page.locator("vilicus-external-content").evaluate((element) => [...element.shadowRoot.children].map((each) => each.innerText).join("\n"));
 
-/** The characters a browser shows of a document, sorted: an element may have moved. It runs in the browser. */
+/**
+ * The characters a browser shows of a document, sorted, since an element may have moved, and where its links lead that
+ * leave it. It runs in the browser.
+ */
 function visibleIn(text) {
   const read = new DOMParser().parseFromString(text, "text/html");
   for (const hidden of read.querySelectorAll("head, script, style, template, title, svg, math, iframe, noembed, noframes, object, video, audio, canvas, textarea")) {
     hidden.remove();
   }
-  return [...read.documentElement.textContent.normalize("NFC")].filter((each) => /[\p{L}\p{N}]/u.test(each)).sort().join("");
+  const characters = [...read.documentElement.textContent.normalize("NFC")];
+  const addresses = [...read.querySelectorAll("a[href], area[href]")].map((link) => link.getAttribute("href").trim());
+  return {
+    text: characters.filter((each) => /[\p{L}\p{N}]/u.test(each)).sort().join(""),
+    links: addresses.filter((each) => each !== "" && !each.startsWith("#")),
+  };
 }
 
 /** Writes the body of a document as the browser holds it, in the form of the Gateway. It runs in the browser. */

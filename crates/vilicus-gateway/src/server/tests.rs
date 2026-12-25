@@ -1,6 +1,7 @@
 //! Story 7.1, AC4, AC5, AC6 and AC8, over real sockets: a Core that says what each test wants, and clients of
 //! the loopback.
 
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::TcpListener as StdListener;
 use std::os::unix::net::UnixStream;
@@ -12,17 +13,19 @@ use std::time::Instant;
 use tokio::runtime::{Builder, Runtime};
 use vilicus_proto::client::{ApiError, CONTENT_PATH, ROUTES};
 use vilicus_proto::gateway::ExternalContent;
-use vilicus_types::ClientFacingError;
+use vilicus_proto::session::SessionSecret;
+use vilicus_types::{ClientFacingError, Id, UtcMillis};
 
 use super::*;
 use crate::address::tests::ip;
 use crate::client::{
-    LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_PEER, REQUESTS_AT_ONCE, REQUESTS_OF_ONE_PEER,
+    LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_MEMBER, LARGE_ANSWERS_OF_ONE_PEER, REQUESTS_AT_ONCE,
+    REQUESTS_OF_ONE_PEER,
 };
 use crate::pages;
 use crate::test_support::{
-    Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, loopback, scratch,
-    session_cookie, wait_until,
+    Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, connect, exchange, get, get_of, loopback,
+    member, scratch, session_cookie, wait_until,
 };
 
 const INSTANCE: &str = "/api/v1/instance";
@@ -109,10 +112,15 @@ fn is_ended(stream: &mut impl Read) -> bool {
     }
 }
 
+fn named(name: &str) -> Naming {
+    Naming::Named(vilicus_types::InstanceName::new(name).expect("a name"))
+}
+
 fn with_temporary(certificate: &Certificate) -> ListenerState {
     ListenerState {
         bootstrap_complete: false,
         temporary: Some(certificate.temporary()),
+        naming: Naming::Unnamed,
     }
 }
 
@@ -137,7 +145,10 @@ fn a_request_over_https_is_answered_by_the_core() {
 #[test]
 fn every_listener_serves_the_client() {
     let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
-    let core = FakeCore::new(with_temporary(&temporary));
+    let core = FakeCore::new(ListenerState {
+        naming: named("example.com"),
+        ..with_temporary(&temporary)
+    });
     let kinds = [Kind::Https, Kind::Overlay, Kind::Setup];
     let gateway = Gateway::new(&kinds, Some(&instance), core.socket.clone(), LIMITS);
     let [https, overlay, setup] = gateway.addresses[..] else {
@@ -147,15 +158,16 @@ fn every_listener_serves_the_client() {
     wait_until("the certificate is served", || {
         connect(setup, &temporary, Offer::default()).is_ok()
     });
+    let request = "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
     let page = |address, certificate| {
         let mut stream = connect(address, certificate, Offer::default()).expect("connected");
-        get(&mut stream, "/").expect("answered")
+        exchange(&mut stream, request).expect("answered")
     };
     let pages = [
         (page(https, &instance), true),
         (page(overlay, &instance), true),
         (page(setup, &temporary), false),
-        (get(&mut proxy.tcp(), "/").expect("answered"), true),
+        (exchange(&mut proxy.tcp(), request).expect("answered"), true),
     ];
     for (page, has_frames) in pages {
         assert_eq!(page.status(), "200", "{}", page.head);
@@ -179,14 +191,24 @@ const RECORD: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 /// What the Core of these tests says it left something out of.
 const LEFT_OUT: &str = "and more";
 
+/// Whose session that is in these tests: of two that differ in the first bit alone, one member's.
+fn member_of(session: &SessionSecret) -> Id {
+    let member = session.as_bytes()[0] & 0x7f;
+    Id::new_v7(UtcMillis::UNIX_EPOCH, [member; 10]).expect("an id")
+}
+
 /// A Core that has external content, and an answer to nothing else but whom to serve.
 fn core_with_content(html: &str) -> FakeCore {
     let html = html.to_owned();
     FakeCore::answering(move |request| {
         Some(match request {
-            GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(NOT_SET_UP)),
-            GatewayRequest::ExternalContent { id, .. } if id.to_string() == RECORD => {
+            GatewayRequest::Listeners { .. } => Ok(GatewayReply::Listeners(ListenerState {
+                naming: named("example.com"),
+                ..NOT_SET_UP
+            })),
+            GatewayRequest::ExternalContent { id, session } if id.to_string() == RECORD => {
                 Ok(GatewayReply::ExternalContent(ExternalContent {
+                    member: member_of(session),
                     html: html.clone(),
                     is_cut: html.contains(LEFT_OUT),
                 }))
@@ -274,9 +296,14 @@ fn external_content_and_the_client_share_no_listener() {
 fn the_links_of_external_content_are_told_to_the_client() {
     let core = core_with_content(r#"<a href="https://example.org/a">here</a>"#);
     let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
-    let route = ROUTES.iter().find(|route| route.name == "external_links");
+    let route = ROUTES.iter().find(|route| route.name == "externalLinks");
     let path = route.expect("a route").path;
-    let got = get(&mut gateway.tcp(), &format!("{path}/{RECORD}")).expect("answered");
+    let got = get_of(
+        "example.com",
+        &mut gateway.tcp(),
+        &format!("{path}/{RECORD}"),
+    )
+    .expect("answered");
     assert_eq!(got.status(), "200");
     assert_eq!(
         got.body,
@@ -288,10 +315,11 @@ fn the_links_of_external_content_are_told_to_the_client() {
     let without =
         format!("GET {path}/{RECORD} HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n");
     let without = exchange(&mut gateway.tcp(), &without).expect("answered");
-    assert_eq!(without.status(), "404", "{}", without.body);
+    assert_eq!(without.status(), "403", "{}", without.body);
     let other = RECORD.replace('0', "1");
     for (id, status) in [(other.as_str(), "404"), ("x", "404"), ("", "404")] {
-        let got = get(&mut gateway.tcp(), &format!("{path}/{id}")).expect("answered");
+        let got =
+            get_of("example.com", &mut gateway.tcp(), &format!("{path}/{id}")).expect("answered");
         assert_eq!(got.status(), status, "{id}");
         assert!(got.body.contains("gateway.not_found"), "{}", got.body);
     }
@@ -308,7 +336,7 @@ fn what_the_core_left_out_is_told() {
     ] {
         let core = core_with_content(html);
         let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
-        let got = get(&mut gateway.tcp(), &links_path()).expect("answered");
+        let got = get_of("example.com", &mut gateway.tcp(), &links_path()).expect("answered");
         let told = format!("\"is_whole\":{is_whole},\"has_all_links\":{has_all_links}");
         assert!(got.body.contains(&told), "{told}: {}", got.body);
     }
@@ -334,10 +362,14 @@ fn a_client_is_told_whether_the_content_is_served_beside_it() {
     ] {
         let gateway = Gateway::new(kinds, Some(&certificate), core.socket.clone(), LIMITS);
         let got = if kinds[0].is_of_proxy() {
-            get(&mut gateway.tcp(), &links_path())
+            get_of("example.com", &mut gateway.tcp(), &links_path())
         } else {
             let stream = connect(gateway.addresses[0], &certificate, Offer::default());
-            get(&mut stream.expect("connected"), &links_path())
+            get_of(
+                "example.com",
+                &mut stream.expect("connected"),
+                &links_path(),
+            )
         };
         let got = got.expect("answered");
         let told = format!("\"has_frame\":{has_frame}");
@@ -353,12 +385,12 @@ fn a_client_is_told_whether_the_content_is_served_beside_it() {
 
 /// The path of the links of that record.
 fn links_path() -> String {
-    let route = ROUTES.iter().find(|route| route.name == "external_links");
+    let route = ROUTES.iter().find(|route| route.name == "externalLinks");
     format!("{}/{RECORD}", route.expect("a route").path)
 }
 
-/// The answers made of external content that wait for their clients have so many places and no more, whoever has them;
-/// and other answers need none.
+/// The answers made of external content that wait for their clients have so many places and no more, whoever has them:
+/// one member, one address or all. Other answers need none, and neither does a refusal of the Core.
 #[test]
 fn large_answers_have_so_many_places() {
     // In either form more than the kernel holds for a client that does not read.
@@ -366,28 +398,46 @@ fn large_answers_have_so_many_places() {
     let html = "\"".repeat(80_000) + &link.repeat(100);
     let fake = core_with_content(Box::leak(html.into_boxed_str()));
     let content = format!("{CONTENT_PATH}/{RECORD}");
-    let cookie = session_cookie();
     let runtime = runtime();
-    // Each way to external content, for one address and, behind a proxy, for all.
+    let (_tell, known) = watch::channel(Known {
+        naming: Some(named("example.com")),
+        ..Known::default()
+    });
+    // Each request of a member is in another session than the last (`member_of`).
+    let turn = Cell::new(0);
+    let cookie_of = |member: usize| {
+        turn.set(turn.get() ^ 0x80);
+        let secret =
+            SessionSecret::from_bytes([u8::try_from(member).expect("few") | turn.get(); 16]);
+        format!("__Host-vilicus-session={}", secret.to_text())
+    };
+    // Each way to external content, for one member, for one address and, behind a proxy, for all.
     for (kind, host, path) in [
         (Kind::ProxyContent, "example.com:8443", content),
         (Kind::Proxy, "example.com", links_path()),
     ] {
-        for (from, places) in [
-            (Some(ip("10.0.0.1")), LARGE_ANSWERS_OF_ONE_PEER),
-            (None, LARGE_ANSWERS),
+        let peer = Some(ip("10.0.0.1"));
+        for (from, places, of_member) in [
+            (None, LARGE_ANSWERS_OF_ONE_MEMBER, usize::MAX),
+            (peer, LARGE_ANSWERS_OF_ONE_MEMBER, usize::MAX),
+            (peer, LARGE_ANSWERS_OF_ONE_PEER, LARGE_ANSWERS_OF_ONE_MEMBER),
+            (None, LARGE_ANSWERS, LARGE_ANSWERS_OF_ONE_MEMBER),
         ] {
-            let mut core = Core::at(fake.socket.clone(), SOON);
-            core.wait_less(SHORT);
-            let core = Arc::new(core);
-            let ask = |path: &str| {
+            let core = Arc::new(Core::at(fake.socket.clone(), SOON));
+            let ask = |path: &str, member: usize| {
+                let cookie = cookie_of(member);
                 let (mut ours, theirs) = UnixStream::pair().expect("a pair");
                 theirs.set_nonblocking(true).expect("set");
-                let core = Arc::clone(&core);
+                let (core, known) = (Arc::clone(&core), known.clone());
+                let entrance = Entrance {
+                    kind,
+                    address: ip("10.0.0.10"),
+                    has_frame: true,
+                };
                 runtime.spawn(async move {
                     let theirs = tokio::net::UnixStream::from_std(theirs).expect("a stream");
                     let never = std::future::pending();
-                    http::serve(kind, theirs, from, core, true, LIMITS.http, never).await;
+                    http::serve(entrance, known, theirs, from, core, LIMITS.http, never).await;
                 });
                 let request =
                     format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n");
@@ -400,14 +450,25 @@ fn large_answers_have_so_many_places() {
                 }
                 (ours, String::from_utf8(head).expect("text"))
             };
-            let status = |path: &str| ask(path).1[9..12].to_owned();
-            let mut open: Vec<_> = (0..places).map(|_| ask(&path)).collect();
+            let mut open: Vec<_> = (0..places)
+                .map(|asked| ask(&path, asked / of_member))
+                .collect();
+            // The first member has all of its places where it is alone, and one with none is refused otherwise.
+            let next = if of_member == usize::MAX { 0 } else { places };
+            let status = |path: &str| ask(path, next).1[9..12].to_owned();
             assert!(
                 open.iter()
                     .all(|(_, head)| head.starts_with("HTTP/1.1 200 "))
             );
             assert_eq!(status(&path), "503", "{kind:?} {from:?}");
             assert_ne!(status("/"), "503", "{kind:?} {from:?}");
+            // The Core judges first: what it refuses, as for a session that is none, needs no place.
+            let unknown = path.replace(RECORD, "017f22e2-79b0-7cc3-98c4-dc0c0c073990");
+            assert_eq!(status(&unknown), "404", "{kind:?} {from:?}");
+            if next == 0 {
+                let (_, of_another) = ask(&path, 1);
+                assert_eq!(&of_another[9..12], "200", "{kind:?} {from:?}");
+            }
             // One that is read whole gives its place back, though its connection stays.
             let (mut read, head) = open.pop().expect("one");
             let len = head
@@ -429,6 +490,7 @@ fn a_setup_listener_has_no_external_content() {
         Some(Ok(match request {
             GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state.clone()),
             _ => GatewayReply::ExternalContent(ExternalContent {
+                member: member(),
                 html: "hello".to_owned(),
                 is_cut: false,
             }),
@@ -449,7 +511,10 @@ fn a_setup_listener_has_no_external_content() {
 #[test]
 fn https_is_asked_for_good_with_the_instance_certificate_alone() {
     let (temporary, instance) = (Certificate::of_loopback(), Certificate::of_loopback());
-    let core = FakeCore::new(with_temporary(&temporary));
+    let core = FakeCore::new(ListenerState {
+        naming: named("example.com"),
+        ..with_temporary(&temporary)
+    });
     let kinds = [Kind::Https, Kind::Overlay, Kind::Setup];
     let gateway = Gateway::new(&kinds, Some(&instance), core.socket.clone(), LIMITS);
     let [https, overlay, setup] = gateway.addresses[..] else {
@@ -459,10 +524,11 @@ fn https_is_asked_for_good_with_the_instance_certificate_alone() {
     wait_until("the certificate is served", || {
         connect(setup, &temporary, Offer::default()).is_ok()
     });
-    let page = get(&mut proxy.tcp(), "/").expect("answered").body;
+    let own = "Host: example.com\r\n";
+    let first = format!("GET / HTTP/1.1\r\n{own}Connection: close\r\n\r\n");
+    let page = exchange(&mut proxy.tcp(), &first).expect("answered").body;
     let file = page.split('"').find(|part| part.starts_with("/assets/"));
     let file = file.expect("a file of the client");
-    let own = "Host: example.com\r\n";
     for (status, line, headers) in [
         ("200", "GET /", own),
         (
@@ -475,6 +541,7 @@ fn https_is_asked_for_good_with_the_instance_certificate_alone() {
         ("404", "GET /api/v1/nothing", own),
         ("405", "DELETE /", own),
         ("400", "GET /", ""),
+        ("421", "GET /", "Host: other.example\r\n"),
     ] {
         let request = format!("{line} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
         let over_tls = |address, certificate| {
@@ -545,7 +612,7 @@ fn a_connection_serves_more_than_one_request() {
     );
     let mut stream =
         connect(gateway.addresses[0], &certificate, Offer::default()).expect("connected");
-    let one = format!("GET {INSTANCE} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    let one = format!("GET {INSTANCE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     stream.write_all(one.as_bytes()).expect("written");
     let mut first = Vec::new();
     while !first.ends_with(b"}") {
@@ -615,6 +682,7 @@ fn the_setup_listener_ends_with_the_instance_certificate() {
     core.set(ListenerState {
         bootstrap_complete: true,
         temporary: None,
+        naming: named("home.example.org"),
     });
     wait_until("the port refuses", || {
         std::net::TcpStream::connect(setup)
@@ -758,6 +826,7 @@ fn what_the_core_says_last_holds() {
         let state = ListenerState {
             bootstrap_complete,
             temporary: None,
+            naming: Naming::Unnamed,
         };
         learn(state, &mut setup, &tell).expect("learned");
         assert_eq!(known.borrow().bootstrap_complete, bootstrap_complete);
@@ -946,7 +1015,7 @@ fn a_connection_ends_after_its_life() {
     let stream = connect(gateway.addresses[0], &certificate, Offer::default());
     let mut stream = stream.expect("connected");
     let start = Instant::now();
-    let one = format!("GET {INSTANCE} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    let one = format!("GET {INSTANCE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     let mut buffer = [0; 4096];
     while stream.write_all(one.as_bytes()).is_ok() && stream.read(&mut buffer).is_ok_and(|n| n > 0)
     {
@@ -968,6 +1037,7 @@ fn slow_core(wait: Duration) -> FakeCore {
                     bootstrap_complete: false,
                 })
             }
+            other => panic!("{other:?}"),
         }))
     })
 }
@@ -984,7 +1054,7 @@ fn the_answer_in_progress_ends_a_connection() {
         });
         let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), limits);
         let start = Instant::now();
-        let request = format!("GET {INSTANCE} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        let request = format!("GET {INSTANCE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         // The client did not ask that the connection end.
         let got = exchange(&mut gateway.tcp(), &request);
         assert_eq!(got.as_ref().ok().map(Got::status), status, "{got:?}");
@@ -1015,7 +1085,7 @@ fn nothing_of_mcp_is_answered_over_http() {
         "/api/v1/instance/mcp",
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-authorization-server",
-        "http://example.com/mcp",
+        "http://127.0.0.1/mcp",
         "/assets/mcp",
         INSTANCE,
     ] {
@@ -1029,7 +1099,7 @@ fn nothing_of_mcp_is_answered_over_http() {
                 continue;
             }
             let request = format!(
-                "{method} {target} HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\
+                "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
                  Accept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             );
@@ -1066,6 +1136,7 @@ fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
                         bootstrap_complete: false,
                     })
                 }
+                other => panic!("{other:?}"),
             }))
         });
         let instance = (kind == Kind::Https).then_some(&certificate);
@@ -1102,7 +1173,7 @@ fn a_request_without_one_host_is_refused() {
         ("Host: :80\r\n", "400"),
         ("Host: a,b\r\n", "400"),
         ("Host: [::x]\r\n", "400"),
-        ("Host: example.com:8080\r\n", "200"),
+        ("Host: 127.0.0.1:8080\r\n", "200"),
         ("Host: [::1]:8080\r\n", "200"),
     ] {
         let request = format!("GET {INSTANCE} HTTP/1.1\r\n{hosts}Connection: close\r\n\r\n");
@@ -1110,11 +1181,22 @@ fn a_request_without_one_host_is_refused() {
         assert_eq!(got.status(), status, "{hosts:?}");
         assert_eq!(got.body.contains("gateway.bad_host"), status == "400");
     }
+    // A target that names a host names this one (RFC 9112, 3.2.2).
+    for (target, status) in [
+        ("http://127.0.0.1/api/v1/instance", "200"),
+        ("http://attacker.example/api/v1/instance", "400"),
+        ("http://127.0.0.1:81/api/v1/instance", "400"),
+    ] {
+        let request =
+            format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        let got = exchange(&mut gateway.tcp(), &request).expect("answered");
+        assert_eq!(got.status(), status, "{target}");
+    }
     let questions = core.asked();
     let relayed = questions
         .iter()
         .filter(|asked| **asked == GatewayRequest::Instance);
-    assert_eq!(relayed.count(), 2);
+    assert_eq!(relayed.count(), 3);
 }
 
 /// What is too long, or has a body, is refused before the Core hears of it.
@@ -1129,7 +1211,7 @@ fn a_request_that_is_too_large_is_refused() {
         LIMITS,
     );
     let http = LIMITS.http;
-    let head = format!("GET {INSTANCE} HTTP/1.1\r\nHost: example.com\r\n");
+    let head = format!("GET {INSTANCE} HTTP/1.1\r\nHost: 127.0.0.1\r\n");
     let (headers, long) = ("X-A: b\r\n".repeat(http.headers), "a".repeat(http.head_len));
     for (request, status) in [
         (format!("{head}{headers}\r\n"), "431"),
@@ -1181,4 +1263,113 @@ fn what_the_core_does_not_say_is_told_once() {
     assert_eq!(after(2), 1);
     refuses.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(after(10), 2);
+}
+
+/// Story 7.6, AC10: on every listener, the proxy's included, a page or a route is given for the name of the
+/// instance, or before it has one for the address it was reached at, and never for the name of another.
+#[test]
+fn a_request_for_another_name_is_refused_on_every_listener() {
+    let certificate = Certificate::of_loopback();
+    let name = "home.example.org";
+    for kind in [Kind::Https, Kind::Setup, Kind::Overlay, Kind::Proxy] {
+        let state = |naming: &Naming| ListenerState {
+            naming: naming.clone(),
+            ..with_temporary(&certificate)
+        };
+        let core = FakeCore::new(state(&Naming::Unread));
+        let instance = Some(&certificate);
+        let gateway = Gateway::new(&[kind], instance, core.socket.clone(), LIMITS);
+        let address = gateway.addresses[0];
+        let ask = |host: &str, path: &str| {
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            let got = match kind {
+                Kind::Proxy => exchange(&mut gateway.tcp(), &request),
+                _ => connect(address, &certificate, Offer::default())
+                    .and_then(|mut stream| exchange(&mut stream, &request)),
+            };
+            got.map(|got| (got.status().to_owned(), got.body))
+        };
+        // The setup listener closes what comes before it has its certificate.
+        wait_until("it serves", || ask("127.0.0.1", "/").is_ok());
+        let status = |host: &str, path: &str| ask(host, path).expect("answered").0;
+        let is_refused = |host: &str| {
+            for path in ["/", INSTANCE, "/api/v1/login", "/nothing"] {
+                let (status, body) = ask(host, path).expect("answered");
+                assert_eq!(status, "421", "{kind:?} {host} {path}");
+                assert!(body.contains("gateway.other_host"), "{body}");
+            }
+        };
+        let answers_for_its_address = || {
+            for path in ["/", INSTANCE] {
+                assert_eq!(status("127.0.0.1", path), "200", "{kind:?} {path}");
+            }
+        };
+        // Before the instance is made, the Core has no name to read: it says at the address that it is not set up.
+        answers_for_its_address();
+        for host in ["attacker.example", name, "localhost"] {
+            assert_eq!(status(host, INSTANCE), "503", "{kind:?} {host}");
+        }
+        core.set(state(&Naming::Unnamed));
+        wait_until("it is known to have none", || {
+            status(name, INSTANCE) == "421"
+        });
+        answers_for_its_address();
+        for host in ["attacker.example", name, "localhost"] {
+            is_refused(host);
+        }
+        core.set(state(&named(name)));
+        wait_until("the name is known", || status(name, INSTANCE) == "200");
+        assert_eq!(status(name, "/"), "200");
+        is_refused("attacker.example");
+        if kind != Kind::Setup {
+            is_refused("127.0.0.1");
+        }
+        // The Core cannot read it any more: it is still the name.
+        let before = core.asked().len();
+        core.set(state(&Naming::Unread));
+        wait_until("it is asked again", || core.asked().len() > before + 1);
+        assert_eq!(status(name, INSTANCE), "200");
+        is_refused("attacker.example");
+    }
+}
+
+/// The name is asked for until there is one, also once the setup ended: an instance that was named after that would
+/// go on answering for its address until the next start.
+#[test]
+fn the_name_is_asked_for_until_there_is_one() {
+    let certificate = Certificate::of_loopback();
+    let state = |naming| ListenerState {
+        bootstrap_complete: true,
+        temporary: None,
+        naming,
+    };
+    let core = FakeCore::new(state(Naming::Unnamed));
+    let instance = Some(&certificate);
+    let gateway = Gateway::new(&[Kind::Https], instance, core.socket.clone(), LIMITS);
+    let status = |host: &str| {
+        let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        let mut stream = connect(gateway.addresses[0], &certificate, Offer::default());
+        let got = exchange(stream.as_mut().expect("connected"), &request);
+        got.expect("answered").status().to_owned()
+    };
+    assert_eq!(status("127.0.0.1"), "200");
+    core.set(state(named("home.example.org")));
+    wait_until("the name is known", || status("home.example.org") == "200");
+    assert_eq!(status("127.0.0.1"), "421");
+}
+
+/// Without a Core nobody knows the name: the client is there to say so, and the API answers nothing.
+#[test]
+fn without_a_core_the_client_is_served_and_no_route() {
+    let certificate = Certificate::of_loopback();
+    let gateway = Gateway::https(&certificate, LIMITS);
+    let ask = |path: &str| {
+        let mut stream = connect(gateway.addresses[0], &certificate, Offer::default());
+        get(stream.as_mut().expect("connected"), path).expect("answered")
+    };
+    assert_eq!(ask("/").status(), "200");
+    let refused = ask(INSTANCE);
+    assert_eq!(refused.status(), "503");
+    assert!(refused.body.contains("gateway.core_unavailable"));
 }

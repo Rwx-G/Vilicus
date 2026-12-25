@@ -65,6 +65,7 @@ kinds!(
     DeviceRemoved,
     Confirmed,
     Intrusion,
+    NotificationHeld,
 );
 
 /// A new variant of an event, of a request of the CLI or of an authentication does not compile here until it
@@ -104,6 +105,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
         Recorded::Intrusion { .. } => Kind::Intrusion,
+        Recorded::NotificationHeld { .. } => Kind::NotificationHeld,
     }
 }
 
@@ -311,6 +313,10 @@ impl Core {
                 trail.intruder_refused(&SocketName::Admin, Intruder::NotRoot, drop);
                 "socket.connect"
             }
+            Kind::NotificationHeld => {
+                self.wait(trail.notification_held(Some(ella())));
+                "notification.send"
+            }
         }
     }
 }
@@ -346,7 +352,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::DeviceAdded
             | Kind::DeviceRemoved
             | Kind::Confirmed => Principal::Member,
-            Kind::Reaction => Principal::Event,
+            Kind::Reaction | Kind::NotificationHeld => Principal::Event,
             Kind::Status
             | Kind::BootstrapToken
             | Kind::BootstrapRestart

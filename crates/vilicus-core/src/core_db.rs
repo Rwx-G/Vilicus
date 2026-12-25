@@ -38,14 +38,14 @@ use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_rand
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead,
-    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, RowSeal, SuspensionId,
-    SuspensionRow, WrapperCounterRow,
+    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, PushDestinationRow, RowSeal,
+    SuspensionId, SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
 };
 
-use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
+use crate::alert::queue::{self, AlertList, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
 use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing};
 use crate::clock::{ClockReading, Clocks};
@@ -56,6 +56,7 @@ use crate::execution::Threads;
 use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
+use crate::push::{self, Push, Reached, Sent};
 
 mod opening;
 mod spool;
@@ -802,11 +803,9 @@ impl Keeper {
             audit_end,
             ..
         } = self;
-        let (turn, reminders) = alerts.drain(|waiting| {
+        let (turn, reminders) = alerts.drain(|waiting, over| {
             store.transaction(|tables| {
-                for one in waiting {
-                    queue::raise(tables, &one.alert, one.times, now.wall)?;
-                }
+                queue::take(tables, waiting, over, now.wall)?;
                 let reminders = remind_of_losses(tables, now.wall)?;
                 let turn = time.turn(tables, now, must_save)?;
                 if turn.suspended {
@@ -1551,6 +1550,83 @@ impl CoreDb {
     ) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
             keeper.delivery(|tables, at| queue::finish(tables, id, recipient, outcome, at))
+        })
+        .await
+    }
+
+    /// Where notifications are pushed.
+    pub(crate) async fn push_destinations(&self) -> Result<Vec<PushDestinationRow>, CoreDbError> {
+        self.read(|tables| tables.push_destinations()).await
+    }
+
+    /// Stores a destination that was just confirmed, in place of the one its recipient has there.
+    pub(crate) async fn confirm_push_destination(
+        &self,
+        destination: PushDestinationRow,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let confirmed = PushDestinationRow {
+                confirmed_at: keeper.clocks.read().wall,
+                failing_since: None,
+                ..destination
+            };
+            let set = |tables: &CoreTables<'_>| tables.set_push_destination(&confirmed);
+            Ok(keeper.store.transaction(set)?)
+        })
+        .await
+    }
+
+    /// Removes a destination of `recipient`; false when there is none.
+    pub async fn remove_push_destination(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+    ) -> Result<bool, CoreDbError> {
+        self.read(move |tables| tables.remove_push_destination(recipient, is_second))
+            .await
+    }
+
+    /// The alerts for `member`, for a client of theirs.
+    pub async fn alerts_of(&self, member: Id) -> Result<AlertList, CoreDbError> {
+        self.read(move |tables| queue::list(tables, member)).await
+    }
+
+    /// Whether what is told to the instance admin and to each member arrives.
+    pub async fn reached(&self) -> Result<Vec<Reached>, CoreDbError> {
+        self.run(|keeper| {
+            let now = keeper.clocks.read().wall;
+            Ok(keeper
+                .store
+                .transaction(|tables| push::reached(tables, now))?)
+        })
+        .await
+    }
+
+    /// Begins what is to be pushed now, to nobody of `busy` ([`crate::push`]).
+    pub(crate) async fn begin_pushes(
+        &self,
+        busy: Vec<AlertRecipient>,
+    ) -> Result<push::Due, CoreDbError> {
+        self.run(move |keeper| {
+            let now = keeper.clocks.read().wall;
+            let due = keeper
+                .store
+                .transaction(|tables| push::begin(tables, &busy, now));
+            Ok(due?)
+        })
+        .await
+    }
+
+    /// Records how each destination that was tried for `push` answered, in their order.
+    pub(crate) async fn finish_push(
+        &self,
+        push: Arc<Push>,
+        tried: Vec<Sent>,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let now = keeper.clocks.read().wall;
+            let finish = |tables: &CoreTables<'_>| push::finish(tables, &push, &tried, now);
+            Ok(keeper.store.transaction(finish)?)
         })
         .await
     }

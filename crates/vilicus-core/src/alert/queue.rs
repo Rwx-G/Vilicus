@@ -4,8 +4,8 @@
 //!
 //! There is one alert of a kind about one subject, such as a module's file: raised again, it is counted
 //! on it, with the last time and the last occurrence, so one faulty source takes one place however often
-//! it fails. Whoever has received it is to receive it again, with its new count. Once every recipient had
-//! it, a repeat is addressed anew, to those the audience holds then.
+//! it fails. Whoever has received it is to receive it again, with its new count, and so is an adult who came in since
+//! it was addressed. Once every recipient had it, a repeat is addressed anew, to those the audience holds then.
 //!
 //! # Deliveries
 //!
@@ -18,18 +18,20 @@
 //!
 //! # The bound
 //!
-//! The queue holds [`ALERT_QUEUE_MAX`] alerts. Room is made from the alerts every recipient has, the one
-//! raised last the longest ago first, then, for an alert about security, from those that are not. Each
-//! alert lost that way, or refused for want of room, raises [`InstanceAdminAlert::AlertsDropped`] as many
-//! times as it was raised. An alert about security is never dropped: with no room left it is stored
+//! The queue holds [`ALERT_QUEUE_MAX`] alerts. Room is made from the alerts every recipient has, those about security
+//! after the others, the one raised last the longest ago first, then, for an alert about security, from those that are
+//! not. A recipient has an alert once their channel took it, which does not say that they saw it (R145). Each
+//! alert lost before that, or refused for want of room, raises [`InstanceAdminAlert::AlertsDropped`] as many
+//! times as it was raised. An alert about security is never dropped before that: with no room left it is stored
 //! beyond the bound.
 
 use vilicus_storage::{
     AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, CoreTables, NewAlert, Result,
 };
-use vilicus_types::{AlertAudience, AlertDeliveryState, UtcMillis};
+use vilicus_types::{AlertAudience, AlertDeliveryState, Id, UtcMillis};
 
-use super::{Alert, InstanceAdminAlert};
+use super::waiting::WaitingAlert;
+use super::{Alert, InstanceAdminAlert, Over};
 
 /// The alerts the queue holds, delivered ones included. `[ASSUMPTION]`.
 pub const ALERT_QUEUE_MAX: u64 = 1_000;
@@ -47,6 +49,8 @@ pub struct QueuedAlert {
     pub last_raised_at: UtcMillis,
     /// How many times it was raised.
     pub times: u32,
+    /// Since when what it is about is over, where the Core knows it ([`Over`]): it stays, and says so.
+    pub over_at: Option<UtcMillis>,
     /// Where its delivery to each recipient stands; empty until it is addressed.
     pub deliveries: Vec<AlertDeliveryRow>,
 }
@@ -58,6 +62,32 @@ pub struct Attempt {
     pub may_repeat: bool,
 }
 
+/// What a client shows its member of the queue (FR-56).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertList {
+    /// The alerts that are for them, each with how many times it was raised: a push says neither.
+    pub alerts: Vec<QueuedAlert>,
+    /// How many passkeys they have now: an alert about a new way in is read beside it.
+    pub passkeys: usize,
+    /// How many paired devices they have now.
+    pub devices: usize,
+}
+
+/// The alerts for `member`, the last raised first.
+pub(crate) fn list(tables: &CoreTables<'_>, member: Id) -> Result<AlertList> {
+    let recipient = AlertRecipient::Member(member);
+    let mut alerts = all(tables)?;
+    alerts.retain(|one| one.deliveries.iter().any(|to| to.recipient == recipient));
+    alerts.sort_by_key(|one| std::cmp::Reverse((one.last_raised_at, one.id)));
+    let passkeys = tables.passkeys()?;
+    let devices = tables.devices()?;
+    Ok(AlertList {
+        alerts,
+        passkeys: passkeys.iter().filter(|one| one.member == member).count(),
+        devices: devices.iter().filter(|one| one.member == member).count(),
+    })
+}
+
 /// How a delivery attempt ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttemptOutcome {
@@ -65,6 +95,8 @@ pub enum AttemptOutcome {
     Delivered,
     /// It did not, for certain: the alert stays to be sent.
     Failed,
+    /// Nobody knows: the alert stays to be sent, and may be a repeat.
+    Unknown,
 }
 
 /// Why a step of a delivery was refused.
@@ -92,6 +124,7 @@ fn stored(row: AlertRow) -> Option<QueuedAlert> {
         raised_at: row.raised_at,
         last_raised_at: row.last_raised_at,
         times: row.times,
+        over_at: row.over_at,
         deliveries: row.deliveries,
     })
 }
@@ -132,7 +165,64 @@ pub(crate) fn raise(
     tables.insert_alert(&new, times, at).map(drop)
 }
 
-/// Counts `same` again, and has it sent again to whoever has it.
+/// Stores what waited ([`Alerts::drain`](super::Alerts::drain)): what is over is so for the alerts stored before, and
+/// of those that are raised here for the ones that say it.
+pub(crate) fn take(
+    tables: &CoreTables<'_>,
+    waiting: &[WaitingAlert],
+    over: &[Over],
+    at: UtcMillis,
+) -> Result<()> {
+    for one in over {
+        end(tables, *one, at)?;
+    }
+    for one in waiting {
+        raise(tables, &one.alert, one.times, at)?;
+        if one.is_over {
+            for stored in all(tables)? {
+                if stored.alert.is_like(&one.alert) {
+                    tables.end_alert(stored.id, at)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Notes on the alerts that `over` ends that what they are about is over. Each stays, and is still told to whoever does
+/// not have it.
+pub(crate) fn end(tables: &CoreTables<'_>, over: Over, at: UtcMillis) -> Result<()> {
+    for one in all(tables)? {
+        if over.ends(&one.alert) {
+            tables.end_alert(one.id, at)?;
+        }
+    }
+    Ok(())
+}
+
+/// The members who are told what is for the adults: those who have a passkey (D188).
+pub(crate) fn adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
+    let mut adults = Vec::new();
+    for passkey in tables.passkeys()? {
+        if !adults.contains(&passkey.member) {
+            adults.push(passkey.member);
+        }
+    }
+    Ok(adults)
+}
+
+/// The delivery to `recipient` of an alert that was not sent to them yet.
+fn new_delivery(recipient: AlertRecipient, at: UtcMillis) -> AlertDeliveryRow {
+    AlertDeliveryRow {
+        recipient,
+        state: AlertDeliveryState::Pending,
+        attempts: 0,
+        told: 0,
+        changed_at: at,
+    }
+}
+
+/// Counts `same` again, and has it sent again to whoever has it, and to the adults it was not addressed to.
 fn repeat(
     tables: &CoreTables<'_>,
     same: &AlertRow,
@@ -154,6 +244,31 @@ fn repeat(
                     ..*delivery
                 },
             )?;
+        }
+    }
+    if same.audience == AlertAudience::EveryAdult && !same.deliveries.is_empty() {
+        for adult in adults(tables)?.into_iter().map(AlertRecipient::Member) {
+            if !same.deliveries.iter().any(|to| to.recipient == adult) {
+                tables.put_delivery(same.id, &new_delivery(adult, at))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Forgets what waits for a member who is no adult any more: nobody else waits for them to have it.
+pub(crate) fn forget_gone(tables: &CoreTables<'_>, adults: &[AlertRecipient]) -> Result<()> {
+    for row in tables.alerts()? {
+        for to in &row.deliveries {
+            let waits = matches!(
+                to.state,
+                AlertDeliveryState::Pending | AlertDeliveryState::Interrupted
+            );
+            let is_gone =
+                to.recipient != AlertRecipient::InstanceAdmin && !adults.contains(&to.recipient);
+            if waits && is_gone {
+                tables.remove_delivery(row.id, to.recipient)?;
+            }
         }
     }
     Ok(())
@@ -203,16 +318,7 @@ pub(crate) fn address(
         return Ok(Err(DeliveryRefused::WrongRecipients));
     }
     for recipient in recipients {
-        tables.put_delivery(
-            id,
-            &AlertDeliveryRow {
-                recipient: *recipient,
-                state: AlertDeliveryState::Pending,
-                attempts: 0,
-                told: 0,
-                changed_at: at,
-            },
-        )?;
+        tables.put_delivery(id, &new_delivery(*recipient, at))?;
     }
     Ok(Ok(()))
 }
@@ -286,6 +392,7 @@ pub(crate) fn finish(
         AttemptOutcome::Delivered if found.told < times => AlertDeliveryState::Pending,
         AttemptOutcome::Delivered => AlertDeliveryState::Delivered,
         AttemptOutcome::Failed => AlertDeliveryState::Pending,
+        AttemptOutcome::Unknown => AlertDeliveryState::Interrupted,
     };
     tables.put_delivery(
         id,
@@ -300,6 +407,7 @@ pub(crate) fn finish(
 
 /// The attempts an earlier process had begun are interrupted: called as `core.db` is opened.
 pub(crate) fn interrupt(tables: &CoreTables<'_>, at: UtcMillis) -> Result<usize> {
+    tables.count_unanswered_deliveries()?;
     tables.move_deliveries(
         AlertDeliveryState::Sending,
         AlertDeliveryState::Interrupted,

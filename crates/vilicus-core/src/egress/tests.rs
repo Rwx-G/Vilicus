@@ -10,9 +10,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Response};
 use vilicus_proto::{SocketKind, frame};
+use vilicus_storage::AlertRecipient;
 use vilicus_types::{ClientError, ErrorCode, Id, MessageKey, RetryClass, UtcMillis};
 
 use super::*;
+use crate::push::tests::destination;
 use crate::sockets::tests::{runtime, scratch};
 
 const KIND: SocketKind = SocketKind::Control;
@@ -134,6 +136,53 @@ impl Core {
         }
         start.elapsed()
     }
+}
+
+/// What the Core may reach is what its destinations are, each once, and it knows when that is in force.
+#[test]
+fn the_core_reaches_the_servers_of_its_destinations() {
+    let core = Core::new();
+    let asked = proxy(&core.socket, right);
+    let egress = core.watch(BOUNDS);
+    let of = |host: &str, range: Option<&str>| PushDestinationRow {
+        host: host.to_owned(),
+        private_range: range.map(str::to_owned),
+        ..destination(AlertRecipient::InstanceAdmin, false)
+    };
+    let destinations = [
+        of("push.example.org", None),
+        of("push.example.org", None),
+        of("home.example.org", None),
+        of("home.example.org", Some("10.0.0.0/24")),
+        of("home.example.org", Some("10.0.1.0/24")),
+        of("bad.example.org", Some("127.0.0.0/8")),
+    ];
+    for _ in 0..2 {
+        assert!(core.runtime.block_on(egress.let_core_reach(&destinations)));
+    }
+    let last = || {
+        let given = asked.try_iter().filter_map(|request| match request {
+            EgressRequest::Configure(rules) => Some(rules.callers[0].clone()),
+            EgressRequest::Health => None,
+        });
+        given.last()
+    };
+    let expected = EgressCaller {
+        unit: UNIT.to_owned(),
+        control_group: None,
+        allow: vec![Destination {
+            host: "push.example.org".to_owned(),
+            port: 443,
+        }],
+        private: vec![PrivateDestination {
+            host: "home.example.org".to_owned(),
+            port: 443,
+            range: "10.0.0.0/24".to_owned(),
+        }],
+    };
+    assert_eq!(last(), Some(expected));
+    assert!(core.runtime.block_on(egress.let_core_reach(&[])));
+    assert_eq!(last().map(|core| core.allow), Some(vec![]));
 }
 
 /// The wait between two checks is the assumption of `doc/architecture.md` section 17.
@@ -309,6 +358,30 @@ fn a_proxy_started_again_is_given_the_rules_again() {
         assert!(matches!(next, EgressRequest::Configure(_)), "{next:?}");
     }
     assert!(core.alerts.raised().is_empty());
+}
+
+/// What a proxy took is not in force once it left.
+#[test]
+fn the_reach_of_the_core_ends_with_the_proxy() {
+    static LEAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let core = Core::new();
+    let _requests = proxy(&core.socket, |request| {
+        let leaves = LEAVES.load(std::sync::atomic::Ordering::SeqCst);
+        if leaves { None } else { right(request) }
+    });
+    let rare = Bounds {
+        again: LONG * 10,
+        ..BOUNDS
+    };
+    let egress = core.watch(rare);
+    assert!(core.runtime.block_on(egress.let_core_reach(&[])));
+    LEAVES.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut in_force = egress.in_force.clone();
+    let none = in_force.wait_for(Option::is_none);
+    let none = core
+        .runtime
+        .block_on(async { timeout(LONG, none).await.is_ok() });
+    assert!(none);
 }
 
 /// One that takes the rules and leaves would have two lines each time.

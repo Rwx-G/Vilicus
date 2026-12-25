@@ -138,7 +138,7 @@ class BuildTest(unittest.TestCase):
             self.assertEqual(files, {entry.destination: entry.mode for entry in entries})
             fields = subprocess.run(["dpkg-deb", "--field", package], check=True, capture_output=True, text=True).stdout
             self.assertIn(f"Version: {bp.version()}\n", fields)
-            for needed in ("libc6", "chrony", "systemd (>= 257)"):
+            for needed in ("libc6", "ca-certificates", "chrony", "systemd (>= 257)"):
                 self.assertRegex(fields, rf"Depends: .*{re.escape(needed)}")
             conffiles = subprocess.run(["dpkg-deb", "--info", package, "conffiles"], check=True, capture_output=True, text=True).stdout
             self.assertEqual(conffiles.split(), [f"/{entry.destination}" for entry in entries if entry.is_settings])

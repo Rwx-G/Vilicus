@@ -612,6 +612,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_loss(&audit_loss(1))?;
         tables.set_instance_name(&instance_name("one.example.org"))?;
         assert!(tables.insert_passkey(&passkey(1))?);
+        assert!(tables.insert_device(&device(1))?);
         Ok(id)
     });
     store.close().expect("closed");
@@ -639,6 +640,8 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_loss(&audit_loss(2))?;
         tables.set_instance_name(&instance_name("two.example.org"))?;
         tables.passkey_used(&passkey(1).credential_id, 9, true)?;
+        assert!(tables.remove_device(device(1).id)?);
+        assert!(tables.insert_device(&device(2))?);
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -906,6 +909,50 @@ fn the_passkeys_are_kept() {
     assert_eq!(kept, [passkey(1), used]);
     let unknown: Result<()> = store.transaction(|tables| tables.passkey_used(&[9; 20], 1, false));
     assert!(matches!(unknown, Err(Error::CoreDbMixed)));
+}
+
+fn device(number: u8) -> DeviceRow {
+    DeviceRow {
+        id: subject(number + 100),
+        member: subject(number),
+        public_key: [number; 65],
+        registered_at: at(i64::from(number)),
+    }
+}
+
+/// Story 7.7: a device is read back as it was stored, its id and its key once, until it is removed.
+#[test]
+fn the_devices_are_kept_until_they_are_removed() {
+    let (dir, mut store) = created("core-devices");
+    let both = [device(1), device(2)];
+    within(&mut store, |tables| {
+        assert_eq!(tables.devices()?, []);
+        for one in &both {
+            assert!(tables.insert_device(one)?);
+        }
+        for same in [
+            DeviceRow {
+                id: device(1).id,
+                ..device(3)
+            },
+            DeviceRow {
+                public_key: device(1).public_key,
+                ..device(3)
+            },
+        ] {
+            assert!(!tables.insert_device(&same)?);
+        }
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.devices()?, both);
+        assert!(tables.remove_device(both[0].id)?);
+        assert!(!tables.remove_device(both[0].id)?);
+        assert_eq!(tables.devices()?, both[1..]);
+        Ok(())
+    });
 }
 
 /// Who acknowledged a suspension is read back as it was given, for both of those who may.

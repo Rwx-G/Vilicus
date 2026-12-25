@@ -192,7 +192,7 @@ fn a_push_goes_to_a_server_with_a_certificate_the_host_trusts() {
         assert!(tunnel.starts_with("CONNECT one.example.org:443 HTTP/1.1\r\n"));
         let request = asked.recv_timeout(LONG).expect("asked");
         let to = destination(AlertRecipient::InstanceAdmin, false);
-        assert_eq!(request, ntfy::publish_request(&to, "text"));
+        assert_eq!(request, *ntfy::publish_request(&to, "text"));
     }
 }
 
@@ -421,8 +421,8 @@ fn a_failure_is_said_once_and_says_no_place() {
         for place in ["said-once", &ADDRESS.to_string()] {
             assert!(!lines.iter().any(|line| line.contains(place)), "{place}");
         }
-        let expected = "push: the server of a destination of the instance admin cannot be reached, and is tried \
-                        again: its certificate is for another name";
+        let expected = "push: the server of a destination of a member cannot be reached, and is tried again: \
+                        its certificate is for another name";
         lines.iter().filter(|line| line.contains(expected)).count()
     };
     assert_eq!(

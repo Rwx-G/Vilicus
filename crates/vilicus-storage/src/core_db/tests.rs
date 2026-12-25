@@ -949,7 +949,7 @@ fn push_destination(number: u8) -> PushDestinationRow {
         port: 443,
         private_range: None,
         topic: format!("topic-{number}"),
-        token: Some(format!("token-{number}")),
+        token: Some(WipedText::new(format!("token-{number}"))),
         language: Language::French,
         confirmed_at: at(i64::from(number)),
         failing_since: None,
@@ -988,6 +988,13 @@ fn a_destination_takes_the_place_of_the_one_before() {
         assert_eq!(tables.push_destinations()?, kept[1..]);
         Ok(())
     });
+}
+
+#[test]
+fn what_is_dropped_is_written_over() {
+    let mut bytes = *b"tk_1";
+    write_over(&mut bytes);
+    assert_eq!(bytes, [0; 4]);
 }
 
 #[test]

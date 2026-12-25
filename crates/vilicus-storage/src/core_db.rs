@@ -526,6 +526,40 @@ pub struct DeviceRow {
     pub registered_at: UtcMillis,
 }
 
+/// A text whose bytes are written over once it is dropped, such as an access token. It is for what gives access and is no
+/// key: those are of `vilicus-crypto`, which wipes and locks their memory. Here nothing holds the compiler to it, and
+/// what SQLite, TLS or the kernel copied is not reached.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WipedText(String);
+
+impl WipedText {
+    /// Takes `text`, which has no spare part that an earlier text was in.
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl std::ops::Deref for WipedText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for WipedText {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        write_over(&mut bytes);
+    }
+}
+
+fn write_over(bytes: &mut [u8]) {
+    bytes.fill(0);
+    // Without a reader the compiler may leave the writing out.
+    std::hint::black_box(bytes);
+}
+
 /// Where the notifications of a recipient are pushed: a topic of an ntfy-type server (D188). Whoever knows the topic
 /// and the token reads them, so neither is shown by `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -543,7 +577,7 @@ pub struct PushDestinationRow {
     /// The topic.
     pub topic: String,
     /// The access token, where the server asks for one.
-    pub token: Option<String>,
+    pub token: Option<WipedText>,
     /// The language of what is pushed there.
     pub language: Language,
     /// When a test notification was confirmed, on the wall clock.
@@ -1002,7 +1036,7 @@ fn push_destination_of(row: &Row<'_>) -> Result<PushDestinationRow> {
         port: row.get(3)?,
         private_range: row.get(4)?,
         topic: row.get(5)?,
-        token: row.get(6)?,
+        token: row.get::<_, Option<String>>(6)?.map(WipedText::new),
         language: member_of(
             Language::ALL,
             Language::as_str,
@@ -1211,7 +1245,7 @@ impl CoreTables<'_> {
                 destination.port,
                 destination.private_range,
                 destination.topic,
-                destination.token,
+                destination.token.as_deref(),
                 destination.language.as_str(),
                 destination.confirmed_at.as_millis(),
                 destination.failing_since.map(UtcMillis::as_millis),

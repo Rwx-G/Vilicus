@@ -4,7 +4,7 @@ use std::slice;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tokio::runtime::Runtime;
-use vilicus_storage::{AlertDeliveryRow, CoreStore, DeviceRow, PasskeyRow, create_core};
+use vilicus_storage::{AlertDeliveryRow, CoreStore, DeviceRow, PasskeyRow, WipedText, create_core};
 use vilicus_types::{Id, Language, TimeZoneName};
 
 use super::*;
@@ -33,7 +33,7 @@ pub(crate) fn destination(recipient: AlertRecipient, is_second: bool) -> PushDes
         port: 443,
         private_range: None,
         topic: "a-topic".to_owned(),
-        token: Some("a-token".to_owned()),
+        token: Some(WipedText::new("a-token".to_owned())),
         language: Language::English,
         confirmed_at: noon(),
         failing_since: None,
@@ -499,7 +499,7 @@ fn a_destination_is_checked() {
     let fine = destination(ADMIN, false);
     let topic = |topic: &str, token: Option<&str>| PushDestinationRow {
         topic: topic.to_owned(),
-        token: token.map(str::to_owned),
+        token: token.map(|token| WipedText::new(token.to_owned())),
         ..fine.clone()
     };
     let private = PushDestinationRow {

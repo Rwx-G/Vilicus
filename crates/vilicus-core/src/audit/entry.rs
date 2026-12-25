@@ -114,6 +114,15 @@ impl Audited {
         })
     }
 
+    /// The action `action` that a person confirmed, whose parameters are the bytes `canonical` they signed for.
+    pub(crate) fn of_canonical(action: ActionName, canonical: &[u8]) -> Self {
+        Self {
+            action,
+            tier: Tier::HumanOnly,
+            parameters: Digest(vilicus_crypto::sha256(canonical)),
+        }
+    }
+
     /// The action.
     pub fn action(&self) -> &ActionName {
         &self.action
@@ -161,27 +170,48 @@ pub(crate) enum Authentication {
     Lock,
     /// They showed who they are, with their recovery secret.
     Recovery,
+    /// They logged in, with a passkey.
+    Login,
+    /// They logged out.
+    Logout,
+    /// They tried to confirm an action, and were refused. What is confirmed is an [`Event::Confirmed`].
+    StepUp,
+    /// A passkey was added to theirs.
+    PasskeyAdded,
 }
 
 impl Authentication {
     /// Every one, for the tests that go over them.
     #[cfg(test)]
-    pub(crate) const ALL: &'static [Self] = &[Self::Unlock, Self::Lock, Self::Recovery];
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Unlock,
+        Self::Lock,
+        Self::Recovery,
+        Self::Login,
+        Self::Logout,
+        Self::StepUp,
+        Self::PasskeyAdded,
+    ];
 
     fn action(self) -> ActionName {
         ActionName::from_static(match self {
             Self::Unlock => "member.unlock",
             Self::Lock => "member.lock",
             Self::Recovery => "member.recover",
+            Self::Login => "member.login",
+            Self::Logout => "member.logout",
+            Self::StepUp => "member.step_up",
+            Self::PasskeyAdded => "member.add_passkey",
         })
     }
 
     /// Section 17 names the cancellation of a recovery, and not a recovery: it is not urgent, since it waits
-    /// for days, and it is what an attacker with a stolen secret would try unseen.
+    /// for days, and it is what an attacker with a stolen secret would try unseen. A login is of the set because
+    /// what the set names is reached through one, and a logout because it only takes access away.
     pub(crate) const fn standing(self) -> Standing {
         match self {
-            Self::Unlock | Self::Lock => Standing::Emergency,
-            Self::Recovery => Standing::Ordinary,
+            Self::Unlock | Self::Lock | Self::Login | Self::Logout => Standing::Emergency,
+            Self::Recovery | Self::StepUp | Self::PasskeyAdded => Standing::Ordinary,
         }
     }
 }
@@ -202,9 +232,16 @@ pub(crate) enum Event<'a> {
         standing: Standing,
         outcome: AuditOutcome,
     },
-    /// An attempt of `member` to come in or to go out, which did or did not.
-    Authentication {
+    /// An action `member` confirmed with a step-up, which was then done or not.
+    Confirmed {
         member: Id,
+        audited: &'a Audited,
+        outcome: AuditOutcome,
+    },
+    /// An attempt to come in or to go out, which did or did not. `member` is `None` when nothing shows whose it
+    /// was: a passkey the Core does not know.
+    Authentication {
+        member: Option<Id>,
         how: Authentication,
         outcome: AuditOutcome,
     },
@@ -226,6 +263,7 @@ impl Event<'_> {
             Self::Command {
                 standing, outcome, ..
             } => (*standing, outcome),
+            Self::Confirmed { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
             // A refusal, which nothing waits for.
             Self::Intrusion { .. } => return Standing::Ordinary,
@@ -266,6 +304,15 @@ impl Event<'_> {
             Self::Command {
                 audited, outcome, ..
             } => plain(id, at, audited, outcome, hashes)?,
+            Self::Confirmed {
+                member,
+                audited,
+                outcome,
+            } => AuditEntry {
+                principal: Principal::Member,
+                member: Some(member),
+                ..plain(id, at, audited, outcome, hashes)?
+            },
             Self::Authentication {
                 member,
                 how,
@@ -274,7 +321,7 @@ impl Event<'_> {
                 id,
                 at,
                 principal: Principal::Member,
-                member: Some(member),
+                member,
                 assistant: None,
                 task: None,
                 capability_token: None,

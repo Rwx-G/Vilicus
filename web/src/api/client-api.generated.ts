@@ -11,7 +11,7 @@
  * - A field of an answer it does not know: it leaves it out of account.
  * - A new variant of a choice, or a new name in a closed set, other than an error, comes in an answer only under a new version of the path. An older client never meets one.
  * - An answer that is not of its declared type and has no error either, such as one that the HTTP library of the Gateway refuses itself (400 or 431 without a body) or one of a reverse proxy: a request that changes nothing may be sent again; that of a call is taken for `unknown_outcome`.
- * - A call sent again keeps its `call_id` and its body. The server does not tell it from a new one yet, so a client does not send again by itself a call of unknown outcome.
+ * - A call sent again keeps its `call_id` and its body. The confirmation of a step-up sent again is answered with what became of the first, or that it is not known. A login sent again is refused, as its challenge was used. A client does not send any other call of unknown outcome again by itself.
  * - A new field of a request is optional, or comes under a new version of the path: the server would refuse an older client, which leaves it out.
  *
  * The server is never as lenient: what a client sends and the server does not know is refused.
@@ -50,12 +50,16 @@ export type Unknown = string & { readonly [unknown]: true };
 
 export type ErrorCode =
   | "gateway.bad_host"
+  | "gateway.other_host"
+  | "gateway.cross_site"
   | "gateway.not_found"
   | "gateway.method_not_allowed"
   | "gateway.query_refused"
   | "gateway.body_refused"
   | "gateway.body_invalid"
   | "gateway.body_too_large"
+  | "gateway.body_not_json"
+  | "gateway.body_too_slow"
   | "gateway.core_unavailable"
   | "gateway.outcome_unknown"
   | "gateway.unexpected_reply"
@@ -63,16 +67,37 @@ export type ErrorCode =
   | "core.busy"
   | "core.no_answer"
   | "core.unsendable"
-  | "core.unsupported";
+  | "core.unsupported"
+  | "core.storage_unavailable"
+  | "core.not_recorded"
+  | "instance.no_name"
+  | "login.refused"
+  | "passkey.changed"
+  | "login.expired"
+  | "registration.expired"
+  | "registration.refused"
+  | "session.ended"
+  | "step_up.unknown"
+  | "step_up.altered"
+  | "step_up.used"
+  | "step_up.expired"
+  | "step_up.refused"
+  | "step_up.failed"
+  | "step_up.unrecorded"
+  | "step_up.in_doubt";
 
 export type ErrorMessageKey =
   | "error.gateway.bad_host"
+  | "error.gateway.other_host"
+  | "error.gateway.cross_site"
   | "error.gateway.not_found"
   | "error.gateway.method_not_allowed"
   | "error.gateway.query_refused"
   | "error.gateway.body_refused"
   | "error.gateway.body_invalid"
   | "error.gateway.body_too_large"
+  | "error.gateway.body_not_json"
+  | "error.gateway.body_too_slow"
   | "error.gateway.core_unavailable"
   | "error.gateway.outcome_unknown"
   | "error.gateway.unexpected_reply"
@@ -80,7 +105,24 @@ export type ErrorMessageKey =
   | "error.core.busy"
   | "error.core.no_answer"
   | "error.core.unsendable"
-  | "error.core.unsupported";
+  | "error.core.unsupported"
+  | "error.core.storage_unavailable"
+  | "error.core.not_recorded"
+  | "error.instance.no_name"
+  | "error.login.refused"
+  | "error.passkey.changed"
+  | "error.login.expired"
+  | "error.registration.expired"
+  | "error.registration.refused"
+  | "error.session.ended"
+  | "error.step_up.unknown"
+  | "error.step_up.altered"
+  | "error.step_up.used"
+  | "error.step_up.expired"
+  | "error.step_up.refused"
+  | "error.step_up.failed"
+  | "error.step_up.unrecorded"
+  | "error.step_up.in_doubt";
 
 export type RetryClass =
   | "retryable"
@@ -114,18 +156,121 @@ export interface InstanceState {
   readonly bootstrap_complete: boolean;
 }
 
+/** What a member is asked to confirm with a passkey. */
+export interface StepUpPrompt {
+  /** The id of the request, which comes back with the assertion. */
+  readonly request_id: Base64Url;
+  /**
+   * The request itself, in the canonical bytes the Core executes. A client shows what they say, and sends
+   * back their SHA-256.
+   */
+  readonly request: Base64Url;
+  /** What the passkey signs. */
+  readonly challenge: Base64Url;
+  /** The relying party: the name of the instance. */
+  readonly rp_id: string;
+  /** How long the browser may ask the member, in seconds. */
+  readonly timeout_seconds: Uint16;
+}
+
+/** What a browser gives `navigator.credentials.get` to log a member in. */
+export interface LoginChallenge {
+  /** Comes back with the assertion. */
+  readonly token: Base64Url;
+  /** What the passkey signs. */
+  readonly challenge: Base64Url;
+  /** The relying party: the name of the instance. */
+  readonly rp_id: string;
+  /** How long the browser may ask the member, in seconds. */
+  readonly timeout_seconds: Uint16;
+}
+
+/** Who is logged in. */
+export interface SessionState {
+  /** The member. */
+  readonly member: Id;
+}
+
+/** What a passkey gave, each part as the browser has it. */
+export interface PasskeyAssertion {
+  /** The id of the passkey. */
+  readonly credential_id: Base64Url;
+  /** `clientDataJSON`. */
+  readonly client_data: Base64Url;
+  /** `authenticatorData`. */
+  readonly authenticator_data: Base64Url;
+  /** `signature`. */
+  readonly signature: Base64Url;
+  /** `userHandle`. */
+  readonly user_handle: Base64Url;
+}
+
+/** A login. */
+export interface Login {
+  /** The token of the challenge. */
+  readonly token: Base64Url;
+  /** What the passkey gave for it. */
+  readonly assertion: PasskeyAssertion;
+}
+
+/** What a logout ends. */
+export type LogoutScope =
+  /** The session of this browser. What the member unlocked stays unlocked until its own end. */
+  | { readonly kind: "this_session" };
+
+/** What became of what a member confirmed. */
+export type StepUpResult =
+  /** It is done. */
+  | { readonly kind: "done" };
+
+/** A confirmation. */
+export interface StepUp {
+  /** The id of the request. */
+  readonly request_id: Base64Url;
+  /** The SHA-256 of the request the member was shown. */
+  readonly request_hash: Base64Url;
+  /** What the passkey gave for it. */
+  readonly assertion: PasskeyAssertion;
+}
+
 /** Every request a client can make. */
 export const routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
   instance: { method: "GET", path: "/api/v1/instance", changesState: false },
+  /** Begins a login. The server keeps nothing of it. */
+  loginChallenge: { method: "POST", path: "/api/v1/login/challenge", changesState: false },
+  /** Logs a member in. The session is in a cookie no script reads. */
+  login: { method: "POST", path: "/api/v1/login", changesState: true },
+  /** Who is logged in. It does not make the session last longer. */
+  session: { method: "GET", path: "/api/v1/session", changesState: false },
+  /** Logs out. */
+  logout: { method: "POST", path: "/api/v1/logout", changesState: true },
+  /** Confirms a request that waits for it, which the server then executes. */
+  stepUp: { method: "POST", path: "/api/v1/step-up", changesState: true },
 } as const;
 
 /** What is sent to each of those that change something. The others take no body. */
 export interface Calls {
+  /** Logs a member in. The session is in a cookie no script reads. */
+  readonly login: Call<Login>;
+  /** Logs out. */
+  readonly logout: Call<LogoutScope>;
+  /** Confirms a request that waits for it, which the server then executes. */
+  readonly stepUp: Call<StepUp>;
 }
 
 /** What each of them is answered, when it is not an `ApiError`. */
 export interface Answers {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
   readonly instance: InstanceState;
+  /** Begins a login. The server keeps nothing of it. */
+  readonly loginChallenge: LoginChallenge;
+  /** Logs a member in. The session is in a cookie no script reads. */
+  readonly login: SessionState;
+  /** Who is logged in. It does not make the session last longer. */
+  readonly session: SessionState;
+  /** Logs out. */
+  readonly logout: LogoutScope;
+  /** Confirms a request that waits for it, which the server then executes. */
+  readonly stepUp: StepUpResult;
 }

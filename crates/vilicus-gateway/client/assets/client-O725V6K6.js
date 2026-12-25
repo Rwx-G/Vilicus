@@ -584,7 +584,17 @@ var logo_default = "/assets/logo-ZCW4GVCT.svg";
 // src/api/client-api.generated.ts
 var routes = {
   /** What anybody who reaches the instance may know of it, before a sign-in. */
-  instance: { method: "GET", path: "/api/v1/instance", changesState: false }
+  instance: { method: "GET", path: "/api/v1/instance", changesState: false },
+  /** Begins a login. The server keeps nothing of it. */
+  loginChallenge: { method: "POST", path: "/api/v1/login/challenge", changesState: false },
+  /** Logs a member in. The session is in a cookie no script reads. */
+  login: { method: "POST", path: "/api/v1/login", changesState: true },
+  /** Who is logged in. It does not make the session last longer. */
+  session: { method: "GET", path: "/api/v1/session", changesState: false },
+  /** Logs out. */
+  logout: { method: "POST", path: "/api/v1/logout", changesState: true },
+  /** Confirms a request that waits for it, which the server then executes. */
+  stepUp: { method: "POST", path: "/api/v1/step-up", changesState: true }
 };
 
 // src/api/request.ts
@@ -641,6 +651,10 @@ var texts = {
   "error.not_retryable": "Vilicus refused this. Trying again will not help.",
   "error.unknown_outcome": "It is not known whether this was done. Check before you try again.",
   "error.gateway.bad_host": "The address of this page is not one Vilicus accepts.",
+  "error.gateway.other_host": "The address of this page is not the name of this Vilicus. Open it by its name.",
+  "error.gateway.cross_site": "Vilicus takes this only from its own page. Load the page again.",
+  "error.gateway.body_not_json": "Vilicus does not take this request. Load the page again.",
+  "error.gateway.body_too_slow": "The connection is too slow. Try again in a moment.",
   "error.gateway.not_found": "Vilicus does not have what this page asked for. Load the page again.",
   "error.gateway.method_not_allowed": "Vilicus does not take this request. Load the page again.",
   "error.gateway.query_refused": "Vilicus does not take this request. Load the page again.",
@@ -654,7 +668,24 @@ var texts = {
   "error.core.busy": "It has too much to do. Try again in a moment.",
   "error.core.no_answer": "It is not known whether this was done. Check before you try again.",
   "error.core.unsendable": "Vilicus has an answer it cannot send. Its operator finds more in the journal of the server.",
-  "error.core.unsupported": "This version of Vilicus cannot do this."
+  "error.core.unsupported": "This version of Vilicus cannot do this.",
+  "error.core.storage_unavailable": "It cannot read its data now. Its operator finds more in the journal of the server.",
+  "error.core.not_recorded": "It cannot record this in its audit log now, so it did not do it.",
+  "error.instance.no_name": "This Vilicus has no name yet, and passkeys need one. The person who installed it finishes the setup.",
+  "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask an administrator of the household.",
+  "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus does not accept it any more. Sign in with another one and register this one again, or ask an administrator of the household.",
+  "error.login.expired": "This took too long, or was used already. Sign in again.",
+  "error.registration.expired": "This took too long, or was used already. Begin again.",
+  "error.registration.refused": "Vilicus cannot take this passkey. Try another device.",
+  "error.session.ended": "You are signed out. Sign in again.",
+  "error.step_up.unknown": "Vilicus has nothing to confirm here any more. Begin again.",
+  "error.step_up.altered": "What was confirmed is not what Vilicus was asked. Load the page again.",
+  "error.step_up.used": "This was confirmed or tried already. Begin again.",
+  "error.step_up.expired": "This took too long. Begin again.",
+  "error.step_up.refused": "Vilicus does not accept this passkey here. Begin again with one of yours.",
+  "error.step_up.failed": "You confirmed it, and Vilicus could not do it. Nothing changed.",
+  "error.step_up.unrecorded": "It was done, but it may be missing in the audit log. Tell an administrator of the household.",
+  "error.step_up.in_doubt": "It is not known whether this was done. Check before you try again."
 };
 function text(key) {
   return texts[key];

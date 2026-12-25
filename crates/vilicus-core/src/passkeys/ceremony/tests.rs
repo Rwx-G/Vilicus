@@ -573,7 +573,7 @@ fn a_ceremony_on_localhost_or_an_address_is_refused() {
 /// instance does not take.
 #[test]
 fn the_vectors_of_level_3_are_accepted_or_refused_for_a_reason() {
-    let vectors = vectors();
+    let vectors = vectors("level-3-vectors.json");
     let relying_party = relying_party("example.org");
     let mut accepted = (0, 0);
     for (title, registration, authentication) in &vectors {
@@ -678,11 +678,12 @@ type Ceremony = std::collections::BTreeMap<String, Vec<u8>>;
 
 /// The vectors that `vilicus-proto` has for its readers, each with its title, its registration and its
 /// authentication. The file has one member on each line.
-fn vectors() -> Vec<(String, Ceremony, Ceremony)> {
-    let path = concat!(
+fn vectors(file: &str) -> Vec<(String, Ceremony, Ceremony)> {
+    let directory = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../vilicus-proto/tests/data/webauthn/level-3-vectors.json"
+        "/../vilicus-proto/tests/data/webauthn"
     );
+    let path = std::path::Path::new(directory).join(file);
     let file = std::fs::read_to_string(path).expect("the vectors");
     let mut cases: Vec<(String, Ceremony, Ceremony)> = Vec::new();
     let mut is_registration = true;

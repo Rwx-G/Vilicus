@@ -438,7 +438,7 @@ pub(crate) fn base64url(bytes: &[u8]) -> String {
 }
 
 /// The bytes of `text`, `None` unless it is the one text they have.
-pub(super) fn bytes(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn bytes(text: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(text.len() / 4 * 3 + 2);
     let (mut bits, mut held) = (0_u32, 0);
     for digit in text.bytes() {

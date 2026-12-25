@@ -208,6 +208,7 @@ stored! {
         SecurityDelaysSuspended = "security_delays_suspended" { cause },
         SuspensionAcknowledged = "suspension_acknowledged" { by },
         WrappersMissing = "wrappers_missing" {},
+        PasskeyCounter = "passkey_counter" { member },
         WrappersUnchecked = "wrappers_unchecked" {},
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},

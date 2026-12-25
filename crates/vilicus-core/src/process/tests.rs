@@ -254,7 +254,15 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
     let started = |runtime: &Runtime| {
         let directory = optional(&directory);
         let sockets = prepare(runtime, &execution, &paths, &directory, &Stop::default())?;
-        listen_gateway(sockets.as_ref().expect("open"));
+        let sockets = sockets.as_ref().expect("open");
+        let access = access_of(&execution);
+        listen_gateway(
+            sockets,
+            Arc::new(units_helper()),
+            Setup::default(),
+            access,
+            execution.trail(),
+        );
         Ok(())
     };
     until_ended(runtime, &execution, started).expect("started");

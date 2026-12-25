@@ -6,17 +6,27 @@
 //! [`ClientJson`], a declared type or a declared error, which only `vilicus-proto` makes. What hyper refuses itself
 //! has a status and no body, or no answer at all.
 
+use std::future::poll_fn;
 use std::net::IpAddr;
+use std::pin::Pin;
+use std::time::Duration;
 
+use hyper::body::{Body, Bytes};
 use hyper::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, HeaderValue,
-    X_CONTENT_TYPE_OPTIONS,
+    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
+    HeaderValue, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
 };
+use hyper::http::request::Parts;
+use hyper::http::uri::Authority;
 use hyper::{Method, Response, StatusCode, Uri};
+use tokio::time::timeout;
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
 use vilicus_types::ClientFacingError;
 
 use crate::client::{AskError, Core};
+use crate::{cookie, host};
+
+const JSON: &str = "application/json";
 
 /// The status that goes with an error. A client reads the error.
 const fn status(error: ApiError) -> StatusCode {
@@ -24,17 +34,37 @@ const fn status(error: ApiError) -> StatusCode {
         ApiError::BadHost | ApiError::QueryRefused | ApiError::BodyInvalid => {
             StatusCode::BAD_REQUEST
         }
-        ApiError::NotFound => StatusCode::NOT_FOUND,
+        // Not 401, which names a scheme of HTTP to sign in with: there is none here.
+        ApiError::CrossSite
+        | ApiError::SessionEnded
+        | ApiError::LoginRefused
+        | ApiError::PasskeyChanged
+        | ApiError::RegistrationRefused
+        | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
+        ApiError::NotFound | ApiError::StepUpUnknown => StatusCode::NOT_FOUND,
+        ApiError::NoInstanceName
+        | ApiError::LoginExpired
+        | ApiError::RegistrationExpired
+        | ApiError::StepUpAltered
+        | ApiError::StepUpUsed
+        | ApiError::StepUpExpired
+        | ApiError::StepUpFailed => StatusCode::CONFLICT,
+        ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
+        ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ApiError::BodyTooSlow => StatusCode::REQUEST_TIMEOUT,
         ApiError::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
         ApiError::BodyRefused | ApiError::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         ApiError::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
-        ApiError::UnexpectedReply => StatusCode::BAD_GATEWAY,
-        ApiError::CoreUnavailable | ApiError::Stopping | ApiError::Busy => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
-        ApiError::OutcomeUnknown | ApiError::NoAnswer | ApiError::Unsendable => {
-            StatusCode::GATEWAY_TIMEOUT
-        }
+        ApiError::UnexpectedReply | ApiError::StepUpUnrecorded => StatusCode::BAD_GATEWAY,
+        ApiError::CoreUnavailable
+        | ApiError::Stopping
+        | ApiError::Busy
+        | ApiError::StorageUnavailable
+        | ApiError::NotRecorded => StatusCode::SERVICE_UNAVAILABLE,
+        ApiError::OutcomeUnknown
+        | ApiError::NoAnswer
+        | ApiError::Unsendable
+        | ApiError::StepUpInDoubt => StatusCode::GATEWAY_TIMEOUT,
     }
 }
 
@@ -61,43 +91,115 @@ fn route(method: &Method, uri: &Uri) -> Result<&'static Route, Box<Response<Clie
     Ok(route)
 }
 
-/// Answers the request for `uri` with `method`, of a client at the address `from` ([`Core::ask`]).
+/// Answers a request with this `head`, for `host`, of a client at the address `from` ([`Core::ask`]). `body` is what
+/// hyper reads of it, and comes within `time`, or does not count.
 pub(crate) async fn answer(
     core: &Core,
     from: Option<IpAddr>,
-    method: &Method,
-    uri: &Uri,
-    has_body: bool,
+    host: &Authority,
+    head: &Parts,
+    body: impl Body<Data = Bytes> + Unpin,
+    time: Duration,
 ) -> Response<ClientJson> {
-    match route(method, uri) {
-        Ok(route) => match answer_of(core, from, route, has_body).await {
-            Ok(answer) => written(StatusCode::OK, answer),
-            Err(error) => refusal(error),
-        },
-        Err(refusal) => *refusal,
+    let route = match route(&head.method, &head.uri) {
+        Ok(route) => route,
+        Err(refusal) => return *refusal,
+    };
+    if !host::is_own_page(&head.method, &head.headers, host) {
+        return refusal(ApiError::CrossSite);
     }
+    match answer_of(core, from, route, &head.headers, body, time).await {
+        Ok((answer, cookie)) => {
+            let mut response = written(StatusCode::OK, answer);
+            if let Some(cookie) = cookie {
+                response.headers_mut().insert(SET_COOKIE, cookie);
+            }
+            response
+        }
+        Err(error) => refusal(error),
+    }
+}
+
+/// The most bytes of a body. `[ASSUMPTION]`: the longest of the API is a confirmation, of a few thousand.
+const BODY_LEN: usize = 32 * 1024;
+
+/// Reads the body of a request to `route`, if it has one. None is read for a route that takes none.
+async fn body_of(
+    route: &Route,
+    headers: &HeaderMap,
+    mut body: impl Body<Data = Bytes> + Unpin,
+    time: Duration,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    if body.is_end_stream() {
+        return Ok(None);
+    }
+    if !route.changes_state {
+        return Err(ApiError::BodyRefused);
+    }
+    if !is_json(headers) {
+        return Err(ApiError::BodyNotJson);
+    }
+    // Before a byte is read, when the client says how long it is.
+    if usize::try_from(body.size_hint().lower()).map_or(true, |len| len > BODY_LEN) {
+        return Err(ApiError::BodyTooLarge);
+    }
+    let read = async {
+        let mut bytes = Vec::new();
+        while let Some(frame) = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await {
+            // It broke off, or is none of HTTP.
+            let frame = frame.map_err(|_| ApiError::BodyInvalid)?;
+            let data = frame.into_data().unwrap_or_default();
+            if bytes.len() + data.len() > BODY_LEN {
+                return Err(ApiError::BodyTooLarge);
+            }
+            bytes.extend_from_slice(&data);
+        }
+        Ok(bytes)
+    };
+    let read = timeout(time, read).await;
+    read.unwrap_or(Err(ApiError::BodyTooSlow)).map(Some)
+}
+
+/// Whether the body says that it is JSON. A form of a page of another site cannot say so.
+fn is_json(headers: &HeaderMap) -> bool {
+    let mut types = headers.get_all(CONTENT_TYPE).iter();
+    let (Some(one), None) = (types.next(), types.next()) else {
+        return false;
+    };
+    let named = one.to_str().ok().and_then(|text| text.split(';').next());
+    named.is_some_and(|named| named.trim().eq_ignore_ascii_case(JSON))
 }
 
 async fn answer_of(
     core: &Core,
     from: Option<IpAddr>,
     route: &Route,
-    has_body: bool,
-) -> Result<ClientJson, ApiError> {
-    // No body is read yet, since no route takes one: any is empty here, which one that takes a call refuses.
-    let ask = (route.ask)(has_body.then_some(&[]))?;
+    headers: &HeaderMap,
+    body: impl Body<Data = Bytes> + Unpin,
+    time: Duration,
+) -> Result<(ClientJson, Option<HeaderValue>), ApiError> {
+    // What is for who is logged in reads no body of another.
+    let session = route.needs_session.then(|| cookie::session(headers));
+    if session == Some(None) {
+        return Err(ApiError::SessionEnded);
+    }
+    let body = body_of(route, headers, body, time).await?;
+    let ask = (route.ask)(body.as_deref(), session.flatten())?;
     match core.ask(from, ask).await {
-        Ok(reply) => (route.answer)(&reply).ok_or_else(|| {
-            core.other_answers.line(format_args!(
-                "the Core gave another answer than that to {}",
-                route.path
-            ));
-            if route.changes_state {
-                ApiError::OutcomeUnknown
-            } else {
-                ApiError::UnexpectedReply
-            }
-        }),
+        Ok(reply) => match (route.answer)(&reply) {
+            Some(answer) => Ok((answer, cookie::told(reply.session_change()))),
+            None => Err({
+                core.other_answers.line(format_args!(
+                    "the Core gave another answer than that to {}",
+                    route.path
+                ));
+                if route.changes_state {
+                    ApiError::OutcomeUnknown
+                } else {
+                    ApiError::UnexpectedReply
+                }
+            }),
+        },
         Err(error) => Err(told(core, &error, route)),
     }
 }
@@ -153,7 +255,7 @@ fn written(status: StatusCode, body: ClientJson) -> Response<ClientJson> {
     *response.status_mut() = status;
     let headers = response.headers_mut();
     for (name, value) in [
-        (CONTENT_TYPE, "application/json"),
+        (CONTENT_TYPE, JSON),
         (CACHE_CONTROL, "no-store"),
         (X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (

@@ -34,6 +34,10 @@
 //! [`UtcMillis`]: vilicus_types::UtcMillis
 //! [`ByteString`]: crate::wire::ByteString
 
+use vilicus_types::Id;
+
+use crate::wire::ByteString;
+
 mod call;
 mod error;
 mod json;
@@ -44,8 +48,8 @@ mod typescript;
 
 pub use call::Call;
 pub use error::ApiError;
-pub(crate) use json::base64url;
 pub use json::{ClientJson, ClientType, JsonRefused};
+pub(crate) use json::{base64url, bytes as from_base64url};
 pub use route::{Ask, Method, ROUTES, Route};
 
 /// Writes `value` as a client gets it.
@@ -216,7 +220,7 @@ macro_rules! hides_contents {
     not(any(test, feature = "testing")),
     expect(
         unused_macros,
-        reason = "no choice is in the API yet; the sample has one"
+        reason = "no choice of the API carries anything yet; that of the sample does"
     )
 )]
 macro_rules! second {
@@ -234,6 +238,99 @@ client_type! {
         /// Whether it has its first administrator: a client shows the setup page until then.
         bootstrap_complete: bool,
     }
+}
+
+client_type! {
+    /// What a browser gives `navigator.credentials.get` to log a member in.
+    LoginChallenge {
+        /// Comes back with the assertion.
+        token: ByteString,
+        /// What the passkey signs.
+        challenge: ByteString,
+        /// The relying party: the name of the instance.
+        rp_id: String,
+        /// How long the browser may ask the member, in seconds.
+        timeout_seconds: u16,
+    }
+}
+
+client_type! {
+    /// What a passkey gave, each part as the browser has it.
+    PasskeyAssertion {
+        /// The id of the passkey.
+        credential_id: ByteString,
+        /// `clientDataJSON`.
+        client_data: ByteString,
+        /// `authenticatorData`.
+        authenticator_data: ByteString,
+        /// `signature`.
+        signature: ByteString,
+        /// `userHandle`.
+        user_handle: ByteString,
+    }
+}
+
+client_type! {
+    /// A login.
+    Login {
+        /// The token of the challenge.
+        token: ByteString,
+        /// What the passkey gave for it.
+        assertion: PasskeyAssertion,
+    }
+}
+
+client_type! {
+    /// Who is logged in.
+    SessionState {
+        /// The member.
+        member: Id,
+    }
+}
+
+client_type! {
+    /// What a logout ends.
+    LogoutScope [
+        /// The session of this browser. What the member unlocked stays unlocked until its own end.
+        ThisSession => "this_session",
+    ]
+}
+
+client_type! {
+    /// What a member is asked to confirm with a passkey.
+    StepUpPrompt {
+        /// The id of the request, which comes back with the assertion.
+        request_id: ByteString,
+        /// The request itself, in the canonical bytes the Core executes. A client shows what they say, and sends
+        /// back their SHA-256.
+        request: ByteString,
+        /// What the passkey signs.
+        challenge: ByteString,
+        /// The relying party: the name of the instance.
+        rp_id: String,
+        /// How long the browser may ask the member, in seconds.
+        timeout_seconds: u16,
+    }
+}
+
+client_type! {
+    /// A confirmation.
+    StepUp {
+        /// The id of the request.
+        request_id: ByteString,
+        /// The SHA-256 of the request the member was shown.
+        request_hash: ByteString,
+        /// What the passkey gave for it.
+        assertion: PasskeyAssertion,
+    }
+}
+
+client_type! {
+    /// What became of what a member confirmed.
+    StepUpResult [
+        /// It is done.
+        Done => "done",
+    ]
 }
 
 #[cfg(test)]

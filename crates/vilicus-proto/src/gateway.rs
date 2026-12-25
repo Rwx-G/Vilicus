@@ -7,8 +7,13 @@
 use std::fmt;
 use std::net::IpAddr;
 
-use crate::client::InstanceState;
+use vilicus_types::InstanceName;
+
+use crate::client::{
+    InstanceState, Login, LoginChallenge, LogoutScope, SessionState, StepUp, StepUpResult,
+};
 use crate::message::{Message, RequestBody};
+use crate::session::SessionSecret;
 use crate::value::Cbor;
 use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
 
@@ -30,12 +35,35 @@ pub enum GatewayRequest {
     },
     /// What a client may know of the instance before anybody signed in.
     Instance,
+    /// A challenge for a login. The Core keeps nothing of it.
+    LoginChallenge,
+    /// A login, which opens a session.
+    Login(Login),
+    /// Who is logged in. It is no use of the session: its end does not move.
+    Session(SessionSecret),
+    /// A logout.
+    Logout {
+        /// The session it is asked in.
+        session: SessionSecret,
+        /// What it ends.
+        scope: LogoutScope,
+    },
+    /// The confirmation of a request of the session.
+    StepUp {
+        /// The session it is given in.
+        session: SessionSecret,
+        /// What was given.
+        step_up: StepUp,
+    },
 }
 
 impl RequestBody for GatewayRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Listeners { .. } | Self::Instance => false,
+            Self::Listeners { .. } | Self::Instance | Self::LoginChallenge | Self::Session(_) => {
+                false
+            }
+            Self::Login(_) | Self::Logout { .. } | Self::StepUp { .. } => true,
         }
     }
 }
@@ -47,6 +75,20 @@ impl Wire for GatewayRequest {
                 wire::tagged("listeners", wire::record([("setup", setup.to_cbor())]))
             }
             Self::Instance => Cbor::from("instance"),
+            Self::LoginChallenge => Cbor::from("login_challenge"),
+            Self::Login(login) => wire::tagged("login", login.to_cbor()),
+            Self::Session(session) => wire::tagged("session", session.to_cbor()),
+            Self::Logout { session, scope } => wire::tagged(
+                "logout",
+                wire::record([("session", session.to_cbor()), ("scope", scope.to_cbor())]),
+            ),
+            Self::StepUp { session, step_up } => wire::tagged(
+                "step_up",
+                wire::record([
+                    ("session", session.to_cbor()),
+                    ("step_up", step_up.to_cbor()),
+                ]),
+            ),
         }
     }
 
@@ -67,6 +109,25 @@ impl Wire for GatewayRequest {
                 Ok(Self::Listeners { setup })
             }
             "instance" => read.no_payload(TYPE).map(|()| Self::Instance),
+            "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
+            "login" => Login::from_cbor(read.payload(TYPE)?).map(Self::Login),
+            "session" => SessionSecret::from_cbor(read.payload(TYPE)?).map(Self::Session),
+            "logout" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::Logout {
+                    session: fields.required("session")?,
+                    scope: fields.required("scope")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "step_up" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::StepUp {
+                    session: fields.required("session")?,
+                    step_up: fields.required("step_up")?,
+                };
+                fields.finish().map(|()| request)
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -128,6 +189,71 @@ pub enum GatewayReply {
     Listeners(ListenerState),
     /// To [`GatewayRequest::Instance`].
     Instance(InstanceState),
+    /// To [`GatewayRequest::LoginChallenge`].
+    LoginChallenge(LoginChallenge),
+    /// To [`GatewayRequest::Login`]: the session is open.
+    LoggedIn(NewSession),
+    /// To [`GatewayRequest::Session`].
+    Session(SessionState),
+    /// To [`GatewayRequest::Logout`]: the session it was asked in is no more, whether it ended now or before.
+    LoggedOut(LogoutScope),
+    /// To [`GatewayRequest::StepUp`].
+    StepUp(StepUpResult),
+}
+
+/// A session that was just opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSession {
+    /// What the browser shows from now on, in a cookie and nowhere else: the answer to the client is
+    /// [`Self::state`].
+    pub secret: SessionSecret,
+    /// Who logged in.
+    pub state: SessionState,
+}
+
+impl Wire for NewSession {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("secret", self.secret.to_cbor()),
+            ("state", self.state.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "NewSession")?;
+        let session = Self {
+            secret: fields.required("secret")?,
+            state: fields.required("state")?,
+        };
+        fields.finish()?;
+        Ok(session)
+    }
+}
+
+/// What an answer changes in the session the browser holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionChange<'a> {
+    /// Nothing.
+    None,
+    /// The browser holds this one from now on.
+    Opens(&'a SessionSecret),
+    /// The browser holds none any more.
+    Ends,
+}
+
+impl GatewayReply {
+    /// What the browser that gets this holds from now on.
+    pub const fn session_change(&self) -> SessionChange<'_> {
+        match self {
+            Self::LoggedIn(session) => SessionChange::Opens(&session.secret),
+            Self::LoggedOut(_) => SessionChange::Ends,
+            Self::Listeners(_)
+            | Self::Instance(_)
+            | Self::LoginChallenge(_)
+            | Self::Session(_)
+            | Self::StepUp(_) => SessionChange::None,
+        }
+    }
 }
 
 impl Wire for GatewayReply {
@@ -135,6 +261,11 @@ impl Wire for GatewayReply {
         match self {
             Self::Listeners(state) => wire::tagged("listeners", state.to_cbor()),
             Self::Instance(state) => wire::tagged("instance", state.to_cbor()),
+            Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
+            Self::LoggedIn(session) => wire::tagged("logged_in", session.to_cbor()),
+            Self::Session(state) => wire::tagged("session", state.to_cbor()),
+            Self::LoggedOut(scope) => wire::tagged("logged_out", scope.to_cbor()),
+            Self::StepUp(result) => wire::tagged("step_up", result.to_cbor()),
         }
     }
 
@@ -145,6 +276,11 @@ impl Wire for GatewayReply {
         match read.name {
             "listeners" => ListenerState::from_cbor(payload).map(Self::Listeners),
             "instance" => InstanceState::from_cbor(payload).map(Self::Instance),
+            "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
+            "logged_in" => NewSession::from_cbor(payload).map(Self::LoggedIn),
+            "session" => SessionState::from_cbor(payload).map(Self::Session),
+            "logged_out" => LogoutScope::from_cbor(payload).map(Self::LoggedOut),
+            "step_up" => StepUpResult::from_cbor(payload).map(Self::StepUp),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -159,21 +295,64 @@ pub struct ListenerState {
     /// The certificate of the setup listener; `None` once the instance certificate is installed, and the
     /// listener then ends (D138).
     pub temporary: Option<TemporaryCertificate>,
+    /// What the instance is called, which decides for what host a request may be (Story 7.6, AC10).
+    pub naming: Naming,
+}
+
+/// What an instance is called.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Naming {
+    /// The Core cannot read it now. It is not to be taken for an instance without a name.
+    Unread,
+    /// It has no name yet.
+    Unnamed,
+    /// Its name.
+    Named(InstanceName),
+}
+
+impl Wire for Naming {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Unread => Cbor::from("unread"),
+            Self::Unnamed => Cbor::from("unnamed"),
+            Self::Named(name) => wire::tagged("named", Cbor::from(name.as_str())),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "Naming";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "unread" => read.no_payload(TYPE).map(|()| Self::Unread),
+            "unnamed" => read.no_payload(TYPE).map(|()| Self::Unnamed),
+            "named" => InstanceName::new(&String::from_cbor(read.payload(TYPE)?)?)
+                .map(Self::Named)
+                .ok_or(DecodeError::Invalid {
+                    type_name: TYPE,
+                    reason: "it is no name of an instance",
+                }),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
 }
 
 impl Wire for ListenerState {
     fn to_cbor(&self) -> Cbor {
         let temporary = self.temporary.as_ref();
         wire::record(
-            [("bootstrap_complete", self.bootstrap_complete.to_cbor())]
-                .into_iter()
-                .chain(temporary.map(|made| ("temporary", made.to_cbor()))),
+            [
+                ("bootstrap_complete", self.bootstrap_complete.to_cbor()),
+                ("naming", self.naming.to_cbor()),
+            ]
+            .into_iter()
+            .chain(temporary.map(|made| ("temporary", made.to_cbor()))),
         )
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let mut fields = Fields::open(value, "ListenerState")?;
         let state = Self {
+            naming: fields.required("naming")?,
             bootstrap_complete: fields.required("bootstrap_complete")?,
             temporary: fields.optional("temporary")?,
         };
@@ -224,7 +403,8 @@ impl Wire for TemporaryCertificate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{decode, encode};
+    use crate::client::sample;
+    use crate::wire::{ByteString, decode, encode};
 
     fn addresses(count: usize) -> Vec<ListenerAddress> {
         (0..count)
@@ -239,14 +419,41 @@ mod tests {
             .collect()
     }
 
+    fn secret() -> SessionSecret {
+        SessionSecret::from_bytes([0xc9; crate::session::SESSION_SECRET_LEN])
+    }
+
     #[test]
-    fn every_request_round_trips_and_none_writes() {
+    fn every_request_round_trips_and_says_whether_it_writes() {
         let listeners = [0, 1, 2, MAX_SETUP_ADDRESSES].map(|count| GatewayRequest::Listeners {
             setup: addresses(count),
         });
-        for request in listeners.into_iter().chain([GatewayRequest::Instance]) {
+        let others = [
+            GatewayRequest::Instance,
+            GatewayRequest::LoginChallenge,
+            GatewayRequest::Login(sample::login()),
+            GatewayRequest::Session(secret()),
+            GatewayRequest::Logout {
+                session: secret(),
+                scope: LogoutScope::ThisSession,
+            },
+            GatewayRequest::StepUp {
+                session: secret(),
+                step_up: sample::step_up(),
+            },
+        ];
+        for request in listeners.into_iter().chain(others) {
             let bytes = encode(&request).expect("in the profile");
-            assert!(!request.writes());
+            let writes = match request {
+                GatewayRequest::Listeners { .. }
+                | GatewayRequest::Instance
+                | GatewayRequest::LoginChallenge
+                | GatewayRequest::Session(_) => false,
+                GatewayRequest::Login(_)
+                | GatewayRequest::Logout { .. }
+                | GatewayRequest::StepUp { .. } => true,
+            };
+            assert_eq!(request.writes(), writes);
             assert_eq!(decode::<GatewayRequest>(&bytes), Ok(request));
         }
     }
@@ -282,21 +489,75 @@ mod tests {
         }
     }
 
+    fn replies() -> Vec<GatewayReply> {
+        let name = InstanceName::new("home.example.org").expect("a name");
+        let namings = [Naming::Unread, Naming::Unnamed, Naming::Named(name)];
+        let mut replies: Vec<GatewayReply> = [None, Some(temporary())]
+            .into_iter()
+            .flat_map(|temporary| {
+                namings.clone().map(|naming| ListenerState {
+                    bootstrap_complete: naming == Naming::Unnamed,
+                    temporary: temporary.clone(),
+                    naming,
+                })
+            })
+            .map(GatewayReply::Listeners)
+            .collect();
+        let state = SessionState {
+            member: sample::member(),
+        };
+        replies.extend([
+            GatewayReply::Instance(InstanceState {
+                bootstrap_complete: true,
+            }),
+            GatewayReply::LoginChallenge(LoginChallenge {
+                token: ByteString(vec![1; 24]),
+                challenge: ByteString(vec![2; 32]),
+                rp_id: "home.example.org".into(),
+                timeout_seconds: 300,
+            }),
+            GatewayReply::LoggedIn(NewSession {
+                secret: secret(),
+                state: state.clone(),
+            }),
+            GatewayReply::Session(state),
+            GatewayReply::LoggedOut(LogoutScope::ThisSession),
+            GatewayReply::StepUp(StepUpResult::Done),
+        ]);
+        replies
+    }
+
     #[test]
     fn every_reply_round_trips() {
-        let states = [false, true].into_iter().flat_map(|bootstrap_complete| {
-            let listeners = [None, Some(temporary())].map(|temporary| {
-                GatewayReply::Listeners(ListenerState {
-                    bootstrap_complete,
-                    temporary,
-                })
-            });
-            let instance = GatewayReply::Instance(InstanceState { bootstrap_complete });
-            listeners.into_iter().chain([instance])
-        });
-        for reply in states {
+        for reply in replies() {
             let bytes = encode(&reply).expect("in the profile");
             assert_eq!(decode::<GatewayReply>(&bytes), Ok(reply));
+        }
+    }
+
+    /// The browser is given a session by a login alone, loses it by a logout alone, and the answer to the client
+    /// has nothing of it.
+    #[test]
+    fn a_session_is_in_no_answer_to_a_client() {
+        for reply in replies() {
+            let expected = match reply {
+                GatewayReply::LoggedIn(_) => SessionChange::Opens(&secret()),
+                GatewayReply::LoggedOut(_) => SessionChange::Ends,
+                _ => SessionChange::None,
+            };
+            assert_eq!(reply.session_change(), expected);
+            for route in crate::client::ROUTES {
+                let told = (route.answer)(&reply).map(|told| told.as_str().to_owned());
+                assert!(!told.unwrap_or_default().contains(&secret().to_text()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_none_of_an_instance_is_refused() {
+        for name in ["", "localhost", "10.0.0.10", "Home.example.org"] {
+            let value = wire::tagged("named", Cbor::from(name));
+            assert!(Naming::from_cbor(&value).is_err(), "{name}");
         }
     }
 

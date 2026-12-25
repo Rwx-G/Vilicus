@@ -17,13 +17,16 @@ use rustls::{
     SupportedProtocolVersion,
 };
 use vilicus_proto::SocketKind;
-use vilicus_proto::client::InstanceState;
+use vilicus_proto::client::{InstanceState, LoginChallenge, SessionState, StepUpResult};
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
-    GatewayMessage, GatewayReply, GatewayRequest, ListenerState, TemporaryCertificate,
+    GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession,
+    TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
-use vilicus_types::ClientError;
+use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
+use vilicus_proto::wire::ByteString;
+use vilicus_types::{ClientError, Id, UtcMillis};
 
 /// How long a test waits for what must come.
 pub(crate) const SOON: Duration = Duration::from_secs(10);
@@ -210,6 +213,16 @@ pub(crate) fn pem(label: &str, der: &[u8]) -> String {
 /// What the Core of a test answers.
 pub(crate) type Answer = Result<GatewayReply, ClientError>;
 
+/// The session of whoever logs in at [`FakeCore`].
+pub(crate) fn secret() -> SessionSecret {
+    SessionSecret::from_bytes([0xc9; SESSION_SECRET_LEN])
+}
+
+/// Who that is.
+pub(crate) fn member() -> Id {
+    Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
+}
+
 /// A Core on a socket of its own, whose state the test changes.
 pub(crate) struct FakeCore {
     pub(crate) socket: PathBuf,
@@ -230,6 +243,21 @@ impl FakeCore {
                 GatewayRequest::Instance => GatewayReply::Instance(InstanceState {
                     bootstrap_complete: state.bootstrap_complete,
                 }),
+                GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(LoginChallenge {
+                    token: ByteString(vec![1; 24]),
+                    challenge: ByteString(vec![2; 32]),
+                    rp_id: "home.example.org".to_owned(),
+                    timeout_seconds: 300,
+                }),
+                GatewayRequest::Login(_) => GatewayReply::LoggedIn(NewSession {
+                    secret: secret(),
+                    state: SessionState { member: member() },
+                }),
+                GatewayRequest::Session(_) => {
+                    GatewayReply::Session(SessionState { member: member() })
+                }
+                GatewayRequest::Logout { scope, .. } => GatewayReply::LoggedOut(scope.clone()),
+                GatewayRequest::StepUp { .. } => GatewayReply::StepUp(StepUpResult::Done),
             }))
         });
         core.state = state;
@@ -276,6 +304,7 @@ impl FakeCore {
 pub(crate) const NOT_SET_UP: ListenerState = ListenerState {
     bootstrap_complete: false,
     temporary: None,
+    naming: Naming::Unnamed,
 };
 
 fn serve(
@@ -389,7 +418,7 @@ impl Got {
 pub(crate) fn get(stream: &mut (impl Read + Write), path: &str) -> io::Result<Got> {
     exchange(
         stream,
-        &format!("GET {path} HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"),
+        &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
     )
 }
 

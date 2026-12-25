@@ -5,8 +5,12 @@ use vilicus_types::CallId;
 
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
-use crate::client::{ApiError, ClientJson, InstanceState, to_json};
-use crate::gateway::{GatewayReply, GatewayRequest};
+use crate::client::{
+    ApiError, Call, ClientJson, InstanceState, Login, LoginChallenge, LogoutScope, SessionState,
+    StepUp, StepUpResult, to_json,
+};
+use crate::gateway::{GatewayReply, GatewayRequest, NewSession};
+use crate::session::SessionSecret;
 
 /// The method of a route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +50,9 @@ impl Ask {
     }
 }
 
+/// Makes what the Core is asked of a body and a session, or of none.
+pub type Asking = fn(Option<&[u8]>, Option<SessionSecret>) -> Result<Ask, ApiError>;
+
 /// One request a client can make.
 #[derive(Debug)]
 pub struct Route {
@@ -58,8 +65,10 @@ pub struct Route {
     /// Whether it may change anything, which is whether it takes a [`Call`](super::Call). A route of
     /// [`Method::Get`] that does, does not compile.
     pub changes_state: bool,
-    /// What the Core is asked for a request with this body, or with none.
-    pub ask: fn(Option<&[u8]>) -> Result<Ask, ApiError>,
+    /// Whether it is for who is logged in alone. The others are given no session, and so cannot use one.
+    pub needs_session: bool,
+    /// What the Core is asked for a request with this body, or with none, in this session, or in none.
+    pub ask: Asking,
     /// What the client gets of the reply; `None` for the reply to another request.
     pub answer: fn(&GatewayReply) -> Option<ClientJson>,
     #[cfg(test)]
@@ -75,8 +84,36 @@ pub struct Route {
     pub(super) shape: &'static Shape,
 }
 
-/// What differs between a route that `reads` and one that `changes`: a route is one or the other.
+/// What differs between a route that `reads` and one that `changes`, each for anybody or `in_session`: a route is
+/// one of the four.
 macro_rules! of_route {
+    (needs_session in_session $($rest:tt)*) => {
+        true
+    };
+    (needs_session $($rest:tt)*) => {
+        false
+    };
+    (ask in_session reads $request:expr) => {
+        |body, session| match (body, session) {
+            (Some(_), _) => Err(ApiError::BodyRefused),
+            (None, None) => Err(ApiError::SessionEnded),
+            (None, Some(session)) => Ok(Ask::read(($request)(session))),
+        }
+    };
+    (ask in_session changes $body:ty => $request:expr) => {
+        |body, session| {
+            let call = body.and_then(|body| $crate::client::from_json::<Call<$body>>(body).ok());
+            let Call { call_id, body } = call.ok_or(ApiError::BodyInvalid)?;
+            let session = session.ok_or(ApiError::SessionEnded)?;
+            Ok(Ask {
+                request: ($request)(session, body),
+                call_id: Some(call_id),
+            })
+        }
+    };
+    ($what:ident in_session $($rest:tt)*) => {
+        of_route!($what $($rest)*)
+    };
     (changes_state reads $request:expr) => {
         false
     };
@@ -84,13 +121,13 @@ macro_rules! of_route {
         true
     };
     (ask reads $request:expr) => {
-        |body| match body {
+        |body, _| match body {
             None => Ok(Ask::read($request)),
             Some(_) => Err(ApiError::BodyRefused),
         }
     };
     (ask changes $body:ty => $request:expr) => {
-        |body| {
+        |body, _| {
             let call = body.and_then(|body| $crate::client::from_json::<Call<$body>>(body).ok());
             let Call { call_id, body } = call.ok_or(ApiError::BodyInvalid)?;
             Ok(Ask {
@@ -119,9 +156,20 @@ macro_rules! of_route {
     };
 }
 
+/// What a client gets of the reply: all of it, or the `$part` of it that is for a client.
+macro_rules! of_answer {
+    () => {
+        |answer| answer
+    };
+    ($part:expr) => {
+        $part
+    };
+}
+
 /// Declares a table. Each path is given without the prefix, which is added to all. A route `reads:` a request of
 /// the Core, or `changes:` something with a body, given as its type and what makes the request of it: it is then
-/// sent as a [`Call`](super::Call). Such a route also has a `sample:` of its body, which the tests alone compile:
+/// sent as a [`Call`](super::Call). With the scope `in_session`, who is not logged in is refused, and the request
+/// is made of the session too. Such a route also has a `sample:` of its body, which the tests alone compile:
 /// they make its request, and look whether it writes.
 macro_rules! client_routes {
     ($(#[$attribute:meta])* $table:ident: $(
@@ -129,9 +177,10 @@ macro_rules! client_routes {
         $name:ident {
             method: $method:ident,
             path: $path:literal,
+            $(scope: $scope:ident,)?
             $(reads: $read:expr,)?
             $(changes: $body:ty => $change:expr, sample: $sample:expr,)?
-            answer: $reply:ident($answer:ty),
+            answer: $reply:ident($answer:ty) $(of $part:expr)?,
         }
     )+) => {
         $(#[$attribute])*
@@ -140,18 +189,22 @@ macro_rules! client_routes {
                 name: stringify!($name),
                 method: Method::$method,
                 path: concat!("/api/v1/", $path),
-                changes_state: of_route!(changes_state $(reads $read)? $(changes $body => $change)?),
-                ask: of_route!(ask $(reads $read)? $(changes $body => $change)?),
+                changes_state: of_route!(changes_state $($scope)? $(reads $read)? $(changes $body => $change)?),
+                needs_session: of_route!(needs_session $($scope)?),
+                ask: of_route!(ask $($scope)? $(reads $read)? $(changes $body => $change)?),
                 answer: |reply| match reply {
-                    GatewayReply::$reply(answer) => Some(to_json::<$answer>(answer)),
+                    GatewayReply::$reply(answer) => {
+                        let part: fn(&_) -> &$answer = of_answer!($($part)?);
+                        Some(to_json::<$answer>(part(answer)))
+                    }
                     _ => None,
                 },
                 #[cfg(test)]
                 doc: &[$($doc),*],
                 #[cfg(test)]
-                call: of_route!(call $(reads $read)? $(changes $body => $change)?),
+                call: of_route!(call $($scope)? $(reads $read)? $(changes $body => $change)?),
                 #[cfg(test)]
-                sample: of_route!(sample $(reads $read)? $(changes $body => $sample)?),
+                sample: of_route!(sample $($scope)? $(reads $read)? $(changes $body => $sample)?),
                 #[cfg(test)]
                 shape: &<$answer>::SHAPE,
             }
@@ -172,6 +225,52 @@ client_routes! {
         reads: GatewayRequest::Instance,
         answer: Instance(InstanceState),
     }
+
+    /// Begins a login. The server keeps nothing of it.
+    loginChallenge {
+        method: Post,
+        path: "login/challenge",
+        reads: GatewayRequest::LoginChallenge,
+        answer: LoginChallenge(LoginChallenge),
+    }
+
+    /// Logs a member in. The session is in a cookie no script reads.
+    login {
+        method: Post,
+        path: "login",
+        changes: Login => GatewayRequest::Login,
+        sample: crate::client::sample::login(),
+        answer: LoggedIn(SessionState) of |session: &NewSession| &session.state,
+    }
+
+    /// Who is logged in. It does not make the session last longer.
+    session {
+        method: Get,
+        path: "session",
+        scope: in_session,
+        reads: GatewayRequest::Session,
+        answer: Session(SessionState),
+    }
+
+    /// Logs out.
+    logout {
+        method: Post,
+        path: "logout",
+        scope: in_session,
+        changes: LogoutScope => |session, scope| GatewayRequest::Logout { session, scope },
+        sample: LogoutScope::ThisSession,
+        answer: LoggedOut(LogoutScope),
+    }
+
+    /// Confirms a request that waits for it, which the server then executes.
+    stepUp {
+        method: Post,
+        path: "step-up",
+        scope: in_session,
+        changes: StepUp => |session, step_up| GatewayRequest::StepUp { session, step_up },
+        sample: crate::client::sample::step_up(),
+        answer: StepUp(StepUpResult),
+    }
 }
 
 /// Whether each route that changes something has a method that may (Story 7.2, AC4).
@@ -189,7 +288,7 @@ const fn every_get_only_reads(routes: &[Route]) -> bool {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::client::Call;
+
     use crate::client::sample::Nested;
     use crate::message::RequestBody;
 
@@ -245,27 +344,69 @@ pub(super) mod tests {
         let [look, change] = SAMPLE_ROUTES else {
             panic!("two routes");
         };
-        assert_eq!((look.ask)(None), Ok(Ask::read(GatewayRequest::Instance)));
+        assert_eq!(
+            (look.ask)(None, None),
+            Ok(Ask::read(GatewayRequest::Instance))
+        );
         for body in ["", CALL] {
             assert_eq!(
-                (look.ask)(Some(body.as_bytes())),
+                (look.ask)(Some(body.as_bytes()), None),
                 Err(ApiError::BodyRefused)
             );
         }
-        let ask = (change.ask)(Some(CALL.as_bytes())).expect("a call");
+        let ask = (change.ask)(Some(CALL.as_bytes()), None).expect("a call");
         let id = CallId::parse("5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a").expect("a call id");
         assert_eq!(ask.call_id, Some(id));
-        assert_eq!((change.ask)(None), Err(ApiError::BodyInvalid));
+        assert_eq!((change.ask)(None, None), Err(ApiError::BodyInvalid));
         for body in ["", r#"{"flag":true}"#, r#"{"body":{"flag":true}}"#] {
-            let refused = (change.ask)(Some(body.as_bytes()));
+            let refused = (change.ask)(Some(body.as_bytes()), None);
             assert_eq!(refused, Err(ApiError::BodyInvalid), "{body}");
+        }
+    }
+
+    /// AC1 of Story 7.6: a route for who is logged in asks nothing of the Core without a session, and the others say
+    /// that they need none.
+    #[test]
+    fn a_route_of_a_session_is_refused_without_one() {
+        let mut of_session = 0;
+        for route in ROUTES {
+            let sample = route.sample.map(|sample| sample());
+            let body = sample.as_ref().map(|call| call.as_str().as_bytes());
+            let asked = (route.ask)(body, None);
+            if route.needs_session {
+                of_session += 1;
+                assert_eq!(asked, Err(ApiError::SessionEnded), "{}", route.path);
+            } else {
+                assert!(asked.is_ok(), "{}", route.path);
+            }
+        }
+        assert!(of_session > 0);
+    }
+
+    /// AC5 of Story 7.6 (FR-50, D117): nothing in the table is of a TOTP factor, in its names or in what it takes.
+    #[test]
+    fn no_route_enrols_a_totp_factor() {
+        for route in ROUTES {
+            let sample = route.sample.map(|sample| sample());
+            let sample = sample.as_ref().map_or("", |call| call.as_str());
+            for text in [route.name, route.path, sample, &route.doc.concat()] {
+                let text = text.to_lowercase();
+                assert!(
+                    !text.contains("totp") && !text.contains("otpauth"),
+                    "{text}"
+                );
+            }
         }
     }
 
     /// Whether the request of `route` writes as the route says. The Gateway sends no other to the Core.
     fn is_true_of_its_request(route: &Route) -> bool {
         let sample = route.sample.map(|sample| sample());
-        let ask = (route.ask)(sample.as_ref().map(|call| call.as_str().as_bytes()));
+        let session = Some(SessionSecret::from_bytes([1; 16]));
+        let ask = (route.ask)(
+            sample.as_ref().map(|call| call.as_str().as_bytes()),
+            session,
+        );
         ask.expect("its own sample").request.writes() == route.changes_state
     }
 

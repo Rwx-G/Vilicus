@@ -49,7 +49,7 @@ use vilicus_proto::webauthn::{
     self, AttestationStatement, AuthenticatorData, ClientData, CredentialKey, KeyParameters,
     Unreadable,
 };
-use vilicus_types::{InstanceName, SHA256_LEN};
+use vilicus_types::{ErrorCode, InstanceName, SHA256_LEN};
 
 #[cfg(test)]
 mod tests;
@@ -181,6 +181,9 @@ pub enum Refusal {
     BackupEligibility,
     /// The signature is not of this passkey over these bytes.
     Signature,
+    /// The passkey is registered already, or its member was given another user handle meanwhile. The caller of
+    /// [`RelyingParty::verify_registration`] finds this, which has every passkey.
+    KnownCredential,
     /// The signature counter did not go up: a copy of the passkey may have been used.
     Counter,
 }
@@ -206,8 +209,14 @@ impl Refusal {
             Self::UserHandle => "passkey.user_handle",
             Self::BackupEligibility => "passkey.backup_eligibility",
             Self::Signature => "passkey.signature",
+            Self::KnownCredential => "passkey.known_credential",
             Self::Counter => "passkey.counter",
         }
+    }
+
+    /// The same, as an entry of the audit log has it.
+    pub(crate) fn code(self) -> ErrorCode {
+        ErrorCode::from_static(self.as_str())
     }
 }
 
@@ -309,6 +318,23 @@ impl<P> Stored<P> {
     /// The passkey, as it is stored.
     pub const fn passkey(&self) -> &Passkey {
         &self.passkey
+    }
+
+    /// One of no ceremony, for the tests of what it opens.
+    #[cfg(test)]
+    pub(super) fn for_tests() -> Self {
+        let soft = super::soft_authenticator::SoftPasskey::new("home.example.org", 1);
+        Self {
+            passkey: Passkey {
+                credential_id: soft.credential_id.clone(),
+                user_handle: soft.user_handle,
+                key: webauthn::read_credential_key(&soft.cose_key()).expect("a key"),
+                sign_count: 0,
+                backup_eligible: false,
+                backed_up: false,
+            },
+            purpose: PhantomData,
+        }
     }
 }
 

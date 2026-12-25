@@ -843,6 +843,15 @@ impl CoreDb {
         self.run(|keeper| Ok(keeper.store.transaction(read)?)).await
     }
 
+    /// Runs `work` on the passkeys and the name of the instance, in one transaction: what it reads is what it
+    /// decides on, since no other job runs between.
+    pub(crate) async fn passkeys<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
+    ) -> Result<T, CoreDbError> {
+        self.read(work).await
+    }
+
     /// Whether a suspension lasts. It is said from the reading that showed the doubt, also when the
     /// suspension cannot be written.
     pub(crate) fn clock_trust(&self) -> ClockTrust {

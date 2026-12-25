@@ -13,6 +13,8 @@ mod activation;
 mod address;
 mod api;
 mod client;
+mod cookie;
+mod host;
 mod http;
 mod listener;
 mod log;

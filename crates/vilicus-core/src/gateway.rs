@@ -19,17 +19,19 @@ use std::time::Duration;
 
 use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
-use vilicus_proto::client::InstanceState;
+use vilicus_proto::client::{ApiError, InstanceState, LogoutScope, StepUpResult};
 use vilicus_proto::gateway::{
-    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, TemporaryCertificate,
+    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming, TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_types::{
     ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, is_private_address,
 };
 
+use crate::audit::Trail;
 use crate::clock::{ClockReading, Clocks};
 use crate::log;
+use crate::passkeys::access::Access;
 use crate::sockets::{Connection, Service};
 
 /// The Gateway's unit.
@@ -126,6 +128,7 @@ impl Setup {
     fn listeners(
         &self,
         setup: &[ListenerAddress],
+        naming: Naming,
         now: ClockReading,
     ) -> Result<ListenerState, GatewayRefused> {
         if !setup
@@ -143,6 +146,7 @@ impl Setup {
         Ok(ListenerState {
             bootstrap_complete: state.bootstrap_complete,
             temporary,
+            naming,
         })
     }
 }
@@ -245,12 +249,39 @@ impl std::fmt::Display for Fingerprint {
 /// The service of the Gateway's socket.
 pub(crate) struct GatewayService {
     setup: Arc<Setup>,
+    access: Access,
+    trail: Trail,
     clocks: Arc<dyn Clocks>,
 }
 
 impl GatewayService {
-    pub(crate) fn new(setup: Arc<Setup>, clocks: Arc<dyn Clocks>) -> Self {
-        Self { setup, clocks }
+    pub(crate) fn new(
+        setup: Arc<Setup>,
+        access: Access,
+        trail: Trail,
+        clocks: Arc<dyn Clocks>,
+    ) -> Self {
+        Self {
+            setup,
+            access,
+            trail,
+            clocks,
+        }
+    }
+
+    /// Runs what a client asked to its end, and to its audit entry, also when the Gateway leaves.
+    async fn to_its_end<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+    ) -> Result<T, ClientError> {
+        let running = self.trail.begin();
+        let answering = tokio::spawn(async move {
+            let _running = running;
+            work.await
+        });
+        // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
+        let answer = answering.await.unwrap_or(Err(ApiError::NoAnswer));
+        answer.map_err(|refused| refused.to_client_error())
     }
 }
 
@@ -266,13 +297,49 @@ impl Service for GatewayService {
         _: &Arc<Connection>,
         request: Request<GatewayRequest>,
     ) -> Result<GatewayReply, ClientError> {
+        let (access, call_id) = (self.access.clone(), request.call_id);
         match request.body {
-            GatewayRequest::Listeners { setup } => self
-                .setup
-                .listeners(&setup, self.clocks.read())
-                .map(GatewayReply::Listeners)
-                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Listeners { setup } => {
+                let naming = match access.instance_name().await {
+                    Ok(Some(name)) => Naming::Named(name),
+                    Ok(None) => Naming::Unnamed,
+                    Err(_) => Naming::Unread,
+                };
+                self.setup
+                    .listeners(&setup, naming, self.clocks.read())
+                    .map(GatewayReply::Listeners)
+                    .map_err(|refused| refused.to_client_error())
+            }
             GatewayRequest::Instance => Ok(GatewayReply::Instance(self.setup.instance())),
+            GatewayRequest::LoginChallenge => access
+                .begin_login()
+                .await
+                .map(GatewayReply::LoginChallenge)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Login(login) => self
+                .to_its_end(async move { access.login(&login).await })
+                .await
+                .map(GatewayReply::LoggedIn),
+            GatewayRequest::Session(session) => access
+                .session(&session)
+                .map(GatewayReply::Session)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Logout { session, scope } => {
+                let LogoutScope::ThisSession = scope;
+                let logout = async move {
+                    access.logout(&session).await;
+                    Ok(())
+                };
+                self.to_its_end(logout).await?;
+                Ok(GatewayReply::LoggedOut(scope))
+            }
+            GatewayRequest::StepUp { session, step_up } => {
+                // The envelope gives one to each request that writes.
+                let call = call_id.ok_or_else(|| ApiError::Unsupported.to_client_error())?;
+                self.to_its_end(async move { access.step_up(&session, &step_up, call).await })
+                    .await?;
+                Ok(GatewayReply::StepUp(StepUpResult::Done))
+            }
         }
     }
 }

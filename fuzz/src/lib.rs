@@ -27,14 +27,18 @@ use vilicus_proto::audit::{
     AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
-use vilicus_proto::client::{Call, ClientType, InstanceState, from_json, to_json};
+use vilicus_proto::client::{
+    Call, ClientType, InstanceState, Login, LoginChallenge, LogoutScope, PasskeyAssertion,
+    SessionState, StepUp, StepUpPrompt, StepUpResult, from_json, to_json,
+};
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
     PrivateDestination, TunnelBudget,
 };
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
-    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, TemporaryCertificate,
+    GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming, NewSession,
+    TemporaryCertificate,
 };
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -42,6 +46,8 @@ use vilicus_proto::message::{
 };
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
+use vilicus_proto::session::SessionSecret;
+use vilicus_proto::step_up::StepUpRequest;
 use vilicus_proto::webauthn::{self, AuthenticatorData, KeyParameters};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
@@ -321,6 +327,10 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "canonical::matches_hash",
         "hashes the stored bytes as they are",
+    ),
+    (
+        "session::from_bytes",
+        "wraps the bytes of a session, all of which are one",
     ),
     (
         "webauthn::has_challenge",
@@ -930,12 +940,33 @@ fn json_inputs() -> Vec<Vec<u8>> {
     records
         .chain(choices)
         .chain([to_json(&sample::call()), state])
+        .chain([
+            to_json(&call_of(sample::login())),
+            to_json(&call_of(sample::step_up())),
+            to_json(&call_of(LogoutScope::ThisSession)),
+        ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
 }
 
-/// The JSON of the client API: its types, and the sample, which has every form of a value.
+fn call_of<T>(body: T) -> Call<T> {
+    Call {
+        call_id: sample::call().call_id,
+        body,
+    }
+}
+
+/// The JSON of the client API: its types, and the sample, which has every form of a value. A session is no JSON,
+/// but as short a text of a client.
 fn client_json(data: &[u8]) {
+    json_as::<Call<Login>>(data);
+    json_as::<Call<StepUp>>(data);
+    json_as::<Call<LogoutScope>>(data);
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Some(session) = SessionSecret::from_text(text)
+    {
+        assert_eq!(session.to_text(), text);
+    }
     json_as::<InstanceState>(data);
     json_as::<Sample>(data);
     json_as::<Choice>(data);
@@ -1133,6 +1164,18 @@ closed_types!(
     ListenerState,
     TemporaryCertificate,
     InstanceState,
+    Naming,
+    NewSession,
+    SessionSecret,
+    SessionState,
+    LoginChallenge,
+    PasskeyAssertion,
+    Login,
+    LogoutScope,
+    StepUpPrompt,
+    StepUp,
+    StepUpResult,
+    StepUpRequest,
     Call<Nested>,
     ByteString,
     bool,
@@ -1253,6 +1296,9 @@ mod tests {
             read::<Sample>(&seeds),
             read::<Choice>(&seeds),
             read::<Call<Nested>>(&seeds),
+            read::<Call<Login>>(&seeds),
+            read::<Call<StepUp>>(&seeds),
+            read::<Call<LogoutScope>>(&seeds),
         ];
         assert!(read.iter().all(|count| *count > 0), "{read:?}");
         assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");

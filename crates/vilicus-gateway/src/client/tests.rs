@@ -4,8 +4,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::runtime::{Builder, Runtime};
-use vilicus_proto::client::InstanceState;
+use vilicus_proto::client::{InstanceState, SessionState};
 use vilicus_proto::gateway::ListenerAddress;
+use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_proto::wire::DecodeError;
 use vilicus_proto::{Cbor, wire};
 use vilicus_types::{ErrorCode, MessageKey, RetryClass};
@@ -345,6 +346,51 @@ fn a_late_answer_leaves_the_others_theirs() {
         let (next, is_new) = hasty.peer.connection().await.expect("a connection");
         assert!(is_new && !Arc::ptr_eq(&next, &connection));
     });
+}
+
+/// Whatever the order of the answers and whoever gave up meanwhile, nobody gets that of another request.
+#[test]
+fn no_request_gets_the_answer_of_another() {
+    const REQUESTS: u8 = 120;
+    let member = |number: u8| {
+        Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an instant after the epoch")
+    };
+    let fake = FakeCore::answering(move |request| {
+        let GatewayRequest::Session(secret) = request else {
+            return None;
+        };
+        let number = secret.as_bytes()[0];
+        std::thread::sleep(Duration::from_millis((u64::from(number) * 7) % 13));
+        Some(Ok(GatewayReply::Session(SessionState {
+            member: member(number),
+        })))
+    });
+    let hasty = Core::at(fake.socket.clone(), Duration::from_millis(5)).peer;
+    let patient = Core::at(fake.socket.clone(), ANSWER).peer;
+    runtime().block_on(async {
+        let (connection, _) = patient.connection().await.expect("a connection");
+        let requests: Vec<_> = (0..REQUESTS)
+            .map(|number| {
+                let is_patient = number % 3 != 0;
+                let peer = Arc::clone(if is_patient { &patient } else { &hasty });
+                let connection = Arc::clone(&connection);
+                tokio::spawn(async move {
+                    let secret = SessionSecret::from_bytes([number; SESSION_SECRET_LEN]);
+                    let ask = Ask::read(GatewayRequest::Session(secret));
+                    (number, is_patient, peer.ask_on(&connection, &ask).await)
+                })
+            })
+            .collect();
+        for request in requests {
+            let (number, is_patient, answer) = request.await.expect("ran");
+            match answer {
+                Ok(GatewayReply::Session(state)) => assert_eq!(state.member, member(number)),
+                Err(AskError::Late) if !is_patient => {}
+                other => panic!("{number}: {other:?}"),
+            }
+        }
+    });
+    assert_eq!(fake.hellos.lock().expect("the hellos").len(), 1);
 }
 
 /// The Gateway's unit and the socket it is given are those the Core has for it.

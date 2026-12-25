@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use tokio::runtime::Runtime;
 use vilicus_storage::{CoreStore, DeviceRow, PasskeyRow, create_core};
-use vilicus_types::{Language, TimeZoneName};
+use vilicus_types::{Id, Language, TimeZoneName};
 
 use super::*;
 use crate::alert::{AdultsAlert, Alert};
@@ -284,7 +284,8 @@ fn a_push_that_fails_is_sent_again() {
     assert!(is_quiet(&mut store, minute(21)));
 }
 
-/// A push without an answer is sent again, as one that may have arrived: it has its place under the cap.
+/// A push without an answer is sent again, as one that may have arrived: it has its place under the cap. That a push
+/// does not go then is no flood.
 #[test]
 fn a_push_without_an_answer_keeps_its_place() {
     let mut store = for_admin("push-unknown");
@@ -296,8 +297,56 @@ fn a_push_without_an_answer_keeps_its_place() {
         let state = queued[0].deliveries[0].state;
         assert_eq!(state, AlertDeliveryState::Interrupted);
     }
-    assert_eq!(due(&mut store, minute(2)).held, [ADMIN]);
+    assert!(is_quiet(&mut store, minute(2)));
     told(&mut store, minute(11));
+}
+
+/// A server that takes each push and never says so may show each: three times, and then once an hour, one alert is
+/// sent there, until it answers. Another cause goes at once.
+#[test]
+fn an_alert_without_an_answer_is_not_sent_without_end() {
+    // The third one about security waits for its place.
+    for (alert, third) in [(ORDINARY, 2), (OF_SECURITY, 11)] {
+        let mut store = for_admin("push-no-answer");
+        raise(&mut store, alert, noon());
+        let mut sent = Vec::new();
+        for number in 0..=240 {
+            for push in due(&mut store, minute(number)).pushes {
+                ended(&mut store, &push, &[Sent::Unknown], minute(number));
+                sent.push(number);
+            }
+        }
+        let hourly = (1..).map(|hour| third + 60 * hour);
+        let hourly = hourly.take_while(|number| *number <= 240);
+        let expected: Vec<i64> = [0, 1, third].into_iter().chain(hourly).collect();
+        assert_eq!(sent, expected);
+        raise(
+            &mut store,
+            InstanceAdminAlert::CertificateExpiring { not_after: noon() },
+            minute(241),
+        );
+        assert_eq!(told(&mut store, minute(241)).alerts.len(), 1);
+        // It was not answered, and still goes in its turn; an answer ends it.
+        told(&mut store, minute(third + 240));
+        assert!(is_quiet(&mut store, minute(1000)));
+    }
+}
+
+/// A Core that ends during each push, and starts again, has sent it as often as one that has no answer.
+#[test]
+fn a_push_that_a_crash_ended_counts_as_one_without_an_answer() {
+    let mut store = for_admin("push-crashes");
+    raise(&mut store, ORDINARY, noon());
+    let mut sent = Vec::new();
+    for number in 0..=70 {
+        if due(&mut store, minute(number)).pushes.pop().is_some() {
+            sent.push(number);
+        }
+        within(&mut store, |tables| {
+            queue::interrupt(tables, minute(number))
+        });
+    }
+    assert_eq!(sent, [0, 1, 2, 62]);
 }
 
 /// An alert that is out when a member joins is theirs as soon as it is raised again, whether the others have it or not;
@@ -553,6 +602,10 @@ impl Transport for Servers {
             assert!(state.allowed.contains(host), "it is allowed");
             state.asked.push((host.clone(), body.to_owned()));
         }
+        while self.state().stuck.contains(host) {
+            sleep(Duration::from_millis(2)).await;
+        }
+        let sent = self.state().ill.get(host).copied();
         sent.unwrap_or(Sent::Taken)
     }
 }
@@ -641,10 +694,6 @@ impl Core {
     /// As a crash of the process.
     fn end(self) {
         self.runtime.shutdown_background();
-        while self.state().stuck.contains(host) {
-            sleep(Duration::from_millis(2)).await;
-        }
-        let sent = self.state().ill.get(host).copied();
         self.core_db.stop();
         let deadline = Instant::now() + LONG;
         runtime().block_on(self.threads.ended(deadline));
@@ -688,6 +737,31 @@ fn a_push_says_nothing_of_its_alert() {
     let first = reference(&ordinary, "Vilicus: something needs your attention.");
     let second = reference(&security, "Vilicus: security alert, open the application.");
     assert_ne!(first, second);
+}
+
+/// A person who mistyped a host begins again before the first server is given up: that it failed ends its own test.
+#[test]
+fn a_test_that_fails_late_does_not_end_the_next_one() {
+    let servers = Servers::default();
+    let core = Core::start(&files(&[]), &servers);
+    let wrong = destination(ADMIN, false);
+    let right = PushDestinationRow {
+        host: "right.example.org".to_owned(),
+        ..wrong.clone()
+    };
+    servers.set(&wrong.host, Sent::Refused);
+    servers.state().stuck.push(wrong.host.clone());
+    let stage = Arc::clone(&core.stage);
+    let first = core.runtime.spawn(async move { stage.test(wrong).await });
+    until(|| servers.asked("one.example.org").len() == 1);
+    assert_eq!(core.runtime.block_on(core.stage.test(right)), Ok(()));
+    servers.state().stuck.clear();
+    let first = core.runtime.block_on(first).expect("no panic");
+    assert_eq!(first, Err(NotConfirmed::NotSent));
+    let body = servers.asked("right.example.org").remove(0);
+    let reference = body.split(['(', ')']).nth(1).expect("a reference");
+    let confirmed = core.stage.confirm(ADMIN, false, reference);
+    assert_eq!(core.runtime.block_on(confirmed), Ok(()));
 }
 
 /// AC5: a server that is down is tried until it is back, the second destination meanwhile.
@@ -778,31 +852,6 @@ fn what_the_cap_holds_is_told_and_recorded_once() {
         .runtime
         .block_on(core.core_db.get().expect("open").alerts());
     let expected = InstanceAdminAlert::NotificationsHeld {
-/// A person who mistyped a host begins again before the first server is given up: that it failed ends its own test.
-#[test]
-fn a_test_that_fails_late_does_not_end_the_next_one() {
-    let servers = Servers::default();
-    let core = Core::start(&files(&[]), &servers);
-    let wrong = destination(ADMIN, false);
-    let right = PushDestinationRow {
-        host: "right.example.org".to_owned(),
-        ..wrong.clone()
-    };
-    servers.set(&wrong.host, Sent::Refused);
-    servers.state().stuck.push(wrong.host.clone());
-    let stage = Arc::clone(&core.stage);
-    let first = core.runtime.spawn(async move { stage.test(wrong).await });
-    until(|| servers.asked("one.example.org").len() == 1);
-    assert_eq!(core.runtime.block_on(core.stage.test(right)), Ok(()));
-    servers.state().stuck.clear();
-    let first = core.runtime.block_on(first).expect("no panic");
-    assert_eq!(first, Err(NotConfirmed::NotSent));
-    let body = servers.asked("right.example.org").remove(0);
-    let reference = body.split(['(', ')']).nth(1).expect("a reference");
-    let confirmed = core.stage.confirm(ADMIN, false, reference);
-    assert_eq!(core.runtime.block_on(confirmed), Ok(()));
-}
-
         member: Some(ella()),
     };
     let queued = queued.expect("read");

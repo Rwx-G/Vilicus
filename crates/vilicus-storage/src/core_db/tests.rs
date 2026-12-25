@@ -1015,12 +1015,34 @@ fn the_pushes_are_kept_for_each_recipient() {
             is_security: false,
         };
         let id = tables.insert_alert(&alert, 1, at(1))?;
-        tables.set_alert_pushed(id, admin, at(2))?;
-        tables.set_alert_pushed(id, admin, at(3))?;
-        assert_eq!(tables.alert_pushed_at(id, admin)?, Some(at(3)));
-        assert_eq!(tables.alert_pushed_at(id, member)?, None);
+        let push = |time, unanswered| AlertPushRow {
+            pushed_at: at(time),
+            unanswered,
+        };
+        tables.set_alert_push(id, admin, push(2, 0))?;
+        tables.set_alert_push(id, admin, push(3, 1))?;
+        assert_eq!(tables.alert_push(id, admin)?, Some(push(3, 1)));
+        assert_eq!(tables.alert_push(id, member)?, None);
+        // What is being sent counts from when it began, and nothing else does.
+        let delivery = |recipient, state, time| AlertDeliveryRow {
+            recipient,
+            state,
+            attempts: 1,
+            told: 1,
+            changed_at: at(time),
+        };
+        tables.put_delivery(id, &delivery(admin, AlertDeliveryState::Sending, 4))?;
+        tables.put_delivery(id, &delivery(member, AlertDeliveryState::Pending, 4))?;
+        tables.count_unanswered_deliveries()?;
+        assert_eq!(tables.alert_push(id, admin)?, Some(push(4, 2)));
+        assert_eq!(tables.alert_push(id, member)?, None);
+        tables.put_delivery(id, &delivery(member, AlertDeliveryState::Sending, 5))?;
+        tables.remove_delivery(id, admin)?;
+        tables.count_unanswered_deliveries()?;
+        assert_eq!(tables.alert_push(id, admin)?, Some(push(4, 2)));
+        assert_eq!(tables.alert_push(id, member)?, Some(push(5, 1)));
         tables.remove_alert(id)?;
-        assert_eq!(tables.alert_pushed_at(id, admin)?, None);
+        assert_eq!(tables.alert_push(id, admin)?, None);
         let first = tables.begin_push(admin, true, at(4))?;
         tables.begin_push(member, false, at(5))?;
         let last = tables.begin_push(admin, false, at(6))?;

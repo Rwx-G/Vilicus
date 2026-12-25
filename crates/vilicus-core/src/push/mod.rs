@@ -11,7 +11,8 @@
 //! The queue is in `core.db`, and an alert leaves it only once every recipient was told. [`begin`] commits which
 //! alerts a push tells of before anything is sent, and [`finish`] what became of it. A Core that ends in between finds
 //! them interrupted as it starts again ([`crate::alert::queue`]), and tells of them again: whoever has two pushes for
-//! one alert loses nothing. The same goes for a push whose answer did not come.
+//! one alert loses nothing. The same goes for a push whose answer did not come: [`limits::UNANSWERED_AT_ONCE`] times
+//! after the first waits, then once an hour until an answer comes.
 //!
 //! Each recipient has their own turn, so a server that is down holds back nobody else. It is tried again after a wait
 //! that doubles up to [`Pace::latest`], on the monotonic clock: no change of the time of day moves it.
@@ -30,7 +31,8 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep};
 use vilicus_crypto::os_random;
 use vilicus_storage::{
-    AlertId, AlertRecipient, CoreTables, PushDestinationRow, PushId, PushTimeRow, Result,
+    AlertId, AlertPushRow, AlertRecipient, CoreTables, PushDestinationRow, PushId, PushTimeRow,
+    Result,
 };
 use vilicus_types::{AlertAudience, AlertDeliveryState, InstanceName, UtcMillis};
 
@@ -111,7 +113,7 @@ pub(crate) struct Push {
 #[derive(Debug, Default)]
 pub(crate) struct Due {
     pushes: Vec<Push>,
-    /// Those for whom something waits only because of the limits.
+    /// Those for whom something waits only because of the limits, while what is pushed to them arrives.
     held: Vec<AlertRecipient>,
 }
 
@@ -122,6 +124,7 @@ fn address(tables: &CoreTables<'_>, now: UtcMillis) -> Result<()> {
         .into_iter()
         .map(AlertRecipient::Member)
         .collect();
+    queue::forget_gone(tables, &adults)?;
     for one in queue::all(tables)? {
         let recipients: &[AlertRecipient] = match one.alert.audience() {
             AlertAudience::InstanceAdmin => &[AlertRecipient::InstanceAdmin],
@@ -152,8 +155,12 @@ fn waits(
     if !is_to_send {
         return Ok(false);
     }
-    let pushed = tables.alert_pushed_at(one.id, recipient)?;
-    Ok(!pushed.is_some_and(|at| limits::is_recent(at, now, limits::AGAIN)))
+    let last = tables.alert_push(one.id, recipient)?;
+    let is_again = last.is_some_and(|last| {
+        limits::is_recent(last.pushed_at, now, limits::AGAIN)
+            && !(1..limits::UNANSWERED_AT_ONCE).contains(&last.unanswered)
+    });
+    Ok(!is_again)
 }
 
 /// The pushes to `recipient` that count for the limits. The others are forgotten.
@@ -196,7 +203,10 @@ pub(crate) fn begin(
             continue;
         };
         if !may_push(severity, &past(tables, recipient, now)?, now) {
-            due.held.push(recipient);
+            // While the pushes fail, that is what is wrong, and it is told of the destination.
+            if DestinationState::of(&destinations) == DestinationState::Working {
+                due.held.push(recipient);
+            }
             continue;
         }
         for one in &waiting {
@@ -250,8 +260,20 @@ pub(crate) fn finish(
     for &alert in &push.alerts {
         // An alert may have been dropped meanwhile, for one about security.
         let ended = queue::finish(tables, alert, push.recipient, outcome, now)?;
-        if ended.is_ok() && outcome == AttemptOutcome::Delivered {
-            tables.set_alert_pushed(alert, push.recipient, now)?;
+        let unanswered = match outcome {
+            AttemptOutcome::Delivered => 0,
+            AttemptOutcome::Unknown => {
+                let last = tables.alert_push(alert, push.recipient)?;
+                last.map_or(0, |last| last.unanswered).saturating_add(1)
+            }
+            AttemptOutcome::Failed => continue,
+        };
+        if ended.is_ok() {
+            let last = AlertPushRow {
+                pushed_at: now,
+                unanswered,
+            };
+            tables.set_alert_push(alert, push.recipient, last)?;
         }
     }
     let current = tables.push_destinations()?;

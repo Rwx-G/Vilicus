@@ -368,6 +368,7 @@ pub(crate) fn finish(
 
 /// The attempts an earlier process had begun are interrupted: called as `core.db` is opened.
 pub(crate) fn interrupt(tables: &CoreTables<'_>, at: UtcMillis) -> Result<usize> {
+    tables.count_unanswered_deliveries()?;
     tables.move_deliveries(
         AlertDeliveryState::Sending,
         AlertDeliveryState::Interrupted,

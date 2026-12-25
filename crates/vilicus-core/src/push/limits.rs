@@ -3,7 +3,8 @@
 //! What a push says is the same for all alerts of a severity, so one tells of everything that waits, and a push that
 //! is held back loses nothing: it makes the next one tell of more. The limits only say when that is.
 //!
-//! - One alert is pushed again [`AGAIN`] after its last push at the earliest, however often it is raised.
+//! - One alert is pushed again [`AGAIN`] after its last push at the earliest, however often it is raised. While no
+//!   answer of the server comes, the first [`UNANSWERED_AT_ONCE`] pushes do not wait for that.
 //! - Alerts about security: the first [`SECURITY_AT_ONCE`] of an hour go at once, and one goes every [`SPACING`]
 //!   after them. So no flood delays one by more than that.
 //! - The others: [`ORDINARY_AN_HOUR`] in an hour, which take no place of the first ones.
@@ -25,6 +26,10 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// The time between two pushes of one alert.
 pub(super) const AGAIN: Duration = HOUR;
+
+/// Pushes of one alert that go one after the other for want of an answer. An answer is lost by chance once or twice; a
+/// server that never gives one may show each push. `[ASSUMPTION]`.
+pub(super) const UNANSWERED_AT_ONCE: u32 = 3;
 
 /// `[ASSUMPTION]`.
 pub(super) const SECURITY_AT_ONCE: usize = 2;

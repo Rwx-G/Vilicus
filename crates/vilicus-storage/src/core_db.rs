@@ -246,6 +246,7 @@ const SCHEMA: &str = "
         alert INTEGER NOT NULL,
         recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
         pushed_at INTEGER NOT NULL,
+        unanswered INTEGER NOT NULL,
         PRIMARY KEY (alert, recipient)
     ) STRICT, WITHOUT ROWID;
     CREATE TABLE push_times (
@@ -560,6 +561,15 @@ impl std::fmt::Debug for PushDestinationRow {
             .field("failing_since", &self.failing_since)
             .finish_non_exhaustive()
     }
+}
+
+/// The last push of an alert to a recipient that arrived, or may have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlertPushRow {
+    /// When it ended, on the wall clock.
+    pub pushed_at: UtcMillis,
+    /// How many pushes in a row had no answer, up to this one; zero when it arrived.
+    pub unanswered: u32,
 }
 
 /// A push that was begun, by which it can be [forgotten](CoreTables::forget_push).
@@ -1227,30 +1237,53 @@ impl CoreTables<'_> {
         Ok(true)
     }
 
-    /// When the alert `id` was last pushed to `recipient`, on the wall clock.
-    pub fn alert_pushed_at(
+    /// The last push of the alert `id` to `recipient` that arrived, or may have.
+    pub fn alert_push(
         &self,
         id: AlertId,
         recipient: AlertRecipient,
-    ) -> Result<Option<UtcMillis>> {
+    ) -> Result<Option<AlertPushRow>> {
         let pushed = self.rows(
-            "SELECT pushed_at FROM alert_pushes WHERE alert = ?1 AND recipient = ?2",
+            "SELECT pushed_at, unanswered FROM alert_pushes WHERE alert = ?1 AND recipient = ?2",
             rusqlite::params![id.0, recipient_bytes(recipient)],
-            |row| instant(row.get(0)?, malformed("alert_pushes", "pushed_at")),
+            |row| {
+                Ok(AlertPushRow {
+                    pushed_at: instant(row.get(0)?, malformed("alert_pushes", "pushed_at"))?,
+                    unanswered: row.get(1)?,
+                })
+            },
         )?;
         Ok(pushed.into_iter().next())
     }
 
-    /// Stores that the alert `id` was pushed to `recipient`.
-    pub fn set_alert_pushed(
+    /// Stores a push of the alert `id` to `recipient`, in place of the last one.
+    pub fn set_alert_push(
         &self,
         id: AlertId,
         recipient: AlertRecipient,
-        at: UtcMillis,
+        push: AlertPushRow,
     ) -> Result<()> {
         self.change(
-            "INSERT OR REPLACE INTO alert_pushes (alert, recipient, pushed_at) VALUES (?1, ?2, ?3)",
-            rusqlite::params![id.0, recipient_bytes(recipient), at.as_millis()],
+            "INSERT OR REPLACE INTO alert_pushes (alert, recipient, pushed_at, unanswered) \
+             VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                id.0,
+                recipient_bytes(recipient),
+                push.pushed_at.as_millis(),
+                push.unanswered
+            ],
+        )
+        .map(drop)
+    }
+
+    /// Counts a push without an answer for each delivery that is being sent, as of when it began.
+    pub fn count_unanswered_deliveries(&self) -> Result<()> {
+        self.change(
+            "INSERT INTO alert_pushes (alert, recipient, pushed_at, unanswered) \
+             SELECT alert, recipient, changed_at, 1 FROM alert_deliveries WHERE state = ?1 \
+             ON CONFLICT (alert, recipient) DO UPDATE SET \
+             pushed_at = excluded.pushed_at, unanswered = min(unanswered + 1, ?2)",
+            rusqlite::params![AlertDeliveryState::Sending.as_str(), u32::MAX],
         )
         .map(drop)
     }

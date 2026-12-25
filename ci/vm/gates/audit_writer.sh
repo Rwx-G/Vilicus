@@ -176,13 +176,19 @@ sudo find $logs -mindepth 1 -delete
 sudo cp -p "$kept/older" $logs/audit.db
 older=$(sudo sha256sum $logs/audit.db)
 since=$(date '+%Y-%m-%d %H:%M:%S.%6N')
-# In milliseconds, after a thousand that keeps the zeroes.
-for moment in $(seq 1000 2 1198); do
+# The log is opened at the end of a start, which takes this many milliseconds.
+started=$(date +%s%3N)
+sudo systemctl start $audit
+whole=$(($(date +%s%3N) - started))
+sudo systemctl stop $audit
+test $whole -lt 1000 || whole=999
+for earlier in $(seq 0 119); do
+  moment=$(printf '0.%03d' $((whole > earlier / 2 ? whole - earlier / 2 : 0)))
   sudo systemctl start --no-block $audit
-  sleep "0.${moment#?}"
+  sleep "$moment"
   sudo systemctl stop $audit
   left=$(sudo ls -A $logs | xargs)
-  test "$left" = audit.db || failed "a stop after 0.${moment#?} s leaves '$left'"
+  test "$left" = audit.db || failed "a stop after $moment s leaves '$left'"
 done
 is "the log after the stops" "$(sudo sha256sum $logs/audit.db)" "$older"
 taken_back=$(sudo journalctl --no-pager -o cat --since "$since" -u $audit | grep -c "this process is told to stop" || true)

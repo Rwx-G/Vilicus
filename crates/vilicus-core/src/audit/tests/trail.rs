@@ -11,7 +11,7 @@ use crate::alert::{Alert, InstanceAdminAlert};
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
-use crate::execution::Threads;
+use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
 use crate::sockets::tests::runtime;
 
@@ -29,14 +29,14 @@ fn until(condition: impl Fn() -> bool) {
     }
 }
 
-/// An open `core.db` that was made as `vilicus instance create` makes it.
-fn core_db(runtime: &Runtime, label: &str) -> Arc<Opening> {
+/// An open `core.db` that was made as `vilicus instance create` makes it, one of whose `threads` is its writer.
+fn core_db(runtime: &Runtime, label: &str, threads: &Joined) -> Arc<Opening> {
     let paths = new_paths(label);
     let clocks = Arc::new(SetClocks::at(noon()));
     create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
     let core_db = Arc::new(Opening::default());
     core_db
-        .open(&paths, clocks, &Arc::default(), &Threads::new())
+        .open(&paths, clocks, &Arc::default(), threads)
         .expect("opened");
     assert_eq!(owed_by_core(runtime, &core_db), 1, "its creation");
     core_db
@@ -352,8 +352,8 @@ fn an_illness_that_lasts_until_an_entry_is_not_forgotten() {
 /// The entries of `core.db` are sent when the Core starts, that of `vilicus instance create` first, and once.
 #[test]
 fn the_entries_of_core_db_are_sent_once() {
-    let (runtime, writer) = (runtime(), Writer::new());
-    let core_db = core_db(&runtime, "audit-core-db");
+    let (threads, runtime, writer) = (Joined::new(), runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-core-db", &threads);
     writer.set(Mode::RecordsUnsaid);
     // The Core ends after the entry was recorded, before it knows.
     let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), SHORT);
@@ -377,8 +377,8 @@ fn the_entries_of_core_db_are_sent_once() {
 /// An entry of `core.db` that cannot be read stays, is told to the instance admin once, and holds no other back.
 #[test]
 fn an_unreadable_entry_of_core_db_is_told_once() {
-    let (runtime, writer) = (runtime(), Writer::new());
-    let core_db = core_db(&runtime, "audit-unreadable");
+    let (threads, runtime, writer) = (Joined::new(), runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-unreadable", &threads);
     let planting = core_db.get().expect("open");
     runtime.block_on(planting.plant_audit_entry(id(9), b"no entry".to_vec()));
     let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
@@ -484,8 +484,8 @@ fn replaced_told(runtime: &Runtime, core_db: &Opening) -> usize {
 /// The check before a write tells of another log, with no entry sent.
 #[test]
 fn another_log_is_told_before_the_next_write() {
-    let (runtime, writer) = (runtime(), Writer::new());
-    let core_db = core_db(&runtime, "audit-log-checked");
+    let (threads, runtime, writer) = (Joined::new(), runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-log-checked", &threads);
     for (log, times) in [(1, 0), (2, 1)] {
         writer.replace(id(log));
         let (trail, _) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
@@ -503,8 +503,8 @@ fn another_log_is_told_before_the_next_write() {
 /// between the two; the first log of an instance is not.
 #[test]
 fn another_log_is_told_to_the_instance_admin() {
-    let (runtime, writer) = (runtime(), Writer::new());
-    let core_db = core_db(&runtime, "audit-log-replaced");
+    let (threads, runtime, writer) = (Joined::new(), runtime(), Writer::new());
+    let core_db = core_db(&runtime, "audit-log-replaced", &threads);
     let told = || replaced_told(&runtime, &core_db);
     for (log, times) in [(1, 0), (1, 0), (2, 1)] {
         writer.replace(id(log));

@@ -1246,14 +1246,20 @@ fn a_connection_that_cannot_be_closed_keeps_its_place() {
     if !is_alone("a_connection_that_cannot_be_closed_keeps_its_place") {
         return;
     }
-    let core = Core::new(LIMITS);
+    let core = Core::new(Limits {
+        stuck: Duration::from_millis(500),
+        stuck_alert: Duration::from_secs(1),
+        ..LIMITS
+    });
     let let_go = Arc::new(AtomicBool::new(false));
     let said = said_after(&let_go, "");
     core.listen(&core.unit, Arc::clone(&said) as Arc<dyn UnitCgroups>);
     let mut refused = Lingering::start(&core.path(&core.unit));
     refused.pass();
     let_go.store(true, Ordering::SeqCst);
-    until(|| said.asked.load(Ordering::SeqCst) == 1);
+    // Before that, the next ones could be closed first, and give their places up.
+    until(|| !core.alerts.raised().is_empty());
+    assert_eq!(said.asked.load(Ordering::SeqCst), 1);
     let _next: Vec<Client> = (0..LIMITS.connections * 3)
         .map(|_| core.connect())
         .collect();

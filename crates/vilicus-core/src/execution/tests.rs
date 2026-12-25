@@ -31,6 +31,7 @@ use vilicus_types::{
     HANDLER_TIME_BUDGET, Id, ModuleName, Principal, RetryClass, Source, Taint, UtcMillis,
 };
 
+use super::threads::tests::Joined;
 use super::writer::QUEUED_JOBS;
 use super::*;
 use crate::alert::{Alert, DeclaredName, InstanceAdminAlert};
@@ -42,7 +43,8 @@ use crate::availability::{Fault, MonotonicClock};
 use crate::boundary::HandlerError;
 use crate::bus::{Link, LinkTable};
 use crate::clock::testing::SetClocks;
-use crate::core_db::tests::{SMALL, new_paths, utc};
+use crate::core_db::Opening;
+use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::keys::{HeldFileKey, create_file};
 use crate::record::tests::{KEY, create_sql, noon, scratch_dir};
@@ -380,6 +382,7 @@ struct Instance {
     clock: Arc<HandClock>,
     files: Vec<ScopeFile>,
     writer: Writer,
+    _threads: Joined,
 }
 
 impl Instance {
@@ -401,13 +404,14 @@ impl Instance {
             permits(cores),
             writer.socket.clone(),
             bounds,
-            SMALL,
+            Opening::default(),
         )
         .expect("started");
         let hashes = execution.trail().parameter_hashes();
         hashes.key_from(&instance_key()).expect("keyed");
         Self {
             runtime,
+            _threads: Joined::of(&execution.threads),
             execution: Arc::new(execution),
             clock,
             files,
@@ -650,7 +654,7 @@ fn the_pool_has_a_permit_fewer_than_the_cores_and_at_least_one() {
             permits(cores),
             Writer::new().socket,
             PATIENT,
-            SMALL,
+            Opening::default(),
         )
         .expect("started");
         assert_eq!(execution.pool().size(), permits(expected));
@@ -1800,7 +1804,12 @@ impl Instance {
         create(&paths, &utc(), BesideNewCoreDb::NewWrappers, &*clocks).expect("created");
         let core_db = instance.execution.core_db_opening();
         core_db
-            .open(&paths, clocks, instance.execution.alerts(), &Threads::new())
+            .open(
+                &paths,
+                clocks,
+                instance.execution.alerts(),
+                &instance.execution.threads,
+            )
             .expect("opened");
         instance
     }

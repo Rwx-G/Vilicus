@@ -82,10 +82,11 @@ const _: fn(&Recorded<'_>, Option<&AdminRequest>) -> Kind = kind;
 
 /// A Core with a household partition and `core.db`, all of whose entries go to one writer.
 struct Core {
-    instance: Instance,
     writers: Arc<PartitionWriters>,
     clocks: Arc<SetClocks>,
     admin: AdminService,
+    /// Dropped last: it waits for the threads the others keep.
+    instance: Instance,
 }
 
 impl Core {
@@ -100,7 +101,7 @@ impl Core {
         let on = Arc::<SetClocks>::clone(&clocks);
         let alerts = Arc::new(Alerts::default());
         core_db
-            .open(&paths, on, &alerts, &Threads::new())
+            .open(&paths, on, &alerts, &instance.execution.threads)
             .expect("opened");
         let admin = AdminService::new(core_db, instance.execution.trail().clone());
         Self {

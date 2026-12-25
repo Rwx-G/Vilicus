@@ -69,9 +69,11 @@ fn port(authority: &Authority) -> Option<&str> {
 }
 
 /// Whether a request that came in at `entrance` may be for `host`, of an instance with this `naming`. While that is
-/// not known, nobody can tell.
+/// not known, as before the instance is made, the address the client reached is still no name that was made to lead
+/// here, and of any other host nobody can tell.
 pub(crate) fn admit(naming: &Naming, entrance: Entrance, host: &Authority) -> Result<(), ApiError> {
     let is_admitted = match naming {
+        Naming::Unread if is_address_of(entrance, host) => true,
         Naming::Unread => return Err(ApiError::CoreUnavailable),
         Naming::Unnamed => is_address_of(entrance, host),
         // The one who sets the name does it on the setup listener, and is there until the certificate is.

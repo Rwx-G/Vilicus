@@ -418,8 +418,8 @@ systemctl restart vilicus.target
   bound to that name, and a page of another site cannot have its own name lead here. By an address the browser then
   gets "misdirected request" (421), except on port 8444 until the setup ended. Until the instance has a name it is the
   other way round: it is reached by its address, and through a proxy by a private one. The Gateway learns the name from
-  the Core, so while the Core was never there it answers 503. A new name holds from the next
-  `systemctl restart vilicus-gateway`.
+  the Core, so before `vilicus instance create`, and while the Core was never there, any other host gets 503. A new
+  name holds from the next `systemctl restart vilicus-gateway`.
 
 ## The address filter is required
 

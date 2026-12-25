@@ -104,10 +104,14 @@ fn an_instance_without_a_name_answers_for_the_address_it_was_reached_at() {
 }
 
 #[test]
-fn while_the_name_is_not_known_nothing_is_admitted() {
-    for host in OTHERS.into_iter().chain(["home.example.org", "10.0.0.10"]) {
-        let answer = admitted(&Naming::Unread, at(Kind::Setup), host);
-        assert_eq!(answer, Err(ApiError::CoreUnavailable), "{host}");
+fn while_the_name_is_not_known_the_address_alone_is_admitted() {
+    for kind in [Kind::Https, Kind::Setup, Kind::Overlay] {
+        for host in OTHERS.into_iter().chain(["home.example.org"]) {
+            let answer = admitted(&Naming::Unread, at(kind), host);
+            assert_eq!(answer, Err(ApiError::CoreUnavailable), "{kind:?} {host}");
+        }
+        let answer = admitted(&Naming::Unread, at(kind), "10.0.0.10:8444");
+        assert_eq!(answer, Ok(()), "{kind:?}");
     }
 }
 

@@ -942,7 +942,7 @@ fn a_request_for_another_name_is_refused_on_every_listener() {
             naming: naming.clone(),
             ..with_temporary(&certificate)
         };
-        let core = FakeCore::new(state(&Naming::Unnamed));
+        let core = FakeCore::new(state(&Naming::Unread));
         let instance = Some(&certificate);
         let gateway = Gateway::new(&[kind], instance, core.socket.clone(), LIMITS);
         let address = gateway.addresses[0];
@@ -966,9 +966,21 @@ fn a_request_for_another_name_is_refused_on_every_listener() {
                 assert!(body.contains("gateway.other_host"), "{body}");
             }
         };
-        for path in ["/", INSTANCE] {
-            assert_eq!(status("127.0.0.1", path), "200", "{kind:?} {path}");
+        let answers_for_its_address = || {
+            for path in ["/", INSTANCE] {
+                assert_eq!(status("127.0.0.1", path), "200", "{kind:?} {path}");
+            }
+        };
+        // Before the instance is made, the Core has no name to read: it says at the address that it is not set up.
+        answers_for_its_address();
+        for host in ["attacker.example", name, "localhost"] {
+            assert_eq!(status(host, INSTANCE), "503", "{kind:?} {host}");
         }
+        core.set(state(&Naming::Unnamed));
+        wait_until("it is known to have none", || {
+            status(name, INSTANCE) == "421"
+        });
+        answers_for_its_address();
         for host in ["attacker.example", name, "localhost"] {
             is_refused(host);
         }

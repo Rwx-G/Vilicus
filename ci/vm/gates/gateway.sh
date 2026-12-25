@@ -126,9 +126,10 @@ done
 https_alone() { grep -i '^strict-transport-security:' "$work/head" | tr -d '\r' | cut -d' ' -f2- | xargs; }
 is "the setup holds no browser to HTTPS" "$(https_alone)" ""
 is "a request that names no host is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H Host:)" 400
-# Story 7.6, AC10: as a page of another site asks, whose name was made to lead here.
-is "a request for a name is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H 'Host: rebound.example')" 421
-is "and one for another address" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H 'Host: 10.77.0.1:8444')" 421
+# Story 7.6, AC10: as a page of another site asks, whose name was made to lead here. The instance is not made in this
+# gate, so the Core has no name to read, and the Gateway says that it cannot tell.
+is "a request for a name is refused" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H 'Host: rebound.example')" 503
+is "and one for another address" "$(here https://127.0.0.1:8444 --cacert "$work/temporary.pem" -H 'Host: 10.77.0.1:8444')" 503
 is "nobody is logged in" "$(curl -s --max-time 4 -o "$work/body" -w '%{http_code}' --cacert "$work/temporary.pem" https://127.0.0.1:8444/api/v1/session)" 403
 hidden_key() { sudo journalctl --no-pager -o cat --since "$begun" -u 'vilicus-*' | grep -c 'PRIVATE KEY' || true; }
 is "no key in the journal" "$(hidden_key)" 0
@@ -305,7 +306,7 @@ is "the proxy is served in plain HTTP" "$(here http://127.0.0.1:8080)" 200
 page_at http://127.0.0.1:8080 >/dev/null
 is "whose answers hold a browser to HTTPS" "$(https_alone)" "max-age=31536000"
 is "with no certificate" "$(here https://127.0.0.1:8080 -k) $(listens 443)" "000 "
-is "but not for a name the instance has not" "$(here http://127.0.0.1:8080 -H 'Host: rebound.example')" 421
+is "but not for a name the instance has not" "$(here http://127.0.0.1:8080 -H 'Host: rebound.example')" 503
 is "and nobody else is" "$(ask_from home http://10.77.0.1:8080)" 000
 no_setup() {
   is "$1" "$(listens 8444) $(here https://127.0.0.1:8444 -k) $(ask_from home https://10.77.0.1:8444 -k)" " 000 000"

@@ -9,8 +9,10 @@ import {
   isLoggedIn,
   isLoginChallenge,
   isLogoutScope,
+  isNamedDestinations,
   isSessionState,
   isSetupState,
+  isStepUpPrompt,
   isStepUpResult,
   read,
 } from "../src/api/request.ts";
@@ -71,6 +73,8 @@ test("the answers of a login are taken for ones only when they are of their type
     [isDeviceNonce, { token: "a", nonce: "a" }],
     [isLoggedIn, { session: "a", state: { member: "a", proof_minutes: 15 } }],
     [isLogoutScope, { kind: "this_session" }],
+    [isStepUpPrompt, { request_id: "a", request: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
+    [isNamedDestinations, { destinations: [{ host: "a", port: 1, range: "a", named_at: "a" }] }],
     [isStepUpResult, { kind: "done" }],
   ];
   for (const [isAnswer, answer] of cases) {

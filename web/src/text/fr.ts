@@ -103,6 +103,27 @@ export const fr = {
   "action.confirm": "Confirmer avec une clé d’accès",
   "action.show_again": "Afficher de nouveau",
   "action.next": "Afficher l’action suivante",
+  "private.title": "Serveurs du réseau de la maison",
+  "private.explanation":
+    "Vilicus ne joint rien sur ton propre réseau, sauf les serveurs que tu nommes ici. Il en faut un si tes notifications passent par un serveur à la maison.",
+  "private.none": "Aucun serveur nommé pour l’instant.",
+  "private.since": "Nommé le {when:instant}.",
+  "private.host": "Nom du serveur",
+  "private.host.hint": "Un nom comme push.home.arpa, pas une adresse. Vilicus demande à ton réseau où il se trouve.",
+  "private.port": "Numéro de port",
+  "private.port.hint": "443 pour la plupart des serveurs. L’adresse du serveur le dit si c’est un autre.",
+  "private.port.is": "Numéro de port\u202f: {port:text}",
+  "private.range": "Plage d’adresses",
+  "private.range.hint":
+    "La plus petite qui contient l’adresse du serveur, comme 192.168.1.0/24, ou 192.168.1.20/32 pour cette seule adresse. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
+  "private.name_it": "Nommer ce serveur",
+  "private.remove": "Retirer ce serveur",
+  "private.back": "Revenir à la liste",
+  "private.confirm.name":
+    "Vilicus pourra joindre ce serveur, à une adresse de cette plage et sur ce port seulement. L’assistant et les plugins ne le pourront pas.",
+  "private.confirm.remove":
+    "Vilicus ne joindra plus ce serveur. Si des notifications passent par lui, plus personne ne les reçoit.",
+  "private.confirm.told": "Chaque adulte du foyer est prévenu, et le journal d’audit le garde.",
   "text.foreign": "{words:text}",
   "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",
@@ -213,6 +234,14 @@ export const fr = {
     "Vilicus l’a fait, mais son journal d’audit ne l’a peut-être pas. Préviens la personne qui s’occupe du serveur.",
   "error.step_up.in_doubt":
     "Vilicus ne sait pas si ta demande a abouti. Regarde d’abord si c’est fait\u202f: en recommençant, tu risques de le faire deux fois.",
+  "error.instance.admin_only": "Seule la personne qui administre Vilicus peut faire cela.",
+  "error.private_destination.host":
+    "Ce n’est pas le nom d’un serveur. Écris un nom comme push.home.arpa, sans https:// et pas une adresse.",
+  "error.private_destination.port": "Ce n’est pas un port. C’est un nombre de 1 à 65535.",
+  "error.private_destination.range":
+    "Ce n’est pas une plage d’un réseau de maison. Écris sa première adresse et sa longueur, comme 192.168.1.0/24. Elle est dans 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ou fc00::/7.",
+  "error.private_destination.too_many": "Il y a trop de serveurs dans la liste. Retires-en un qui ne sert plus.",
+  "error.private_destination.unknown": "Ce serveur n’est plus dans la liste. Recharge la page.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
   "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
   "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",

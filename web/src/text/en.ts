@@ -99,6 +99,27 @@ export const en = {
   "action.confirm": "Confirm with a passkey",
   "action.show_again": "Show again",
   "action.next": "Show the next action",
+  "private.title": "Servers on the household network",
+  "private.explanation":
+    "Vilicus reaches nothing on your own network, except the servers you name here. You need this if your notifications go to a server at home.",
+  "private.none": "You have named none yet.",
+  "private.since": "Named on {when:instant}.",
+  "private.host": "Name of the server",
+  "private.host.hint": "A name such as push.home.arpa, not an address. Vilicus asks your network where it is.",
+  "private.port": "Port",
+  "private.port.hint": "443 for most servers. The address of the server says if it is another one.",
+  "private.port.is": "Port {port:text}",
+  "private.range": "Range of addresses",
+  "private.range.hint":
+    "The smallest one the address of the server is in, such as 192.168.1.0/24, or 192.168.1.20/32 for that address alone. If the name leads anywhere else, Vilicus does not connect.",
+  "private.name_it": "Name this server",
+  "private.remove": "Remove this server",
+  "private.back": "Back to the list",
+  "private.confirm.name":
+    "Vilicus will be able to reach this server, at an address of this range and on this port alone. The assistant and the plugins will not.",
+  "private.confirm.remove":
+    "Vilicus will no longer reach this server. If notifications go there, nobody gets them any more.",
+  "private.confirm.told": "Every adult of the household is told, and the audit log keeps it.",
   "text.foreign": "{words:text}",
   "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
@@ -209,6 +230,14 @@ export const en = {
     "Vilicus did it, but its audit log may not have it. Tell the person who looks after the server.",
   "error.step_up.in_doubt":
     "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
+  "error.instance.admin_only": "Only the person who administers Vilicus can do this.",
+  "error.private_destination.host":
+    "This is not the name of a server. Write a name such as push.home.arpa, without https:// and not an address.",
+  "error.private_destination.port": "This is not a port. It is a number from 1 to 65535.",
+  "error.private_destination.range":
+    "This is not a range of a home network. Write its first address and its length, such as 192.168.1.0/24. It is within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7.",
+  "error.private_destination.too_many": "There are too many servers in the list. Remove one that you no longer need.",
+  "error.private_destination.unknown": "This server is not in the list any more. Reload the page.",
   "error.passphrase.too_long": "This passphrase is too long.",
   "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
   "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
